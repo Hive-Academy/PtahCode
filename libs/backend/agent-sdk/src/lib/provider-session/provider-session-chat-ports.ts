@@ -23,6 +23,7 @@ import type {
   FlatStreamEventUnion,
   McpToolProfile,
   PermissionChangeSource,
+  ChatQuestionCards,
   PermissionLevel,
   PermissionPromptCancelledPayload,
   ProviderInfo,
@@ -48,6 +49,9 @@ export type ProviderSessionReleaseReason =
  * uses it only when it opens a process.
  */
 export interface ProviderSessionOpenOptions {
+  readonly piCwd?: string;
+  /** Original spelling of the same physical folder, for legacy saved Pi choices. */
+  readonly workspaceAlias?: string;
   /**
    * Ptah's instructions for a new session (identity, user system prompt,
    * enhanced prompt, output style, memory blocks). Absent on a resume: the
@@ -137,6 +141,7 @@ export interface ProviderSessionChatBinding {
   readonly execution: ProviderSessionExecutionIdentity;
   /** The native session mapping (`providerSessionThread`). */
   readonly thread: {
+    readonly piCwd?: string;
     readonly nativeSessionId: string;
     readonly processGeneration: number;
   };
@@ -153,6 +158,7 @@ export interface ProviderSessionChatIdentityPort {
     sessionId: SessionId,
     binding: ProviderSessionChatBinding,
     title?: string,
+    questionCards?: ChatQuestionCards,
   ): Promise<void>;
 }
 
@@ -210,7 +216,10 @@ export interface ProviderSessionChatPorts {
    * next turn's `acquire` attaches the replacement.
    */
   holds(sessionId: SessionId, session: ProviderSession): boolean;
-  initialPermission?(sessionId: SessionId, session: ProviderSession): AgentSessionStartConfig['permissionLevel'];
+  initialPermission?(
+    sessionId: SessionId,
+    session: ProviderSession,
+  ): AgentSessionStartConfig['permissionLevel'];
   /** Give one session back to the pool (which closes or keeps the process). */
   release(
     sessionId: SessionId,
@@ -220,10 +229,16 @@ export interface ProviderSessionChatPorts {
   releaseAll(): Promise<void>;
   readonly identity: ProviderSessionChatIdentityPort;
   readonly presentation: ProviderSessionChatApprovalPresentation;
+  /**
+   * Update notice, control and approval routing after a tab change. Without a
+   * tab the host uses its default route.
+   */
+  setTabId?(sessionId: SessionId, tabId: string | undefined): void;
   /** Drain a follow-up turn's stream into the session's chat channel. */
   publish(
     sessionId: SessionId,
     stream: AsyncIterable<FlatStreamEventUnion>,
+    tabId?: string,
   ): Promise<void>;
   /** Deliver standalone, complete UI messages outside any turn. */
   publishNotice(

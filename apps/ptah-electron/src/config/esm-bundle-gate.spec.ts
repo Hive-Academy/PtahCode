@@ -158,6 +158,7 @@ const EXPECTED_ESM_TARGETS = [
   'build-usage-import-worker',
   'build-state-storage-worker',
   'build-tree-sitter-worker',
+  'build-pi-worker',
   'build-ts-diagnostics-worker',
   'build-voice-worker',
   'build-wal-checkpoint-worker',
@@ -256,6 +257,7 @@ describe('worker wiring (three-place rule)', () => {
     'build-search-worker',
     'build-usage-import-worker',
     'build-tree-sitter-worker',
+    'build-pi-worker',
     'build-ts-diagnostics-worker',
     'build-state-storage-worker',
     'build-wal-checkpoint-worker',
@@ -344,6 +346,7 @@ const WORKER_ENTRY_GUARDS: Record<string, string> = {
     'search-worker.ts must be run as an Electron utilityProcess (no parentPort)',
   'build-usage-import-worker':
     'usage-import-worker.entry.ts must be run as an Electron utilityProcess (no parentPort)',
+  'build-pi-worker': 'Pi worker requires an Electron parent port',
   'build-ts-diagnostics-worker':
     'Missing TypeScript diagnostics worker startup arguments',
   'build-tree-sitter-worker':

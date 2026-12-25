@@ -110,7 +110,10 @@ let modelPricingMap: Record<string, ModelPricing> = {
 
 /** True when the effective entry came from runtime catalog hydration. */
 export function isRuntimeModelPrice(key: string): boolean {
-  return Object.hasOwn(modelPricingMap, key) && modelPricingMap[key] !== DEFAULT_MODEL_PRICING[key];
+  return (
+    Object.hasOwn(modelPricingMap, key) &&
+    modelPricingMap[key] !== DEFAULT_MODEL_PRICING[key]
+  );
 }
 
 /** Merge new pricing entries into the runtime pricing map. */
@@ -133,7 +136,10 @@ export function registerProviderPricing(
     // Explicit runtime dashed entries retain precedence; native pricing is separate.
     const catalogId = id.trim().toLowerCase();
     const dashed = catalogId.replace(/^(claude-[a-z]+-\d+)\.(\d+)$/, '$1-$2');
-    if (dashed !== catalogId && modelPricingMap[dashed] === DEFAULT_MODEL_PRICING[dashed]) {
+    if (
+      dashed !== catalogId &&
+      modelPricingMap[dashed] === DEFAULT_MODEL_PRICING[dashed]
+    ) {
       delete modelPricingMap[dashed];
     }
     normalized[id] = pricing;
@@ -202,7 +208,9 @@ export function findModelPricing(
   const found =
     lookupPricingEntry(modelId) ??
     findConditionalAnthropicRate(modelId, contextTokens) ??
-    (base && normalizePricingModelId(base).startsWith('gemini-') ? lookupPricingEntry(base) : null);
+    (base && normalizePricingModelId(base).startsWith('gemini-')
+      ? lookupPricingEntry(base)
+      : null);
   if (found) {
     return found;
   }
@@ -243,25 +251,38 @@ function stripProviderPrefix(modelId: string): string {
 /** Remove only a recognized trailing reasoning-effort label. */
 export function stripPricingEffortSuffix(modelId: string): string | undefined {
   const id = modelId.trim();
-  const base = id.replace(/(?:-(?:low|medium|high|xhigh)|\((?:low|medium|high|xhigh)\))$/i, '').trimEnd();
+  const base = id
+    .replace(
+      /(?:-(?:low|medium|high|xhigh)|\((?:low|medium|high|xhigh)\))$/i,
+      '',
+    )
+    .trimEnd();
   return base && base !== id ? base : undefined;
 }
 
 /** Unqualified model identity used when resolving a published rate. */
 export function normalizePricingModelId(modelId: string): string {
   const tail = stripProviderPrefix(modelId.trim().toLowerCase());
-  const displayId = tail.endsWith(')') ? stripPricingEffortSuffix(tail) ?? tail : tail;
-  const claude = /^(?:claude )?(opus|sonnet|haiku|fable) +(\d+)(?:[.-](\d+))?$/.exec(displayId);
+  const displayId = tail.endsWith(')')
+    ? (stripPricingEffortSuffix(tail) ?? tail)
+    : tail;
+  const claude =
+    /^(?:claude )?(opus|sonnet|haiku|fable) +(\d+)(?:[.-](\d+))?$/.exec(
+      displayId,
+    );
   if (!claude) return displayId;
 
   const [, family, generation, minor] = claude;
   const version = minor ? [generation, minor] : [generation];
-  const parts = Number(generation) < 4 ? [...version, family] : [family, ...version];
+  const parts =
+    Number(generation) < 4 ? [...version, family] : [family, ...version];
   return ['claude', ...parts].join('-');
 }
 
 export function isKimiCodeSubscriptionAlias(modelId: string): boolean {
-  return /^(?:(?:kimi-code|kimi-cli)\/)?kimi-for-coding(?:-highspeed)?$/.test(modelId.trim().toLowerCase());
+  return /^(?:(?:kimi-code|kimi-cli)\/)?kimi-for-coding(?:-highspeed)?$/.test(
+    modelId.trim().toLowerCase(),
+  );
 }
 
 /** Exact spelling followed by compatible published catalog spellings. */
@@ -273,11 +294,15 @@ export function modelPricingLookupKeys(modelId: string): string[] {
     return ['moonshotai/kimi-k2.7-code'];
   }
   const model = normalizePricingModelId(id);
-  const vendor = model.startsWith('claude-') ? 'anthropic'
-    : model.startsWith('gemini-') ? 'google'
-    : model.startsWith('kimi-') ? 'moonshotai'
-    : model === 'gpt-oss-120b' ? 'openai'
-    : undefined;
+  const vendor = model.startsWith('claude-')
+    ? 'anthropic'
+    : model.startsWith('gemini-')
+      ? 'google'
+      : model.startsWith('kimi-')
+        ? 'moonshotai'
+        : model === 'gpt-oss-120b'
+          ? 'openai'
+          : undefined;
   return vendor ? [...new Set([id, model, `${vendor}/${model}`])] : [id];
 }
 
@@ -378,7 +403,8 @@ export function calculateMessageCost(
   const cacheReadCost =
     (tokens.cacheHit ?? 0) * (resolved.cacheReadCostPerToken ?? 0);
   const cacheCreationCost =
-    ((tokens.cacheCreation ?? 0) - (tokens.cacheCreation1h ?? 0)) * (resolved.cacheCreationCostPerToken ?? 0) +
+    ((tokens.cacheCreation ?? 0) - (tokens.cacheCreation1h ?? 0)) *
+      (resolved.cacheCreationCostPerToken ?? 0) +
     (tokens.cacheCreation1h ?? 0) * (resolved.cacheCreation1hCostPerToken ?? 0);
 
   const totalCost = inputCost + outputCost + cacheReadCost + cacheCreationCost;
@@ -393,9 +419,14 @@ export function pricesCacheTokens(
   const readPriced =
     !tokens.cacheHit || pricing.cacheReadCostPerToken !== undefined;
   const writePriced =
-    (tokens.cacheCreation ?? 0) === (tokens.cacheCreation1h ?? 0) || pricing.cacheCreationCostPerToken !== undefined;
-  return readPriced && writePriced &&
-    (!tokens.cacheCreation1h || pricing.cacheCreation1hCostPerToken !== undefined);
+    (tokens.cacheCreation ?? 0) === (tokens.cacheCreation1h ?? 0) ||
+    pricing.cacheCreationCostPerToken !== undefined;
+  return (
+    readPriced &&
+    writePriced &&
+    (!tokens.cacheCreation1h ||
+      pricing.cacheCreation1hCostPerToken !== undefined)
+  );
 }
 
 /** Exact catalog key and its rate. No provider prefix or date-family fallback. */
@@ -427,36 +458,71 @@ export function findExactModelPricing(
   return { modelIdUsed: baseKey, pricing: modelPricingMap[baseKey] };
 }
 
-export function providerSessionPricingFallback(profile: string | undefined, model: string | undefined): string | undefined {
-  return (profile === 'antigravity' || profile === 'antigravity-cli' || profile === 'gemini-api') && model ? stripPricingEffortSuffix(model) : undefined;
+export function providerSessionPricingFallback(
+  profile: string | undefined,
+  model: string | undefined,
+): string | undefined {
+  return (profile === 'antigravity' ||
+    profile === 'antigravity-cli' ||
+    profile === 'gemini-api') &&
+    model
+    ? stripPricingEffortSuffix(model)
+    : undefined;
 }
 
 /** The registered catalog and bundled rates shared by provider chat and Analytics. */
 export function subscriptionUsagePrice(
-  provider: string, modelId: string, tokens: TokenBreakdown, contextTokens?: number,
+  provider: string,
+  modelId: string,
+  tokens: TokenBreakdown,
+  contextTokens?: number,
 ): ExactCostResult {
-  return providerSessionUsagePrice(provider, modelId, tokens, 'subscription', contextTokens);
+  return providerSessionUsagePrice(
+    provider,
+    modelId,
+    tokens,
+    'subscription',
+    contextTokens,
+  );
 }
 
 /** Share model aliases and rates without inferring billing from the catalog. */
 export function providerSessionUsagePrice(
-  provider: string, modelId: string, tokens: TokenBreakdown,
-  billingMode: ExactCostOptions['billingMode'], contextTokens?: number, providerReportedCost?: number,
+  provider: string,
+  modelId: string,
+  tokens: TokenBreakdown,
+  billingMode: ExactCostOptions['billingMode'],
+  contextTokens?: number,
+  providerReportedCost?: number,
 ): ExactCostResult {
   const model = canonicalUsageModelId(provider, modelId);
   const options: ExactCostOptions = {
-    billingMode, providerReportedCost, cacheSemantics: 'disjoint', usageObserved: true,
-    contextTokens: contextTokens ?? (tokens.input + (tokens.cacheHit ?? 0) + (tokens.cacheCreation ?? 0)),
+    billingMode,
+    providerReportedCost,
+    cacheSemantics: 'disjoint',
+    usageObserved: true,
+    contextTokens:
+      contextTokens ??
+      tokens.input + (tokens.cacheHit ?? 0) + (tokens.cacheCreation ?? 0),
   };
   const exact = calculateExactMessageCost(model, tokens, options);
   if (exact.priceProvenance || exact.totalCost !== null) return exact;
-  const base = providerSessionPricingFallback(provider, model) ??
+  const base =
+    providerSessionPricingFallback(provider, model) ??
     model.replace(TRAILING_DATE_SNAPSHOT, '');
-  return base === model ? exact : calculateExactMessageCost(base, tokens, options);
+  return base === model
+    ? exact
+    : calculateExactMessageCost(base, tokens, options);
 }
 
 export function subscriptionUsageProvider(provider: string): boolean {
-  return ['grok', 'antigravity', 'antigravity-cli', 'kimi', 'kimi-cli'].includes(provider);
+  return [
+    'grok',
+    'antigravity',
+    'antigravity-cli',
+    'kimi',
+    'kimi-cli',
+  ].includes(provider);
 }
 
 export interface ExactCostOptions {
@@ -498,9 +564,18 @@ export function calculateExactMessageCost(
     pricingCoverage: 'none',
     costUnavailableReason,
   });
-  if (options.billingMode === 'api-key' && options.providerReportedCost !== undefined && options.providerReportedCost !== null &&
-      Number.isFinite(options.providerReportedCost) && options.providerReportedCost >= 0) {
-    return { totalCost: options.providerReportedCost, costBasis: 'reported', pricingCoverage: 'full' };
+  if (
+    options.billingMode === 'api-key' &&
+    options.providerReportedCost !== undefined &&
+    options.providerReportedCost !== null &&
+    Number.isFinite(options.providerReportedCost) &&
+    options.providerReportedCost >= 0
+  ) {
+    return {
+      totalCost: options.providerReportedCost,
+      costBasis: 'reported',
+      pricingCoverage: 'full',
+    };
   }
   if (options.billingMode === 'unknown') return unavailable('billing-unknown');
   if (!modelId.trim()) return unavailable('usage-incomplete');
@@ -511,25 +586,33 @@ export function calculateExactMessageCost(
     tokens.cacheCreation ?? 0,
     tokens.cacheCreation1h ?? 0,
   ];
-  const usageIncomplete = counts.some((count) =>
-    !Number.isSafeInteger(count) || count < 0) ||
+  const usageIncomplete =
+    counts.some((count) => !Number.isSafeInteger(count) || count < 0) ||
     (counts.every((count) => count === 0) && !options.usageObserved) ||
     (tokens.cacheCreation1h ?? 0) > (tokens.cacheCreation ?? 0);
   const lowerModelId = modelId.trim().toLowerCase();
   const untagged = stripModelVariantTags(lowerModelId);
   const variantTags = lowerModelId.slice(untagged.length);
-  const nativeBaseId = normalizePricingModelId(untagged).replace(TRAILING_DATE_SNAPSHOT, '').replace(/(\d)\.(\d)/g, '$1-$2');
+  const nativeBaseId = normalizePricingModelId(untagged)
+    .replace(TRAILING_DATE_SNAPSHOT, '')
+    .replace(/(\d)\.(\d)/g, '$1-$2');
   const conditionalHaiku = nativeBaseId === 'claude-haiku-5-5';
-  const useAnthropicRate = options.pricingProvider === 'anthropic' ||
+  const useAnthropicRate =
+    options.pricingProvider === 'anthropic' ||
     (conditionalHaiku && options.billingMode === 'subscription');
   if (conditionalHaiku && !useAnthropicRate) return unavailable('rate-missing');
   const nativeModelId = nativeBaseId + variantTags;
-  const nativeRate = useAnthropicRate ? findAnthropicRate(nativeModelId, options.contextTokens) : null;
+  const nativeRate = useAnthropicRate
+    ? findAnthropicRate(nativeModelId, options.contextTokens)
+    : null;
   const found = useAnthropicRate
-    ? (nativeRate ? { modelIdUsed: nativeModelId, pricing: nativeRate } : null)
+    ? nativeRate
+      ? { modelIdUsed: nativeModelId, pricing: nativeRate }
+      : null
     : findExactModelPricing(modelId);
   // Missing rates stay unpriced; variant requests must resolve their own entry.
-  if (!found) return unavailable(usageIncomplete ? 'usage-incomplete' : 'rate-missing');
+  if (!found)
+    return unavailable(usageIncomplete ? 'usage-incomplete' : 'rate-missing');
   const { pricing } = found;
   const provenance: PriceProvenance = {
     modelIdUsed: found.modelIdUsed,
@@ -559,15 +642,23 @@ export function calculateExactMessageCost(
   const readPriced =
     !tokens.cacheHit || validRate(pricing.cacheReadCostPerToken);
   const writePriced =
-    ((tokens.cacheCreation ?? 0) === (tokens.cacheCreation1h ?? 0) || validRate(pricing.cacheCreationCostPerToken)) &&
+    ((tokens.cacheCreation ?? 0) === (tokens.cacheCreation1h ?? 0) ||
+      validRate(pricing.cacheCreationCostPerToken)) &&
     (!tokens.cacheCreation1h || validRate(pricing.cacheCreation1hCostPerToken));
   const cacheUnverified =
     ((tokens.cacheHit ?? 0) > 0 || (tokens.cacheCreation ?? 0) > 0) &&
     options.cacheSemantics !== 'disjoint';
-  const omitKimiCacheWrites = options.billingMode === 'subscription' && isKimiCodeSubscriptionAlias(modelId)
-    && !writePriced && !validRate(pricing.cacheCreationCostPerToken) && !tokens.cacheCreation1h;
+  const omitKimiCacheWrites =
+    options.billingMode === 'subscription' &&
+    isKimiCodeSubscriptionAlias(modelId) &&
+    !writePriced &&
+    !validRate(pricing.cacheCreationCostPerToken) &&
+    !tokens.cacheCreation1h;
   const rateMissing =
-    !inputPriced || !outputPriced || !readPriced || (!writePriced && !omitKimiCacheWrites);
+    !inputPriced ||
+    !outputPriced ||
+    !readPriced ||
+    (!writePriced && !omitKimiCacheWrites);
   if (rateMissing || cacheUnverified) {
     const someUsedRate =
       (tokens.input > 0 && inputPriced) ||
@@ -581,9 +672,7 @@ export function calculateExactMessageCost(
       priceProvenance: provenance,
       // A missing used rate is an absent published rate; only ambiguous cache
       // semantics alone keeps the cause on the usage side.
-      costUnavailableReason: rateMissing
-        ? 'rate-missing'
-        : 'usage-incomplete',
+      costUnavailableReason: rateMissing ? 'rate-missing' : 'usage-incomplete',
     };
   }
   const oneHour = tokens.cacheCreation1h ?? 0;
@@ -591,14 +680,21 @@ export function calculateExactMessageCost(
     tokens.input * pricing.inputCostPerToken +
     tokens.output * pricing.outputCostPerToken +
     (tokens.cacheHit ?? 0) * (pricing.cacheReadCostPerToken ?? 0) +
-    (omitKimiCacheWrites ? 0 : ((tokens.cacheCreation ?? 0) - oneHour) * (pricing.cacheCreationCostPerToken ?? 0)) +
+    (omitKimiCacheWrites
+      ? 0
+      : ((tokens.cacheCreation ?? 0) - oneHour) *
+        (pricing.cacheCreationCostPerToken ?? 0)) +
     oneHour * (pricing.cacheCreation1hCostPerToken ?? 0);
   const rounded = Math.round(unrounded * 1e6) / 1e6;
   return {
     // Rounding to 6 decimals must not turn real non-zero usage into $0.
     totalCost: rounded === 0 && unrounded > 0 ? unrounded : rounded,
     costBasis: availableBasis,
-    pricingCoverage: omitKimiCacheWrites || hasUnknownCacheCreationTtl(modelId, tokens, pricing) ? 'partial' : 'full',
+    pricingCoverage:
+      omitKimiCacheWrites ||
+      hasUnknownCacheCreationTtl(modelId, tokens, pricing)
+        ? 'partial'
+        : 'full',
     priceProvenance: provenance,
   };
 }
@@ -707,8 +803,18 @@ export function getModelContextWindow(modelId: string): number {
   const discovered = discoveredContextWindows.get(contextWindowKey(modelId));
   if (discovered !== undefined) return discovered;
   const pricing = lookupPricingEntry(modelId, false);
-  if (pricing?.maxTokens) return pricing.maxTokens;
+  return pricing?.maxTokens || fallbackContextWindow(modelId);
+}
 
+/** Pi's direct API catalog is independent of runtime pricing and discovery. */
+export function directAnthropicContextWindow(modelId: string): number {
+  if (!Object.hasOwn(DEFAULT_MODEL_PRICING, modelId)) return 0;
+  const price = DEFAULT_MODEL_PRICING[modelId];
+  if (price.provider !== 'anthropic') return 0;
+  return price.maxTokens || fallbackContextWindow(modelId);
+}
+
+function fallbackContextWindow(modelId: string): number {
   const stripped = modelId
     .replace(/^(?:anthropic|openrouter|google|openai|moonshot|zai)\//i, '')
     .toLowerCase();

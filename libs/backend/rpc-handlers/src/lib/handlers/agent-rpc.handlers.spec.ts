@@ -78,10 +78,14 @@ import { DecisionModelKeys } from '@ptah-extension/lane-routing';
 import type {
   CliDetectionService,
   AgentProcessManager,
+  SpawnAdmission,
   PtahCliRegistry,
 } from '@ptah-extension/cli-agent-runtime';
 import { LaneAccountResumeError } from '@ptah-extension/cli-agent-runtime';
-import { CLAUDE_BUNDLED_SKILL_IDS, SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  CLAUDE_BUNDLED_SKILL_IDS,
+  SDK_TOKENS,
+} from '@ptah-extension/agent-sdk';
 import type { SessionMetadataStore } from '@ptah-extension/agent-sdk';
 import type {
   AgentGetClaudeBuiltinsResult,
@@ -105,11 +109,16 @@ import { AgentRpcHandlers } from './agent-rpc.handlers';
 // The real Ptah CLI resumer that the runtime registers behind AGENT_LANE_RESUME.
 // The runtime barrel is mocked above, so the class is loaded by path.
 interface PtahCliResumer {
-  resumePtahCli(params: object, workspaceRoot: string): Promise<{ agentId: string }>;
+  resumePtahCli(
+    params: object,
+    workspaceRoot: string,
+  ): Promise<{ agentId: string }>;
 }
 const { PtahCliLaneResumer } = jest.requireActual<{
   PtahCliLaneResumer: new (...deps: unknown[]) => PtahCliResumer;
-}>('../../../../cli-agent-runtime/src/lib/cli-agents/messaging/lane-resumers/ptah-cli-lane-resumer');
+}>(
+  '../../../../cli-agent-runtime/src/lib/cli-agents/messaging/lane-resumers/ptah-cli-lane-resumer',
+);
 
 const WORKSPACE = 'D:/ws';
 const PTAH_CLI_ID = 'pc-agent-1';
@@ -127,7 +136,11 @@ interface Harness {
   processManager: {
     spawn: jest.Mock;
     spawnFromSdkHandle: jest.Mock;
-    reserveAgentId: jest.Mock;
+    beginSpawn: jest.MockedFunction<AgentProcessManager['beginSpawn']>;
+    assertSpawnActive: jest.MockedFunction<
+      AgentProcessManager['assertSpawnActive']
+    >;
+    failSpawn: jest.MockedFunction<AgentProcessManager['failSpawn']>;
     laneToolGateFor: jest.Mock;
     prepareSdkHandleSpawn: jest.Mock;
     findAgentInfo: jest.Mock;
@@ -144,7 +157,12 @@ interface HarnessOptions {
   /** Registers an SDK permission handler whose `handleResponse` is this mock. */
   readonly handleResponse?: jest.Mock;
   /** A Copilot adapter with this permission bridge. */
-  readonly laneOwner?: { agentId: string; parentSessionId?: string; startedAt: string; status: 'running' | 'completed' };
+  readonly laneOwner?: {
+    agentId: string;
+    parentSessionId?: string;
+    startedAt: string;
+    status: 'running' | 'completed';
+  };
   readonly detectedClis?: CliDetectionResult[];
   /** Registers a fake account service whose lookup is this mock. */
   readonly accountLookup?: jest.Mock;
@@ -168,7 +186,8 @@ function tempDir(): string {
 }
 const hostClaudeConfigDir = process.env['CLAUDE_CONFIG_DIR'];
 afterEach(() => {
-  if (hostClaudeConfigDir === undefined) delete process.env['CLAUDE_CONFIG_DIR'];
+  if (hostClaudeConfigDir === undefined)
+    delete process.env['CLAUDE_CONFIG_DIR'];
   else process.env['CLAUDE_CONFIG_DIR'] = hostClaudeConfigDir;
 });
 afterAll(() => {
@@ -216,7 +235,15 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   const processManager = {
     spawn: jest.fn().mockResolvedValue({ agentId: 'a-1' }),
     spawnFromSdkHandle: jest.fn().mockResolvedValue({ agentId: 'a-2' }),
-    reserveAgentId: jest.fn().mockReturnValue('reserved-agent-id'),
+    beginSpawn: jest.fn<
+      SpawnAdmission,
+      Parameters<AgentProcessManager['beginSpawn']>
+    >(() => ({
+      agentId: 'reserved-agent-id' as SpawnAdmission['agentId'],
+      startedAt: '2026-01-01T00:00:00.000Z',
+    })),
+    assertSpawnActive: jest.fn<void, [SpawnAdmission]>(),
+    failSpawn: jest.fn<void, [SpawnAdmission, unknown]>(),
     laneToolGateFor: jest.fn().mockReturnValue(undefined),
     prepareSdkHandleSpawn: jest.fn(
       async (input: { task: string; resumeSessionId?: string }) => ({
@@ -224,15 +251,25 @@ function makeHarness(options: HarnessOptions = {}): Harness {
         resumeSessionId: input.resumeSessionId,
       }),
     ),
-    findAgentInfo: jest.fn((agentId: string) => options.laneOwner?.agentId === agentId ? options.laneOwner : undefined),
+    findAgentInfo: jest.fn((agentId: string) =>
+      options.laneOwner?.agentId === agentId ? options.laneOwner : undefined,
+    ),
   };
   const metadataStore = { createChild: jest.fn().mockResolvedValue(undefined) };
   const resumeService = {
-    resumeRequest: (request: Parameters<typeof processManager.spawn>[0]) => processManager.spawn(request),
-    prepareSdkResume: (request: Parameters<typeof processManager.prepareSdkHandleSpawn>[0]) => processManager.prepareSdkHandleSpawn(request),
+    resumeRequest: (request: Parameters<typeof processManager.spawn>[0]) =>
+      processManager.spawn(request),
+    prepareSdkResume: (
+      request: Parameters<typeof processManager.prepareSdkHandleSpawn>[0],
+    ) => processManager.prepareSdkHandleSpawn(request),
     // The real Ptah CLI resumer the runtime registers, over this harness's fakes.
     resumePtahCli: (...args: Parameters<PtahCliResumer['resumePtahCli']>) =>
-      new PtahCliLaneResumer(processManager, registry, metadataStore, logger).resumePtahCli(...args),
+      new PtahCliLaneResumer(
+        processManager,
+        registry,
+        metadataStore,
+        logger,
+      ).resumePtahCli(...args),
   };
 
   // Each write yields to the event loop before it lands, the way the file
@@ -282,19 +319,23 @@ function makeHarness(options: HarnessOptions = {}): Harness {
           (accountLookup !== undefined && token === ProviderAccountService) ||
           (capabilityResolver !== undefined &&
             token === SDK_TOKENS.SDK_CAPABILITY_RESOLVER) ||
-          ((options.sdkPending !== undefined || options.handleResponse !== undefined) &&
+          ((options.sdkPending !== undefined ||
+            options.handleResponse !== undefined) &&
             token === SDK_TOKENS.SDK_PERMISSION_HANDLER),
       ),
       resolve: jest.fn((token: unknown) =>
         token === Symbol.for('AgentLaneResume')
           ? resumeService
           : token === ProviderAccountService
-          ? { lookupBySdkSession: accountLookup }
-          : token === SDK_TOKENS.SDK_CAPABILITY_RESOLVER
-            ? capabilityResolver
-            : token === SDK_TOKENS.SDK_PERMISSION_HANDLER
-              ? { getPendingCliAgentPermissions: () => options.sdkPending, handleResponse: options.handleResponse }
-              : undefined,
+            ? { lookupBySdkSession: accountLookup }
+            : token === SDK_TOKENS.SDK_CAPABILITY_RESOLVER
+              ? capabilityResolver
+              : token === SDK_TOKENS.SDK_PERMISSION_HANDLER
+                ? {
+                    getPendingCliAgentPermissions: () => options.sdkPending,
+                    handleResponse: options.handleResponse,
+                  }
+                : undefined,
       ),
     } as unknown as DependencyContainer,
     {
@@ -348,9 +389,14 @@ async function call<T>(
 describe('AgentRpcHandlers — Codex detection', () => {
   it('does not acknowledge a permission ID absent from pending registries', async () => {
     const h = makeHarness();
-    const result = await call<{ success: boolean }>(h, 'agent:permissionResponse', {
-      requestId: 'stale-request', decision: 'allow',
-    });
+    const result = await call<{ success: boolean }>(
+      h,
+      'agent:permissionResponse',
+      {
+        requestId: 'stale-request',
+        decision: 'allow',
+      },
+    );
     expect(result.success).toBe(false);
   });
 
@@ -362,49 +408,83 @@ describe('AgentRpcHandlers — Codex detection', () => {
   it('replays a pending SDK lane prompt through the shared snapshot RPC', async () => {
     const generation = '2026-11-07T10:00:00.000Z';
     const request: AgentPermissionRequest = {
-      requestId: 'sdk-pending', agentId: 'lane-1', parentSessionId: 'parent-1',
-      laneGeneration: generation, kind: 'tool', toolName: 'Bash',
-      toolArgs: '{}', description: 'Run command', timestamp: 1, timeoutAt: 1000,
+      requestId: 'sdk-pending',
+      agentId: 'lane-1',
+      parentSessionId: 'parent-1',
+      laneGeneration: generation,
+      kind: 'tool',
+      toolName: 'Bash',
+      toolArgs: '{}',
+      description: 'Run command',
+      timestamp: 1,
+      timeoutAt: 1000,
     };
-    const h = makeHarness({ sdkPending: [request], laneOwner: {
-      agentId: 'lane-1', parentSessionId: 'parent-1', startedAt: generation,
-      status: 'running',
-    } });
-    expect(await call(h, 'agent:pendingPermissions', undefined)).toEqual([request]);
+    const h = makeHarness({
+      sdkPending: [request],
+      laneOwner: {
+        agentId: 'lane-1',
+        parentSessionId: 'parent-1',
+        startedAt: generation,
+        status: 'running',
+      },
+    });
+    expect(await call(h, 'agent:pendingPermissions', undefined)).toEqual([
+      request,
+    ]);
   });
 
   it('replays a pending request under the current kept lane owner only', async () => {
     const generation = '2026-11-07T10:00:00.000Z';
     const request: AgentPermissionRequest = {
-      requestId: 'kept', agentId: 'lane-1', parentSessionId: 'old-parent',
-      laneGeneration: generation, kind: 'tool', toolName: 'Bash',
-      toolArgs: '{}', description: 'Run command', timestamp: 1, timeoutAt: 1000,
+      requestId: 'kept',
+      agentId: 'lane-1',
+      parentSessionId: 'old-parent',
+      laneGeneration: generation,
+      kind: 'tool',
+      toolName: 'Bash',
+      toolArgs: '{}',
+      description: 'Run command',
+      timestamp: 1,
+      timeoutAt: 1000,
     };
-    const h = makeHarness({ sdkPending: [request], laneOwner: {
-      agentId: 'lane-1', parentSessionId: 'successor', startedAt: generation,
-      status: 'running',
-    } });
+    const h = makeHarness({
+      sdkPending: [request],
+      laneOwner: {
+        agentId: 'lane-1',
+        parentSessionId: 'successor',
+        startedAt: generation,
+        status: 'running',
+      },
+    });
     expect(await call(h, 'agent:pendingPermissions', undefined)).toEqual([
       { ...request, parentSessionId: 'successor' },
     ]);
     expect(request.parentSessionId).toBe('old-parent');
     h.processManager.findAgentInfo.mockReturnValue({
-      agentId: 'lane-1', parentSessionId: 'successor',
-      startedAt: '2026-11-07T10:00:01.000Z', status: 'running',
+      agentId: 'lane-1',
+      parentSessionId: 'successor',
+      startedAt: '2026-11-07T10:00:01.000Z',
+      status: 'running',
     });
     expect(await call(h, 'agent:pendingPermissions', undefined)).toEqual([]);
   });
 
   it('forwards the selected executable provenance and version', async () => {
     const selection: CliDetectionResult = {
-      cli: 'codex', installed: true, path: '/bin/codex', version: '0.165.0',
-      codexSource: 'bundled', codexReason: 'Installed Codex 0.160.0 is below the supported minimum 0.165.0',
+      cli: 'codex',
+      installed: true,
+      path: '/bin/codex',
+      version: '0.165.0',
+      codexSource: 'bundled',
+      codexReason:
+        'Installed Codex 0.160.0 is below the supported minimum 0.165.0',
       messagingMode: 'none',
     };
     const h = makeHarness({ detectedClis: [selection] });
 
-    expect(await call<{ clis: CliDetectionResult[] }>(h, 'agent:detectClis', {}))
-      .toEqual({ clis: [selection] });
+    expect(
+      await call<{ clis: CliDetectionResult[] }>(h, 'agent:detectClis', {}),
+    ).toEqual({ clis: [selection] });
   });
 });
 
@@ -660,7 +740,11 @@ describe('AgentRpcHandlers — Claude lane config keys', () => {
 
   it('defaults an absent Codex sandbox mode but rejects a persisted null', async () => {
     const h = makeHarness();
-    const absent = await call<Record<string, unknown>>(h, 'agent:getConfig', {});
+    const absent = await call<Record<string, unknown>>(
+      h,
+      'agent:getConfig',
+      {},
+    );
     expect(absent['codexSandboxMode']).toBe('danger-full-access');
 
     h.settings.set('agentOrchestration.codexSandboxMode', null);
@@ -1044,20 +1128,28 @@ describe('AgentRpcHandlers — Claude built-in opt-ins (TASK_2026_853)', () => {
 
   it('lists all bundled skills and supports toggling a listed skill individually', async () => {
     const h = makeHarness();
-    const read = () => call<AgentGetClaudeBuiltinsResult>(h, 'agent:getClaudeBuiltins', {});
+    const read = () =>
+      call<AgentGetClaudeBuiltinsResult>(h, 'agent:getClaudeBuiltins', {});
     const initial = await read();
     expect(initial.enabledSkills).toEqual([]);
     for (const id of CLAUDE_BUNDLED_SKILL_IDS) {
       expect(initial.terminalSkills).toContainEqual(
-        expect.objectContaining({ id, description: expect.stringMatching(/\S/) }),
+        expect.objectContaining({
+          id,
+          description: expect.stringMatching(/\S/),
+        }),
       );
     }
     for (const enabled of [true, false]) {
-      const result = await call<AgentSetClaudeBuiltinResult>(h, 'agent:setClaudeBuiltin', {
-        kind: 'skill',
-        id: 'dataviz',
-        enabled,
-      });
+      const result = await call<AgentSetClaudeBuiltinResult>(
+        h,
+        'agent:setClaudeBuiltin',
+        {
+          kind: 'skill',
+          id: 'dataviz',
+          enabled,
+        },
+      );
       expect(result.success).toBe(true);
       expect((await read()).enabledSkills).toEqual(enabled ? ['dataviz'] : []);
     }
@@ -1181,7 +1273,9 @@ describe('AgentRpcHandlers — Claude built-in opt-ins (TASK_2026_853)', () => {
       approxTokens: 850,
       skillsNeedingIt: ['code-review'],
     });
-    expect(result.terminalSkills).toHaveLength(7 + CLAUDE_BUNDLED_SKILL_IDS.length);
+    expect(result.terminalSkills).toHaveLength(
+      7 + CLAUDE_BUNDLED_SKILL_IDS.length,
+    );
     expect(
       result.terminalSkills.find((row) => row.id === 'code-review'),
     ).toEqual(expect.objectContaining({ needsTool: 'ReportFindings' }));
@@ -1662,29 +1756,64 @@ describe('AgentRpcHandlers — agent:permissionResponse (D22, S1/S2)', () => {
   it('forwards every decision and the edited input to the SDK handler', async () => {
     const handleResponse = jest.fn().mockReturnValue(true);
     const h = makeHarness({ handleResponse });
-    const result = await call<{ success: boolean }>(h, 'agent:permissionResponse', {
-      requestId: 'req-1', decision: 'always_allow', modifiedInput: { command: 'ls' },
-    });
+    const result = await call<{ success: boolean }>(
+      h,
+      'agent:permissionResponse',
+      {
+        requestId: 'req-1',
+        decision: 'always_allow',
+        modifiedInput: { command: 'ls' },
+      },
+    );
     expect(result.success).toBe(true);
     expect(handleResponse).toHaveBeenCalledWith('req-1', {
-      id: 'req-1', decision: 'always_allow', reason: undefined, modifiedInput: { command: 'ls' },
+      id: 'req-1',
+      decision: 'always_allow',
+      reason: undefined,
+      modifiedInput: { command: 'ls' },
     });
   });
 
   it.each([
     ['an unknown decision', { requestId: 'r', decision: 'maybe' }],
     ['an empty request id', { requestId: '', decision: 'allow' }],
-    ['a 501-character reason', { requestId: 'r', decision: 'deny', reason: 'x'.repeat(501) }],
+    [
+      'a 501-character reason',
+      { requestId: 'r', decision: 'deny', reason: 'x'.repeat(501) },
+    ],
     ['an unknown field', { requestId: 'r', decision: 'allow', extra: true }],
-    ['an array modifiedInput', { requestId: 'r', decision: 'allow', modifiedInput: ['a'] }],
-    ['an oversized modifiedInput', { requestId: 'r', decision: 'allow', modifiedInput: { text: 'x'.repeat(100_001) } }],
-    ['a prototype key', { requestId: 'r', decision: 'allow', modifiedInput: JSON.parse('{"a":{"__proto__":{"x":1}}}') }],
+    [
+      'an array modifiedInput',
+      { requestId: 'r', decision: 'allow', modifiedInput: ['a'] },
+    ],
+    [
+      'an oversized modifiedInput',
+      {
+        requestId: 'r',
+        decision: 'allow',
+        modifiedInput: { text: 'x'.repeat(100_001) },
+      },
+    ],
+    [
+      'a prototype key',
+      {
+        requestId: 'r',
+        decision: 'allow',
+        modifiedInput: JSON.parse('{"a":{"__proto__":{"x":1}}}'),
+      },
+    ],
   ])('rejects %s without touching any handler', async (_label, params) => {
     const handleResponse = jest.fn().mockReturnValue(true);
     const h = makeHarness({ handleResponse });
-    const result = await call<{ success: boolean; error?: string }>(h, 'agent:permissionResponse', params);
-    expect(result).toEqual({ success: false, error: 'Invalid permission response.' });
+    const result = await call<{ success: boolean; error?: string }>(
+      h,
+      'agent:permissionResponse',
+      params,
+    );
+    expect(result).toEqual({
+      success: false,
+      error: 'Invalid permission response.',
+    });
     expect(handleResponse).not.toHaveBeenCalled();
   });
-
 });

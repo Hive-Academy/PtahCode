@@ -1,8 +1,10 @@
 import 'reflect-metadata';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import { Logger } from '@ptah-extension/vscode-core';
 import type {
   ProviderSessionChatBinding,
   SessionApprovalRouter,
@@ -24,9 +26,10 @@ import {
   createProviderSessionChatHostPorts,
   type ProviderSessionChatHostPortsDeps,
 } from './provider-session-chat-host-ports';
-import type {
-  ProviderSessionOpenInput,
-  ProviderSessionOpenRequests,
+import {
+  createProviderSessionOpenRequests,
+  type ProviderSessionOpenInput,
+  type ProviderSessionOpenRequests,
 } from './provider-session-open-request';
 import type { ProviderSessionPoolRequest } from './provider-session-pool';
 import { PROVIDER_SESSION_PTAH_IDENTITY } from './provider-session-start-options';
@@ -75,7 +78,9 @@ jest.mock('@ptah-extension/auth-providers', () => ({
 describe('provider-session chat host ports', () => {
   let workspace: string;
   beforeAll(async () => {
-    workspace = await mkdtemp(join(tmpdir(), 'ptah-provider-session-host-'));
+    workspace = await realpath(
+      await mkdtemp(join(tmpdir(), 'ptah-provider-session-host-')),
+    );
   });
   afterAll(async () => {
     await rm(workspace, { recursive: true, force: true });
@@ -207,10 +212,116 @@ describe('provider-session chat host ports', () => {
     ...overrides,
   });
 
+  it('routes a pooled chat to the sending tab after reopening and back again', async () => {
+    const { ProviderSessionChatAdapter } = jest.requireActual<
+      typeof import('../../../../../agent-sdk/src/lib/provider-session/provider-session-chat-adapter')
+    >(
+      '../../../../../agent-sdk/src/lib/provider-session/provider-session-chat-adapter',
+    );
+    const { SessionTurnStateRegistry } = jest.requireActual<
+      typeof import('../../../../../agent-sdk/src/lib/helpers/session-turn-state.registry')
+    >('../../../../../agent-sdk/src/lib/helpers/session-turn-state.registry');
+    const h = harness(storedSession());
+    const prompt = jest.fn(async () => ({ turnId: 'turn' }));
+    Object.assign(h.live, {
+      processGeneration: 1,
+      capabilities: () => ({}),
+      prompt,
+      async *events() {
+        yield {
+          type: 'terminal',
+          status: 'completed',
+          disposition: 'reusable',
+          sessionId: h.live.nativeSessionId,
+          processGeneration: 1,
+          sequence: 1,
+          turnId: 'turn',
+        };
+      },
+    });
+    const adapter = new ProviderSessionChatAdapter(
+      {
+        ...h.ports,
+        logger: Object.assign(
+          Object.create(Logger.prototype),
+          createMockLogger(),
+        ),
+        approvals: { register: jest.fn(), cancelPrompt: jest.fn() },
+      },
+      new SessionTurnStateRegistry(),
+    );
+    await adapter.resumeSession(id, {
+      tabId: 'a',
+      projectPath: workspace,
+      mcpServerRunning: true,
+    });
+    // Closing the tab and reading history leave the live adapter untouched.
+    for (const [tabId, previous] of [
+      ['b', 'a'],
+      ['a', 'b'],
+    ]) {
+      const before = h.drained.length;
+      await adapter.sendMessageToSession(id, 'test', { tabId });
+      await h.streamEventsToWebview.mock.results.at(-1)?.value;
+      expect(h.drained.length).toBeGreaterThan(before);
+      expect(h.streamEventsToWebview).toHaveBeenLastCalledWith(
+        id,
+        expect.anything(),
+        tabId,
+      );
+      expect(h.ports.tabId(id)).toBe(tabId);
+      expect(adapter.resolveLiveSessionId(tabId)).toBe(id);
+      expect(adapter.findLiveChatSessions(previous)).toEqual([]);
+    }
+    expect(h.streamEventsToWebview).toHaveBeenCalledTimes(2);
+
+    // A refused send uses the sending tab only until the refusal.
+    prompt.mockImplementationOnce(async () => {
+      expect(h.ports.tabId(id)).toBe('b');
+      throw new Error('refused');
+    });
+    await expect(
+      adapter.sendMessageToSession(id, 'test', { tabId: 'b' }),
+    ).rejects.toThrow();
+    expect(h.ports.tabId(id)).toBe('a');
+    jest.mocked(h.pool.acquire).mockRejectedValueOnce(new Error('no process'));
+    await expect(
+      adapter.sendMessageToSession(id, 'test', { tabId: 'b' }),
+    ).rejects.toThrow();
+    expect(h.ports.tabId(id)).toBe('a');
+    expect(adapter.resolveLiveSessionId('a')).toBe(id);
+
+    // The notice of a stopped process goes to the tab of the chat.
+    prompt.mockRejectedValueOnce(
+      Object.assign(new Error('exited'), { code: 'process-exited' }),
+    );
+    h.broadcastMessage.mockClear();
+    await expect(
+      adapter.sendMessageToSession(id, 'test', { tabId: 'b' }),
+    ).rejects.toThrow();
+    expect(
+      h.broadcastMessage.mock.calls.map(([, body]) => body),
+    ).toContainEqual(expect.objectContaining({ sessionId: id, tabId: 'a' }));
+    expect(h.ports.tabId(id)).toBe('a');
+  });
+
+  it('forgets the sending tab of a refused send when the chat has no tab', () => {
+    const h = harness(storedSession());
+    const fallback = h.ports.tabId(id);
+    h.ports.setTabId?.(id, 'b');
+    expect(h.ports.tabId(id)).toBe('b');
+    h.ports.setTabId?.(id, undefined);
+    expect(h.ports.tabId(id)).toBe(fallback);
+  });
+
   it('prepares a new session from the resolved credential-free seed', async () => {
     const h = harness();
     await expect(
-      h.ports.prepare({ projectPath: workspace, model: 'grok-4', mcpServerRunning: true }),
+      h.ports.prepare({
+        projectPath: workspace,
+        model: 'grok-4',
+        mcpServerRunning: true,
+      }),
     ).resolves.toEqual({
       seed: seed(),
       open: {
@@ -263,7 +374,11 @@ describe('provider-session chat host ports', () => {
 
     readSavedPermissionLevel.mockClear();
     const explicit = await h.ports.prepare(
-      { projectPath: workspace, permissionLevel: 'yolo', mcpServerRunning: true },
+      {
+        projectPath: workspace,
+        permissionLevel: 'yolo',
+        mcpServerRunning: true,
+      },
       id,
     );
     expect(explicit).not.toHaveProperty('permission');
@@ -334,13 +449,18 @@ describe('provider-session chat host ports', () => {
 
   it('requires Ptah attachment when main chat policy requested it', async () => {
     const h = harness();
-    await expect(h.ports.acquire({
-      sessionId: id,
-      tabId: 'tab-1',
-      seed: seed(),
-      approvals: h.approvals,
-      open: { ptahMcp: true, userMcp: [] },
-    }, new AbortController().signal)).resolves.toBe(h.live);
+    await expect(
+      h.ports.acquire(
+        {
+          sessionId: id,
+          tabId: 'tab-1',
+          seed: seed(),
+          approvals: h.approvals,
+          open: { ptahMcp: true, userMcp: [] },
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toBe(h.live);
     expect(h.openRequests.request).toHaveBeenCalledWith(
       expect.objectContaining({ requirePtahMcp: true }),
     );
@@ -348,10 +468,17 @@ describe('provider-session chat host ports', () => {
 
   it('does not require Ptah attachment when policy opted out', async () => {
     const h = harness();
-    await expect(h.ports.acquire({
-      sessionId: id, seed: seed(), approvals: h.approvals,
-      open: { ptahMcp: false, userMcp: [] },
-    }, new AbortController().signal)).resolves.toBe(h.live);
+    await expect(
+      h.ports.acquire(
+        {
+          sessionId: id,
+          seed: seed(),
+          approvals: h.approvals,
+          open: { ptahMcp: false, userMcp: [] },
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toBe(h.live);
     expect(h.openRequests.request).toHaveBeenCalledWith(
       expect.not.objectContaining({ requirePtahMcp: true }),
     );
@@ -437,14 +564,16 @@ describe('provider-session chat host ports', () => {
         .providerSessionExecution as ProviderSessionChatBinding['execution'],
       thread: { nativeSessionId: 'native-1', processGeneration: 2 },
     };
-    await h.ports.identity.save(id, binding, 'Title');
-    const [sessionId, updater, thread, title] = h.metadata
+    await h.ports.identity.save(id, binding, 'Title', 'page');
+    const [sessionId, updater, thread, title, questionCards] = h.metadata
       .updateProviderSessionExecution.mock.calls[0] as unknown as [
       SessionId,
       () => unknown,
       () => unknown,
       string,
+      string,
     ];
+    expect(questionCards).toBe('page');
     expect(sessionId).toBe(id);
     expect(updater()).toBe(binding.execution);
     expect(thread()).toEqual(binding.thread);
@@ -471,9 +600,10 @@ describe('provider-session chat host ports', () => {
       'tab-1',
     );
     expect(h.drained).toEqual([event]);
+    h.ports.setTabId?.(id, 'next');
     await h.ports.publishNotice(id, [event]);
     expect(h.broadcastMessage).toHaveBeenCalledWith(MESSAGE_TYPES.CHAT_CHUNK, {
-      tabId: 'tab-1',
+      tabId: 'next',
       sessionId: id,
       event,
     });
@@ -481,6 +611,7 @@ describe('provider-session chat host ports', () => {
 
   it('answers a permission reply through the provider-session router reply', () => {
     const h = harness();
+    h.ports.setTabId?.(id, 'original');
     h.ports.presentation.present({
       sessionId: id,
       threadId: 'native-1',
@@ -488,6 +619,8 @@ describe('provider-session chat host ports', () => {
       request: { requestId: 'r1', title: 'Edit file' },
     });
     const payload = h.broadcastMessage.mock.calls[0][1] as { id: string };
+    expect(payload).toMatchObject({ tabId: 'original' });
+    h.ports.setTabId?.(id, 'next');
     expect(
       h.ports.handlePermissionResponse({ id: payload.id, decision: 'allow' }),
     ).toBe(true);
@@ -519,6 +652,142 @@ describe('provider-session chat host ports', () => {
       disabledPluginIds: [],
       harnessFingerprint: 'fp',
     };
+
+    it('opens an approved Pi child in its authorized project directory', async () => {
+      const worktree = await realpath(
+        await mkdtemp(join(tmpdir(), 'ptah-child-')),
+      );
+      try {
+        const h = harness(undefined, {
+          workspaceProvider: createMockWorkspaceProvider({
+            folders: [workspace, worktree],
+          }),
+          capabilityResolver: {
+            resolve: async () => verified,
+          } as unknown as ICapabilityResolver,
+        });
+        h.resolveExecutionProfile.mockResolvedValue({
+          runtime: 'provider-session',
+          seed: { ...seed(), profile: 'pi', providerId: 'ptah-pi' },
+        });
+        const readPermission = jest.fn(() => 'ask' as const);
+        const requests = createProviderSessionOpenRequests({
+          piRuntime: {
+            generation: () => 1,
+            selection: () => ({
+              model: 'grok-4',
+              source: {
+                sourceId: 'unsloth-local',
+                connectionId: 'local',
+                keyRevision: 1,
+                consentRevision: 1,
+              },
+            }),
+          },
+          cliDetection: { getDetection: jest.fn() },
+          readSavedPermissionLevel: readPermission,
+          mcpServerRunning: () => false,
+          baseEnv: () => ({}),
+          logger: h.deps.logger,
+        });
+        h.openRequests.request.mockImplementation(requests.request);
+        const nested = await mkdtemp(join(worktree, 'nested-'));
+        await expect(
+          h.ports.prepare({ workspaceId: workspace, projectPath: nested }),
+        ).rejects.toThrow('registered folder');
+        const prepared = await h.ports.prepare({
+          workspaceId: workspace,
+          projectPath: worktree,
+        });
+        await h.ports.acquire(
+          {
+            seed: prepared.seed,
+            open: prepared.open,
+            sessionId: id,
+            approvals: h.approvals,
+          },
+          new AbortController().signal,
+        );
+        const [input] = h.openRequests.request.mock.calls[0];
+        const request = requests.request(input);
+        expect(h.resolveExecutionProfile).toHaveBeenCalledWith(
+          expect.objectContaining({ workspacePath: workspace }),
+        );
+        expect(await request.build({})).toMatchObject({
+          policy: { cwd: worktree },
+        });
+        expect(readPermission).toHaveBeenCalledWith(workspace);
+        await h.ports.release(id, 'tab-closed');
+        h.metadata.get.mockResolvedValue(
+          storedSession({
+            workingDirectory: workspace,
+            providerSessionExecution: {
+              ...storedSession().providerSessionExecution,
+              providerId: 'ptah-pi',
+              providerSession: { profile: 'pi' },
+            },
+            providerSessionThread: {
+              nativeSessionId: 'native-1',
+              processGeneration: 1,
+              piCwd: worktree,
+            },
+          }),
+        );
+        const resumed = await h.ports.prepare(
+          { workspaceId: workspace, projectPath: workspace },
+          id,
+        );
+        expect(resumed).toMatchObject({
+          seed: { workspacePath: workspace },
+          open: { piCwd: worktree },
+          resume: { nativeSessionId: 'native-1' },
+        });
+        await h.ports.acquire(
+          {
+            seed: resumed.seed,
+            open: resumed.open,
+            resume: { nativeSessionId: 'native-1', onFailure: 'error' },
+            sessionId: id,
+            approvals: h.approvals,
+          },
+          new AbortController().signal,
+        );
+        const [reopen] = h.openRequests.request.mock.calls[1];
+        expect(await requests.request(reopen).build({})).toMatchObject({
+          policy: { cwd: worktree },
+        });
+        await rm(worktree, { recursive: true });
+        await expect(
+          h.ports.prepare(
+            { workspaceId: workspace, projectPath: workspace },
+            id,
+          ),
+        ).rejects.toThrow(/working directory/);
+      } finally {
+        await rm(worktree, { recursive: true, force: true });
+      }
+    });
+
+    it('prepares a Pi chat with a verified policy while the listener is stopped', async () => {
+      const h = harness(undefined, {
+        capabilityResolver: {
+          resolve: async () => verified,
+        } as unknown as ICapabilityResolver,
+      });
+      h.resolveExecutionProfile.mockResolvedValue({
+        runtime: 'provider-session',
+        seed: { ...seed(), profile: 'pi', providerId: 'ptah-pi' },
+      });
+      const result = await h.ports.prepare({
+        projectPath: workspace,
+        mcpServerRunning: false,
+      });
+      expect(result.open).toMatchObject({
+        piToolProfile: 'coding',
+        ptahMcp: false,
+        userMcp: [],
+      });
+    });
 
     it('prepares the open options from the start config and carries them to the open request', async () => {
       const resolve = jest.fn(async () => verified);

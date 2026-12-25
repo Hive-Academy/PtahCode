@@ -299,7 +299,15 @@ export function getActiveProviderId(authEnv: AuthEnv): string | null {
   // Merged list — a session running through a user-defined entry must still
   // resolve back to its provider id, or the model-identity system prompt is
   // never injected for that session.
-  for (const provider of getAllAnthropicProviders()) {
+  const providers = getAllAnthropicProviders();
+  // Local servers share a host, so the exact address decides first.
+  const exact = providers.find(
+    (provider) =>
+      provider.baseUrl &&
+      provider.baseUrl.replace(/\/$/, '') === baseUrl.replace(/\/$/, ''),
+  );
+  if (exact) return exact.id;
+  for (const provider of providers) {
     if (!provider.baseUrl) continue;
     try {
       if (baseUrl.includes(new URL(provider.baseUrl).hostname)) {

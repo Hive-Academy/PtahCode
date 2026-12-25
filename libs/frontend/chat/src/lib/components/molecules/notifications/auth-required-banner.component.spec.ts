@@ -23,7 +23,10 @@ describe('AuthRequiredBannerComponent', () => {
     );
     fixture.componentRef.setInput('providerId', inputs.providerId ?? null);
     if (inputs.providerMismatch !== undefined) {
-      fixture.componentRef.setInput('providerMismatch', inputs.providerMismatch);
+      fixture.componentRef.setInput(
+        'providerMismatch',
+        inputs.providerMismatch,
+      );
     }
     if (inputs.carryOverProvider !== undefined) {
       fixture.componentRef.setInput(
@@ -64,7 +67,10 @@ describe('AuthRequiredBannerComponent', () => {
     expect(alert?.getAttribute('aria-label')).toBe('Provider mismatch');
     expect(alert?.textContent).toContain('Provider mismatch');
     expect(buttons(host).map((button) => button.textContent?.trim())).toEqual(
-      expect.arrayContaining(["Restore the session's provider", 'Start a new session']),
+      expect.arrayContaining([
+        "Restore the session's provider",
+        'Start a new session',
+      ]),
     );
   });
 
@@ -169,9 +175,7 @@ describe('AuthRequiredBannerComponent', () => {
 
     expect(classes?.contains('btn-primary')).toBe(false);
     expect(classes?.contains('btn-ghost')).toBe(false);
-    expect(carryOverButton(host)?.hasAttribute('data-ptah-button')).toBe(
-      true,
-    );
+    expect(carryOverButton(host)?.hasAttribute('data-ptah-button')).toBe(true);
   });
 
   it('colours its busy spinner itself so the disabled dimming does not hide it', () => {
@@ -197,9 +201,9 @@ describe('AuthRequiredBannerComponent', () => {
     expect(button?.disabled).toBe(true);
     expect(button?.getAttribute('aria-busy')).toBe('true');
     expect(button?.textContent?.trim()).toBe('Continue with Codex');
-    expect(
-      button?.querySelector('.loading')?.getAttribute('aria-hidden'),
-    ).toBe('true');
+    expect(button?.querySelector('.loading')?.getAttribute('aria-hidden')).toBe(
+      'true',
+    );
   });
 
   it('emits carryOver once per click and nothing else', () => {
@@ -276,7 +280,10 @@ describe('AuthRequiredBannerComponent', () => {
   });
 
   it('offers "Open Settings", not the CLI check, for the Gemini API key (D-12)', () => {
-    const host = render({ providerId: 'gemini-api', message: 'The saved Gemini API key was rejected.' });
+    const host = render({
+      providerId: 'gemini-api',
+      message: 'The saved Gemini API key was rejected.',
+    });
     expect(host.textContent).toContain('Antigravity (API)');
     const reauth = jest.fn();
     fixture.componentInstance.reauth.subscribe(reauth);
@@ -284,8 +291,20 @@ describe('AuthRequiredBannerComponent', () => {
     const labels = buttons(host).map((b) => b.textContent?.trim());
     expect(labels).toContain('Open Settings');
     expect(labels).not.toContain('Check again');
-    buttons(host).find((b) => b.textContent?.trim() === 'Open Settings')?.click();
+    buttons(host)
+      .find((b) => b.textContent?.trim() === 'Open Settings')
+      ?.click();
     expect(reauth).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers "Open Settings" for Pi, which has no CLI sign-in', () => {
+    const host = render({
+      providerId: 'ptah-pi',
+      message: 'The selected source has no key',
+    });
+    const labels = buttons(host).map((b) => b.textContent?.trim());
+    expect(labels).toContain('Open Settings');
+    expect(labels).not.toContain('Check again');
   });
 
   it('disables "Check again" while the check runs', () => {

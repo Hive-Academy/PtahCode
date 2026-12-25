@@ -121,12 +121,14 @@ const BACKGROUND_PIN_ROLES: ReadonlyMap<string, BackgroundRole> = new Map([
  *   `DecisionModelSelectionSchema` (TASK_2026_646_136a).
  * - `setup.provider` and `setup.model`: validated and saved together by
  *   `wizard:set-setup-model`.
+ * - `provider.ptah-pi.selection`: checked and saved by `provider:piSettings`.
  *
  * The keys of the real-profile browser policy are refused too
  * (`isBrowserPolicySettingKey`): `browserProfile:save` writes them.
  */
 const SETTINGS_SET_DENIED_KEYS: ReadonlySet<string> = new Set([
   'agentOrchestration.decisionModel',
+  'provider.ptah-pi.selection',
   ...SETUP_PAIR_KEYS,
 ]);
 
@@ -600,6 +602,12 @@ export class SettingsRpcHandlers {
               Object.keys(exportData.config).length > 0
             ) {
               for (const [key, value] of Object.entries(exportData.config)) {
+                if (key === 'provider.ptah-pi.selection') {
+                  importResult.errors.push(
+                    `config:${key}: Choose the model in Pi settings.`,
+                  );
+                  continue;
+                }
                 if (SETUP_PAIR_KEYS.has(key)) {
                   importResult.errors.push(
                     `config:${key}: Save the Setup provider and model together from their settings row.`,

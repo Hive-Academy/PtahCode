@@ -14,6 +14,7 @@ import {
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
+  RpcUserError,
   RpcHandler,
   TOKENS,
   ConfigManager,
@@ -556,9 +557,7 @@ export class ConfigRpcHandlers {
             ? async () => {
                 // The stored level goes first: the live rollback makes a child
                 // read it again, and it must not see the failed choice.
-                const restored = await Promise.allSettled([
-                  stored.restore?.(),
-                ]);
+                const restored = await Promise.allSettled([stored.restore?.()]);
                 const rolledBack = await Promise.allSettled([
                   previousLive === undefined
                     ? Promise.reject(
@@ -1145,6 +1144,11 @@ export class ConfigRpcHandlers {
         this.logger.info('Reasoning effort saved', { effort });
         return { effort };
       } catch (error) {
+        if (
+          error instanceof RpcUserError &&
+          error.errorCode === 'PROVIDER_SESSION_UNSUPPORTED_OPTION'
+        )
+          throw error;
         this.logger.error(
           'RPC: config:effort-set failed',
           error instanceof Error ? error : new Error(String(error)),

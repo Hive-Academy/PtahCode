@@ -115,6 +115,7 @@
     <!-- Header: hidden in Electron (global navbar provides all controls) -->
     <div
       class="navbar bg-surface-1 border-b border-surface-border min-h-[40px] px-2 gap-2"
+      [class.z-30]="notificationPanelOpen()"
       data-glass-surface="bar"
       [class.hidden]="isElectron"
     >

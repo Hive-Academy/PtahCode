@@ -315,6 +315,18 @@ describe('ElectronShellComponent compact branch & state split', () => {
     expect(el().querySelector('.electron-git-dock')).not.toBeNull();
   });
 
+  it('raises the compact top bar while the notification panel is open', async () => {
+    await mount(true);
+    const bar = fixture.debugElement.query(
+      (node) => node.name === 'ptah-compact-top-bar',
+    );
+
+    expect(bar.nativeElement.classList.contains('z-30')).toBe(false);
+    bar.triggerEventHandler('notificationPanelOpenChange', true);
+    fixture.detectChanges();
+    expect(bar.nativeElement.classList.contains('z-30')).toBe(true);
+  });
+
   // Glass mode puts an 8px flex gap between the in-flow children of the shell
   // root, so a host with no box of its own must leave the flow.
   it('adds no in-flow shell root child for the announcer and the drawer', async () => {

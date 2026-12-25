@@ -1,4 +1,3 @@
-import * as path from 'node:path';
 import { v4 as uuidv4, validate as isUuid } from 'uuid';
 import { injectable, inject } from 'tsyringe';
 import type {
@@ -55,21 +54,15 @@ import {
 } from './permission/ask-user-question.service';
 import { ExitPlanModeService } from './permission/exit-plan-mode.service';
 import type { PlanApprovedCallbackRegistry } from './helpers/plan-approved-callback-registry';
-import { evaluateUnattendedBash } from './permission/unattended-bash-policy';
+import {
+  decideLimitedToolCall,
+  isPlanChildAllowedTool,
+} from './permission/limited-tool-decision';
+import { isLimitedChildPolicy } from './permission/sdk-permission-mode';
 import {
   isLaneOwnPtahTool,
   isPlanLaneAllowedPtahTool,
 } from './permission/plan-lane-tool-policy';
-import {
-  isLimitedChildFreePtahTool,
-  isPlanChildHandoffTool,
-} from './permission/limited-child-ptah-tools';
-import {
-  checkLimitedChildPathArgs,
-  checkPhysicalWriteTarget,
-  isProtectedSettingsPath,
-  PROTECTED_SETTINGS_REFUSAL,
-} from './permission/limited-child-path-args';
 import {
   CRON_UNATTENDED_DENY_MESSAGE,
   isCronMutatingTool,
@@ -122,11 +115,6 @@ const PAUSED_SESSION_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   `${PTAH_MCP_TOOL_PREFIX}ptah_session_handoff_ack`,
   `${PTAH_MCP_TOOL_PREFIX}ptah_agent_report`,
 ]);
-
-/** Child sessions carry a parent routing id even while the parent tab is closed. */
-function isChildSessionPolicy(policy: UnattendedSessionPolicy): boolean {
-  return policy.parentRoutingId !== undefined || policy.limitedByChild === true;
-}
 
 /** Used when a paused disposition carries no notice. */
 const GENERIC_PAUSED_DENY =
@@ -456,6 +444,48 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
   getPendingCliAgentPermissions(): AgentPermissionRequest[] {
     return [...this.pendingCliAgentPermissions.values()].filter((request) =>
       this.pendingRequests.has(request.requestId),
+    );
+  }
+
+  askPiQuestion(
+    input: Record<string, unknown>,
+    toolUseId: string,
+    sessionId: SessionId,
+    signal: AbortSignal,
+    tabId: TabId,
+  ): Promise<PermissionResult> {
+    return this.askUserQuestion.handleAskUserQuestion(
+      input,
+      toolUseId,
+      sessionId,
+      signal,
+      tabId,
+      undefined,
+      undefined,
+      { requireUserAnswer: true },
+    );
+  }
+
+  askPiPlan(
+    input: Record<string, unknown>,
+    toolUseId: string,
+    sessionId: SessionId,
+    signal: AbortSignal,
+    tabId: TabId,
+  ): Promise<PermissionResult> {
+    if (!SessionId.validate(sessionId) || !TabId.validate(tabId)) {
+      return Promise.resolve({
+        behavior: 'deny' as const,
+        message: 'No active chat tab for this plan approval.',
+      });
+    }
+    return this.exitPlanMode.handleExitPlanMode(
+      input,
+      toolUseId,
+      sessionId,
+      signal,
+      tabId,
+      { broadcastPlanModeChange: false },
     );
   }
 
@@ -1241,20 +1271,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         interrupt: false,
       };
     }
-    const isChild = isChildSessionPolicy(policy);
+    const isChild = isLimitedChildPolicy(policy);
     // A child whose level cannot be read is limited, never unrestricted.
     const childLevel = isChild
       ? ((levelResolver ? levelResolver() : this._permissionLevel) ?? 'ask')
       : undefined;
     if (childLevel === 'plan') {
-      if (
-        SAFE_TOOLS.includes(toolName) ||
-        toolName === 'Task' ||
-        (isPlanLaneAllowedPtahTool(toolName) &&
-          !this.isGatewayTool(toolName)) ||
-        // The successor of a plan child keeps plan, so a handoff gives no more.
-        (isPlanChildHandoffTool(toolName) && !this.isGatewayTool(toolName))
-      ) {
+      if (isPlanChildAllowedTool(toolName, this.isGatewayTool(toolName))) {
         return allow;
       }
       return {
@@ -1295,60 +1318,26 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     const hostPtahTool =
       toolName.startsWith(PTAH_MCP_TOOL_PREFIX) &&
       !this.isGatewayTool(toolName);
-    // A free tool of a limited child stays free only while its path arguments
-    // point inside the child worktree. An omitted path defaults to that worktree.
-    const childPathCheck =
-      hostPtahTool && isChild && isLimitedChildFreePtahTool(toolName)
-        ? checkLimitedChildPathArgs(toolName, input, policy.writableRoot)
-        : undefined;
-    if (
-      SAFE_TOOLS.includes(toolName) ||
-      SUBAGENT_TOOLS.includes(toolName) ||
-      (hostPtahTool &&
-        (!isChild ||
-          (isLimitedChildFreePtahTool(toolName) && childPathCheck?.inside)))
-    ) {
+    const decision = decideLimitedToolCall(
+      policy,
+      toolName,
+      input,
+      hostPtahTool,
+    );
+    if (decision.allowed) {
       this.logger.debug(
         `[SdkPermissionHandler] Unattended policy allowed: ${toolName}`,
       );
       return allow;
     }
-
-    let outOfPolicyReason: string;
-    if (AUTO_EDIT_TOOLS.includes(toolName)) {
-      const target = this.checkUnattendedWriteTarget(
-        policy.writableRoot,
-        toolName,
-        input,
-        isChild,
-      );
-      if (target.inside) {
-        return allow;
-      }
-      outOfPolicyReason = target.reason;
-    } else if (toolName === 'Bash') {
-      const decision = evaluateUnattendedBash(
-        input?.['command'],
-        policy.bashAllowlist,
-      );
-      if (decision.allowed) {
-        return allow;
-      }
-      outOfPolicyReason =
-        decision.reason ??
-        'the command does not start with an allowlisted command';
-    } else if (childPathCheck && !childPathCheck.inside) {
-      outOfPolicyReason = childPathCheck.reason;
-    } else {
-      outOfPolicyReason = `the tool "${toolName}" is not covered by the unattended policy`;
-    }
+    const { reason: outOfPolicyReason, outsidePath } = decision;
 
     const policyDenyMessage =
       hostPtahTool && isChild
         ? formatHostPermissionDenial(
             toolName,
-            childPathCheck && !childPathCheck.inside
-              ? `this call needs approval because ${childPathCheck.reason}`
+            outsidePath
+              ? `this call needs approval because ${outOfPolicyReason}`
               : `this call needs approval because ${policy.parentRoutingId === undefined ? 'this lane runs for a child session at' : 'the child session runs at'} level ${childLevel} under its parent`,
             'Reads, status tools, ptah_agent_report, ptah_agent_spawn, ptah_task_create and ptah_task_update are available without approval when their path arguments stay inside the child worktree. To steer a lane, give it a complete brief at the start, read its result, and start a new lane or ask for approval. Do not retry. Report the blocker with ptah_agent_report and continue with other work.',
           )
@@ -1418,64 +1407,6 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       return undefined;
     }
     return TabId.safeParse(policy.parentRoutingId) ?? undefined;
-  }
-
-  /**
-   * Is the Write/Edit/NotebookEdit target inside `writableRoot`? The lexical
-   * result and the result after symbolic links are followed must both be
-   * inside. Any failure counts as "not inside".
-   */
-  private checkUnattendedWriteTarget(
-    writableRoot: string,
-    toolName: string,
-    input: Record<string, unknown>,
-    protectSettings = false,
-  ): { readonly inside: true } | { readonly inside: false; reason: string } {
-    const key = toolName === 'NotebookEdit' ? 'notebook_path' : 'file_path';
-    try {
-      const target = input?.[key];
-      if (typeof target !== 'string' || target.trim().length === 0) {
-        return { inside: false, reason: `the ${key} argument is missing` };
-      }
-      if (typeof writableRoot !== 'string' || writableRoot.trim() === '') {
-        return { inside: false, reason: 'no writable root is configured' };
-      }
-      const root = path.resolve(writableRoot);
-      const relative = path.relative(root, path.resolve(root, target));
-      const inside =
-        relative.length > 0 &&
-        relative !== '..' &&
-        !relative.startsWith(`..${path.sep}`) &&
-        !path.isAbsolute(relative);
-      if (!inside) {
-        return {
-          inside: false,
-          reason: `the target ${target} is outside the writable root`,
-        };
-      }
-      // A limited child never writes the files that hold permission rules,
-      // because the SDK reads them before it asks for approval. The check
-      // runs on the lexical path and on the real path after links.
-      if (protectSettings && isProtectedSettingsPath(relative)) {
-        return {
-          inside: false,
-          reason: `the target ${target} ${PROTECTED_SETTINGS_REFUSAL}`,
-        };
-      }
-      return checkPhysicalWriteTarget(
-        writableRoot,
-        // The raw target: a `..` segment must reach the check before it is collapsed.
-        target,
-        protectSettings,
-      );
-    } catch (error: unknown) {
-      return {
-        inside: false,
-        reason: `the target could not be checked (${
-          error instanceof Error ? error.message : String(error)
-        })`,
-      };
-    }
   }
 
   private buildUnattendedDenyMessage(
@@ -1632,7 +1563,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       description,
       timeoutAt,
       sessionId,
-      canAlwaysAllow: Boolean(sessionId),
+      canAlwaysAllow: Boolean(sessionId) && toolName !== 'ExitPlanMode',
       tabId,
       childLabel,
     };

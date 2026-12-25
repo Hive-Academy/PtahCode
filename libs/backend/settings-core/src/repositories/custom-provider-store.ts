@@ -30,6 +30,11 @@
  * dropped and reported through `CustomProviderLoadResult.dropped`; the rest of
  * the array still reaches the cache. Throwing here would take the entire
  * provider picker down because one line of JSON was mistyped by hand.
+ *
+ * Mutations write malformed entries, and entries whose id a built-in provider
+ * now reserves, back to disk unchanged: hiding them must not delete user data.
+ * Later duplicates of an id are not kept, because removing the first one would
+ * make the hidden duplicate live again.
  */
 
 import {
@@ -70,6 +75,12 @@ export interface CustomProviderLoadResult {
   readonly dropped: readonly RejectedCustomProviderEntry[];
 }
 
+/** A load result plus what only the write path needs. */
+interface CustomProviderReadResult extends CustomProviderLoadResult {
+  /** Raw hidden entries that every write must carry over. */
+  readonly preserved: readonly unknown[];
+}
+
 /**
  * Thrown for CALLER errors on a mutation (duplicate id, unknown id, reserved
  * id, bad charset). Distinct from the non-throwing read path: a mutation with
@@ -99,6 +110,11 @@ export class CustomProviderStore extends BaseSettingsRepository {
    * knows only the built-ins.
    */
   load(): CustomProviderLoadResult {
+    const { entries, dropped } = this.read();
+    return { entries, dropped };
+  }
+
+  private read(): CustomProviderReadResult {
     const raw = this.store.readGlobal<unknown>(CUSTOM_PROVIDER_ENTRIES_KEY);
     const dropped: RejectedCustomProviderEntry[] = [];
 
@@ -107,12 +123,15 @@ export class CustomProviderStore extends BaseSettingsRepository {
     // Per-element parse (not a whole-array parse) so ONE malformed entry does
     // not discard its valid siblings.
     const parsed: CustomProviderEntry[] = [];
+    const preserved: unknown[] = [];
     for (const candidate of candidates) {
       const result = CustomProviderEntrySchema.safeParse(candidate);
       if (result.success) {
         parsed.push(result.data);
+        if (isBuiltInProviderId(result.data.id)) preserved.push(candidate);
         continue;
       }
+      preserved.push(candidate);
       dropped.push({
         id: readCandidateId(candidate),
         reason: formatIssues(result.error.issues),
@@ -130,7 +149,7 @@ export class CustomProviderStore extends BaseSettingsRepository {
       );
     }
 
-    return { entries: accepted, dropped };
+    return { entries: accepted, dropped, preserved };
   }
 
   /**
@@ -160,7 +179,7 @@ export class CustomProviderStore extends BaseSettingsRepository {
       throw new CustomProviderStoreError(formatIssues(parsed.error.issues));
     }
 
-    const existing = this.list();
+    const { entries: existing, preserved } = this.read();
     this.assertIdAssignable(parsed.data.id, existing);
 
     const entry: CustomProviderEntry = {
@@ -168,7 +187,7 @@ export class CustomProviderStore extends BaseSettingsRepository {
       createdAt: new Date().toISOString(),
     };
 
-    await this.persist([...existing, entry]);
+    await this.persist([...existing, entry], preserved);
     return entry;
   }
 
@@ -185,7 +204,7 @@ export class CustomProviderStore extends BaseSettingsRepository {
     id: string,
     changes: CustomProviderEntryChanges,
   ): Promise<CustomProviderEntry> {
-    const existing = this.list();
+    const { entries: existing, preserved } = this.read();
     const current = existing.find((entry) => entry.id === id);
     if (!current) {
       throw new CustomProviderStoreError(
@@ -213,7 +232,7 @@ export class CustomProviderStore extends BaseSettingsRepository {
     const next = existing.map((entry) =>
       entry.id === id ? merged.data : entry,
     );
-    await this.persist(next);
+    await this.persist(next, preserved);
     return merged.data;
   }
 
@@ -227,24 +246,28 @@ export class CustomProviderStore extends BaseSettingsRepository {
    * @returns true when an entry was removed, false when the id was unknown.
    */
   async remove(id: string): Promise<boolean> {
-    const existing = this.list();
+    const { entries: existing, preserved } = this.read();
     const next = existing.filter((entry) => entry.id !== id);
     if (next.length === existing.length) {
       return false;
     }
-    await this.persist(next);
+    await this.persist(next, preserved);
     return true;
   }
 
   /**
    * Write the array and re-publish the cache in one step, so the in-memory
-   * registry can never lag the file.
+   * registry can never lag the file. `preserved` reaches the file only.
    */
   private async persist(
     entries: readonly CustomProviderEntry[],
+    preserved: readonly unknown[],
   ): Promise<void> {
     const validated = CustomProviderEntriesSchema.parse(entries);
-    await this.store.writeGlobal(CUSTOM_PROVIDER_ENTRIES_KEY, validated);
+    await this.store.writeGlobal(CUSTOM_PROVIDER_ENTRIES_KEY, [
+      ...validated,
+      ...preserved,
+    ]);
     const { rejected } = setCustomProviderEntries(validated);
     for (const entry of rejected) {
       this.logger?.warn(

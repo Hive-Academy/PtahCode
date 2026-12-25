@@ -42,6 +42,7 @@
  */
 
 import 'reflect-metadata';
+import { RpcUserError } from '@ptah-extension/vscode-core';
 import { SessionUnavailableError } from '@ptah-extension/agent-sdk';
 
 import type {
@@ -1264,7 +1265,9 @@ describe('ConfigRpcHandlers', () => {
           'gemini-4-neon',
           'gemini-4-hydrogen-low',
         ]);
-        expect(result.models[0].name).toBe('Default (chosen by Antigravity (subscription))');
+        expect(result.models[0].name).toBe(
+          'Default (chosen by Antigravity (subscription))',
+        );
         expect(
           result.models.filter((m) => m.isSelected).map((m) => m.id),
         ).toEqual(['gemini-4-hydrogen-low']);
@@ -2249,6 +2252,21 @@ describe('ConfigRpcHandlers', () => {
     ]);
   });
 
+  it('returns an unsupported effort refusal without saving or logging an app error', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    const refusal = new RpcUserError(
+      'Not available',
+      'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+    );
+    h.sdkAdapter.setSessionEffort.mockRejectedValue(refusal);
+    await expect(
+      call(h, 'config:effort-set', { effort: 'high', sessionId: 'live' }),
+    ).rejects.toThrow('Not available');
+    expect(h.reasoningSettings.effort.set).not.toHaveBeenCalled();
+    expect(h.logger.error).not.toHaveBeenCalled();
+    expect(h.sentry.captureException).not.toHaveBeenCalled();
+  });
   it('reports unknown live effort instead of restoring stale launch effort', async () => {
     const h = makeHarness();
     h.handlers.register();
@@ -2302,7 +2320,9 @@ describe('ConfigRpcHandlers', () => {
           .mockRejectedValueOnce(new Error('live rollback'));
         h.configManager.set.mockRejectedValueOnce(new Error('save failed'));
         await expect(toggle(h, 'live')).rejects.toThrow('save failed');
-        expect(h.sdkAdapter.restoreUserPermissionLevel).toHaveBeenCalledTimes(1);
+        expect(h.sdkAdapter.restoreUserPermissionLevel).toHaveBeenCalledTimes(
+          1,
+        );
       },
     );
 
@@ -2323,9 +2343,13 @@ describe('ConfigRpcHandlers', () => {
                   : reject(new Error('restore offline'));
             }),
         );
-        const pending = expect(toggle(h, 'live')).rejects.toThrow('save failed');
+        const pending = expect(toggle(h, 'live')).rejects.toThrow(
+          'save failed',
+        );
         for (let i = 0; i < 50; i++) await Promise.resolve();
-        expect(h.sdkAdapter.restoreUserPermissionLevel).toHaveBeenCalledTimes(1);
+        expect(h.sdkAdapter.restoreUserPermissionLevel).toHaveBeenCalledTimes(
+          1,
+        );
         expect(h.sdkAdapter.setSessionPermissionLevel.mock.calls).toEqual([
           ['live', 'yolo'],
         ]);
@@ -2342,7 +2366,9 @@ describe('ConfigRpcHandlers', () => {
     it('does not store the level of a stopped session whose record cannot be read', async () => {
       const h = makeHarness();
       h.handlers.register();
-      h.sdkAdapter.readUserPermissionLevel.mockRejectedValue(new Error('offline'));
+      h.sdkAdapter.readUserPermissionLevel.mockRejectedValue(
+        new Error('offline'),
+      );
       h.sdkAdapter.setSessionPermissionLevel.mockRejectedValueOnce(
         new SessionUnavailableError('stopped'),
       );
@@ -2357,7 +2383,9 @@ describe('ConfigRpcHandlers', () => {
     it('applies without storing when the earlier level cannot be read', async () => {
       const h = makeHarness();
       h.handlers.register();
-      h.sdkAdapter.readUserPermissionLevel.mockRejectedValue(new Error('offline'));
+      h.sdkAdapter.readUserPermissionLevel.mockRejectedValue(
+        new Error('offline'),
+      );
       await toggle(h, 'live');
       expect(h.sdkAdapter.setSessionPermissionLevel.mock.calls).toEqual([
         ['live', 'yolo', 'live-only'],

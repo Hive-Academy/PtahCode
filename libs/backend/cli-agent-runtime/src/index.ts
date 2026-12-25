@@ -7,8 +7,19 @@ export {
   limitedChildLaneRefusal,
 } from './lib/cli-agents/lane-mcp-token-rule';
 export { ptahMcpServerUrl } from './lib/cli-agents/cli-adapters/ptah-mcp-url';
-export { AgentSpawnEnvironment } from './lib/cli-agents/agent-spawn-environment.service';
-export { codexLaneSandboxMode, resolveCliLanePolicy } from './lib/cli-agents/cli-lane-policy-resolver';
+export {
+  AgentSpawnEnvironment,
+  PiLaneFolderError,
+} from './lib/cli-agents/agent-spawn-environment.service';
+export {
+  codexLaneSandboxMode,
+  resolveCliLanePolicy,
+} from './lib/cli-agents/cli-lane-policy-resolver';
+export type {
+  PiInstruction,
+  PiLaneCall,
+  PiLaneOptions,
+} from './lib/cli-agents/cli-lane-policy-resolver';
 export type { IAgentSpawnTrustedRoots } from './lib/cli-agents/agent-spawn-environment.service';
 export {
   classifyLaneFailureClass,
@@ -63,7 +74,12 @@ export {
   type PlanOwnerOrigin,
   type SelectedProviderDiscovery,
 } from './lib/cli-agents/limits/plan-limit-owner-discovery.service';
-export { CLI_AGENT_RUNTIME_TOKENS } from './lib/di/tokens';
+export {
+  CLI_AGENT_RUNTIME_TOKENS,
+  PI_CHILD_ERRORS,
+  PI_CHILD_SAVED_ONLY,
+  type PiChildConsentLookup,
+} from './lib/di/tokens';
 // The ACP spawn policy every lane uses; the provider-session main chat reuses
 // it so an `agy.cmd` shim spawns the same way on Windows.
 export {
@@ -185,11 +201,22 @@ export {
   type ParentSessionExistence,
 } from './lib/cli-agents/messaging/parent-session-purge.service';
 export type { AgentDeliveryReceiptEventSink } from './lib/cli-agents/messaging/agent-delivery-receipt-event-sink';
-export { LaneSpawnPolicyError, findBlockedLaneModel, type TrustedSpawnRouteFacts } from './lib/cli-agents/lane-spawn-policy';
-export { CodexRolloutUsageCollector, listCodexRolloutFiles, selectedCodexUsageRoots } from './lib/cli-agents/cli-adapters/codex/codex-rollout-usage.reader';
+export {
+  LaneSpawnPolicyError,
+  findBlockedLaneModel,
+  type TrustedSpawnRouteFacts,
+} from './lib/cli-agents/lane-spawn-policy';
+export {
+  CodexRolloutUsageCollector,
+  listCodexRolloutFiles,
+  selectedCodexUsageRoots,
+} from './lib/cli-agents/cli-adapters/codex/codex-rollout-usage.reader';
 export { listCodexFiles } from './lib/cli-agents/cli-adapters/codex/codex-rollout-file-source';
 
-export { antigravityModelPool, antigravityGroupPool } from './lib/cli-agents/limits/antigravity-pool';
+export {
+  antigravityModelPool,
+  antigravityGroupPool,
+} from './lib/cli-agents/limits/antigravity-pool';
 export * from './lib/background-run';
 // Guided CLI install and sign-in (TASK_2026_2421).
 export * from './lib/cli-setup';

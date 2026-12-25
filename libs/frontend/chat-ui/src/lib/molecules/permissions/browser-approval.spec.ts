@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { VSCodeService } from '@ptah-extension/core';
 import type { PermissionRequest } from '@ptah-extension/shared';
 import { approvalTextParts, needsFullApprovalText } from './browser-approval';
+import { BrowserApprovalDetailsComponent } from './browser-approval-details.component';
 import { PermissionRequestCardComponent } from './permission-request-card.component';
 
 describe('approvalTextParts', () => {
@@ -26,6 +29,17 @@ describe('approvalTextParts', () => {
       { text: 'x', marker: false },
       { text: label, marker: true },
       { text: 'y', marker: false },
+    ]);
+  });
+
+  it('keeps the carriage return of CRLF only when asked', () => {
+    expect(approvalTextParts('a\r\nb')).toEqual([
+      { text: 'a\nb', marker: false },
+    ]);
+    expect(approvalTextParts('a\r\nb', { keepCarriageReturn: true })).toEqual([
+      { text: 'a', marker: false },
+      { text: 'U+000D', marker: true },
+      { text: '\nb', marker: false },
     ]);
   });
 
@@ -146,5 +160,39 @@ describe('PermissionRequestCardComponent, browser request', () => {
     expect(root.querySelector('ptah-browser-approval-details')).toBeNull();
     expect(root.textContent).toContain(`${'y'.repeat(50)}...`);
     expect(root.querySelector('[role="alert"]')).not.toBeNull();
+  });
+
+  it('keeps max-h-60 by default on chat cards and swaps to the viewport-capped fill class when fillHeight is enabled', () => {
+    const chatRoot = render();
+    const chatPre = find(chatRoot, 'text');
+    expect(chatPre?.classList).toContain('max-h-60');
+    expect(chatPre?.classList).toContain('overflow-y-auto');
+    expect(chatPre?.classList).not.toContain('flex-1');
+    expect(chatPre?.classList).not.toContain('browser-approval-fill-body');
+
+    const detailsFixture = TestBed.createComponent(
+      BrowserApprovalDetailsComponent,
+    );
+    detailsFixture.componentRef.setInput('origin', 'https://example.test');
+    detailsFixture.componentRef.setInput('text', 'line\n'.repeat(30));
+    detailsFixture.componentRef.setInput('fillHeight', true);
+    detailsFixture.detectChanges();
+    const fillHost = detailsFixture.nativeElement as HTMLElement;
+    const fillPre = fillHost.querySelector(
+      '[data-testid="browser-approval-text"]',
+    ) as HTMLElement | null;
+    expect(fillHost.classList).toContain('flex');
+    expect(fillHost.classList).toContain('min-h-0');
+    expect(fillPre?.classList).not.toContain('max-h-60');
+    expect(fillPre?.classList).toContain('min-h-24');
+    expect(fillPre?.classList).toContain('flex-1');
+    expect(fillPre?.classList).toContain('browser-approval-fill-body');
+    expect(fillPre?.classList).toContain('overflow-y-auto');
+    const styles = readFileSync(
+      join(__dirname, 'browser-approval-details.component.ts'),
+      'utf8',
+    );
+    expect(styles).toContain('browser-approval-fill-body');
+    expect(styles).toContain('clamp(6rem, calc(100dvh - 37.75rem), 38dvh)');
   });
 });

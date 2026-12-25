@@ -242,6 +242,7 @@ import {
     >
       @if (breakpoints.isCompact()) {
         <ptah-compact-top-bar
+          [class.z-30]="notificationPanelOpen()"
           [attr.inert]="compactGitOpen() ? '' : null"
           [title]="compactTitle()"
           [subtitle]="compactSubtitle()"
@@ -262,6 +263,7 @@ import {
              the panels is the surface-0 root above. -->
         <div
           class="flex items-center h-10 px-3 bg-surface-1 border-b border-surface-border gap-2 flex-shrink-0"
+          [class.z-30]="notificationPanelOpen()"
           data-glass-surface="bar"
           [class.titlebar-drag]="isMac"
         >

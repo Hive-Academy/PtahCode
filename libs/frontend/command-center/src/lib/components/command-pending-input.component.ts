@@ -26,6 +26,20 @@ import {
     PtahInputDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'flex min-h-0 flex-col' },
+  styles: `
+    @media (max-height: 650px) {
+      .pending-card {
+        padding: 0.5rem 1rem;
+      }
+      .pending-mt-tight {
+        margin-top: 0.25rem;
+      }
+      .pending-actions-tight {
+        margin-top: 0.375rem;
+      }
+    }
+  `,
   template: `
     <p class="sr-only" aria-live="assertive" aria-atomic="true">
       {{ pending() ? 'Action required: ' + pending()!.title : '' }}
@@ -33,11 +47,11 @@ import {
     @if (pending(); as request) {
       <section
         style="--glass-glow-ink: var(--ptah-gold)"
-        class="glass-glow rounded-2xl border border-state-need bg-base-200 p-4 text-base-content shadow-lg"
+        class="pending-card glass-glow flex min-h-0 max-h-full flex-1 flex-col rounded-2xl border border-state-need bg-base-200 p-4 text-base-content shadow-lg"
         data-glass-surface="tile"
         aria-labelledby="pending-title"
       >
-        <div class="flex items-center gap-2 text-state-need">
+        <div class="flex shrink-0 items-center gap-2 text-state-need">
           <lucide-angular
             [img]="
               request.kind === 'approval' ? ShieldAlert : MessageCircleQuestion
@@ -50,19 +64,28 @@ import {
             Action required · {{ request.kind }}
           </p>
         </div>
-        <h2 id="pending-title" class="mt-2 font-semibold leading-snug">
+        <h2
+          id="pending-title"
+          class="pending-mt-tight mt-2 shrink-0 font-semibold leading-snug"
+        >
           {{ request.title }}
         </h2>
-        <p class="mt-1 text-xs text-base-content-muted">For this session</p>
+        <p
+          class="pending-mt-tight mt-1 shrink-0 text-xs text-base-content-muted"
+        >
+          For this session
+        </p>
         @if (request.needsFullText) {
           <ptah-browser-approval-details
-            class="mt-2"
+            class="pending-mt-tight mt-2 min-h-0 flex-1"
+            [fillHeight]="true"
             [origin]="request.browserOrigin"
             [text]="request.description"
           />
         } @else {
           <p
-            class="mt-2 max-h-[96px] overflow-y-auto whitespace-pre-wrap text-sm text-base-content-muted"
+            class="mt-2 min-h-12 max-h-[96px] shrink overflow-y-auto whitespace-pre-wrap text-sm text-base-content-muted"
+            data-testid="pending-description-scroll"
           >
             {{ request.description }}
           </p>
@@ -119,11 +142,20 @@ import {
             Send answer
           </button>
         } @else {
-          <p class="mt-2 text-xs">
+          <p class="pending-mt-tight mt-2 shrink-0 text-xs">
             Permission requires a click or keyboard activation. Voice cannot
             approve.
           </p>
-          <div class="mt-3 flex gap-2">
+          @if (request.requiresChatReview) {
+            <p
+              class="pending-mt-tight mt-2 shrink-0 text-sm"
+              data-testid="pending-chat-review"
+            >
+              To approve, open this session in chat and review the full tool
+              inputs on the permission card. You can deny the request here.
+            </p>
+          }
+          <div class="pending-actions-tight mt-3 flex shrink-0 flex-wrap gap-2">
             <button
               type="button"
               ptahButton
@@ -137,27 +169,44 @@ import {
             >
               Deny
             </button>
-            <button
-              type="button"
-              class="btn btn-warning min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-              [disabled]="
-                timedOut() ||
-                respondedIds().has(request.id) ||
-                inFlightIds().has(request.id)
-              "
-              (click)="respond(request.id, 'Approve')"
-            >
-              Approve
-            </button>
+            @if (request.requiresChatReview) {
+              <button
+                type="button"
+                ptahButton
+                variant="primary"
+                size="md"
+                class="min-h-11"
+                data-testid="pending-open-in-chat"
+                (click)="openInChat.emit()"
+              >
+                Open in chat
+              </button>
+            } @else {
+              <button
+                type="button"
+                class="btn btn-warning min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                [disabled]="
+                  timedOut() ||
+                  respondedIds().has(request.id) ||
+                  inFlightIds().has(request.id)
+                "
+                (click)="respond(request.id, 'Approve')"
+              >
+                Approve
+              </button>
+            }
           </div>
         }
         @if (rejectedId() === request.id) {
-          <p class="mt-3 text-sm text-error" role="status">
+          <p class="mt-3 shrink-0 text-sm text-error" role="status">
             That answer is not accepted here. Try another answer.
           </p>
         }
         @if (timedOut()) {
-          <p class="mt-3 text-sm font-semibold text-error" role="status">
+          <p
+            class="mt-3 shrink-0 text-sm font-semibold text-error"
+            role="status"
+          >
             Request timed out. No action was taken.
           </p>
         }
@@ -183,6 +232,7 @@ export class CommandPendingInputComponent {
   public readonly inFlightIds = signal<ReadonlySet<string>>(new Set());
   public readonly rejectedId = signal<string | null>(null);
   public readonly response = output<{ id: string; answer: string }>();
+  public readonly openInChat = output<void>();
 
   public constructor() {
     effect(() => {
@@ -206,6 +256,7 @@ export class CommandPendingInputComponent {
     if (
       this.timedOut() ||
       this.pending()?.id !== id ||
+      (answer === 'Approve' && this.pending()?.requiresChatReview) ||
       this.respondedIds().has(id) ||
       this.inFlightIds().has(id)
     )

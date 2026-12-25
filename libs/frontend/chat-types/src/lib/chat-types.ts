@@ -229,6 +229,26 @@ export function markStructuralChange(state: StreamingState): void {
   state.structuralRevision = (state.structuralRevision ?? 0) + 1;
 }
 
+/**
+ * The oldest event the cap may drop. A `message_start` stays while its message
+ * still has other events: the tree builder cannot show a message without it,
+ * so dropping it would hide an answer that is still streaming.
+ */
+function oldestEvictableKey(
+  state: StreamingState,
+  incoming: FlatStreamEventUnion,
+): string | undefined {
+  for (const [key, event] of state.events) {
+    if (
+      event.eventType !== 'message_start' ||
+      (event.messageId !== incoming.messageId &&
+        (state.eventsByMessage.get(event.messageId)?.length ?? 0) <= 1)
+    )
+      return key;
+  }
+  return state.events.keys().next().value;
+}
+
 export function setStreamingEventCapped(
   state: StreamingState,
   event: FlatStreamEventUnion,
@@ -254,7 +274,7 @@ export function setStreamingEventCapped(
   }
   const eventCap = state.eventCap ?? STREAMING_EVENT_CAP;
   if (state.events.size >= eventCap) {
-    const oldestKey = state.events.keys().next().value;
+    const oldestKey = oldestEvictableKey(state, event);
     if (oldestKey !== undefined) {
       const evicted = state.events.get(oldestKey);
       state.events.delete(oldestKey);

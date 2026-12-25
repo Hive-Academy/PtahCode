@@ -493,6 +493,10 @@ jobs:
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-onnx.js
 
+      - name: Verify packed Pi worker (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-pi.js
+
       # Prove the signed build passes Gatekeeper before it can be released:
       # valid Developer ID signature, accepted by spctl, notarization ticket
       # stapled to the .app.
@@ -554,6 +558,10 @@ jobs:
         if: runner.os == 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-onnx.js
 
+      - name: Verify packed Pi worker (win-unpacked)
+        if: runner.os == 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-pi.js
+
       # ---- Microsoft Store package (unsigned; every Windows run) -------------
       - name: Check Store tile assets
         if: runner.os == 'Windows'
@@ -567,7 +575,7 @@ jobs:
       # Packs the already-verified win-unpacked tree as an appx. NEVER sign it:
       # Microsoft re-signs after certification. Assumption: --prepackaged works
       # with the appx target. Fallback if it does not: drop --prepackaged (full
-      # repack from dist/apps/ptah-electron) and re-run the three verify-packed-*
+      # repack from dist/apps/ptah-electron) and re-run all verify-packed-*
       # scripts after it.
       - name: Package Microsoft Store MSIX (appx, unsigned, from win-unpacked)
         if: runner.os == 'Windows'

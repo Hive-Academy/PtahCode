@@ -80,4 +80,17 @@ describe('runCursorApiKeyMigration', () => {
       runCursorApiKeyMigration(rootContainer.createChildContainer()),
     ).resolves.toBeUndefined();
   });
+
+  it('reads the Unsloth key at startup so an earlier key gets its address', async () => {
+    const h = makeContainer();
+    const hasProviderKey = jest.fn(async () => false);
+    h.c.registerInstance(TOKENS.AUTH_SECRETS_SERVICE, {
+      hasProviderKey,
+      setProviderKey: jest.fn(),
+    });
+
+    await runCursorApiKeyMigration(h.c);
+
+    expect(hasProviderKey).toHaveBeenCalledWith('unsloth-studio');
+  });
 });

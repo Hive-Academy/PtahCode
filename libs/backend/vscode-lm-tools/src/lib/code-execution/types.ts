@@ -469,7 +469,12 @@ export interface AgentNamespace {
     action: 'retry' | 'cancel',
     confirmDuplicateRisk?: boolean,
   ) => Promise<
-    AgentMessageOutcome | import('@ptah-extension/shared').AgentDeliveryReceipt
+    | AgentMessageOutcome
+    | import('@ptah-extension/shared').AgentDeliveryReceipt
+    | {
+        status: 'pending' | 'delivered' | 'failed' | 'unknown';
+        reason?: string;
+      }
   >;
   /**
    * Acknowledge a message delivered to the calling lane. The lane is the one

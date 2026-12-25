@@ -329,6 +329,9 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   ]),
   // Session budget (TASK_2026_597 N7): ten keys spread from the shared table.
   ...Object.keys(SESSION_BUDGET_SETTINGS_DEFAULTS),
+  // Built-in Pi chat harness (TASK_2026_2549_3549). Unused until a
+  // model is saved here.
+  'provider.ptah-pi.selection',
 ]);
 
 /**
@@ -355,6 +358,8 @@ export const FILE_BASED_OBJECT_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   // Expects an array of rule objects; listing it here also keeps an invalid
   // plain-object value whole so the router can validate and report it.
   'agentOrchestration.routingRules',
+  // Source, connection, model and limits of new Pi chats.
+  'provider.ptah-pi.selection',
 ]);
 
 /**

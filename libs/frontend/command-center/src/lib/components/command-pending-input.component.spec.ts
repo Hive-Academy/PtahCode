@@ -222,4 +222,91 @@ describe('CommandPendingInputComponent', () => {
     buttonWithText(fixture.nativeElement, 'Approve').click();
     expect(response).toHaveBeenCalledWith({ id: 'q1', answer: 'Approve' });
   });
+
+  it('uses one scrollable text region for browser approvals and keeps actions outside it', () => {
+    const fixture = setup();
+    fixture.componentRef.setInput('pending', {
+      ...pending,
+      kind: 'approval',
+      title: 'ptah_browser_click permission',
+      description: 'Click button\n'.repeat(20),
+      needsFullText: true,
+      browserOrigin: 'https://example.test',
+    });
+    fixture.detectChanges();
+    const card = fixture.nativeElement.querySelector('section') as HTMLElement;
+    expect(
+      card.querySelector('[data-testid="pending-approval-scroll"]'),
+    ).toBeNull();
+    const details = card.querySelector(
+      'ptah-browser-approval-details',
+    ) as HTMLElement | null;
+    expect(details).not.toBeNull();
+    expect(details?.className).toContain('flex-1');
+    expect(details?.className).toContain('min-h-0');
+    const scrollers = card.querySelectorAll('.overflow-y-auto');
+    expect(scrollers).toHaveLength(1);
+    const textRegion = card.querySelector(
+      '[data-testid="browser-approval-text"]',
+    ) as HTMLElement | null;
+    expect(scrollers[0]).toBe(textRegion);
+    expect(textRegion?.className).toContain('flex-1');
+    expect(textRegion?.className).toContain('min-h-24');
+    expect(textRegion?.className).toContain('browser-approval-fill-body');
+    expect(textRegion?.className).not.toContain('max-h-60');
+    expect(textRegion?.contains(buttonWithText(card, 'Approve'))).toBe(false);
+    expect(textRegion?.contains(buttonWithText(card, 'Deny'))).toBe(false);
+    expect(card.className).toContain('min-h-0');
+    expect(card.className).toContain('max-h-full');
+    expect((fixture.nativeElement as HTMLElement).className).toContain(
+      'min-h-0',
+    );
+  });
+
+  it('gives the non-browser description a minimum height so it does not collapse', () => {
+    const fixture = setup();
+    fixture.componentRef.setInput('pending', {
+      ...pending,
+      kind: 'approval',
+      title: 'file permission',
+      description: 'write',
+      requiresChatReview: true,
+    });
+    fixture.detectChanges();
+    const desc = fixture.nativeElement.querySelector(
+      '[data-testid="pending-description-scroll"]',
+    ) as HTMLElement | null;
+    expect(desc?.className).toContain('min-h-12');
+    expect(desc?.className).toContain('overflow-y-auto');
+  });
+
+  it('offers Open in chat and Deny without Approve when requiresChatReview is set', () => {
+    const fixture = setup();
+    fixture.componentRef.setInput('pending', {
+      ...pending,
+      kind: 'approval',
+      title: 'file permission',
+      description: 'write',
+      requiresChatReview: true,
+    });
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(
+      root.querySelector('[data-testid="pending-chat-review"]'),
+    ).not.toBeNull();
+    expect(
+      Array.from(root.querySelectorAll('button'), (btn) =>
+        btn.textContent?.trim(),
+      ),
+    ).toEqual(['Deny', 'Open in chat']);
+    const opened = jest.fn();
+    const response = jest.fn();
+    fixture.componentInstance.openInChat.subscribe(opened);
+    fixture.componentInstance.response.subscribe(response);
+    buttonWithText(root, 'Open in chat').click();
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(response).not.toHaveBeenCalled();
+    fixture.componentInstance.respond('q1', 'Approve');
+    expect(response).not.toHaveBeenCalled();
+  });
 });
