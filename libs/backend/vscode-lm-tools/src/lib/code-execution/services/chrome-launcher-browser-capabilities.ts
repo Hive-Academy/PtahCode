@@ -38,6 +38,7 @@ import {
   launchProfileChrome,
   sameProfileLaunch,
 } from './chrome-profile-launch';
+import { NO_PRELOAD_PREFERENCES } from './chrome-preferences';
 import {
   FOCUSED_FIELD_PROBE_EXPRESSION,
   isCredentialField,
@@ -654,6 +655,7 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
       } else {
         this.chrome = await launchChrome({
           chromeFlags: this.sandboxChromeFlags(),
+          prefs: NO_PRELOAD_PREFERENCES,
           port: 0,
         });
       }

@@ -367,6 +367,9 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       };
       expect(launchArgs.chromeFlags).not.toContain('--headless');
       expect(launchArgs.chromeFlags).toContain('--window-size=1920,1080');
+      expect(launchArgs).toHaveProperty('prefs', {
+        net: { network_prediction_options: 2 },
+      });
       expect(cdp.Emulation.setDeviceMetricsOverride).toHaveBeenCalledWith(
         expect.objectContaining({ width: 1920, height: 1080 }),
       );
