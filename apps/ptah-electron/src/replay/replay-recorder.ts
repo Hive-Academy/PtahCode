@@ -6,6 +6,7 @@ import {
   GITHUB_SETUP_PREFIX,
   MESSAGE_TYPES,
   REMOTE_ACCESS_RPC_PREFIX,
+  SPACE_PREFIX,
   isDesktopOnlyMessageType,
 } from '@ptah-extension/shared';
 
@@ -13,6 +14,7 @@ export function isReplayExcludedRpc(method: string): boolean {
   return (
     method.startsWith(REMOTE_ACCESS_RPC_PREFIX) ||
     method.startsWith(GITHUB_SETUP_PREFIX) ||
+    method.startsWith(SPACE_PREFIX) ||
     method === 'agent:permissionResponse' ||
     method === 'embedder:key'
   );
@@ -464,7 +466,11 @@ export class ReplayRecorder {
   recordPush(message: unknown): void {
     this.runSafely(() => {
       const filtered = filterReplayPush(message);
-      if (!filtered || typeof filtered !== 'object' || Array.isArray(filtered)) {
+      if (
+        !filtered ||
+        typeof filtered !== 'object' ||
+        Array.isArray(filtered)
+      ) {
         return;
       }
       const msg = filtered as Record<string, unknown>;

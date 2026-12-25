@@ -36,6 +36,7 @@ import {
   RecentWorkspacesService,
   DisplayWindowRpcHandlers,
   GitWindowRpcHandlers,
+  SpaceRpcHandlers,
   ReviewRpcHandlers,
   RoutingEvidenceRpcHandlers,
   UsageRpcHandlers,
@@ -93,6 +94,7 @@ export const EXPECTED_RESOLVABLE = [
   RecentWorkspacesService,
   DisplayWindowRpcHandlers,
   GitWindowRpcHandlers,
+  SpaceRpcHandlers,
   ReviewRpcHandlers,
   RoutingEvidenceRpcHandlers,
   UsageRpcHandlers,
@@ -100,6 +102,7 @@ export const EXPECTED_RESOLVABLE = [
 
 /** Lib-owned tokens composed by Electron in addition to handler classes. */
 export const EXPECTED_RESOLVABLE_TOKENS = [
+  ['SPACE_HOST', PLATFORM_TOKENS.SPACE_HOST],
   ['BOTS_RPC_HANDLERS', BotsRpcHandlers],
   ['BOT_REPOSITORY', PERSISTENCE_TOKENS.BOT_REPOSITORY],
   ['BOT_APPLICATION', BOTS_TOKENS.APPLICATION],
