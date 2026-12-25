@@ -678,6 +678,8 @@ it('keeps the permission cause when a sign-out interrupts the refused add', asyn
     },
   };
   await service.enable();
+  // The published view shows the cause at once, not after the next monitor tick.
+  expect(service.getStatus().tailscale.state).toBe('permission-denied');
   await service.checkExposure();
   expect(service.getStatus().tailscale.state).toBe('permission-denied');
 });

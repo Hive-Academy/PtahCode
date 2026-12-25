@@ -268,6 +268,54 @@ it('keeps the record when a killed add leaves the port free, because it can stil
   expect((await mapping.apply(cli, request)).kind).toBe('exposure-unresolved');
   expect(current.ownership?.state).toBe('applying');
 });
+it('keeps the record of a timed-out add when a retry is refused, so a late completion can be removed', async () => {
+  const { mapping, request, cli, responses, current } = setup(
+    null,
+    free,
+    free,
+    free,
+    free,
+    free,
+    free,
+    owned,
+    free,
+  );
+  responses.add = async () => timeout;
+  expect((await mapping.apply(cli, request)).kind).toBe('exposure-unresolved');
+  expect(current.ownership?.state).toBe('applying');
+  responses.add = async () => ({
+    exitCode: 1,
+    stdout: '',
+    stderr: 'sending serve config: Access denied: serve config denied',
+  });
+  expect(await mapping.apply(cli, request)).toMatchObject({
+    kind: 'exposure-unresolved',
+    diagnostic: { state: 'permission-denied' },
+  });
+  expect(current.ownership).toMatchObject({ state: 'applying', dnsName });
+  // The first add completes late. Disable still finds a record to remove.
+  expect(await mapping.remove(cli, 'bound')).toMatchObject({
+    kind: 'removed',
+  });
+  expect(current.ownership).toBeNull();
+});
+it('clears an applied record when its mapping is gone and a retry is refused', async () => {
+  const { mapping, request, cli, responses, current } = setup(
+    record,
+    free,
+    free,
+  );
+  responses.add = async () => ({
+    exitCode: 1,
+    stdout: '',
+    stderr: 'sending serve config: Access denied: serve config denied',
+  });
+  expect(await mapping.apply(cli, request)).toMatchObject({
+    kind: 'local-only',
+    diagnostic: { state: 'permission-denied' },
+  });
+  expect(current.ownership).toBeNull();
+});
 it('keeps the record after command failure, remaining handler or unreadable verification', async () => {
   for (const reason of ['command-failed', 'handler-remains', null]) {
     const { mapping, cli, responses, current } = setup(

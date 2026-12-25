@@ -424,8 +424,11 @@ export class ExposureController {
       return 'not-exclusive';
     }
     // A sign-out during the add changes the generation, not the cause.
-    if (this.bound && sameListener(listener, this.listener))
+    if (this.bound && sameListener(listener, this.listener)) {
       this.addDenied = result.diagnostic?.state === 'permission-denied';
+      if (this.addDenied && result.diagnostic)
+        Object.assign(this.ctx.view.tailscale, result.diagnostic);
+    }
     if (!isCurrent()) return 'revocation-pending';
     if (result.diagnostic && result.diagnostic.state !== 'ready')
       Object.assign(this.ctx.view.tailscale, result.diagnostic);

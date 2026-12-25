@@ -22,3 +22,8 @@ A second defect hid the same step: the one-minute check replaced
 - No renderer template or style changed, so no visual check is necessary.
 - The coordinator made the edit. A lane from another model family reviews it.
 - The router replaced the pinned other-family lane with a Claude lane (`pin-not-user-named`). Review family: same family, weaker evidence.
+- A refused add clears the record only when no record existed before the add. A refused
+  retry of an earlier add that timed out keeps the record: the earlier add can still
+  complete, and the record is the only way to remove its mapping.
+- After a sign-out during a refused add, the permission cause is published at once
+  (`ExposureController.activate`), not after the next monitor check.

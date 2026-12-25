@@ -189,7 +189,11 @@ export class ServeMapping {
       // Only a command that exited with an error is a refused add. A killed
       // command can still take effect, and an empty status alone does not prove
       // that a mapping is gone: Tailscale reports none while no tailnet is loaded.
+      // A refused retry must not clear the record of an earlier add that is still
+      // applying: that add can still complete, and the record is the only way to
+      // remove its mapping. An applied record has completed, so nothing is late.
       const refused =
+        previous?.state !== 'applying' &&
         !result.failure &&
         result.exitCode !== 0 &&
         diagnostic.state === 'permission-denied' &&
