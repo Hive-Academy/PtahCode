@@ -23,6 +23,7 @@
  *   - 'jpeg-js' / 'gifenc'       → mocked transitively (screen-recorder.service import)
  *   - 'fs' / 'fs.promises'       → screen-recorder transitive dep
  *   - dns.promises.lookup        → public address, no spec may reach a resolver
+ *   - host-resolver-process      → the guard's lookups use dns.promises.lookup
  */
 
 import 'reflect-metadata';
@@ -50,6 +51,16 @@ jest.mock('chrome-launcher', () => ({
 jest.mock('chrome-remote-interface', () => ({
   __esModule: true,
   default: jest.fn(),
+}));
+
+// The guard's lookups go to the spied dns.promises.lookup, not to a helper
+// process.
+jest.mock('../namespace-builders/host-resolver-process', () => ({
+  resolverProcessLookup: (host: string, options: { all: true }) =>
+    jest.requireActual<typeof import('node:dns')>('node:dns').promises.lookup(
+      host,
+      options,
+    ),
 }));
 
 // Transitive deps pulled in by screen-recorder.service import.

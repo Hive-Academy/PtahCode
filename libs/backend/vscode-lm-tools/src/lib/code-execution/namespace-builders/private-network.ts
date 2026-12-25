@@ -109,10 +109,6 @@ export interface CachedLookupOptions {
   readonly failureTtlMs?: number;
   /** Most names kept. The oldest entry goes first. */
   readonly maxEntries?: number;
-  /** Most lookups that run at the same time. Others wait in a queue. */
-  readonly maxConcurrent?: number;
-  /** Most lookups that wait. A lookup above this limit fails at once. */
-  readonly maxQueued?: number;
   readonly lookup?: HostLookup;
   readonly now?: () => number;
 }
@@ -129,8 +125,9 @@ interface CachedAnswer {
  * lookup that is in progress. Callers that use it with {@link urlBlockedReason}
  * still decide on the current allowLocalhost value, because only addresses are
  * kept. Each answer fails after the lookup timeout, also for callers that
- * joined late. Few lookups run at the same time, so system name resolution
- * keeps capacity for other work.
+ * joined late. A slow name does not delay other names; give a `lookup` that
+ * does not run in Ptah's thread pool (see host-resolver-process.ts) to keep
+ * that pool free.
  */
 export function createCachedLookup(
   options: CachedLookupOptions = {},
@@ -142,41 +139,7 @@ export function createCachedLookup(
     now = Date.now,
   } = options;
   const maxEntries = Math.max(1, options.maxEntries ?? 256);
-  const maxConcurrent = Math.max(1, options.maxConcurrent ?? 2);
-  const maxQueued = Math.max(0, options.maxQueued ?? 64);
   const answers = new Map<string, CachedAnswer>();
-  let running = 0;
-  const queue: Array<() => void> = [];
-
-  const limitedLookup = (
-    host: string,
-    lookupOptions: { all: true },
-    deadline: number,
-  ): Promise<Addresses> =>
-    new Promise<Addresses>((resolve, reject) => {
-      const start = (): void => {
-        if (now() >= deadline) {
-          reject(new Error('DNS lookup timed out'));
-          queue.shift()?.();
-          return;
-        }
-        running++;
-        Promise.resolve()
-          .then(() => lookup(host, lookupOptions))
-          .then(resolve, reject)
-          .finally(() => {
-            running--;
-            queue.shift()?.();
-          });
-      };
-      if (running < maxConcurrent) {
-        start();
-      } else if (queue.length < maxQueued) {
-        queue.push(start);
-      } else {
-        reject(new Error('Too many DNS lookups are waiting.'));
-      }
-    });
 
   return (hostname, lookupOptions) => {
     const host = normalizeHost(hostname);
@@ -203,7 +166,7 @@ export function createCachedLookup(
     });
     const answer: CachedAnswer = {
       addresses: Promise.race([
-        limitedLookup(host, lookupOptions, deadline),
+        Promise.resolve().then(() => lookup(host, lookupOptions)),
         timeout,
       ]).finally(() => clearTimeout(timer)),
       expiresAt: deadline,

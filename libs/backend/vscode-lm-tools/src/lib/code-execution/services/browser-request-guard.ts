@@ -16,6 +16,7 @@
 
 import type { BrowserProfileLaunch } from '../namespace-builders/browser-namespace.builder';
 import { readContainedWorkspaceFile } from '../namespace-builders/browser-file-url';
+import { resolverProcessLookup } from '../namespace-builders/host-resolver-process';
 import {
   createCachedLookup,
   type HostLookup,
@@ -198,8 +199,12 @@ export class BrowserRequestGuard {
   /**
    * Addresses of recent hosts, so a page with many requests to one host needs
    * one lookup. Only addresses are kept: allowLocalhost is read per request.
+   * The lookups run in a helper process, so a slow name cannot hold threads
+   * of Ptah's own pool.
    */
-  private readonly hostLookup: HostLookup = createCachedLookup();
+  private readonly hostLookup: HostLookup = createCachedLookup({
+    lookup: resolverProcessLookup,
+  });
 
   constructor(
     /** Connection to the agent's tab. */

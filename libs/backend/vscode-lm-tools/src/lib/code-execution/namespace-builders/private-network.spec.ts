@@ -286,6 +286,57 @@ describe('createCachedLookup', () => {
     expect(lookup).toHaveBeenCalledTimes(4);
   });
 
+  it.each([2, 4])(
+    'resolves 60 healthy names while %i names hang',
+    async (hanging) => {
+      jest.useFakeTimers();
+      try {
+        const lookup = jest.fn<ReturnType<HostLookup>, Parameters<HostLookup>>(
+          (host) =>
+            host.startsWith('dead')
+              ? new Promise(() => undefined)
+              : new Promise((resolve) =>
+                  setTimeout(() => resolve([{ address: '93.184.216.34' }]), 75),
+                ),
+        );
+        const cached = createCachedLookup({ lookup });
+        for (let index = 0; index < hanging; index++) {
+          cached(`dead${index}.example`, ALL).catch(() => undefined);
+        }
+        const healthy = Array.from({ length: 60 }, (_, index) =>
+          cached(`h${index}.example`, ALL),
+        );
+        const settled = Promise.allSettled(healthy);
+        await jest.advanceTimersByTimeAsync(1_000);
+        const results = await settled;
+        expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(60);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it('resolves 100 names requested at the same time', async () => {
+    jest.useFakeTimers();
+    try {
+      const lookup = jest.fn<ReturnType<HostLookup>, Parameters<HostLookup>>(
+        () =>
+          new Promise((resolve) =>
+            setTimeout(() => resolve([{ address: '93.184.216.34' }]), 75),
+          ),
+      );
+      const cached = createCachedLookup({ lookup });
+      const settled = Promise.allSettled(
+        Array.from({ length: 100 }, (_, index) => cached(`n${index}.example`, ALL)),
+      );
+      await jest.advanceTimersByTimeAsync(1_000);
+      const results = await settled;
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(100);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('keys answers by the normalized name', async () => {
     const lookup = lookupOf('93.184.216.34');
     const cached = createCachedLookup({ lookup, now });
@@ -307,35 +358,6 @@ describe('createCachedLookup', () => {
     time += 1_000;
     await cached('empty.example', ALL);
     expect(lookup).toHaveBeenCalledTimes(2);
-  });
-
-  it('runs at most maxConcurrent lookups and fails above the queue limit', async () => {
-    const pending: Array<() => void> = [];
-    const lookup = jest.fn<ReturnType<HostLookup>, Parameters<HostLookup>>(
-      () =>
-        new Promise((resolve) => {
-          pending.push(() => resolve([{ address: '93.184.216.34' }]));
-        }),
-    );
-    const cached = createCachedLookup({
-      lookup,
-      now,
-      maxConcurrent: 2,
-      maxQueued: 1,
-    });
-    const a = cached('a.example', ALL);
-    const b = cached('b.example', ALL);
-    const c = cached('c.example', ALL);
-    await expect(cached('d.example', ALL)).rejects.toThrow(/Too many/);
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(lookup).toHaveBeenCalledTimes(2);
-    pending[0]();
-    await a;
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(lookup).toHaveBeenCalledTimes(3);
-    pending[1]();
-    pending[2]();
-    await expect(Promise.all([b, c])).resolves.toHaveLength(2);
   });
 
   it('fails a caller that joined late at the deadline of the first lookup', async () => {
