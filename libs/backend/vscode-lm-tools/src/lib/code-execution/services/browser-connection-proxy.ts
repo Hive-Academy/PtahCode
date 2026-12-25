@@ -156,6 +156,10 @@ function parseAuthority(authority: string): Target | undefined {
  * of an address of this computer matches too.
  */
 function isThisComputer(address: string): boolean {
+  // Includes the NAT64 and IPv4-compatible forms, which the list does not map.
+  if (classifyHost(address) === 'loopback') {
+    return true;
+  }
   const own = new net.BlockList();
   own.addSubnet('0.0.0.0', 8);
   own.addSubnet('127.0.0.0', 8);

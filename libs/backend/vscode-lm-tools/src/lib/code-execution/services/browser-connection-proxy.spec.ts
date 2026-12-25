@@ -224,6 +224,7 @@ describe('browser connection proxy', () => {
       '[::ffff:0.0.0.0]',
       '[0:0:0:0:0:0:0:1]',
       '[0:0:0:0:0:0:0:0]',
+      '[64:ff9b::127.0.0.1]',
       ...interfaceAddresses,
     ]) {
       await expect(tunnel(proxy, `${host}:${targetPort}`)).resolves.toContain(
