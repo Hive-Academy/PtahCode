@@ -249,9 +249,7 @@ export async function* streamProviderSessionTurn(
       session.turnId = turnId;
     } catch (error) {
       const failure =
-        session.prepared.seed.profile === 'pi' && error instanceof RpcUserError
-          ? error
-          : deps.failure(error, 'prompt');
+        error instanceof RpcUserError ? error : deps.failure(error, 'prompt');
       // The acquire used the sending tab. A refused send does not move the chat.
       if (input.tabId && input.tabId !== session.tabId)
         deps.restoreTab(session);
