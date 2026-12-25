@@ -8,15 +8,11 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  buildSpaceCsp,
-  classifySpaceServer,
-} from '@ptah-extension/shared/mcp-apps-contracts';
+import type { SpaceCspInput } from '@ptah-extension/shared/mcp-apps-contracts';
 import {
   SPACE_APP_MIME_TYPE,
   type SpaceDocumentSource,
 } from './space-document-source';
-import { isPublicSuffixHost } from './space-public-suffix';
 
 export function createSpaceFixtureSource(
   directory: string,
@@ -34,17 +30,13 @@ export function createSpaceFixtureSource(
       if (!isOpen(host, spaceKey)) return null;
       const meta = JSON.parse(
         readFileSync(file(host, spaceKey, 'json'), 'utf8'),
-      ) as { serverUrl: string; csp?: Record<string, unknown> };
-      const serverClass = classifySpaceServer(meta.serverUrl);
-      if (!serverClass) return null;
+      ) as { serverUrl: string; csp?: SpaceCspInput };
       served.add(`${host}.${spaceKey}`);
       return {
         body: readFileSync(file(host, spaceKey, 'html')),
         mimeType: SPACE_APP_MIME_TYPE,
-        contentSecurityPolicy: buildSpaceCsp(meta.csp, {
-          serverClass,
-          isPublicSuffix: isPublicSuffixHost,
-        }).header,
+        serverUrl: meta.serverUrl,
+        csp: meta.csp,
       };
     },
     notifyTeardown(host, spaceKey) {

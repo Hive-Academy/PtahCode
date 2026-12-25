@@ -5,6 +5,8 @@
  */
 import { session, type CustomScheme } from 'electron';
 import {
+  buildSpaceCsp,
+  classifySpaceServer,
   parseSpaceDocumentUrl,
   SPACE_PROTOCOL_SCHEME,
 } from '@ptah-extension/shared/mcp-apps-contracts';
@@ -12,6 +14,7 @@ import {
   SPACE_APP_MIME_TYPE,
   type SpaceDocumentSource,
 } from './space-document-source';
+import { isPublicSuffixHost } from './space-public-suffix';
 
 export const SPACE_DOCUMENT_MAX_BYTES = 5 * 1024 * 1024;
 
@@ -31,9 +34,6 @@ export const SPACE_SCHEME_PRIVILEGES: CustomScheme = {
   },
 };
 
-/** Every header of `buildSpaceCsp` starts with the closed default. */
-const CSP_CLOSED_DEFAULT = "default-src 'none'";
-
 const notFound = (): Response => new Response(null, { status: 404 });
 
 export function createSpaceHandler(
@@ -47,10 +47,18 @@ export function createSpaceHandler(
       if (
         !document ||
         document.mimeType !== SPACE_APP_MIME_TYPE ||
-        !document.contentSecurityPolicy.startsWith(CSP_CLOSED_DEFAULT) ||
         document.body.byteLength > SPACE_DOCUMENT_MAX_BYTES
       ) {
         return notFound();
+      }
+      const serverClass = classifySpaceServer(document.serverUrl);
+      if (!serverClass) return notFound();
+      const csp = buildSpaceCsp(document.csp, {
+        serverClass,
+        isPublicSuffix: isPublicSuffixHost,
+      });
+      for (const { list, value, reason } of csp.rejected) {
+        console.warn(`[Spaces] CSP ${list} dropped "${value}": ${reason}`);
       }
       return new Response(Uint8Array.from(document.body), {
         status: 200,
@@ -58,7 +66,7 @@ export function createSpaceHandler(
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': document.contentSecurityPolicy,
+          'Content-Security-Policy': csp.header,
         },
       });
     } catch {

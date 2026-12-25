@@ -99,12 +99,13 @@ export function createSpaceFrameGuard(
 
       const frame = event.frame;
       const initiator = event.initiator;
-      const holder = frame
-        ? (mounted.get(frame.frameTreeNodeId) ??
-          (isSpaceUrl(frame.url)
-            ? track(frame.frameTreeNodeId, frame.url)
-            : undefined))
-        : undefined;
+      // Without the frame the guard cannot tell what it holds.
+      if (!frame) return 'deny';
+      const holder =
+        mounted.get(frame.frameTreeNodeId) ??
+        (isSpaceUrl(frame.url)
+          ? track(frame.frameTreeNodeId, frame.url)
+          : undefined);
       if (holder) {
         tearDown(holder);
         return 'deny';
@@ -119,7 +120,6 @@ export function createSpaceFrameGuard(
       const shell = contents.mainFrame.frameTreeNodeId;
       const target = parseSpaceDocumentUrl(event.url);
       return target &&
-        frame &&
         initiator?.frameTreeNodeId === shell &&
         frame.parent?.frameTreeNodeId === shell &&
         EMPTY_FRAME_URLS.has(frame.url) &&

@@ -84,6 +84,17 @@ describe('Space frame guard', () => {
     expect(navigate('ptah-artifact://x/index.html', frame(2))).toBe('pass');
   });
 
+  it('denies a child frame navigation with no frame', () => {
+    expect(
+      guard.decide({
+        url: 'blob:file:///1',
+        isMainFrame: false,
+        frame: null,
+        initiator: null,
+      } as never),
+    ).toBe('deny');
+  });
+
   it('denies a mount with no open document', () => {
     open = false;
     expect(navigate(SPACE_URL, frame(2))).toBe('deny');

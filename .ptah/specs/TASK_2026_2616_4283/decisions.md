@@ -31,3 +31,4 @@
 | 27 | Electron accepts one `registerSchemesAsPrivileged` call, so `main.ts` registers both custom schemes in one call. | Electron API. | Evidence |
 | 28 | Removal of stored data uses `session.clearStorageData({ origin })`. `session.clearData({ origins })` left `localStorage` and IndexedDB of a `ptah-space:` origin in place. This replaces `clearData` in plan 3.3b and R3. | Temporary e2e experiment; `space-containment.spec.ts`. | Evidence |
 | 29 | Cookies are kept only for the top frame of an app window (not only the shell main frame), so the other app windows do not change. Child frames and requests with no frame lose them. | Plan 3.3b. | Coordinator |
+| 30 | The `ptah-space:` handler builds the CSP from the server URL and `_meta.ui.csp`; a document source cannot give a header. The WebRTC probe of plan 3.3a is not a committed test; the coordinator runs it privately. | B3 security review. | Coordinator |

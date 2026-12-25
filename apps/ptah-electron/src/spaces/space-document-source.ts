@@ -6,13 +6,17 @@
  * open, so the scheme answers 404 and the guard refuses every mount.
  */
 
+import type { SpaceCspInput } from '@ptah-extension/shared/mcp-apps-contracts';
+
 export const SPACE_APP_MIME_TYPE = 'text/html;profile=mcp-app';
 
 export interface SpaceDocument {
   readonly body: Uint8Array;
   readonly mimeType: string;
-  /** The header value that `buildSpaceCsp` returned for this document. */
-  readonly contentSecurityPolicy: string;
+  /** The URL of the app server. It sets which hosts the CSP may name. */
+  readonly serverUrl: string;
+  /** `_meta.ui.csp` as the server sent it. The handler builds the header. */
+  readonly csp: SpaceCspInput | undefined;
 }
 
 export interface SpaceDocumentSource {

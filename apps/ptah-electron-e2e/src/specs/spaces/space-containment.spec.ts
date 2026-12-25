@@ -400,6 +400,16 @@ test('sends and stores no cookie for a frame request', async () => {
       window.destroy();
     }, `${origin}/control`);
     expect(received[0]).toContain('from-shell=1');
+    // Control: Chromium does keep the cookie that the frame response sets.
+    const jar = () =>
+      app.evaluate(
+        async ({ session }, url) =>
+          (await session.defaultSession.cookies.get({ url })).map(
+            (c) => c.name,
+          ),
+        origin,
+      );
+    expect((await jar()).sort()).toEqual(['from-frame', 'from-shell']);
     await app.evaluate(async ({ session }, url) => {
       await session.defaultSession.cookies.remove(url, 'from-frame');
     }, origin);
@@ -416,12 +426,7 @@ test('sends and stores no cookie for a frame request', async () => {
 
     expect(body).toBe('ok');
     expect(received).toEqual([undefined]);
-    const names = await app.evaluate(
-      async ({ session }, url) =>
-        (await session.defaultSession.cookies.get({ url })).map((c) => c.name),
-      origin,
-    );
-    expect(names).toEqual(['from-shell']);
+    expect(await jar()).toEqual(['from-shell']);
   } finally {
     server.close();
   }

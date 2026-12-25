@@ -3,6 +3,7 @@ import {
   SPACE_DOCUMENT_MAX_BYTES,
   SPACE_SCHEME_PRIVILEGES,
 } from './space-protocol';
+import { buildSpaceCsp } from '@ptah-extension/shared/mcp-apps-contracts';
 import {
   SPACE_APP_MIME_TYPE,
   type SpaceDocument,
@@ -33,7 +34,8 @@ function sourceOf(document: SpaceDocument | null): SpaceDocumentSource & {
 const document: SpaceDocument = {
   body: new TextEncoder().encode('<p>app</p>'),
   mimeType: SPACE_APP_MIME_TYPE,
-  contentSecurityPolicy: "default-src 'none'",
+  serverUrl: 'https://app.example.com/mcp',
+  csp: { connectDomains: ['https://api.example.com', 'https:'] },
 };
 
 describe('ptah-space protocol handler', () => {
@@ -45,7 +47,10 @@ describe('ptah-space protocol handler', () => {
     expect(await response.text()).toBe('<p>app</p>');
     expect(Object.fromEntries(response.headers)).toEqual({
       'cache-control': 'no-store',
-      'content-security-policy': "default-src 'none'",
+      'content-security-policy': buildSpaceCsp(document.csp, {
+        serverClass: 'public',
+        isPublicSuffix: () => false,
+      }).header,
       'content-type': 'text/html; charset=utf-8',
       'x-content-type-options': 'nosniff',
     });
@@ -85,11 +90,7 @@ describe('ptah-space protocol handler', () => {
       'a document over the size limit',
       { ...document, body: new Uint8Array(SPACE_DOCUMENT_MAX_BYTES + 1) },
     ],
-    ['no CSP', { ...document, contentSecurityPolicy: '' }],
-    [
-      'a CSP without the closed default',
-      { ...document, contentSecurityPolicy: 'default-src *' },
-    ],
+    ['a server URL that is not a web URL', { ...document, serverUrl: 'x:y' }],
   ])('answers 404 for %s', async (_name, value) => {
     const response = await createSpaceHandler(sourceOf(value))(
       new Request(URL_OK),
