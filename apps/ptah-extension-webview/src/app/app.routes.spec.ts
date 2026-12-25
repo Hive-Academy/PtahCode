@@ -25,14 +25,42 @@ describe('Electron shell layout boundary', () => {
       ),
       'utf-8',
     );
-    const rowClasses = source.match(
-      /<!-- 3-Panel Content Area -->\s*<div class="([^"]+)"/,
+    const rowTag = source.match(
+      /<!-- 3-Panel Content Area -->\s*(<div\b(?:[^>"']|"[^"]*"|'[^']*')*>)/,
     )?.[1];
-    const hostClasses = source.match(
-      /data-test="configuration-surface-host"[\s\S]*?class="([^"]+)"/,
-    )?.[1];
-    expect(rowClasses?.split(' ')).toContain('min-h-0');
-    expect(hostClasses?.split(' ')).toContain('min-h-0');
+    const hostTag = source.match(
+      /<div\b(?:[^>"']|"[^"]*"|'[^']*')*\sdata-test="configuration-surface-host"(?:[^>"']|"[^"]*"|'[^']*')*>/,
+    )?.[0];
+    const rowClasses = rowTag
+      ?.match(/\sclass="([^"]+)"/)?.[1]
+      ?.trim()
+      .split(/\s+/);
+    const hostClasses = hostTag
+      ?.match(/\sclass="([^"]+)"/)?.[1]
+      ?.trim()
+      .split(/\s+/);
+
+    expect(rowClasses).toBeDefined();
+    for (const cls of [
+      'electron-shell-body',
+      'flex',
+      'flex-1',
+      'min-h-0',
+      'overflow-hidden',
+    ]) {
+      expect(rowClasses).toContain(cls);
+    }
+
+    expect(hostClasses).toBeDefined();
+    for (const cls of [
+      'flex-1',
+      'min-h-0',
+      'min-w-0',
+      'expanded:min-w-[400px]',
+      'overflow-hidden',
+    ]) {
+      expect(hostClasses).toContain(cls);
+    }
   });
 });
 
