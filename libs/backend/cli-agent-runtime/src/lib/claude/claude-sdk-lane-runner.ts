@@ -1,3 +1,4 @@
+import { piCalls } from '../cli-agents/pi-call-context';
 import { randomUUID } from 'node:crypto';
 import {
   isRootBusy,
@@ -82,7 +83,8 @@ const CLAUDE_INTERRUPT_TIMEOUT_MS = 3_000;
 const CLAUDE_SETTINGS_TIMEOUT_MS = 10_000;
 /** `supportedModels` / `supportedCommands` bound, each (D17). */
 const CLAUDE_CATALOG_TIMEOUT_MS = 5_000;
-export const CLAUDE_INTERRUPT_TIMEOUT_TEXT = 'Claude did not stop the turn in 3 s';
+export const CLAUDE_INTERRUPT_TIMEOUT_TEXT =
+  'Claude did not stop the turn in 3 s';
 export const CLAUDE_LATE_INTERRUPT_TEXT =
   'The turn ended after a late interrupt; your message was not sent.';
 /** Info segment when a steer was not folded into the turn it was sent to (B6). */
@@ -144,15 +146,24 @@ export function claudeSdkLanePrompts(
   permission?: LanePermissionMode,
 ): LanePromptCapabilities {
   return {
-    approvals: permission === 'yolo'
-      ? { state: 'unsupported', reason: 'This lane runs in yolo mode: every tool runs without an approval prompt.' }
-      : { state: 'supported' },
+    approvals:
+      permission === 'yolo'
+        ? {
+            state: 'unsupported',
+            reason:
+              'This lane runs in yolo mode: every tool runs without an approval prompt.',
+          }
+        : { state: 'supported' },
     questions: { state: 'supported' },
   };
 }
 
 /** Rejects with `text` when `call` has not settled within `ms`. */
-function boundedCall<T>(call: Promise<T>, ms: number, text: string): Promise<T> {
+function boundedCall<T>(
+  call: Promise<T>,
+  ms: number,
+  text: string,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     call,
@@ -180,11 +191,15 @@ export function claudeLaneTurnContent(
   const images = content?.images ?? [];
   if (images.length === 0) return text;
   // The API refuses an empty text block: an image-only turn sends images only.
-  const blocks: Exclude<PromptTurnContent, string> = text.trim() ? [{ type: 'text', text }] : [];
+  const blocks: Exclude<PromptTurnContent, string> = text.trim()
+    ? [{ type: 'text', text }]
+    : [];
   for (const image of images) {
     const mediaType = resolveImageMediaType(image.mediaType, image.data);
     if (mediaType === null)
-      throw new Error('An attached image is not a PNG, JPEG, GIF or WebP image.');
+      throw new Error(
+        'An attached image is not a PNG, JPEG, GIF or WebP image.',
+      );
     blocks.push({
       type: 'image',
       source: { type: 'base64', media_type: mediaType, data: image.data },
@@ -263,6 +278,9 @@ export class ClaudeSdkLaneRunner {
     handle: SdkHandle;
     setAgentId: (id: string) => void;
   } {
+    if (piCalls.getStore()) {
+      throw new Error('Pi SDK launch requires an approved host dispatch');
+    }
     const {
       queryFn,
       options,
@@ -336,7 +354,9 @@ export class ClaudeSdkLaneRunner {
     // result frame. A result frame with no turn in flight (a CLI-initiated
     // result, such as a background task notification) settles nothing.
     const inFlight: InFlightTurn[] = [];
-    const enqueueTurn = (uuid?: string): { entry: InFlightTurn; done: Promise<number> } => {
+    const enqueueTurn = (
+      uuid?: string,
+    ): { entry: InFlightTurn; done: Promise<number> } => {
       let entry!: InFlightTurn;
       const done = new Promise<number>((resolve) => {
         entry = uuid ? { uuid, resolve } : { resolve };
@@ -361,7 +381,10 @@ export class ClaudeSdkLaneRunner {
     let toolInFlight = false;
     let nativeTurnActive = false;
     let rootSessionState: Parameters<typeof isRootBusy>[0]['rootSessionState'];
-    const pendingSteers = new Map<string, { anchor?: InFlightTurn; unproven: boolean }>();
+    const pendingSteers = new Map<
+      string,
+      { anchor?: InFlightTurn; unproven: boolean }
+    >();
     /** Every steer uuid sent to the CLI, until a result frame lists it. */
     const sentSteers = new Set<string>();
     /**
@@ -382,11 +405,16 @@ export class ClaudeSdkLaneRunner {
       // The caller gets fixed text only (M7). Named lanes log no provider
       // text either: it can carry account paths.
       if (context.named)
-        this.logger.warn('[ClaudeLane] Claude refused a turn setting.', { field });
+        this.logger.warn('[ClaudeLane] Claude refused a turn setting.', {
+          field,
+        });
       else
         this.logger.warn('[ClaudeLane] Claude refused a turn setting.', {
           field,
-          detail: error instanceof Error ? error.message.slice(0, 200) : String(error),
+          detail:
+            error instanceof Error
+              ? error.message.slice(0, 200)
+              : String(error),
         });
       return new LaneTurnSettingRefusal(field, fixed);
     };
@@ -428,13 +456,23 @@ export class ClaudeSdkLaneRunner {
           });
       },
       observeRootActivity: (message) => {
-        if ('parent_tool_use_id' in message && typeof message.parent_tool_use_id === 'string') return;
-        if (message.type === 'system' && message.subtype === 'session_state_changed') {
+        if (
+          'parent_tool_use_id' in message &&
+          typeof message.parent_tool_use_id === 'string'
+        )
+          return;
+        if (
+          message.type === 'system' &&
+          message.subtype === 'session_state_changed'
+        ) {
           rootSessionState = message.state;
           if (message.state === 'idle') nativeTurnActive = false;
         } else if (message.type === 'result') {
           nativeTurnActive = false;
-        } else if (message.type === 'assistant' || message.type === 'stream_event') {
+        } else if (
+          message.type === 'assistant' ||
+          message.type === 'stream_event'
+        ) {
           nativeTurnActive = true;
         }
       },
@@ -454,7 +492,8 @@ export class ClaudeSdkLaneRunner {
         const flag = interruptPending;
         const flagSettles = flag !== undefined && settling.includes(flag.turn);
         if (flagSettles) interruptPending = undefined;
-        const interrupted = flagSettles && subtype === 'error_during_execution' && !closed;
+        const interrupted =
+          flagSettles && subtype === 'error_during_execution' && !closed;
         if (interrupted && flag?.timedOut)
           emitSegment({ type: 'info', content: CLAUDE_LATE_INTERRUPT_TEXT });
         return { interrupted };
@@ -484,7 +523,9 @@ export class ClaudeSdkLaneRunner {
       const listsSteer = consumed.some((uuid) => sentSteers.has(uuid));
       for (const uuid of consumed) sentSteers.delete(uuid);
       if (!head) return [];
-      const matched = inFlight.filter((turn) => turn.uuid !== undefined && listed.has(turn.uuid));
+      const matched = inFlight.filter(
+        (turn) => turn.uuid !== undefined && listed.has(turn.uuid),
+      );
       if (head.uuid === undefined) return [head, ...matched];
       if (matched.length > 0) return matched;
       return listsSteer ? [] : [head];
@@ -512,7 +553,8 @@ export class ClaudeSdkLaneRunner {
     const logResultUuids = (consumed?: readonly string[]): void => {
       const listed = new Set(consumed ?? []);
       let matchedSteers = 0;
-      for (const uuid of pendingSteers.keys()) if (listed.has(uuid)) matchedSteers++;
+      for (const uuid of pendingSteers.keys())
+        if (listed.has(uuid)) matchedSteers++;
       this.logger.debug('[ClaudeLane] result frame user_message_uuids', {
         agentName,
         uuidCount: consumed === undefined ? null : consumed.length,
@@ -551,7 +593,9 @@ export class ClaudeSdkLaneRunner {
       const steers = [...pendingSteers];
       pendingSteers.clear();
       const listed = new Set(consumed);
-      const missed = steers.filter(([uuid, steer]) => !listed.has(uuid) && !steer.unproven);
+      const missed = steers.filter(
+        ([uuid, steer]) => !listed.has(uuid) && !steer.unproven,
+      );
       if (missed.length === 0) return;
       emitSegment({ type: 'info', content: CLAUDE_STEER_MISSED_TEXT });
       let previous: InFlightTurn | undefined;
@@ -565,12 +609,21 @@ export class ClaudeSdkLaneRunner {
     };
     /** Refuses a turn carrying images when the lane's provider cannot take them (S1). */
     const assertImagesAccepted = (content?: LaneTurnContent): void => {
-      if ((content?.images?.length ?? 0) > 0 && context.imageInput?.state === 'unsupported')
-        throw new Error(context.imageInput.reason ?? CLAUDE_SDK_LANE_IMAGES_UNKNOWN_TEXT);
+      if (
+        (content?.images?.length ?? 0) > 0 &&
+        context.imageInput?.state === 'unsupported'
+      )
+        throw new Error(
+          context.imageInput.reason ?? CLAUDE_SDK_LANE_IMAGES_UNKNOWN_TEXT,
+        );
     };
-    const steer = async (message: string, content?: LaneTurnContent): Promise<void> => {
+    const steer = async (
+      message: string,
+      content?: LaneTurnContent,
+    ): Promise<void> => {
       if (!supportsSteer()) throw new Error(CLAUDE_STEER_REFUSED_TEXT);
-      if (context.named && abortController.signal.aborted) throw claudeLaneRefusal();
+      if (context.named && abortController.signal.aborted)
+        throw claudeLaneRefusal();
       assertImagesAccepted(content);
       // Tagged so the result frame's `user_message_uuids` proves the fold-in.
       const turn: PromptTurn = {
@@ -578,13 +631,19 @@ export class ClaudeSdkLaneRunner {
         uuid: randomUUID(),
       };
       const uuid = turn.uuid as string;
-      pendingSteers.set(uuid, { anchor: inFlight[inFlight.length - 1], unproven: false });
-      sentSteers.add(uuid);
-      this.logger.info(`[ClaudeLane] steer pushed into the running turn for "${agentName}"`, {
-        messageLength: message.length,
-        imageCount: content?.images?.length ?? 0,
-        fileCount: content?.files?.length ?? 0,
+      pendingSteers.set(uuid, {
+        anchor: inFlight[inFlight.length - 1],
+        unproven: false,
       });
+      sentSteers.add(uuid);
+      this.logger.info(
+        `[ClaudeLane] steer pushed into the running turn for "${agentName}"`,
+        {
+          messageLength: message.length,
+          imageCount: content?.images?.length ?? 0,
+          fileCount: content?.files?.length ?? 0,
+        },
+      );
       try {
         if (context.named)
           await context.named.enqueue(turn, resolvedSessionId ?? undefined);
@@ -629,12 +688,18 @@ export class ClaudeSdkLaneRunner {
      * Sends model then effort. An effort refusal rolls the model back, so a
      * refusal leaves the lane's settings as they were (M2).
      */
-    const sendSettings = async (model?: string, effortLevel?: string): Promise<void> => {
+    const sendSettings = async (
+      model?: string,
+      effortLevel?: string,
+    ): Promise<void> => {
       const previousModel = currentModel;
       if (model !== undefined) {
         try {
-          await boundedCall(sdkQuery.setModel(model), CLAUDE_SETTINGS_TIMEOUT_MS,
-            'Claude did not confirm the model in 10 s.');
+          await boundedCall(
+            sdkQuery.setModel(model),
+            CLAUDE_SETTINGS_TIMEOUT_MS,
+            'Claude did not confirm the model in 10 s.',
+          );
         } catch (error: unknown) {
           throw settingRefusal('model', CLAUDE_MODEL_REFUSED_TEXT, error);
         }
@@ -642,22 +707,39 @@ export class ClaudeSdkLaneRunner {
       if (effortLevel !== undefined && isEffortLevel(effortLevel)) {
         try {
           await boundedCall(
-            sdkQuery.applyFlagSettings({ effortLevel: effortLevel === 'max' ? 'xhigh' : effortLevel }),
+            sdkQuery.applyFlagSettings({
+              effortLevel: effortLevel === 'max' ? 'xhigh' : effortLevel,
+            }),
             CLAUDE_SETTINGS_TIMEOUT_MS,
             'Claude did not confirm the effort level in 10 s.',
           );
         } catch (error: unknown) {
           if (model === undefined)
-            throw settingRefusal('reasoningEffort', CLAUDE_EFFORT_REFUSED_TEXT, error);
+            throw settingRefusal(
+              'reasoningEffort',
+              CLAUDE_EFFORT_REFUSED_TEXT,
+              error,
+            );
           try {
-            await boundedCall(sdkQuery.setModel(previousModel), CLAUDE_SETTINGS_TIMEOUT_MS,
-              'Claude did not confirm the model rollback in 10 s.');
+            await boundedCall(
+              sdkQuery.setModel(previousModel),
+              CLAUDE_SETTINGS_TIMEOUT_MS,
+              'Claude did not confirm the model rollback in 10 s.',
+            );
           } catch {
             // The refusal below tells the user the model stayed changed.
             currentModel = model;
-            throw settingRefusal('reasoningEffort', CLAUDE_EFFORT_REFUSED_MODEL_KEPT_TEXT, error);
+            throw settingRefusal(
+              'reasoningEffort',
+              CLAUDE_EFFORT_REFUSED_MODEL_KEPT_TEXT,
+              error,
+            );
           }
-          throw settingRefusal('reasoningEffort', CLAUDE_EFFORT_REFUSED_TEXT, error);
+          throw settingRefusal(
+            'reasoningEffort',
+            CLAUDE_EFFORT_REFUSED_TEXT,
+            error,
+          );
         }
         currentEffort = effortLevel;
       }
@@ -665,34 +747,54 @@ export class ClaudeSdkLaneRunner {
     };
     const listTurnOptions = async (): Promise<LaneTurnOptionsCatalog> => {
       const [models, commands] = await Promise.allSettled([
-        boundedCall(sdkQuery.supportedModels(), CLAUDE_CATALOG_TIMEOUT_MS, 'Claude models timed out.'),
-        boundedCall(sdkQuery.supportedCommands(), CLAUDE_CATALOG_TIMEOUT_MS, 'Claude commands timed out.'),
+        boundedCall(
+          sdkQuery.supportedModels(),
+          CLAUDE_CATALOG_TIMEOUT_MS,
+          'Claude models timed out.',
+        ),
+        boundedCall(
+          sdkQuery.supportedCommands(),
+          CLAUDE_CATALOG_TIMEOUT_MS,
+          'Claude commands timed out.',
+        ),
       ]);
-      const failed = models.status === 'rejected' || commands.status === 'rejected';
+      const failed =
+        models.status === 'rejected' || commands.status === 'rejected';
       if (failed)
         // Not silent: the catalog carries `error` for the composer and the failure is logged.
         this.logger.warn('[ClaudeLane] Lane turn options could not be read.', {
           models: models.status,
           commands: commands.status,
         });
-      const selectedModel = models.status === 'fulfilled'
-        ? models.value.find((model) => model.value === currentModel)
-        : undefined;
-      const efforts = selectedModel?.supportsEffort === false
-        ? []
-        : selectedModel?.supportsEffort === true && selectedModel.supportedEffortLevels?.length
-          ? selectedModel.supportedEffortLevels
-          : EFFORT_LEVELS;
+      const selectedModel =
+        models.status === 'fulfilled'
+          ? models.value.find((model) => model.value === currentModel)
+          : undefined;
+      const efforts =
+        selectedModel?.supportsEffort === false
+          ? []
+          : selectedModel?.supportsEffort === true &&
+              selectedModel.supportedEffortLevels?.length
+            ? selectedModel.supportedEffortLevels
+            : EFFORT_LEVELS;
       const catalog: LaneTurnOptionsCatalog & { readonly error?: string } = {
-        models: models.status === 'fulfilled'
-          ? models.value.map((model): CliModelInfo => ({ id: model.value, name: model.displayName }))
-          : [],
+        models:
+          models.status === 'fulfilled'
+            ? models.value.map((model): CliModelInfo => ({
+                id: model.value,
+                name: model.displayName,
+              }))
+            : [],
         efforts: [...efforts],
         ...(currentModel ? { currentModel } : {}),
         ...(currentEffort ? { currentEffort } : {}),
-        commands: commands.status === 'fulfilled'
-          ? filterLaneCommands(commands.value.map(laneCommandOption), CLAUDE_HIDDEN_LANE_COMMANDS)
-          : [],
+        commands:
+          commands.status === 'fulfilled'
+            ? filterLaneCommands(
+                commands.value.map(laneCommandOption),
+                CLAUDE_HIDDEN_LANE_COMMANDS,
+              )
+            : [],
         ...(failed ? { error: CLAUDE_TURN_OPTIONS_ERROR } : {}),
       };
       return catalog;
@@ -805,15 +907,17 @@ export class ClaudeSdkLaneRunner {
             fileCount: content?.files?.length ?? 0,
           },
         );
-        if (!context.named)
-          mailbox.push(turn, resolvedSessionId ?? undefined);
+        if (!context.named) mailbox.push(turn, resolvedSessionId ?? undefined);
         return Promise.resolve({ done });
       },
-      isRootBusy: () => !closed && !finished && isRootBusy({
-        turnInFlight: turnRunning() || toolInFlight || pendingSteers.size > 0,
-        nativeTurnActive,
-        rootSessionState,
-      }),
+      isRootBusy: () =>
+        !closed &&
+        !finished &&
+        isRootBusy({
+          turnInFlight: turnRunning() || toolInFlight || pendingSteers.size > 0,
+          nativeTurnActive,
+          rootSessionState,
+        }),
       supportsInterrupt: turnRunning,
       interrupt: async () => {
         const running = inFlight[0];
@@ -827,7 +931,10 @@ export class ClaudeSdkLaneRunner {
             CLAUDE_INTERRUPT_TIMEOUT_TEXT,
           );
         } catch (error: unknown) {
-          if (error instanceof Error && error.message === CLAUDE_INTERRUPT_TIMEOUT_TEXT) {
+          if (
+            error instanceof Error &&
+            error.message === CLAUDE_INTERRUPT_TIMEOUT_TEXT
+          ) {
             // The flag stays set until this turn's result frame, so a late
             // interrupt still ends the turn with exit 0.
             pending.timedOut = true;
@@ -838,14 +945,17 @@ export class ClaudeSdkLaneRunner {
         }
       },
       // Only where the manifest declares steer (both Claude manifests do since live L4).
-      ...(context.manifestSteer?.state === 'supported' ? { steer, supportsSteer } : {}),
+      ...(context.manifestSteer?.state === 'supported'
+        ? { steer, supportsSteer }
+        : {}),
       applyTurnSettings,
       // The SDK accepts image blocks on every turn; whether the model can
       // read them is the provider's (S1), so the manifest's value is echoed.
       turnInputSupport: () => ({
-        images: context.imageInput?.state === 'unsupported'
-          ? context.imageInput
-          : { state: 'supported' },
+        images:
+          context.imageInput?.state === 'unsupported'
+            ? context.imageInput
+            : { state: 'supported' },
       }),
       listTurnOptions,
     };
@@ -1221,13 +1331,20 @@ export class ClaudeNamedLaneAdmission {
    */
   private recordChild(child: object): void {
     if (!this.admission.recordRunChild) return;
-    const message = '[ClaudeLane] Account child was not recorded on its reservation.';
-    void spawnedChildPid(child).then(async (pid) => {
-      if (pid === null) return;
-      const result = await this.admission.recordRunChild?.({ reservationId: this.reservation.reservationId,
-        operationId: this.reservation.operationId, authEpoch: this.reservation.authEpoch, pid });
-      if (result && result.code !== 'ok') this.logger.warn(message);
-    }).catch(() => this.logger.warn(message));
+    const message =
+      '[ClaudeLane] Account child was not recorded on its reservation.';
+    void spawnedChildPid(child)
+      .then(async (pid) => {
+        if (pid === null) return;
+        const result = await this.admission.recordRunChild?.({
+          reservationId: this.reservation.reservationId,
+          operationId: this.reservation.operationId,
+          authEpoch: this.reservation.authEpoch,
+          pid,
+        });
+        if (result && result.code !== 'ok') this.logger.warn(message);
+      })
+      .catch(() => this.logger.warn(message));
   }
 
   private certifiedLaunch(): ClaudeCertifiedLaunchContext {
@@ -1411,11 +1528,11 @@ export class ClaudeNamedLaneAdmission {
     // user message (D68): release the first turn now; nothing is forwarded
     // and no tool runs until init is verified below.
     this.step = 'released';
-    this.releasedTurn = this.userTurn({ content: firstTurn.message }, firstTurn.sessionId);
-    if (
-      !gate.push(this.releasedTurn) ||
-      !gate.commit()
-    )
+    this.releasedTurn = this.userTurn(
+      { content: firstTurn.message },
+      firstTurn.sessionId,
+    );
+    if (!gate.push(this.releasedTurn) || !gate.commit())
       throw claudeLaneRefusal();
     const version = this.certifiedLaunch().executable.version;
     const buffered: Awaited<ReturnType<typeof child.query.next>>[] = [];
@@ -1430,9 +1547,15 @@ export class ClaudeNamedLaneAdmission {
         // personal key source (independent of account info), before any output
         // is forwarded, any tool runs or the binding is committed.
         this.step = 'init-version';
-        const initVersion = claudeVersionIdentity(next.value.claude_code_version);
+        const initVersion = claudeVersionIdentity(
+          next.value.claude_code_version,
+        );
         const certifiedVersion = claudeVersionIdentity(version);
-        if (initVersion === null || certifiedVersion === null || initVersion !== certifiedVersion)
+        if (
+          initVersion === null ||
+          certifiedVersion === null ||
+          initVersion !== certifiedVersion
+        )
           throw claudeLaneRefusal('identity-unproved');
         this.step = 'init-key-source';
         if (!INIT_PERSONAL_KEY_SOURCES.has(String(next.value.apiKeySource)))

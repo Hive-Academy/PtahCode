@@ -1,4 +1,10 @@
-import type { Logger } from '@ptah-extension/vscode-core';
+import { randomUUID } from 'node:crypto';
+import {
+  providerSessionNotice,
+  recordProviderUsage,
+  type ProviderSessionTurnDependencies,
+} from './provider-session-turn-stream';
+import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import type {
   ProviderSession,
   ProviderSessionPermission,
@@ -21,6 +27,8 @@ import type { ProviderSessionChatSession as Session } from './provider-session-t
 export interface ProviderSessionOpening {
   cancelled: boolean;
   readonly abort: AbortController;
+  /** Published session during admission handover so Stop/close reach it. */
+  session?: Session;
 }
 
 interface SessionControlsDependencies {
@@ -28,19 +36,61 @@ interface SessionControlsDependencies {
   readonly opening: Map<string, ProviderSessionOpening>;
   readonly ports: Pick<
     ProviderSessionChatPorts,
-    'release' | 'readSavedPermissionLevel' | 'setChildUserLevel' | 'notifyLevelChange'
+    | 'release'
+    | 'readSavedPermissionLevel'
+    | 'setChildUserLevel'
+    | 'notifyLevelChange'
+    | 'publishNotice'
   >;
   readonly logger: Logger;
+  acquire(session: Session): Promise<ProviderSession>;
+  turnDependencies(): ProviderSessionTurnDependencies;
+  onIdle(session: Session): void;
+  onStop?(session: Session): void;
   session(id: SessionId): Session;
   /** The cached process while the pool still holds it (else forgotten). */
   current(session: Session): ProviderSession | undefined;
   failure(error: unknown, operation: string): ProviderSessionChatAdapterError;
+  /**
+   * Fail the held turns after the provider refused a permission level. True
+   * when the user was told that a queued message was not sent.
+   */
+  onPermissionRefused?(session: Session, error: unknown): boolean;
   /** Fail the follow-ups and peer turns still queued for a closing session. */
   rejectQueued(session: Session): void;
 }
 
-const PERMISSION_LEVELS: ReadonlySet<string> =
-  new Set<ProviderSessionPermission>(['plan', 'ask', 'auto-edit', 'yolo']);
+/** From the lowest level to the highest. */
+const PERMISSION_ORDER: readonly ProviderSessionPermission[] = [
+  'plan',
+  'ask',
+  'auto-edit',
+  'yolo',
+];
+const PERMISSION_LEVELS: ReadonlySet<string> = new Set(PERMISSION_ORDER);
+
+const PERMISSION_REFUSED_NOTICE =
+  'The new permission level was not applied, so this message was not sent. ' +
+  'The chat can still use its previous level. Set the level again, or send the message again to continue.';
+
+/** An unknown current level counts as the highest one. */
+function isLower(
+  next: ProviderSessionPermission,
+  current: ProviderSessionPermission = 'yolo',
+): boolean {
+  return PERMISSION_ORDER.indexOf(next) < PERMISSION_ORDER.indexOf(current);
+}
+
+interface RequestedPermission {
+  readonly level: ProviderSessionPermission;
+  /** This change, or one still pending before it, lowers the level. */
+  readonly lowers: boolean;
+}
+
+interface UnsavedUserLevel {
+  readonly level: ProviderSessionPermission;
+  refused: boolean;
+}
 
 function isProviderSessionPermission(
   level: string,
@@ -55,17 +105,37 @@ function isProviderSessionPermission(
  */
 export class ProviderSessionSessionControls {
   private readonly permissionChanges = new WeakMap<Session, Promise<void>>();
+  /** The last permission level the user requested, until it is answered. */
+  private readonly requestedPermissions = new WeakMap<
+    Session,
+    RequestedPermission
+  >();
+  /** The last level the user chose, until it is stored or refused. */
+  private readonly unsavedUserLevels = new WeakMap<Session, UnsavedUserLevel>();
+  /** The last permission change, if the process refused it. */
+  private readonly refusedPermissions = new WeakMap<
+    Session,
+    { readonly error: unknown; readonly lowers: boolean }
+  >();
+  /** The turn that ran when the process refused a lower level. */
+  private readonly oldPermissionTurns = new WeakMap<Session, string>();
+  /** What the last process said about its model, for a chat without one. */
+  private readonly effortSupport = new WeakMap<
+    Session,
+    { model: string | undefined; supported: boolean }
+  >();
 
   constructor(private readonly deps: SessionControlsDependencies) {}
 
   owns(id: SessionId): boolean {
-    return this.deps.sessions.has(id) || this.deps.opening.has(id);
+    const opening = this.deps.opening.get(id);
+    if (opening?.session) return this.deps.sessions.has(opening.session.id);
+    return this.deps.sessions.has(id) || Boolean(opening);
   }
   isSessionActive(id: SessionId): boolean {
-    return (
-      this.deps.sessions.has(id) ||
-      this.deps.opening.get(id)?.cancelled === false
-    );
+    const opening = this.deps.opening.get(id);
+    if (opening?.session) return this.deps.sessions.has(opening.session.id);
+    return this.deps.sessions.has(id) || opening?.cancelled === false;
   }
   canSendFollowUp(id: SessionId): boolean {
     const session = this.deps.sessions.get(id);
@@ -77,10 +147,12 @@ export class ProviderSessionSessionControls {
 
   endSession(id: SessionId): void {
     // An open in flight releases what it got itself once cancelled.
-    const opening = this.deps.opening.has(id);
-    this.cancelOpening(id);
-    const session = this.deps.sessions.get(id);
-    if (!session && opening) return;
+    const opening = this.deps.opening.get(id);
+    if (opening && !opening.session) {
+      this.cancelOpening(id);
+      if (!this.deps.sessions.has(id)) return;
+    }
+    const session = opening?.session ?? this.deps.sessions.get(id);
     const closing = session
       ? this.close(session, 'tab-closed')
       : this.releaseUnowned(id);
@@ -90,8 +162,9 @@ export class ProviderSessionSessionControls {
   }
   /** Explicit teardown for commands that must finish closing before returning. */
   async closeSession(id: SessionId): Promise<void> {
-    this.cancelOpening(id);
-    const session = this.deps.sessions.get(id);
+    const opening = this.deps.opening.get(id);
+    if (opening && !opening.session) this.cancelOpening(id);
+    const session = opening?.session ?? this.deps.sessions.get(id);
     if (session) await this.close(session, 'tab-closed');
   }
   /** Each turn is its own stream; the session outlives it. */
@@ -155,12 +228,12 @@ export class ProviderSessionSessionControls {
     cause?: SessionEndCause,
   ): Promise<void> {
     const opening = this.deps.opening.get(id);
-    if (opening) {
+    if (opening && !opening.session) {
       opening.cancelled = true;
       opening.abort.abort();
       return;
     }
-    const session = this.deps.sessions.get(id);
+    const session = opening?.session ?? this.deps.sessions.get(id);
     if (!session) {
       if (cause === 'tab-close') await this.releaseUnowned(id);
       return;
@@ -168,10 +241,11 @@ export class ProviderSessionSessionControls {
     const hardStop = cause === 'parent-stop';
     if (session.busy && !session.stopRequested) {
       session.stopRequested = true;
+      this.deps.onStop?.(session);
       const turnId = session.turnId;
       let accepted: boolean;
       try {
-        accepted = await this.interruptCurrentTurn(id);
+        accepted = await this.interruptCurrentTurn(session.id);
       } catch (error) {
         // A refused interrupt leaves a turn nobody can stop: drop the process.
         await this.close(session, 'broken');
@@ -182,7 +256,7 @@ export class ProviderSessionSessionControls {
       if (!accepted && this.stillRunning(session, turnId)) {
         this.deps.logger.warn(
           '[ProviderSessionChatAdapter] turn interrupt was refused; releasing the session.',
-          { sessionId: id },
+          { sessionId: session.id },
         );
         await this.close(session, 'broken');
         return;
@@ -194,9 +268,98 @@ export class ProviderSessionSessionControls {
   async executeSlashCommand(
     ...[id, command]: Parameters<IAgentAdapter['executeSlashCommand']>
   ): Promise<AsyncIterable<FlatStreamEventUnion>> {
-    this.deps.session(id);
-    // `/compact` and other native commands are not offered by provider
-    // sessions; the slash router answers them before reaching here.
+    const session = this.deps.session(id);
+    if (command.trim() === '/compact') {
+      if (session.prepared.seed.profile !== 'pi')
+        throw new ProviderSessionChatAdapterError(
+          'unsupported-option',
+          'compact',
+          { option: '/compact' },
+        );
+      if (session.busy)
+        throw new ProviderSessionChatAdapterError('busy', 'compact');
+      session.busy = true;
+      let started = false;
+      try {
+        const live = await this.deps.acquire(session);
+        if (!live.compact)
+          throw new ProviderSessionChatAdapterError(
+            'unsupported-option',
+            'compact',
+            { option: '/compact' },
+          );
+        const messageId = randomUUID();
+        const base = { messageId, sessionId: id, trigger: 'manual' as const };
+        const preTokens = session.lastRequestTokens;
+        // A compaction_complete resets the transcript. Use a closed notice for
+        // progress until the renderer has a non-destructive failure boundary.
+        await this.deps.ports.publishNotice(
+          id,
+          providerSessionNotice(id, 'compact', 'Compacting conversation.'),
+        );
+        started = true;
+        const startTime = Date.now();
+        await live.compact({
+          admitted: (turnId) => {
+            session.turnId = turnId;
+            if (session.pendingInterrupt) {
+              session.pendingInterrupt = false;
+              void live
+                .interrupt(turnId)
+                .catch(() => {
+                  this.deps.logger.warn('PROVIDER_COMPACT_INTERRUPT_FAILED');
+                  return this.close(session, 'broken');
+                })
+                .catch(() => {
+                  this.deps.logger.warn('PROVIDER_COMPACT_RELEASE_FAILED');
+                });
+            }
+          },
+          usage: (turnId, usage) =>
+            recordProviderUsage(
+              session,
+              live,
+              turnId,
+              usage,
+              startTime,
+              this.deps.turnDependencies(),
+            ),
+        });
+        session.lastRequestTokens = undefined;
+        started = false;
+        await this.deps.ports.publishNotice(id, [
+          {
+            ...base,
+            id: messageId + ':end',
+            timestamp: Date.now(),
+            eventType: 'compaction_complete',
+            preTokens,
+          },
+        ]);
+      } catch (error) {
+        if (started)
+          await this.deps.ports.publishNotice(
+            id,
+            providerSessionNotice(
+              id,
+              'compact',
+              session.stopRequested
+                ? 'Compaction stopped.'
+                : 'Compaction failed.',
+            ),
+          );
+        throw this.deps.failure(error, 'compact');
+      } finally {
+        session.turnId = undefined;
+        session.pendingInterrupt = false;
+        session.stopRequested = false;
+        session.busy = false;
+        this.deps.onIdle(session);
+      }
+      return (async function* () {
+        /* Compaction emits standalone events. */
+      })();
+    }
     throw new ProviderSessionChatAdapterError(
       'unsupported-option',
       'slashCommand',
@@ -222,11 +385,42 @@ export class ProviderSessionSessionControls {
       );
     const permission = level;
     const session = this.deps.session(id);
+    const requested = this.notePermissionRequest(session, permission);
+    const { lowers } = requested;
+    const unsaved: UnsavedUserLevel | undefined =
+      source === 'user' ? { level: permission, refused: false } : undefined;
+    if (unsaved) this.unsavedUserLevels.set(session, unsaved);
     await this.changePermission(session, async () => {
-      await this.apply(session, 'permission', (live) =>
-        live.setPermission(permission),
-      );
-      session.settings = { ...session.settings, permission };
+      try {
+        await this.apply(session, 'permission', (live) =>
+          live.setPermission(permission),
+        );
+        this.refusedPermissions.delete(session);
+        this.oldPermissionTurns.delete(session);
+        session.settings = { ...session.settings, permission };
+      } catch (error) {
+        if (unsaved) {
+          unsaved.refused = true;
+          if (this.unsavedUserLevels.get(session) === unsaved)
+            this.unsavedUserLevels.delete(session);
+        }
+        if (lowers && session.turnId)
+          this.oldPermissionTurns.set(session, session.turnId);
+        const starting = session.busy && session.turnId === undefined;
+        const told = this.deps.onPermissionRefused?.(session, error) === true;
+        // The user already knows, and no other turn waits for this change.
+        if (told && !starting) this.refusedPermissions.delete(session);
+        else
+          this.refusedPermissions.set(session, {
+            error,
+            lowers:
+              lowers || this.refusedPermissions.get(session)?.lowers === true,
+          });
+        throw error;
+      } finally {
+        if (this.requestedPermissions.get(session) === requested)
+          this.requestedPermissions.delete(session);
+      }
     });
     this.deps.ports.notifyLevelChange?.(session.id, permission, source);
     if (source !== 'user') return;
@@ -236,17 +430,52 @@ export class ProviderSessionSessionControls {
       // degradation-audit: reported - the live level applies; only its persistence failed.
       this.deps.logger.warn(
         'Could not store the child permission level of the user.',
-        { sessionId: session.id, error: error instanceof Error ? error.message : String(error) },
+        {
+          sessionId: session.id,
+          error: error instanceof Error ? error.message : String(error),
+        },
       );
+    } finally {
+      if (this.unsavedUserLevels.get(session) === unsaved)
+        this.unsavedUserLevels.delete(session);
     }
   }
 
-  /** Applies the level a resume restored to a retained session and its process. */
+  /** Record a requested level, and if it or one still pending lowers the level. */
+  private notePermissionRequest(
+    session: Session,
+    level: ProviderSessionPermission,
+  ): RequestedPermission {
+    const pending = this.requestedPermissions.get(session);
+    const current =
+      session.settings.permission ??
+      session.inheritedPermission ??
+      session.live?.getPermission?.();
+    const lowers =
+      isLower(level, current) ||
+      (pending !== undefined &&
+        (pending.lowers || isLower(level, pending.level)));
+    const requested: RequestedPermission = { level, lowers };
+    this.requestedPermissions.set(session, requested);
+    return requested;
+  }
+
+  /**
+   * Applies the level a resume restored to a retained session and its process.
+   * The stored record does not have a user level that is still being applied or
+   * stored, so a lower one wins over the restored level.
+   */
   applyRestoredPermission(
     session: Session,
-    permission: ProviderSessionPermission,
+    restored: ProviderSessionPermission,
   ): Promise<void> {
+    const unsaved = this.unsavedUserLevels.get(session);
+    const requested = this.notePermissionRequest(session, restored);
     return this.changePermission(session, async () => {
+      const permission =
+        unsaved && !unsaved.refused && isLower(unsaved.level, restored)
+          ? unsaved.level
+          : restored;
       session.settings = { ...session.settings, permission };
       const live = this.deps.current(session);
       if (!live) return;
@@ -264,6 +493,9 @@ export class ProviderSessionSessionControls {
         session.approvals.cancelAll('superseded');
         throw failure;
       }
+    }).finally(() => {
+      if (this.requestedPermissions.get(session) === requested)
+        this.requestedPermissions.delete(session);
     });
   }
 
@@ -312,12 +544,80 @@ export class ProviderSessionSessionControls {
       })
       .then(change);
     this.permissionChanges.set(session, pending);
+    const settled = () => {
+      if (this.permissionChanges.get(session) === pending)
+        this.permissionChanges.delete(session);
+    };
+    pending.then(settled, settled);
     return pending;
   }
 
-  /** Wait for toggles queued while a replacement process was attaching. */
+  /** The last change that the provider has not answered yet. */
+  pendingChange(session: Session): Promise<void> | undefined {
+    return this.permissionChanges.get(session);
+  }
+
+  /** No message may join a turn that still has a level the user lowered. */
+  turnKeepsOldPermission(session: Session): boolean {
+    return (
+      this.refusedPermissions.get(session)?.lowers === true ||
+      (session.turnId !== undefined &&
+        this.oldPermissionTurns.get(session) === session.turnId)
+    );
+  }
+
+  /** The attached process has the level of the session and its model. */
+  noteAttached(session: Session, live: ProviderSession): void {
+    // A refused lower level stays: the new process has the old, higher level.
+    if (!this.refusedPermissions.get(session)?.lowers)
+      this.refusedPermissions.delete(session);
+    this.effortSupport.set(session, {
+      model: session.settings.model,
+      supported: live.capabilities().setEffort !== false,
+    });
+  }
+
+  /**
+   * Wait for changes queued while a replacement process was attaching. A turn
+   * must not start in the old mode after one of them was refused. A refusal
+   * stops one turn, with a notice, so it cannot block the chat for good.
+   */
   async waitForPermissionChanges(session: Session): Promise<void> {
-    await this.permissionChanges.get(session);
+    for (;;) {
+      const pending = this.permissionChanges.get(session);
+      if (!pending) break;
+      await pending.catch(() => {
+        // degradation-audit: reported - the change caller receives its own rejection.
+      });
+      if (this.permissionChanges.get(session) === pending) break;
+    }
+    const refused = this.refusedPermissions.get(session);
+    if (!refused) return;
+    this.refusedPermissions.delete(session);
+    void this.deps.ports
+      .publishNotice(
+        session.id,
+        providerSessionNotice(
+          session.id,
+          'permission',
+          PERMISSION_REFUSED_NOTICE,
+        ),
+      )
+      .catch(() => {
+        // degradation-audit: reported - the notice is best effort; the refused
+        // turn also rejects with the error.
+        this.deps.logger.warn('PROVIDER_PERMISSION_NOTICE_FAILED');
+      });
+    throw refused.error;
+  }
+
+  /** Hold a turn only for a lower level; a higher one applies when it can. */
+  async waitForLowerPermission(session: Session): Promise<void> {
+    if (
+      this.requestedPermissions.get(session)?.lowers ||
+      this.refusedPermissions.get(session)?.lowers
+    )
+      await this.waitForPermissionChanges(session);
   }
 
   async setSessionModel(
@@ -335,8 +635,28 @@ export class ProviderSessionSessionControls {
     ...[id, effort]: Parameters<IAgentAdapter['setSessionEffort']>
   ): Promise<void> {
     const session = this.deps.session(id);
-    await this.apply(session, 'effort', (live) => live.setEffort(effort));
-    session.settings = { ...session.settings, effort };
+    if (session.prepared.seed.profile !== 'pi') {
+      await this.apply(session, 'effort', (live) => live.setEffort(effort));
+      session.settings = { ...session.settings, effort };
+      return;
+    }
+    await this.changePermission(session, async () => {
+      // Without a process, the next one gets the saved effort when it starts.
+      const live = this.deps.current(session);
+      const known = this.effortSupport.get(session);
+      const refused = live
+        ? !live.capabilities().setEffort
+        : effort !== undefined &&
+          known?.supported === false &&
+          known.model === session.settings.model;
+      if (refused)
+        throw new RpcUserError(
+          'Reasoning effort is not available for this model.',
+          'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+        );
+      await this.apply(session, 'effort', (live) => live.setEffort(effort));
+      session.settings = { ...session.settings, effort };
+    });
   }
 
   private stillRunning(session: Session, turnId: string | undefined): boolean {

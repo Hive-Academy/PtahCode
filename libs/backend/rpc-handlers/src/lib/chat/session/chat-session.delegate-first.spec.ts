@@ -219,6 +219,9 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     undefined,
     undefined,
     submissions,
+    // The Pi child consent and the provider-session chat adapter.
+    undefined,
+    undefined,
     delegateFirst,
   );
 

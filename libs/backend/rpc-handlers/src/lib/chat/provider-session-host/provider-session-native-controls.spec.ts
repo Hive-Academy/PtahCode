@@ -1,6 +1,5 @@
 import 'reflect-metadata';
 import { resolve } from 'node:path';
-import { ProviderSessionChatAdapterError } from '@ptah-extension/agent-sdk';
 import type { ISettingsStore } from '@ptah-extension/settings-core';
 import { SessionId } from '@ptah-extension/shared';
 import { createProviderSessionNativeControls } from './provider-session-native-controls';
@@ -55,16 +54,15 @@ describe('provider-session native controls', () => {
     return { controls, adapter, data, streamEventsToWebview };
   }
 
-  it('refuses /compact before any adapter call or stream', async () => {
+  it('routes /compact through the live adapter and its tab', async () => {
     const h = harness();
-    const refusal = h.controls.compact(id);
-    await expect(refusal).rejects.toBeInstanceOf(ProviderSessionChatAdapterError);
-    await expect(refusal).rejects.toMatchObject({
-      code: 'unsupported-option',
-      option: '/compact',
+    const stream = [] as const;
+    h.adapter.executeSlashCommand.mockResolvedValue(stream);
+    await h.controls.compact(id);
+    expect(h.adapter.executeSlashCommand).toHaveBeenCalledWith(id, '/compact', {
+      tabId: 'tab',
     });
-    expect(h.adapter.executeSlashCommand).not.toHaveBeenCalled();
-    expect(h.streamEventsToWebview).not.toHaveBeenCalled();
+    expect(h.streamEventsToWebview).toHaveBeenCalledWith(id, stream, 'tab');
   });
 
   it('applies and saves a live permission change like the Codex controls', async () => {
@@ -73,8 +71,13 @@ describe('provider-session native controls', () => {
       timing: 'nextTurn',
       revision: 1,
     });
-    expect(h.adapter.setSessionPermissionLevel).toHaveBeenCalledWith(id, 'auto-edit');
-    expect([...h.data.values()]).toEqual(expect.arrayContaining([true, 'auto-edit']));
+    expect(h.adapter.setSessionPermissionLevel).toHaveBeenCalledWith(
+      id,
+      'auto-edit',
+    );
+    expect([...h.data.values()]).toEqual(
+      expect.arrayContaining([true, 'auto-edit']),
+    );
   });
 
   it('delegates follow-up admission and interrupt to the adapter', async () => {

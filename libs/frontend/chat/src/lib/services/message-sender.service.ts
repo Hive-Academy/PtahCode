@@ -38,7 +38,10 @@ import {
   CHAT_ADMISSION_RPC_MARGIN_MS,
   sameStoredProvider,
 } from '@ptah-extension/shared';
-import type { ChatContinueResult, ChatPromptProvenance } from '@ptah-extension/shared';
+import type {
+  ChatContinueResult,
+  ChatPromptProvenance,
+} from '@ptah-extension/shared';
 import {
   ABORT_REASON_SUPERSEDED,
   ABORT_REASON_TAB_RESET,
@@ -118,7 +121,9 @@ export class SessionFolderUnavailableStore {
     if (!owner) return null;
     return JSON.stringify([
       owner.tab.claudeSessionId ?? null,
-      normalizeWorkspaceRoot(owner.workspacePath || this.host.config().workspaceRoot),
+      normalizeWorkspaceRoot(
+        owner.workspacePath || this.host.config().workspaceRoot,
+      ),
       normalizeWorkspaceRoot(owner.tab.agentOrigin?.worktreePath ?? undefined),
     ]);
   }
@@ -132,7 +137,9 @@ export class SessionFolderUnavailableStore {
   mark(tabId: string, key: string | null, message: string): boolean {
     if (!key || key !== this.key(tabId)) return false;
     if (!this.forTab(tabId)) {
-      this.failures.update((current) => new Map(current).set(tabId, { key, message }));
+      this.failures.update((current) =>
+        new Map(current).set(tabId, { key, message }),
+      );
       console.warn('[MessageSender] Session folder unavailable', message);
     }
     return true;
@@ -232,7 +239,9 @@ export function mapChatSendFailureText(
       return 'The provider could not reopen this conversation. Start a new session to continue.';
     case 'PROVIDER_SESSION_UNSUPPORTED_OPTION':
       // The host names the option in fixed copy; it carries no runtime cause.
-      return error ?? 'This chat provider does not support the requested option.';
+      return (
+        error ?? 'This chat provider does not support the requested option.'
+      );
     case SESSION_FOLDER_UNAVAILABLE_CODE:
       return error ?? SESSION_FOLDER_UNAVAILABLE_TEXT;
     default:
@@ -295,7 +304,11 @@ export class MessageSenderService {
     });
   }
 
-  private folderFailure(tabId: string, key: string | null, message: string): SendOutcome {
+  private folderFailure(
+    tabId: string,
+    key: string | null,
+    message: string,
+  ): SendOutcome {
     return {
       success: false,
       errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
@@ -360,7 +373,9 @@ export class MessageSenderService {
   isStartPending(tabId: string): boolean {
     const pending = this.startingTabs.get(tabId);
     if (pending === undefined) return false;
-    if (this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId) {
+    if (
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId
+    ) {
       this.clearStartPending(tabId); // admitted late: no recovery needed
       this.delivery.markAccepted(pending.messageId);
       return false;
@@ -437,6 +452,7 @@ export class MessageSenderService {
       // degradation-audit: reported — `warn` logs a failed offer check; the banner stays without a button.
       this.carryOver.offerFor(generation).catch(warn);
     } catch (error) {
+      // degradation-audit: reported — warn logs a failed offer check; the banner remains available.
       warn(error);
     }
   }
@@ -461,6 +477,7 @@ export class MessageSenderService {
         ...(tab?.name ? { name: tab.name } : {}),
       });
     } catch (error) {
+      // degradation-audit: reported — log the failure and return a refused carry-over result.
       console.warn('[MessageSender] /compact carry-over check threw', {
         tabId,
         sessionId,
@@ -672,6 +689,7 @@ export class MessageSenderService {
                 : 'tab-close',
           })
           .catch((error) => {
+            // degradation-audit: reported — log dispatch failure after the tab has already closed.
             console.warn(
               '[MessageSender] chat:abort dispatch failed on tab close',
               { tabId, sessionId, error },
@@ -733,6 +751,7 @@ export class MessageSenderService {
       );
       return { exists: false };
     } catch (error) {
+      // degradation-audit: reported — log validation failure and refuse to resume an unvalidated session.
       console.error('[MessageSender] Session validation error', error);
       return { exists: false };
     }
@@ -933,6 +952,7 @@ export class MessageSenderService {
             options,
           ),
           tabId: activeTabId, // Frontend correlation ID
+          clientMessageId: userMessage.id,
           name: autoName, // Send message-derived name to backend (not stale activeTab reference)
           ...(workspacePath ? { workspacePath } : {}),
           ptahCliId, // Route to Ptah CLI agent adapter
@@ -952,17 +972,17 @@ export class MessageSenderService {
       this.recordRoleEnforcement(activeTabId, result.data?.sessionRoleEnforced);
       if (result.success && result.data?.success)
         narration.accepted(userMessage.id);
-      if (result.success && result.data?.success && activeTab?.commandCenterOrigin) {
+      if (
+        result.success &&
+        result.data?.success &&
+        activeTab?.commandCenterOrigin
+      ) {
         this.tabManager.setCommandCenterRolePending(activeTabId, false);
       }
 
       if (result.error === 'RPC timeout: chat:start') {
         if (this.tabManager.findTabByIdAcrossWorkspaces(activeTabId))
-          this.holdTimedOutStart(
-            activeTabId,
-            consumedPreamble,
-            userMessage.id,
-          );
+          this.holdTimedOutStart(activeTabId, consumedPreamble, userMessage.id);
         return { success: false, error: 'Chat is still starting' };
       }
 
@@ -1001,9 +1021,14 @@ export class MessageSenderService {
         this.sessionManager.setStatus('loaded');
         this.sessionManager.failSession();
         if (
-          (result.data?.errorCode ?? result.errorCode) === SESSION_FOLDER_UNAVAILABLE_CODE
+          (result.data?.errorCode ?? result.errorCode) ===
+          SESSION_FOLDER_UNAVAILABLE_CODE
         ) {
-          this.withdrawRefusedPrompt(activeTabId, userMessage.id, activeTab?.status ?? null);
+          this.withdrawRefusedPrompt(
+            activeTabId,
+            userMessage.id,
+            activeTab?.status ?? null,
+          );
           return this.folderFailure(
             activeTabId,
             folderKey,
@@ -1017,7 +1042,9 @@ export class MessageSenderService {
         if (
           result.errorCode === 'SESSION_ENDED' ||
           result.data?.errorCode === 'SESSION_ENDED' ||
-          this.isNativeRuntimeFailure(result.errorCode ?? result.data?.errorCode)
+          this.isNativeRuntimeFailure(
+            result.errorCode ?? result.data?.errorCode,
+          )
         ) {
           this.tabManager.setLastTerminalReason(activeTabId, 'api_error');
         }
@@ -1033,6 +1060,7 @@ export class MessageSenderService {
       this.folderUnavailable.clear(activeTabId, folderKey);
       return { success: true };
     } catch (error) {
+      // degradation-audit: reported — log the failed start, restore tab state and return a failed send.
       console.error('[MessageSender] Failed to start new conversation:', error);
 
       if (activeTabId) {
@@ -1153,7 +1181,8 @@ export class MessageSenderService {
       narration.accepted(clientMessageId);
     if (tab?.claudeSessionId === sessionId) {
       if (
-        (result.data?.errorCode ?? result.errorCode) === SESSION_FOLDER_UNAVAILABLE_CODE
+        (result.data?.errorCode ?? result.errorCode) ===
+        SESSION_FOLDER_UNAVAILABLE_CODE
       ) {
         this.folderUnavailable.mark(
           tabId,
@@ -1177,7 +1206,10 @@ export class MessageSenderService {
     const pending = result.data.sessionRolePending === true;
     // A slash command can succeed without replacing the live query.
     if (!pending && prompt.trimStart().startsWith('/')) return;
-    if (this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab?.commandCenterOrigin) {
+    if (
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab
+        ?.commandCenterOrigin
+    ) {
       this.tabManager.setCommandCenterRolePending(tabId, pending);
     }
   }
@@ -1204,9 +1236,15 @@ export class MessageSenderService {
     content: string,
     backendPrompt: string,
     tab: Parameters<typeof commandCenterPersonaFor>[0] | null | undefined,
-    options?: SendMessageOptions & { readonly commandCenterStatusContext?: string },
+    options?: SendMessageOptions & {
+      readonly commandCenterStatusContext?: string;
+    },
   ): ChatPromptProvenance & { prompt: string } {
-    const prompt = this.withCommandCenterStatus(backendPrompt, tab, options?.commandCenterStatusContext);
+    const prompt = this.withCommandCenterStatus(
+      backendPrompt,
+      tab,
+      options?.commandCenterStatusContext,
+    );
     if (options?.origin) return { prompt, origin: options.origin };
     const authoredText = options?.authoredText ?? content;
     return authoredText === prompt ? { prompt } : { prompt, authoredText };
@@ -1268,7 +1306,10 @@ export class MessageSenderService {
     const images = options?.images;
     const effort = options?.effort;
     const activeTabId = options?.tabId ?? this.tabManager.activeTabId();
-    if (options?.checkBudgetAdvisory && this.folderUnavailable.forTab(activeTabId)) {
+    if (
+      options?.checkBudgetAdvisory &&
+      this.folderUnavailable.forTab(activeTabId)
+    ) {
       return { success: false, advisoryDeferred: true };
     }
     /** Set once the bubble + boundary are written, so every failure exit after it rolls back. */
@@ -1308,6 +1349,7 @@ export class MessageSenderService {
               info.data.activeFolder ?? info.data.folders[0] ?? '';
           }
         } catch (error) {
+          // degradation-audit: reported — log workspace lookup failure; admission still validates the recovered path.
           console.warn(
             '[MessageSender] workspace:getInfo failed during continueConversation race recovery',
             error,
@@ -1322,7 +1364,8 @@ export class MessageSenderService {
         );
 
         if (!validationResult.exists) {
-          if (options?.checkBudgetAdvisory) return { success: false, advisoryDeferred: true };
+          if (options?.checkBudgetAdvisory)
+            return { success: false, advisoryDeferred: true };
           console.warn(
             `[MessageSender] Session ${sessionId} file not found on disk - starting new session instead`,
             { sessionId },
@@ -1337,7 +1380,8 @@ export class MessageSenderService {
       }
 
       if (!activeTabId) {
-        if (options?.checkBudgetAdvisory) return { success: false, advisoryDeferred: true };
+        if (options?.checkBudgetAdvisory)
+          return { success: false, advisoryDeferred: true };
         console.warn(
           '[MessageSender] No active tab for continuing conversation — starting new',
         );
@@ -1348,9 +1392,13 @@ export class MessageSenderService {
       // transcript. Recheck ownership and work before writing the bubble or
       // replacing the tab's abort controller.
       if (options?.checkBudgetAdvisory) {
-        if (!(await options.checkBudgetAdvisory()) ||
-            this.carryOver.isPending(activeTabId) || this.isHeld(options) ||
-            this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab.claudeSessionId !== sessionId) {
+        if (
+          !(await options.checkBudgetAdvisory()) ||
+          this.carryOver.isPending(activeTabId) ||
+          this.isHeld(options) ||
+          this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab
+            .claudeSessionId !== sessionId
+        ) {
           return { success: false, advisoryDeferred: true };
         }
         abortSignal = this.wireAbortDispatch(activeTabId);
@@ -1454,20 +1502,30 @@ export class MessageSenderService {
       // aborts the call with `tab-reset`. The transcript this send wrote to no
       // longer exists, so nothing of the tab is touched and no delivery
       // failure is shown on the fresh chat. Any other abort still fails below.
-      if (abortSignal?.aborted && abortSignal.reason === ABORT_REASON_TAB_RESET) {
+      if (
+        abortSignal?.aborted &&
+        abortSignal.reason === ABORT_REASON_TAB_RESET
+      ) {
         this.sessionManager.setStatus('loaded');
         return { success: true, settled: true };
       }
 
       const errorCode = result.data?.errorCode ?? result.errorCode;
-      if (errorCode === 'TURN_IN_FLIGHT' || errorCode === 'HANDOFF_WORK_RUNNING') {
+      if (
+        errorCode === 'TURN_IN_FLIGHT' ||
+        errorCode === 'HANDOFF_WORK_RUNNING'
+      ) {
         this.withdrawRefusedPrompt(
           activeTabId,
           userMessage.id,
           previousTabStatus,
         );
         if (errorCode === 'HANDOFF_WORK_RUNNING') {
-          return { success: false, errorCode, error: this.sendFailureMessage(result, 'Failed to continue chat') };
+          return {
+            success: false,
+            errorCode,
+            error: this.sendFailureMessage(result, 'Failed to continue chat'),
+          };
         }
         return { success: false, turnInFlight: true };
       }
@@ -1558,6 +1616,7 @@ export class MessageSenderService {
       this.tabManager.markTabStreaming(activeTabId);
       return { success: true };
     } catch (error) {
+      // degradation-audit: reported — log the failed continuation and restore the unsent prompt.
       console.error('[MessageSender] Failed to continue conversation:', error);
       if (activeTabId) {
         if (sentPromptId) {

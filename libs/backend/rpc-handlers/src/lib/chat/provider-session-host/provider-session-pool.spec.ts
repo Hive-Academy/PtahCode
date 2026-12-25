@@ -4,7 +4,7 @@ import type {
   ProviderSessionEvent,
   ProviderSessionOpenRequest,
 } from '@ptah-extension/provider-session-contracts';
-import type { ProviderSessionProfileId } from '@ptah-extension/shared';
+
 import {
   PROVIDER_SESSION_CLOSE_TIMEOUT_MS,
   PROVIDER_SESSION_HISTORY_TIMEOUT_MS,
@@ -16,7 +16,7 @@ import {
   type ProviderSessionPoolRequest,
 } from './provider-session-pool';
 
-const PROFILE = 'grok' as ProviderSessionProfileId;
+const PROFILE = 'grok';
 
 interface FakeSession extends ProviderSession {
   running: boolean;
@@ -24,7 +24,10 @@ interface FakeSession extends ProviderSession {
   close: jest.Mock<Promise<void>, []>;
 }
 
-function fakeSession(id: string, replay: ProviderSessionEvent[] = []): FakeSession {
+function fakeSession(
+  id: string,
+  replay: ProviderSessionEvent[] = [],
+): FakeSession {
   const session = {
     nativeSessionId: id,
     processGeneration: 1,
@@ -77,22 +80,30 @@ function deferred<T>(): Deferred<T> {
 let nextPid = 100;
 
 /** The pool's per-open credential subject of a session id (`<id>#<n>`). */
-const subjectOf = (sessionId: string) => expect.stringMatching(new RegExp(`^${sessionId}#[0-9]+$`));
+const subjectOf = (sessionId: string) =>
+  expect.stringMatching(new RegExp(`^${sessionId}#[0-9]+$`));
 
 function harness(options: { load?: boolean } = {}) {
-  const opened: { request: ProviderSessionOpenRequest; signal?: AbortSignal }[] = [];
+  const opened: {
+    request: ProviderSessionOpenRequest;
+    signal?: AbortSignal;
+  }[] = [];
   const sessions: FakeSession[] = [];
   /** Set to hold the next open until the spec settles it. */
   const pending: Deferred<FakeSession>[] = [];
-  const open = jest.fn(async (request: ProviderSessionOpenRequest, signal?: AbortSignal) => {
-    opened.push({ request, signal });
-    const gate = pending.shift();
-    if (gate) return gate.promise;
-    const session = fakeSession(request.attach?.nativeSessionId ?? `native-${opened.length}`);
-    session.pid = nextPid++;
-    sessions.push(session);
-    return session;
-  });
+  const open = jest.fn(
+    async (request: ProviderSessionOpenRequest, signal?: AbortSignal) => {
+      opened.push({ request, signal });
+      const gate = pending.shift();
+      if (gate) return gate.promise;
+      const session = fakeSession(
+        request.attach?.nativeSessionId ?? `native-${opened.length}`,
+      );
+      session.pid = nextPid++;
+      sessions.push(session);
+      return session;
+    },
+  );
   const credentials = {
     issue: jest.fn((_binding: unknown, subject: string) => `token-${subject}`),
     revokeSubject: jest.fn(),
@@ -101,13 +112,17 @@ function harness(options: { load?: boolean } = {}) {
   const logger = { debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
   const pool = new ProviderSessionPool({
     runtimeFor: (profile) =>
-      profile === PROFILE ? { runtime: { open }, load: options.load ?? true } : undefined,
+      profile === PROFILE
+        ? { runtime: { open }, load: options.load ?? true }
+        : undefined,
     credentials,
     pidLedger,
     logger: logger as never,
   });
   const contexts: ProviderSessionPoolOpenContext[] = [];
-  const request = (nativeSessionId?: string): ProviderSessionPoolRequest => ({
+  const request = (
+    nativeSessionId?: string,
+  ): Exclude<ProviderSessionPoolRequest, { profile: 'pi' }> => ({
     profile: PROFILE,
     workspaceRoot: 'D:/work',
     ...(nativeSessionId ? { nativeSessionId } : {}),
@@ -126,12 +141,43 @@ function harness(options: { load?: boolean } = {}) {
       };
     },
   });
-  return { pool, open, opened, sessions, pending, credentials, pidLedger, logger, request, contexts };
+  return {
+    pool,
+    open,
+    opened,
+    sessions,
+    pending,
+    credentials,
+    pidLedger,
+    logger,
+    request,
+    contexts,
+  };
 }
 
 const replayEvents = (sessionId: string): ProviderSessionEvent[] => [
-  { contextId: 'c', processGeneration: 1, sessionId, turnId: `${sessionId}:replay:1`, sequence: 1, replayed: true, type: 'userText', itemId: 'u1', text: 'hello' },
-  { contextId: 'c', processGeneration: 1, sessionId, turnId: `${sessionId}:replay:1`, sequence: 2, replayed: true, type: 'textDelta', itemId: 'a1', delta: 'OK' },
+  {
+    contextId: 'c',
+    processGeneration: 1,
+    sessionId,
+    turnId: `${sessionId}:replay:1`,
+    sequence: 1,
+    replayed: true,
+    type: 'userText',
+    itemId: 'u1',
+    text: 'hello',
+  },
+  {
+    contextId: 'c',
+    processGeneration: 1,
+    sessionId,
+    turnId: `${sessionId}:replay:1`,
+    sequence: 2,
+    replayed: true,
+    type: 'textDelta',
+    itemId: 'a1',
+    delta: 'OK',
+  },
 ];
 
 beforeEach(() => {
@@ -152,14 +198,18 @@ describe('ProviderSessionPool acquire', () => {
     expect(old.close).toHaveBeenCalledTimes(1);
     expect(h.credentials.revokeSubject).toHaveBeenCalledWith(subjectOf('old'));
     expect(h.logger.debug).toHaveBeenCalledWith('Closing provider session.', {
-      profile: PROFILE, reason: 'key-changed',
+      profile: PROFILE,
+      reason: 'key-changed',
     });
     expect(current.close).not.toHaveBeenCalled();
     await h.pool.acquire('old', {
-      ...h.request(old.nativeSessionId), providerId: 'gemini-api', keyRevision: 1,
+      ...h.request(old.nativeSessionId),
+      providerId: 'gemini-api',
+      keyRevision: 1,
     });
     expect(h.contexts[2].attach).toMatchObject({
-      method: 'resume', nativeSessionId: old.nativeSessionId,
+      method: 'resume',
+      nativeSessionId: old.nativeSessionId,
     });
     await h.pool.dispose();
     await h.pool.retireStaleKeys('gemini-api', undefined);
@@ -169,17 +219,29 @@ describe('ProviderSessionPool acquire', () => {
   it('leaves other providers and unversioned entries alone', async () => {
     const h = harness();
     const api = { ...h.request(), providerId: 'gemini-api' };
-    const cli = await h.pool.acquire('cli', { ...api, providerId: 'antigravity-cli' });
-    const other = await h.pool.acquire('other', { ...api, providerId: 'other', keyRevision: 0 });
+    const cli = await h.pool.acquire('cli', {
+      ...api,
+      providerId: 'antigravity-cli',
+    });
+    const other = await h.pool.acquire('other', {
+      ...api,
+      providerId: 'other',
+      keyRevision: 0,
+    });
     const unversioned = await h.pool.acquire('legacy', api);
     await h.pool.retireStaleKeys('gemini-api', 1);
-    for (const session of [cli, other, unversioned]) expect(session.close).not.toHaveBeenCalled();
+    for (const session of [cli, other, unversioned])
+      expect(session.close).not.toHaveBeenCalled();
     await h.pool.dispose();
   });
 
   it('waits for a running turn and retires it on the first free sweep', async () => {
     const h = harness();
-    await h.pool.acquire('busy', { ...h.request(), providerId: 'gemini-api', keyRevision: 0 });
+    await h.pool.acquire('busy', {
+      ...h.request(),
+      providerId: 'gemini-api',
+      keyRevision: 0,
+    });
     const session = h.sessions[0];
     session.running = true;
     await h.pool.retireStaleKeys('gemini-api', undefined);
@@ -189,7 +251,8 @@ describe('ProviderSessionPool acquire', () => {
     await jest.advanceTimersByTimeAsync(PROVIDER_SESSION_SWEEP_INTERVAL_MS);
     expect(session.close).toHaveBeenCalledTimes(1);
     expect(h.logger.debug).toHaveBeenCalledWith('Closing provider session.', {
-      profile: PROFILE, reason: 'key-changed',
+      profile: PROFILE,
+      reason: 'key-changed',
     });
     await h.pool.dispose();
   });
@@ -203,16 +266,24 @@ describe('ProviderSessionPool acquire', () => {
     expect(first.close).toHaveBeenCalled();
     expect(await h.pool.acquire('s1', api)).toBe(second);
     h.sessions[1].running = true;
-    await expect(h.pool.acquire('s1', cli)).rejects.toMatchObject({ code: 'unavailable' });
+    await expect(h.pool.acquire('s1', cli)).rejects.toMatchObject({
+      code: 'unavailable',
+    });
     h.sessions[1].running = false;
-    expect(await h.pool.acquire('s1', { ...api, keyRevision: 1 })).not.toBe(second);
+    expect(await h.pool.acquire('s1', { ...api, keyRevision: 1 })).not.toBe(
+      second,
+    );
     expect(second.close).toHaveBeenCalled();
     await h.pool.dispose();
   });
 
   it('invalidates loaded history and resumed sessions after a revision change', async () => {
     const h = harness();
-    const api = { ...h.request('native-old'), providerId: 'gemini-api', keyRevision: 0 };
+    const api = {
+      ...h.request('native-old'),
+      providerId: 'gemini-api',
+      keyRevision: 0,
+    };
     await h.pool.acquireForHistory('s1', api);
     const replaced = { ...api, keyRevision: 1 };
     await h.pool.acquireForHistory('s1', replaced);
@@ -220,7 +291,11 @@ describe('ProviderSessionPool acquire', () => {
     expect(await h.pool.acquire('s1', replaced)).toBe(h.sessions[1]);
     await h.pool.acquire('s1', { ...api, keyRevision: 2 });
     expect(h.sessions[1].close).toHaveBeenCalled();
-    expect(h.contexts.map(c => c.attach?.method)).toEqual(['load', 'load', 'resume']);
+    expect(h.contexts.map((c) => c.attach?.method)).toEqual([
+      'load',
+      'load',
+      'resume',
+    ]);
     await h.pool.dispose();
   });
 
@@ -231,9 +306,17 @@ describe('ProviderSessionPool acquire', () => {
 
     expect(again).toBe(first);
     expect(h.open).toHaveBeenCalledTimes(1);
-    expect(h.contexts[0]).toEqual({ mcpToken: 'token-s1#1', attach: undefined });
+    expect(h.contexts[0]).toEqual({
+      mcpToken: 'token-s1#1',
+      attach: undefined,
+    });
     expect(h.credentials.issue).toHaveBeenCalledWith(
-      { kind: 'session', sessionId: 's1', workspaceRoot: 'D:/work', capability: 'privileged' },
+      {
+        kind: 'session',
+        sessionId: 's1',
+        workspaceRoot: 'D:/work',
+        capability: 'privileged',
+      },
       subjectOf('s1'),
       7 * 24 * 60 * 60 * 1000,
     );
@@ -286,7 +369,7 @@ describe('ProviderSessionPool acquire', () => {
   it('refuses an unbound profile as unavailable', async () => {
     const h = harness();
     await expect(
-      h.pool.acquire('s1', { ...h.request(), profile: 'other' as ProviderSessionProfileId }),
+      h.pool.acquire('s1', { ...h.request(), profile: 'kimi' }),
     ).rejects.toMatchObject({ code: 'unavailable' });
     expect(h.open).not.toHaveBeenCalled();
   });
@@ -355,7 +438,9 @@ describe('ProviderSessionPool idle close', () => {
     await h.pool.acquire('busy', h.request());
     h.sessions[1].running = true;
 
-    await jest.advanceTimersByTimeAsync(PROVIDER_SESSION_IDLE_CLOSE_MS - PROVIDER_SESSION_SWEEP_INTERVAL_MS);
+    await jest.advanceTimersByTimeAsync(
+      PROVIDER_SESSION_IDLE_CLOSE_MS - PROVIDER_SESSION_SWEEP_INTERVAL_MS,
+    );
     expect(h.sessions[0].close).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(PROVIDER_SESSION_SWEEP_INTERVAL_MS);
     expect(h.sessions[0].close).toHaveBeenCalledTimes(1);
@@ -373,7 +458,9 @@ describe('ProviderSessionPool idle close', () => {
   it('each turn acquire resets the idle clock (S-2)', async () => {
     const h = harness();
     await h.pool.acquire('chat', h.request());
-    await jest.advanceTimersByTimeAsync(PROVIDER_SESSION_IDLE_CLOSE_MS - PROVIDER_SESSION_SWEEP_INTERVAL_MS);
+    await jest.advanceTimersByTimeAsync(
+      PROVIDER_SESSION_IDLE_CLOSE_MS - PROVIDER_SESSION_SWEEP_INTERVAL_MS,
+    );
     // The adapter acquires through the pool before every turn.
     await h.pool.acquire('chat', h.request());
     await jest.advanceTimersByTimeAsync(2 * PROVIDER_SESSION_SWEEP_INTERVAL_MS);
@@ -392,7 +479,9 @@ describe('ProviderSessionPool idle close', () => {
 
     // A send arrives while the old process is still closing.
     await h.pool.acquire('idle', h.request('native-1'));
-    const [oldSubject, newSubject] = h.credentials.issue.mock.calls.map(([, subject]) => subject);
+    const [oldSubject, newSubject] = h.credentials.issue.mock.calls.map(
+      ([, subject]) => subject,
+    );
     expect(newSubject).not.toBe(oldSubject);
     closing.resolve();
     await jest.advanceTimersByTimeAsync(0);
@@ -422,17 +511,26 @@ describe('ProviderSessionPool history', () => {
     h.pending.push(gate);
     gate.resolve(replayed);
 
-    const history = await h.pool.acquireForHistory('s1', h.request('native-old'));
+    const history = await h.pool.acquireForHistory(
+      's1',
+      h.request('native-old'),
+    );
     expect(h.contexts[0].attach).toEqual({
       nativeSessionId: 'native-old',
       method: 'load',
       onFailure: 'error',
     });
     expect(history.events.length).toBeGreaterThan(0);
-    expect(history.events.every((event) => event.source === 'history')).toBe(true);
-    expect(history.events.map((event) => event.eventType)).toContain('text_delta');
+    expect(history.events.every((event) => event.source === 'history')).toBe(
+      true,
+    );
+    expect(history.events.map((event) => event.eventType)).toContain(
+      'text_delta',
+    );
 
-    await expect(h.pool.acquire('s1', h.request('native-old'))).resolves.toBe(replayed);
+    await expect(h.pool.acquire('s1', h.request('native-old'))).resolves.toBe(
+      replayed,
+    );
     // A second read of a load-opened entry returns the stored replay without a spawn.
     const again = await h.pool.acquireForHistory('s1', h.request('native-old'));
     expect(again.events.length).toBe(history.events.length);
@@ -463,22 +561,31 @@ describe('ProviderSessionPool history', () => {
     expect(h.credentials.revokeSubject).toHaveBeenCalledWith(oldSubject);
     expect(h.credentials.revokeSubject).not.toHaveBeenCalledWith(newSubject);
     // Same options again: the reopened process is reused.
-    await expect(h.pool.acquire('s1', keyed('ptah+user-servers'))).resolves.toBe(sent);
+    await expect(
+      h.pool.acquire('s1', keyed('ptah+user-servers')),
+    ).resolves.toBe(sent);
     expect(h.open).toHaveBeenCalledTimes(2);
     await h.pool.dispose();
   });
 
   it('keeps an adopted entry when the options match, a turn runs, or no native id can resume', async () => {
     const h = harness();
-    const keyed = (key: string, native?: string): ProviderSessionPoolRequest => ({
+    const keyed = (
+      key: string,
+      native?: string,
+    ): ProviderSessionPoolRequest => ({
       ...h.request(native),
       openOptionsKey: key,
     });
     await h.pool.acquireForHistory('s1', keyed('k', 'native-old'));
     const loaded = h.sessions[0];
-    await expect(h.pool.acquire('s1', keyed('k', 'native-old'))).resolves.toBe(loaded);
+    await expect(h.pool.acquire('s1', keyed('k', 'native-old'))).resolves.toBe(
+      loaded,
+    );
     loaded.running = true;
-    await expect(h.pool.acquire('s1', keyed('other', 'native-old'))).resolves.toBe(loaded);
+    await expect(
+      h.pool.acquire('s1', keyed('other', 'native-old')),
+    ).resolves.toBe(loaded);
     loaded.running = false;
     await expect(h.pool.acquire('s1', keyed('other'))).resolves.toBe(loaded);
     expect(h.open).toHaveBeenCalledTimes(1);
@@ -487,11 +594,13 @@ describe('ProviderSessionPool history', () => {
 
   it('returns history-unavailable without load support or a native id, without an open', async () => {
     const h = harness({ load: false });
-    await expect(h.pool.acquireForHistory('s1', h.request('native-old'))).rejects.toEqual(
-      new ProviderSessionHistoryError('history-unavailable'),
-    );
+    await expect(
+      h.pool.acquireForHistory('s1', h.request('native-old')),
+    ).rejects.toEqual(new ProviderSessionHistoryError('history-unavailable'));
     const g = harness();
-    await expect(g.pool.acquireForHistory('s1', g.request())).rejects.toMatchObject({
+    await expect(
+      g.pool.acquireForHistory('s1', g.request()),
+    ).rejects.toMatchObject({
       reason: 'history-unavailable',
     });
     expect(h.open).not.toHaveBeenCalled();
@@ -502,7 +611,9 @@ describe('ProviderSessionPool history', () => {
     const h = harness();
     await h.pool.acquire('s1', h.request('native-old'));
     h.sessions[0].running = true;
-    await expect(h.pool.acquireForHistory('s1', h.request('native-old'))).rejects.toMatchObject({
+    await expect(
+      h.pool.acquireForHistory('s1', h.request('native-old')),
+    ).rejects.toMatchObject({
       reason: 'busy',
     });
     expect(h.sessions[0].close).not.toHaveBeenCalled();
@@ -513,13 +624,18 @@ describe('ProviderSessionPool history', () => {
   it('closes an idle resume-opened entry and reopens it with load', async () => {
     const h = harness();
     await h.pool.acquire('s1', h.request('native-old'));
-    const history = await h.pool.acquireForHistory('s1', h.request('native-old'));
+    const history = await h.pool.acquireForHistory(
+      's1',
+      h.request('native-old'),
+    );
     expect(history.events).toEqual([]);
     expect(h.sessions[0].close).toHaveBeenCalledTimes(1);
     expect(h.contexts[1].attach?.method).toBe('load');
     expect(h.credentials.revokeSubject).toHaveBeenCalledTimes(1);
     expect(h.credentials.issue).toHaveBeenCalledTimes(2);
-    await expect(h.pool.acquire('s1', h.request('native-old'))).resolves.toBe(h.sessions[1]);
+    await expect(h.pool.acquire('s1', h.request('native-old'))).resolves.toBe(
+      h.sessions[1],
+    );
     await h.pool.dispose();
   });
 
@@ -543,7 +659,14 @@ describe('ProviderSessionPool history', () => {
 });
 
 describe('ProviderSessionPool close paths', () => {
-  it.each(['tab-closed', 'session-ended', 'broken', 'reset', 'deleted', 'crashed'] as const)(
+  it.each([
+    'tab-closed',
+    'session-ended',
+    'broken',
+    'reset',
+    'deleted',
+    'crashed',
+  ] as const)(
     'release(%s) closes, removes the pid and revokes the credential',
     async (reason) => {
       const h = harness();
@@ -562,7 +685,11 @@ describe('ProviderSessionPool close paths', () => {
     await h.pool.acquire('a', h.request());
     await h.pool.acquire('b', h.request());
     await h.pool.releaseAll();
-    expect(h.credentials.revokeSubject.mock.calls.map(([id]) => id.split('#')[0]).sort()).toEqual(['a', 'b']);
+    expect(
+      h.credentials.revokeSubject.mock.calls
+        .map(([id]) => id.split('#')[0])
+        .sort(),
+    ).toEqual(['a', 'b']);
     await h.pool.acquire('a', h.request());
     expect(h.open).toHaveBeenCalledTimes(3);
     await h.pool.dispose();
@@ -579,8 +706,13 @@ describe('ProviderSessionPool close paths', () => {
     await jest.advanceTimersByTimeAsync(PROVIDER_SESSION_CLOSE_TIMEOUT_MS);
     await disposing;
     expect(h.credentials.revokeSubject).toHaveBeenCalledWith(subjectOf('hung'));
-    expect(h.credentials.revokeSubject).toHaveBeenCalledWith(subjectOf('broken'));
-    expect(h.logger.error).toHaveBeenCalledWith('Provider-session close failed.', expect.any(Error));
+    expect(h.credentials.revokeSubject).toHaveBeenCalledWith(
+      subjectOf('broken'),
+    );
+    expect(h.logger.error).toHaveBeenCalledWith(
+      'Provider-session close failed.',
+      expect.any(Error),
+    );
     // Neither exit is confirmed: both rows stay for the next start's sweep (S1).
     expect(h.pidLedger.remove).not.toHaveBeenCalled();
     expect(h.logger.warn).toHaveBeenCalledWith(
@@ -589,8 +721,12 @@ describe('ProviderSessionPool close paths', () => {
     );
     expect(jest.getTimerCount()).toBe(0);
 
-    await expect(h.pool.acquire('x', h.request())).rejects.toMatchObject({ code: 'unavailable' });
-    await expect(h.pool.acquireForHistory('x', h.request('n'))).rejects.toMatchObject({
+    await expect(h.pool.acquire('x', h.request())).rejects.toMatchObject({
+      code: 'unavailable',
+    });
+    await expect(
+      h.pool.acquireForHistory('x', h.request('n')),
+    ).rejects.toMatchObject({
       reason: 'history-unavailable',
     });
   });
@@ -611,10 +747,15 @@ describe('ProviderSessionPool close paths', () => {
     h.credentials.issue.mockImplementation(() => {
       throw new Error('registry down');
     });
-    await expect(h.pool.acquire('s1', {
-      ...h.request(),
-      requirePtahMcp: true,
-    })).rejects.toMatchObject({ code: 'unavailable', operation: 'mcp-attachment' });
+    await expect(
+      h.pool.acquire('s1', {
+        ...h.request(),
+        requirePtahMcp: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'unavailable',
+      operation: 'mcp-attachment',
+    });
     expect(h.open).not.toHaveBeenCalled();
     expect(h.credentials.revokeSubject).toHaveBeenCalledWith(subjectOf('s1'));
     await h.pool.dispose();
@@ -638,7 +779,10 @@ describe('ProviderSessionPool close paths', () => {
       throw new Error('registry temporarily down');
     });
     await h.pool.acquireForHistory('s1', request);
-    const live = await h.pool.acquire('s1', { ...request, requirePtahMcp: true });
+    const live = await h.pool.acquire('s1', {
+      ...request,
+      requirePtahMcp: true,
+    });
     expect(h.opened).toHaveLength(2);
     expect(h.opened[0].request.mcp).toHaveLength(0);
     expect(h.opened[1].request.mcp).toHaveLength(1);
@@ -656,7 +800,9 @@ describe('ProviderSessionPool pid ledger', () => {
     h.sessions[0].pid = 999;
     await h.pool.acquire('s1', h.request());
     expect(h.pidLedger.remove).toHaveBeenCalledWith(first);
-    expect(h.pidLedger.record).toHaveBeenLastCalledWith(expect.objectContaining({ pid: 999 }));
+    expect(h.pidLedger.record).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pid: 999 }),
+    );
     await h.pool.release('s1', 'tab-closed');
     expect(h.pidLedger.remove).toHaveBeenLastCalledWith(999);
   });
@@ -668,24 +814,26 @@ describe('ProviderSessionPool pid ledger with spawn reports (S1, S3)', () => {
     const h = harness();
     const exits: Deferred<void>[] = [];
     const gates: Deferred<FakeSession>[] = [];
-    h.open.mockImplementation(async (request: ProviderSessionOpenRequest, signal?: AbortSignal) => {
-      h.opened.push({ request, signal });
-      const exit = deferred<void>();
-      exits.push(exit);
-      const pid = nextPid++;
-      request.onSpawn?.({ pid, exited: exit.promise });
-      const gate = deferred<FakeSession>();
-      gates.push(gate);
-      signal?.addEventListener('abort', () => {
-        // The runtime stops the process on abort; its exit follows.
-        exit.resolve();
-        gate.reject(new Error('cancelled'));
-      });
-      const session = await gate.promise;
-      session.pid = pid;
-      h.sessions.push(session);
-      return session;
-    });
+    h.open.mockImplementation(
+      async (request: ProviderSessionOpenRequest, signal?: AbortSignal) => {
+        h.opened.push({ request, signal });
+        const exit = deferred<void>();
+        exits.push(exit);
+        const pid = nextPid++;
+        request.onSpawn?.({ pid, exited: exit.promise });
+        const gate = deferred<FakeSession>();
+        gates.push(gate);
+        signal?.addEventListener('abort', () => {
+          // The runtime stops the process on abort; its exit follows.
+          exit.resolve();
+          gate.reject(new Error('cancelled'));
+        });
+        const session = await gate.promise;
+        session.pid = pid;
+        h.sessions.push(session);
+        return session;
+      },
+    );
     return { ...h, exits, gates };
   }
 
@@ -703,7 +851,9 @@ describe('ProviderSessionPool pid ledger with spawn reports (S1, S3)', () => {
     expect(h.pidLedger.record).toHaveBeenCalledTimes(1);
     await h.pool.acquire('s1', h.request());
     expect(h.pidLedger.record).toHaveBeenCalledTimes(1);
-    expect(h.pidLedger.record).toHaveBeenCalledWith(expect.objectContaining({ pid }));
+    expect(h.pidLedger.record).toHaveBeenCalledWith(
+      expect.objectContaining({ pid }),
+    );
     const releasing = h.pool.release('s1', 'tab-closed');
     h.exits[0].resolve();
     await releasing;
@@ -729,7 +879,9 @@ describe('ProviderSessionPool pid ledger with spawn reports (S1, S3)', () => {
   it('dispose aborts an open in flight; its process stays tracked until it exits', async () => {
     const h = spawningHarness();
     const acquiring = h.pool.acquire('s1', h.request());
-    const rejected = expect(acquiring).rejects.toMatchObject({ code: 'unavailable' });
+    const rejected = expect(acquiring).rejects.toMatchObject({
+      code: 'unavailable',
+    });
     await jest.advanceTimersByTimeAsync(0);
     const pid = h.pidLedger.record.mock.calls[0][0].pid;
     expect(h.pidLedger.remove).not.toHaveBeenCalled();
@@ -746,7 +898,9 @@ describe('ProviderSessionPool pid ledger with spawn reports (S1, S3)', () => {
     const gate = deferred<FakeSession>();
     h.pending.push(gate);
     const acquiring = h.pool.acquire('s1', h.request());
-    const rejected = expect(acquiring).rejects.toMatchObject({ code: 'unavailable' });
+    const rejected = expect(acquiring).rejects.toMatchObject({
+      code: 'unavailable',
+    });
     await jest.advanceTimersByTimeAsync(0);
     const disposing = h.pool.dispose();
     await rejected;
@@ -783,7 +937,9 @@ describe('ProviderSessionPool open request build (N-3, MCP profile)', () => {
       },
     };
     await expect(h.pool.acquire('s4', refused)).rejects.toThrow('unavailable');
-    expect(h.sessions.every((session) => session.close.mock.calls.length === 0)).toBe(true);
+    expect(
+      h.sessions.every((session) => session.close.mock.calls.length === 0),
+    ).toBe(true);
     expect(h.credentials.revokeSubject).toHaveBeenCalledWith(subjectOf('s4'));
     // The cap counts no phantom open: one eviction makes room for s5.
     await h.pool.acquire('s5', h.request());
@@ -801,9 +957,229 @@ describe('ProviderSessionPool open request build (N-3, MCP profile)', () => {
     const h = harness();
     await h.pool.acquire('s1', { ...h.request(), toolProfile: 'apps' });
     expect(h.credentials.issue).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: 'session', sessionId: 's1', toolProfile: 'apps' }),
+      expect.objectContaining({
+        kind: 'session',
+        sessionId: 's1',
+        toolProfile: 'apps',
+      }),
       subjectOf('s1'),
       expect.any(Number),
     );
+  });
+});
+
+describe('Pi pool admission', () => {
+  const request = (
+    assertCurrent: () => void = () => undefined,
+  ): Extract<ProviderSessionPoolRequest, { profile: 'pi' }> => ({
+    profile: 'pi',
+    providerId: 'ptah-pi',
+    workspaceRoot: '/work',
+    openOptionsKey: 'generation-1',
+    assertCurrent,
+    build: (context) => {
+      expect(context).not.toHaveProperty('mcpToken');
+      return {
+        profile: 'pi',
+        consumer: 'chat',
+        runId: 'id',
+        attach: context.attach,
+        model: 'model',
+        toolProfile: 'coding',
+        source: {
+          sourceId: 'anthropic',
+          connectionId: 'anthropic',
+          keyRevision: 1,
+          consentRevision: 1,
+        },
+        approvals: { request: async () => 'decline' },
+        policy: { cwd: '/work', permission: 'ask' },
+      };
+    },
+  });
+  function fixture(profile: 'pi' | 'kimi' = 'pi') {
+    const h = harness();
+    const pool = new ProviderSessionPool({
+      runtimeFor: () => ({
+        profile,
+        runtime: { open: h.open },
+        load: profile !== 'pi',
+      }),
+      credentials: h.credentials,
+      pidLedger: h.pidLedger,
+      logger: h.logger as never,
+    });
+    return { ...h, pool };
+  }
+  it('refuses Pi history before opening a cold session without load support', async () => {
+    const h = fixture();
+    await expect(
+      h.pool.acquireForHistory('cold', {
+        ...request(),
+        nativeSessionId: 'saved',
+      }),
+    ).rejects.toMatchObject({
+      reason: 'history-unavailable',
+    });
+    expect(h.open).not.toHaveBeenCalled();
+    await h.pool.dispose();
+  });
+  it.each([false, true])(
+    'retires only Pi on disable, running %s',
+    async (running) => {
+      const h = harness();
+      const pool = new ProviderSessionPool({
+        runtimeFor: (profile) => ({
+          profile,
+          runtime: { open: h.open },
+          load: profile !== 'pi',
+        }),
+        pidLedger: h.pidLedger,
+        credentials: h.credentials,
+        logger: h.logger as never,
+      });
+      const first = await pool.acquire('id', request());
+      h.sessions[0].running = running;
+      const other = await pool.acquire('other', h.request());
+      await pool.retirePi();
+      expect(pool.holds('id', first)).toBe(false);
+      expect(first.close).toHaveBeenCalledWith();
+      expect(pool.holds('other', other)).toBe(true);
+      expect(other.close).not.toHaveBeenCalled();
+      expect(
+        await pool.acquire('id', {
+          ...request(),
+          openOptionsKey: 'generation-2',
+        }),
+      ).not.toBe(first);
+      await expect(
+        pool.acquireForHistory('id', {
+          ...request(),
+          nativeSessionId: 'saved',
+        }),
+      ).rejects.toThrow();
+      await pool.dispose();
+    },
+  );
+  it('retains the Pi owner when reopening the same native chat for a model change', async () => {
+    const h = fixture();
+    const first = await h.pool.acquire('id', request());
+    const next = {
+      ...request(),
+      nativeSessionId: first.nativeSessionId,
+      openOptionsKey: 'new-model',
+    };
+    h.sessions[0].running = true;
+    await expect(h.pool.acquire('id', next)).rejects.toThrow();
+    expect(first.close).not.toHaveBeenCalled();
+    h.sessions[0].running = false;
+    expect(await h.pool.acquire('id', next)).not.toBe(first);
+    expect(first.close).toHaveBeenCalledWith({ idle: true });
+    await h.pool.dispose();
+  });
+  it('retains the Pi owner on warm options-changed while keeping non-Pi options-changed behavior unchanged', async () => {
+    const h = fixture();
+    const first = await h.pool.acquire('id', request());
+    const updated = await h.pool.acquire('id', {
+      ...request(),
+      openOptionsKey: 'updated-options',
+    });
+    expect(updated).not.toBe(first);
+    expect(first.close).toHaveBeenCalledWith({ idle: true });
+    await h.pool.dispose();
+
+    const nonPi = harness();
+    const nonPiFirst = await nonPi.pool.acquire('k1', {
+      ...nonPi.request('native-k1'),
+      openOptionsKey: 'initial-options',
+    });
+    await nonPi.pool.acquire('k1', {
+      ...nonPi.request('native-k1'),
+      openOptionsKey: 'updated-options',
+    });
+    expect(nonPiFirst.close).toHaveBeenCalledWith();
+    await nonPi.pool.dispose();
+  });
+
+  it('does not reuse a warm Pi entry for another native session', async () => {
+    const h = fixture();
+    const first = await h.pool.acquire('id', request());
+    const second = await h.pool.acquire('id', {
+      ...request(),
+      nativeSessionId: 'saved',
+    });
+    expect(first.close).toHaveBeenCalledWith();
+    expect(second.nativeSessionId).toBe('saved');
+    expect(second).not.toBe(first);
+    await h.pool.dispose();
+  });
+  it('rejects a Pi run mismatch and closes a mismatched resume', async () => {
+    const h = fixture();
+    await expect(h.pool.acquire('other', request())).rejects.toThrow(
+      'profile-mismatch',
+    );
+    expect(h.open).not.toHaveBeenCalled();
+    const wrong = fakeSession('different');
+    h.open.mockResolvedValueOnce(wrong);
+    await expect(
+      h.pool.acquire('id', { ...request(), nativeSessionId: 'saved' }),
+    ).rejects.toThrow('pi-resume-mismatch');
+    expect(wrong.close).toHaveBeenCalled();
+    await h.pool.dispose();
+  });
+  it('distinguishes idle Pi release from closing the tab', async () => {
+    const h = fixture();
+    await h.pool.acquire('id', request());
+    await jest.advanceTimersByTimeAsync(11 * 60_000);
+    expect(h.sessions[0].close).toHaveBeenCalledWith({ idle: true });
+    await h.pool.acquire('id', request());
+    await h.pool.release('id', 'tab-closed');
+    expect(h.sessions[1].close).toHaveBeenCalledWith();
+    await h.pool.dispose();
+  });
+  it('shares parallel opens and skips all external process bookkeeping', async () => {
+    const h = fixture();
+    const [first, second] = await Promise.all([
+      h.pool.acquire('id', request()),
+      h.pool.acquire('id', request()),
+    ]);
+    expect(first).toBe(second);
+    expect(h.open).toHaveBeenCalledTimes(1);
+    expect(h.opened[0].request).not.toHaveProperty('onSpawn');
+    await h.pool.dispose();
+    expect(h.sessions[0].close).toHaveBeenCalledTimes(1);
+    expect(h.credentials.issue).not.toHaveBeenCalled();
+    expect(h.credentials.revokeSubject).not.toHaveBeenCalled();
+    expect(h.pidLedger.record).not.toHaveBeenCalled();
+  });
+  it('refuses a mismatched runtime before build', async () => {
+    const h = fixture('kimi');
+    await expect(h.pool.acquire('id', request())).rejects.toThrow(
+      'profile-mismatch',
+    );
+    expect(h.open).not.toHaveBeenCalled();
+    expect(h.credentials.issue).not.toHaveBeenCalled();
+    await h.pool.dispose();
+  });
+  it('closes an open that completes after disable', async () => {
+    const h = fixture();
+    let enabled = true;
+    const gate = deferred<FakeSession>();
+    h.pending.push(gate);
+    const opening = h.pool.acquire(
+      'id',
+      request(() => {
+        if (!enabled) throw new Error('disabled');
+      }),
+    );
+    await jest.advanceTimersByTimeAsync(0);
+    expect(h.open).toHaveBeenCalledTimes(1);
+    enabled = false;
+    const session = fakeSession('late');
+    gate.resolve(session);
+    await expect(opening).rejects.toThrow('disabled');
+    expect(session.close).toHaveBeenCalledTimes(1);
+    expect(h.credentials.revokeSubject).not.toHaveBeenCalled();
+    await h.pool.dispose();
   });
 });

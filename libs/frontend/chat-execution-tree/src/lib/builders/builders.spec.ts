@@ -191,6 +191,48 @@ describe('builder fns (integration)', () => {
       expect(node?.children.map((c) => c.type)).toEqual(['thinking', 'text']);
     });
 
+    it.each([
+      [['thinking', 'text']],
+      [['text', 'thinking']],
+      [['text', 'tool', 'thinking']],
+    ])('keeps the event order of %j with equal timestamps', (kinds) => {
+      const state = createEmptyStreamingState();
+      const base = { timestamp: 100, sessionId: 's', messageId: 'm' };
+      setEvent(state, {
+        ...base,
+        id: 'start',
+        eventType: 'message_start',
+        role: 'assistant',
+      } as MessageStartEvent);
+      state.textAccumulators.set('m-thinking-0', 'plan');
+      state.textAccumulators.set('m-block-0', 'answer');
+      for (const kind of kinds)
+        setEvent(
+          state,
+          (kind === 'tool'
+            ? {
+                ...base,
+                id: 'tool',
+                eventType: 'tool_start',
+                toolCallId: 'call-1',
+                toolName: 'Read',
+                isTaskTool: false,
+              }
+            : {
+                ...base,
+                id: kind,
+                eventType: kind + '_delta',
+                delta: 'x',
+                blockIndex: 0,
+              }) as FlatStreamEventUnion,
+        );
+
+      const deps = makeDeps(agentStats, makeBackgroundAgentStub());
+      const node = buildMessageNode(deps, 'm', state);
+
+      expect(node?.children.map((c) => c.type)).toEqual(kinds);
+    });
+
     it('findMessageStartEvent returns undefined for unknown messageId and the start event for known', () => {
       const state = createEmptyStreamingState();
       expect(findMessageStartEvent(state, 'nope')).toBeUndefined();
@@ -466,42 +508,82 @@ describe('builder fns (integration)', () => {
       const sessionId = 'parent_thread';
       const messageId = 'parent_message';
       setEvent(state, {
-        id: 'parent_start', eventType: 'message_start', timestamp: 1,
-        sessionId, messageId, role: 'assistant',
+        id: 'parent_start',
+        eventType: 'message_start',
+        timestamp: 1,
+        sessionId,
+        messageId,
+        role: 'assistant',
       } as MessageStartEvent);
       const task: ToolStartEvent = {
-        id: 'native_task', eventType: 'tool_start', timestamp: 2,
-        sessionId, messageId, toolCallId: cardId, toolName: 'Task', isTaskTool: true,
+        id: 'native_task',
+        eventType: 'tool_start',
+        timestamp: 2,
+        sessionId,
+        messageId,
+        toolCallId: cardId,
+        toolName: 'Task',
+        isTaskTool: true,
       };
       const agent: AgentStartEvent = {
-        id: 'native_agent', eventType: 'agent_start', timestamp: 3,
-        sessionId, messageId, parentToolUseId: cardId,
-        toolCallId: cardId, agentType: 'codex', agentId: 'child_thread',
+        id: 'native_agent',
+        eventType: 'agent_start',
+        timestamp: 3,
+        sessionId,
+        messageId,
+        parentToolUseId: cardId,
+        toolCallId: cardId,
+        agentType: 'codex',
+        agentId: 'child_thread',
       };
       setEvent(state, task);
       setEvent(state, agent);
       setEvent(state, {
-        id: 'child_message', eventType: 'message_start', timestamp: 4,
-        sessionId, messageId: 'child_message', parentToolUseId: cardId, role: 'assistant',
+        id: 'child_message',
+        eventType: 'message_start',
+        timestamp: 4,
+        sessionId,
+        messageId: 'child_message',
+        parentToolUseId: cardId,
+        role: 'assistant',
       } as MessageStartEvent);
       setEvent(state, {
-        id: 'child_tool', eventType: 'tool_start', timestamp: 5,
-        sessionId, messageId: 'child_message', parentToolUseId: cardId,
-        toolCallId: 'child_tool_call', toolName: 'Read',
+        id: 'child_tool',
+        eventType: 'tool_start',
+        timestamp: 5,
+        sessionId,
+        messageId: 'child_message',
+        parentToolUseId: cardId,
+        toolCallId: 'child_tool_call',
+        toolName: 'Read',
       } as ToolStartEvent);
       const deps = makeDeps(agentStats, makeBackgroundAgentStub());
       const addStatus = (
-        id: string, cycleOrdinal: number,
+        id: string,
+        cycleOrdinal: number,
         status: NativeCodexAgentStatusEvent['status'],
         kind: NativeCodexAgentStatusEvent['native']['kind'],
         errorMessage?: string,
-      ): void => setEvent(state, {
-        id, eventType: 'agent_status', timestamp: 10 + state.events.size,
-        sessionId, messageId, parentToolUseId: cardId, agentId: 'child_thread',
-        status, errorMessage,
-        native: { provider: 'codex', agentThreadId: 'child_thread',
-          activityId: id, cycleId: `cycle_${cycleOrdinal}`, cycleOrdinal, kind },
-      } as NativeCodexAgentStatusEvent);
+      ): void =>
+        setEvent(state, {
+          id,
+          eventType: 'agent_status',
+          timestamp: 10 + state.events.size,
+          sessionId,
+          messageId,
+          parentToolUseId: cardId,
+          agentId: 'child_thread',
+          status,
+          errorMessage,
+          native: {
+            provider: 'codex',
+            agentThreadId: 'child_thread',
+            activityId: id,
+            cycleId: `cycle_${cycleOrdinal}`,
+            cycleOrdinal,
+            kind,
+          },
+        } as NativeCodexAgentStatusEvent);
       const node = (): ExecutionNode => {
         const nodes = collectTools(deps, messageId, state, 0);
         expect(nodes).toHaveLength(1);
@@ -517,8 +599,12 @@ describe('builder fns (integration)', () => {
       expect(node().status).toBe('complete');
       // A later parent turn without an activity does not reset the terminal card.
       setEvent(state, {
-        id: 'later_parent', eventType: 'message_start', timestamp: 20,
-        sessionId, messageId: 'later_parent', role: 'assistant',
+        id: 'later_parent',
+        eventType: 'message_start',
+        timestamp: 20,
+        sessionId,
+        messageId: 'later_parent',
+        role: 'assistant',
       } as MessageStartEvent);
       expect(node().status).toBe('complete');
       addStatus('running_2', 2, 'running', 'interacted');
@@ -531,7 +617,10 @@ describe('builder fns (integration)', () => {
       addStatus('running_2_replay', 2, 'running', 'interacted');
       expect(node().status).toBe('complete');
       addStatus('failed_2', 2, 'failed', 'completed', 'structured failure');
-      expect(node()).toMatchObject({ status: 'error', error: 'structured failure' });
+      expect(node()).toMatchObject({
+        status: 'error',
+        error: 'structured failure',
+      });
       addStatus('completed_2_replay', 2, 'completed', 'completed');
       expect(node().status).toBe('error');
 
@@ -546,21 +635,36 @@ describe('builder fns (integration)', () => {
         const state = createEmptyStreamingState();
         const cardId = `task_${agentType}`;
         setEvent(state, {
-          id: `tool_${agentType}`, eventType: 'tool_start', timestamp: 1,
-          sessionId: 's', messageId: 'm', toolCallId: cardId,
-          toolName: 'Task', isTaskTool: true,
+          id: `tool_${agentType}`,
+          eventType: 'tool_start',
+          timestamp: 1,
+          sessionId: 's',
+          messageId: 'm',
+          toolCallId: cardId,
+          toolName: 'Task',
+          isTaskTool: true,
         } as ToolStartEvent);
         setEvent(state, {
-          id: `agent_${agentType}`, eventType: 'agent_start', timestamp: 2,
-          sessionId: 's', messageId: 'm', parentToolUseId: cardId,
-          toolCallId: cardId, agentType,
+          id: `agent_${agentType}`,
+          eventType: 'agent_start',
+          timestamp: 2,
+          sessionId: 's',
+          messageId: 'm',
+          parentToolUseId: cardId,
+          toolCallId: cardId,
+          agentType,
         } as AgentStartEvent);
         const deps = makeDeps(agentStats, makeBackgroundAgentStub());
         expect(collectTools(deps, 'm', state, 0)[0].status).toBe('streaming');
         setEvent(state, {
-          id: `result_${agentType}`, eventType: 'tool_result', timestamp: 3,
-          sessionId: 's', messageId: 'm', toolCallId: cardId,
-          output: 'done', isError: true,
+          id: `result_${agentType}`,
+          eventType: 'tool_result',
+          timestamp: 3,
+          sessionId: 's',
+          messageId: 'm',
+          toolCallId: cardId,
+          output: 'done',
+          isError: true,
         } as ToolResultEvent);
         expect(collectTools(deps, 'm', state, 0)[0].status).toBe('complete');
       }

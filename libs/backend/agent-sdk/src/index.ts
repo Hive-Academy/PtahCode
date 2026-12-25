@@ -163,6 +163,7 @@ export {
 } from './lib/message-transform/message-transform-helpers';
 export * from './lib/types/sdk-types/claude-sdk.types';
 export { SdkPermissionHandler } from './lib/sdk-permission-handler';
+export { PAGE_QUESTION_DENY_MESSAGE } from './lib/permission/page-question-policy';
 export type {
   PermissionPromptLifecycleEvent,
   PermissionPromptLifecycleListener,
@@ -222,6 +223,11 @@ export type {
   ResolveChildResumeInput,
   ResolvedChildResume,
 } from './lib/permission/restore-child-limit';
+export {
+  decideLimitedToolCall,
+  isPlanChildAllowedTool,
+  type LimitedToolDecision,
+} from './lib/permission/limited-tool-decision';
 export {
   LIMITED_CHILD_FREE_PTAH_TOOLS,
   LIMITED_CHILD_PROMPTED_PTAH_TOOLS,
@@ -384,6 +390,7 @@ export {
 // stream-parity spec — cannot reach the internal helpers barrel.
 export { CompactionBoundaryGenerationRegistry } from './lib/helpers';
 export { SubagentStopNotices } from './lib/helpers/compaction/subagent-stop-notices';
+export { insideNotesWorkspace } from './lib/helpers/compaction/subagent-notes-path';
 export {
   SessionTurnStateRegistry,
   toTurnStateEvent,

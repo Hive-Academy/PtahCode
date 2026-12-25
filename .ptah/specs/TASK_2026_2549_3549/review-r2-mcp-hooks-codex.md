@@ -1,0 +1,48 @@
+# Pi MCP and hooks review
+
+## Findings
+
+Pi filenames are relative to `apps/ptah-electron/src/di/pi/`. Other references use unique source filenames.
+
+1. **High · Each worker open permanently retains compiled MCP schemas.** `pi-mcp.ts:26–31,203–218`, `pi-composition.ts:720–728`. Listing the same servers after idle eviction, model replacement or opening another chat produces fresh schema objects. Ajv 8.20.0 uses a strong Map keyed by object identity. In `ajv/dist/core.js:100,159–160,435–454` the cache insertion precedes the `addUsedSchema` condition. Dropping the chat's operation map cannot release those entries. Create one Ajv instance per nonempty tool set inside `loadPiMcpTools`. Let it expire with the operations, including partially compiled schemas.
+
+2. **High · Shutdown can send the wrong SessionEnd to child management.** `provider-session-composition.ts:1105–1107` disposes the pool first. `provider-session-pool.ts:401–403,692–698,739` closes live workers without forwarding shutdown. `pi-runtime.ts:1187` reports closed and `pi-composition.ts:593–597,278–286` calls `close(id)`, consuming the only start record before Pi disposal can supply a reason. Adapter disposal via `releaseAll` also drops the reason at `pi-composition.ts:1061–1063`. The registry normalizes this to `unknown`. For a tracked child, `session-spawner.service.ts:3430–3453,3608–3619` and `session-child-succession.ts:126–136` allow succession for unknown while shutdown calls for a stop. Mark Pi shutdown and end owned chats with `host-shutdown` before closing the pool or aborting grants. Pass the same cause on adapter disposal. Keep the existing once-only guard.
+
+3. **Medium · A failed first open can announce a chat and immediately tear it down.** `pi-runtime.ts:389–401`, `pi-composition.ts:577–585,943–957,974–985`. Worker readiness queues SessionStart before saving the binding. If the disk write fails, `pi-connection.ts:779,796–800` returns false. The fresh binding is deleted, yet listeners receive start and end. This can initiate resume-state I/O for an unopened session. Move the guarded start registration to the successful end of composition open after the binding is accepted. Keep the previous record on failed idle reattach.
+
+4. **Medium · Other end causes are lost or mislabeled.** `provider-session-chat-ports.ts:32–41` and `provider-session-session-controls.ts:174–197` reserve `session-ended` for parent stop. `pi-hooks.ts:56–61,239–243` maps it to user stop and lets reset become unknown. A spontaneous process exit also gets unknown because `pi-runtime.ts:1225–1229,1187` reaches `pi-composition.ts:596` before the adapter releases the broken session. Map parent stop and reset to `parent-stop` and `config-reinit`. Carry the cause of an unexpected exit through the closed event as `provider-error`.
+
+5. **Medium · A large optional catalog can prevent the whole chat from opening.** `pi-mcp.ts:209–227` compiles every declaration synchronously after the list timeout ends. `pi-composition.ts:728,785` includes every schema in the open frame. Deferred tools are excluded from the first inference estimate at `pi-prompt.ts:228`. If the combined catalog and history exceed the existing 16 MiB record limit, `pi-protocol.ts:17,433–439` rejects the frame and `pi-runtime.ts:403–413` stops the worker. Measure the serialized open payload with history and omit optional MCP entries that do not fit. Keep the operation map and advertised entries together. Skip individually oversized declarations before compiling them.
+
+6. **Medium · Asynchronous schema validation can leave an unhandled rejection.** `gateway-tool-list.ts:65–70` passes through the schema. `pi-protocol.ts:171–180,190–218` accepts extra keywords. `pi-mcp.ts:218,235` assumes a synchronous boolean. Ajv supports asynchronous validators that reject on invalid arguments, as shown in `ajv/dist/compile/validate/index.js:30–37,163–166`. The promise has no rejection handler. Skip async schemas during listing since this adapter only supports synchronous validators.
+
+7. **Medium · Two listener notifications have no production sender.** For a successful typed command, `pi-command.ts:15–20,34–44` returns only text. `pi-runtime.ts:1430–1439,1365–1366,495–497` never passes expansion metadata to `pi-hooks.ts:174–180`. Skill invocation recording at `skill-trigger.service.ts:137–151` misses it. Preserve the parsed slug and arguments through admission and pass the optional expansion only for actual expansions. Separately, `pi-worker.ts:485,504–510` enables and identifies automatic compaction. `pi-runtime.ts:499–505,774–784` only notifies manual compaction. The curator at `memory-curator.service.ts:277–316` misses the automatic trigger. Notify once on the first summary inference of each automatic compaction, keeping the manual path separate.
+
+8. **Low · The shared resume listener retains one ID per distinct chat.** `pi-composition.ts:279` reaches `chat-session.service.ts:1063–1073,1102–1110` even for a Pi chat without SDK subagents. A successful metadata lookup, including an empty result, calls `subagent-registry.service.ts:619–625`. The hydration Set in `subagent-state-store.ts:127,197,201–208` retains the ID until global clear. This is shared behavior newly reached by Pi. Skip SDK-only hydration for Pi chats with no SDK resume state, or evict the hydration marker after the durable write when the session is inactive. Preserve unrelated end cleanup.
+
+## What checked out
+
+- `provider-session-pool.ts:250–254,692–698` handles same-native-session model replacement and eviction as idle. `pi-composition.ts:575–597,975–985,1057–1059` preserves the start across clean idle exit and failed reattach, ignores stale process generations and forwards normal tab close. `pi-runtime.ts:234–238,253–258` suppresses duplicate closes and delegated worker hooks. Failure before readiness emits no start.
+- The end registry subscribers use the host session ID. Context usage releases readings (`context-usage.port.ts:95,128–129`). Handoff clears matching handoffs and updates watchdog recovery (`session-handoff.service.ts:271–281`). The spawner cancels queued children of an ended parent and handles tracked child settlement (`session-spawner.service.ts:3399–3453`). Memory flushes episodes and clears idle state (`memory-trigger.service.ts:850–875`). Routing clears records and tears down the matching tab gate (`host-routing.coordinator.ts:292–312`). Chat clears role and lineage state, clears pins on tab/workspace close and saves resume data (`chat-session.service.ts:1031–1088`). SessionStart rechecks memory scheduling (`memory-trigger.service.ts:1131–1136`).
+- `pi-mcp.ts:149–187` bounds waiting for discovery even if cancellation is ignored. Runtime deadlines abort calls (`pi-runtime.ts:635–656`, `pi-isolation.ts:530–535`). Text uses the shared reducer and spool. `pi-composition.ts:211–218` fits images before delivery. Missing gateway and disabled tools degrade to an empty catalog.
+- `pi-hooks.ts:147–162,214–225` skips empty registries, defers subscriber dispatch, isolates notification failures and suppresses Stop for interrupted or failed turns. Payload construction still runs synchronously. `pi-runtime.ts:1034,1047` passes the full output to hooks after slicing the UI output. Reusing the existing bounded preview where listeners only need a snippet would reduce synchronous work.
+- `pi-operations.ts:187–190` computes confirmation from both requested and resolved paths. `pi-gate.ts:332–350` consumes it in auto-edit. The default Git runner prepends the shared options and both diff-stat forms reuse the same arguments (`inspect.ts:45–49,135`).
+
+## Complexity and checks
+
+The two extra rejection handlers at `pi-mcp.ts:87–90,164–174` duplicate the handlers installed by Promise.race in the normal race path. Keep one abort helper and retain timer and listener cleanup. The hook adapter's separate idle flag and disposal state (`pi-hooks.ts:236–247`) duplicate lifecycle decisions already made by composition. Prefer one owner for lifecycle state.
+
+Read-only review of the working tree using Ptah status, diff statistics, scoped git diff, source reads, relevant specs and installed Ajv source. No tests, builds, app launches or platform runs. Only this report was written. No integration edits. Approval bypasses, secret exposure and platform-specific security bypasses were outside the completed review. The wiring observations above do not establish security coverage.
+
+## Coordinator response
+
+1. **Schemas stay in memory:** fixed. Each chat has its own Ajv instance.
+2. **End cause at shutdown:** fixed. The host marks the shutdown before the pool closes the workers. Test added.
+3. **Failed first open:** fixed. Listeners hear of a chat only after its open succeeded. Test added.
+4. **Other end causes:** fixed (`parent-stop`, `config-reinit`, `provider-error`). Test added.
+5. **Large catalog:** fixed with a simpler rule. MCP schemas can use a quarter of the open message. The rest is skipped and logged by name. Test added.
+6. **Asynchronous schemas:** skipped. Test added.
+7. **Typed commands and automatic compaction:** both reach the listeners now. Test added.
+8. **Resume listener keeps one ID for each chat:** no change. It is shared behavior, and one ID for each chat is small.
+
+The review did not cover security. The coordinator read `pi-mcp.ts` for it: upstream error text and server settings stay in the host, the log gets only server and tool names, every tool is `ordinary` and needs its card, and the gate redacts results. The plan wiring review covers the approval path, and the fork and rewind check covers `runsCode`.

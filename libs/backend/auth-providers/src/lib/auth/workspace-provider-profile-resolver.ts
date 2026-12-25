@@ -1,4 +1,7 @@
-import { CONNECTION_DISPLAY_NAMES, connectionDisplayName } from '@ptah-extension/shared';
+import {
+  CONNECTION_DISPLAY_NAMES,
+  connectionDisplayName,
+} from '@ptah-extension/shared';
 /**
  * Workspace Provider Profile Resolver
  *
@@ -261,8 +264,10 @@ export class WorkspaceProviderProfileResolver {
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_AUTH, { isOptional: true })
     private readonly openRouterAuth?: IOpenRouterAuthService,
     @inject(NativeApiKeyAccess)
-    private readonly nativeKeys: Pick<NativeApiKeyAccess, 'status'> =
-      new NativeApiKeyAccess(authSecrets),
+    private readonly nativeKeys: Pick<
+      NativeApiKeyAccess,
+      'status'
+    > = new NativeApiKeyAccess(authSecrets),
   ) {
     this.credentialProbe = {
       hasAnthropicApiKey: async () =>
@@ -322,7 +327,10 @@ export class WorkspaceProviderProfileResolver {
       );
     }
     if (isCodexConnectionId(servingProviderId)) {
-      if (!resumeNative && (existingIdentity || !this.hasNativeCodexCapability(input))) {
+      if (
+        !resumeNative &&
+        (existingIdentity || !this.hasNativeCodexCapability(input))
+      ) {
         this.rejectLegacyCodexProfile(servingProviderId);
       }
       const home = this.codexHome.path;
@@ -395,7 +403,10 @@ export class WorkspaceProviderProfileResolver {
         },
       };
     }
-    const providerSession = providerSessionTargetOf(input, () => servingProviderId);
+    const providerSession = providerSessionTargetOf(
+      input,
+      () => servingProviderId,
+    );
     if (providerSession) {
       const execution = resolveProviderSessionExecution(
         input,
@@ -410,10 +421,13 @@ export class WorkspaceProviderProfileResolver {
         providerId === 'gemini-api' &&
         (await this.nativeKeys.status(providerId)).status !== 'saved'
       ) {
-        throw new AuthRequiredError(`${CONNECTION_DISPLAY_NAMES['gemini-api']} requires a saved API key.`, {
-          providerId,
-          recoveryHint: 'Save a Gemini API key in Settings and retry.',
-        });
+        throw new AuthRequiredError(
+          `${CONNECTION_DISPLAY_NAMES['gemini-api']} requires a saved API key.`,
+          {
+            providerId,
+            recoveryHint: 'Save a Gemini API key in Settings and retry.',
+          },
+        );
       }
       return execution;
     }
@@ -786,7 +800,7 @@ export class WorkspaceProviderProfileResolver {
           if (!providerKey) {
             return { ok: false, kind: 'invalid', cause: 'not-signed-in' };
           }
-          const baseUrl = customUrl || provider.baseUrl;
+          const baseUrl = this.directBaseUrl(providerId, provider);
           const authEnvVar = getProviderAuthEnvVar(providerId);
           snapshot.ANTHROPIC_API_KEY = '';
           snapshot.ANTHROPIC_AUTH_TOKEN = '';
@@ -901,7 +915,8 @@ export class WorkspaceProviderProfileResolver {
   ): Promise<ProviderProfile | undefined> {
     // This also protects callers that bypass resolveExecutionProfile, including
     // hosts whose AGENT_ADAPTER alias points directly at SdkAgentAdapter.
-    if (isCodexConnectionId(providerId)) this.rejectLegacyCodexProfile(providerId);
+    if (isCodexConnectionId(providerId))
+      this.rejectLegacyCodexProfile(providerId);
     if (isProviderSessionProviderId(providerId)) {
       throw providerSessionNativeRuntimeRequired(providerId);
     }
@@ -967,8 +982,10 @@ export class WorkspaceProviderProfileResolver {
     activeProviderId: string,
     request?: ExecutionProfileRequest,
   ): never {
-    const storedName = connectionDisplayName(storedProviderId) ?? storedProviderId;
-    const activeName = connectionDisplayName(activeProviderId) ?? activeProviderId;
+    const storedName =
+      connectionDisplayName(storedProviderId) ?? storedProviderId;
+    const activeName =
+      connectionDisplayName(activeProviderId) ?? activeProviderId;
     // A fresh session on activeProviderId goes through the same checks a
     // resumed one does: a provider-session id (e.g. antigravity-cli,
     // gemini-api) only runs in Ptah's main chat, and a Codex connection id
@@ -1036,6 +1053,17 @@ export class WorkspaceProviderProfileResolver {
     };
   }
 
+  /** The address of a keyed provider. Call it directly after the key read. */
+  private directBaseUrl(
+    providerId: string,
+    provider: AnthropicProvider,
+  ): string {
+    const saved = this.config
+      .get<string>(`provider.${providerId}.baseUrl`)
+      ?.trim();
+    return saved || provider.baseUrl;
+  }
+
   /**
    * Anthropic-native and api-key-passthrough third-party providers that speak
    * the Anthropic protocol directly (no local translation proxy): Ollama, Ollama
@@ -1100,7 +1128,7 @@ export class WorkspaceProviderProfileResolver {
       );
       return undefined;
     }
-    const baseUrl = customUrl || provider.baseUrl;
+    const baseUrl = this.directBaseUrl(providerId, provider);
     const authEnvVar = getProviderAuthEnvVar(providerId);
     // Blank BOTH auth vars before setting the provider's own one. The session
     // env spreads `process.env` first, so an unset key would carry the global

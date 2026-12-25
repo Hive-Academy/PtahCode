@@ -253,7 +253,7 @@ it('classifies every catalog method once and preserves the expected totals', () 
     allowed: 383,
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
-    HOST_ONLY: 200,
+    HOST_ONLY: 201,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });
@@ -531,6 +531,8 @@ describe('settings:get from a remote caller', () => {
   });
 
   it('keeps settings:set on the desktop', () => {
-    expect(checkRemoteRpc('settings:set', {})).toEqual(hostOnly('settings:set'));
+    expect(checkRemoteRpc('settings:set', {})).toEqual(
+      hostOnly('settings:set'),
+    );
   });
 });

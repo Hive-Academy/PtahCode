@@ -423,7 +423,7 @@ export class ProviderRpcHandlers {
     const admitted = this.hostCapabilities?.providerSessions ?? [];
     for (const providerId of PROVIDER_SESSION_PROVIDER_IDS) {
       // The shared agy catalogue needs only one CLI fetcher.
-      if (providerId === 'gemini-api') continue;
+      if (providerId === 'gemini-api' || providerId === 'ptah-pi') continue;
       const profile = getProviderSessionProfile(providerId);
       if (!profile || !admitted.includes(profile)) continue;
       this.providerModels.registerDynamicFetcher(providerId, async () => {
@@ -725,9 +725,10 @@ export class ProviderRpcHandlers {
         });
         // A native connection has no generic key slot, and listing its
         // catalogue never needs its key.
-        const apiKey = isNativeApiProviderId(providerId)
-          ? undefined
-          : await this.authSecretsService.getProviderKey(providerId);
+        const apiKey =
+          providerId === 'ptah-pi' || isNativeApiProviderId(providerId)
+            ? undefined
+            : await this.authSecretsService.getProviderKey(providerId);
         const result = await this.providerModels.fetchModels(
           providerId,
           apiKey ?? null,

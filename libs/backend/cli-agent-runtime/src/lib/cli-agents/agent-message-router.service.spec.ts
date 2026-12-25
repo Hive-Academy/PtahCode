@@ -55,16 +55,28 @@ function createDetection(
   capabilities?: AgentMessagingCapabilities,
 ): jest.Mocked<CliDetectionService> {
   return {
-    getAdapter: jest
-      .fn()
-      .mockReturnValue(
-        capabilities ? { capabilities: () => ({ messaging: {
-          steer: { state: capabilities.steer ? 'supported' : 'unsupported' },
-          interrupt: { state: capabilities.interrupt ? 'supported' : 'unsupported' },
-          continuation: { state: capabilities.continuation ? 'supported' : 'unsupported' },
-          resume: { state: 'unsupported' },
-        } }) } : undefined,
-      ),
+    getAdapter: jest.fn().mockReturnValue(
+      capabilities
+        ? {
+            capabilities: () => ({
+              messaging: {
+                steer: {
+                  state: capabilities.steer ? 'supported' : 'unsupported',
+                },
+                interrupt: {
+                  state: capabilities.interrupt ? 'supported' : 'unsupported',
+                },
+                continuation: {
+                  state: capabilities.continuation
+                    ? 'supported'
+                    : 'unsupported',
+                },
+                resume: { state: 'unsupported' },
+              },
+            }),
+          }
+        : undefined,
+    ),
   } as unknown as jest.Mocked<CliDetectionService>;
 }
 
@@ -127,26 +139,96 @@ describe('AgentMessageRouter', () => {
   });
 
   it('queues a Codex budget warning after the completed turn rejects steer', async () => {
-    const router = new AgentMessageRouter(logger, createDetection({ steer: true, interrupt: false, continuation: true }));
-    const tracked = createRecord({ sdkHandle: {
-      steer: async () => { throw new Error('Codex active turn unavailable'); },
-      supportsContinuation: () => true,
-      continue: jest.fn(),
-    } as unknown as SdkHandle });
-    const steered = await router.route(AGENT_ID, tracked, 'Budget warning', createDispatcher(), 'steer');
-    expect(steered).toMatchObject({ mode: 'unsupported', reasonCode: 'steer-rejected' });
-    const queued = await router.route(AGENT_ID, tracked, 'Budget warning', createDispatcher(), 'queue');
+    const router = new AgentMessageRouter(
+      logger,
+      createDetection({ steer: true, interrupt: false, continuation: true }),
+    );
+    const tracked = createRecord({
+      sdkHandle: {
+        steer: async () => {
+          throw new Error('Codex active turn unavailable');
+        },
+        supportsContinuation: () => true,
+        continue: jest.fn(),
+      } as unknown as SdkHandle,
+    });
+    const steered = await router.route(
+      AGENT_ID,
+      tracked,
+      'Budget warning',
+      createDispatcher(),
+      'steer',
+    );
+    expect(steered).toMatchObject({
+      mode: 'unsupported',
+      reasonCode: 'steer-rejected',
+    });
+    const queued = await router.route(
+      AGENT_ID,
+      tracked,
+      'Budget warning',
+      createDispatcher(),
+      'queue',
+    );
     expect(queued.mode).toBe('queue-next-turn');
     expect(tracked.pendingMessages).toHaveLength(1);
   });
 
+  it('cancels only a queued message that has no envelope', async () => {
+    const router = new AgentMessageRouter(
+      createLogger(),
+      createDetection({ steer: false, interrupt: false, continuation: true }),
+    );
+    const tracked = createRecord();
+    const dispatcher = createDispatcher();
+    const queued = await router.route(AGENT_ID, tracked, 'first', dispatcher);
+    const journaled = await router.route(
+      AGENT_ID,
+      tracked,
+      'second',
+      dispatcher,
+      'queue',
+      'envelope',
+    );
+    if (!queued.messageId || journaled.mode !== 'queue-next-turn')
+      throw new Error('Expected queued messages');
+    expect(router.cancelPending(AGENT_ID, tracked, 'envelope')).toBe(false);
+    expect(router.cancelPending(AGENT_ID, tracked, 'unknown')).toBe(false);
+    expect(router.cancelPending(AGENT_ID, tracked, queued.messageId)).toBe(
+      true,
+    );
+    expect(router.cancelPending(AGENT_ID, tracked, queued.messageId)).toBe(
+      false,
+    );
+    expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+      'second',
+    ]);
+    expect(router.messageStatus(AGENT_ID, tracked, queued.messageId)).toEqual({
+      status: 'failed',
+      reason: 'cancelled',
+    });
+  });
+
   it('returns typed queue-full and no-session refusal codes', async () => {
-    const router = new AgentMessageRouter(logger, createDetection({ steer: false, interrupt: false, continuation: true }));
-    const tracked = createRecord({ pendingMessages: Array.from({ length: MAX_PENDING_MESSAGES }, (_, n) => ({ messageId: String(n), cliSessionId: 'session-1', text: 'queued' })) });
-    expect(await router.route(AGENT_ID, tracked, 'next', createDispatcher())).toMatchObject({ mode: 'unsupported', reasonCode: 'queue-full' });
+    const router = new AgentMessageRouter(
+      logger,
+      createDetection({ steer: false, interrupt: false, continuation: true }),
+    );
+    const tracked = createRecord({
+      pendingMessages: Array.from({ length: MAX_PENDING_MESSAGES }, (_, n) => ({
+        messageId: String(n),
+        cliSessionId: 'session-1',
+        text: 'queued',
+      })),
+    });
+    expect(
+      await router.route(AGENT_ID, tracked, 'next', createDispatcher()),
+    ).toMatchObject({ mode: 'unsupported', reasonCode: 'queue-full' });
     tracked.pendingMessages.length = 0;
     tracked.info = { ...tracked.info, cliSessionId: undefined };
-    expect(await router.route(AGENT_ID, tracked, 'next', createDispatcher())).toMatchObject({ mode: 'unsupported', reasonCode: 'no-session' });
+    expect(
+      await router.route(AGENT_ID, tracked, 'next', createDispatcher()),
+    ).toMatchObject({ mode: 'unsupported', reasonCode: 'no-session' });
   });
 
   describe('capability resolution', () => {
@@ -174,7 +256,9 @@ describe('AgentMessageRouter', () => {
       );
 
       expect(outcome.mode).toBe('queue-next-turn');
-      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual(['hello']);
+      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+        'hello',
+      ]);
     });
 
     it('falls back to the adapter declaration for a record with no handle', async () => {
@@ -223,14 +307,29 @@ describe('AgentMessageRouter', () => {
     it('refuses Claude interrupt-resume even with loss confirmation', async () => {
       const router = new AgentMessageRouter(logger, createDetection());
       const interrupt = jest.fn();
-      const tracked = createRecord({ sdkHandle: {
-        supportsInterrupt: () => true, interrupt,
-        supportsContinuation: () => true, continue: jest.fn(),
-        isRootBusy: () => true,
-      } as unknown as SdkHandle });
+      const tracked = createRecord({
+        sdkHandle: {
+          supportsInterrupt: () => true,
+          interrupt,
+          supportsContinuation: () => true,
+          continue: jest.fn(),
+          isRootBusy: () => true,
+        } as unknown as SdkHandle,
+      });
       const dispatcher = createDispatcher();
-      const outcome = await router.route(AGENT_ID, tracked, 'redirect', dispatcher, 'now', undefined, true);
-      expect(outcome).toMatchObject({ mode: 'unsupported', reasonCode: 'immediate-unavailable' });
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'redirect',
+        dispatcher,
+        'now',
+        undefined,
+        true,
+      );
+      expect(outcome).toMatchObject({
+        mode: 'unsupported',
+        reasonCode: 'immediate-unavailable',
+      });
       expect(interrupt).not.toHaveBeenCalled();
       expect(dispatcher.continueConversation).not.toHaveBeenCalled();
     });
@@ -238,11 +337,21 @@ describe('AgentMessageRouter', () => {
     it('refuses Send now without loss confirmation before interrupting', async () => {
       const router = new AgentMessageRouter(logger, createDetection());
       const interrupt = jest.fn().mockResolvedValue(undefined);
-      const tracked = createRecord({ sdkHandle: {
-        supportsInterrupt: () => true, interrupt,
-        supportsContinuation: () => true, continue: jest.fn(),
-      } as unknown as SdkHandle });
-      const outcome = await router.route(AGENT_ID, tracked, 'redirect', createDispatcher(), 'now');
+      const tracked = createRecord({
+        sdkHandle: {
+          supportsInterrupt: () => true,
+          interrupt,
+          supportsContinuation: () => true,
+          continue: jest.fn(),
+        } as unknown as SdkHandle,
+      });
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'redirect',
+        createDispatcher(),
+        'now',
+      );
       expect(outcome.mode).toBe('unsupported');
       expect(interrupt).not.toHaveBeenCalled();
     });
@@ -305,27 +414,37 @@ describe('AgentMessageRouter', () => {
         Promise.reject(new Error('handle is gone')),
       );
 
-      await expect(router.route(
-        AGENT_ID,
-        tracked,
-        'redirect',
-        dispatcher,
-        'now',
-        undefined,
-        true,
-      )).rejects.toThrow(AgentInterruptedDeliveryError);
+      await expect(
+        router.route(
+          AGENT_ID,
+          tracked,
+          'redirect',
+          dispatcher,
+          'now',
+          undefined,
+          true,
+        ),
+      ).rejects.toThrow(AgentInterruptedDeliveryError);
     });
   });
 
   describe('Send now on a lane writing a declared deliverable (issue #1734 item 9)', () => {
     /** Interrupt-capable running lane that owes one declared deliverable. */
-    const deliverableRecord = (): { tracked: MessageRoutableAgent; interrupt: jest.Mock } => {
+    const deliverableRecord = (): {
+      tracked: MessageRoutableAgent;
+      interrupt: jest.Mock;
+    } => {
       const interrupt = jest.fn(async () => undefined);
       const tracked = createRecord({
-        info: { ...createRecord().info, deliverables: ['report.md'] } as AgentProcessInfo,
+        info: {
+          ...createRecord().info,
+          deliverables: ['report.md'],
+        } as AgentProcessInfo,
         sdkHandle: {
-          supportsInterrupt: () => true, interrupt,
-          supportsContinuation: () => true, continue: jest.fn(),
+          supportsInterrupt: () => true,
+          interrupt,
+          supportsContinuation: () => true,
+          continue: jest.fn(),
         } as unknown as SdkHandle,
       });
       return { tracked, interrupt };
@@ -336,17 +455,30 @@ describe('AgentMessageRouter', () => {
       const { tracked, interrupt } = deliverableRecord();
       const dispatcher = createDispatcher();
 
-      const outcome = await router.route(AGENT_ID, tracked, 'redirect', dispatcher, 'now', 'env-1', true);
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'redirect',
+        dispatcher,
+        'now',
+        'env-1',
+        true,
+      );
 
       expect(outcome.mode).toBe('queue-next-turn');
       expect(outcome.messageId).toBe('env-1');
       expect(outcome.detail).toContain(DELIVERABLE_REPORT_QUEUE_DETAIL);
       expect(interrupt).not.toHaveBeenCalled();
       expect(dispatcher.continueConversation).not.toHaveBeenCalled();
-      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual(['redirect']);
+      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+        'redirect',
+      ]);
       expect(logger.info).toHaveBeenCalledWith(
         '[AgentMessageRouter] Immediate delivery downgraded to queued',
-        expect.objectContaining({ agentId: AGENT_ID, reason: 'deliverable-report-pending' }),
+        expect.objectContaining({
+          agentId: AGENT_ID,
+          reason: 'deliverable-report-pending',
+        }),
       );
     });
 
@@ -354,7 +486,13 @@ describe('AgentMessageRouter', () => {
       const router = new AgentMessageRouter(logger, createDetection());
       const { tracked, interrupt } = deliverableRecord();
 
-      const outcome = await router.route(AGENT_ID, tracked, 'redirect', createDispatcher(), 'now');
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'redirect',
+        createDispatcher(),
+        'now',
+      );
 
       expect(outcome.mode).toBe('queue-next-turn');
       expect(outcome.detail).toContain(DELIVERABLE_REPORT_QUEUE_DETAIL);
@@ -368,12 +506,23 @@ describe('AgentMessageRouter', () => {
       const dispatcher = createDispatcher();
       const turn = { model: 'gpt-5' };
 
-      const outcome = await router.route(AGENT_ID, tracked, '/compact', dispatcher, 'now', 'env-2', true,
-        { noSteer: true, rawBody: '/compact', turn });
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        '/compact',
+        dispatcher,
+        'now',
+        'env-2',
+        true,
+        { noSteer: true, rawBody: '/compact', turn },
+      );
 
       expect(outcome.mode).toBe('queue-next-turn');
       expect(interrupt).not.toHaveBeenCalled();
-      expect(tracked.pendingMessages[0]).toMatchObject({ rawBody: '/compact', turn });
+      expect(tracked.pendingMessages[0]).toMatchObject({
+        rawBody: '/compact',
+        turn,
+      });
     });
 
     it('keeps the lossless steer path for a deliverable lane that can steer', async () => {
@@ -382,7 +531,13 @@ describe('AgentMessageRouter', () => {
       const steer = jest.fn().mockResolvedValue(undefined);
       tracked.sdkHandle = { ...tracked.sdkHandle, steer } as SdkHandle;
 
-      const outcome = await router.route(AGENT_ID, tracked, 'look', createDispatcher(), 'now');
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'look',
+        createDispatcher(),
+        'now',
+      );
 
       expect(outcome.mode).toBe('steer');
       expect(steer).toHaveBeenCalledWith('look');
@@ -396,10 +551,20 @@ describe('AgentMessageRouter', () => {
       tracked.info = { ...tracked.info, deliverables: [] };
       tracked.sdkHandle = {
         ...tracked.sdkHandle,
-        interrupt: jest.fn(async () => { tracked.info = { ...tracked.info, status: 'completed' }; }),
+        interrupt: jest.fn(async () => {
+          tracked.info = { ...tracked.info, status: 'completed' };
+        }),
       } as SdkHandle;
 
-      const outcome = await router.route(AGENT_ID, tracked, 'redirect', createDispatcher(), 'now', undefined, true);
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'redirect',
+        createDispatcher(),
+        'now',
+        undefined,
+        true,
+      );
 
       expect(outcome.mode).toBe('interrupt-resume');
     });
@@ -418,32 +583,84 @@ describe('AgentMessageRouter', () => {
     it('delivers a consented immediate message before flushing a queued turn', async () => {
       const router = new AgentMessageRouter(logger, createDetection());
       const tracked = continuableRecord();
-      tracked.sdkHandle = { ...tracked.sdkHandle, supportsInterrupt: () => true,
-        interrupt: async () => { tracked.info = { ...tracked.info, status: 'completed' }; await router.flushPending(AGENT_ID, tracked, dispatcher); },
+      tracked.sdkHandle = {
+        ...tracked.sdkHandle,
+        supportsInterrupt: () => true,
+        interrupt: async () => {
+          tracked.info = { ...tracked.info, status: 'completed' };
+          await router.flushPending(AGENT_ID, tracked, dispatcher);
+        },
       } as SdkHandle;
       const dispatcher = createDispatcher();
-      const queued = await router.route(AGENT_ID, tracked, 'queued', dispatcher);
-      await router.route(AGENT_ID, tracked, 'immediate', dispatcher, 'now', undefined, true);
-      expect(dispatcher.continueConversation).toHaveBeenCalledWith(AGENT_ID, 'immediate');
-      expect(router.messageStatus(AGENT_ID, tracked, queued.messageId ?? '')).toEqual({ status: 'pending' });
+      const queued = await router.route(
+        AGENT_ID,
+        tracked,
+        'queued',
+        dispatcher,
+      );
+      await router.route(
+        AGENT_ID,
+        tracked,
+        'immediate',
+        dispatcher,
+        'now',
+        undefined,
+        true,
+      );
+      expect(dispatcher.continueConversation).toHaveBeenCalledWith(
+        AGENT_ID,
+        'immediate',
+      );
+      expect(
+        router.messageStatus(AGENT_ID, tracked, queued.messageId ?? ''),
+      ).toEqual({ status: 'pending' });
       await router.flushPending(AGENT_ID, tracked, dispatcher);
-      expect(dispatcher.continueConversation).toHaveBeenCalledWith(AGENT_ID, 'queued', queued.messageId);
+      expect(dispatcher.continueConversation).toHaveBeenCalledWith(
+        AGENT_ID,
+        'queued',
+        queued.messageId,
+      );
     });
 
     it('flushes a queued turn after the Send-now resubmit fails', async () => {
       const router = new AgentMessageRouter(logger, createDetection());
       const tracked = continuableRecord();
-      tracked.sdkHandle = { ...tracked.sdkHandle, supportsInterrupt: () => true,
-        interrupt: async () => { tracked.info = { ...tracked.info, status: 'completed' }; await router.flushPending(AGENT_ID, tracked, dispatcher); },
+      tracked.sdkHandle = {
+        ...tracked.sdkHandle,
+        supportsInterrupt: () => true,
+        interrupt: async () => {
+          tracked.info = { ...tracked.info, status: 'completed' };
+          await router.flushPending(AGENT_ID, tracked, dispatcher);
+        },
       } as SdkHandle;
       const dispatcher = createDispatcher(async (_id, message) => {
         if (message === 'immediate') throw new Error('submit failed');
       });
-      const queued = await router.route(AGENT_ID, tracked, 'queued', dispatcher);
-      await expect(router.route(AGENT_ID, tracked, 'immediate', dispatcher, 'now', undefined, true))
-        .rejects.toThrow(AgentInterruptedDeliveryError);
-      expect(dispatcher.continueConversation).toHaveBeenCalledWith(AGENT_ID, 'queued', queued.messageId);
-      expect(router.messageStatus(AGENT_ID, tracked, queued.messageId ?? '')).toEqual({ status: 'delivered' });
+      const queued = await router.route(
+        AGENT_ID,
+        tracked,
+        'queued',
+        dispatcher,
+      );
+      await expect(
+        router.route(
+          AGENT_ID,
+          tracked,
+          'immediate',
+          dispatcher,
+          'now',
+          undefined,
+          true,
+        ),
+      ).rejects.toThrow(AgentInterruptedDeliveryError);
+      expect(dispatcher.continueConversation).toHaveBeenCalledWith(
+        AGENT_ID,
+        'queued',
+        queued.messageId,
+      );
+      expect(
+        router.messageStatus(AGENT_ID, tracked, queued.messageId ?? ''),
+      ).toEqual({ status: 'delivered' });
     });
 
     it('tracks pending, delivered, and session mismatch without forwarding to a new session', async () => {
@@ -452,13 +669,24 @@ describe('AgentMessageRouter', () => {
       const dispatcher = createDispatcher();
       const first = await router.route(AGENT_ID, tracked, 'first', dispatcher);
       expect(first.messageId).toBeDefined();
-      expect(router.messageStatus(AGENT_ID, tracked, first.messageId!)).toEqual({ status: 'pending' });
+      expect(router.messageStatus(AGENT_ID, tracked, first.messageId!)).toEqual(
+        { status: 'pending' },
+      );
       await router.flushPending(AGENT_ID, tracked, dispatcher);
-      expect(router.messageStatus(AGENT_ID, tracked, first.messageId!)).toEqual({ status: 'delivered' });
-      const second = await router.route(AGENT_ID, tracked, 'second', dispatcher);
+      expect(router.messageStatus(AGENT_ID, tracked, first.messageId!)).toEqual(
+        { status: 'delivered' },
+      );
+      const second = await router.route(
+        AGENT_ID,
+        tracked,
+        'second',
+        dispatcher,
+      );
       tracked.info = { ...tracked.info, cliSessionId: 'session-2' };
       await router.flushPending(AGENT_ID, tracked, dispatcher);
-      expect(router.messageStatus(AGENT_ID, tracked, second.messageId!)).toEqual({ status: 'failed', reason: 'session_changed' });
+      expect(
+        router.messageStatus(AGENT_ID, tracked, second.messageId!),
+      ).toEqual({ status: 'failed', reason: 'session_changed' });
       expect(dispatcher.continueConversation).toHaveBeenCalledTimes(1);
     });
 
@@ -467,14 +695,23 @@ describe('AgentMessageRouter', () => {
       const tracked = continuableRecord();
       const dispatcher = createDispatcher();
       const first = await router.route(AGENT_ID, tracked, 'first', dispatcher);
-      const second = await router.route(AGENT_ID, tracked, 'second', dispatcher);
+      const second = await router.route(
+        AGENT_ID,
+        tracked,
+        'second',
+        dispatcher,
+      );
       tracked.info = { ...tracked.info, cliSessionId: 'session-2' };
 
       await router.flushPending(AGENT_ID, tracked, dispatcher);
 
       expect(tracked.pendingMessages).toEqual([]);
-      expect(router.messageStatus(AGENT_ID, tracked, first.messageId!)).toEqual({ status: 'failed', reason: 'session_changed' });
-      expect(router.messageStatus(AGENT_ID, tracked, second.messageId!)).toEqual({ status: 'failed', reason: 'session_changed' });
+      expect(router.messageStatus(AGENT_ID, tracked, first.messageId!)).toEqual(
+        { status: 'failed', reason: 'session_changed' },
+      );
+      expect(
+        router.messageStatus(AGENT_ID, tracked, second.messageId!),
+      ).toEqual({ status: 'failed', reason: 'session_changed' });
       expect(dispatcher.continueConversation).not.toHaveBeenCalled();
     });
 
@@ -482,19 +719,34 @@ describe('AgentMessageRouter', () => {
       const router = new AgentMessageRouter(logger, createDetection());
       const tracked = continuableRecord();
       let release: () => void = () => undefined;
-      const gate = new Promise<void>((resolve) => { release = resolve; });
-      const dispatcher = createDispatcher(async () => { await gate; });
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const dispatcher = createDispatcher(async () => {
+        await gate;
+      });
       const first = await router.route(AGENT_ID, tracked, 'first', dispatcher);
-      const second = await router.route(AGENT_ID, tracked, 'second', dispatcher);
+      const second = await router.route(
+        AGENT_ID,
+        tracked,
+        'second',
+        dispatcher,
+      );
       const flushing = router.flushPending(AGENT_ID, tracked, dispatcher);
       await router.flushPending(AGENT_ID, tracked, dispatcher);
       expect(dispatcher.continueConversation).toHaveBeenCalledTimes(1);
-      expect(router.messageStatus(AGENT_ID, tracked, first.messageId!)).toEqual({ status: 'pending' });
+      expect(router.messageStatus(AGENT_ID, tracked, first.messageId!)).toEqual(
+        { status: 'pending' },
+      );
       router.discardPending(AGENT_ID, tracked);
       release();
       await flushing;
-      expect(router.messageStatus(AGENT_ID, tracked, first.messageId!)).toEqual({ status: 'failed', reason: 'agent_stopped' });
-      expect(router.messageStatus(AGENT_ID, tracked, second.messageId!)).toEqual({ status: 'failed', reason: 'agent_stopped' });
+      expect(router.messageStatus(AGENT_ID, tracked, first.messageId!)).toEqual(
+        { status: 'failed', reason: 'agent_stopped' },
+      );
+      expect(
+        router.messageStatus(AGENT_ID, tracked, second.messageId!),
+      ).toEqual({ status: 'failed', reason: 'agent_stopped' });
     });
 
     it('refuses over the cap rather than dropping the message', async () => {
@@ -527,7 +779,10 @@ describe('AgentMessageRouter', () => {
     it('flushes exactly one entry per settle, in arrival order', async () => {
       const router = new AgentMessageRouter(logger, createDetection());
       const tracked = continuableRecord();
-      tracked.pendingMessages.push({ messageId: 'm1', cliSessionId: 'session-1', text: 'first' }, { messageId: 'm2', cliSessionId: 'session-1', text: 'second' });
+      tracked.pendingMessages.push(
+        { messageId: 'm1', cliSessionId: 'session-1', text: 'first' },
+        { messageId: 'm2', cliSessionId: 'session-1', text: 'second' },
+      );
       const dispatcher = createDispatcher();
 
       await router.flushPending(AGENT_ID, tracked, dispatcher);
@@ -538,7 +793,9 @@ describe('AgentMessageRouter', () => {
         'first',
         'm1',
       );
-      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual(['second']);
+      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+        'second',
+      ]);
     });
 
     it('is a no-op when nothing is queued', async () => {
@@ -554,7 +811,11 @@ describe('AgentMessageRouter', () => {
       const router = new AgentMessageRouter(logger, createDetection());
       const tracked = continuableRecord();
       tracked.subprocessReleased = true;
-      tracked.pendingMessages.push({ messageId: 'm1', cliSessionId: 'session-1', text: 'first' });
+      tracked.pendingMessages.push({
+        messageId: 'm1',
+        cliSessionId: 'session-1',
+        text: 'first',
+      });
       const dispatcher = createDispatcher();
 
       await router.flushPending(AGENT_ID, tracked, dispatcher);
@@ -567,7 +828,11 @@ describe('AgentMessageRouter', () => {
     it('logs a failed delivery instead of retrying it forever', async () => {
       const router = new AgentMessageRouter(logger, createDetection());
       const tracked = continuableRecord();
-      tracked.pendingMessages.push({ messageId: 'm1', cliSessionId: 'session-1', text: 'first' });
+      tracked.pendingMessages.push({
+        messageId: 'm1',
+        cliSessionId: 'session-1',
+        text: 'first',
+      });
       const dispatcher = createDispatcher(() =>
         Promise.reject(new Error('busy')),
       );
@@ -581,7 +846,10 @@ describe('AgentMessageRouter', () => {
     it('discardPending clears and reports what was still waiting', () => {
       const router = new AgentMessageRouter(logger, createDetection());
       const tracked = continuableRecord();
-      tracked.pendingMessages.push({ messageId: 'm1', cliSessionId: 'session-1', text: 'a' }, { messageId: 'm2', cliSessionId: 'session-1', text: 'b' });
+      tracked.pendingMessages.push(
+        { messageId: 'm1', cliSessionId: 'session-1', text: 'a' },
+        { messageId: 'm2', cliSessionId: 'session-1', text: 'b' },
+      );
 
       router.discardPending(AGENT_ID, tracked);
 
@@ -595,11 +863,19 @@ describe('AgentMessageRouter', () => {
     it('evicts terminal thread state when an agent record expires', () => {
       const router = new AgentMessageRouter(logger, createDetection());
       const tracked = continuableRecord();
-      tracked.pendingMessages.push({ messageId: 'm1', cliSessionId: 'session-1', text: 'queued' });
+      tracked.pendingMessages.push({
+        messageId: 'm1',
+        cliSessionId: 'session-1',
+        text: 'queued',
+      });
       router.discardPending(AGENT_ID, tracked);
-      expect(router.messageStatus(AGENT_ID, tracked, 'm1').status).toBe('failed');
+      expect(router.messageStatus(AGENT_ID, tracked, 'm1').status).toBe(
+        'failed',
+      );
       router.forgetAgent(AGENT_ID);
-      expect(router.messageStatus(AGENT_ID, tracked, 'm1').status).toBe('unknown');
+      expect(router.messageStatus(AGENT_ID, tracked, 'm1').status).toBe(
+        'unknown',
+      );
     });
   });
 
@@ -641,13 +917,26 @@ describe('AgentMessageRouter durable flush (dispatch journal)', () => {
     impl?: (messageId: string) => Promise<void>,
   ): jest.Mocked<AgentMessageDispatchJournal> {
     return {
-      markDispatching: jest.fn(impl ?? (() => Promise.resolve())) as
-        jest.MockedFunction<AgentMessageDispatchJournal['markDispatching']>,
+      markDispatching: jest.fn(
+        impl ?? (() => Promise.resolve()),
+      ) as jest.MockedFunction<AgentMessageDispatchJournal['markDispatching']>,
     };
   }
 
-  async function queue(router: AgentMessageRouter, tracked: MessageRoutableAgent, text: string, id: string): Promise<void> {
-    const outcome = await router.route(AGENT_ID, tracked, text, createDispatcher(), 'queue', id);
+  async function queue(
+    router: AgentMessageRouter,
+    tracked: MessageRoutableAgent,
+    text: string,
+    id: string,
+  ): Promise<void> {
+    const outcome = await router.route(
+      AGENT_ID,
+      tracked,
+      text,
+      createDispatcher(),
+      'queue',
+      id,
+    );
     expect(outcome).toMatchObject({ mode: 'queue-next-turn', messageId: id });
   }
 
@@ -660,17 +949,27 @@ describe('AgentMessageRouter durable flush (dispatch journal)', () => {
     const router = new AgentMessageRouter(logger, createDetection(), journal);
     const tracked = continuableRecord();
     await queue(router, tracked, 'first', 'env-1');
-    const dispatcher = createDispatcher(async () => { order.push('continue'); });
+    const dispatcher = createDispatcher(async () => {
+      order.push('continue');
+    });
 
     await router.flushPending(AGENT_ID, tracked, dispatcher);
 
     expect(order).toEqual(['journal:env-1', 'continue']);
-    expect(dispatcher.continueConversation).toHaveBeenCalledWith(AGENT_ID, 'first', 'env-1');
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({ status: 'delivered' });
+    expect(dispatcher.continueConversation).toHaveBeenCalledWith(
+      AGENT_ID,
+      'first',
+      'env-1',
+    );
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({
+      status: 'delivered',
+    });
   });
 
   it('never calls continueConversation when the journal write rejects', async () => {
-    const journal = createJournal(() => Promise.reject(new Error('storage down')));
+    const journal = createJournal(() =>
+      Promise.reject(new Error('storage down')),
+    );
     const router = new AgentMessageRouter(logger, createDetection(), journal);
     const tracked = continuableRecord();
     await queue(router, tracked, 'first', 'env-1');
@@ -680,16 +979,25 @@ describe('AgentMessageRouter durable flush (dispatch journal)', () => {
     await router.flushPending(AGENT_ID, tracked, dispatcher);
 
     expect(dispatcher.continueConversation).not.toHaveBeenCalled();
-    expect(tracked.pendingMessages.map((entry) => entry.messageId)).toEqual(['env-1', 'env-2']);
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-1'))
-      .toEqual({ status: 'failed', reason: 'storage-unavailable' });
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-2')).toEqual({ status: 'pending' });
+    expect(tracked.pendingMessages.map((entry) => entry.messageId)).toEqual([
+      'env-1',
+      'env-2',
+    ]);
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({
+      status: 'failed',
+      reason: 'storage-unavailable',
+    });
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-2')).toEqual({
+      status: 'pending',
+    });
     expect(journal.markDispatching).toHaveBeenCalledTimes(1);
   });
 
   it('retries the held entry on the next settle once storage recovers', async () => {
     let failing = true;
-    const journal = createJournal(() => failing ? Promise.reject(new Error('storage down')) : Promise.resolve());
+    const journal = createJournal(() =>
+      failing ? Promise.reject(new Error('storage down')) : Promise.resolve(),
+    );
     const router = new AgentMessageRouter(logger, createDetection(), journal);
     const tracked = continuableRecord();
     await queue(router, tracked, 'first', 'env-1');
@@ -700,7 +1008,9 @@ describe('AgentMessageRouter durable flush (dispatch journal)', () => {
     await router.flushPending(AGENT_ID, tracked, dispatcher);
 
     expect(dispatcher.continueConversation).toHaveBeenCalledTimes(1);
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({ status: 'delivered' });
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({
+      status: 'delivered',
+    });
     expect(tracked.pendingMessages).toEqual([]);
   });
 
@@ -719,7 +1029,9 @@ describe('AgentMessageRouter durable flush (dispatch journal)', () => {
 
   it('does not dispatch or re-queue an entry torn down during the journal write', async () => {
     let release: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const journal = createJournal(() => gate);
     const router = new AgentMessageRouter(logger, createDetection(), journal);
     const tracked = continuableRecord();
@@ -732,25 +1044,39 @@ describe('AgentMessageRouter durable flush (dispatch journal)', () => {
     await flushing;
 
     expect(dispatcher.continueConversation).not.toHaveBeenCalled();
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-1'))
-      .toEqual({ status: 'failed', reason: 'agent_stopped' });
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({
+      status: 'failed',
+      reason: 'agent_stopped',
+    });
   });
 
   it('fails only the rejected entry and reports the classified reason', async () => {
-    const router = new AgentMessageRouter(logger, createDetection(), createJournal());
+    const router = new AgentMessageRouter(
+      logger,
+      createDetection(),
+      createJournal(),
+    );
     const tracked = continuableRecord();
     await queue(router, tracked, 'first', 'env-1');
     await queue(router, tracked, 'second', 'env-2');
-    const busy = Object.assign(new Error('The lane is still running.'), { code: 'busy' });
+    const busy = Object.assign(new Error('The lane is still running.'), {
+      code: 'busy',
+    });
     busy.name = 'AgentContinueError';
     const dispatcher = createDispatcher(() => Promise.reject(busy));
 
     await router.flushPending(AGENT_ID, tracked, dispatcher);
 
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-1'))
-      .toEqual({ status: 'failed', reason: 'continuation_transient' });
-    expect(tracked.pendingMessages.map((entry) => entry.messageId)).toEqual(['env-2']);
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-2')).toEqual({ status: 'pending' });
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({
+      status: 'failed',
+      reason: 'continuation_transient',
+    });
+    expect(tracked.pendingMessages.map((entry) => entry.messageId)).toEqual([
+      'env-2',
+    ]);
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-2')).toEqual({
+      status: 'pending',
+    });
   });
 
   it('reports an unclassified rejection as permanent', async () => {
@@ -758,27 +1084,42 @@ describe('AgentMessageRouter durable flush (dispatch journal)', () => {
     const tracked = continuableRecord();
     await queue(router, tracked, 'first', 'env-1');
 
-    await router.flushPending(AGENT_ID, tracked, createDispatcher(() => Promise.reject(new Error('nope'))));
+    await router.flushPending(
+      AGENT_ID,
+      tracked,
+      createDispatcher(() => Promise.reject(new Error('nope'))),
+    );
 
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-1'))
-      .toEqual({ status: 'failed', reason: 'continuation_rejected' });
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({
+      status: 'failed',
+      reason: 'continuation_rejected',
+    });
   });
 
   it('offers the next queued entry at once after a permanent rejection', async () => {
-    const router = new AgentMessageRouter(logger, createDetection(), createJournal());
+    const router = new AgentMessageRouter(
+      logger,
+      createDetection(),
+      createJournal(),
+    );
     const tracked = continuableRecord();
     await queue(router, tracked, 'first', 'env-1');
     await queue(router, tracked, 'second', 'env-2');
     const dispatcher = createDispatcher();
-    dispatcher.continueConversation
-      .mockImplementationOnce(() => Promise.reject(new Error('rejected')));
+    dispatcher.continueConversation.mockImplementationOnce(() =>
+      Promise.reject(new Error('rejected')),
+    );
 
     await router.flushPending(AGENT_ID, tracked, dispatcher);
 
     expect(dispatcher.continueConversation).toHaveBeenCalledTimes(2);
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-1'))
-      .toEqual({ status: 'failed', reason: 'continuation_rejected' });
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-2')).toEqual({ status: 'delivered' });
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({
+      status: 'failed',
+      reason: 'continuation_rejected',
+    });
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-2')).toEqual({
+      status: 'delivered',
+    });
     expect(tracked.pendingMessages).toEqual([]);
   });
 });
@@ -794,7 +1135,9 @@ describe('AgentMessageRouter pause hold', () => {
     unit: 'tokens',
   };
 
-  const pausedRecord = (status: AgentProcessInfo['status']): MessageRoutableAgent => {
+  const pausedRecord = (
+    status: AgentProcessInfo['status'],
+  ): MessageRoutableAgent => {
     const tracked = createRecord({ laneAdmission: { budget: PAUSE } });
     tracked.info = { ...tracked.info, status };
     tracked.sdkHandle = {
@@ -808,55 +1151,121 @@ describe('AgentMessageRouter pause hold', () => {
   };
 
   it('parks a queued message on an idle paused lane with the Ptah hold text', async () => {
-    const router = new AgentMessageRouter(createLogger(), createDetection({ steer: true, interrupt: true, continuation: true }));
+    const router = new AgentMessageRouter(
+      createLogger(),
+      createDetection({ steer: true, interrupt: true, continuation: true }),
+    );
     const tracked = pausedRecord('completed');
     const dispatcher = createDispatcher();
 
-    const outcome = await router.route(AGENT_ID, tracked, 'next task', dispatcher);
+    const outcome = await router.route(
+      AGENT_ID,
+      tracked,
+      'next task',
+      dispatcher,
+    );
 
     expect(outcome.mode).toBe('queue-next-turn');
-    expect(outcome.detail?.startsWith(formatBudgetPauseNotice(PAUSE, AGENT_ID))).toBe(true);
+    expect(
+      outcome.detail?.startsWith(formatBudgetPauseNotice(PAUSE, AGENT_ID)),
+    ).toBe(true);
     expect(outcome.detail).toContain('It dispatches once the pause clears.');
-    expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual(['next task']);
+    expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+      'next task',
+    ]);
     expect(dispatcher.continueConversation).not.toHaveBeenCalled();
-    expect(router.messageStatus(AGENT_ID, tracked, outcome.messageId ?? '')).toEqual({ status: 'pending' });
+    expect(
+      router.messageStatus(AGENT_ID, tracked, outcome.messageId ?? ''),
+    ).toEqual({ status: 'pending' });
   });
 
   it('holds a now message that would interrupt a running paused lane', async () => {
-    const router = new AgentMessageRouter(createLogger(), createDetection({ steer: false, interrupt: true, continuation: true }));
+    const router = new AgentMessageRouter(
+      createLogger(),
+      createDetection({ steer: false, interrupt: true, continuation: true }),
+    );
     const tracked = pausedRecord('running');
-    tracked.sdkHandle = { ...tracked.sdkHandle, steer: undefined } as unknown as SdkHandle;
+    tracked.sdkHandle = {
+      ...tracked.sdkHandle,
+      steer: undefined,
+    } as unknown as SdkHandle;
     const dispatcher = createDispatcher();
 
-    const outcome = await router.route(AGENT_ID, tracked, 'urgent', dispatcher, 'now', undefined, true);
+    const outcome = await router.route(
+      AGENT_ID,
+      tracked,
+      'urgent',
+      dispatcher,
+      'now',
+      undefined,
+      true,
+    );
 
     expect(outcome.mode).toBe('queue-next-turn');
     expect(tracked.sdkHandle?.interrupt).not.toHaveBeenCalled();
     expect(tracked.pendingMessages).toHaveLength(1);
   });
 
-  it.each(['steer', 'now'] as const)('parks caller %s on a steer-capable paused lane', async (delivery) => {
-    const router = new AgentMessageRouter(createLogger(), createDetection({ steer: true, interrupt: true, continuation: true }));
-    const tracked = pausedRecord('running');
+  it.each(['steer', 'now'] as const)(
+    'parks caller %s on a steer-capable paused lane',
+    async (delivery) => {
+      const router = new AgentMessageRouter(
+        createLogger(),
+        createDetection({ steer: true, interrupt: true, continuation: true }),
+      );
+      const tracked = pausedRecord('running');
 
-    const outcome = await router.route(AGENT_ID, tracked, 'caller message', createDispatcher(), delivery, 'env-1');
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'caller message',
+        createDispatcher(),
+        delivery,
+        'env-1',
+      );
 
-    expect(outcome).toEqual(expect.objectContaining({ mode: 'queue-next-turn', messageId: 'env-1' }));
-    expect(tracked.sdkHandle?.steer).not.toHaveBeenCalled();
-    expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual(['caller message']);
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({ status: 'pending' });
-  });
+      expect(outcome).toEqual(
+        expect.objectContaining({
+          mode: 'queue-next-turn',
+          messageId: 'env-1',
+        }),
+      );
+      expect(tracked.sdkHandle?.steer).not.toHaveBeenCalled();
+      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+        'caller message',
+      ]);
+      expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({
+        status: 'pending',
+      });
+    },
+  );
 
   it('retains the same receipt and journal reservation when paused during the journal write', async () => {
     let finishJournal!: () => void;
     const journal = {
-      markDispatching: jest.fn(() => new Promise<void>((resolve) => { finishJournal = resolve; })),
+      markDispatching: jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finishJournal = resolve;
+          }),
+      ),
     };
-    const router = new AgentMessageRouter(createLogger(), createDetection({ steer: false, interrupt: false, continuation: true }), journal);
+    const router = new AgentMessageRouter(
+      createLogger(),
+      createDetection({ steer: false, interrupt: false, continuation: true }),
+      journal,
+    );
     const tracked = pausedRecord('running');
     tracked.laneAdmission = {};
     const dispatcher = createDispatcher();
-    await router.route(AGENT_ID, tracked, 'first', dispatcher, 'queue', 'env-1');
+    await router.route(
+      AGENT_ID,
+      tracked,
+      'first',
+      dispatcher,
+      'queue',
+      'env-1',
+    );
     tracked.info = { ...tracked.info, status: 'completed' };
 
     const flush = router.flushPending(AGENT_ID, tracked, dispatcher);
@@ -865,17 +1274,28 @@ describe('AgentMessageRouter pause hold', () => {
     await flush;
 
     expect(dispatcher.continueConversation).not.toHaveBeenCalled();
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({ status: 'pending' });
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({
+      status: 'pending',
+    });
 
     tracked.laneAdmission = {};
     await router.flushPending(AGENT_ID, tracked, dispatcher);
     expect(journal.markDispatching).toHaveBeenCalledTimes(1);
-    expect(dispatcher.continueConversation).toHaveBeenCalledWith(AGENT_ID, 'first', 'env-1');
-    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({ status: 'delivered' });
+    expect(dispatcher.continueConversation).toHaveBeenCalledWith(
+      AGENT_ID,
+      'first',
+      'env-1',
+    );
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({
+      status: 'delivered',
+    });
   });
 
   it('holds flushPending while paused without dropping, then flushes after the pause clears', async () => {
-    const router = new AgentMessageRouter(createLogger(), createDetection({ steer: true, interrupt: true, continuation: true }));
+    const router = new AgentMessageRouter(
+      createLogger(),
+      createDetection({ steer: true, interrupt: true, continuation: true }),
+    );
     const tracked = pausedRecord('completed');
     const dispatcher = createDispatcher();
     const first = await router.route(AGENT_ID, tracked, 'first', dispatcher);
@@ -884,27 +1304,48 @@ describe('AgentMessageRouter pause hold', () => {
     await router.flushPending(AGENT_ID, tracked, dispatcher);
 
     expect(dispatcher.continueConversation).not.toHaveBeenCalled();
-    expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual(['first', 'second']);
-    expect(router.messageStatus(AGENT_ID, tracked, first.messageId ?? '')).toEqual({ status: 'pending' });
+    expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+      'first',
+      'second',
+    ]);
+    expect(
+      router.messageStatus(AGENT_ID, tracked, first.messageId ?? ''),
+    ).toEqual({ status: 'pending' });
 
     tracked.laneAdmission = {};
     await router.flushPending(AGENT_ID, tracked, dispatcher);
 
     expect(dispatcher.continueConversation).toHaveBeenCalled();
-    expect(dispatcher.continueConversation.mock.calls[0]?.[1]).toContain('first');
-    expect(router.messageStatus(AGENT_ID, tracked, first.messageId ?? '')).toEqual({ status: 'delivered' });
-    expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual(['second']);
+    expect(dispatcher.continueConversation.mock.calls[0]?.[1]).toContain(
+      'first',
+    );
+    expect(
+      router.messageStatus(AGENT_ID, tracked, first.messageId ?? ''),
+    ).toEqual({ status: 'delivered' });
+    expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+      'second',
+    ]);
 
     await router.flushPending(AGENT_ID, tracked, dispatcher);
-    expect(router.messageStatus(AGENT_ID, tracked, second.messageId ?? '')).toEqual({ status: 'delivered' });
+    expect(
+      router.messageStatus(AGENT_ID, tracked, second.messageId ?? ''),
+    ).toEqual({ status: 'delivered' });
     expect(tracked.pendingMessages).toEqual([]);
   });
 
   it('does not hold on an ask notice', async () => {
-    const router = new AgentMessageRouter(createLogger(), createDetection({ steer: true, interrupt: true, continuation: true }));
+    const router = new AgentMessageRouter(
+      createLogger(),
+      createDetection({ steer: true, interrupt: true, continuation: true }),
+    );
     const tracked = pausedRecord('completed');
     tracked.laneAdmission = { budget: { ...PAUSE, action: 'asked-handoff' } };
-    const outcome = await router.route(AGENT_ID, tracked, 'go on', createDispatcher());
+    const outcome = await router.route(
+      AGENT_ID,
+      tracked,
+      'go on',
+      createDispatcher(),
+    );
     expect(outcome.detail ?? '').not.toContain('paused new work');
   });
 });
@@ -914,7 +1355,10 @@ describe('AgentMessageRouter turn input and raw body', () => {
   const rawBody = '/compact';
   const continuable = (): MessageRoutableAgent => {
     const tracked = createRecord();
-    tracked.sdkHandle = { supportsContinuation: () => true, continue: jest.fn() } as unknown as SdkHandle;
+    tracked.sdkHandle = {
+      supportsContinuation: () => true,
+      continue: jest.fn(),
+    } as unknown as SdkHandle;
     return tracked;
   };
 
@@ -922,42 +1366,103 @@ describe('AgentMessageRouter turn input and raw body', () => {
     const router = new AgentMessageRouter(createLogger(), createDetection());
     const tracked = continuable();
     const dispatcher = createDispatcher();
-    const queued = await router.route(AGENT_ID, tracked, '[Ptah message] /compact', dispatcher, 'queue', 'env-1', false, { turn, rawBody });
+    const queued = await router.route(
+      AGENT_ID,
+      tracked,
+      '[Ptah message] /compact',
+      dispatcher,
+      'queue',
+      'env-1',
+      false,
+      { turn, rawBody },
+    );
     expect(queued.mode).toBe('queue-next-turn');
-    expect(tracked.pendingMessages[0]).toMatchObject({ turn, rawBody, journaled: true });
+    expect(tracked.pendingMessages[0]).toMatchObject({
+      turn,
+      rawBody,
+      journaled: true,
+    });
     tracked.info = { ...tracked.info, status: 'completed' };
     await router.flushPending(AGENT_ID, tracked, dispatcher);
-    expect(dispatcher.continueConversation).toHaveBeenCalledWith(AGENT_ID, '[Ptah message] /compact', 'env-1', turn, rawBody);
+    expect(dispatcher.continueConversation).toHaveBeenCalledWith(
+      AGENT_ID,
+      '[Ptah message] /compact',
+      'env-1',
+      turn,
+      rawBody,
+    );
   });
 
   it('passes turn and rawBody on interrupt-resume', async () => {
     const router = new AgentMessageRouter(createLogger(), createDetection());
     const tracked = continuable();
-    tracked.sdkHandle = { ...tracked.sdkHandle, supportsInterrupt: () => true,
-      interrupt: async () => { tracked.info = { ...tracked.info, status: 'completed' }; },
+    tracked.sdkHandle = {
+      ...tracked.sdkHandle,
+      supportsInterrupt: () => true,
+      interrupt: async () => {
+        tracked.info = { ...tracked.info, status: 'completed' };
+      },
     } as SdkHandle;
     const dispatcher = createDispatcher();
-    const outcome = await router.route(AGENT_ID, tracked, 'formatted', dispatcher, 'now', 'env-2', true, { turn, rawBody });
+    const outcome = await router.route(
+      AGENT_ID,
+      tracked,
+      'formatted',
+      dispatcher,
+      'now',
+      'env-2',
+      true,
+      { turn, rawBody },
+    );
     expect(outcome.mode).toBe('interrupt-resume');
-    expect(dispatcher.continueConversation).toHaveBeenCalledWith(AGENT_ID, 'formatted', undefined, turn, rawBody);
+    expect(dispatcher.continueConversation).toHaveBeenCalledWith(
+      AGENT_ID,
+      'formatted',
+      undefined,
+      turn,
+      rawBody,
+    );
   });
 
   it('refuses a settings change before interrupting, leaving the running turn alone (M4)', async () => {
     const router = new AgentMessageRouter(createLogger(), createDetection());
     const tracked = continuable();
     const interrupt = jest.fn();
-    tracked.sdkHandle = { ...tracked.sdkHandle, supportsInterrupt: () => true, interrupt } as SdkHandle;
-    const refusal = Object.assign(new Error('Codex did not accept the model gpt-x.'), { code: 'turn-options-refused' });
+    tracked.sdkHandle = {
+      ...tracked.sdkHandle,
+      supportsInterrupt: () => true,
+      interrupt,
+    } as SdkHandle;
+    const refusal = Object.assign(
+      new Error('Codex did not accept the model gpt-x.'),
+      { code: 'turn-options-refused' },
+    );
     refusal.name = 'AgentContinueError';
     const dispatcher = {
       ...createDispatcher(),
       prepareInterruptTurn: jest.fn().mockRejectedValue(refusal),
     };
-    const outcome = await router.route(AGENT_ID, tracked, 'formatted', dispatcher, 'now', 'env-3', true, { turn, rawBody });
+    const outcome = await router.route(
+      AGENT_ID,
+      tracked,
+      'formatted',
+      dispatcher,
+      'now',
+      'env-3',
+      true,
+      { turn, rawBody },
+    );
     expect(outcome).toMatchObject({
-      mode: 'unsupported', reasonCode: 'turn-options-refused', detail: 'Codex did not accept the model gpt-x.',
+      mode: 'unsupported',
+      reasonCode: 'turn-options-refused',
+      detail: 'Codex did not accept the model gpt-x.',
     });
-    expect(dispatcher.prepareInterruptTurn).toHaveBeenCalledWith(AGENT_ID, 'formatted', turn, rawBody);
+    expect(dispatcher.prepareInterruptTurn).toHaveBeenCalledWith(
+      AGENT_ID,
+      'formatted',
+      turn,
+      rawBody,
+    );
     expect(interrupt).not.toHaveBeenCalled();
     expect(dispatcher.continueConversation).not.toHaveBeenCalled();
   });
@@ -968,7 +1473,16 @@ describe('AgentMessageRouter turn input and raw body', () => {
     const steer = jest.fn().mockResolvedValue(undefined);
     tracked.sdkHandle = { ...tracked.sdkHandle, steer } as SdkHandle;
     const image = { data: 'aGk=', mediaType: 'image/png' };
-    await router.route(AGENT_ID, tracked, 'look', createDispatcher(), 'now', undefined, false, { turn: { images: [image] } });
+    await router.route(
+      AGENT_ID,
+      tracked,
+      'look',
+      createDispatcher(),
+      'now',
+      undefined,
+      false,
+      { turn: { images: [image] } },
+    );
     expect(steer).toHaveBeenCalledWith('look', { images: [image] });
     await router.route(AGENT_ID, tracked, 'plain', createDispatcher(), 'now');
     expect(steer).toHaveBeenLastCalledWith('plain');
@@ -977,49 +1491,103 @@ describe('AgentMessageRouter turn input and raw body', () => {
   it('hides steer when the handle reports supportsSteer false (shared resolver)', async () => {
     const router = new AgentMessageRouter(createLogger(), createDetection());
     const tracked = continuable();
-    tracked.sdkHandle = { ...tracked.sdkHandle, steer: jest.fn(), supportsSteer: () => false } as SdkHandle;
-    const outcome = await router.route(AGENT_ID, tracked, 'now please', createDispatcher(), 'steer');
-    expect(outcome).toMatchObject({ mode: 'unsupported', reasonCode: 'steer-unavailable' });
+    tracked.sdkHandle = {
+      ...tracked.sdkHandle,
+      steer: jest.fn(),
+      supportsSteer: () => false,
+    } as SdkHandle;
+    const outcome = await router.route(
+      AGENT_ID,
+      tracked,
+      'now please',
+      createDispatcher(),
+      'steer',
+    );
+    expect(outcome).toMatchObject({
+      mode: 'unsupported',
+      reasonCode: 'steer-unavailable',
+    });
   });
 
   describe('user echo (L2/M5)', () => {
     const echoDispatcher = (impl?: () => Promise<void>) => {
-      const dispatcher = createDispatcher(impl) as jest.Mocked<ContinuationDispatcher> & { recordAgentNote: jest.Mock };
+      const dispatcher = createDispatcher(
+        impl,
+      ) as jest.Mocked<ContinuationDispatcher> & { recordAgentNote: jest.Mock };
       dispatcher.recordAgentNote = jest.fn();
       return dispatcher;
     };
-    const idleRecord = (): MessageRoutableAgent => createRecord({
-      info: { ...createRecord().info, status: 'completed' },
-      sdkHandle: { supportsContinuation: () => true, continue: jest.fn() } as unknown as SdkHandle,
-    });
+    const idleRecord = (): MessageRoutableAgent =>
+      createRecord({
+        info: { ...createRecord().info, status: 'completed' },
+        sdkHandle: {
+          supportsContinuation: () => true,
+          continue: jest.fn(),
+        } as unknown as SdkHandle,
+      });
 
     it('echoes the body of a delivered new turn as a user segment', async () => {
       const router = new AgentMessageRouter(createLogger(), createDetection());
       const dispatcher = echoDispatcher();
-      await router.route(AGENT_ID, idleRecord(), '[Ptah message m1 from the user] hello', dispatcher,
-        'queue', undefined, false, { rawBody: 'hello', echo: 'hello' });
-      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID,
-        { type: 'user', content: 'hello', sentAt: expect.any(Number) });
+      await router.route(
+        AGENT_ID,
+        idleRecord(),
+        '[Ptah message m1 from the user] hello',
+        dispatcher,
+        'queue',
+        undefined,
+        false,
+        { rawBody: 'hello', echo: 'hello' },
+      );
+      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID, {
+        type: 'user',
+        content: 'hello',
+        sentAt: expect.any(Number),
+      });
     });
 
     it("carries the turn's images on the echo for the thumbnail (D5)", async () => {
       const router = new AgentMessageRouter(createLogger(), createDetection());
       const dispatcher = echoDispatcher();
       const images = [{ data: 'aGk=', mediaType: 'image/png' }];
-      await router.route(AGENT_ID, idleRecord(), 'what colour?', dispatcher,
-        'queue', undefined, false, { rawBody: 'what colour?', echo: 'what colour?', turn: { images } });
-      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID,
-        { type: 'user', content: 'what colour?', sentAt: expect.any(Number), images });
+      await router.route(
+        AGENT_ID,
+        idleRecord(),
+        'what colour?',
+        dispatcher,
+        'queue',
+        undefined,
+        false,
+        { rawBody: 'what colour?', echo: 'what colour?', turn: { images } },
+      );
+      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID, {
+        type: 'user',
+        content: 'what colour?',
+        sentAt: expect.any(Number),
+        images,
+      });
     });
 
     it('echoes an image-only message: an empty body with its images (CR)', async () => {
       const router = new AgentMessageRouter(createLogger(), createDetection());
       const dispatcher = echoDispatcher();
       const images = [{ data: 'aGk=', mediaType: 'image/png' }];
-      await router.route(AGENT_ID, idleRecord(), '[Ptah message m1 from the user]', dispatcher,
-        'queue', undefined, false, { rawBody: '', echo: '', turn: { images } });
-      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID,
-        { type: 'user', content: '', sentAt: expect.any(Number), images });
+      await router.route(
+        AGENT_ID,
+        idleRecord(),
+        '[Ptah message m1 from the user]',
+        dispatcher,
+        'queue',
+        undefined,
+        false,
+        { rawBody: '', echo: '', turn: { images } },
+      );
+      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID, {
+        type: 'user',
+        content: '',
+        sentAt: expect.any(Number),
+        images,
+      });
     });
 
     it('echoes nothing without an echo body, or when the turn was not delivered', async () => {
@@ -1027,7 +1595,16 @@ describe('AgentMessageRouter turn input and raw body', () => {
       const dispatcher = echoDispatcher();
       await router.route(AGENT_ID, idleRecord(), 'from parent', dispatcher);
       const failing = echoDispatcher(() => Promise.reject(new Error('busy')));
-      await router.route(AGENT_ID, idleRecord(), 'x', failing, 'queue', undefined, false, { echo: 'x' });
+      await router.route(
+        AGENT_ID,
+        idleRecord(),
+        'x',
+        failing,
+        'queue',
+        undefined,
+        false,
+        { echo: 'x' },
+      );
       expect(dispatcher.recordAgentNote).not.toHaveBeenCalled();
       expect(failing.recordAgentNote).not.toHaveBeenCalled();
     });
@@ -1035,15 +1612,29 @@ describe('AgentMessageRouter turn input and raw body', () => {
     it('echoes a queued message when the flush delivers it, not when it is parked', async () => {
       const router = new AgentMessageRouter(createLogger(), createDetection());
       const tracked = createRecord({
-        sdkHandle: { supportsContinuation: () => true, continue: jest.fn() } as unknown as SdkHandle,
+        sdkHandle: {
+          supportsContinuation: () => true,
+          continue: jest.fn(),
+        } as unknown as SdkHandle,
       });
       const dispatcher = echoDispatcher();
-      await router.route(AGENT_ID, tracked, 'queued text', dispatcher, 'queue', undefined, false, { echo: 'queued' });
+      await router.route(
+        AGENT_ID,
+        tracked,
+        'queued text',
+        dispatcher,
+        'queue',
+        undefined,
+        false,
+        { echo: 'queued' },
+      );
       expect(dispatcher.recordAgentNote).not.toHaveBeenCalled();
       tracked.info = { ...tracked.info, status: 'completed' };
       await router.flushPending(AGENT_ID, tracked, dispatcher);
-      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID,
-        expect.objectContaining({ type: 'user', content: 'queued' }));
+      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(
+        AGENT_ID,
+        expect.objectContaining({ type: 'user', content: 'queued' }),
+      );
     });
 
     it('echoes an interrupt-and-send once the message is re-submitted', async () => {
@@ -1051,15 +1642,28 @@ describe('AgentMessageRouter turn input and raw body', () => {
       const tracked = createRecord();
       tracked.sdkHandle = {
         supportsInterrupt: () => true,
-        interrupt: jest.fn(async () => { tracked.info = { ...tracked.info, status: 'completed' }; }),
+        interrupt: jest.fn(async () => {
+          tracked.info = { ...tracked.info, status: 'completed' };
+        }),
         supportsContinuation: () => true,
         continue: jest.fn(),
       } as unknown as SdkHandle;
       const dispatcher = echoDispatcher();
-      const outcome = await router.route(AGENT_ID, tracked, 'redirect', dispatcher, 'now', undefined, true, { echo: 'redirect' });
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'redirect',
+        dispatcher,
+        'now',
+        undefined,
+        true,
+        { echo: 'redirect' },
+      );
       expect(outcome.mode).toBe('interrupt-resume');
-      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID,
-        expect.objectContaining({ type: 'user', content: 'redirect' }));
+      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(
+        AGENT_ID,
+        expect.objectContaining({ type: 'user', content: 'redirect' }),
+      );
     });
   });
 });

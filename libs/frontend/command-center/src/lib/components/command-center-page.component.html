@@ -260,6 +260,7 @@
         <div class="rail-notices" [class.has-notice]="hasNotice()">
           @if (page.recordWriteFailure()) {
             <ptah-alert
+              class="shrink-0"
               tone="warning"
               live="polite"
               [compact]="true"
@@ -271,11 +272,12 @@
           }
           <ptah-command-pending-input
             #pendingCard
-            class="block"
+            class="flex min-h-0 flex-col"
             [pending]="page.store.pendingInput()"
             [choices]="page.ordinaryChoices()"
             [answerResult]="answerResult()"
             (response)="answerPendingInput($event)"
+            (openInChat)="openPendingInChat()"
           />
         </div>
         <div

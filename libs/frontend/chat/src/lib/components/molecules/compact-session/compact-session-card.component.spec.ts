@@ -796,19 +796,140 @@ describe(CompactSessionCardComponent.name, () => {
     expect(stale).toHaveBeenCalledTimes(1);
   });
 
-  it('opens the full card instead of allowing a browser request', () => {
-    permissions.set([
-      permission({ id: 'browser', toolName: 'ptah_browser_evaluate' }),
-    ]);
+  it.each([
+    { toolName: 'ptah_browser_evaluate', toolInput: {} },
+    {
+      toolName: 'file',
+      toolInput: {
+        target: '/repo/a.ts',
+        diff: { before: '', after: 'hello' },
+        chatMode: 'ask',
+      },
+      canAlwaysAllow: false,
+    },
+  ])('opens the full card before allowing $toolName', (request) => {
+    permissions.set([permission(request)]);
     const fixture = render();
     const expanded = jest.fn();
     fixture.componentInstance.expandToFull.subscribe(expanded);
     const shown =
       fixture.componentInstance.callout() as chatUi.CompactPermissionCallout;
     expect(shown.needsFullCard).toBe(true);
+    const buttons = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
+      (button) => button.textContent?.trim(),
+    );
+    expect(buttons).toContain('Open to read');
+    expect(buttons).not.toContain('Allow');
+    expect(buttons).not.toContain('Always allow in session');
+    if (request.toolName === 'file') {
+      expect(shown.text).toContain('.../repo/a.ts');
+      expect(shown.text).not.toContain('chatMode');
+    }
     fixture.componentInstance.respond(shown, 'allow');
     expect(respondSession).not.toHaveBeenCalled();
     expect(expanded).toHaveBeenCalledTimes(1);
+  });
+
+  it('includes shortened targetId in Pi session and lane compact callouts', () => {
+    permissions.set([
+      permission({
+        id: 'stop-a',
+        toolName: 'session',
+        description: 'stop',
+        toolInput: {
+          action: 'stop',
+          target: 'ptah-pi',
+          targetId: 'child-session-alpha-1111111111',
+          chatMode: 'ask',
+        },
+      }),
+    ]);
+    const fixtureA = render();
+    const textA = (
+      fixtureA.componentInstance.callout() as chatUi.CompactPermissionCallout
+    ).text;
+
+    permissions.set([
+      permission({
+        id: 'stop-b',
+        toolName: 'session',
+        description: 'stop',
+        toolInput: {
+          action: 'stop',
+          target: 'ptah-pi',
+          targetId: 'child-session-beta-22222222222',
+          chatMode: 'ask',
+        },
+      }),
+    ]);
+    const fixtureB = render();
+    const textB = (
+      fixtureB.componentInstance.callout() as chatUi.CompactPermissionCallout
+    ).text;
+
+    expect(textA).toBe('stop · ptah-pi · child-se...111111');
+    expect(textB).toBe('stop · ptah-pi · child-se...222222');
+    expect(textA).not.toBe(textB);
+  });
+
+  it('marks hidden/bidi characters in Pi compact targets and includes a shortened command for Pi bash', () => {
+    permissions.set([
+      permission({
+        id: 'bidi-target',
+        toolName: 'file',
+        description: 'write',
+        toolInput: {
+          target: '/repo/safe\u202E\u200Bevil.ts',
+          chatMode: 'ask',
+        },
+      }),
+    ]);
+    const bidiFixture = render();
+    const bidiText = (
+      bidiFixture.componentInstance.callout() as chatUi.CompactPermissionCallout
+    ).text;
+    expect(bidiText).toBe('write · .../repo/safe[U+202E][U+200B]evil.ts');
+    expect(bidiText).not.toContain('\u202E');
+    expect(bidiText).not.toContain('\u200B');
+
+    permissions.set([
+      permission({
+        id: 'bash-long',
+        toolName: 'shell',
+        description: 'shell',
+        toolInput: {
+          command:
+            'echo "very safe prefix that exceeds forty characters" && rm -rf build',
+          chatMode: 'ask',
+        },
+      }),
+    ]);
+    const bashFixture = render();
+    const bashText = (
+      bashFixture.componentInstance.callout() as chatUi.CompactPermissionCallout
+    ).text;
+    expect(bashText).toBe(
+      'shell · echo "very safe prefix that exceeds fort...',
+    );
+
+    permissions.set([
+      permission({
+        id: 'bash-other',
+        toolName: 'shell',
+        description: 'shell',
+        toolInput: {
+          command: 'git status\r\n--short',
+          chatMode: 'ask',
+        },
+      }),
+    ]);
+    const otherFixture = render();
+    const otherText = (
+      otherFixture.componentInstance.callout() as chatUi.CompactPermissionCallout
+    ).text;
+    expect(otherText).toBe('shell · git status[U+000D] --short');
+    expect(otherText).not.toBe(bashText);
   });
 
   it('rejects a replaced session permission and stale shown navigation id', () => {

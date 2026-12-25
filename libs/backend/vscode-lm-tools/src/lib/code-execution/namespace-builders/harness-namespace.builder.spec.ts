@@ -1393,19 +1393,30 @@ describe('buildHarnessNamespace — createSkill', () => {
     expect(reconcileCreatedSkill).toHaveBeenCalledWith(
       'D:/ws',
       'house-style',
-      path.join('D:/ws', '.ptah', 'plugins', 'ptah-harness-house-style', 'skills', 'house-style'),
+      path.join(
+        'D:/ws',
+        '.ptah',
+        'plugins',
+        'ptah-harness-house-style',
+        'skills',
+        'house-style',
+      ),
     );
   });
 
   it('reports a projection failure with the retained source path', async () => {
     existsSync.mockReturnValue(false);
     const { deps } = makeDeps({
-      reconcileCreatedSkill: jest.fn().mockRejectedValue(new Error('copy failed')),
+      reconcileCreatedSkill: jest
+        .fn()
+        .mockRejectedValue(new Error('copy failed')),
     });
 
     await expect(
       buildHarnessNamespace(deps).createSkill('House Style', 'd', '# Body'),
-    ).rejects.toThrow(/source was created.*native skill projection failed: copy failed/);
+    ).rejects.toThrow(
+      /source was created.*native skill projection failed: copy failed/,
+    );
     expect(fsp.writeFile).toHaveBeenCalledTimes(1);
   });
 
@@ -1452,8 +1463,18 @@ describe('buildHarnessNamespace — createSkill', () => {
   });
 
   it('throws and skips write when the skill already exists', async () => {
-    const skillPath = path.join('D:/ws', '.ptah', 'plugins', 'ptah-harness-my-skill', 'skills', 'my-skill', 'SKILL.md');
-    existsSync.mockImplementation((candidate: string) => candidate === skillPath);
+    const skillPath = path.join(
+      'D:/ws',
+      '.ptah',
+      'plugins',
+      'ptah-harness-my-skill',
+      'skills',
+      'my-skill',
+      'SKILL.md',
+    );
+    existsSync.mockImplementation(
+      (candidate: string) => candidate === skillPath,
+    );
     fsp.readFile.mockResolvedValue('# Different instructions');
     const { deps } = makeDeps();
     await expect(
@@ -1463,18 +1484,32 @@ describe('buildHarnessNamespace — createSkill', () => {
   });
 
   it('retries projection for an identical source left by a failed reconcile', async () => {
-    const skillPath = path.join('D:/ws', '.ptah', 'plugins', 'ptah-harness-my-skill', 'skills', 'my-skill', 'SKILL.md');
+    const skillPath = path.join(
+      'D:/ws',
+      '.ptah',
+      'plugins',
+      'ptah-harness-my-skill',
+      'skills',
+      'my-skill',
+      'SKILL.md',
+    );
     let writtenBody = '';
-    existsSync.mockImplementation((candidate: string) => candidate === skillPath && writtenBody.length > 0);
-    fsp.writeFile.mockImplementation(async (_candidate: string, body: string) => {
-      writtenBody = body;
-    });
+    existsSync.mockImplementation(
+      (candidate: string) => candidate === skillPath && writtenBody.length > 0,
+    );
+    fsp.writeFile.mockImplementation(
+      async (_candidate: string, body: string) => {
+        writtenBody = body;
+      },
+    );
     fsp.readFile.mockImplementation(async () => writtenBody);
-    const reconcileCreatedSkill = jest.fn()
+    const reconcileCreatedSkill = jest
+      .fn()
       .mockRejectedValueOnce(new Error('temporary copy failure'))
       .mockResolvedValueOnce(undefined);
     const { deps } = makeDeps({ reconcileCreatedSkill });
-    const create = () => buildHarnessNamespace(deps).createSkill('my-skill', 'd', '# Body');
+    const create = () =>
+      buildHarnessNamespace(deps).createSkill('my-skill', 'd', '# Body');
 
     await expect(create()).rejects.toThrow(/native skill projection failed/);
     await expect(create()).resolves.toMatchObject({ skillId: 'my-skill' });
@@ -1660,11 +1695,7 @@ describe('buildHarnessNamespace — searchMcpRegistry', () => {
 
     const out = await buildHarnessNamespace(deps).searchMcpRegistry('db', 3);
 
-    expect(out.servers.map((s) => s.name)).toEqual([
-      'srv/a',
-      'srv/b',
-      'srv/c',
-    ]);
+    expect(out.servers.map((s) => s.name)).toEqual(['srv/a', 'srv/b', 'srv/c']);
     expect(out.count).toBe(3);
     expect(out.sources[0].count).toBe(3);
   });
@@ -1680,7 +1711,12 @@ describe('buildHarnessNamespace — searchMcpRegistry', () => {
       count: 0,
       status: 'degraded',
       sources: [
-        { source: 'official', status: 'failed', count: 0, error: 'registry 503' },
+        {
+          source: 'official',
+          status: 'failed',
+          count: 0,
+          error: 'registry 503',
+        },
       ],
     });
     expect(logger.warn).toHaveBeenCalled();
@@ -1699,7 +1735,9 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
         JSON.stringify({ servers: { filesystem: { type: 'stdio' } } }),
       )
       .mockResolvedValueOnce(
-        JSON.stringify({ mcpServers: { github: { url: 'x' } } }),
+        JSON.stringify({
+          mcpServers: { github: { url: 'https://x.invalid' } },
+        }),
       );
 
     const { deps } = makeDeps();
@@ -1753,7 +1791,9 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
       removal,
       scope,
     });
-    const withRows = (rows: unknown[] | Error): McpInstallerMock & {
+    const withRows = (
+      rows: unknown[] | Error,
+    ): McpInstallerMock & {
       listInstalled: jest.Mock;
     } => ({
       install: jest.fn(),
@@ -1766,7 +1806,9 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
     it('lists each recorded server once per scope with its targets, after the files', async () => {
       existsSync.mockImplementation((p: string) => p.endsWith('.mcp.json'));
       fsp.readFile.mockResolvedValueOnce(
-        JSON.stringify({ mcpServers: { github: { url: 'x' } } }),
+        JSON.stringify({
+          mcpServers: { github: { url: 'https://x.invalid' } },
+        }),
       );
       const mcpInstaller = withRows([
         intentRow('g', 'codex', 'global'),
@@ -1774,7 +1816,10 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
         intentRow('k', 'cursor', 'workspace'),
         intentRow('m', 'claude', 'workspace', 'none'),
         // A file row is already listed from the file itself.
-        { ...intentRow('github', 'claude', 'workspace'), origin: 'harness-config' },
+        {
+          ...intentRow('github', 'claude', 'workspace'),
+          origin: 'harness-config',
+        },
       ]);
       const { deps } = makeDeps({ mcpInstaller });
 
@@ -1782,7 +1827,11 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
 
       expect(mcpInstaller.listInstalled).toHaveBeenCalledWith('D:/ws');
       expect(out).toEqual([
-        { name: 'github', config: { url: 'x' }, source: '.mcp.json' },
+        {
+          name: 'github',
+          config: { url: 'https://x.invalid' },
+          source: '.mcp.json',
+        },
         {
           name: 'g',
           config: stdio,
@@ -1804,10 +1853,54 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
       ]);
     });
 
+    it('names variables and headers but returns no value', async () => {
+      existsSync.mockImplementation((p: string) => p.endsWith('.mcp.json'));
+      fsp.readFile.mockResolvedValueOnce(
+        JSON.stringify({
+          mcpServers: {
+            file: {
+              command: 'x',
+              args: ['--key', 'fake-arg'],
+              env: { TOKEN: 'fake-one' },
+              other: 'fake-other',
+            },
+          },
+        }),
+      );
+      const { deps } = makeDeps({
+        mcpInstaller: withRows([
+          {
+            ...intentRow('g', 'codex', 'global'),
+            config: {
+              type: 'http',
+              url: 'https://fake-user@example.invalid/fake-path?key=fake-query',
+              headers: { Authorization: 'fake-two' },
+              env: { KEY: 'fake-three' },
+            },
+          },
+        ]),
+      });
+
+      const out = await buildHarnessNamespace(deps).listInstalledMcpServers();
+
+      expect(JSON.stringify(out)).not.toContain('fake-');
+      expect(out.map((s) => s.config)).toEqual([
+        { command: 'x', env: { TOKEN: '' } },
+        {
+          type: 'http',
+          url: 'https://example.invalid',
+          headers: { Authorization: '' },
+          env: { KEY: '' },
+        },
+      ]);
+    });
+
     it('still lists the files, and logs, when the installer cannot list', async () => {
       existsSync.mockImplementation((p: string) => p.endsWith('.mcp.json'));
       fsp.readFile.mockResolvedValueOnce(
-        JSON.stringify({ mcpServers: { github: { url: 'x' } } }),
+        JSON.stringify({
+          mcpServers: { github: { url: 'https://x.invalid' } },
+        }),
       );
       const { deps, logger } = makeDeps({
         mcpInstaller: withRows(new Error('store unreadable')),

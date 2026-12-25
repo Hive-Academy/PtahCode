@@ -27,7 +27,7 @@ function setup(delegateFirst?: Pick<DelegateFirstService, 'inherit'>) {
         callback = handler;
       }),
     },
-    authorizeSessionAccess: jest.fn().mockResolvedValue(undefined),
+    authorizeSessionAccess: jest.fn().mockResolvedValue({}),
     chatSession: { gateSessionAccount: jest.fn().mockResolvedValue(undefined) },
     sdkAdapter: { forkSession },
     sentryService: { captureException: jest.fn() },

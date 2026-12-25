@@ -1411,10 +1411,16 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
     const userMessageStream = (async function* () {
       // Intentionally empty.
     })();
-    const cfg = await makeBuilder(logger, builderBaseUrl, child?.registry).build({
+    const cfg = await makeBuilder(
+      logger,
+      builderBaseUrl,
+      child?.registry,
+    ).build({
       userMessageStream,
       ...(child?.level ? { permissionLevelResolver: () => child.level! } : {}),
-      ...(child?.permissionMode ? { permissionMode: child.permissionMode } : {}),
+      ...(child?.permissionMode
+        ? { permissionMode: child.permissionMode }
+        : {}),
       abortController: new AbortController(),
       sessionConfig: {
         model: 'claude-sonnet-4-5',
@@ -1464,7 +1470,9 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
   );
 
   describe('child session below yolo', () => {
-    const policy = (extra: Partial<UnattendedSessionPolicy> = {}): UnattendedSessionPolicy => ({
+    const policy = (
+      extra: Partial<UnattendedSessionPolicy> = {},
+    ): UnattendedSessionPolicy => ({
       bashAllowlist: [],
       writableRoot: '/tmp/child',
       denyWindowMs: 0,
@@ -1480,7 +1488,12 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
         const registry = new UnattendedSessionPolicyRegistry();
         registry.register('tab-fixture', policy());
         for (let build = 0; build < 2; build++) {
-          const opts = await buildWith(makeLogger(), 'https://api.anthropic.com', undefined, { registry, level });
+          const opts = await buildWith(
+            makeLogger(),
+            'https://api.anthropic.com',
+            undefined,
+            { registry, level },
+          );
           expect(opts.settingSources).toEqual(['user']);
         }
       },
@@ -1489,41 +1502,66 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
     it('a limited auto-edit child never gets acceptEdits, so canUseTool runs first', async () => {
       const registry = new UnattendedSessionPolicyRegistry();
       registry.register('tab-fixture', policy());
-      const opts = await buildWith(makeLogger(), 'https://api.anthropic.com', undefined, {
-        registry,
-        level: 'auto-edit',
-        permissionMode: 'acceptEdits',
-      });
+      const opts = await buildWith(
+        makeLogger(),
+        'https://api.anthropic.com',
+        undefined,
+        {
+          registry,
+          level: 'auto-edit',
+          permissionMode: 'acceptEdits',
+        },
+      );
       expect(opts.permissionMode).toBe('default');
       expect(opts.canUseTool).toBeDefined();
     });
 
     it('an auto-edit session that is not limited keeps acceptEdits', async () => {
       const registry = new UnattendedSessionPolicyRegistry();
-      const opts = await buildWith(makeLogger(), 'https://api.anthropic.com', undefined, {
-        registry,
-        level: 'auto-edit',
-        permissionMode: 'acceptEdits',
-      });
+      const opts = await buildWith(
+        makeLogger(),
+        'https://api.anthropic.com',
+        undefined,
+        {
+          registry,
+          level: 'auto-edit',
+          permissionMode: 'acceptEdits',
+        },
+      );
       expect(opts.permissionMode).toBe('acceptEdits');
     });
 
     it('a child with an unreadable level counts as limited', async () => {
       const registry = new UnattendedSessionPolicyRegistry();
       registry.register('tab-fixture', policy());
-      const opts = await buildWith(makeLogger(), 'https://api.anthropic.com', undefined, { registry });
+      const opts = await buildWith(
+        makeLogger(),
+        'https://api.anthropic.com',
+        undefined,
+        { registry },
+      );
       expect(opts.settingSources).toEqual(['user']);
     });
 
     it('a child at yolo and a normal session keep all sources', async () => {
       const registry = new UnattendedSessionPolicyRegistry();
       registry.register('tab-fixture', policy());
-      const yolo = await buildWith(makeLogger(), 'https://api.anthropic.com', undefined, { registry, level: 'yolo' });
+      const yolo = await buildWith(
+        makeLogger(),
+        'https://api.anthropic.com',
+        undefined,
+        { registry, level: 'yolo' },
+      );
       expect(yolo.settingSources).toEqual(['user', 'project', 'local']);
-      const other = await buildWith(makeLogger(), 'https://api.anthropic.com', undefined, {
-        registry: new UnattendedSessionPolicyRegistry(),
-        level: 'ask',
-      });
+      const other = await buildWith(
+        makeLogger(),
+        'https://api.anthropic.com',
+        undefined,
+        {
+          registry: new UnattendedSessionPolicyRegistry(),
+          level: 'ask',
+        },
+      );
       expect(other.settingSources).toEqual(['user', 'project', 'local']);
     });
 
@@ -1533,23 +1571,40 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
       const registry = new UnattendedSessionPolicyRegistry();
       registry.register('tab-fixture', policy());
       const run = async (reg: UnattendedSessionPolicyRegistry) => {
-        const cfg = await makeBuilder(makeLogger(), 'https://api.anthropic.com', reg).build({
-          userMessageStream: (async function* () { /* empty */ })(),
+        const cfg = await makeBuilder(
+          makeLogger(),
+          'https://api.anthropic.com',
+          reg,
+        ).build({
+          userMessageStream: (async function* () {
+            /* empty */
+          })(),
           abortController: new AbortController(),
           permissionLevelResolver: () => 'ask',
-          sessionConfig: { model: 'claude-sonnet-4-5', projectPath: dir, tabId: 'tab-fixture' } as AISessionConfig,
+          sessionConfig: {
+            model: 'claude-sonnet-4-5',
+            projectPath: dir,
+            tabId: 'tab-fixture',
+          } as AISessionConfig,
         });
         return JSON.stringify(cfg.options.systemPrompt);
       };
       expect(await run(registry)).toContain('Run few tests.');
-      expect(await run(new UnattendedSessionPolicyRegistry())).not.toContain('Run few tests.');
+      expect(await run(new UnattendedSessionPolicyRegistry())).not.toContain(
+        'Run few tests.',
+      );
       fs.rmSync(dir, { recursive: true, force: true });
     });
 
     it('a localhost provider keeps no user tier for a limited child', async () => {
       const registry = new UnattendedSessionPolicyRegistry();
       registry.register('tab-fixture', policy());
-      const opts = await buildWith(makeLogger(), 'http://127.0.0.1:4000', undefined, { registry, level: 'ask' });
+      const opts = await buildWith(
+        makeLogger(),
+        'http://127.0.0.1:4000',
+        undefined,
+        { registry, level: 'ask' },
+      );
       expect(opts.settingSources).toEqual([]);
     });
   });
@@ -3298,6 +3353,18 @@ describe('getActiveProviderId — retired Codex proxy', () => {
         ANTHROPIC_AUTH_TOKEN: CODEX_PROXY_TOKEN_PLACEHOLDER,
       }),
     ).toBe('openai-codex');
+  });
+
+  it.each([
+    ['http://127.0.0.1:8888', 'unsloth-studio'],
+    ['http://127.0.0.1:11434', 'ollama'],
+  ])('tells local servers on one host apart (%s)', (baseUrl, id) => {
+    expect(
+      getActiveProviderId({
+        ANTHROPIC_BASE_URL: baseUrl,
+        ANTHROPIC_AUTH_TOKEN: 'fixture',
+      }),
+    ).toBe(id);
   });
 });
 

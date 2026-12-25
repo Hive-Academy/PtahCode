@@ -738,7 +738,6 @@ import type {
   CorpusSuggestResult,
 } from './rpc/rpc-corpus.types';
 
-
 import type {
   IndexingGetStatusParams,
   IndexingGetStatusResult,
@@ -1810,6 +1809,10 @@ export interface RpcMethodRegistry
   'llm:clearProviderBaseUrl': {
     params: LlmClearProviderBaseUrlParams;
     result: LlmClearProviderBaseUrlResponse;
+  };
+  'provider:piSettings': {
+    params: import('./rpc/rpc-providers.types').PiSettingsAction;
+    result: import('./rpc/rpc-providers.types').PiSettingsResult;
   };
   'provider:listModels': {
     params: ProviderListModelsParams;
@@ -4136,6 +4139,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'llm:setProviderBaseUrl': true,
   'llm:getProviderBaseUrl': true,
   'llm:clearProviderBaseUrl': true,
+  'provider:piSettings': true,
   'provider:listModels': true,
   'provider:setModelTier': true,
   'provider:getModelTiers': true,
