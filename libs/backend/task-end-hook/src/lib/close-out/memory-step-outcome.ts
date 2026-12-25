@@ -232,3 +232,13 @@ export function parseTodoRefs(detail: string | null): ReadonlySet<string> {
   const match = detail ? /(?:^|\s)todo=([0-9a-f,]*)/.exec(detail) : null;
   return new Set(match?.[1]?.split(',').filter(Boolean) ?? []);
 }
+
+/**
+ * The session references that an interrupted attempt had not started yet.
+ * They are saved apart from `todo=`, so `todo=` keeps its meaning: sessions
+ * that failed or were interrupted.
+ */
+export function parseQueuedRefs(detail: string | null): ReadonlySet<string> {
+  const match = detail ? /(?:^|\s)queued=([0-9a-f,]*)/.exec(detail) : null;
+  return new Set(match?.[1]?.split(',').filter(Boolean) ?? []);
+}

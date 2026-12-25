@@ -14,6 +14,7 @@ import {
   isIssue,
   isSuccess,
   parseDoneRefs,
+  parseQueuedRefs,
   parseTodoRefs,
   describeCloseOutError,
   sessionRef,
@@ -421,8 +422,17 @@ export class TaskCloseOutService {
     // Every session that failed before stays on the list until a pass of it
     // succeeds, also in the progress detail, so a crash cannot drop it. A
     // session is on the list while its pass runs, so an interrupted pass is
-    // not lost either.
+    // not lost either. A session that no pass has started yet is saved apart
+    // (`queued=`), so a crash cannot lose it when its link is gone at the
+    // retry, and `earlier` still means only failed or interrupted sessions.
     const todo = new Set(earlier);
+    const queued = new Set(parseQueuedRefs(stored));
+    for (const ref of done) queued.delete(ref);
+    for (const sessionId of sessions) {
+      const ref = sessionRef(sessionId);
+      if (!done.has(ref) && !earlier.has(ref)) queued.add(ref);
+    }
+    this.saveProgress(runId, finished, todo, queued);
     const outcomes: SessionCurationOutcome[] = [];
     for (const sessionId of sessions) {
       const ref = sessionRef(sessionId);
@@ -437,25 +447,25 @@ export class TaskCloseOutService {
         });
         continue;
       }
-      if (!todo.has(ref)) {
+      if (queued.delete(ref)) {
         todo.add(ref);
-        this.saveProgress(runId, finished, todo);
+        this.saveProgress(runId, finished, todo, queued);
       }
       const outcome = await this.curateSession(sessionId, ref, mainRoot);
       outcomes.push(outcome);
       if (isSuccess(outcome)) {
         finished.add(ref);
         todo.delete(ref);
-        this.saveProgress(runId, finished, todo);
+        this.saveProgress(runId, finished, todo, queued);
       } else if (outcome.kind === 'gated') {
         // A gate on a first attempt is not a failure, as before. A session
         // that failed earlier keeps its place on the list.
         if (!earlier.has(ref)) {
           todo.delete(ref);
-          this.saveProgress(runId, finished, todo);
+          this.saveProgress(runId, finished, todo, queued);
         }
       } else if (isIssue(outcome)) {
-        this.saveProgress(runId, finished, todo);
+        this.saveProgress(runId, finished, todo, queued);
         this.warnSafely('[task-close-out] memory curation did not succeed', {
           runId,
           taskId,
@@ -471,7 +481,8 @@ export class TaskCloseOutService {
     const issueRefs = new Set(
       outcomes.filter(isIssue).map((outcome) => outcome.ref),
     );
-    const pending = [...todo].filter((ref) => !issueRefs.has(ref));
+    // A queued session is left over only when its link is gone: keep it listed.
+    const pending = [...todo, ...queued].filter((ref) => !issueRefs.has(ref));
     const detail = formatMemoryDetail(
       outcomes,
       [...done].filter((ref) => !listed.has(ref)),
@@ -507,13 +518,15 @@ export class TaskCloseOutService {
     runId: string,
     finished: ReadonlySet<string>,
     todo: ReadonlySet<string>,
+    queued: ReadonlySet<string>,
   ): void {
     try {
       this.store.recordCloseOutStepProgress(
         runId,
         'memory',
         `in-progress done=${[...finished].join(',')}` +
-          (todo.size > 0 ? ` todo=${[...todo].join(',')}` : ''),
+          (todo.size > 0 ? ` todo=${[...todo].join(',')}` : '') +
+          (queued.size > 0 ? ` queued=${[...queued].join(',')}` : ''),
       );
     } catch (error: unknown) {
       // degradation-audit: reported - the final detail still lists the

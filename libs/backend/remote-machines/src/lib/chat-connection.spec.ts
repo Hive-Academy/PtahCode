@@ -773,6 +773,55 @@ describe('ChatConnection', () => {
     h.connection.dispose();
   });
 
+  it('restarts the view cursor when a profile 1 cursor past the head answers fromSeq 0', async () => {
+    const delivered: number[] = [];
+    let attaches = 0;
+    const h = createHarness(ledger, {}, (req, socket) => {
+      if (req.method !== 'session.attach') {
+        h.defaultRespond(req, socket);
+        return;
+      }
+      attaches += 1;
+      const { afterSeq } = req.params as { afterSeq: number };
+      // The worker kept its epoch but lost the tail: the baseline is record 1.
+      h.replyOk(socket, req.id, {
+        mode: 'log',
+        epoch: 'epoch-1',
+        fromSeq: attaches === 1 ? 0 : afterSeq,
+        headSeq: attaches === 1 ? 0 : 1,
+      });
+    });
+    const view = h.connection.openView(
+      {
+        ownerId: id('restart-tab'),
+        workspaceId: WS_ID,
+        sessionId: SESSION_ID,
+        autoAttach: false,
+      },
+      { onEvent: (evt) => delivered.push(evt.seq) },
+    );
+    await h.connection.connect();
+    await view.attach({ fromCursor: null });
+    for (let seq = 1; seq <= 6; seq += 1) {
+      h.sockets[0].emitServerFrame(logEvent(seq));
+    }
+    expect(view.getProgress().applied).toEqual({
+      epoch: 'epoch-1',
+      afterSeq: 6,
+    });
+    delivered.length = 0;
+    // The next attach starts at the applied cursor 6, past the head 1.
+    await view.attach();
+    expect(
+      h.requests.filter((r) => r.method === 'session.attach'),
+    ).toHaveLength(3);
+    // The replay starts at record 1, below the old cursor 6.
+    h.sockets[0].emitServerFrame(logEvent(1));
+    h.sockets[0].emitServerFrame(logEvent(2));
+    expect(delivered).toEqual([1, 2]);
+    h.connection.dispose();
+  });
+
   it('holds out-of-order frames without advancing applied progress and replays from applied on reconnect', async () => {
     const delivered: number[] = [];
     const progressTrace: ViewProgress[] = [];

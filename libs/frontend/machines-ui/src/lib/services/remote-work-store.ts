@@ -170,6 +170,52 @@ function freezePage(
   });
 }
 
+/**
+ * Drops the entries of workspaces that the worker no longer grants. The maps
+ * are keyed by `JSON.stringify([machineId, workerId, workspaceId, ...])`.
+ */
+function restrictByKey<T>(
+  entries: ReadonlyMap<string, T>,
+  authorized: ReadonlySet<Id>,
+): ReadonlyMap<string, T> {
+  return new Map(
+    [...entries].filter(([key]) =>
+      authorized.has((JSON.parse(key) as Id[])[2]),
+    ),
+  );
+}
+
+function restrictCommitted(
+  committed: CommittedSnapshot | null,
+  authorized: ReadonlySet<Id>,
+): CommittedSnapshot | null {
+  if (committed === null) return null;
+  return {
+    ...committed,
+    pages: Object.freeze(
+      committed.pages.map((page) => freezePage(page, authorized)),
+    ),
+    items: new Map(
+      [...committed.items].filter(([, item]) =>
+        authorized.has(item.workspaceId),
+      ),
+    ),
+  };
+}
+
+function restrictStaged(
+  staged: StagedSnapshot | null,
+  authorized: ReadonlySet<Id>,
+): StagedSnapshot | null {
+  if (staged === null) return null;
+  return {
+    ...staged,
+    pages: Object.freeze(
+      staged.pages.map((page) => freezePage(page, authorized)),
+    ),
+  };
+}
+
 function commitFromPages(
   machineId: Id,
   workerId: Id,
@@ -332,11 +378,31 @@ export class RemoteWorkStore implements Leases {
       connectionGeneration: connection.connectionGeneration,
       authorizedWorkspaces: authorized,
       catchUp: sameGen ? existing.catchUp : 'catching-up',
-      committed: sameWorker ? existing.committed : null,
-      staging: sameGen ? existing.staging : null,
-      confirmedByWork: sameWorker ? existing.confirmedByWork : new Map(),
-      confirmedBySession: sameWorker ? existing.confirmedBySession : new Map(),
-      sessionCaughtUp: sameGen ? existing.sessionCaughtUp : new Map(),
+      committed: sameWorker
+        ? authorized === null
+          ? existing.committed
+          : restrictCommitted(existing.committed, authorized)
+        : null,
+      staging: sameGen
+        ? authorized === null
+          ? existing.staging
+          : restrictStaged(existing.staging, authorized)
+        : null,
+      confirmedByWork: sameWorker
+        ? authorized === null
+          ? existing.confirmedByWork
+          : restrictByKey(existing.confirmedByWork, authorized)
+        : new Map(),
+      confirmedBySession: sameWorker
+        ? authorized === null
+          ? existing.confirmedBySession
+          : restrictByKey(existing.confirmedBySession, authorized)
+        : new Map(),
+      sessionCaughtUp: sameGen
+        ? authorized === null
+          ? existing.sessionCaughtUp
+          : restrictByKey(existing.sessionCaughtUp, authorized)
+        : new Map(),
       mainBackgroundSubscribed: sameWorker
         ? existing.mainBackgroundSubscribed
         : false,

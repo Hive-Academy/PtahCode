@@ -221,10 +221,23 @@ function attachSucceeded(
   }
 
   const firstSeq = Math.max(1, result.fromSeq);
+  // The cursor of an `attaching` view is stable: events are held while the
+  // attach is in flight. A held frame that the connection flagged as a
+  // restart, or a head below the cursor in the same epoch, means that the
+  // worker lost the tail of its log. A `log` view needs no such rule. A
+  // flagged frame restarted it when it arrived, and a replay result can be
+  // late, so a lower head or a held flag there proves nothing.
+  const restarted =
+    state.mode === 'attaching' &&
+    (state.held.some(
+      (held) => held.restart === true && held.epoch === result.epoch,
+    ) ||
+      (state.epoch === result.epoch && result.headSeq < state.last));
   const continues =
     state.epoch === result.epoch &&
     (state.mode === 'log' || state.mode === 'attaching') &&
-    firstSeq <= state.last + 1;
+    firstSeq <= state.last + 1 &&
+    !restarted;
   const base: SessionEventState = continues
     ? { ...state, mode: 'log', drivenBy: null }
     : restartLog(state, result.epoch, firstSeq - 1);
@@ -252,8 +265,23 @@ function onEvent(
     return none({ ...state, held: insertHeld(state.held, event) });
   }
 
-  let current =
-    state.epoch === event.epoch ? state : restartLog(state, event.epoch, 0);
+  // A flagged frame starts this epoch over (the worker lost the tail of its
+  // log and kept its epoch). Start at 0, not at seq - 1: if this is not the
+  // first frame of the replay, the normal gap rule asks for a replay, and a
+  // baseline still applies past a gap.
+  const restarts = event.restart === true;
+  let current: SessionEventState;
+  if (restarts) {
+    // Held frames belong to the old log: the replay brings the new ones.
+    current = {
+      ...restartLog(state, event.epoch, 0),
+      held: [],
+      recovery: 'none',
+    };
+  } else {
+    current =
+      state.epoch === event.epoch ? state : restartLog(state, event.epoch, 0);
+  }
   current = { ...current, target: Math.max(current.target, event.seq) };
 
   if (event.seq <= current.last) return none(current);
@@ -284,7 +312,10 @@ function insertHeld(
     previous.epoch === event.epoch &&
     previous.seq === event.seq
   ) {
-    return held;
+    // Keep the restart flag over an unflagged copy of the same frame.
+    return event.restart === true && previous.restart !== true
+      ? [...held.slice(0, index - 1), event, ...held.slice(index)]
+      : held;
   }
   return [...held.slice(0, index), event, ...held.slice(index)];
 }
