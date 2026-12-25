@@ -39,7 +39,8 @@ const EVENTS = [
   'Stop',
 ] as const;
 const SPAWN = 'mcp__ptah__ptah_agent_spawn';
-const DELEGATE_FIRST_INDEX = 31;
+// The gate is the LAST constructor parameter; follow it when a parameter is added.
+const DELEGATE_FIRST_INDEX = SdkQueryOptionsBuilder.length - 1;
 
 type Hooks = Partial<Record<HookEvent, HookCallbackMatcher[]>>;
 
@@ -110,10 +111,13 @@ function makeBuilder(
   return new ctor(...args);
 }
 
-function setup(withService = true) {
+function setup(withService = true, setting: boolean | 'unset' = true) {
   const callbacks = new SessionIdResolvedCallbackRegistry(makeLogger());
   const workspace = createMockWorkspaceProvider({
-    config: { [`ptah.${DELEGATE_FIRST_CHILD_SETTING}`]: true },
+    config:
+      setting === 'unset'
+        ? {}
+        : { [`ptah.${DELEGATE_FIRST_CHILD_SETTING}`]: setting },
   });
   const service = new DelegateFirstService(
     callbacks,
@@ -279,6 +283,26 @@ describe('SdkQueryOptionsBuilder delegate-first wiring', () => {
       denied,
     );
   });
+
+  it.each<[string, boolean | 'unset']>([
+    ['it is false', false],
+    ['it is not set (the default)', 'unset'],
+  ])(
+    'refuses no edit and keeps the permission result when the setting is off: %s',
+    async (_name, setting) => {
+      const { service, build } = setup(true, setting);
+      service.begin(TAB, 'child');
+      const { hooks, canUseTool } = await build();
+
+      expect(service.isActive({ tabId: TAB })).toBe(false);
+      expect(await runLast(hooks, 'PreToolUse', writeInput())).toEqual({});
+      expect(await callSpawn(canUseTool)).toEqual({
+        behavior: 'deny',
+        message: 'no',
+      });
+      expect(service.openReason({ tabId: TAB })).toBeNull();
+    },
+  );
 
   it('reads the resolver on each call', async () => {
     const { service, build } = setup();
