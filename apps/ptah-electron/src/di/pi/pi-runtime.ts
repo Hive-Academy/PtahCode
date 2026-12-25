@@ -1607,8 +1607,12 @@ export class PiChatRuntime implements PiChatRuntimePort {
       ? undefined
       : this.ports.selection(input);
   }
+  /** Settles when a close in progress ends. Undefined for a session that is open. */
+  stopping(runId: string) {
+    return this.sessions.get(runId)?.stopping;
+  }
   async open(request: Request, signal?: AbortSignal) {
-    const stopped = this.sessions.get(request.runId)?.stopping;
+    const stopped = this.stopping(request.runId);
     // degradation-audit: optional-capability — Reopening waits for prior shutdown to settle and checks session ownership again.
     if (stopped) await stopped.catch(() => undefined);
     if (signal?.aborted) throw failure('cancelled');

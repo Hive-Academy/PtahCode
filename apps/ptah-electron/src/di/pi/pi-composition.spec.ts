@@ -1915,6 +1915,99 @@ describe('Pi Electron host', () => {
       list.mockRestore();
     }
   });
+  /** Ends the turn, then lets the pool close the idle chat. Its worker stays alive. */
+  async function idleClosing() {
+    const a = await f.open();
+    await a.finish();
+    a.child.autoClose = false;
+    a.child.kill.mockImplementation(() => undefined);
+    // One hour is past the idle limit of the pool.
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_000);
+    f.pool['sweep']();
+    now.mockRestore();
+    await until(() => a.child.messages.some((m) => m.type === 'close'));
+    expect(f.pool.holds('one', a.session)).toBe(false);
+    return a;
+  }
+  it('reopens a chat after its idle worker exits', async () => {
+    const a = await idleClosing();
+    const open = jest.spyOn(f.host, 'open');
+    const reopened = f.open('one', a.session.nativeSessionId);
+    try {
+      // An early refusal must fail the test at the await below.
+      reopened.catch(() => undefined);
+      await until(() => open.mock.calls.length === 1);
+      const [request] = open.mock.calls[0];
+      await expect(f.host.open(request)).rejects.toThrow(
+        'This Pi chat is already open.',
+      );
+      expect(f.children).toHaveLength(1);
+      a.child.exit();
+      const b = await reopened;
+      expect(b.child).not.toBe(a.child);
+      expect(f.children).toHaveLength(2);
+      await expect(f.host.open(request)).rejects.toThrow(
+        'This Pi chat is already open.',
+      );
+      expect(await b.invoke('read', { path: 'source.ts' })).toContain(
+        'source.ts',
+      );
+      await b.report(sample);
+      await b.finish();
+    } finally {
+      open.mockRestore();
+      a.child.exit();
+    }
+  });
+  it('reopens after an unconfirmed idle stop and ignores the late exit', async () => {
+    const a = await idleClosing();
+    try {
+      // The old worker never exits, so the runtime close limit ends the wait.
+      const b = await f.open('one', a.session.nativeSessionId);
+      expect(b.child).not.toBe(a.child);
+      a.child.exit();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(f.pool.holds('one', b.session)).toBe(true);
+      expect(await b.invoke('read', { path: 'source.ts' })).toContain(
+        'source.ts',
+      );
+      await b.report(sample);
+      await b.finish();
+    } finally {
+      a.child.exit();
+    }
+  }, 15000);
+  it.each(['abort', 'tab close'])(
+    'does not start a worker after an %s during the wait for the old one',
+    async (cause) => {
+      const a = await idleClosing();
+      const open = jest.spyOn(f.host, 'open');
+      const cancel = new AbortController();
+      try {
+        const refused = expect(
+          f.open('one', a.session.nativeSessionId, cancel.signal),
+        ).rejects.toThrow();
+        await until(() => open.mock.calls.length === 1);
+        if (cause === 'abort') {
+          cancel.abort();
+          // The old worker still runs, so only the signal can end the wait.
+          await refused;
+          a.child.exit();
+        } else {
+          const released = f.ports.release('one' as never, 'tab-closed');
+          a.child.exit();
+          await Promise.all([refused, released]);
+        }
+        expect(f.children).toHaveLength(1);
+        const b = await f.open('one', a.session.nativeSessionId);
+        expect(b.child).not.toBe(a.child);
+        await b.finish();
+      } finally {
+        open.mockRestore();
+        a.child.exit();
+      }
+    },
+  );
   it('keeps a lane lease through turn end and idle until the tab closes', async () => {
     const a = await f.open();
     await a.invoke('ptah_agent_spawn', spawn);

@@ -490,7 +490,7 @@ export function createPiComposition(options: {
     connection?.close(id);
     if (chat) scheduleChatSweep(chat);
   }
-  async function waitForStop(signal?: AbortSignal) {
+  async function waitForStop(signal?: AbortSignal, closing?: Promise<void>) {
     signal?.throwIfAborted();
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), 10000);
@@ -507,7 +507,7 @@ export function createPiComposition(options: {
         while (!limit.aborted) {
           const activeStopping = stopping;
           const sweeps = [...pendingSweeps];
-          await Promise.allSettled([activeStopping, ...sweeps]);
+          await Promise.allSettled([activeStopping, closing, ...sweeps]);
           if (stopping === activeStopping && pendingSweeps.size === 0) break;
         }
       };
@@ -1004,17 +1004,21 @@ export function createPiComposition(options: {
     const owner = owners.get(id);
     if (!owner || owner.signal.aborted)
       throw new Error('Reopen Pi from the original chat window.');
-    if (opening.has(id) || chats.get(id)?.live)
+    // An idle worker can still be stopping after the pool dropped its session.
+    const closing = runtime?.stopping(id);
+    if (opening.has(id) || (chats.get(id)?.live && !closing))
       throw new Error('This Pi chat is already open.');
     opening.add(id);
     const previous = chats.get(id);
     let changeRefused = false;
     let reason = 'Pi is still stopping. Try again.';
     try {
-      await waitForStop(signal);
+      await waitForStop(signal, closing);
       reason = 'Pi connection needs your approval.';
       if (
         version !== generation() ||
+        // The user can close the chat during the wait.
+        owners.get(id) !== owner ||
         !(await source.authorize(request, signal, owner.savedOnly))
       )
         throw new Error(reason);
