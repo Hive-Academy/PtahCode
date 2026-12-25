@@ -2922,7 +2922,14 @@ export class ChatSessionService {
         ...neverAdmitted,
       };
     } finally {
-      if (!sent && !promptDelivered) pin?.undo();
+      // A follow-up that no queue entry accepted (a duplicate the adapter
+      // returned for) still owns a share of the pin: release it, or a failed
+      // original send cannot discard the shared pin and its pending reset.
+      if (
+        (!sent || (followUpAdmissionStarted && !followUpAccepted)) &&
+        !promptDelivered
+      )
+        pin?.undo();
       // The send has resolved (the turn now sits in a live record slot) or
       // failed; either way the pending hold has done its job.
       releasePendingAdmission?.();

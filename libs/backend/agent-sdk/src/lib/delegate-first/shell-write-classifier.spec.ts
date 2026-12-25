@@ -929,6 +929,16 @@ describe('classifyShellCommand', () => {
       expect(
         classifyShellCommand('git commit --dry-run -m x', cwd).commit,
       ).toBe('none');
+      for (const flag of [
+        '--short',
+        '--porcelain',
+        '--porcelain=v2',
+        '--long',
+      ]) {
+        expect(classifyShellCommand(`git commit ${flag}`, cwd).commit).toBe(
+          'none',
+        );
+      }
       expect(
         classifyShellCommand('git commit -m "--dry-run"', cwd).commit,
       ).toBe('plain');

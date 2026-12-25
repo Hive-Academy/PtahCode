@@ -62,6 +62,9 @@ const GIT_FLAGS_WITH_ARG = wordsSet(
 const GIT_COMMIT_FLAGS_WITH_ARG = wordsSet(
   '-m --message -F --file -c --reuse-message -C --reedit-message -t --template --fixup --squash --author --date --cleanup -S --gpg-sign -u --untracked-files --pathspec-from-file',
 );
+const GIT_COMMIT_PREVIEW_FLAGS = wordsSet(
+  '--dry-run --short --porcelain --long',
+);
 const CONFLICT_SUBCOMMANDS = wordsSet('merge rebase cherry-pick revert');
 const PS_ARG_FLAGS = wordsSet(
   '-value -encoding -stream -delimiter -inputobject -width -credential -filter -include -exclude',
@@ -304,7 +307,8 @@ function inspectGit(
       args.slice(idx + 1),
       GIT_COMMIT_FLAGS_WITH_ARG,
       (flag) => {
-        if (flag === '--dry-run') isDryRun = true;
+        // `--short`, `--porcelain` and `--long` imply `--dry-run`.
+        if (GIT_COMMIT_PREVIEW_FLAGS.has(flag.split('=')[0])) isDryRun = true;
       },
     );
     return { isCommit: !isDryRun };

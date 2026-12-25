@@ -506,6 +506,40 @@ describe('ChatSessionService and delegate-first', () => {
     },
   );
 
+  it('releases a duplicate that no queue entry accepted, so a failed first send leaves no reset', async () => {
+    const h = await gatedChild({ busy: true });
+    const releases: Array<() => void> = [];
+    h.adapter.sendMessageToSession.mockImplementation(async () => {
+      const index = releases.length;
+      await new Promise<void>((resolve) => releases.push(resolve));
+      if (index === 0) throw new Error('refused');
+    });
+    const send = () =>
+      h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'also fix the test',
+        clientMessageId: MESSAGE,
+        queueIntent: 'next-turn',
+      });
+    const calls = [send(), send()];
+    while (releases.length < 2) await new Promise(setImmediate);
+
+    releases[1]();
+    expect((await calls[1]).success).toBe(false);
+    releases[0]();
+    expect((await calls[0]).success).toBe(false);
+
+    // Nothing was accepted, so a late event must not reset the allowance.
+    h.emitFollowUp({
+      sessionId: SESSION,
+      clientMessageId: MESSAGE,
+      state: 'delivered',
+    });
+    expect(h.editsNewFile()).toBe(false);
+    expect(h.resetUserMessage).not.toHaveBeenCalled();
+  });
+
   it('keeps the small edit used after a generated message', async () => {
     const h = await gatedChild();
     const result = await h.service.continueSession({
