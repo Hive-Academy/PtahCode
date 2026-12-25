@@ -1,0 +1,48 @@
+# B1 brief - breakpoints, viewport fixes, overflow guard (TASK_2026_2619_d42a)
+
+Worktree (work ONLY here): the `feat/mobile-responsive-shell` worktree under `.claude-worktrees/`
+Epic design: `.ptah/specs/TASK_2026_2617_3e1b/design-spec.md` sections 2, 4.5, 4.6 and 7; plan B1 in
+`.ptah/specs/TASK_2026_2617_3e1b/implementation-plan.md`; audit `.ptah/specs/TASK_2026_2617_3e1b/audit.md`.
+Required Skills: angular-developer, tailwind-css-patterns, playwright-cli (load if listed).
+
+## Hard rules
+
+- Do NOT run `git commit`, `git push`, `gh pr ...`, `npm run verify`, `nx ...`, builds, `serve`, or any e2e run.
+- Focused checks only, each under the lock, output to a log, then filter the log:
+  - Jest: `node scripts/verify.mjs --exec --task b1-lane -- npx jest --config <project>/jest.config.ts --runInBand --coverage=false --runTestsByPath <specs> > .ptah/tmp/b1-jest.log 2>&1`
+  - Types: `npx tsc --noEmit --project libs/frontend/core/tsconfig.lib.json`, `npx tsc --noEmit --project libs/frontend/core/tsconfig.spec.json`, `npx tsc --noEmit --project apps/ptah-electron-e2e/tsconfig.spec.json`, `npx tsc --noEmit --project apps/ptah-extension-webview/tsconfig.spec.json`
+  - Lint: `npx eslint <changed files>`
+- Write tests FIRST, see them fail, then implement.
+- Desktop (width >= 1024 px) must not change. Every new rule applies only in `compact` / `medium`, or is a no-op on desktop (for example `env(safe-area-inset-*)` is 0 on desktop, `100dvh` equals `100vh` in Electron).
+- Write set is closed: only the files listed below. If you need another file, stop and say why in the report.
+- The repository is public: no secrets, no home paths in committed files.
+
+## Write set and requirements
+
+1. `libs/frontend/core/src/lib/layout/layout-breakpoints.ts` (new). Export:
+   - `LAYOUT_BREAKPOINT_QUERIES` = `{ compact: '(max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px)', medium: '(min-width: 640px) and (max-width: 1023.98px) and (min-height: 500px)', expanded: '(min-width: 1024px)' } as const`
+   - `type LayoutBreakpoint = 'compact' | 'medium' | 'expanded'`.
+   - Doc comment: the single source; `tailwind.config.js` holds the same strings and a parity spec pins them.
+2. `libs/frontend/core/src/lib/layout/layout-breakpoint.service.ts` (new). `@Injectable({ providedIn: 'root' })`. Uses `matchMedia` with the three queries (inject `DOCUMENT`, use `defaultView`). Signals: `breakpoint: Signal<LayoutBreakpoint>`, `isCompact`, `isMedium`, `isExpanded`, and `isBelowExpanded` (compact or medium). Listens to `change` events, removes listeners on destroy (`DestroyRef`). No `innerWidth` reads, no polling, no ResizeObserver. When `matchMedia` is missing (SSR / old jsdom) it reports `expanded` (desktop is the safe default).
+3. `libs/frontend/core/src/lib/layout/index.ts` (new) and one export line in `libs/frontend/core/src/index.ts` (`export * from './lib/layout';`).
+4. Specs (write first): `libs/frontend/core/src/lib/layout/layout-breakpoint.service.spec.ts` (fake `matchMedia` controllable per query: initial state for each of the three, change events update signals, listeners removed on destroy, no-`matchMedia` fallback = expanded, never reads `window.innerWidth` — spy on its getter) and `apps/ptah-extension-webview/src/app/layout-breakpoints.parity.spec.ts` (requires `../../tailwind.config.js` and asserts that `theme.extend.screens.compact/medium/expanded` `.raw` equal `LAYOUT_BREAKPOINT_QUERIES` imported from `@ptah-extension/core`, and that the `cq-narrow` / `cq-wide` variants exist if you can read them; if the plugin function is not inspectable, assert only screens).
+5. `apps/ptah-extension-webview/tailwind.config.js`: add `theme.extend.screens` with `compact`, `medium`, `expanded` as `{ raw: <same strings> }` (copy the literal strings, with a comment pointing at `layout-breakpoints.ts` and the parity spec). Add variants next to `row-split`: `addVariant('cq-narrow', '@container (max-width: 479.98px)')` and `addVariant('cq-wide', '@container (min-width: 720px)')`. Do not change default screens or anything else.
+6. `apps/ptah-extension-webview/src/index.html`: viewport meta becomes `width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content`.
+7. `apps/ptah-extension-webview/src/app/app.html` line 12: `h-screen` -> `h-dvh` on `<main>`, and add class `ptah-safe-area`. `apps/ptah-extension-webview/src/app/app.css` lines 3 and 10: `height: 100vh;` followed by `height: 100dvh;` (fallback first).
+8. `libs/frontend/chat/src/lib/components/templates/electron-shell.component.ts` line 227 only: `h-screen` -> `h-full` on `.electron-shell-root` (the parent `<main>` now sizes to `100dvh`; the host is already `height: 100%`). Change nothing else in this file. Check the shell spec(s) that assert this class (`grep -rn "h-screen" libs/frontend/chat/src/lib/components/templates/*.spec.ts`) and update them if they pin it.
+9. `apps/ptah-extension-webview/src/styles.css` (append one clearly commented block, TASK_2026_2619 B1):
+   - `.ptah-safe-area { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing: border-box; }`
+   - In the compact media query (same string as above): `input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']), textarea, select { font-size: 16px !important; }` with a comment: iOS zooms on focus below 16 px; compact only, desktop keeps its sizes. (The composer uses `text-[13px]`, `chat-input.component.ts:372`, which is why `!important` is needed.)
+   - `@media (hover: none) { .opacity-0.group-hover\:opacity-100, .opacity-0.group-focus-within\:opacity-100 { opacity: 1; } }` with a comment: touch devices have no hover, so hover-revealed controls stay visible.
+10. Overflow guard (opt-in, never part of the default e2e target):
+   - `apps/ptah-electron-e2e/mobile-guard.config.ts` (new Playwright config like `design-preview.config.ts`: `testDir: './src/mobile-guard'`, `testMatch: ['**/*.guard.ts']`, workers 1, retries 0, `globalSetup: './src/support/build-precheck.ts'`, outputDir under `dist/apps/ptah-electron-e2e/mobile-guard-results`).
+   - `apps/ptah-electron-e2e/src/support/remote-client.ts` (new): TypeScript port of the helpers in `.ptah/tmp/mobile-audit/lib.mjs` (read it; it is git-ignored, do not add it): `seedWorkspace()` (temp HOME + git scratch repo + a few JSONL sessions; reuse `git-scratch-repo.ts` / `session-seed.ts` if they fit), `launchIsolated()` (temp HOME, XDG dirs, user-data-dir, `PTAH_DB_PATH`, `NODE_ENV=development`, `PTAH_E2E=1`), `rpc()`, `pairRemoteClient(win, viewport)` (`remoteAccess:enable`, `remoteAccess:getStatus`, `remoteAccess:createPairingCode {scope:'loopback'}`, Chromium context with `isMobile`, `hasTouch`, DPR 3, open `http://127.0.0.1:<port>/pair`, submit the code), and `measureLayout(page)` (port of `measure(page)` in `.ptah/tmp/mobile-audit/capture.mjs`).
+   - `apps/ptah-electron-e2e/src/mobile-guard/remote-overflow.guard.ts` (new): one Electron + one paired phone page at 390x844. Visit: canvas (Chat, empty and with a seeded session open), Tasks, Reviews, Apps, Bots, Machines, Analytics, Voice, Settings. Navigate the same way `capture.mjs` does (the tab strip is unusable at 390 px today, so do not click tabs). For each surface assert: (a) `document.scrollingElement.scrollWidth <= innerWidth`; (b) no visible interactive element (`button, a[href], input, select, textarea, [role=button], [role=tab]`, non-zero box, not `visibility:hidden`, not inside `[inert]` or `[aria-hidden=true]`) has `right > innerWidth + 1`, except when its nearest ancestor with `overflow-x: auto|scroll` lies fully inside the viewport (legitimate horizontal scrollers); (c) the main area `[data-test="configuration-surface-host"]` (or the routed surface host when that is absent) has `left >= 0` and `right <= innerWidth + 1`. Report the offenders (tag, testid/data-test, class excerpt, right edge) in the failure message.
+   - Ratchet: a `KNOWN_OVERFLOW` map (surface -> batch that fixes it, for example `'B2'`) at the top of the file. A known surface that fails is recorded with `test.info().annotations` and does not fail the run; a known surface that PASSES fails the run with "remove <surface> from KNOWN_OVERFLOW". Seed the map with every surface (all fail today per `audit.md`).
+   - Safety: the guard refuses to start unless `process.env.PTAH_MOBILE_GUARD_SANDBOX === '1'`, with a message that points at the wrapper script. It asserts that remote access status `exposure`/`state` is loopback / local-only and never calls any Tailscale RPC.
+   - `apps/ptah-electron-e2e/scripts/run-mobile-guard.sh` (new, executable): Linux only; requires `bwrap`; runs `node scripts/verify.mjs --exec --task mobile-guard -- bwrap --dev-bind / / --die-with-parent --tmpfs /run/tailscale --ro-bind /dev/null /usr/bin/tailscale --tmpfs "$HOME/.ptah" --tmpfs "$HOME/.ptah-dev" env PTAH_MOBILE_GUARD_SANDBOX=1 npx playwright test --config=apps/ptah-electron-e2e/mobile-guard.config.ts` from the repository root (see `.ptah/tmp/mobile-audit/run.sh`; skip a `--ro-bind` whose source path does not exist). Print a clear error on non-Linux or without `bwrap`.
+   - One short section in `apps/ptah-electron-e2e/README.md`: what the guard checks, that it is opt-in, how to run it, the ratchet rule.
+
+## Report
+
+Write `.ptah/specs/TASK_2026_2619_d42a/batch-1-report.md`: files changed, tests written first (and their first failing output line), check commands and their final result lines, anything you could not do, and every deviation from this brief. Reply with `WROTE: <path>` and one line.

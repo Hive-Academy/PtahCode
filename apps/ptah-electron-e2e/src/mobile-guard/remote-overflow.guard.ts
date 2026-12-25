@@ -1,0 +1,252 @@
+import { expect, test, type Page } from '@playwright/test';
+import {
+  launchIsolated,
+  measureLayout,
+  pairRemoteClient,
+  seedWorkspace,
+  type IsolatedElectronContext,
+  type LayoutMeasurement,
+  type PairedRemoteClient,
+  type SeededRemoteWorkspace,
+} from '../support/remote-client';
+
+const PHONE_VIEWPORT = { width: 390, height: 844 } as const;
+
+type MobileSurfaceId =
+  | 'chat-empty'
+  | 'chat-session'
+  | 'tasks'
+  | 'reviews'
+  | 'apps'
+  | 'bots'
+  | 'machines'
+  | 'analytics'
+  | 'voice'
+  | 'settings';
+
+/**
+ * Ratchet map: surfaces that still overflow at 390x844 and the batch that
+ * fixes them. Each batch removes its entries; a listed surface that passes
+ * fails the run so stale entries cannot linger.
+ */
+const KNOWN_OVERFLOW: Partial<Record<MobileSurfaceId, string>> = {
+  'chat-empty': 'B2',
+  'chat-session': 'B5',
+  tasks: 'B7',
+  reviews: 'B7',
+  apps: 'B8',
+  bots: 'B8',
+  machines: 'B7',
+  analytics: 'B8',
+  voice: 'B8',
+  settings: 'B9',
+};
+
+function assertInsideSandbox(): void {
+  if (process.env['PTAH_MOBILE_GUARD_SANDBOX'] !== '1') {
+    throw new Error(
+      'Refusing to run mobile overflow guard outside the sandbox. ' +
+        'Run via `bash apps/ptah-electron-e2e/scripts/run-mobile-guard.sh`.',
+    );
+  }
+}
+
+async function domClick(page: Page, selector: string): Promise<boolean> {
+  return page.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    if (el instanceof HTMLElement) {
+      el.click();
+      return true;
+    }
+    return false;
+  }, selector);
+}
+
+function formatOverflowFailures(
+  surface: MobileSurfaceId,
+  m: LayoutMeasurement,
+): string[] {
+  const failures: string[] = [];
+
+  if (m.scrollWidth > m.vw) {
+    failures.push(
+      `(a) document.scrollingElement.scrollWidth (${m.scrollWidth}) > innerWidth (${m.vw})`,
+    );
+  }
+
+  if (m.interactiveOffenders.length > 0) {
+    const list = m.interactiveOffenders
+      .slice(0, 12)
+      .map(
+        (o) =>
+          `${o.tag}${o.testId ? `[${o.testId}]` : ''}${o.classExcerpt ? ` class="${o.classExcerpt}"` : ''} right=${o.right}px (vw=${m.vw})`,
+      )
+      .join('; ');
+    failures.push(
+      `(b) ${m.interactiveOffenders.length} interactive element(s) extend past innerWidth + 1 (${m.vw + 1}): ${list}`,
+    );
+  }
+
+  if (m.mainHost.found && (m.mainHost.left < 0 || m.mainHost.right > m.vw + 1)) {
+    failures.push(
+      `(c) main area ${m.mainHost.selector} bounds [${m.mainHost.left}, ${m.mainHost.right}] exceed [0, ${m.vw + 1}]`,
+    );
+  }
+
+  return failures;
+}
+
+async function checkSurface(
+  page: Page,
+  surface: MobileSurfaceId,
+): Promise<void> {
+  const measurement = await measureLayout(page);
+
+  // Missing main host is a structural/navigation failure and is never ratcheted.
+  expect(
+    measurement.mainHost.found,
+    `[${surface}] (c) main surface host (${measurement.mainHost.selector}) not found`,
+  ).toBe(true);
+
+  const failures = formatOverflowFailures(surface, measurement);
+  const expectedBatch = KNOWN_OVERFLOW[surface];
+
+  if (expectedBatch) {
+    if (failures.length > 0) {
+      test.info().annotations.push({
+        type: 'known-overflow',
+        description: `${surface} (target ${expectedBatch}): ${failures.join(' | ')}`,
+      });
+      return;
+    }
+    throw new Error(
+      `remove ${surface} from KNOWN_OVERFLOW (passed overflow checks; was scheduled for ${expectedBatch})`,
+    );
+  }
+
+  expect(
+    failures,
+    `[${surface}] layout overflow detected:\n${failures.join('\n')}`,
+  ).toEqual([]);
+}
+
+test('remote phone client 390x844 overflow guard across all surfaces', async () => {
+  assertInsideSandbox();
+
+  let seed: SeededRemoteWorkspace | undefined;
+  let electronCtx: IsolatedElectronContext | undefined;
+  let remote: PairedRemoteClient | undefined;
+
+  try {
+    seed = seedWorkspace();
+    electronCtx = await launchIsolated(seed);
+    remote = await pairRemoteClient(electronCtx.win, PHONE_VIEWPORT);
+
+    // Safety check: loopback / local-only exposure only, never Tailscale.
+    expect(remote.state).toBe('local-only');
+    expect(remote.exposure).toBeNull();
+    expect(remote.tailnetUrl).toBeNull();
+
+    const page = remote.page;
+    await page.waitForTimeout(3_000);
+
+    // 1. Canvas (Chat, empty)
+    const chatTabSelector = '[role=tab][aria-label=Chat]';
+    expect(
+      await domClick(page, chatTabSelector),
+      'chat tab selector not found',
+    ).toBe(true);
+    await expect(
+      page.locator(chatTabSelector),
+      'chat-empty tab did not become active',
+    ).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+    await page.waitForSelector('ptah-orchestra-canvas', {
+      state: 'attached',
+      timeout: 15_000,
+    });
+    await page.waitForTimeout(1_000);
+    await domClick(page, '[aria-label^="Dismiss Embedding"]');
+    await checkSurface(page, 'chat-empty');
+
+    // 2. Canvas (Chat, with a seeded session open)
+    expect(
+      await domClick(page, '[data-testid=canvas-empty-board-history]'),
+      'canvas history button not found',
+    ).toBe(true);
+    await page.waitForTimeout(1_200);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(500);
+    await page.getByText('Refactor the checkout').last().click();
+    await page.waitForSelector('ptah-chat-view', {
+      state: 'visible',
+      timeout: 15_000,
+    });
+    await page.waitForTimeout(2_500);
+    if (
+      (await page.locator('[data-testid=previous-sessions-close]').count()) > 0
+    ) {
+      await domClick(page, '[data-testid=previous-sessions-close]');
+    }
+    await page.setViewportSize(PHONE_VIEWPORT);
+    await page.waitForTimeout(1_000);
+    await expect(
+      page.locator(chatTabSelector),
+      'chat-session tab did not stay active',
+    ).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+    await expect(
+      page.locator('ptah-chat-view'),
+      'chat-session view is not visible',
+    ).toBeVisible();
+    await checkSurface(page, 'chat-session');
+
+    // 3-9. Main workspace surfaces (tab strip is squeezed at 390px, so dispatch DOM clicks)
+    const tabSurfaces: ReadonlyArray<
+      readonly [MobileSurfaceId, string, string]
+    > = [
+      ['tasks', '[role=tab][aria-label=Tasks]', 'ptah-tasks-view'],
+      ['reviews', '[role=tab][aria-label=Reviews]', 'ptah-review-runs-page'],
+      ['apps', '[role=tab][aria-label=Apps]', 'ptah-apps-page'],
+      ['bots', '[role=tab][aria-label=Bots]', 'ptah-bots-page'],
+      ['machines', '[data-testid=machines-tab]', 'ptah-machines-view'],
+      ['analytics', '[role=tab][aria-label=Analytics]', 'ptah-dashboard-grid'],
+      ['voice', '[role=tab][aria-label=Voice]', 'ptah-command-center-page'],
+    ];
+
+    for (const [surfaceId, tabSelector, surfaceSelector] of tabSurfaces) {
+      expect(
+        await domClick(page, tabSelector),
+        `tab selector not found for ${surfaceId}: ${tabSelector}`,
+      ).toBe(true);
+      await expect(
+        page.locator(tabSelector),
+        `${surfaceId} tab did not become active`,
+      ).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+      await page.waitForSelector(surfaceSelector, {
+        state: 'attached',
+        timeout: 15_000,
+      });
+      await page.waitForTimeout(2_500);
+      await checkSurface(page, surfaceId);
+    }
+
+    // 10. Settings
+    expect(
+      await domClick(page, '[data-test=config-menu-item-settings]'),
+      'settings config menu item not found',
+    ).toBe(true);
+    await page.waitForSelector('ptah-settings', {
+      state: 'attached',
+      timeout: 15_000,
+    });
+    await page.waitForSelector('ptah-settings-layout', {
+      state: 'visible',
+      timeout: 15_000,
+    });
+    await page.waitForTimeout(2_500);
+    await checkSurface(page, 'settings');
+  } finally {
+    await remote?.browser.close().catch(() => undefined);
+    await electronCtx?.app.close().catch(() => undefined);
+    seed?.cleanup();
+  }
+});
