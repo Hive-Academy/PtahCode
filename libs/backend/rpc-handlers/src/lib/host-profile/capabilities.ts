@@ -135,6 +135,11 @@ export const RPC_CAPABILITIES = [
    * for the Project step (`github:*`). Electron only.
    */
   'githubSetup',
+  /**
+   * Host can keep app connections with their keys and show the apps as Spaces
+   * (`space:*`). Electron only.
+   */
+  'spaces',
 ] as const;
 
 export type Capability = (typeof RPC_CAPABILITIES)[number];

@@ -4444,7 +4444,9 @@ ptah-lane-transcript .cs-own-user-bubble {
 /* Touch devices have no hover, so hover-revealed controls stay visible and tappable. */
 @media (hover: none) {
   .opacity-0.group-hover\:opacity-100,
-  .opacity-0.group-focus-within\:opacity-100 {
+  .opacity-0.group-focus-within\:opacity-100,
+  .opacity-0.group-hover\/output\:opacity-100,
+  .opacity-0.group-hover\/pane\:opacity-100 {
     opacity: 1;
   }
 

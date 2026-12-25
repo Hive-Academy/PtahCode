@@ -30,14 +30,6 @@ type MobileSurfaceId =
  * fails the run so stale entries cannot linger.
  */
 const KNOWN_OVERFLOW: Partial<Record<MobileSurfaceId, string>> = {
-  'chat-empty': 'B2',
-  tasks: 'B7',
-  reviews: 'B7',
-  apps: 'B8',
-  bots: 'B8',
-  machines: 'B7',
-  analytics: 'B8',
-  voice: 'B8',
   settings: 'B9',
 };
 
@@ -59,6 +51,28 @@ async function domClick(page: Page, selector: string): Promise<boolean> {
     }
     return false;
   }, selector);
+}
+
+async function navigateViaDrawer(
+  page: Page,
+  surfaceTestId: string,
+): Promise<void> {
+  expect(
+    await domClick(page, '[data-testid="compact-nav-menu-button"]'),
+    'compact navigation menu button not found',
+  ).toBe(true);
+  await page.waitForSelector('[data-testid="native-drawer-panel"]', {
+    state: 'visible',
+    timeout: 10_000,
+  });
+  expect(
+    await domClick(page, `[data-testid="${surfaceTestId}"]`),
+    `drawer surface tile not found: ${surfaceTestId}`,
+  ).toBe(true);
+  await page.waitForSelector('[data-testid="native-drawer-panel"]', {
+    state: 'detached',
+    timeout: 10_000,
+  });
 }
 
 function formatOverflowFailures(
@@ -118,9 +132,14 @@ async function checkSurface(
       });
       return;
     }
-    throw new Error(
-      `remove ${surface} from KNOWN_OVERFLOW (passed overflow checks; was scheduled for ${expectedBatch})`,
-    );
+    // Soft, so that one run names every surface that no longer overflows.
+    expect
+      .soft(
+        failures,
+        `remove ${surface} from KNOWN_OVERFLOW (passed overflow checks; was scheduled for ${expectedBatch})`,
+      )
+      .not.toEqual([]);
+    return;
   }
 
   expect(
@@ -150,15 +169,7 @@ test('remote phone client 390x844 overflow guard across all surfaces', async () 
     await page.waitForTimeout(3_000);
 
     // 1. Canvas (Chat, empty)
-    const chatTabSelector = '[role=tab][aria-label=Chat]';
-    expect(
-      await domClick(page, chatTabSelector),
-      'chat tab selector not found',
-    ).toBe(true);
-    await expect(
-      page.locator(chatTabSelector),
-      'chat-empty tab did not become active',
-    ).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+    await navigateViaDrawer(page, 'nav-surface-chat');
     await page.waitForSelector('ptah-orchestra-canvas', {
       state: 'attached',
       timeout: 15_000,
@@ -189,37 +200,31 @@ test('remote phone client 390x844 overflow guard across all surfaces', async () 
     await page.setViewportSize(PHONE_VIEWPORT);
     await page.waitForTimeout(1_000);
     await expect(
-      page.locator(chatTabSelector),
-      'chat-session tab did not stay active',
-    ).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
-    await expect(
       page.locator('ptah-chat-view'),
       'chat-session view is not visible',
     ).toBeVisible();
+    // A session that opens but does not load would measure as an empty chat.
+    await expect(
+      page.locator('ptah-chat-view').getByText('Keyboard navigation works.'),
+      'the seeded transcript did not render',
+    ).toBeVisible();
     await checkSurface(page, 'chat-session');
 
-    // 3-9. Main workspace surfaces (tab strip is squeezed at 390px, so dispatch DOM clicks)
-    const tabSurfaces: ReadonlyArray<
+    // 3-9. Main workspace surfaces via the compact navigation drawer
+    const drawerSurfaces: ReadonlyArray<
       readonly [MobileSurfaceId, string, string]
     > = [
-      ['tasks', '[role=tab][aria-label=Tasks]', 'ptah-tasks-view'],
-      ['reviews', '[role=tab][aria-label=Reviews]', 'ptah-review-runs-page'],
-      ['apps', '[role=tab][aria-label=Apps]', 'ptah-apps-page'],
-      ['bots', '[role=tab][aria-label=Bots]', 'ptah-bots-page'],
-      ['machines', '[data-testid=machines-tab]', 'ptah-machines-view'],
-      ['analytics', '[role=tab][aria-label=Analytics]', 'ptah-dashboard-grid'],
-      ['voice', '[role=tab][aria-label=Voice]', 'ptah-command-center-page'],
+      ['tasks', 'nav-surface-tasks', 'ptah-tasks-view'],
+      ['reviews', 'nav-surface-review-runs', 'ptah-review-runs-page'],
+      ['apps', 'nav-surface-apps', 'ptah-apps-page'],
+      ['bots', 'nav-surface-bots', 'ptah-bots-page'],
+      ['machines', 'nav-surface-machines', 'ptah-machines-view'],
+      ['analytics', 'nav-surface-analytics', 'ptah-dashboard-grid'],
+      ['voice', 'nav-surface-command-center', 'ptah-command-center-page'],
     ];
 
-    for (const [surfaceId, tabSelector, surfaceSelector] of tabSurfaces) {
-      expect(
-        await domClick(page, tabSelector),
-        `tab selector not found for ${surfaceId}: ${tabSelector}`,
-      ).toBe(true);
-      await expect(
-        page.locator(tabSelector),
-        `${surfaceId} tab did not become active`,
-      ).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+    for (const [surfaceId, tileTestId, surfaceSelector] of drawerSurfaces) {
+      await navigateViaDrawer(page, tileTestId);
       await page.waitForSelector(surfaceSelector, {
         state: 'attached',
         timeout: 15_000,
@@ -228,7 +233,15 @@ test('remote phone client 390x844 overflow guard across all surfaces', async () 
       await checkSurface(page, surfaceId);
     }
 
-    // 10. Settings
+    // 10. Settings via the compact More menu
+    expect(
+      await domClick(page, '[data-testid="compact-more-menu-button"]'),
+      'compact More menu button not found',
+    ).toBe(true);
+    await page.waitForSelector('[data-test=config-menu-item-settings]', {
+      state: 'visible',
+      timeout: 10_000,
+    });
     expect(
       await domClick(page, '[data-test=config-menu-item-settings]'),
       'settings config menu item not found',

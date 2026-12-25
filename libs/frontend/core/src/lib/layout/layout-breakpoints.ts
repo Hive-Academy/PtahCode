@@ -2,7 +2,7 @@
  * Single source of truth for Ptah layout breakpoint media queries.
  *
  * `apps/ptah-extension-webview/tailwind.config.js` holds the same literal
- * query strings under `theme.extend.screens`, and
+ * query strings in `addVariant` calls, and
  * `apps/ptah-extension-webview/src/app/layout-breakpoints.parity.spec.ts`
  * pins them together.
  */

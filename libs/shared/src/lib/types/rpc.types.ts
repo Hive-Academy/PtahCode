@@ -207,6 +207,7 @@ export * from './rpc/rpc-decision-model-catalog.types';
 export * from './rpc/rpc-machines.types';
 export * from './rpc/rpc-remote-access.types';
 export * from './rpc/rpc-github-setup.types';
+export * from './rpc/rpc-space.types';
 
 import type {
   AgentGetLanePlanLimitsParams,
@@ -215,6 +216,7 @@ import type {
 import type { ProviderAccountRpcMethodRegistry } from './rpc/rpc-provider-accounts.types';
 import type { BotsRpcMethods } from './rpc-bots.types';
 import type { GithubSetupRpcMethodRegistry } from './rpc/rpc-github-setup.types';
+import type { SpaceRpcMethodRegistry } from './rpc/rpc-space.types';
 import type { MachinesRpcMethodRegistry } from './rpc/rpc-machines.types';
 import type { RemoteAccessRpcMethodRegistry } from './rpc/rpc-remote-access.types';
 export type {
@@ -1246,6 +1248,7 @@ export interface RpcMethodRegistry
     MachinesRpcMethodRegistry,
     RemoteAccessRpcMethodRegistry,
     GithubSetupRpcMethodRegistry,
+    SpaceRpcMethodRegistry,
     BotsRpcMethods,
     ReviewRpcMethodRegistry,
     ReviewP2RpcMethodRegistry,
@@ -4624,6 +4627,10 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'github:checkGitAccess': true,
   'github:answerGitAccess': true,
   'github:showFolder': true,
+  // Space connections. Capability-gated to Electron in RPC_HANDLER_MANIFEST.
+  'space:listConnections': true,
+  'space:saveConnection': true,
+  'space:removeConnection': true,
 };
 
 /**
