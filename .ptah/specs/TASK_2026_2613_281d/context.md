@@ -48,3 +48,22 @@ Branch `fix/release-2-1-5-followups`. One commit for each defect.
   badge. `hunk-widget-mouse.spec.ts` counts the hunks of the `Working tree`
   section only. Timeout, retry and assertion strength are unchanged.
 - The spec was not run: it needs a build of the Electron app and the renderer.
+
+## 5. Restart signal after a past-head log restart (PtahCode review, 3 major points)
+
+- The first fix (item 1) made the controllers restart from the log start, but
+  the renderer reducer and `ChatConnection` kept their old, higher cursor and
+  dropped the replayed and new events as duplicates.
+- Design chosen: the connection flags the first forwarded frame of a restarted
+  replay (`restart: true`, optional field of the internal `machines:event`
+  payload; no worker wire protocol change). Rejected: a new epoch from the
+  worker (the epoch is the identity of the log file, resets every attached
+  client, and does not fit v2.1.4 clients or the canonical epoch).
+- Replay frames can arrive in the same socket read as the attach answer, so
+  the connection takes its cursor back to the origin before the restart call.
+- The reducer starts a flagged frame at 0 (a first frame above 1 asks for a
+  replay). A cached view that an attach answers with a head below its cursor
+  restarts too: events are held during an attach, so the cursor is stable.
+- `MachinesFeed.parseMachinesEvent` must keep the flag (found in review).
+- `libs/worker-protocol/src/lib/client/session-event-reducer.ts` has the same
+  drop rule but no production caller (specs only). Not changed.

@@ -62,6 +62,118 @@ describe('reduceSessionEvent', () => {
     expect(isCaughtUp(state)).toBe(true);
   });
 
+  it('restarts the log at a frame that the connection flags as a restart', () => {
+    const log = referenceLog();
+    const applied = run(attachedLog(), events(log)).state;
+    expect(applied.last).toBe(10);
+    // The worker lost the tail of its log and kept its epoch: the connection
+    // re-attached from the start and flags the first replayed frame.
+    const restarted = run(
+      applied,
+      events([
+        { ...baseline(1, []), restart: true },
+        chunk(2, textDelta('n2', 'm2', 'new output', 'stream')),
+      ]),
+    ).state;
+    expect(restarted.last).toBe(2);
+    expect(restarted.epoch).toBe('e1');
+    // An unflagged duplicate below the cursor is still dropped.
+    expect(run(restarted, events([baseline(1, [])])).state).toEqual(restarted);
+  });
+
+  it('asks for a replay from 0 when the flagged frame is not the first of the log', () => {
+    const applied = run(attachedLog(), events(referenceLog())).state;
+    const flagged: MachinesEventPayload = {
+      ...chunk(4, textDelta('n4', 'm4', 'later', 'stream')),
+      restart: true,
+    };
+    const step = reduceSessionEvent(applied, { kind: 'event', event: flagged });
+    // Frames 1 to 3 are missing: nothing is hidden, the frame is held.
+    expect(step.state.last).toBe(0);
+    expect(step.state.held).toEqual([flagged]);
+    expect(step.replay).toEqual({ afterSeq: 0 });
+    // A flagged frame above the old cursor restarts the view as well.
+    const above = reduceSessionEvent(applied, {
+      kind: 'event',
+      event: { ...baseline(40, []), restart: true },
+    }).state;
+    expect(above.last).toBe(40);
+  });
+
+  it('restarts at the attach result when a flagged frame is held for it', () => {
+    const applied = run(attachedLog(), events(referenceLog())).state;
+    const attaching = reduceSessionEvent(applied, {
+      kind: 'attach-started',
+    }).state;
+    const held = run(
+      attaching,
+      events([{ ...baseline(1, []), restart: true }]),
+    ).state;
+    const attached = reduceSessionEvent(held, {
+      kind: 'attach-succeeded',
+      result: { mode: 'log', epoch: 'e1', fromSeq: 0, headSeq: 1 },
+    }).state;
+    expect(attached.last).toBe(1);
+    expect(attached.mode).toBe('log');
+  });
+
+  it('keeps a healthy view when a late replay result reports a lower head and no frame is flagged', () => {
+    const applied = run(attachedLog(), events(referenceLog())).state;
+    // Live frames moved the cursor to 10 after the worker made this result.
+    const late = reduceSessionEvent(applied, {
+      kind: 'attach-succeeded',
+      result: { mode: 'log', epoch: 'e1', fromSeq: 0, headSeq: 3 },
+    }).state;
+    expect(late.last).toBe(10);
+    expect(late.events).toEqual(applied.events);
+    // A replayed duplicate without the flag is dropped, not a reset.
+    expect(run(late, events([baseline(1, [])])).state.last).toBe(10);
+  });
+
+  it('restarts a cached view that an attach answers with a head below its cursor', () => {
+    const applied = run(attachedLog(), events(referenceLog())).state;
+    // Events are held while the attach is in flight, so the cursor cannot
+    // have moved: a lower head means the worker lost the tail of its log.
+    const attaching = reduceSessionEvent(applied, {
+      kind: 'attach-started',
+    }).state;
+    const reopened = reduceSessionEvent(attaching, {
+      kind: 'attach-succeeded',
+      result: { mode: 'log', epoch: 'e1', fromSeq: 0, headSeq: 3 },
+    }).state;
+    expect(reopened.last).toBe(0);
+    expect(reopened.events).toEqual([]);
+    expect(run(reopened, events(referenceLog().slice(0, 3))).state.last).toBe(
+      3,
+    );
+  });
+
+  it('drops the held frames of the old log at a restart and keeps the flag over an unflagged copy', () => {
+    const applied = run(attachedLog(), events(referenceLog())).state;
+    // An old gap: seq 13 is held while 11 and 12 are missing.
+    const gapped = run(
+      applied,
+      events([chunk(13, textDelta('o13', 'o', 'old', 'stream'))]),
+    ).state;
+    expect(gapped.held).toHaveLength(1);
+    const restarted = reduceSessionEvent(gapped, {
+      kind: 'event',
+      event: { ...baseline(1, []), restart: true },
+    }).state;
+    expect(restarted.last).toBe(1);
+    expect(restarted.held).toEqual([]);
+    // Attaching: an unflagged copy is held first, then the flagged one.
+    const attaching = reduceSessionEvent(applied, {
+      kind: 'attach-started',
+    }).state;
+    const held = run(
+      attaching,
+      events([baseline(1, []), { ...baseline(1, []), restart: true }]),
+    ).state;
+    expect(held.held).toHaveLength(1);
+    expect(held.held[0].restart).toBe(true);
+  });
+
   it('drops duplicates by seq', () => {
     const log = referenceLog();
     const clean = run(attachedLog(), events(log)).state;

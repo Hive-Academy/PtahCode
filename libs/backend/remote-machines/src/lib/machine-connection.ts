@@ -312,6 +312,8 @@ interface SessionTrack {
   appliedGeneration: number;
   /** First sequence seen in flight for the current attach generation. */
   inFlightFirstSeq?: { epoch: string; seq: number };
+  /** Epoch whose next forwarded frame starts a restarted replay (flagged). */
+  restartEpoch?: string;
 }
 
 /** Identity of an attempt is its generation. Its resources never move to another attempt. */
@@ -752,6 +754,8 @@ export class MachineConnection {
     }
     track.applied = { epoch: frame.epoch, seq: frame.seq };
     track.appliedGeneration = track.generation;
+    const restart = track.restartEpoch === frame.epoch;
+    track.restartEpoch = undefined;
     this.options.onEvent?.({
       machineId: this.machineId,
       sessionId: frame.sessionId,
@@ -759,6 +763,7 @@ export class MachineConnection {
       seq: frame.seq,
       type: frame.type,
       payload: frame.payload,
+      ...(restart ? { restart: true as const } : {}),
     });
   }
 
@@ -1215,24 +1220,42 @@ export class MachineConnection {
       return result;
     }
     if (result.fromSeq > result.headSeq) {
-      const restart = await this.callCurrent(attempt, 'session.attach', {
-        sessionId,
-        afterSeq: 0,
-        epoch: result.epoch,
-      });
-      this.requireCurrent(attempt);
-      // The replay follows the result, so the cursor starts at its origin
-      // even if frames of the first attach arrived meanwhile.
+      // The replay can reach `event()` in the same read as the answer, before
+      // this method continues. Take the cursor back to the origin first, so
+      // those frames are forwarded, and flag the first one.
+      const armed: SessionCursor = { epoch: result.epoch, seq: 0 };
+      const before = track.applied;
+      track.applied = armed;
+      track.appliedGeneration = attachGen;
+      track.inFlightFirstSeq = undefined;
+      track.restartEpoch = result.epoch;
+      let restart: WorkerMethodResult<'session.attach'>;
+      try {
+        restart = await this.callCurrent(attempt, 'session.attach', {
+          sessionId,
+          afterSeq: 0,
+          epoch: result.epoch,
+        });
+        this.requireCurrent(attempt);
+      } catch (error) {
+        // The restart failed and no frame moved the cursor: keep the old one.
+        if (track.applied === armed) {
+          track.applied = before;
+          track.restartEpoch = undefined;
+        }
+        throw error;
+      }
       if (
         restart.mode === 'log' &&
         this.sessions.get(sessionId) === track &&
-        track.generation === attachGen
+        track.generation === attachGen &&
+        (track.applied === armed || restart.epoch !== armed.epoch)
       ) {
-        track.applied = {
-          epoch: restart.epoch,
-          seq: restart.fromSeq,
-        };
+        // No replay frame came yet (or the worker answered another epoch):
+        // the cursor starts at the origin of the answer.
+        track.applied = { epoch: restart.epoch, seq: restart.fromSeq };
         track.appliedGeneration = attachGen;
+        track.restartEpoch = restart.epoch;
       }
       return restart;
     }
