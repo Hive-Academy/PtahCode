@@ -963,6 +963,39 @@ describe('SessionHandoffService', () => {
       expect(spawner.succeed).not.toHaveBeenCalled();
     });
 
+    it('never opens a top-level session for a resumed limited child (empty registry)', async () => {
+      const h = makeHarness();
+      // After a restart the child registry is empty; only the spawner knows
+      // the caller as a limited child through its stored policy mark.
+      const spawner = {
+        isChildSession: jest.fn(() => true),
+        succeed: jest.fn().mockResolvedValue({
+          ok: false,
+          refusal: 'not-a-live-child',
+          detail: 'no live child',
+        }),
+      };
+      await expect(h.build({ spawner }).handoff(h.request())).resolves.toMatchObject({
+        ok: false,
+      });
+      expect(h.host.startHandoffSession).not.toHaveBeenCalled();
+    });
+
+    it('treats a resumed limited child acknowledgement as unnecessary', async () => {
+      const h = makeHarness();
+      const spawner = {
+        isChildSession: jest.fn(() => true),
+        succeed: jest.fn(),
+      };
+      await expect(
+        h.build({ spawner }).acknowledge({
+          callerSessionId: CALLER,
+          predecessorSessionId: CALLER_SDK,
+          handoffPath,
+        }),
+      ).resolves.toMatchObject({ status: 'already-closed' });
+    });
+
     it('treats a successor child acknowledgement as unnecessary', async () => {
       const h = makeHarness();
       h.children.add(CALLER);

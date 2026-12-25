@@ -1,4 +1,4 @@
-import type { EffortLevel, SessionId } from '@ptah-extension/shared';
+import type { EffortLevel, PermissionChangeSource, PermissionLevel, SessionId } from '@ptah-extension/shared';
 import {
   LegacySessionControls,
   type LegacyControlledSession,
@@ -6,7 +6,12 @@ import {
 
 const id = 'session' as SessionId;
 
-function setup(effort: EffortLevel = 'high') {
+function setup(
+  effort: EffortLevel = 'high',
+  isLimitedSession?: (sessionId: string, tabId: string | undefined) => boolean,
+  recordUserLevel?: (sessionId: SessionId, level: PermissionLevel) => Promise<void>,
+  notifyLevelChange?: (sessionId: SessionId, level: PermissionLevel, source: PermissionChangeSource) => void,
+) {
   const query = {
     setPermissionMode: jest.fn().mockResolvedValue(undefined),
     setModel: jest.fn().mockResolvedValue(undefined),
@@ -39,6 +44,9 @@ function setup(effort: EffortLevel = 'high') {
     resolver,
     lifecycle,
     slash,
+    isLimitedSession,
+    recordUserLevel,
+    notifyLevelChange,
   );
   return {
     controls,
@@ -277,4 +285,150 @@ describe('LegacySessionControls', () => {
     }
   });
 
+});
+
+describe('LegacySessionControls and a limited child', () => {
+  it('keeps a limited child out of acceptEdits and records auto-edit', async () => {
+    const { controls, query, session } = setup('high', () => true);
+    await controls.setPermission(id, 'auto-edit');
+    expect(query.setPermissionMode).toHaveBeenCalledWith('default');
+    expect(session.permissionLevel).toBe('auto-edit');
+  });
+
+  it('asks the predicate with the session id and tab id', async () => {
+    const isLimited = jest.fn(() => true);
+    const { controls, session } = setup('high', isLimited);
+    (session as { tabId?: string }).tabId = 'tab-1';
+    await controls.setPermission(id, 'auto-edit');
+    expect(isLimited).toHaveBeenCalledWith(id, 'tab-1');
+  });
+
+  it('gives an ordinary session acceptEdits at auto-edit', async () => {
+    const { controls, query } = setup('high', () => false);
+    await controls.setPermission(id, 'auto-edit');
+    expect(query.setPermissionMode).toHaveBeenCalledWith('acceptEdits');
+  });
+
+  it('keeps plan of a limited child as plan', async () => {
+    const { controls, query } = setup('high', () => true);
+    await controls.setPermission(id, 'plan');
+    expect(query.setPermissionMode).toHaveBeenCalledWith('plan');
+  });
+});
+
+describe('LegacySessionControls and the level the user sets', () => {
+  const options = {
+    applyTo: 'global',
+    autopilot: { enabled: true, permissionLevel: 'yolo' },
+  } as const;
+
+  it('stores a user toggle after the settings save succeeds', async () => {
+    const order: string[] = [];
+    const record = jest.fn(async () => {
+      order.push('record');
+    });
+    const h = setup('high', undefined, record);
+    h.persistence.savePermission.mockImplementation(async () => {
+      order.push('save');
+    });
+    await h.controls.setPermission(id, 'yolo', options);
+    expect(record.mock.calls).toEqual([[id, 'yolo']]);
+    expect(order).toEqual(['save', 'record']);
+  });
+
+  it('stores a user toggle of a session with no live query', async () => {
+    const record = jest.fn().mockResolvedValue(undefined);
+    const h = setup('high', undefined, record);
+    h.sessions.find.mockReturnValue(undefined);
+    await expect(h.controls.setPermission(id, 'plan', options)).resolves.toEqual({
+      timing: 'nextTurn',
+      revision: 0,
+    });
+    expect(record.mock.calls).toEqual([[id, 'plan']]);
+  });
+
+  it.each(['live', 'stopped'])(
+    'stores nothing when the save of a %s session fails',
+    async (state) => {
+      const record = jest.fn().mockResolvedValue(undefined);
+      const h = setup('high', undefined, record);
+      if (state === 'stopped') h.sessions.find.mockReturnValue(undefined);
+      h.persistence.savePermission.mockRejectedValue(new Error('disk'));
+      await expect(h.controls.setPermission(id, 'yolo', options)).rejects.toThrow('disk');
+      expect(record).not.toHaveBeenCalled();
+      expect(h.session.permissionLevel).toBe('ask');
+    },
+  );
+
+  it.each(['live', 'stopped'])(
+    'stores nothing for a live-only change of a %s session',
+    async (state) => {
+      const record = jest.fn().mockResolvedValue(undefined);
+      const h = setup('high', undefined, record);
+      if (state === 'stopped') h.sessions.find.mockReturnValue(undefined);
+      await h.controls.setPermission(id, 'yolo', { ...options, source: 'live-only' });
+      expect(h.persistence.savePermission).toHaveBeenCalledTimes(1);
+      expect(record).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('LegacySessionControls and the level change notice', () => {
+  const options = { applyTo: 'global' } as const;
+
+  it('reports a change after the live level is set, as a user change by default', async () => {
+    const seen: unknown[] = [];
+    const h = setup('high', undefined, undefined, (...args) => {
+      seen.push([...args, h.session.permissionLevel, h.query.setPermissionMode.mock.calls.length]);
+    });
+    await h.controls.setPermission(id, 'yolo');
+    expect(seen).toEqual([[id, 'yolo', 'user', 'yolo', 1]]);
+  });
+
+  it.each(['user', 'rollback', 'live-only', 'parent-follow'] as const)(
+    'reports the source %s',
+    async (source) => {
+      const notify = jest.fn();
+      const h = setup('high', undefined, undefined, notify);
+      await h.controls.setPermission(id, 'plan', { ...options, source });
+      expect(notify.mock.calls).toEqual([[id, 'plan', source]]);
+    },
+  );
+
+  it('reports the return to the earlier level when the settings save fails', async () => {
+    const notify = jest.fn();
+    const h = setup('high', undefined, undefined, notify);
+    h.persistence.savePermission.mockRejectedValue(new Error('disk'));
+    await expect(h.controls.setPermission(id, 'yolo', options)).rejects.toThrow('disk');
+    expect(notify.mock.calls).toEqual([
+      [id, 'yolo', 'user'],
+      [id, 'ask', 'rollback'],
+    ]);
+  });
+
+  it('reports only the level that is live when the rollback also fails', async () => {
+    const notify = jest.fn();
+    const h = setup('high', undefined, undefined, notify);
+    h.persistence.savePermission.mockRejectedValue(new Error('disk'));
+    h.query.setPermissionMode.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('gone'));
+    await expect(h.controls.setPermission(id, 'plan', options)).rejects.toMatchObject({ code: 'rollback-failed' });
+    expect(notify.mock.calls).toEqual([[id, 'plan', 'user']]);
+    expect(h.session.permissionLevel).toBe('plan');
+  });
+
+  it('reports nothing when the live change fails', async () => {
+    const notify = jest.fn();
+    const h = setup('high', undefined, undefined, notify);
+    h.query.setPermissionMode.mockRejectedValue(new Error('gone'));
+    await expect(h.controls.setPermission(id, 'yolo', options)).rejects.toThrow('gone');
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('reports nothing for a session with no live level', async () => {
+    const notify = jest.fn();
+    const h = setup('high', undefined, undefined, notify);
+    h.sessions.find.mockReturnValue(undefined);
+    await h.controls.setPermission(id, 'yolo', options);
+    expect(notify).not.toHaveBeenCalled();
+  });
 });

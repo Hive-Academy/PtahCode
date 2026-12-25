@@ -44,6 +44,13 @@ describe('provider-session native controls', () => {
       }),
       broadcaster: { streamEventsToWebview },
       tabId: () => 'tab',
+      childLevels: {
+        store: {
+          getChildUserLevel: jest.fn().mockResolvedValue(undefined),
+          setChildUserLevel: jest.fn().mockResolvedValue('written'),
+        },
+        logger: { warn: jest.fn() },
+      },
     });
     return { controls, adapter, data, streamEventsToWebview };
   }

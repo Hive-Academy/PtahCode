@@ -11,7 +11,8 @@ import {
 import type { SessionMetadataStore } from '@ptah-extension/agent-sdk';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { AgentProcessManager } from '../../agent-process-manager.service';
-import type { ParentLaneLevel } from '../parent-lane-level';
+import type { LimitedParent, ParentLaneLevel } from '../parent-lane-level';
+import { limitedChildLaneRefusal } from '../../lane-mcp-token-rule';
 import { LaneAccountResumeError } from '../../lane-resume-gate';
 import type { PtahCliRegistry } from '../../../ptah-cli/ptah-cli-registry';
 import {
@@ -27,6 +28,10 @@ export interface PtahCliResumeParams {
   readonly parentSessionId?: string;
   readonly ptahCliId: string;
   readonly previousAgentId?: string;
+  /** The lane was started by a limited child; a resume is refused. */
+  readonly limitedByChild?: boolean;
+  /** The lane was started by a child session at yolo; the new record keeps that. */
+  readonly unrestrictedByChild?: boolean;
   /** The lane's saved policy; a resume keeps the permission and network it ran under. */
   readonly permission?: LanePermissionMode;
   readonly network?: LaneNetworkMode;
@@ -66,6 +71,7 @@ export class PtahCliLaneResumer implements LaneResumer {
     private readonly sessionMetadata: Pick<SessionMetadataStore, 'createChild'>,
     private readonly logger: Pick<Logger, 'warn'>,
     private readonly parentLevel?: ParentLaneLevel,
+    private readonly limitedParent?: LimitedParent,
   ) {}
 
   resume(
@@ -105,6 +111,8 @@ export class PtahCliLaneResumer implements LaneResumer {
         ...(info.model ? { model: info.model } : {}),
         ...(effort !== undefined ? { reasoningEffort: effort } : {}),
         previousAgentId: info.agentId,
+        ...(info.limitedByChild ? { limitedByChild: true } : {}),
+        ...(info.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
         permission: info.effectivePolicy?.permission,
         network: info.effectivePolicy?.network,
         effectivePolicy: info.effectivePolicy,
@@ -117,8 +125,17 @@ export class PtahCliLaneResumer implements LaneResumer {
     params: PtahCliResumeParams,
     workspaceRoot: string,
   ): Promise<SpawnAgentResult> {
+    const parentSessionId = params.parentSessionId || undefined;
+    // Every route to a Ptah CLI resume passes here, the UI route too.
+    const limitedRefusal = limitedChildLaneRefusal(
+      'ptah-cli',
+      params.limitedByChild === true ||
+        this.limitedParent?.(parentSessionId, params.unrestrictedByChild) === true,
+    );
+    if (limitedRefusal) {
+      throw new LaneResumeError('turn-settings-refused', limitedRefusal);
+    }
     try {
-      const parentSessionId = params.parentSessionId || undefined;
       const prepared = await this.manager.prepareSdkHandleSpawn({
         cli: 'ptah-cli',
         task: params.task,
@@ -168,6 +185,7 @@ export class PtahCliLaneResumer implements LaneResumer {
         cli: 'ptah-cli',
         workingDirectory: workspaceRoot,
         parentSessionId,
+        ...(params.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
         ptahCliName: spawnResult.agentName,
         ptahCliId: params.ptahCliId,
         resumedFromAgentId: params.previousAgentId,

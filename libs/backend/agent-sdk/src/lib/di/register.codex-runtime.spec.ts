@@ -18,6 +18,8 @@ import {
   CodexChatAdapter,
   type CodexChatAdapterPorts,
 } from '../codex-app-server/codex-chat-adapter';
+import type { LegacySessionControls } from '../codex-app-server/legacy-session-controls';
+import { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
 
 function mockLogger(): Logger {
@@ -341,6 +343,55 @@ describe('Codex runtime composition', () => {
       }
     },
   );
+
+  it('stores a user toggle of the SDK controls through the SDK adapter, resolved on use', async () => {
+    const scope = container.createChildContainer();
+    const sessionId = SessionId.from('66666666-6666-4666-8666-666666666666');
+    const recordUserPermissionLevel = jest.fn(async () => undefined);
+    const resolveAdapter = jest.fn(() => ({ recordUserPermissionLevel }));
+    scope.register(SDK_TOKENS.SDK_AGENT_ADAPTER, { useFactory: resolveAdapter });
+    registerCodexChatServices(scope);
+    scope.registerInstance(SDK_TOKENS.LEGACY_SESSION_CONTROL_PORTS, {
+      sessions: { find: () => undefined },
+      persistence: { savePermission: jest.fn(async () => undefined) },
+    });
+    const controls = scope.resolve<LegacySessionControls>(
+      SDK_TOKENS.LEGACY_SESSION_CONTROLS,
+    );
+    expect(resolveAdapter).not.toHaveBeenCalled();
+    await controls.setPermission(sessionId, 'plan', { applyTo: 'global' });
+    expect(recordUserPermissionLevel).toHaveBeenCalledWith(sessionId, 'plan');
+  });
+
+  it('reports a live level change of the SDK controls to the policy registry', async () => {
+    const scope = container.createChildContainer();
+    const sessionId = SessionId.from('66666666-6666-4666-8666-666666666666');
+    const listener = jest.fn();
+    const policies = new UnattendedSessionPolicyRegistry();
+    policies.setLevelChangeListener(listener);
+    scope.registerInstance(
+      SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+      policies,
+    );
+    registerCodexChatServices(scope);
+    scope.registerInstance(SDK_TOKENS.LEGACY_SESSION_CONTROL_PORTS, {
+      sessions: {
+        find: () => ({
+          query: { setPermissionMode: jest.fn(async () => undefined) },
+          permissionLevel: 'ask',
+          config: {},
+        }),
+      },
+      persistence: { savePermission: jest.fn(async () => undefined) },
+    });
+    await scope
+      .resolve<LegacySessionControls>(SDK_TOKENS.LEGACY_SESSION_CONTROLS)
+      .setPermission(sessionId, 'plan', {
+        applyTo: 'global',
+        source: 'live-only',
+      });
+    expect(listener.mock.calls).toEqual([[sessionId, 'plan', 'live-only']]);
+  });
 
   it('preserves host capability bindings inherited from a parent', () => {
     const parent = container.createChildContainer();
