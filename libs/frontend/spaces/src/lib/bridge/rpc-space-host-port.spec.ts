@@ -70,3 +70,31 @@ it('returns a closed offline error when the app request RPC fails', async () => 
     error: { code: -32002, message: 'App server unreachable' },
   });
 });
+
+it('matches trusted teardown pushes by instance or document and unsubscribes', () => {
+  TestBed.configureTestingModule({
+    providers: [{ provide: ClaudeRpcService, useValue: { call: jest.fn() } }],
+  });
+  const port = TestBed.inject(SPACE_HOST_PORT);
+  const ref = { host: HOST, spaceKey: SPACE_KEY, instanceId: 'instance' };
+  const teardown = jest.fn();
+  const unsubscribe = port.onTeardown?.(ref, teardown);
+  const push = (payload: unknown, source: Window | null = null) =>
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source,
+        data: { type: 'space:teardown', payload },
+      }),
+    );
+  push(ref, window);
+  push({ ...ref, host: 'another-host' });
+  push({ ...ref, spaceKey: 'another-space' });
+  push({ ...ref, instanceId: 'stale-instance' });
+  expect(teardown).not.toHaveBeenCalled();
+  push(ref);
+  push({ host: HOST, spaceKey: SPACE_KEY });
+  expect(teardown).toHaveBeenCalledTimes(2);
+  unsubscribe?.();
+  push(ref);
+  expect(teardown).toHaveBeenCalledTimes(2);
+});

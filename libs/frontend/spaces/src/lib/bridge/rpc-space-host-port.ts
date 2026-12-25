@@ -1,8 +1,12 @@
+import { DOCUMENT } from '@angular/common';
 import { Injectable, inject } from '@angular/core';
 import { ClaudeRpcService } from '@ptah-extension/core';
+import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import type {
   RpcMethodParams,
   RpcMethodResult,
+  SpaceNavigateOutcome,
+  SpaceNavigatePush,
   SpaceRpcMethodRegistry,
 } from '@ptah-extension/shared';
 import { SPACE_BRIDGE_ERROR } from '@ptah-extension/shared/mcp-apps-contracts';
@@ -21,6 +25,7 @@ const SPACE_APP_RPC_TIMEOUT_MS = 190_000;
 @Injectable({ providedIn: 'root' })
 export class RpcSpaceHostPort implements SpaceHostPort {
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly window = inject(DOCUMENT).defaultView;
 
   // The desktop Space RPC registry does not provide an external-link opener.
   public readonly supportsOpenLink = false;
@@ -106,6 +111,60 @@ export class RpcSpaceHostPort implements SpaceHostPort {
         () => undefined,
       );
     }
+  }
+
+  public onTeardown(space: SpaceRef, teardown: () => void): () => void {
+    const listener = (event: MessageEvent) => {
+      // Only the preload's local push event, never iframe postMessage traffic.
+      if (event.source !== null) return;
+      const message = event.data as {
+        type?: string;
+        payload?: { host?: string; spaceKey?: string; instanceId?: string };
+      } | null;
+      const payload = message?.payload;
+      if (
+        message?.type === MESSAGE_TYPES.SPACE_TEARDOWN &&
+        payload?.host === space.host &&
+        payload.spaceKey === space.spaceKey &&
+        (payload.instanceId === undefined ||
+          payload.instanceId === space.instanceId)
+      )
+        teardown();
+    };
+    this.window?.addEventListener('message', listener);
+    return () => this.window?.removeEventListener('message', listener);
+  }
+
+  public onNavigate(
+    instanceId: string,
+    navigate: (request: SpaceNavigatePush) => Promise<SpaceNavigateOutcome>,
+    onReplyError: () => void,
+  ): () => void {
+    const listener = (event: MessageEvent) => {
+      // The preload dispatches a local event. Frame messages have a WindowProxy source.
+      if (event.source !== null) return;
+      const message = event.data as {
+        type?: string;
+        payload?: SpaceNavigatePush;
+      } | null;
+      if (
+        message?.type !== MESSAGE_TYPES.SPACE_NAVIGATE ||
+        message.payload?.spaceInstanceId !== instanceId
+      )
+        return;
+      const request = message.payload;
+      // degradation-audit: reported - the page announces transport failures.
+      void navigate(request)
+        .then((outcome) =>
+          this.call('space:navigateResult', {
+            requestId: request.requestId,
+            ...outcome,
+          }),
+        )
+        .catch(onReplyError);
+    };
+    this.window?.addEventListener('message', listener);
+    return () => this.window?.removeEventListener('message', listener);
   }
 
   private async call<T extends keyof SpaceRpcMethodRegistry>(

@@ -38,6 +38,8 @@ function setup(overrides: Partial<ISpaceHost> = {}) {
     })),
     appRequest: jest.fn(async (_params) => ({ ok: true as const, result: {} })),
     closeSpace: jest.fn(async (_params) => ({ closed: true })),
+    bindSession: jest.fn(async (_params) => ({ ok: true })),
+    resolveNavigateResult: jest.fn(async (_params) => ({ ok: true })),
     reportSpaceState: jest.fn(async (_params) => ({ ok: true })),
     ...(overrides as Partial<jest.Mocked<ISpaceHost>>),
   };
@@ -83,6 +85,34 @@ function setup(overrides: Partial<ISpaceHost> = {}) {
 }
 
 describe('SpaceRpcHandlers', () => {
+  it('binds chat sessions and acknowledges only well-formed navigation results', async () => {
+    const { call, host } = setup();
+    const binding = { sessionId: ID, spaceInstanceId: INSTANCE_ID };
+    const outcome = { requestId: INSTANCE_ID, result: { path: '/records' } };
+    expect(await call('space:bindSession', binding)).toMatchObject({
+      success: true,
+    });
+    expect(host.bindSession).toHaveBeenCalledWith(binding);
+    expect(await call('space:navigateResult', outcome)).toMatchObject({
+      success: true,
+    });
+    expect(host.resolveNavigateResult).toHaveBeenCalledWith(outcome);
+    expect(await call('space:bindSession', binding, 'remote')).toMatchObject({
+      success: false,
+    });
+    expect(await call('space:navigateResult', outcome, 'remote')).toMatchObject(
+      { success: false },
+    );
+    expect(
+      await call('space:navigateResult', {
+        ...outcome,
+        error: { code: -32603, message: 'closed' },
+      }),
+    ).toMatchObject({ success: false });
+    expect(host.bindSession).toHaveBeenCalledTimes(1);
+    expect(host.resolveNavigateResult).toHaveBeenCalledTimes(1);
+  });
+
   it('registers exactly its method list', () => {
     const { rpc } = setup();
     expect(rpc.getRegisteredMethods().sort()).toEqual(

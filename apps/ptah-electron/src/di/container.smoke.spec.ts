@@ -128,6 +128,8 @@ import {
   AgentToolDispatcher,
   PtahAPIBuilder,
   registerVsCodeLmToolsServices,
+  SPACE_STATE_SERVICE,
+  SpaceStateService,
 } from '@ptah-extension/vscode-lm-tools';
 import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import { PLUGIN_MARKETPLACE_TOKENS } from '@ptah-extension/plugin-marketplace';
@@ -1706,6 +1708,7 @@ describe('Electron DI — git root watch registry (TASK_2026_855)', () => {
     expect(c.resolve(PLATFORM_TOKENS.GIT_ROOT_WATCH_REGISTRY)).toBe(registry);
     expect(c.resolve(GitWatchRpcHandlers)).toBeDefined();
     expect(c.isRegistered(PLATFORM_TOKENS.SPACE_HOST)).toBe(true);
+    expect(c.resolve(SPACE_STATE_SERVICE)).toBeInstanceOf(SpaceStateService);
   });
 });
 

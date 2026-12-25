@@ -8,6 +8,8 @@ import { inject, InjectionToken } from '@angular/core';
 import type {
   SpaceConnection,
   SpaceListResult,
+  SpaceNavigateOutcome,
+  SpaceNavigatePush,
   SpaceOpenResult,
   SpaceReportStateResult,
   SpaceSaveConnectionResult,
@@ -93,6 +95,11 @@ export interface SpaceHostPort {
    * during this call. Returns the unsubscribe.
    */
   onTeardown?(space: SpaceRef, listener: () => void): () => void;
+  onNavigate?(
+    instanceId: string,
+    navigate: (request: SpaceNavigatePush) => Promise<SpaceNavigateOutcome>,
+    onReplyError: () => void,
+  ): () => void;
 }
 
 export const SPACE_HOST_PORT = new InjectionToken<SpaceHostPort>(

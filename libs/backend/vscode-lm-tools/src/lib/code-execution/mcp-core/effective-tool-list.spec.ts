@@ -7,7 +7,10 @@ import {
   handleMCPRequest,
   type ProtocolHandlerDependencies,
 } from './protocol-dispatcher';
-import { buildToolDefinitions, composeEffectiveToolList } from './effective-tool-list';
+import {
+  buildToolDefinitions,
+  composeEffectiveToolList,
+} from './effective-tool-list';
 import { buildRouteCandidateSource } from '../namespace-builders/route-namespace.builder';
 
 const deps: ProtocolHandlerDependencies = {
@@ -71,6 +74,47 @@ async function listed(
 }
 
 import { MCP_CRON_WRITE_DENIED_MESSAGE } from './mcp-caller-policy';
+import { SpaceStateService } from '../../space/space-state.service';
+import {
+  SPACE_GET_STATE_TOOL_NAME,
+  SPACE_NAVIGATE_TOOL_NAME,
+} from './space-tools';
+
+it('keeps Space tools unlisted and uncallable until profile enrollment', async () => {
+  const push = jest.fn(async () => true);
+  const spaceState = new SpaceStateService(push);
+  spaceState.bindSession('space-dock', 'space-instance');
+  const binding: McpCallerBinding = {
+    kind: 'session',
+    sessionId: 'space-dock',
+    capability: 'privileged',
+    toolProfile: 'apps',
+  };
+  const host = { ...deps, spaceState };
+  const tools = await listed(binding, host);
+  for (const name of [SPACE_GET_STATE_TOOL_NAME, SPACE_NAVIGATE_TOOL_NAME]) {
+    expect(tools.some((tool) => tool.name === name)).toBe(false);
+    const response = await handleMCPRequest(
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name,
+          arguments: name === SPACE_NAVIGATE_TOOL_NAME ? { path: '/next' } : {},
+        },
+        _callerBinding: binding,
+        _callerSessionId: binding.sessionId,
+      },
+      host,
+    );
+    expect(response.error).toMatchObject({
+      code: -32602,
+      message: `Unknown tool: ${name}`,
+    });
+  }
+  expect(push).not.toHaveBeenCalled();
+});
 
 describe('effective tool list characterization', () => {
   it('matches ordered names with IDE tools and a disabled namespace', async () => {
@@ -219,9 +263,13 @@ it('advertises patterns compatible with strict schema validators', () => {
       visit(child);
     }
   };
-  buildToolDefinitions({ hasIDECapabilities: true }).forEach((tool) => visit(tool.inputSchema));
+  buildToolDefinitions({ hasIDECapabilities: true }).forEach((tool) =>
+    visit(tool.inputSchema),
+  );
   expect(patterns.length).toBeGreaterThan(0);
   for (const pattern of patterns) {
-    expect(pattern).not.toMatch(/\(\?(?:[=!]|<[=!]|<[A-Za-z_])|\\p\{|\\[1-9]|\\k</);
+    expect(pattern).not.toMatch(
+      /\(\?(?:[=!]|<[=!]|<[A-Za-z_])|\\p\{|\\[1-9]|\\k</,
+    );
   }
 });

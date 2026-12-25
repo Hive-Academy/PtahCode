@@ -27,6 +27,8 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
   Framework: {},
   MonorepoType: {},
   FileType: {},
+  recognisedSourceExtensions: () => ['.ts'],
+  supportedLanguagesFor: () => ['typescript'],
   TreeSitterParserService: class TreeSitterParserServiceStub {},
   AstAnalysisService: class AstAnalysisServiceStub {},
   DependencyGraphService: class DependencyGraphServiceStub {},
@@ -65,7 +67,11 @@ import type {
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import type { ModelSettings } from '@ptah-extension/settings-core';
-import { AuthRequiredError } from '@ptah-extension/agent-sdk';
+import {
+  AuthRequiredError,
+  SessionIdResolvedCallbackRegistry,
+} from '@ptah-extension/agent-sdk';
+import { SpaceStateService } from '@ptah-extension/vscode-lm-tools';
 
 import { createMockModelSettings } from '../../../test-utils/mock-settings';
 import { ChatContinueParamsSchema } from '../../handlers/chat-rpc.schema';
@@ -103,6 +109,7 @@ function emptyStream(): AsyncIterable<never> {
 }
 
 interface Harness {
+  resolvedEvents: SessionIdResolvedCallbackRegistry;
   isMcpServerRunning: jest.Mock;
   getPort: jest.Mock;
   ensureRegisteredForSubagents: jest.Mock;
@@ -119,6 +126,9 @@ interface Harness {
 }
 
 function makeHarness(resolve: jest.Mock): Harness {
+  const resolvedEvents = new SessionIdResolvedCallbackRegistry(
+    createMockLogger() as unknown as Logger,
+  );
   const sendMessageToSession = jest.fn().mockResolvedValue(undefined);
   const handleContinue = jest
     .fn()
@@ -270,11 +280,12 @@ function makeHarness(resolve: jest.Mock): Harness {
     undefined,
     undefined,
     undefined,
-    undefined,
+    resolvedEvents,
     createFakeDriverLockCoordinator(),
   );
 
   return {
+    resolvedEvents,
     isMcpServerRunning,
     getPort,
     ensureRegisteredForSubagents,
@@ -315,6 +326,94 @@ const continueParams = (prompt: string) => ({
   sessionId: SESSION_ID,
   tabId: TAB_ID,
   workspacePath: OPEN_FOLDER,
+});
+
+describe('Space snapshot admission', () => {
+  const spaceInstanceId = 'space-instance';
+  const before = {
+    space: { title: 'Desk', origin: 'https://app.example' },
+    path: '/home',
+    title: 'Home',
+    selection: [],
+  };
+  const snapshot = {
+    ...before,
+    path: '/records',
+    selection: [{ type: 'record', id: '1', label: 'First' }],
+  };
+
+  it('publishes the snapshot when the adapter admits the same prompt', async () => {
+    const h = makeHarness(jest.fn().mockResolvedValue(GLOBAL_SNAPSHOT));
+    const spaceState = new SpaceStateService(async () => true);
+    spaceState.bindSession(TAB_ID, spaceInstanceId, before);
+    Object.assign(h.service, { spaceState });
+    h.sendMessageToSession.mockImplementationOnce(
+      async (
+        ...[, prompt, options]: Parameters<
+          IAgentAdapter['sendMessageToSession']
+        >
+      ) => {
+        expect(spaceState.snapshotFor(TAB_ID)).toEqual(before);
+        expect(prompt).toBe('Open the selected record');
+        expect(options?.checkBeforeDispatch).toEqual(expect.any(Function));
+        options?.checkBeforeDispatch?.();
+        expect(spaceState.snapshotFor(TAB_ID)).toEqual(snapshot);
+        expect(spaceState.instanceFor(SESSION_ID)).toBe(spaceInstanceId);
+        expect(spaceState.snapshotFor(SESSION_ID)).toEqual(snapshot);
+      },
+    );
+
+    await expect(
+      h.service.continueSession({
+        ...continueParams('Open the selected record'),
+        admission: 'require-idle',
+        spaceTurn: { spaceInstanceId, snapshot },
+      }),
+    ).resolves.toMatchObject({ success: true });
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds a newly minted provider session ID before its first dispatch and revokes aliases on close', () => {
+    const h = makeHarness(jest.fn().mockResolvedValue(GLOBAL_SNAPSHOT));
+    const spaceState = new SpaceStateService(async () => true);
+    spaceState.bindSession(TAB_ID, spaceInstanceId, before);
+    Object.assign(h.service, { spaceState });
+    const commit = h.service['spaceSnapshotAtDispatch'](TAB_ID, {
+      spaceInstanceId,
+      snapshot,
+    });
+    h.resolvedEvents.notifyAll({
+      tabId: TAB_ID,
+      realSessionId: SESSION_ID,
+      isNewSession: true,
+      timestamp: Date.now(),
+    });
+    expect(spaceState.instanceFor(SESSION_ID)).toBe(spaceInstanceId);
+    expect(spaceState.snapshotFor(SESSION_ID)).toEqual(before);
+    commit?.();
+    expect(spaceState.snapshotFor(SESSION_ID)).toEqual(snapshot);
+    spaceState.unbindInstance(spaceInstanceId);
+    expect(spaceState.instanceFor(TAB_ID)).toBeUndefined();
+    expect(spaceState.instanceFor(SESSION_ID)).toBeUndefined();
+  });
+
+  it('leaves the previous snapshot in place when the adapter refuses dispatch', async () => {
+    const h = makeHarness(jest.fn().mockResolvedValue(GLOBAL_SNAPSHOT));
+    const spaceState = new SpaceStateService(async () => true);
+    spaceState.bindSession(TAB_ID, spaceInstanceId, before);
+    Object.assign(h.service, { spaceState });
+    h.sendMessageToSession.mockRejectedValueOnce(new Error('Turn in flight'));
+
+    await expect(
+      h.service.continueSession({
+        ...continueParams('Open the selected record'),
+        admission: 'require-idle',
+        spaceTurn: { spaceInstanceId, snapshot },
+      }),
+    ).resolves.toMatchObject({ success: false });
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+    expect(spaceState.snapshotFor(TAB_ID)).toEqual(before);
+  });
 });
 
 describe('chat:continue prompt identity', () => {

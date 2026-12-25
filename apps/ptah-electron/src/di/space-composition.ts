@@ -8,6 +8,12 @@ import {
   type ISpaceHost,
   type IStateStorage,
 } from '@ptah-extension/platform-core';
+import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { TOKENS, type WebviewManager } from '@ptah-extension/vscode-core';
+import {
+  SPACE_STATE_SERVICE,
+  SpaceStateService,
+} from '@ptah-extension/vscode-lm-tools';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { AppConnectionManager } from '../spaces/app-connection-manager';
 import { SpaceConnectionStore } from '../spaces/space-connection-store';
@@ -19,6 +25,13 @@ export function registerSpaceHost(
   container: DependencyContainer,
   logger: Logger,
 ): void {
+  const spaceState = new SpaceStateService(async (payload) =>
+    container
+      .resolve<Pick<WebviewManager, 'sendMessage'>>(TOKENS.WEBVIEW_MANAGER)
+      .sendMessage('ptah.main', MESSAGE_TYPES.SPACE_NAVIGATE, payload),
+  );
+  container.registerInstance(SPACE_STATE_SERVICE, spaceState);
+
   const registry = new SpaceDocumentRegistry();
   container.registerInstance(SpaceDocumentRegistry, registry);
 
@@ -30,6 +43,25 @@ export function registerSpaceHost(
 
   let managerRef: AppConnectionManager | null = null;
   let storeRef: SpaceConnectionStore | null = null;
+
+  const broadcastTeardown = async (payload: {
+    host: string;
+    spaceKey: string;
+    instanceId?: string;
+  }): Promise<void> => {
+    try {
+      await container
+        .resolve<Pick<WebviewManager, 'sendMessage'>>(TOKENS.WEBVIEW_MANAGER)
+        .sendMessage('ptah.main', MESSAGE_TYPES.SPACE_TEARDOWN, payload);
+    } catch (error: unknown) {
+      // degradation-audit: reported - main has revoked the instance even if the renderer is gone.
+      logger.warn('Could not deliver Space teardown', error);
+    }
+  };
+  registry.subscribeTeardown((host, spaceKey) => {
+    managerRef?.teardownDocument(host, spaceKey);
+    void broadcastTeardown({ host, spaceKey });
+  });
 
   const ensureStore = (provider: DependencyContainer): SpaceConnectionStore => {
     if (!storeRef) {
@@ -64,6 +96,10 @@ export function registerSpaceHost(
         state: provider.resolve<IStateStorage>(PLATFORM_TOKENS.STATE_STORAGE),
         registry,
         logger,
+        onInstanceClosed: (instanceId) => spaceState.unbindInstance(instanceId),
+        onSpaceTeardown: (payload) => {
+          void broadcastTeardown(payload);
+        },
       });
     }
     return managerRef;
@@ -100,6 +136,14 @@ export function registerSpaceHost(
         },
         appRequest: (params) => manager.appRequest(params),
         closeSpace: (params) => manager.closeSpace(params),
+        bindSession: async ({ sessionId, spaceInstanceId, snapshot }) => {
+          if (!manager.hasInstance(spaceInstanceId)) return { ok: false };
+          void spaceState.bindSession(sessionId, spaceInstanceId, snapshot);
+          return { ok: true };
+        },
+        resolveNavigateResult: async ({ requestId, ...outcome }) => ({
+          ok: spaceState.resolveNavigateResult(requestId, outcome),
+        }),
         reportSpaceState: (params) => manager.reportSpaceState(params),
       };
     }),

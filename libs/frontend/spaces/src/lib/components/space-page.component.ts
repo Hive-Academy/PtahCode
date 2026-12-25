@@ -18,17 +18,26 @@ import { ActivatedRoute, RouterLink } from '@angular/router';
 import { SpaceSurfaceOutlet, SURFACE_ACTIVE } from '@ptah-extension/core';
 import type {
   SpaceManifestSnapshot,
+  SpaceNavigateOutcome,
+  SpaceNavigatePush,
   SpaceOpenResult,
+  SpaceSharedSnapshot,
 } from '@ptah-extension/shared';
 import type { SpaceBridgeErrorObject } from '@ptah-extension/shared/mcp-apps-contracts';
+import {
+  SPACE_BRIDGE_ERROR,
+  SPACE_SELECTION_LIMITS,
+} from '@ptah-extension/shared/mcp-apps-contracts';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import { LucideAngularModule } from 'lucide-angular';
+import { SpaceBridgeRequestError } from '../bridge/space-bridge';
 import {
   SPACE_HOST_PORT,
   type SpaceLaunch,
   type SpaceReport,
 } from '../bridge/space-host-port';
 import { SpaceFrameHostComponent } from './space-frame-host.component';
+import { SpaceChatDockComponent } from './space-chat-dock.component';
 import { spaceMenuIcon } from './space-menu-icons';
 
 type LanguageChoice = 'auto' | 'en' | 'ar';
@@ -140,10 +149,12 @@ export class SpacePageComponent {
     LucideAngularModule,
     PtahButtonDirective,
     SpaceFrameHostComponent,
+    SpaceChatDockComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
-    class: 'flex h-full min-h-0 flex-col bg-surface-0 text-base-content',
+    class:
+      'relative flex h-full min-h-0 flex-col bg-surface-0 text-base-content',
   },
   templateUrl: './space-page.component.html',
 })
@@ -165,6 +176,20 @@ export class SpacePageViewComponent implements OnInit {
   protected readonly state = signal<PageState>({ kind: 'loading' });
   protected readonly origin = signal('');
   protected readonly currentPath = signal<string | null>(null);
+  private readonly locationTitle = signal('');
+  private readonly selection = signal<SpaceSharedSnapshot['selection']>([]);
+  protected readonly dockOpen = signal(false);
+  protected readonly dockMounted = signal(false);
+  protected readonly sharing = signal(true);
+  protected readonly chipVisible = signal(true);
+  protected readonly navigationStatus = signal('');
+  private navigationPath?: string;
+  private navigationTimer?: ReturnType<typeof setTimeout>;
+  protected readonly selectionLabels = computed(() =>
+    this.selection()
+      .map(({ label }) => label)
+      .join('\n'),
+  );
   protected readonly language = signal<LanguageChoice>('auto');
   protected readonly browserLanguage = signal(
     this.document.defaultView?.navigator.language,
@@ -194,6 +219,14 @@ export class SpacePageViewComponent implements OnInit {
     const state = this.state();
     return state.kind === 'ready' ? state.launch : null;
   });
+  protected readonly snapshot = computed<SpaceSharedSnapshot>(() => ({
+    space: { title: this.title(), origin: this.origin() },
+    path: this.currentPath() ?? '/',
+    title: (
+      this.locationTitle() || this.pageTitle(this.currentPath() ?? '/')
+    ).slice(0, SPACE_SELECTION_LIMITS.titleMax),
+    selection: this.sharing() && this.chipVisible() ? this.selection() : [],
+  }));
   protected readonly hasCounts = computed(
     () => this.state().kind !== 'offline',
   );
@@ -206,8 +239,25 @@ export class SpacePageViewComponent implements OnInit {
   protected readonly menuLabel = (labels: Readonly<Record<string, string>>) =>
     localized(labels, this.locale());
 
+  public constructor() {
+    effect((onCleanup) => {
+      const instanceId = this.launch()?.instanceId;
+      if (!instanceId) return;
+      const unsubscribe = this.port.onNavigate?.(
+        instanceId,
+        (request) => this.navigateForAgent(request),
+        () =>
+          this.showNavigationStatus(
+            'Could not report navigation to the agent.',
+          ),
+      );
+      if (unsubscribe) onCleanup(unsubscribe);
+    });
+  }
+
   public ngOnInit(): void {
     this.destroy.onDestroy(() => {
+      this.dismissNavigationStatus();
       void this.release(this.launch());
     });
     void this.open();
@@ -261,9 +311,114 @@ export class SpacePageViewComponent implements OnInit {
       .catch(() => undefined);
   }
 
+  protected toggleSharing(): void {
+    this.sharing.update((sharing) => !sharing);
+    this.chipVisible.set(true);
+  }
+
+  protected removeContext(): void {
+    this.chipVisible.set(false);
+    this.sharing.set(false);
+  }
+
+  protected showContext(): void {
+    this.chipVisible.set(true);
+    this.sharing.set(true);
+  }
+
+  protected dismissNavigationStatus(): void {
+    clearTimeout(this.navigationTimer);
+    this.navigationTimer = undefined;
+    this.navigationPath = undefined;
+    this.navigationStatus.set('');
+  }
+
+  private showNavigationStatus(message: string, path?: string): void {
+    this.dismissNavigationStatus();
+    this.navigationPath = path;
+    this.navigationStatus.set(message);
+    this.navigationTimer = setTimeout(
+      () => this.dismissNavigationStatus(),
+      5_000,
+    );
+  }
+
+  protected toggleDock(): void {
+    this.dockMounted.set(true);
+    this.dockOpen.update((open) => !open);
+  }
+
+  private pageTitle(path: string): string {
+    const item = this.groups()
+      .flatMap((group) => group.items)
+      .find((entry) => entry.path === path);
+    return (item && this.menuLabel(item.label)) || path;
+  }
+
+  private async navigateForAgent(
+    request: SpaceNavigatePush,
+  ): Promise<SpaceNavigateOutcome> {
+    const frame = this.frame();
+    const launch = this.launch();
+    const failure = {
+      error: {
+        code: SPACE_BRIDGE_ERROR.internalError,
+        message: 'The Space could not navigate.',
+      },
+    };
+    if (
+      !frame ||
+      launch?.instanceId !== request.spaceInstanceId ||
+      this.closing ||
+      this.leaving
+    )
+      return failure;
+    this.dismissNavigationStatus();
+    try {
+      const { path } = await frame.navigate({
+        path: request.path,
+        highlight: request.highlight,
+      });
+      if (this.launch() !== launch || this.closing || this.leaving)
+        return failure;
+      const title =
+        (this.currentPath() === path && this.locationTitle()) ||
+        this.pageTitle(path);
+      this.showNavigationStatus(`The agent opened ${title}`, path);
+      return { result: { path } };
+    } catch (error: unknown) {
+      // The frame can supply app error data. Report a fixed failure across the agent boundary.
+      if (
+        error instanceof SpaceBridgeRequestError &&
+        error.reason === 'superseded'
+      ) {
+        return {
+          error: {
+            code: SPACE_BRIDGE_ERROR.superseded,
+            message: 'Space navigation was superseded.',
+          },
+        };
+      }
+      return failure;
+    }
+  }
+
   protected async onReport(report: SpaceReport): Promise<void> {
     if (this.leaving || this.closing) return;
-    if (report.kind === 'location') this.currentPath.set(report.path);
+    if (report.kind === 'location') {
+      this.currentPath.set(report.path);
+      this.locationTitle.set(report.title);
+      if (this.navigationPath === report.path && this.navigationStatus()) {
+        this.navigationStatus.set(
+          `The agent opened ${report.title || this.pageTitle(report.path)}`,
+        );
+      }
+    }
+    if (report.kind === 'selection') {
+      this.selection.set(
+        report.items.map(({ type, id, label }) => ({ type, id, label })),
+      );
+    }
     if (report.kind !== 'menu') return;
 
     const launch = this.launch();
@@ -391,6 +546,12 @@ export class SpacePageViewComponent implements OnInit {
         this.state.set(failedLaunch(result));
         return;
       }
+      this.origin.set(
+        result.serverOrigin ||
+          this.origin() ||
+          readOrigin(result.documentUrl) ||
+          `ptah-space://${result.host}`,
+      );
       if (result.hostsChanged) this.hostsChanged.set(true);
       this.hostLocale.set(result.hostLocale);
       this.manifest.set(result.manifest);
@@ -402,6 +563,11 @@ export class SpacePageViewComponent implements OnInit {
       }
       const currentPath = result.path ?? path ?? result.manifest?.home ?? '/';
       this.currentPath.set(currentPath);
+      this.locationTitle.set('');
+      this.selection.set([]);
+      this.sharing.set(true);
+      this.chipVisible.set(true);
+      this.dismissNavigationStatus();
       this.state.set({
         kind: 'ready',
         launch: {

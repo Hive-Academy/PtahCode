@@ -282,6 +282,8 @@ export const MESSAGE_TYPES = {
    * included whenever the surface state service is registered.
    */
   SURFACE_UPDATED: 'surface:updated',
+  SPACE_NAVIGATE: 'space:navigate',
+  SPACE_TEARDOWN: 'space:teardown',
   ASK_USER_QUESTION_REQUEST: 'ask-user-question:request',
   ATTENTION_CHANGED: 'attention:changed',
   ATTENTION_OPEN_TARGET: 'attention:openTarget',

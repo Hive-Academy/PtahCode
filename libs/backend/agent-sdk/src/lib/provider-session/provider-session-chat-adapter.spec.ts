@@ -344,33 +344,91 @@ async function expectCode(
 }
 
 describe('ProviderSessionChatAdapter', () => {
-  it('refuses guarded ACP starts and messages before acquisition', async () => {
+  it('dispatches ACP start, continue and resume with a host snapshot callback', async () => {
+    const h = setup();
+    const checkBeforeDispatch = jest.fn(() => {
+      expect(h.acquire).toHaveBeenCalled();
+      expect(h.resolved).toHaveBeenCalled();
+      // The hook runs after open, but before the first possible MCP call.
+      expect(h.lives[0].prompt).toHaveBeenCalledTimes(
+        checkBeforeDispatch.mock.calls.length - 1,
+      );
+    });
+    const stream = await h.adapter.startChatSession({
+      tabId: 'tab',
+      prompt: 'first',
+      checkBeforeDispatch,
+    });
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    expect(id).not.toBe('tab');
+    const live = h.lives[0];
+    const first = collect(stream);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await first;
+    await h.adapter.sendMessageToSession(id, 'second', { checkBeforeDispatch });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+    const resumed = collect(
+      await h.adapter.resumeSession(id, {
+        prompt: 'third',
+        checkBeforeDispatch,
+      }),
+    );
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await resumed;
+    expect(checkBeforeDispatch).toHaveBeenCalledTimes(3);
+    await h.adapter.dispose();
+  });
+
+  it('never runs the ACP snapshot callback on open, busy or attachment refusal', async () => {
     const h = setup();
     const checkBeforeDispatch = jest.fn();
-    await expectCode(
+    h.acquire.mockRejectedValueOnce(new Error('open refused'));
+    await expect(
       h.adapter.startChatSession({
-        tabId: 'tab',
+        tabId: 'failed',
         prompt: 'first',
         checkBeforeDispatch,
       }),
-      'unsupported-option',
-    );
-    expect(h.acquire).not.toHaveBeenCalled();
-    const { id, live } = await startCompleted(h);
-    expect(h.adapter.effectiveRoute(id)).toBeUndefined();
-    const acquired = h.acquire.mock.calls.length;
-    await expectCode(
-      h.adapter.sendMessageToSession(id, 'again', { checkBeforeDispatch }),
-      'unsupported-option',
-    );
-    await expectCode(
-      h.adapter.resumeSession(id, { prompt: 'again', checkBeforeDispatch }),
-      'unsupported-option',
-    );
-    expect(h.acquire).toHaveBeenCalledTimes(acquired);
-    expect(live.prompt).toHaveBeenCalledTimes(1);
+    ).rejects.toThrow();
     expect(checkBeforeDispatch).not.toHaveBeenCalled();
+    const { id, live } = await startCompleted(h);
+    await expect(
+      h.adapter.sendMessageToSession(id, 'image', {
+        images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
+        checkBeforeDispatch,
+      }),
+    ).rejects.toThrow();
+    expect(checkBeforeDispatch).not.toHaveBeenCalled();
+    await h.adapter.sendMessageToSession(id, 'busy');
+    await expect(
+      h.adapter.sendMessageToSession(id, 'refused', { checkBeforeDispatch }),
+    ).rejects.toThrow();
+    await expect(
+      h.adapter.resumeSession(id, { prompt: 'refused', checkBeforeDispatch }),
+    ).rejects.toThrow();
+    expect(checkBeforeDispatch).not.toHaveBeenCalled();
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+    await h.adapter.dispose();
   });
+
   it('refuses a changed route during acquire and keeps the Pi session usable', async () => {
     const h = setup();
     jest.mocked(h.ports.prepare).mockResolvedValue({

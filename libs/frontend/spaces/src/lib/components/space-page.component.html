@@ -13,6 +13,19 @@
       </p>
     }
   </div>
+  @if (launch()?.instanceId) {
+    <button
+      type="button"
+      ptahButton
+      variant="ghost"
+      size="sm"
+      [attr.aria-expanded]="dockOpen()"
+      aria-controls="space-chat-dock"
+      (click)="toggleDock()"
+    >
+      {{ dockOpen() ? 'Hide chat' : 'Open chat' }}
+    </button>
+  }
   @if (
     page.kind === 'offline' ||
     page.kind === 'unauthorized' ||
@@ -114,7 +127,27 @@
     </nav>
   }
 
-  <main class="min-w-0 flex-1 overflow-auto" dir="ltr">
+  <main class="flex min-w-0 flex-1 flex-col overflow-auto" dir="ltr">
+    @if (navigationStatus()) {
+      <div
+        class="flex shrink-0 items-center gap-2 border-b border-surface-border bg-surface-1 px-3 py-2 text-sm"
+        [attr.dir]="direction()"
+        role="status"
+        aria-live="polite"
+      >
+        <span class="min-w-0 flex-1 break-words">{{ navigationStatus() }}</span>
+        <button
+          ptahButton
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label="Dismiss navigation notice"
+          (click)="dismissNavigationStatus()"
+        >
+          Dismiss
+        </button>
+      </div>
+    }
     @if (launch(); as activeLaunch) {
       <ptah-space-frame-host
         [launch]="activeLaunch"
@@ -210,4 +243,81 @@
       </section>
     }
   </main>
+  @if (launch()?.instanceId; as instanceId) {
+    @for (id of [instanceId]; track id) {
+      <aside
+        id="space-chat-dock"
+        aria-label="Space chat"
+        class="min-h-0 w-96 max-w-[55%] shrink-0 flex-col border-s border-surface-border bg-surface-1"
+        [class.flex]="dockOpen()"
+        [class.hidden]="!dockOpen()"
+      >
+        @if (dockMounted()) {
+          <ptah-space-chat-dock [instanceId]="id" [snapshot]="snapshot()">
+            <div class="space-y-2">
+              @if (chipVisible()) {
+                <div
+                  class="flex items-start gap-2 rounded-md border border-surface-border bg-surface-0 px-2 py-1.5 text-xs"
+                >
+                  <div class="min-w-0 flex-1">
+                    <p
+                      class="truncate font-medium"
+                      [title]="snapshot().space.title"
+                    >
+                      {{ snapshot().space.title }}
+                    </p>
+                    <p class="truncate" [title]="snapshot().title">
+                      {{ snapshot().title }}
+                    </p>
+                    <p
+                      class="truncate text-base-content-muted"
+                      [title]="snapshot().path"
+                    >
+                      <bdi>{{ snapshot().path }}</bdi>
+                    </p>
+                  </div>
+                  <span
+                    class="shrink-0 text-base-content-muted"
+                    [title]="sharing() ? selectionLabels() : ''"
+                    >{{ snapshot().selection.length }} selected</span
+                  >
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="ghost"
+                    size="sm"
+                    (click)="removeContext()"
+                    aria-label="Remove Space context chip"
+                  >
+                    Remove
+                  </button>
+                </div>
+              } @else {
+                <button
+                  ptahButton
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  (click)="showContext()"
+                >
+                  Share Space context
+                </button>
+              }
+              <label
+                class="flex w-fit cursor-pointer items-center gap-2 text-xs"
+              >
+                <input
+                  type="checkbox"
+                  role="switch"
+                  [checked]="sharing()"
+                  (change)="toggleSharing()"
+                />
+                Share selection
+              </label>
+            </div>
+          </ptah-space-chat-dock>
+        }
+      </aside>
+    }
+  }
 </div>

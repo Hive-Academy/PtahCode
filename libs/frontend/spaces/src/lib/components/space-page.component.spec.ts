@@ -1,4 +1,4 @@
-import { Component, signal } from '@angular/core';
+import { Component, input, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { provideRouter, Router, RouterOutlet } from '@angular/router';
 import {
@@ -11,7 +11,9 @@ import type {
   SpaceConnection,
   SpaceManifestSnapshot,
   SpaceOpenResult,
+  SpaceSharedSnapshot,
 } from '@ptah-extension/shared';
+import { SpaceSharedSnapshotSchema } from '@ptah-extension/shared/mcp-apps-contracts';
 import { AppWindow, LayoutDashboard, List } from 'lucide-angular';
 import {
   FakeApp,
@@ -22,7 +24,8 @@ import {
   ORIGIN,
   SPACE_KEY,
 } from '../../testing/fake-space-host';
-import { SPACE_HOST_PORT } from '../bridge/space-host-port';
+import { SPACE_HOST_PORT, type SpaceHostPort } from '../bridge/space-host-port';
+import { SpaceChatDockComponent } from './space-chat-dock.component';
 import { spaceMenuIcon } from './space-menu-icons';
 import {
   SpacePageComponent,
@@ -70,6 +73,7 @@ const OPENED: SpaceOpenResult = {
   host: HOST,
   spaceKey: SPACE_KEY,
   documentUrl: `${ORIGIN}/s/${SPACE_KEY}/index.html`,
+  serverOrigin: 'https://example.test',
   path: '/home',
   manifest: MANIFEST,
   manifestWarning: null,
@@ -82,6 +86,12 @@ const OPENED: SpaceOpenResult = {
   template: '<ng-container ptahSpaceSurfaceOutlet /><router-outlet />',
 })
 class ShellFixtureComponent {}
+
+@Component({ selector: 'ptah-space-chat-dock', template: '<ng-content />' })
+class StubSpaceChatDock {
+  public readonly instanceId = input.required<string>();
+  public readonly snapshot = input.required<SpaceSharedSnapshot>();
+}
 
 function testProviders(port: FakeSpaceHostPort) {
   return [
@@ -341,6 +351,153 @@ describe('Space page', () => {
     expect(root.querySelector('[aria-current="page"]')?.textContent).toContain(
       'Records',
     );
+  });
+
+  it('keeps the dock mounted while collapsed and updates the share chip from app reports', async () => {
+    TestBed.overrideComponent(SpacePageViewComponent, {
+      remove: { imports: [SpaceChatDockComponent] },
+      add: { imports: [StubSpaceChatDock] },
+    });
+    await start();
+    const app = frameApp(root);
+    button('Open chat').click();
+    await settle();
+    const dock = root.querySelector('ptah-space-chat-dock');
+    const toggle = root.querySelector<HTMLInputElement>('[role="switch"]');
+    expect(toggle?.checked).toBe(true);
+    app.notify('ptah/space/location-changed', {
+      path: '/records',
+      title: 'All records',
+    });
+    app.notify('ptah/space/selection-changed', {
+      items: [{ type: 'record', id: '1', label: 'First record' }],
+    });
+    await settle();
+    expect(dock?.textContent).toContain('All records');
+    expect(dock?.textContent).toContain('/records');
+    expect(
+      dock?.querySelector('[title="First record"]')?.textContent,
+    ).toContain('1 selected');
+    toggle?.click();
+    await settle();
+    expect(dock?.textContent).toContain('0 selected');
+    button('Remove').click();
+    await settle();
+    expect(dock?.textContent).not.toContain('selected');
+    toggle?.click();
+    await settle();
+    expect(dock?.textContent).toContain('1 selected');
+    button('Remove').click();
+    app.notify('ptah/space/selection-changed', {
+      items: [{ type: 'record', id: '2', label: 'Second record' }],
+    });
+    await settle();
+    expect(dock?.querySelector('[title="Second record"]')).toBeNull();
+    expect(fixture.componentInstance['chipVisible']()).toBe(false);
+    expect(fixture.componentInstance['snapshot']().selection).toEqual([]);
+    expect(toggle?.checked).toBe(false);
+    button('Share Space context').click();
+    await settle();
+    expect(dock?.querySelector('[title="Second record"]')).not.toBeNull();
+    expect(fixture.componentInstance['snapshot']().selection).toEqual([
+      { type: 'record', id: '2', label: 'Second record' },
+    ]);
+    button('Hide chat').click();
+    await settle();
+    expect(dock?.parentElement?.classList.contains('hidden')).toBe(true);
+    button('Open chat').click();
+    await settle();
+    expect(root.querySelector('ptah-space-chat-dock')).toBe(dock);
+  });
+
+  it('routes agent navigation to the frame and acknowledges only the returned path', async () => {
+    const unsubscribe = jest.fn();
+    const onNavigate = jest.fn<
+      ReturnType<NonNullable<SpaceHostPort['onNavigate']>>,
+      Parameters<NonNullable<SpaceHostPort['onNavigate']>>
+    >(() => unsubscribe);
+    Object.assign(port, { onNavigate });
+    await start();
+    const app = frameApp(root);
+    const [[instanceId, navigate]] = onNavigate.mock.calls;
+    expect(instanceId).toBe(OPENED.instanceId);
+    const target = {
+      path: '/records',
+      highlight: [{ type: 'record', id: '1' }],
+    };
+    const response = navigate({
+      ...target,
+      requestId: 'request',
+      spaceInstanceId: instanceId,
+    });
+    const request = app.lastOf('ptah/space/navigate');
+    expect(request?.params).toEqual(target);
+    app.send({
+      jsonrpc: '2.0',
+      id: request?.id,
+      result: { path: '/records', internal: 'app data' },
+    });
+    await expect(response).resolves.toEqual({ result: { path: '/records' } });
+    await settle();
+    expect(root.querySelector('[aria-live="polite"]')?.textContent).toContain(
+      'The agent opened Records',
+    );
+    app.notify('ptah/space/location-changed', {
+      path: '/other',
+      title: 'Other',
+    });
+    await settle();
+    expect(root.querySelector('[aria-live="polite"]')?.textContent).toContain(
+      'The agent opened Records',
+    );
+    app.notify('ptah/space/location-changed', {
+      path: '/records',
+      title: 'Record detail',
+    });
+    await settle();
+    expect(
+      root.querySelector('main [aria-live="polite"]')?.textContent,
+    ).toContain('The agent opened Record detail');
+    button('Dismiss').click();
+    await settle();
+    expect(root.querySelector('[aria-live="polite"]')).toBeNull();
+    fixture.destroy();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds a deep path fallback title and keeps a valid origin when connection lookup fails', async () => {
+    const path = '/' + 'detail/'.repeat(40);
+    port.connection.mockRejectedValue(new Error('unavailable'));
+    port.open.mockResolvedValue({ ...OPENED, path });
+    await start();
+    const snapshot = fixture.componentInstance['snapshot']();
+    expect(snapshot.path).toBe(path);
+    expect(snapshot.title).toHaveLength(200);
+    expect(snapshot.space.origin).toBe('https://example.test');
+    expect(SpaceSharedSnapshotSchema.safeParse(snapshot).success).toBe(true);
+  });
+
+  it('expires navigation notices after five seconds and clears timers on replacement and destroy', async () => {
+    await start();
+    jest.useFakeTimers();
+    try {
+      const view = fixture.componentInstance;
+      view['showNavigationStatus']('First', '/one');
+      jest.advanceTimersByTime(4_000);
+      view['showNavigationStatus']('Second', '/two');
+      jest.advanceTimersByTime(4_999);
+      expect(view['navigationStatus']()).toBe('Second');
+      jest.advanceTimersByTime(1);
+      expect(view['navigationStatus']()).toBe('');
+      view['showNavigationStatus']('Third', '/three');
+      view['dismissNavigationStatus']();
+      expect(view['navigationTimer']).toBeUndefined();
+      view['showNavigationStatus']('Fourth', '/four');
+      fixture.destroy();
+      expect(view['navigationTimer']).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('discloses host changes from main and links to Apps', async () => {

@@ -370,8 +370,8 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     const { checkBeforeDispatch } = config;
     if (
       checkBeforeDispatch &&
-      (session.prepared.seed.profile !== 'pi' ||
-        !this.current(session)?.guardedPrompt)
+      session.prepared.seed.profile === 'pi' &&
+      !this.current(session)?.guardedPrompt
     )
       this.unsupported('guarded dispatch');
     if (
@@ -471,10 +471,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         ? { ...hostConfig, permissionLevel: restored.level }
         : hostConfig;
       prepared = await this.ports.prepare(profileConfig, resumeId);
-      if (
-        checkBeforeDispatch &&
-        (prepared.seed.profile !== 'pi' || isEmptyTurn(input))
-      )
+      if (checkBeforeDispatch && isEmptyTurn(input))
         this.unsupported('guarded dispatch');
       this.checkOpening(opening, generation);
       if (resumeId && !prepared.resume)
@@ -765,8 +762,8 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     const session = this.session(id);
     if (
       checkBeforeDispatch &&
-      (session.prepared.seed.profile !== 'pi' ||
-        !this.current(session)?.guardedPrompt)
+      session.prepared.seed.profile === 'pi' &&
+      !this.current(session)?.guardedPrompt
     )
       this.unsupported('guarded dispatch');
     const input = {
