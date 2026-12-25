@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import {
+  buildResolverHelperEnv,
   createResolverProcessLookup,
   limitConcurrency,
   RESOLVER_HELPER_SOURCE,
@@ -29,6 +31,108 @@ process.on('message', ({ id, host }) => {
   setTimeout(() => process.send({ id, addresses: ['10.0.0.' + n] }), 75);
 });
 `;
+
+/** A helper process whose answers and exit the spec controls. */
+class FakeHelper extends EventEmitter {
+  connected = true;
+  killed = false;
+  readonly channel = null;
+  readonly sent: Array<{ id: number; host: string }> = [];
+
+  constructor(private readonly mode: 'answer' | 'crash' | 'hold') {
+    super();
+  }
+
+  send(
+    message: { id: number; host: string },
+    done?: (error: Error | null) => void,
+  ): boolean {
+    this.sent.push(message);
+    if (this.killed) {
+      return true; // a stopping helper answers nothing
+    }
+    done?.(null);
+    if (this.mode === 'answer') {
+      setImmediate(() => this.answer(this.sent.length - 1));
+    } else if (this.mode === 'crash') {
+      setImmediate(() => this.exit());
+    }
+    return true;
+  }
+
+  answer(index: number): void {
+    this.emit('message', {
+      id: this.sent[index].id,
+      addresses: ['93.184.216.34'],
+    });
+  }
+
+  kill(): boolean {
+    this.killed = true; // the exit event comes later, from exit()
+    return true;
+  }
+
+  unref(): void {
+    // nothing to release
+  }
+
+  exit(): void {
+    this.connected = false;
+    this.emit('exit', 1, null);
+  }
+}
+
+function fakeSpawner(...modes: Array<'answer' | 'crash' | 'hold'>): {
+  spawnHelper: jest.Mock<ChildProcess, []>;
+  helpers: FakeHelper[];
+} {
+  const helpers: FakeHelper[] = [];
+  const spawnHelper = jest.fn((): ChildProcess => {
+    const helper = new FakeHelper(modes[helpers.length] ?? 'answer');
+    helpers.push(helper);
+    return helper as unknown as ChildProcess;
+  });
+  return { spawnHelper, helpers };
+}
+
+describe('buildResolverHelperEnv', () => {
+  const source = {
+    PTAH_TOKEN: 'secret',
+    GITHUB_TOKEN: 'secret',
+    NODE_OPTIONS: '--require /tmp/x.js',
+    PATH: '/usr/bin',
+    HOME: '/home/user',
+    RES_OPTIONS: 'ndots:2',
+    LOCALDOMAIN: 'corp.example',
+    HOSTALIASES: '/etc/host.aliases',
+    SystemRoot: 'C:\\Windows',
+  };
+
+  it('passes only Node mode, the pool size and the resolver variables on Linux', () => {
+    expect(buildResolverHelperEnv('linux', source)).toEqual({
+      ELECTRON_RUN_AS_NODE: '1',
+      UV_THREADPOOL_SIZE: '64',
+      RES_OPTIONS: 'ndots:2',
+      LOCALDOMAIN: 'corp.example',
+      HOSTALIASES: '/etc/host.aliases',
+    });
+  });
+
+  it('adds SystemRoot on Windows and skips empty resolver variables', () => {
+    expect(
+      buildResolverHelperEnv('win32', {
+        ...source,
+        RES_OPTIONS: '',
+        LOCALDOMAIN: undefined,
+        HOSTALIASES: undefined,
+      }),
+    ).toEqual({
+      ELECTRON_RUN_AS_NODE: '1',
+      UV_THREADPOOL_SIZE: '64',
+      SystemRoot: 'C:\\Windows',
+    });
+  });
+});
 
 describe('createResolverProcessLookup', () => {
   const children: ChildProcess[] = [];
@@ -69,7 +173,9 @@ describe('createResolverProcessLookup', () => {
       }
       const started = Date.now();
       const results = await Promise.allSettled(
-        Array.from({ length: 60 }, (_, index) => cached(`h${index}.example`, ALL)),
+        Array.from({ length: 60 }, (_, index) =>
+          cached(`h${index}.example`, ALL),
+        ),
       );
       expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(60);
       expect(Date.now() - started).toBeLessThan(3_000);
@@ -125,6 +231,51 @@ describe('createResolverProcessLookup', () => {
     }
     expect(fallback).toHaveBeenCalledTimes(5);
     expect(spawnHelper).toHaveBeenCalledTimes(3);
+  });
+
+  it('starts the default helper with the minimal environment', async () => {
+    const lookup = createResolverProcessLookup({ idleStopMs: 20 });
+    const addresses = await lookup('localhost', ALL);
+    expect(addresses.length).toBeGreaterThan(0);
+  });
+
+  it('sends a lookup after an idle stop to a new helper, and the late exit fails nothing', async () => {
+    const { spawnHelper, helpers } = fakeSpawner('answer', 'hold');
+    const lookup = createResolverProcessLookup({ spawnHelper, idleStopMs: 10 });
+    await lookup('a.example', ALL);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(helpers[0].killed).toBe(true);
+    expect(helpers[0].connected).toBe(true); // no exit event yet
+    const next = lookup('b.example', ALL);
+    expect(spawnHelper).toHaveBeenCalledTimes(2);
+    helpers[0].exit();
+    await new Promise((resolve) => setImmediate(resolve));
+    helpers[1].answer(0);
+    await expect(next).resolves.toEqual([{ address: '93.184.216.34' }]);
+  });
+
+  it('counts failed starts again after an answer', async () => {
+    const fallback = jest.fn<ReturnType<HostLookup>, Parameters<HostLookup>>(
+      async () => [{ address: '93.184.216.34' }],
+    );
+    const { spawnHelper, helpers } = fakeSpawner(
+      'crash',
+      'crash',
+      'answer',
+      'crash',
+      'crash',
+      'answer',
+    );
+    const lookup = createResolverProcessLookup({ spawnHelper, fallback });
+    await expect(lookup('c1.example', ALL)).rejects.toThrow(/stopped/);
+    await expect(lookup('c2.example', ALL)).rejects.toThrow(/stopped/);
+    await expect(lookup('ok1.example', ALL)).resolves.toHaveLength(1);
+    helpers[2].exit();
+    await expect(lookup('c3.example', ALL)).rejects.toThrow(/stopped/);
+    await expect(lookup('c4.example', ALL)).rejects.toThrow(/stopped/);
+    await expect(lookup('ok2.example', ALL)).resolves.toHaveLength(1);
+    expect(spawnHelper).toHaveBeenCalledTimes(6);
+    expect(fallback).not.toHaveBeenCalled();
   });
 
   it('stops the helper after the idle time', async () => {

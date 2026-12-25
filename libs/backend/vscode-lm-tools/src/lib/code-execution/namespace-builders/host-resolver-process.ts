@@ -16,6 +16,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { promises as dnsPromises } from 'node:dns';
+import { buildSandboxEnv } from '../mcp-core/sandbox-process';
 import type { HostLookup } from './private-network';
 
 type Addresses = ReadonlyArray<{ address: string }>;
@@ -28,6 +29,38 @@ const MAX_OUTSTANDING = 1_024;
 const IDLE_STOP_MS = 60_000;
 /** Starts that end before any answer, after which the helper is not used. */
 const MAX_FAILED_STARTS = 3;
+
+/**
+ * Variables that change how the system resolver (glibc getaddrinfo) answers.
+ * No other variable of Ptah's environment reaches the helper.
+ */
+const RESOLVER_ENV_KEYS: readonly string[] = [
+  'RES_OPTIONS',
+  'LOCALDOMAIN',
+  'HOSTALIASES',
+];
+
+/**
+ * Environment of the helper: the sandbox environment (Node mode, and
+ * SystemRoot on Windows), the size of its thread pool and the resolver
+ * variables. Tokens and NODE_OPTIONS stay out.
+ */
+export function buildResolverHelperEnv(
+  platform: NodeJS.Platform = process.platform,
+  source: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const env: Record<string, string> = {
+    ...buildSandboxEnv(platform, source),
+    UV_THREADPOOL_SIZE: String(HELPER_THREADS),
+  };
+  for (const key of RESOLVER_ENV_KEYS) {
+    const value = source[key];
+    if (typeof value === 'string' && value !== '') {
+      env[key] = value;
+    }
+  }
+  return env;
+}
 
 /** Source of the helper. It answers each `{ id, host }` message once. */
 export const RESOLVER_HELPER_SOURCE = `
@@ -65,15 +98,15 @@ interface HelperAnswer {
 }
 
 function spawnResolverHelper(): ChildProcess {
-  return spawn(process.execPath, ['--no-warnings', '-e', RESOLVER_HELPER_SOURCE], {
-    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: '1',
-      UV_THREADPOOL_SIZE: String(HELPER_THREADS),
+  return spawn(
+    process.execPath,
+    ['--no-warnings', '-e', RESOLVER_HELPER_SOURCE],
+    {
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      env: buildResolverHelperEnv(),
+      windowsHide: true,
     },
-    windowsHide: true,
-  });
+  );
 }
 
 /**
@@ -121,11 +154,19 @@ export function createResolverProcessLookup(
   const spawnHelper = options.spawnHelper ?? spawnResolverHelper;
   const fallback =
     options.fallback ??
-    limitConcurrency((host, lookupOptions) => dnsPromises.lookup(host, lookupOptions), 2, 256);
+    limitConcurrency(
+      (host, lookupOptions) => dnsPromises.lookup(host, lookupOptions),
+      2,
+      256,
+    );
   const idleStopMs = options.idleStopMs ?? IDLE_STOP_MS;
   const pending = new Map<
     number,
-    { resolve: (addresses: Addresses) => void; reject: (error: Error) => void }
+    {
+      readonly child: ChildProcess;
+      readonly resolve: (addresses: Addresses) => void;
+      readonly reject: (error: Error) => void;
+    }
   >();
   const outstanding = new Map<string, Promise<Addresses>>();
   let helper: ChildProcess | undefined;
@@ -134,11 +175,14 @@ export function createResolverProcessLookup(
   let nextId = 0;
   let idleTimer: NodeJS.Timeout | undefined;
 
-  const rejectAll = (reason: string): void => {
-    for (const { reject } of pending.values()) {
-      reject(new Error(reason));
+  /** Fails the open questions of one helper only. */
+  const rejectQuestionsOf = (child: ChildProcess, reason: string): void => {
+    for (const [id, waiter] of pending) {
+      if (waiter.child === child) {
+        pending.delete(id);
+        waiter.reject(new Error(reason));
+      }
     }
-    pending.clear();
   };
 
   const scheduleIdleStop = (): void => {
@@ -147,8 +191,11 @@ export function createResolverProcessLookup(
       return;
     }
     idleTimer = setTimeout(() => {
-      if (pending.size === 0) {
-        helper?.kill();
+      const child = helper;
+      if (pending.size === 0 && child !== undefined) {
+        // Forget it first: a lookup before its exit event starts a new helper.
+        helper = undefined;
+        child.kill();
       }
     }, idleStopMs);
     idleTimer.unref?.();
@@ -163,7 +210,10 @@ export function createResolverProcessLookup(
       return;
     }
     pending.delete(message.id);
-    answered = true;
+    if (waiter.child === helper) {
+      answered = true;
+      failedStarts = 0;
+    }
     if (Array.isArray(message.addresses)) {
       waiter.resolve(
         message.addresses
@@ -196,15 +246,15 @@ export function createResolverProcessLookup(
     helper = child;
     answered = false;
     const stopped = (): void => {
+      // Fail closed: a question without an answer blocks its request.
+      rejectQuestionsOf(child, 'The DNS helper stopped.');
       if (helper !== child) {
-        return;
+        return; // stopped when idle, or replaced
       }
       helper = undefined;
       if (!answered) {
         failedStarts++;
       }
-      // Fail closed: a question without an answer blocks its request.
-      rejectAll('The DNS helper stopped.');
     };
     child.on('message', onMessage);
     child.once('exit', stopped);
@@ -217,7 +267,7 @@ export function createResolverProcessLookup(
   const ask = (child: ChildProcess, host: string): Promise<Addresses> =>
     new Promise<Addresses>((resolve, reject) => {
       const id = ++nextId;
-      pending.set(id, { resolve, reject });
+      pending.set(id, { child, resolve, reject });
       clearTimeout(idleTimer);
       try {
         child.send({ id, host }, (error) => {
