@@ -15,11 +15,13 @@ Steps 3 and 4 cannot be undone. Merge `chore/bump-electron-v2.1.5` after the run
 
 The database upgrades from schema 102 to 104. This is one way. Ptah tries to make a backup first, but the upgrade continues if the backup fails. Copy the Ptah state folder before the upgrade. See the release notes.
 
-Also includes these fixes (#2020):
+Also includes these fixes (#2020, #2021):
 
 - Secret redaction also covers camelCase names and typed assignments.
 - Knowledge library: if extraction did not finish, Ptah asks to prepare the source again, so that only reviewed documents are stored.
 - The New Project decision window keeps the chosen option when the page refreshes.
+- Remote machines: a session no longer waits for new events after a worker restores an older log with the same identity.
+- Task close-out: all linked sessions are saved in the resume list before memory curation starts.
 
 ## Test plan
 

@@ -2,7 +2,7 @@
 
 <!--
 Draft, not published. First check: main c28b156795 and the PR branches. PRs 1985, 2000,
-2015 and 2017 are now in main. PR 1974 and PR 2020 (head 825929c12a) are not merged, and
+2015 and 2017 are now in main. PR 1974, PR 2020 (head 825929c12a) and PR 2021 (head 133d10d58a) are not merged, and
 more fix PRs can follow. Check the lines of the merged PRs again before the last push.
 Check their lines again after the merge. Remove the lines of a PR that does not ship.
 The release workflow writes the Windows notice and the generated PR list.
@@ -58,6 +58,8 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - Secret redaction also covers camelCase names and typed assignments. (#2020)
 - Knowledge library: if extraction did not finish, Ptah asks you to prepare the source again before it stores documents, so that only reviewed documents are stored. (#2020)
 - The New Project decision window keeps the chosen option when the page refreshes. (#2020)
+- Remote machines: a session no longer waits for new events after a worker restores an older log with the same identity. (#2021)
+- Task close-out: all linked sessions are saved in the resume list before memory curation starts. (#2021)
 
 ## Please read
 
