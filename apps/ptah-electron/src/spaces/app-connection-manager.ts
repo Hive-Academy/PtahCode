@@ -1604,7 +1604,13 @@ export class AppConnectionManager {
           ) {
             return;
           }
-          await this.refreshTools(latest, session).catch(() => undefined);
+          // degradation-audit: reported - logged at warn; notification-driven refresh is best-effort and transport errors update session state
+          await this.refreshTools(latest, session).catch(() => {
+            this.deps.logger.warn(
+              '[Spaces] Tool list refresh after notification failed',
+              { connectionId: connection.id },
+            );
+          });
         },
       );
 
@@ -1983,11 +1989,16 @@ export class AppConnectionManager {
       }
       return null;
     } catch (error) {
+      // degradation-audit: reported - upstream tool error logged and surfaced via state.warning while preserving last valid manifest
       const classified = this.classifyError(session, error, false);
       if (classified.kind === 'transport') {
         return error;
       }
       // Upstream tool error: keep last good manifest + warning.
+      this.deps.logger.warn(
+        '[Spaces] Manifest refresh returned upstream tool error',
+        { connectionId: connection.id, spaceId: space.spaceId },
+      );
       state.warning =
         'Manifest could not be updated; showing last valid manifest.';
       return null;
@@ -2360,6 +2371,11 @@ export class AppConnectionManager {
         try {
           await this.ensureDiscovered(connection, session);
         } catch {
+          // degradation-audit: reported - logged at warn; transport state already updated and finally block reschedules polling
+          this.deps.logger.warn(
+            '[Spaces] Manifest poll discovery failed; retry scheduled',
+            { connectionId },
+          );
           return;
         }
         if (
@@ -2430,7 +2446,9 @@ export class AppConnectionManager {
     session.disposingTransport = true;
     try {
       abortController?.abort(new Error('Transport disposed'));
+      // degradation-audit: optional-capability - best-effort transport close during teardown after abort
       await transport?.close().catch(() => undefined);
+      // degradation-audit: optional-capability - best-effort client close during teardown after abort
       await client?.close().catch(() => undefined);
     } finally {
       session.disposingTransport = prevDisposing;

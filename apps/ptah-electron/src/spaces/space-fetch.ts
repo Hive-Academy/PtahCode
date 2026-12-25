@@ -293,6 +293,7 @@ function wrapPostResponseBody(
     },
     async cancel(reason) {
       unlink();
+      // degradation-audit: optional-capability - best-effort upstream reader cancel during stream teardown
       await reader.cancel(reason).catch(() => undefined);
     },
   });
@@ -355,6 +356,7 @@ export function createSpaceFetch(options: SpaceFetchOptions = {}): FetchLike {
     if (REDIRECT_STATUS_CODES.has(response.status)) {
       resolvePostStatus?.(null);
       linked?.unlink();
+      // degradation-audit: reported - best-effort response body cancel before immediately throwing redirect refusal
       await response.body?.cancel().catch(() => undefined);
       throw new TypeError('Redirect not allowed');
     }
