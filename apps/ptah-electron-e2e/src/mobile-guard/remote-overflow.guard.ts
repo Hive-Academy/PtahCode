@@ -30,14 +30,6 @@ type MobileSurfaceId =
  * fails the run so stale entries cannot linger.
  */
 const KNOWN_OVERFLOW: Partial<Record<MobileSurfaceId, string>> = {
-  'chat-session': 'B5',
-  tasks: 'B7',
-  reviews: 'B7',
-  apps: 'B8',
-  bots: 'B8',
-  machines: 'B7',
-  analytics: 'B8',
-  voice: 'B8',
   settings: 'B9',
 };
 
@@ -140,9 +132,14 @@ async function checkSurface(
       });
       return;
     }
-    throw new Error(
-      `remove ${surface} from KNOWN_OVERFLOW (passed overflow checks; was scheduled for ${expectedBatch})`,
-    );
+    // Soft, so that one run names every surface that no longer overflows.
+    expect
+      .soft(
+        failures,
+        `remove ${surface} from KNOWN_OVERFLOW (passed overflow checks; was scheduled for ${expectedBatch})`,
+      )
+      .not.toEqual([]);
+    return;
   }
 
   expect(
@@ -205,6 +202,11 @@ test('remote phone client 390x844 overflow guard across all surfaces', async () 
     await expect(
       page.locator('ptah-chat-view'),
       'chat-session view is not visible',
+    ).toBeVisible();
+    // A session that opens but does not load would measure as an empty chat.
+    await expect(
+      page.locator('ptah-chat-view').getByText('Keyboard navigation works.'),
+      'the seeded transcript did not render',
     ).toBeVisible();
     await checkSurface(page, 'chat-session');
 

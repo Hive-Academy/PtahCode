@@ -423,7 +423,7 @@ import {
              is the back button's place; it stays empty while folders — and
              therefore the tab strip — are showing. -->
         <div
-          class="flex min-w-[13rem] medium:min-w-0 shrink-0 items-center justify-end gap-0.5 no-drag"
+          class="flex min-w-[13rem] medium:min-w-0 shrink-0 items-center justify-end gap-0.5 pr-0.5 no-drag"
           data-testid="titlebar-global-actions"
         >
           <span
@@ -463,7 +463,7 @@ import {
         </div>
       </div>
       }
-      <ptah-notification-announcer />
+      <ptah-notification-announcer class="absolute" />
       <ptah-notification-snackbar
         [panelOpen]="notificationPanelOpen()"
         (openNotifications)="openNotifications()"
@@ -740,6 +740,7 @@ import {
         }
       }
       <ptah-navigation-drawer
+        class="absolute"
         [showSurfaces]="breakpoints.isCompact()"
         (surfaceSelected)="onDrawerSurfaceSelected($event)"
       />

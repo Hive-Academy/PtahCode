@@ -33,6 +33,13 @@ import { GlobalConfigActionsComponent } from '../../molecules/global-config-acti
   changeDetection: ChangeDetectionStrategy.OnPush,
   encapsulation: ViewEncapsulation.None,
   styles: `
+    /* The button recipe sets its height with an id-level selector, so a
+       utility class cannot raise a row to the 48px touch target. */
+    .ptah-more-menu-panel
+      [role='menuitem'][data-ptah-button]:is(.btn, #ptah-button) {
+      min-height: 48px;
+      height: auto;
+    }
     .ptah-more-menu-panel .more-theme-row,
     .ptah-more-menu-panel .more-theme-row .dropdown {
       display: block;
@@ -49,6 +56,12 @@ import { GlobalConfigActionsComponent } from '../../molecules/global-config-acti
       gap: 0.75rem;
       font-size: 0.875rem;
       font-weight: 400;
+    }
+    /* The shared class hides the label below a 700px container. A menu row
+       always needs its text. */
+    .ptah-more-menu-panel .more-theme-row .icon-btn-label {
+      display: inline;
+      font-size: 0.875rem;
     }
   `,
   template: `
