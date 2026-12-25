@@ -566,4 +566,4 @@ jobs:
       - name: vscode-lm-tools browser real specs
         env:
           PTAH_REAL_CHROME: '1'
-        run: node_modules/.bin/nx test @ptah-extension/vscode-lm-tools --testPathPatterns='(host-resolver-process|browser-connection-proxy)\.real' --passWithNoTests=false
+        run: node_modules/.bin/nx test @ptah-extension/vscode-lm-tools --testPathPatterns='(host-resolver-process|browser-connection-proxy|browser-request-guard)\.real' --passWithNoTests=false

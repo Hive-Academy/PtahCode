@@ -872,8 +872,14 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       const fetchOrder = cdp.Fetch.enable.mock.invocationCallOrder;
       const resumeOrder =
         cdp.Runtime.runIfWaitingForDebugger.mock.invocationCallOrder;
-      expect(cdp.Fetch.enable).toHaveBeenCalledWith(
-        cdp.Fetch.enable.mock.calls[0][0],
+      // The page session pauses the requests of a worker, so only the frame
+      // session needs its own Fetch domain.
+      expect(cdp.Fetch.enable).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'worker-1',
+      );
+      expect(cdp.Target.setAutoAttach).toHaveBeenCalledWith(
+        expect.objectContaining({ waitForDebuggerOnStart: true }),
         'worker-1',
       );
       expect(cdp.Runtime.runIfWaitingForDebugger).toHaveBeenCalledWith(
@@ -884,7 +890,6 @@ describe('ChromeLauncherBrowserCapabilities', () => {
         {},
         'frame-1',
       );
-      expect(fetchOrder[fetchOrder.length - 2]).toBeLessThan(resumeOrder[0]);
       expect(fetchOrder[fetchOrder.length - 1]).toBeLessThan(resumeOrder[1]);
       expect(cdp.Target.closeTarget).not.toHaveBeenCalled();
     });
