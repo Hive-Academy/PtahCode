@@ -66,6 +66,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import {
   AppStateManager,
+  AuthStateService,
   type ConfigurationSurfaceId,
   ElectronLayoutService,
   LAYOUT_BREAKPOINT_QUERIES,
@@ -76,6 +77,7 @@ import {
   VSCodeService,
   type ViewType,
 } from '@ptah-extension/core';
+import { TabManagerService } from '@ptah-extension/chat-state';
 import { MachinesStore } from '@ptah-extension/machines-ui/services';
 import { MODEL_REFRESH_CONTROL } from '@ptah-extension/chat-state';
 import { NotificationSoundService } from '@ptah-extension/notification-center';
@@ -142,9 +144,7 @@ function createFakeMatchMedia(initialCompact: boolean) {
   return {
     matchMedia,
     setBreakpoint: (bp: 'compact' | 'medium' | 'expanded') => {
-      lists
-        .get(LAYOUT_BREAKPOINT_QUERIES.compact)
-        ?.dispatch(bp === 'compact');
+      lists.get(LAYOUT_BREAKPOINT_QUERIES.compact)?.dispatch(bp === 'compact');
       lists.get(LAYOUT_BREAKPOINT_QUERIES.medium)?.dispatch(bp === 'medium');
       lists
         .get(LAYOUT_BREAKPOINT_QUERIES.expanded)
@@ -171,6 +171,10 @@ describe('ElectronShellComponent compact branch & state split', () => {
     workspaceFolders: signal([{ path: '/ws/one', name: 'one' }]),
     activeWorkspaceIndex: signal(0),
     activeWorkspace: signal({ path: '/ws/one', name: 'one' }),
+    workspaceSwitchError: signal<string | null>(null),
+    clearWorkspaceSwitchError: jest.fn(() =>
+      layoutStub.workspaceSwitchError.set(null),
+    ),
     workspaceSidebarVisible: signal(true),
     workspaceSidebarWidth: signal(240),
     editorPanelVisible: signal(true),
@@ -205,6 +209,17 @@ describe('ElectronShellComponent compact branch & state split', () => {
     navigateToSurface: jest.fn().mockResolvedValue('navigated'),
   };
 
+  const activeTabSig = signal<{
+    id: string;
+    title: string;
+    providerId?: string;
+  } | null>({
+    id: 'tab-1',
+    title: 'Fix login bug',
+    providerId: 'claude-cli',
+  });
+  const activeProviderSig = signal<string>('anthropic');
+
   const gitWindowSyncStub = {
     detached: signal(false),
     error: signal<string | null>(null),
@@ -213,12 +228,13 @@ describe('ElectronShellComponent compact branch & state split', () => {
     detach: jest.fn(),
   };
 
-  async function mount(initialCompact: boolean) {
+  async function mount(initialCompact: boolean, beforeCreate?: () => void) {
     appShellCreateCount = 0;
     fakeMedia = createFakeMatchMedia(initialCompact);
     const win = window as unknown as { matchMedia?: typeof window.matchMedia };
     prevMatchMedia = win.matchMedia;
-    win.matchMedia = fakeMedia.matchMedia as unknown as typeof window.matchMedia;
+    win.matchMedia =
+      fakeMedia.matchMedia as unknown as typeof window.matchMedia;
 
     await TestBed.configureTestingModule({
       imports: [ElectronShellComponent],
@@ -237,7 +253,10 @@ describe('ElectronShellComponent compact branch & state split', () => {
         { provide: ElectronLayoutService, useValue: layoutStub },
         { provide: AppStateManager, useValue: appStateStub },
         { provide: SurfaceRouterService, useValue: surfaceRouterStub },
-        { provide: MachinesStore, useValue: { pendingApprovalCount: signal(0) } },
+        {
+          provide: MachinesStore,
+          useValue: { pendingApprovalCount: signal(0) },
+        },
         { provide: GitWindowSync, useValue: gitWindowSyncStub },
         {
           provide: VSCodeService,
@@ -263,6 +282,7 @@ describe('ElectronShellComponent compact branch & state split', () => {
       })
       .compileComponents();
 
+    beforeCreate?.();
     fixture = TestBed.createComponent(ElectronShellComponent);
     fixture.detectChanges();
   }
@@ -278,6 +298,14 @@ describe('ElectronShellComponent compact branch & state split', () => {
     layoutStub.setEditorPanelVisible.mockReset();
     layoutStub.toggleEditorPanel.mockReset();
     layoutStub.persistLayout.mockReset();
+    layoutStub.workspaceSwitchError.set(null);
+    layoutStub.clearWorkspaceSwitchError.mockClear();
+    activeTabSig.set({
+      id: 'tab-1',
+      title: 'Fix login bug',
+      providerId: 'claude-cli',
+    });
+    activeProviderSig.set('anthropic');
     setStateSpy.mockReset();
     appStateStub.currentView.set('chat');
     appStateStub.openConfigurationSurface.set(null);
@@ -291,7 +319,9 @@ describe('ElectronShellComponent compact branch & state split', () => {
   it('renders compact top bar and hides tab strip, logo, vertical tabs, and inline workspace sidebar in compact', async () => {
     await mount(true);
 
-    expect(el().querySelector('[data-testid="compact-top-bar"]')).not.toBeNull();
+    expect(
+      el().querySelector('[data-testid="compact-top-bar"]'),
+    ).not.toBeNull();
     expect(el().querySelector('[role="tablist"].electron-tabs')).toBeNull();
     expect(el().querySelector('img[alt="PtahCode"]')).toBeNull();
     expect(el().querySelectorAll('ptah-sidebar-tab')).toHaveLength(0);
@@ -362,7 +392,9 @@ describe('ElectronShellComponent compact branch & state split', () => {
 
     // Open navigation drawer via compact menu button
     el()
-      .querySelector<HTMLButtonElement>('[data-testid="compact-nav-menu-button"]')
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="compact-nav-menu-button"]',
+      )
       ?.click();
     fixture.detectChanges();
     expect(navDrawer.isOpen()).toBe(true);
@@ -377,7 +409,9 @@ describe('ElectronShellComponent compact branch & state split', () => {
 
     // Open More -> Git in compact
     el()
-      .querySelector<HTMLButtonElement>('[data-testid="compact-more-menu-button"]')
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="compact-more-menu-button"]',
+      )
       ?.click();
     fixture.detectChanges();
     const gitBtn = document.querySelector<HTMLButtonElement>(
@@ -422,7 +456,9 @@ describe('ElectronShellComponent compact branch & state split', () => {
     await mount(true);
 
     el()
-      .querySelector<HTMLButtonElement>('[data-testid="compact-more-menu-button"]')
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="compact-more-menu-button"]',
+      )
       ?.click();
     fixture.detectChanges();
     document
@@ -515,13 +551,17 @@ describe('ElectronShellComponent compact branch & state split', () => {
     const navDrawer = TestBed.inject(NavigationDrawerService);
 
     el()
-      .querySelector<HTMLButtonElement>('[data-testid="compact-nav-menu-button"]')
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="compact-nav-menu-button"]',
+      )
       ?.click();
     fixture.detectChanges();
     expect(navDrawer.isOpen()).toBe(true);
 
     el()
-      .querySelector<HTMLButtonElement>('[data-testid="compact-more-menu-button"]')
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="compact-more-menu-button"]',
+      )
       ?.click();
     fixture.detectChanges();
     document
@@ -552,7 +592,9 @@ describe('ElectronShellComponent compact branch & state split', () => {
 
     // Also verify Git sheet closes on compact -> medium
     el()
-      .querySelector<HTMLButtonElement>('[data-testid="compact-more-menu-button"]')
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="compact-more-menu-button"]',
+      )
       ?.click();
     fixture.detectChanges();
     document
@@ -576,5 +618,77 @@ describe('ElectronShellComponent compact branch & state split', () => {
     expect(navDrawer.isOpen()).toBe(false);
     expect(el().querySelector('[data-testid="compact-git-sheet"]')).toBeNull();
     expect(openerFocusSpy).not.toHaveBeenCalled();
+  });
+
+  it('derives the phone top bar title and subtitle from the active session title, workspace, and provider', async () => {
+    const providerSig = signal<string | null>('anthropic');
+    await mount(true, () => {
+      const tabManager = TestBed.inject(TabManagerService);
+      const authState = TestBed.inject(AuthStateService);
+      Object.defineProperty(tabManager, 'activeTab', {
+        value: activeTabSig,
+        configurable: true,
+      });
+      Object.defineProperty(authState, 'activeProviderId', {
+        value: providerSig,
+        configurable: true,
+      });
+    });
+
+    const titleBtn = el().querySelector<HTMLButtonElement>(
+      '[data-testid="compact-top-bar-title-button"]',
+    );
+    expect(titleBtn?.textContent).toContain('Fix login bug');
+    expect(titleBtn?.textContent).toContain('one - Claude (subscription)');
+    expect(titleBtn?.getAttribute('aria-label')).toBe(
+      'Fix login bug, one - Claude (subscription)',
+    );
+
+    // Falls back to AuthStateService activeProviderId when tab.providerId is absent
+    activeTabSig.set({ id: 'tab-2', title: 'Investigate build' });
+    fixture.detectChanges();
+    expect(titleBtn?.textContent).toContain('Investigate build');
+    expect(titleBtn?.textContent).toContain('one - Claude (API)');
+
+    // Falls back to 'Chat' when no active tab is present
+    activeTabSig.set(null);
+    fixture.detectChanges();
+    expect(titleBtn?.textContent).toContain('Chat');
+    expect(titleBtn?.textContent).toContain('one - Claude (API)');
+  });
+
+  it('displays and dismisses a refused remote workspace switch banner without changing workspace', async () => {
+    await mount(true);
+
+    expect(
+      el().querySelector('[data-testid="workspace-switch-error"]'),
+    ).toBeNull();
+
+    layoutStub.workspaceSwitchError.set(
+      'This workspace is unavailable remotely.',
+    );
+    fixture.detectChanges();
+
+    const alert = el().querySelector<HTMLElement>(
+      '[data-testid="workspace-switch-error"]',
+    );
+    expect(alert).not.toBeNull();
+    expect(alert?.getAttribute('role')).toBe('alert');
+    expect(alert?.textContent).toContain(
+      'This workspace is unavailable remotely.',
+    );
+
+    const dismiss = el().querySelector<HTMLButtonElement>(
+      '[data-testid="workspace-switch-error-dismiss"]',
+    );
+    expect(dismiss?.className).toContain('compact:!min-h-[44px]');
+    expect(dismiss?.className).toContain('compact:!min-w-[44px]');
+    dismiss?.click();
+    fixture.detectChanges();
+
+    expect(layoutStub.clearWorkspaceSwitchError).toHaveBeenCalled();
+    expect(
+      el().querySelector('[data-testid="workspace-switch-error"]'),
+    ).toBeNull();
   });
 });

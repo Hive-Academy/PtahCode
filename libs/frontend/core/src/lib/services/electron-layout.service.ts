@@ -133,6 +133,8 @@ export class ElectronLayoutService implements MessageHandler {
   private readonly _workspaceResolved = signal(!this.vscodeService.isElectron);
   /** True from an optimistic folder selection until its backend switch settles. */
   private readonly _workspaceSwitchPending = signal(false);
+  /** Refusal or failure message from the last workspace switch attempt, cleared on next switch or dismiss. */
+  private readonly _workspaceSwitchError = signal<string | null>(null);
   /**
    * True while a backend sync runs. Kept apart from `_workspaceResolved` so an
    * external WORKSPACE_CHANGED sync never unmounts the shell content.
@@ -202,6 +204,11 @@ export class ElectronLayoutService implements MessageHandler {
   readonly workspaceSwitchPending = computed(
     () => this._workspaceSwitchPending() || this._syncInFlight(),
   );
+  readonly workspaceSwitchError = this._workspaceSwitchError.asReadonly();
+
+  clearWorkspaceSwitchError(): void {
+    this._workspaceSwitchError.set(null);
+  }
 
   /**
    * The workspace name to show while {@link workspaceResolved} is false.
@@ -957,6 +964,7 @@ export class ElectronLayoutService implements MessageHandler {
     const folders = this._workspaceFolders();
     if (!Number.isInteger(index) || index < 0 || index >= folders.length)
       return;
+    this._workspaceSwitchError.set(null);
     if (
       this._activeWorkspaceIndex() === index &&
       this.vscodeService.config().workspaceRoot === folders[index].path
@@ -1026,16 +1034,25 @@ export class ElectronLayoutService implements MessageHandler {
             result,
           );
           this._pendingOriginRef.current = null;
+          this._workspaceSwitchError.set(
+            this.extractWorkspaceSwitchError(result),
+          );
           // A transport error does not say whether the host switched.
           if (!result.isSuccess()) this.switchBase.certain = false;
           await this.restoreHostFolder(scheduled, currentSwitchId);
           return;
         }
+        this._workspaceSwitchError.set(null);
         this.coordinateWorkspaceSwitch(newPath, this.switchBaseIndex());
       } catch (error) {
         if (this._switchId === currentSwitchId) {
           console.error('[ElectronLayout] Failed to switch workspace:', error);
           this._pendingOriginRef.current = null;
+          this._workspaceSwitchError.set(
+            error instanceof Error && error.message.trim()
+              ? error.message.trim()
+              : 'Could not switch workspace.',
+          );
           this.switchBase.certain = false;
           await this.restoreHostFolder(scheduled, currentSwitchId);
         }
@@ -1045,6 +1062,24 @@ export class ElectronLayoutService implements MessageHandler {
           this._workspaceSwitchPending.set(false);
       }
     }, SWITCH_DEBOUNCE_MS);
+  }
+
+  private extractWorkspaceSwitchError(result: {
+    readonly error?: unknown;
+    readonly data?: unknown;
+  }): string {
+    const resultError =
+      typeof result.error === 'string' ? result.error.trim() : '';
+    if (resultError) return resultError;
+    const data = result.data;
+    const dataError =
+      data &&
+      typeof data === 'object' &&
+      'error' in data &&
+      typeof (data as { error?: unknown }).error === 'string'
+        ? (data as { error: string }).error.trim()
+        : '';
+    return dataError || 'Could not switch workspace.';
   }
 
   private switchBaseIndex(): number {

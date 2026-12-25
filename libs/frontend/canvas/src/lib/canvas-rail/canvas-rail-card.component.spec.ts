@@ -2215,4 +2215,22 @@ describe('CanvasRailCardComponent', () => {
     expect(select.nextElementSibling).toBe(cell);
     expect(trigger(host).classList).toContain('h-14');
   });
+
+  it('keeps row actions visible (not hover-only) and enforces 44px compact targets', () => {
+    const source = readFileSync(
+      join(__dirname, 'canvas-rail-card.component.ts'),
+      'utf8',
+    );
+    expect(source).not.toContain('opacity-0');
+    expect(source).toContain('compact:w-11');
+    expect(source).toContain('compact:h-11');
+    expect(source).toContain('min-width: 44px;');
+    expect(source).toContain('min-height: 44px;');
+    expect(source).toMatch(
+      /:host ::ng-deep ptah-compact-rail-card \.rc-action[\s\S]*?min-width:\s*44px;[\s\S]*?min-height:\s*44px;/,
+    );
+    expect(source).toContain(
+      "[placement]=\"breakpoints?.isCompact() ? 'bottom-end' : 'right-start'\"",
+    );
+  });
 });
