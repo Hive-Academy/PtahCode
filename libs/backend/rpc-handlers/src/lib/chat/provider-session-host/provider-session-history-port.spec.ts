@@ -85,6 +85,7 @@ describe('provider-session history port', () => {
     row.providerSessionExecution.providerId = 'ptah-pi';
     row.providerSessionExecution.providerSession.profile = 'pi';
     Object.assign(row.providerSessionThread, { piCwd: '/child' });
+    Object.assign(row, { questionCards: 'page' });
     const port = {
       fork: jest.fn().mockReturnValue({ nativeId: 'fork', discard: jest.fn() }),
       rewind: jest.fn().mockReturnValue({}),
@@ -101,7 +102,9 @@ describe('provider-session history port', () => {
       { updateProviderSessionExecution },
       { sessionId: id } as Parameters<typeof actions.fork>[1],
     );
-    const [, identity, thread] = updateProviderSessionExecution.mock.calls[0];
+    const [, identity, thread, , questionCards] =
+      updateProviderSessionExecution.mock.calls[0];
+    expect(questionCards).toBe('page');
     expect(identity()).toMatchObject({
       sessionId: newSessionId,
       workspaceId: row.workspaceId,

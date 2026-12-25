@@ -63,9 +63,13 @@ describe('SessionMetadataStore.updateProviderSessionExecution', () => {
       () => execution(),
       () => ({ nativeSessionId: 'agy-session-1', processGeneration: 1 }),
       'My agy chat',
+      'page',
     );
+    // A later save of the same chat keeps the stored mode.
+    await unit.updateProviderSessionExecution(SESSION, () => execution());
 
     const row = await unit.get(SESSION);
+    expect(row?.questionCards).toBe('page');
     expect(row?.providerSessionExecution).toEqual({
       ...execution(),
       workspaceId: key(WORKSPACE),

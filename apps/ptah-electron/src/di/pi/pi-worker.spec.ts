@@ -8,7 +8,9 @@ import type { PiProviderSessionOpenRequest } from '@ptah-extension/provider-sess
 import { piAgentTool } from './pi-subagent';
 import { PiChatRuntime, type PiJournalPort } from './pi-runtime';
 import type { UtilityProcess } from 'electron';
+import { NativeWindowsJobAssigner } from '@ptah-extension/windows-job-native';
 import { piProcessFactory } from './pi-isolation';
+import { createPiWorkerJobs } from './pi-worker-job';
 import { PiHistory } from './pi-history';
 import { fork, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -48,6 +50,10 @@ type Message<T extends PiWorkerMessage['type']> = Extract<
   { type: T }
 >;
 const entry = join(__dirname, 'pi-worker.ts');
+const windowsJobBinary = join(
+  __dirname,
+  '../../../../../libs/backend/windows-job-native/build/Release/windows_job.node',
+);
 const loaderEnv = {
   TS_NODE_SKIP_PROJECT: '1',
   TS_NODE_COMPILER_OPTIONS: JSON.stringify({
@@ -225,15 +231,23 @@ function harness(
     ? mkdtempSync(join(tmpdir(), 'pi-harness-'))
     : undefined;
   let launched = bundle ? undefined : launch();
+  const jobWarnings: string[] = [];
   if (bundle) writeFileSync(join(bundle, 'pi-worker.mjs'), '');
   const worker =
     bundle &&
-    piProcessFactory(bundle, {
-      fork: (_path, _args, opts) => {
-        launched = launch(opts?.env as NodeJS.ProcessEnv);
-        return launched.child as unknown as UtilityProcess;
+    piProcessFactory(
+      bundle,
+      {
+        fork: (_path, _args, opts) => {
+          launched = launch(opts?.env as NodeJS.ProcessEnv);
+          return launched.child as unknown as UtilityProcess;
+        },
       },
-    })();
+      createPiWorkerJobs(
+        new NativeWindowsJobAssigner(() => require(windowsJobBinary)),
+        (message) => jobWarnings.push(message),
+      ),
+    )();
   if (!launched) throw Error('Worker did not launch');
   const { child, scratch, userHome, project, forbidden, errors, mark, check } =
     launched;
@@ -391,6 +405,7 @@ function harness(
     crash: async () => {
       child.kill('SIGKILL');
       if (worker) await worker.exited;
+      expect(jobWarnings).toEqual([]);
     },
     simulateWindowsExit: () => child.send('simulate-windows-exit'),
     /** Answer each finished tool with this text. */
@@ -1622,7 +1637,11 @@ async function startCrashDiagnostics(project: string) {
     'refused',
     'timeout',
     'transport failure',
-    'crash',
+    // The Windows job module is built for x64 only, so other Windows hosts skip
+    // this case. On x64 it always runs and fails when the module is missing.
+    ...(process.platform === 'win32' && process.arch !== 'x64'
+      ? []
+      : (['crash'] as const)),
   ] as const)(
     'stops a running command and its children after %s',
     async (type) => {

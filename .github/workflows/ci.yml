@@ -552,6 +552,11 @@ jobs:
 
       # Pi chat: real worker, real shell and real files on each system. A Pi
       # tool must work the same everywhere. The main job covers Linux.
+      # The install skips scripts, so the Pi crash spec needs this build.
+      - name: Build the Windows job module
+        if: matrix.os == 'windows-latest'
+        run: node node_modules/node-gyp/bin/node-gyp.js rebuild --directory libs/backend/windows-job-native --arch=x64
+
       - name: ptah-electron Pi specs
         if: matrix.os != 'ubuntu-latest'
         env:

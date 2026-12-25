@@ -23,6 +23,7 @@ import type {
   FlatStreamEventUnion,
   McpToolProfile,
   PermissionChangeSource,
+  ChatQuestionCards,
   PermissionLevel,
   PermissionPromptCancelledPayload,
   ProviderInfo,
@@ -157,6 +158,7 @@ export interface ProviderSessionChatIdentityPort {
     sessionId: SessionId,
     binding: ProviderSessionChatBinding,
     title?: string,
+    questionCards?: ChatQuestionCards,
   ): Promise<void>;
 }
 

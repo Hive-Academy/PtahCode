@@ -163,6 +163,7 @@ export {
 } from './lib/message-transform/message-transform-helpers';
 export * from './lib/types/sdk-types/claude-sdk.types';
 export { SdkPermissionHandler } from './lib/sdk-permission-handler';
+export { PAGE_QUESTION_DENY_MESSAGE } from './lib/permission/page-question-policy';
 export type {
   PermissionPromptLifecycleEvent,
   PermissionPromptLifecycleListener,

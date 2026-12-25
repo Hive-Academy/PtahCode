@@ -2142,6 +2142,7 @@ export class SessionMetadataStore {
     ) => ProviderSessionExecution,
     thread?: ProviderSessionThreadRecordUpdater,
     title?: string,
+    questionCards?: ChatQuestionCards,
   ): Promise<void> {
     let kind: SessionMetadataChangeKind = 'created';
     let workspaceId = '';
@@ -2280,6 +2281,7 @@ export class SessionMetadataStore {
         ...(threadRecord?.success
           ? { providerSessionThread: threadRecord.data }
           : {}),
+        ...(questionCards === 'page' ? { questionCards } : {}),
         createdAt: existing?.createdAt ?? now,
         lastActiveAt: now,
         totalCost: existing?.totalCost ?? null,

@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { createPiBranches } from './pi-branch';
 import { registerPiChildConsent } from './pi-child-consent-registration';
 import {
+  PAGE_QUESTION_DENY_MESSAGE,
   SDK_TOKENS,
   ProviderSessionChatAdapterError,
   type PluginLoaderService,
@@ -28,6 +29,7 @@ import {
   PLATFORM_TOKENS,
   scheduleWindowsOrphanCleanup,
   type IMcpGateway,
+  type IWindowsJobAssigner,
   type IWorkspaceProvider,
   type OrphanCleanupDependencies,
   type PtahFileSettingsManager,
@@ -88,6 +90,7 @@ import {
   turnText,
   type PiPreservedWindowsWorker,
 } from './pi-isolation';
+import { createPiWorkerJobs } from './pi-worker-job';
 import {
   ownerMatches,
   safeShellErrorTag,
@@ -143,6 +146,8 @@ type Services = Pick<
   discoverAgents?: PiRuntimePorts['discoverAgents'];
   askQuestion: SdkPermissionHandler['askPiQuestion'];
   askPlan: SdkPermissionHandler['askPiPlan'];
+  /** The chat asks on the project page, not with question cards. */
+  asksOnPage(sessionId: SessionId): boolean;
   /** The limit of a child session, registered under one of these ids. */
   childPolicy(ids: readonly string[]): UnattendedSessionPolicy | undefined;
   /** Change the mode of one chat and show it on that chat's mode chip. */
@@ -407,6 +412,7 @@ export function createPiComposition(options: {
   function sweepPreservedWindowsWorkers(chat: Chat): Promise<void> | undefined {
     const workers = chat.preservedWindowsWorkers.splice(0);
     if (!workers.length) return undefined;
+    for (const worker of workers) worker.job?.close();
     const batch = Symbol('preserved-windows-sweep');
     const maxExitedAt = workers.reduce(
       (max, worker) => Math.max(max, worker.exitedAt),
@@ -914,6 +920,8 @@ export function createPiComposition(options: {
         },
         async askQuestion(input, signal) {
           const sessionId = SessionId.safeParse(id);
+          if (sessionId && services.asksOnPage(sessionId))
+            throw new PiGateRefusal('failed', PAGE_QUESTION_DENY_MESSAGE);
           const tab = sessionId && currentTab?.(sessionId);
           if (!sessionId || !tab || !TabId.validate(tab) || !op.waitForUser)
             throw new PiGateRefusal(
@@ -1661,6 +1669,15 @@ export function createElectronPiRuntime(
   >(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
   const settings = piSettings(fileSettings);
   const logger = container.resolve<Logger>(TOKENS.LOGGER);
+  const assignJob = createPiWorkerJobs(
+    {
+      assignToNewJob: (pid) =>
+        container
+          .resolve<IWindowsJobAssigner>(PLATFORM_TOKENS.WINDOWS_JOB_ASSIGNER)
+          .assignToNewJob(pid),
+    },
+    (message) => logger.warn(message),
+  );
   // Resolved on use, so the registration order does not matter here.
   const childPolicies = () =>
     container.isRegistered(
@@ -1732,7 +1749,11 @@ export function createElectronPiRuntime(
           PLATFORM_TOKENS.SECRET_STORAGE,
         ),
         roots: () => workspace.getWorkspaceFolders(),
-        spawn: piProcessFactory(electron.bundleDir, electron.utilityProcess),
+        spawn: piProcessFactory(
+          electron.bundleDir,
+          electron.utilityProcess,
+          assignJob,
+        ),
         get manager() {
           return container.resolve<AgentProcessManager>(
             TOKENS.AGENT_PROCESS_MANAGER,
@@ -1753,6 +1774,12 @@ export function createElectronPiRuntime(
           container
             .resolve<CodeExecutionMCP>(TOKENS.CODE_EXECUTION_MCP)
             .createNativeToolBridge(current),
+        asksOnPage: (sessionId) =>
+          container
+            .resolve<ProviderSessionChatAdapter | null>(
+              SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER,
+            )
+            ?.asksOnPage(sessionId) === true,
         askQuestion: (...args) =>
           container
             .resolve<SdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER)

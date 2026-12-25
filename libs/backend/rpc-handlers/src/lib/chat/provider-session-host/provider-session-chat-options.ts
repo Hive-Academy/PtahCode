@@ -37,6 +37,8 @@ const supportedKeys = new Set<string>([
   'mcpServerRunning',
   'mcpServersOverride',
   'mcpToolProfile',
+  // Pi refuses its question tool in `page` mode; other profiles have no such tool.
+  'questionCards',
   // Capability policy lineage.
   'pluginConfigAncestorRoots',
 ]);
@@ -50,8 +52,6 @@ const supportedKeys = new Set<string>([
  */
 const strippedKeys = new Set<string>([
   'sessionRole',
-  // AskUserQuestion is a Claude tool; other runtimes have no tool to remove.
-  'questionCards',
   'workflowsDisabled',
   'includePartialMessages',
   'thinking',
