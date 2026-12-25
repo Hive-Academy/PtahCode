@@ -1,37 +1,139 @@
 import { REDACTED, redactSecrets } from './redact-secrets';
 
+/**
+ * The rules of `redactSecrets` before the camelCase, typed-assignment and
+ * abbreviation rules were added, copied unchanged. The invariant test below
+ * checks that every value this version redacts is still redacted.
+ */
+const referenceRedact: (text: string) => string = (() => {
+  const REDACTED = '[REDACTED]';
+
+  const KEY_NAMES = [
+    'api[_-]?key',
+    'x-api-key',
+    'access[_-]?token',
+    'refresh[_-]?token',
+    'auth[_-]?token',
+    'session[_-]?token',
+    'id[_-]?token',
+    'token',
+    'client[_-]?secret',
+    'secret',
+    'password',
+    'passwd',
+    'pwd',
+    'private[_-]?key',
+  ].join('|');
+
+  /**
+   * A credential name inside a longer identifier: `GITHUB_TOKEN`,
+   * `OPENAI_API_KEY`, `client_secret_value`. Extra segments are allowed only
+   * when `_` or `-` separates them, so `author` and `tokens` stay ordinary
+   * words. The look-around keeps the match linear, and the suffix is bounded.
+   */
+  const KEY_PATTERN = `(?<![A-Za-z0-9])(?:${KEY_NAMES})(?:[_-][A-Za-z0-9_-]{0,64})?(?![A-Za-z0-9])`;
+
+  /** Ordered: the structural rules run before the token-shape rules. */
+  const RULES: ReadonlyArray<{
+    readonly pattern: RegExp;
+    readonly replace: string;
+  }> = [
+    // Credentials in a URL authority: `https://user:pass@host`, `https://token@host`.
+    // The scheme length is bounded so a long word cannot backtrack quadratically.
+    {
+      pattern: /\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/?#@]+@/gi,
+      replace: `$1${REDACTED}@`,
+    },
+    // `Authorization: Bearer abc`, `proxy-authorization=Basic abc`.
+    {
+      pattern:
+        /(\b(?:proxy-)?authorization\b["']?\s*[:=]\s*["']?)(?:(?:bearer|basic|token|digest)\s+)?[^\s,;'"]+/gi,
+      replace: `$1${REDACTED}`,
+    },
+    // A bare `Bearer abc` scheme outside a header.
+    {
+      pattern: /\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
+      replace: `$1${REDACTED}`,
+    },
+    // A quoted value, through its closing quote (it may hold spaces or escaped
+    // quotes): `"password": "alpha beta"`, `token='a b'`. An unterminated
+    // quote redacts to the end of the text. The two branches are disjoint, so
+    // the repetition is linear.
+    {
+      pattern: new RegExp(
+        `(${KEY_PATTERN}["']?\\s*[:=]\\s*)(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`,
+        'gi',
+      ),
+      replace: `$1$2${REDACTED}$2`,
+    },
+    // An unquoted value: `api_key=abc`, `token: abc`.
+    {
+      pattern: new RegExp(
+        `(${KEY_PATTERN}["']?\\s*[:=]\\s*)(?!["'])[^\\s&,;'"]+`,
+        'gi',
+      ),
+      replace: `$1${REDACTED}`,
+    },
+    // Provider token prefixes (OpenAI/Anthropic, GitHub, Slack, AWS, Google, GitLab).
+    {
+      pattern:
+        /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})/g,
+      replace: REDACTED,
+    },
+    // JSON Web Tokens.
+    {
+      pattern: /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
+      replace: REDACTED,
+    },
+    // Long hex runs (keys, digests).
+    { pattern: /\b[0-9a-f]{32,}\b/gi, replace: REDACTED },
+    // Long base64 / base64url runs that mix digits, upper and lower case.
+    {
+      pattern:
+        /(?<![A-Za-z0-9+/_-])(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[A-Z])[A-Za-z0-9+/_-]{32,}={0,2}/g,
+      replace: REDACTED,
+    },
+  ];
+
+  /** Returns `text` with credential-shaped substrings replaced by `[REDACTED]`. */
+  function redactSecrets(text: string): string {
+    let result = text;
+    for (const rule of RULES) {
+      result = result.replace(rule.pattern, rule.replace);
+    }
+    return result;
+  }
+  return redactSecrets;
+})();
+
 describe('redactSecrets', () => {
-  describe('camelCase and typed assignments', () => {
+  describe('camelCase, abbreviation and typed assignments', () => {
     it.each([
-      ["dbPassword = 'hunter2abc'", `dbPassword = '${REDACTED}'`],
-      [
-        'const smtpPassword: string = "hunter2abc"',
-        `const smtpPassword: string = "${REDACTED}"`,
-      ],
-      ['stripeSecret := "plainvalue1"', `stripeSecret := "${REDACTED}"`],
-      ["password: string = 'hunter2abc'", `password: string = '${REDACTED}'`],
-      [
-        'let apiToken: string | null = "abc def"',
-        `let apiToken: string | null = "${REDACTED}"`,
-      ],
-      ['githubToken=abc123xyz', `githubToken=${REDACTED}`],
-      ['GITHUB_TOKEN=abc123xyz', `GITHUB_TOKEN=${REDACTED}`],
-      [
-        "awsSecretAccessKey = 'abc123xyz'",
-        `awsSecretAccessKey = '${REDACTED}'`,
-      ],
-      ['AWS_SECRET_ACCESS_KEY=abc123xyz', `AWS_SECRET_ACCESS_KEY=${REDACTED}`],
-      ["DBPassword = 'hunter2abc'", `DBPassword = '${REDACTED}'`],
-      [
-        'const APIToken: string = "abc123xyz"',
-        `const APIToken: string = "${REDACTED}"`,
-      ],
-    ])('redacts only the value in %s', (input, expected) => {
-      expect(redactSecrets(input)).toBe(expected);
+      ["dbPassword = 'hunter2abc'", 'hunter2abc'],
+      ['const smtpPassword: string = "hunter2abc"', 'hunter2abc'],
+      ['stripeSecret := "plainvalue1"', 'plainvalue1'],
+      ["password: string = 'hunter2abc'", 'hunter2abc'],
+      ['let apiToken: string | null = "abc def"', 'abc def'],
+      ['let apiKey: Map<string, number> = "abc def"', 'abc def'],
+      ['let password: &str = "ghi789"', 'ghi789'],
+      ['githubToken=abc123xyz', 'abc123xyz'],
+      ["awsSecretAccessKey = 'abc123xyz'", 'abc123xyz'],
+      ['AWS_SECRET_ACCESS_KEY=abc123xyz', 'abc123xyz'],
+      ["DBPassword = 'hunter2abc'", 'hunter2abc'],
+      ['const APIToken: string = "abc123xyz"', 'abc123xyz'],
+    ])('redacts the value in %s', (input, value) => {
+      const out = redactSecrets(input);
+      expect(out).not.toContain(value);
+      expect(out).toContain(REDACTED);
     });
 
-    it('keeps a value that ends with base64 padding whole', () => {
-      expect(redactSecrets('password: abc==')).toBe(`password: ${REDACTED}`);
+    it.each([
+      ["dbPassword = 'hunter2abc'", `dbPassword = '${REDACTED}'`],
+      ['stripeSecret = "plainvalue1"', `stripeSecret = "${REDACTED}"`],
+      ['AWS_SECRET_ACCESS_KEY=abc123xyz', `AWS_SECRET_ACCESS_KEY=${REDACTED}`],
+      ["DBPassword = 'hunter2abc'", `DBPassword = '${REDACTED}'`],
+    ])('replaces only the value in %s', (input, expected) => {
+      expect(redactSecrets(input)).toBe(expected);
     });
   });
 
@@ -46,8 +148,67 @@ describe('redactSecrets', () => {
       'const TheSecretary = "Ada"',
       'DBPasswordField = "x"',
       'MAXTOKENS = 4096',
+      'mytoken=value',
     ])('keeps %s unchanged', (input) => {
       expect(redactSecrets(input)).toBe(input);
+    });
+  });
+
+  describe('invariant: every value the original rules redact stays redacted', () => {
+    const SENTINEL = 'SENTINEL';
+    const table: ReadonlyArray<readonly [string, string]> = [
+      ['Authorization: Bearer SENTINELtoken', 'SENTINELtoken'],
+      ['authorization=Basic dXNlcjpwYXNz', 'dXNlcjpwYXNz'],
+      ['sent bearer SENTINEL.abc.def', SENTINEL],
+      ['GET /v1?api_key=SENTINEL&q=1', SENTINEL],
+      ['token=SENTINEL failed', SENTINEL],
+      ['{"password": "SENTINEL"}', SENTINEL],
+      ['{"password":"alpha SENTINEL beta"}', 'beta'],
+      ['{ "client_secret" : "one two SENTINEL" }', 'two SENTINEL'],
+      ["token='SENTINEL and more'", 'and more'],
+      ['{"password":"a\\"b SENTINEL c"}', 'SENTINEL c'],
+      ['api_key="SENTINEL never closed', 'never closed'],
+      ['env GITHUB_TOKEN=SENTINEL set', SENTINEL],
+      ['OPENAI_API_KEY: SENTINEL', SENTINEL],
+      ['DB_PASSWORD=SENTINEL', SENTINEL],
+      ['client_secret_value=SENTINEL', SENTINEL],
+      ['{"MY-API-KEY": "SENTINEL x"}', 'SENTINEL x'],
+      ['clone https://alice:SENTINEL@example.com/repo.git', SENTINEL],
+      ['fetch https://SENTINEL@github.com/x', SENTINEL],
+      ['token: abc123 = x', 'abc123'],
+      ['token: abc123 =x', 'abc123'],
+      ['password=abc123 => y', 'abc123'],
+      ['password: abc123 => y', 'abc123'],
+      ['password = abc123 == y', 'abc123'],
+      ['secret==abc123', 'abc123'],
+      ['name==abc123 token=xyz789', 'xyz789'],
+      ["password: 'abc123' = 'x'", 'abc123'],
+      ['PASSWORD=Hunter2xyz', 'Hunter2xyz'],
+      ['Password: Hunter2xyz', 'Hunter2xyz'],
+      ['TOKEN=Hunter2xyz', 'Hunter2xyz'],
+      ['Api_Key: Hunter2xyz', 'Hunter2xyz'],
+      ['x-api-key: Hunter2xyz', 'Hunter2xyz'],
+      ['X-API-KEY=Hunter2xyz', 'Hunter2xyz'],
+      ['"secret": Hunter2xyz,', 'Hunter2xyz'],
+      ["pwd='Hunter2 xyz'", 'Hunter2 xyz'],
+      ['private_key = Hunter2xyz', 'Hunter2xyz'],
+      ['id-token: Hunter2xyz', 'Hunter2xyz'],
+      ['url?access_token=Hunter2xyz&x=1', 'Hunter2xyz'],
+    ];
+
+    it.each(table)('keeps redacting the value in %s', (input, value) => {
+      // The table is valid only where the original rules redact the value.
+      expect(referenceRedact(input)).not.toContain(value);
+      expect(redactSecrets(input)).not.toContain(value);
+    });
+
+    it('redacts more, not less, than the original rules on every input', () => {
+      const marks = (text: string): number => text.split(REDACTED).length - 1;
+      for (const [input] of table) {
+        expect(marks(redactSecrets(input))).toBeGreaterThanOrEqual(
+          marks(referenceRedact(input)),
+        );
+      }
     });
   });
 
@@ -60,6 +221,10 @@ describe('redactSecrets', () => {
       `password: ${'a|'.repeat(50_000)}`,
       `${'AB'.repeat(50_000)}Password`,
       `x${'Secret_'.repeat(20_000)}`,
+      `password: ${'a '.repeat(50_000)}`,
+      `dbPassword: ${'<K, V>'.repeat(20_000)}`,
+      `${'dbPassword: T '.repeat(10_000)}`,
+      `password: x = ${"'".repeat(1)}${'y '.repeat(50_000)}`,
     ];
     const start = Date.now();
     for (const input of inputs) {

@@ -8,11 +8,7 @@
 
 export const REDACTED = '[REDACTED]';
 
-/** Matches each letter in either case, so the rules run without the `i` flag. */
-const anyCase = (name: string): string =>
-  name.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`);
-
-const KEY_NAMES = [
+const KEY_NAME_LIST = [
   'api[_-]?key',
   'x-api-key',
   'access[_-]?token',
@@ -22,43 +18,55 @@ const KEY_NAMES = [
   'id[_-]?token',
   'token',
   'client[_-]?secret',
-  'secret[_-]?access[_-]?key',
   'secret',
   'password',
   'passwd',
   'pwd',
   'private[_-]?key',
-]
+];
+const KEY_NAMES = KEY_NAME_LIST.join('|');
+
+/**
+ * A credential name inside a longer identifier: `GITHUB_TOKEN`,
+ * `OPENAI_API_KEY`, `client_secret_value`. Extra segments are allowed only
+ * when `_` or `-` separates them, so `author` and `tokens` stay ordinary
+ * words. The look-around keeps the match linear, and the suffix is bounded.
+ */
+const KEY_PATTERN = `(?<![A-Za-z0-9])(?:${KEY_NAMES})(?:[_-][A-Za-z0-9_-]{0,64})?(?![A-Za-z0-9])`;
+
+/** Matches each letter in either case, for the case-sensitive rules below. */
+const anyCase = (name: string): string =>
+  name.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`);
+
+/** The name list of the wider rules; it adds the AWS secret access key name. */
+const WIDE_NAMES = ['secret[_-]?access[_-]?key', ...KEY_NAME_LIST]
   .map(anyCase)
   .join('|');
 
 /**
- * A credential name inside a longer identifier: `GITHUB_TOKEN`,
- * `OPENAI_API_KEY`, `client_secret_value`, `dbPassword`, `DBPassword`. The name
- * starts at a non-alphanumeric character, at a camelCase boundary (a
- * lower-case letter or digit, then an upper-case letter) or after an
- * upper-case abbreviation (an upper-case letter, then a capitalized word). Extra segments after it are allowed
- * only when `_` or `-` separates them, so `author`, `tokens`, `tokenizer`,
- * `passwordField` and `secretary` stay ordinary words. The look-around keeps
- * the match linear, and the suffix is bounded.
+ * Where a name may start inside an identifier that `KEY_PATTERN` skips:
+ * after a camelCase boundary (`dbPassword`, `awsSecretAccessKey`) or after an
+ * upper-case abbreviation (`DBPassword`). The rules that use it have no `i`
+ * flag, so `[A-Z]` and `[a-z]` keep their meaning. `author`, `tokens`,
+ * `tokenizer`, `passwordField` and `secretary` are not matched: the name must
+ * end the identifier or continue with `_` or `-`.
  */
-const KEY_PATTERN = `(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))(?:${KEY_NAMES})(?:[_-][A-Za-z0-9_-]{0,64})?(?![A-Za-z0-9])`;
+const CAMEL_START = '(?:(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))';
+const KEY_END = '(?:[_-][A-Za-z0-9_-]{0,64})?(?![A-Za-z0-9])';
+const CAMEL_KEY = `${CAMEL_START}(?:${WIDE_NAMES})${KEY_END}`;
+const WIDE_KEY = `(?:(?<![A-Za-z0-9])|${CAMEL_START})(?:${WIDE_NAMES})${KEY_END}`;
+
+/** A quoted value through its closing quote; the two branches are disjoint. */
+const QUOTED_VALUE = `(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`;
 
 /**
- * An optional type annotation before the assignment sign:
- * `password: string = 'x'`. It counts only when `=` follows it (after a space,
- * or directly before a quote), so `password: abc==` keeps its value shape.
- * Every repetition is bounded.
+ * A typed or `:=` assignment with a quoted value:
+ * `password: string = 'x'`, `Map<K, V> = "x"`, `stripeSecret := "x"`. The type
+ * is up to 80 characters that are not quotes, line breaks, `=` or `;`, so
+ * the scan is bounded. The rules after it still run on the result, so an
+ * ambiguous input is redacted more, not less.
  */
-const TYPE_NAME = '[A-Za-z_][A-Za-z0-9_.<>\\[\\]]{0,32}';
-const TYPE_UNION = `${TYPE_NAME}(?:\\s?\\|\\s?${TYPE_NAME}){0,3}`;
-const TYPE_ANNOTATION = `(?:\\s{0,8}:\\s{0,8}${TYPE_UNION}(?=\\s+=|=["']))?`;
-
-/** The assignment sign: `:`, `=` or `:=`. */
-const ASSIGN = '\\s*(?::=|:(?!=)|=(?!=))\\s*';
-
-/** The key, its optional quote and type annotation, and the sign. */
-const KEY_PREFIX = `${KEY_PATTERN}["']?${TYPE_ANNOTATION}${ASSIGN}`;
+const TYPED_ASSIGNMENT = `(${WIDE_KEY}["']?(?:\\s*:[^"'\\r\\n=;]{1,80}=|\\s*:=)\\s*)${QUOTED_VALUE}`;
 
 /** Ordered: the structural rules run before the token-shape rules. */
 const RULES: ReadonlyArray<{
@@ -82,22 +90,40 @@ const RULES: ReadonlyArray<{
     pattern: /\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
     replace: `$1${REDACTED}`,
   },
+  // A typed or `:=` assignment with a quoted value. It runs first, so the
+  // rules after it cannot take the type name for the value.
+  {
+    pattern: new RegExp(TYPED_ASSIGNMENT, 'g'),
+    replace: `$1$2${REDACTED}$2`,
+  },
   // A quoted value, through its closing quote (it may hold spaces or escaped
   // quotes): `"password": "alpha beta"`, `token='a b'`. An unterminated
   // quote redacts to the end of the text. The two branches are disjoint, so
   // the repetition is linear.
   {
     pattern: new RegExp(
-      `(${KEY_PREFIX})(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`,
-      'g',
+      `(${KEY_PATTERN}["']?\\s*[:=]\\s*)(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`,
+      'gi',
     ),
     replace: `$1$2${REDACTED}$2`,
   },
-  // An unquoted value: `api_key=abc`, `token: abc`. A word before ` =` is a
-  // type annotation (`password: string = 'x'`), not the value.
+  // An unquoted value: `api_key=abc`, `token: abc`.
   {
     pattern: new RegExp(
-      `(${KEY_PREFIX})(?!["'])(?!${TYPE_UNION}\\s+=(?!=))[^\\s&,;'"]+`,
+      `(${KEY_PATTERN}["']?\\s*[:=]\\s*)(?!["'])[^\\s&,;'"]+`,
+      'gi',
+    ),
+    replace: `$1${REDACTED}`,
+  },
+  // The same two rules for names that start at a camelCase boundary or after
+  // an upper-case abbreviation: `dbPassword = 'x'`, `DBPassword: x`.
+  {
+    pattern: new RegExp(`(${CAMEL_KEY}["']?\\s*[:=]\\s*)${QUOTED_VALUE}`, 'g'),
+    replace: `$1$2${REDACTED}$2`,
+  },
+  {
+    pattern: new RegExp(
+      `(${CAMEL_KEY}["']?\\s*[:=]\\s*)(?!["'])[^\\s&,;'"]+`,
       'g',
     ),
     replace: `$1${REDACTED}`,
