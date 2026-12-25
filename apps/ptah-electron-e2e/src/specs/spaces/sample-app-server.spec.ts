@@ -9,6 +9,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import {
   startSpaceSampleApp,
   type SpaceSampleApp,
+  type SpaceSampleFault,
 } from '../../support/spaces-sample-app/start';
 
 const UI_URI = 'ui://ptah-sample/dashboard';
@@ -199,4 +200,71 @@ test('the redirect target records whether a key arrived', async () => {
   expect(redirectTargetRequests).toHaveLength(1);
   // The redirect goes to another origin, so `fetch` drops the header.
   expect(redirectTargetRequests[0].hasAuthorization).toBe(false);
+});
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('a fault waits for its target and other calls pass', async () => {
+  const client = await connect(app.appKey);
+  await app.control.fault({ kind: 'unauthorized' });
+  await client.callTool({ name: 'list_records' });
+  await client.readResource({ uri: UI_URI });
+  await expect(client.callTool(updateRecord)).rejects.toMatchObject({
+    code: 401,
+  });
+
+  await app.control.fault({ kind: 'unauthorized', target: 'resources/read' });
+  await client.callTool(updateRecord);
+  await expect(client.readResource({ uri: UI_URI })).rejects.toMatchObject({
+    code: 401,
+  });
+  await client.close();
+});
+
+test('reset discards a held call, so that it cannot write later', async () => {
+  const client = await connect(app.appKey);
+  await app.control.fault({ kind: 'delay', delayMs: 500 });
+  await expect(
+    client.callTool(updateRecord, undefined, { timeout: 100 }),
+  ).rejects.toThrow(/timed out/i);
+  await app.control.reset();
+  await wait(700);
+  expect((await app.control.state()).records[0].status).toBe('waiting');
+  await client.close();
+});
+
+test('reset closes the sessions', async () => {
+  const client = await connect(app.appKey);
+  await app.control.reset();
+  await expect(client.callTool(updateRecord)).rejects.toMatchObject({
+    code: 404,
+  });
+  await client.close();
+});
+
+test('the drop fault does not write for an unknown session', async () => {
+  await app.control.fault({ kind: 'drop' });
+  const response = await fetch(app.mcpUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${app.appKey}`,
+      'content-type': 'application/json',
+      'mcp-session-id': 'gone',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: updateRecord,
+    }),
+  });
+  expect(response.status).toBe(404);
+  await response.arrayBuffer();
+  expect((await app.control.state()).records[0].status).toBe('waiting');
+});
+
+test('the control endpoint refuses a delay with no duration', async () => {
+  await expect(
+    app.control.fault({ kind: 'delay' } as SpaceSampleFault),
+  ).rejects.toThrow(/400/);
 });

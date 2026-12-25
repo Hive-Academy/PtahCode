@@ -49,8 +49,14 @@ let initializes;
 let redirectTargetRequests;
 let fault;
 const sessions = new Map();
+const held = new Set();
 
-function resetState() {
+/** Drops each held call and each session, so that none can write later. */
+async function resetState() {
+  for (const discard of [...held]) discard();
+  const open = [...sessions.values()];
+  sessions.clear();
+  await Promise.all(open.map(({ transport }) => transport.close()));
   records = initialRecords();
   calls = {};
   initializes = [];
@@ -237,16 +243,40 @@ function keyKind(request) {
   return null;
 }
 
-/** Takes the armed fault when this request is one that it applies to. */
+/**
+ * Takes the armed fault when this request is one that it applies to. A POST
+ * fault has a target: a tool name, or a method such as `resources/read`.
+ */
 function takeFault(method, messages) {
   if (!fault || fault.method !== method) return null;
-  const isAppRequest = messages.some((message) =>
-    ['tools/call', 'resources/read'].includes(message?.method),
+  const isTarget = messages.some(
+    (message) =>
+      (message?.method === 'tools/call'
+        ? message.params?.name
+        : message?.method) === fault.target,
   );
-  if (method === 'POST' && !isAppRequest) return null;
+  if (method === 'POST' && !isTarget) return null;
   const taken = fault;
   fault = null;
   return taken;
+}
+
+/** Holds a call. Resolves false when a reset discards it. */
+function hold(response, delayMs) {
+  return new Promise((resolve) => {
+    const discard = () => {
+      clearTimeout(timer);
+      held.delete(discard);
+      response.destroy();
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      held.delete(discard);
+      resolve(true);
+    }, delayMs);
+    timer.unref();
+    held.add(discard);
+  });
 }
 
 async function handleMcp(request, response, assetOrigin, template) {
@@ -280,28 +310,30 @@ async function handleMcp(request, response, assetOrigin, template) {
     sessions.delete(sessionId);
     return send(response, 404, { error: 'session not found' });
   }
-  if (armed?.kind === 'drop') {
-    // The write happens, then the response stream stops before the result.
-    for (const message of messages) {
-      if (message?.method === 'tools/call') {
-        runTool(kind, message.params?.name, message.params?.arguments);
-      }
-    }
-    response.writeHead(200, { 'content-type': 'text/event-stream' });
-    response.flushHeaders();
-    setTimeout(() => response.destroy(), 20).unref();
+  if (armed?.kind === 'delay' && !(await hold(response, armed.delayMs))) {
     return;
-  }
-  if (armed?.kind === 'delay') {
-    await new Promise((resolve) => setTimeout(resolve, armed.delayMs).unref());
   }
 
   const session = sessions.get(sessionId);
+  if (sessionId && !session) {
+    return send(response, 404, { error: 'session not found' });
+  }
   if (session) {
     if (session.kind !== kind) return send(response, 401, { error: 'key' });
+    if (armed?.kind === 'drop') {
+      // The write happens, then the response stream stops before the result.
+      for (const message of messages) {
+        if (message?.method === 'tools/call') {
+          runTool(kind, message.params?.name, message.params?.arguments);
+        }
+      }
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.flushHeaders();
+      setTimeout(() => response.destroy(), 20).unref();
+      return;
+    }
     return session.transport.handleRequest(request, response, body);
   }
-  if (sessionId) return send(response, 404, { error: 'session not found' });
   if (!messages.some((message) => message?.method === 'initialize')) {
     return send(response, 400, { error: 'initialize first' });
   }
@@ -332,15 +364,24 @@ async function handleControl(request, response, path) {
     });
   }
   if (request.method === 'POST' && path === '/control/reset') {
-    resetState();
+    await resetState();
     return send(response, 200, {});
   }
   if (request.method === 'POST' && path === '/control/fault') {
     const next = await readJson(request);
-    if (!FAULT_KINDS.includes(next?.kind)) {
-      return send(response, 400, { error: 'unknown fault' });
-    }
-    fault = { method: 'POST', status: 307, delayMs: 0, ...next };
+    const armed = {
+      method: 'POST',
+      target: 'update_record',
+      status: 307,
+      ...next,
+    };
+    const valid =
+      FAULT_KINDS.includes(armed.kind) &&
+      [307, 308].includes(armed.status) &&
+      (armed.kind !== 'delay' ||
+        (Number.isInteger(armed.delayMs) && armed.delayMs > 0));
+    if (!valid) return send(response, 400, { error: 'invalid fault' });
+    fault = armed;
     return send(response, 200, {});
   }
   return send(response, 404, { error: 'not found' });
@@ -389,7 +430,7 @@ async function main() {
     '/font.woff2': { type: 'font/woff2', body: await readFile(FONT) },
   };
   const template = (await web('index.html')).toString('utf8');
-  resetState();
+  await resetState();
 
   const asset = await listen((request, response) =>
     handleAsset(request, response, assets),

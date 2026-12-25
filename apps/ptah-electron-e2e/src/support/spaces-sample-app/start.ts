@@ -16,11 +16,15 @@ export interface SpaceSampleState {
   }>;
 }
 
-/** A fault applies one time, to the next matching request. */
-export type SpaceSampleFault =
+/**
+ * A fault applies one time, to the next matching request. For a POST, `target`
+ * is a tool name or `resources/read`; the default is `update_record`.
+ */
+export type SpaceSampleFault = { target?: string } & (
   | { kind: 'unauthorized' | 'expire-session' | 'drop' }
   | { kind: 'delay'; delayMs: number }
-  | { kind: 'redirect'; status: 307 | 308; method?: 'GET' | 'POST' };
+  | { kind: 'redirect'; status: 307 | 308; method?: 'GET' | 'POST' }
+);
 
 export interface SpaceSampleApp {
   readonly mcpUrl: string;
@@ -43,6 +47,8 @@ interface ReadyLine {
   agentKey: string;
 }
 
+const START_TIMEOUT_MS = 30_000;
+
 export async function startSpaceSampleApp(): Promise<SpaceSampleApp> {
   const child = spawn(process.execPath, [path.join(__dirname, 'server.mjs')], {
     stdio: ['pipe', 'pipe', 'inherit'],
@@ -51,13 +57,29 @@ export async function startSpaceSampleApp(): Promise<SpaceSampleApp> {
     child.once('exit', () => resolve()),
   );
   const lines = createInterface({ input: child.stdout });
+  let timer: NodeJS.Timeout | undefined;
   const ready = await new Promise<ReadyLine>((resolve, reject) => {
-    lines.once('line', (line) => resolve(JSON.parse(line) as ReadyLine));
+    timer = setTimeout(
+      () => reject(new Error('Spaces sample app did not start in time')),
+      START_TIMEOUT_MS,
+    );
+    lines.once('line', (line) => {
+      try {
+        resolve(JSON.parse(line) as ReadyLine);
+      } catch (error) {
+        reject(error);
+      }
+    });
     child.once('error', reject);
     child.once('exit', (code) =>
       reject(new Error(`Spaces sample app stopped with code ${code}`)),
     );
-  });
+  })
+    .catch((error: unknown) => {
+      child.kill();
+      throw error;
+    })
+    .finally(() => clearTimeout(timer));
 
   async function control<T>(route: string, body?: unknown): Promise<T> {
     const response = await fetch(`${ready.controlUrl}/${route}`, {

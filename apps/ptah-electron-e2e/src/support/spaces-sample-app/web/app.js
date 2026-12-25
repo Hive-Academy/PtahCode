@@ -62,7 +62,13 @@ function recordRow(record) {
     button.textContent = 'Mark done';
     button.addEventListener('click', async () => {
       button.disabled = true;
-      await callTool('update_record', { id: record.id, status: 'done' });
+      try {
+        await callTool('update_record', { id: record.id, status: 'done' });
+      } catch {
+        // `callTool` shows the failure. The user can press the button again.
+        button.disabled = false;
+        return;
+      }
       notify('ptah/space/menu-changed');
       await load('/records');
     });
@@ -115,8 +121,13 @@ async function onRequest({ id, method, params }) {
   if (method === 'ping' || method === 'ui/resource-teardown') {
     post({ id, result: {} });
   } else if (method === 'ptah/space/navigate') {
-    await show(params.path, params.highlight);
-    post({ id, result: { path: currentPath } });
+    try {
+      await show(params.path, params.highlight);
+      post({ id, result: { path: currentPath } });
+    } catch (error) {
+      // A request always gets a reply, so that the host does not wait for it.
+      post({ id, error: { code: -32603, message: error.message } });
+    }
   } else {
     post({ id, error: { code: -32601, message: 'Method not found' } });
   }
