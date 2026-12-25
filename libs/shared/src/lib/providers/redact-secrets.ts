@@ -60,13 +60,6 @@ const WIDE_KEY = `(?:(?<![A-Za-z0-9])|${CAMEL_START})(?:${WIDE_NAMES})${KEY_END}
 const QUOTED_VALUE = `(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`;
 
 /**
- * A `:=` assignment with a quoted value: `stripeSecret := "x"`. It runs before
- * the original rules, which would take the `=` for the value. It has no type
- * span, so it cannot reach into other text.
- */
-const WALRUS_ASSIGNMENT = `(${WIDE_KEY}["']?\\s*:=\\s*)${QUOTED_VALUE}`;
-
-/**
  * A typed assignment with a quoted value: `password: string = 'x'`,
  * `Map<K, V> = "x"`, `&str = "x"`. The type is up to 80 characters that are
  * not quotes, line breaks, `=` or `;`, so the scan is bounded. It runs after
@@ -97,12 +90,6 @@ const RULES: ReadonlyArray<{
   {
     pattern: /\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
     replace: `$1${REDACTED}`,
-  },
-  // A `:=` assignment with a quoted value. It runs before the original rules,
-  // which take the `=` for the value.
-  {
-    pattern: new RegExp(WALRUS_ASSIGNMENT, 'g'),
-    replace: `$1$2${REDACTED}$2`,
   },
   // A quoted value, through its closing quote (it may hold spaces or escaped
   // quotes): `"password": "alpha beta"`, `token='a b'`. An unterminated
@@ -140,6 +127,17 @@ const RULES: ReadonlyArray<{
   // cannot hide a key from them; it only redacts a value they did not reach.
   {
     pattern: new RegExp(TYPED_ASSIGNMENT, 'g'),
+    replace: `$1$2${REDACTED}$2`,
+  },
+  // A quoted value right after a value the rules above redacted:
+  // `stripeSecret := "x"` (the unquoted rule took the `=`) and
+  // `password: string="x"` (it took `string=`). It runs after them, so it only
+  // adds redactions.
+  {
+    pattern: new RegExp(
+      `(${WIDE_KEY}["']?\\s*[:=]\\s*\\[REDACTED\\]\\s*)${QUOTED_VALUE}`,
+      'g',
+    ),
     replace: `$1$2${REDACTED}$2`,
   },
   // Provider token prefixes (OpenAI/Anthropic, GitHub, Slack, AWS, Google, GitLab).
