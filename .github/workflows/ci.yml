@@ -559,3 +559,8 @@ jobs:
       # `--testNamePattern` split.
       - name: platform-electron editor-merge real spec
         run: node_modules/.bin/nx test @ptah-extension/platform-electron --testPathPatterns=editor-merge.real --passWithNoTests=false
+
+      # Real process start of the DNS helper of the agent browser. It depends on
+      # the operating system (environment, working folder, IPC channel).
+      - name: vscode-lm-tools resolver helper real spec
+        run: node_modules/.bin/nx test @ptah-extension/vscode-lm-tools --testPathPatterns=host-resolver-process.real --passWithNoTests=false
