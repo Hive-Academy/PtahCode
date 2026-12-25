@@ -52,7 +52,6 @@ import { NavigationDrawerSurfacesComponent } from './navigation-drawer-surfaces.
   `,
   template: `
     <ptah-native-drawer
-      id="ptah-navigation-drawer"
       [isOpen]="drawerService.isOpen()"
       side="left"
       widthClass="w-[min(88vw,360px)] max-w-full ptah-nav-drawer-safe"
@@ -64,7 +63,7 @@ import { NavigationDrawerSurfacesComponent } from './navigation-drawer-surfaces.
         <h2 class="text-sm font-semibold text-base-content">Navigation</h2>
       </div>
 
-      <div class="flex flex-col gap-3">
+      <div id="ptah-navigation-drawer" class="flex flex-col gap-3">
         @if (layout.workspaceFolders().length > 0 || canAddFolder()) {
           <section aria-label="Workspace">
             <button

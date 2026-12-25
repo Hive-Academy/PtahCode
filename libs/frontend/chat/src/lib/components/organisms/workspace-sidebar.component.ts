@@ -13,6 +13,8 @@ import {
   Component,
   ChangeDetectionStrategy,
   ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   inject,
   input,
@@ -47,6 +49,8 @@ import { McpServersCardComponent } from '../molecules/mcp-servers-card.component
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(document:click)': 'onDocumentClick($event)',
+    '(keydown.escape)': 'onEscape($event)',
+    '(document:keydown.escape)': 'onEscape($event)',
   },
   styles: `
     :host {
@@ -87,16 +91,6 @@ import { McpServersCardComponent } from '../molecules/mcp-servers-card.component
         </div>
       }
 
-      @if (switchError(); as error) {
-        <p
-          role="alert"
-          data-testid="workspace-switch-error"
-          class="mx-3 mb-2 rounded-md border border-error/30 bg-error/10 px-2.5 py-1.5 text-xs text-error"
-        >
-          {{ error }}
-        </p>
-      }
-
       <!-- Folder list -->
       <div
         class="overflow-y-auto"
@@ -105,8 +99,6 @@ import { McpServersCardComponent } from '../molecules/mcp-servers-card.component
         [class.py-1]="mode() === 'compact'"
         [style.flex]="mode() === 'sidebar' ? '0 1 auto' : null"
         [attr.data-glass-surface]="mode() === 'sidebar' ? 'plate' : null"
-        [attr.role]="mode() === 'compact' ? 'radiogroup' : null"
-        [attr.aria-label]="mode() === 'compact' ? 'Workspaces' : null"
       >
         @for (
           folder of layout.workspaceFolders();
@@ -127,16 +119,8 @@ import { McpServersCardComponent } from '../molecules/mcp-servers-card.component
               [class.min-h-[48px]]="mode() === 'compact'"
               [class.px-3]="mode() === 'compact'"
               [class.py-2]="mode() === 'compact'"
-              [attr.role]="mode() === 'compact' ? 'radio' : null"
-              [attr.aria-checked]="
-                mode() === 'compact'
-                  ? i === layout.activeWorkspaceIndex()
-                  : null
-              "
               [attr.aria-current]="
-                mode() === 'sidebar' && i === layout.activeWorkspaceIndex()
-                  ? 'true'
-                  : null
+                i === layout.activeWorkspaceIndex() ? 'true' : null
               "
               [title]="folder.path"
               (click)="onSelectWorkspace(i)"
@@ -184,7 +168,6 @@ import { McpServersCardComponent } from '../molecules/mcp-servers-card.component
                   <div
                     role="menu"
                     class="surface-3 absolute right-0 top-full z-20 mt-1 min-w-[11rem] rounded-lg border border-surface-border p-1 shadow-lg"
-                    (keydown.escape)="closeRowMenu($event)"
                   >
                     <button
                       type="button"
@@ -304,6 +287,7 @@ export class WorkspaceSidebarComponent {
   private readonly vscode = inject(VSCodeService);
   private readonly router = inject(Router);
   private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
 
   /** True only in the unpackaged Electron dev instance. Hidden by default. */
   protected readonly isDevInstance = computed(
@@ -314,14 +298,6 @@ export class WorkspaceSidebarComponent {
       ? this.vscode.isAvailableRemotely('workspace:addFolder')
       : true,
   );
-  protected readonly switchError = computed(() => {
-    const svc = this.layout as unknown as {
-      workspaceSwitchError?: () => string | null;
-    };
-    return typeof svc.workspaceSwitchError === 'function'
-      ? svc.workspaceSwitchError()
-      : null;
-  });
 
   /** Sidebar width in pixels (controlled by parent via resize handle) */
   readonly width = input<number>(220);
@@ -347,18 +323,55 @@ export class WorkspaceSidebarComponent {
 
   protected toggleRowMenu(event: Event, index: number): void {
     event.stopPropagation();
-    this.openMenuIndex.update((current) => (current === index ? null : index));
+    const opening = this.openMenuIndex() !== index;
+    this.openMenuIndex.set(opening ? index : null);
+    if (opening) {
+      afterNextRender(
+        () => {
+          if (this.openMenuIndex() !== index) return;
+          this.hostRef.nativeElement
+            .querySelector<HTMLElement>(
+              '[data-testid="workspace-row-remove-menuitem"]',
+            )
+            ?.focus();
+        },
+        { injector: this.injector },
+      );
+    }
   }
 
-  protected closeRowMenu(event: Event): void {
+  protected onEscape(event: Event): void {
+    const openIndex = this.openMenuIndex();
+    if (openIndex === null) return;
+    event.preventDefault();
     event.stopPropagation();
+    this.closeRowMenu(openIndex, true);
+  }
+
+  protected closeRowMenu(index: number, restoreFocus = false): void {
     this.openMenuIndex.set(null);
+    if (!restoreFocus) return;
+    const triggers =
+      this.hostRef.nativeElement.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="workspace-row-menu-trigger"]',
+      );
+    triggers[index]?.focus();
   }
 
   protected onDocumentClick(event: Event): void {
-    if (this.openMenuIndex() === null) return;
-    const target = event.target as Node | null;
-    if (target && !this.hostRef.nativeElement.contains(target)) {
+    const openIndex = this.openMenuIndex();
+    if (openIndex === null) return;
+    const target = event.target;
+    if (!(target instanceof Node)) {
+      this.openMenuIndex.set(null);
+      return;
+    }
+    const menu = this.hostRef.nativeElement.querySelector('[role="menu"]');
+    const triggers = this.hostRef.nativeElement.querySelectorAll(
+      '[data-testid="workspace-row-menu-trigger"]',
+    );
+    const activeTrigger = triggers[openIndex] ?? null;
+    if (!menu?.contains(target) && !activeTrigger?.contains(target)) {
       this.openMenuIndex.set(null);
     }
   }

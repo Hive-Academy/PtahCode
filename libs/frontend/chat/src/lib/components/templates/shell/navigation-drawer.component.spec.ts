@@ -104,6 +104,10 @@ describe('NavigationDrawerComponent', () => {
       '[data-testid="native-drawer-panel"]',
     );
     expect(panel).not.toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('ptah-native-drawer')?.id ?? '',
+    ).toBe('');
+    expect(panel?.querySelector('#ptah-navigation-drawer')).not.toBeNull();
     expect(panel?.classList.contains('ptah-drawer-panel-left')).toBe(true);
     expect(panel?.className).toContain('w-[min(88vw,360px)]');
     expect(panel?.classList.contains('ptah-nav-drawer-safe')).toBe(true);

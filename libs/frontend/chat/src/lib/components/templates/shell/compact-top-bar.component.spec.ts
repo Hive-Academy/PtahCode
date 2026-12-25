@@ -132,9 +132,7 @@ describe('CompactTopBarComponent', () => {
     expect(menuBtn).not.toBeNull();
     expect(menuBtn?.getAttribute('aria-label')).toBe('Open navigation');
     expect(menuBtn?.getAttribute('aria-expanded')).toBe('false');
-    expect(menuBtn?.getAttribute('aria-controls')).toBe(
-      'ptah-navigation-drawer',
-    );
+    expect(menuBtn?.getAttribute('aria-controls')).toBeNull();
     expect(menuBtn?.classList.contains('min-w-[44px]')).toBe(true);
     expect(menuBtn?.classList.contains('min-h-[44px]')).toBe(true);
 
@@ -154,6 +152,9 @@ describe('CompactTopBarComponent', () => {
     fixture.detectChanges();
     expect(openDrawer).toHaveBeenCalledWith(menuBtn);
     expect(menuBtn?.getAttribute('aria-expanded')).toBe('true');
+    expect(menuBtn?.getAttribute('aria-controls')).toBe(
+      'ptah-navigation-drawer',
+    );
   });
 
   it('opens the drawer when tapping the Chat title', () => {

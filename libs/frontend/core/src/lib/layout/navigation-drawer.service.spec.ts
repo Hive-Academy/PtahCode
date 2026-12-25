@@ -45,8 +45,18 @@ function createFakeMatchMedia(initialCompact: boolean) {
 
   return {
     matchMedia,
+    setBreakpoint: (bp: 'compact' | 'medium' | 'expanded') => {
+      lists
+        .get(LAYOUT_BREAKPOINT_QUERIES.compact)
+        ?.dispatch(bp === 'compact');
+      lists.get(LAYOUT_BREAKPOINT_QUERIES.medium)?.dispatch(bp === 'medium');
+      lists
+        .get(LAYOUT_BREAKPOINT_QUERIES.expanded)
+        ?.dispatch(bp === 'expanded');
+    },
     setCompact: (compact: boolean) => {
       lists.get(LAYOUT_BREAKPOINT_QUERIES.compact)?.dispatch(compact);
+      lists.get(LAYOUT_BREAKPOINT_QUERIES.medium)?.dispatch(false);
       lists.get(LAYOUT_BREAKPOINT_QUERIES.expanded)?.dispatch(!compact);
     },
   };
@@ -157,6 +167,40 @@ describe('NavigationDrawerService', () => {
 
       expect(breakpoints.isExpanded()).toBe(true);
       expect(service.isOpen()).toBe(false);
+    } finally {
+      win.matchMedia = prev;
+    }
+  });
+
+  it('closes automatically without restoring focus when leaving compact for medium', () => {
+    const fake = createFakeMatchMedia(true);
+    const win = window as unknown as { matchMedia?: typeof window.matchMedia };
+    const prev = win.matchMedia;
+    win.matchMedia = fake.matchMedia as unknown as typeof window.matchMedia;
+
+    try {
+      TestBed.configureTestingModule({
+        providers: [LayoutBreakpointService, NavigationDrawerService],
+      });
+      const breakpoints = TestBed.inject(LayoutBreakpointService);
+      const service = TestBed.inject(NavigationDrawerService);
+      const doc = TestBed.inject(DOCUMENT);
+
+      const opener = doc.createElement('button');
+      doc.body.appendChild(opener);
+      const focusSpy = jest.spyOn(opener, 'focus');
+
+      expect(breakpoints.isCompact()).toBe(true);
+      service.open(opener);
+      expect(service.isOpen()).toBe(true);
+
+      fake.setBreakpoint('medium');
+      TestBed.flushEffects();
+
+      expect(breakpoints.isMedium()).toBe(true);
+      expect(service.isOpen()).toBe(false);
+      expect(focusSpy).not.toHaveBeenCalled();
+      opener.remove();
     } finally {
       win.matchMedia = prev;
     }

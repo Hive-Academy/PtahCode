@@ -80,3 +80,54 @@ All checks below ran after the final code edit:
    - `medium` drawers and `medium` git drawer (B4), chat/permission cards (B5), and other surface-specific mobile fixes (B6-B9).
 3. **Builds and e2e execution**:
    - Excluded per brief rules (`Do not build or run e2e`); `apps/ptah-electron-e2e/src/mobile-guard/remote-overflow.guard.ts` was verified with `tsc --noEmit` and `eslint` only, not executed against Electron.
+
+## Fix round 1
+
+### Skills Verified
+
+- `ui-ux-designer`: present at `.claude/skills/ui-ux-designer/SKILL.md`
+- `angular-frontend-patterns`: present at `.claude/skills/angular-frontend-patterns/SKILL.md`
+- Missing skills: none
+
+### Fixes Applied
+
+1. **Finding 1 (Compact Git sheet modal)**: added `CdkTrapFocus` (`cdkTrapFocus`) on `[data-testid="compact-git-sheet"]` in `libs/frontend/chat/src/lib/components/templates/electron-shell.component.ts`, marked `<ptah-compact-top-bar>` and `.electron-shell-body` `inert` while `compactGitOpen()` is true, handled Escape both inside the sheet and via `document:keydown.escape` (guarded by `!event.defaultPrevented`), and restored focus to `[data-testid="compact-more-menu-button"]` via `afterNextRender` after `inert` clears on close.
+2. **Finding 2 (Close overlays on leaving `compact`)**: updated `libs/frontend/core/src/lib/layout/navigation-drawer.service.ts` to close the navigation drawer with `{ restoreFocus: false }` whenever transitioning out of `compact` (including `compact` -> `medium` and `compact` -> `expanded`) or growing to `expanded`, and cleared `compactGitOpener` when `compactGitOpen` closes on `!isCompact()` / no-folder transitions in `electron-shell.component.ts`.
+3. **Finding 5 (`openCompactGit()` closes navigation drawer)**: updated `openCompactGit()` in `electron-shell.component.ts` to call `this.navDrawer.close({ restoreFocus: false })` if the drawer is open.
+4. **Finding 6 (Workspace row menu keyboard/outside-click handling)**: updated `libs/frontend/chat/src/lib/components/organisms/workspace-sidebar.component.ts` so opening a row menu focuses `[data-testid="workspace-row-remove-menuitem"]`, clicking anywhere outside `[role="menu"]` and its active trigger closes the menu, and pressing Escape closes the menu (stopping propagation before any parent drawer) and returns focus to the row's `[data-testid="workspace-row-menu-trigger"]`.
+5. **Finding 7 (Drop `radiogroup`/`radio`)**: removed `role="radiogroup"` and `role="radio"` / `aria-checked` from `workspace-sidebar.component.ts` and marked the active workspace `<button>` with `aria-current="true"` in both `sidebar` and `compact` modes.
+6. **Finding 9 (`aria-controls` on open drawer content)**: moved `id="ptah-navigation-drawer"` onto the drawer content root inside `<ptah-native-drawer>` in `libs/frontend/chat/src/lib/components/templates/shell/navigation-drawer.component.ts`, and bound `[attr.aria-controls]="navDrawer.isOpen() ? drawerPanelId : null"` in `libs/frontend/chat/src/lib/components/templates/shell/compact-top-bar.component.ts`.
+7. **Finding 3 (Remove unused `workspaceSwitchError` hook)**: removed the unused `workspaceSwitchError` alert/computed hook from `workspace-sidebar.component.ts` and its stub/test from `workspace-sidebar.component.spec.ts` (deferred to B3 per decision 22).
+
+### Files Modified
+
+- `libs/frontend/core/src/lib/layout/navigation-drawer.service.ts`
+- `libs/frontend/core/src/lib/layout/navigation-drawer.service.spec.ts`
+- `libs/frontend/chat/src/lib/components/templates/shell/compact-top-bar.component.ts`
+- `libs/frontend/chat/src/lib/components/templates/shell/compact-top-bar.component.spec.ts`
+- `libs/frontend/chat/src/lib/components/templates/shell/navigation-drawer.component.ts`
+- `libs/frontend/chat/src/lib/components/templates/shell/navigation-drawer.component.spec.ts`
+- `libs/frontend/chat/src/lib/components/organisms/workspace-sidebar.component.ts`
+- `libs/frontend/chat/src/lib/components/organisms/workspace-sidebar.component.spec.ts`
+- `libs/frontend/chat/src/lib/components/templates/electron-shell.component.ts`
+- `libs/frontend/chat/src/lib/components/templates/electron-shell.compact.spec.ts`
+
+(Note: `apps/ptah-extension-webview/src/styles.css` and `libs/frontend/core/src/lib/layout/layout-breakpoints.ts` show concurrent unstaged edits already present in the worktree and were not modified by this round.)
+
+### Focused Checks and Exit Codes
+
+All checks below ran after the final code edit:
+
+1. **Core & Chat unit tests** (`node scripts/verify.mjs --exec --task b2-fix-final -- bash -c "npx jest --config libs/frontend/core/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/core/src/lib/layout/layout-breakpoint.service.spec.ts libs/frontend/core/src/lib/layout/navigation-drawer.service.spec.ts && npx jest --config libs/frontend/chat/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/chat/src/lib/components/molecules/global-config-actions.component.spec.ts libs/frontend/chat/src/lib/components/organisms/workspace-sidebar.component.spec.ts libs/frontend/chat/src/lib/components/organisms/workspace-sidebar.dev-link.spec.ts libs/frontend/chat/src/lib/components/templates/shell/navigation-drawer-surfaces.component.spec.ts libs/frontend/chat/src/lib/components/templates/shell/shell-more-menu.component.spec.ts libs/frontend/chat/src/lib/components/templates/shell/compact-top-bar.component.spec.ts libs/frontend/chat/src/lib/components/templates/shell/navigation-drawer.component.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.compact.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.activity-placement.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.apps-tab.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.command-center-tab.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.config-gate.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.machines-tab.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.notification-center.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.remote-access-toast.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.review-dock.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.setup-badge.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.view-transition.spec.ts"`):
+   - Core: 2 suites, 13/13 tests passed (`navigation-drawer.service.spec.ts`, `layout-breakpoint.service.spec.ts`)
+   - Chat: 18 suites, 128/128 tests passed (including `compact-top-bar.component.spec.ts`, `navigation-drawer.component.spec.ts`, `workspace-sidebar.component.spec.ts`, `electron-shell.compact.spec.ts`)
+   - Exit code: `0`
+2. **TypeScript & Angular template type-checks**:
+   - `npx tsc --noEmit --project libs/frontend/core/tsconfig.lib.json`: Exit code `0`
+   - `npx tsc --noEmit --project libs/frontend/chat/tsconfig.lib.json`: Exit code `0`
+   - `npx ngc --noEmit --project libs/frontend/core/tsconfig.lib.json`: Exit code `0`
+   - `npx ngc --noEmit --project libs/frontend/chat/tsconfig.lib.json`: Exit code `0` (0 errors; 0 warnings in changed files)
+   - Note: `npx tsc --noEmit --project libs/frontend/core/tsconfig.spec.json` failed with exit code `2` due to pre-existing type errors in unrelated spec files (`auth-state.service.spec.ts`, `autopilot-state.service.spec.ts`, `codex-readiness.service.spec.ts`, `mock-rpc-service.ts`, and `libs/shared` BigInt target checks; per `CLAUDE.md`, frontend `tsconfig.spec.json` is not a CI gate).
+3. **ESLint** (`npx eslint` across all 10 modified `.ts` files):
+   - Exit code: `0` (0 errors; 1 pre-existing `max-lines` warning on `libs/frontend/chat/src/lib/components/templates/electron-shell.component.ts`).
+

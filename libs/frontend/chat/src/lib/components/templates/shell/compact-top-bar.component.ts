@@ -74,7 +74,7 @@ import { ShellMoreMenuComponent } from './shell-more-menu.component';
           class="min-w-[44px] min-h-[44px] shrink-0"
           data-testid="compact-nav-menu-button"
           [attr.aria-expanded]="navDrawer.isOpen()"
-          aria-controls="ptah-navigation-drawer"
+          [attr.aria-controls]="navDrawer.isOpen() ? drawerPanelId : null"
           (click)="openNavigation()"
         >
           <lucide-angular [img]="MenuIcon" class="h-4 w-4" aria-hidden="true" />
@@ -155,6 +155,7 @@ export class CompactTopBarComponent {
     viewChild<ElementRef<HTMLElement>>('menuOpener');
   private readonly notificationCenter = viewChild(NotificationCenterComponent);
 
+  protected readonly drawerPanelId = 'ptah-navigation-drawer';
   protected readonly MenuIcon = Menu;
   protected readonly ArrowLeftIcon = ArrowLeft;
 

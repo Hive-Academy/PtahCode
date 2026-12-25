@@ -13,7 +13,6 @@ interface SetupOpts {
   folders?: Array<{ path: string; name: string }>;
   activeIndex?: number;
   addFolderAllowed?: boolean;
-  switchError?: string | null;
   mode?: 'sidebar' | 'compact';
 }
 
@@ -25,11 +24,8 @@ function setup(opts: SetupOpts = {}) {
     ],
   );
   const activeWorkspaceIndex = signal(opts.activeIndex ?? 0);
-  const workspaceSwitchError = signal<string | null>(opts.switchError ?? null);
   const switchWorkspace = jest.fn((index: number) => {
-    if (opts.switchError === undefined) {
-      activeWorkspaceIndex.set(index);
-    }
+    activeWorkspaceIndex.set(index);
   });
   const removeFolder = jest.fn().mockResolvedValue(true);
   const addFolder = jest.fn().mockResolvedValue('added');
@@ -55,7 +51,6 @@ function setup(opts: SetupOpts = {}) {
         useValue: {
           workspaceFolders,
           activeWorkspaceIndex,
-          workspaceSwitchError,
           switchWorkspace,
           removeFolder,
           addFolder,
@@ -86,7 +81,6 @@ function setup(opts: SetupOpts = {}) {
     removeFolder,
     addFolder,
     activeWorkspaceIndex,
-    workspaceSwitchError,
     isAvailableRemotely,
   };
 }
@@ -113,17 +107,20 @@ describe('WorkspaceSidebarComponent', () => {
     expect(switchWorkspace).toHaveBeenCalledWith(1);
   });
 
-  it('renders 48px radio rows and a row menu for Remove in compact mode', () => {
-    const { el, removeFolder, switchWorkspace } = setup({ mode: 'compact' });
-    const selectedSpy = jest.fn();
-    // Re-read via root component debug isn't needed if we check DOM + click
+  it('renders 48px rows with aria-current (no radiogroup/radio) and a row menu for Remove in compact mode', () => {
+    const { el } = setup({ mode: 'compact' });
+    expect(el.querySelector('[role="radiogroup"]')).toBeNull();
+
     const rows = Array.from(
       el.querySelectorAll<HTMLButtonElement>('[data-testid="workspace-row-button"]'),
     );
     expect(rows).toHaveLength(2);
-    expect(rows.every((r) => r.getAttribute('role') === 'radio')).toBe(true);
-    expect(rows[0].getAttribute('aria-checked')).toBe('true');
-    expect(rows[1].getAttribute('aria-checked')).toBe('false');
+    expect(rows.every((r) => r.getAttribute('role') === null)).toBe(true);
+    expect(rows.every((r) => r.getAttribute('aria-checked') === null)).toBe(
+      true,
+    );
+    expect(rows[0].getAttribute('aria-current')).toBe('true');
+    expect(rows[1].getAttribute('aria-current')).toBeNull();
     expect(rows.every((r) => r.classList.contains('min-h-[48px]'))).toBe(true);
 
     // Remove is not shown inline as a hover-only button; it lives inside the row menu.
@@ -139,14 +136,70 @@ describe('WorkspaceSidebarComponent', () => {
     expect(menuTriggers).toHaveLength(2);
     expect(menuTriggers[0].classList.contains('opacity-0')).toBe(false);
     expect(menuTriggers[0].getAttribute('aria-label')).toContain('alpha');
+  });
 
-    menuTriggers[0].click();
-    const fixtureEl = el;
-    // Detect changes via clicking triggers angular CD? No, call detectChanges on TestBed? No, let's check after CD in a dedicated test or via click.
-    void selectedSpy;
-    void removeFolder;
-    void switchWorkspace;
-    void fixtureEl;
+  it('moves focus to the row menu item on open, closes on click outside menu+trigger, and returns focus to trigger on Escape', () => {
+    const { fixture, el } = setup({ mode: 'compact' });
+    document.body.appendChild(el);
+    try {
+      const triggers = el.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="workspace-row-menu-trigger"]',
+      );
+      triggers[1].focus();
+      triggers[1].click();
+      fixture.detectChanges();
+
+      const removeItem = el.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-row-remove-menuitem"]',
+      );
+      expect(removeItem).not.toBeNull();
+      expect(document.activeElement).toBe(removeItem);
+
+      // Escape closes and returns focus to the trigger while stopping propagation
+      const parentEscSpy = jest.fn();
+      document.body.addEventListener('keydown', parentEscSpy);
+      removeItem?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+      fixture.detectChanges();
+      document.body.removeEventListener('keydown', parentEscSpy);
+
+      expect(
+        el.querySelector('[data-testid="workspace-row-remove-menuitem"]'),
+      ).toBeNull();
+      expect(document.activeElement).toBe(triggers[1]);
+      expect(parentEscSpy).not.toHaveBeenCalled();
+
+      // Re-open and click outside menu and trigger (even on another element inside sidebar)
+      triggers[0].click();
+      fixture.detectChanges();
+      expect(
+        el.querySelector('[data-testid="workspace-row-remove-menuitem"]'),
+      ).not.toBeNull();
+
+      el.querySelector<HTMLButtonElement>(
+        '[aria-label="Add workspace folder"]',
+      )?.click();
+      fixture.detectChanges();
+      expect(
+        el.querySelector('[data-testid="workspace-row-remove-menuitem"]'),
+      ).toBeNull();
+
+      // Re-open and click outside sidebar host completely
+      triggers[0].click();
+      fixture.detectChanges();
+      expect(
+        el.querySelector('[data-testid="workspace-row-remove-menuitem"]'),
+      ).not.toBeNull();
+
+      document.body.click();
+      fixture.detectChanges();
+      expect(
+        el.querySelector('[data-testid="workspace-row-remove-menuitem"]'),
+      ).toBeNull();
+    } finally {
+      el.remove();
+    }
   });
 
   it('opens the row menu in compact mode and invokes removeFolder', () => {
@@ -193,19 +246,5 @@ describe('WorkspaceSidebarComponent', () => {
     expect(
       forbidden.el.querySelector('[aria-label="Add workspace folder"]'),
     ).toBeNull();
-  });
-
-  it('displays the remote refusal message and keeps the active workspace', () => {
-    const { el, activeWorkspaceIndex } = setup({
-      mode: 'compact',
-      activeIndex: 0,
-      switchError: 'This workspace is unavailable remotely.',
-    });
-
-    const alert = el.querySelector('[data-testid="workspace-switch-error"]');
-    expect(alert?.textContent?.trim()).toBe(
-      'This workspace is unavailable remotely.',
-    );
-    expect(activeWorkspaceIndex()).toBe(0);
   });
 });

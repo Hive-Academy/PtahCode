@@ -141,8 +141,18 @@ function createFakeMatchMedia(initialCompact: boolean) {
 
   return {
     matchMedia,
+    setBreakpoint: (bp: 'compact' | 'medium' | 'expanded') => {
+      lists
+        .get(LAYOUT_BREAKPOINT_QUERIES.compact)
+        ?.dispatch(bp === 'compact');
+      lists.get(LAYOUT_BREAKPOINT_QUERIES.medium)?.dispatch(bp === 'medium');
+      lists
+        .get(LAYOUT_BREAKPOINT_QUERIES.expanded)
+        ?.dispatch(bp === 'expanded');
+    },
     setCompact: (compact: boolean) => {
       lists.get(LAYOUT_BREAKPOINT_QUERIES.compact)?.dispatch(compact);
+      lists.get(LAYOUT_BREAKPOINT_QUERIES.medium)?.dispatch(false);
       lists.get(LAYOUT_BREAKPOINT_QUERIES.expanded)?.dispatch(!compact);
     },
   };
@@ -430,5 +440,129 @@ describe('ElectronShellComponent compact branch & state split', () => {
     expect(source).toMatch(
       /@media\s*\(min-width:\s*1024px\)\s*\{[\s\S]*min-width:\s*384px;/,
     );
+  });
+
+  it('makes compact Git sheet a modal with cdkTrapFocus, inert top bar and body, Escape, and focus return to More', async () => {
+    await mount(true);
+
+    const moreBtn = el().querySelector<HTMLButtonElement>(
+      '[data-testid="compact-more-menu-button"]',
+    );
+    expect(moreBtn).not.toBeNull();
+    moreBtn?.focus();
+    moreBtn?.click();
+    fixture.detectChanges();
+
+    const gitBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="more-menu-git"]',
+    );
+    gitBtn?.focus();
+    gitBtn?.click();
+    fixture.detectChanges();
+
+    const sheet = el().querySelector<HTMLElement>(
+      '[data-testid="compact-git-sheet"]',
+    );
+    expect(sheet).not.toBeNull();
+    expect(
+      sheet?.previousElementSibling?.classList.contains(
+        'cdk-focus-trap-anchor',
+      ),
+    ).toBe(true);
+    expect(
+      sheet?.nextElementSibling?.classList.contains('cdk-focus-trap-anchor'),
+    ).toBe(true);
+    expect(
+      el().querySelectorAll('.cdk-focus-trap-anchor').length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      el().querySelector('ptah-compact-top-bar')?.hasAttribute('inert'),
+    ).toBe(true);
+    expect(
+      el().querySelector('.electron-shell-body')?.hasAttribute('inert'),
+    ).toBe(true);
+
+    // Escape closes Git sheet, clears inert, and returns focus to the More button
+    sheet?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    fixture.detectChanges();
+
+    expect(el().querySelector('[data-testid="compact-git-sheet"]')).toBeNull();
+    expect(
+      el().querySelector('ptah-compact-top-bar')?.hasAttribute('inert'),
+    ).toBe(false);
+    expect(
+      el().querySelector('.electron-shell-body')?.hasAttribute('inert'),
+    ).toBe(false);
+    expect(document.activeElement).toBe(moreBtn);
+  });
+
+  it('closes the navigation drawer when opening compact Git', async () => {
+    await mount(true);
+    const navDrawer = TestBed.inject(NavigationDrawerService);
+
+    el()
+      .querySelector<HTMLButtonElement>('[data-testid="compact-nav-menu-button"]')
+      ?.click();
+    fixture.detectChanges();
+    expect(navDrawer.isOpen()).toBe(true);
+
+    el()
+      .querySelector<HTMLButtonElement>('[data-testid="compact-more-menu-button"]')
+      ?.click();
+    fixture.detectChanges();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="more-menu-git"]')
+      ?.click();
+    fixture.detectChanges();
+
+    expect(navDrawer.isOpen()).toBe(false);
+    expect(
+      el().querySelector('[data-testid="compact-git-sheet"]'),
+    ).not.toBeNull();
+  });
+
+  it('closes navigation drawer and compact Git sheet when transitioning compact -> medium without restoring focus to removed opener', async () => {
+    await mount(true);
+    const navDrawer = TestBed.inject(NavigationDrawerService);
+
+    const menuBtn = el().querySelector<HTMLButtonElement>(
+      '[data-testid="compact-nav-menu-button"]',
+    );
+    expect(menuBtn).not.toBeNull();
+    if (!menuBtn) return;
+    const openerFocusSpy = jest.spyOn(menuBtn, 'focus');
+
+    menuBtn?.click();
+    fixture.detectChanges();
+    expect(navDrawer.isOpen()).toBe(true);
+
+    // Also verify Git sheet closes on compact -> medium
+    el()
+      .querySelector<HTMLButtonElement>('[data-testid="compact-more-menu-button"]')
+      ?.click();
+    fixture.detectChanges();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="more-menu-git"]')
+      ?.click();
+    fixture.detectChanges();
+    expect(
+      el().querySelector('[data-testid="compact-git-sheet"]'),
+    ).not.toBeNull();
+
+    // Re-open drawer as well before transition
+    navDrawer.open(menuBtn);
+    fixture.detectChanges();
+    openerFocusSpy.mockClear();
+
+    fakeMedia.setBreakpoint('medium');
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    fixture.detectChanges();
+
+    expect(navDrawer.isOpen()).toBe(false);
+    expect(el().querySelector('[data-testid="compact-git-sheet"]')).toBeNull();
+    expect(openerFocusSpy).not.toHaveBeenCalled();
   });
 });

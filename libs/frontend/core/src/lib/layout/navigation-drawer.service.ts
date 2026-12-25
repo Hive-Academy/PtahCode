@@ -36,13 +36,16 @@ export class NavigationDrawerService {
     this._sessionListPortal.asReadonly();
 
   constructor() {
-    let wasExpanded = this.breakpoints.isExpanded();
+    let prevBreakpoint = this.breakpoints.breakpoint();
     effect(() => {
-      const expanded = this.breakpoints.isExpanded();
-      if (!wasExpanded && expanded) {
+      const next = this.breakpoints.breakpoint();
+      if (
+        (prevBreakpoint === 'compact' && next !== 'compact') ||
+        (prevBreakpoint !== 'expanded' && next === 'expanded')
+      ) {
         untracked(() => this.close({ restoreFocus: false }));
       }
-      wasExpanded = expanded;
+      prevBreakpoint = next;
     });
   }
 
@@ -57,6 +60,7 @@ export class NavigationDrawerService {
     const wasOpen = this._isOpen();
     const opener = this._opener();
     this._isOpen.set(false);
+    this._opener.set(null);
     if (wasOpen && options?.restoreFocus !== false && opener?.isConnected) {
       opener.focus();
     }

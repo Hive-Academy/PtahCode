@@ -33,6 +33,7 @@ import {
   afterNextRender,
   Injector,
 } from '@angular/core';
+import { CdkTrapFocus } from '@angular/cdk/a11y';
 import { DOCUMENT, NgComponentOutlet } from '@angular/common';
 import { Router, RouterOutlet } from '@angular/router';
 import {
@@ -100,6 +101,7 @@ import {
   standalone: true,
   imports: [
     AppShellComponent,
+    CdkTrapFocus,
     CommandCenterVoiceIndicatorComponent,
     CompactTopBarComponent,
     ElectronWelcomeComponent,
@@ -128,6 +130,9 @@ import {
     },
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '(document:keydown.escape)': 'onDocumentEscape($event)',
+  },
   styles: `
     :host {
       display: block;
@@ -237,6 +242,7 @@ import {
     >
       @if (breakpoints.isCompact()) {
         <ptah-compact-top-bar
+          [attr.inert]="compactGitOpen() ? '' : null"
           [title]="compactTitle()"
           [subtitle]="compactSubtitle()"
           [showBack]="showNoFolderBack()"
@@ -673,12 +679,13 @@ import {
 
         @if (breakpoints.isCompact() && compactGitOpen()) {
           <section
+            cdkTrapFocus
             role="dialog"
             aria-modal="true"
             aria-label="Git"
             data-testid="compact-git-sheet"
             class="ptah-safe-area fixed inset-0 z-40 flex flex-col bg-surface-0"
-            (keydown.escape)="closeCompactGit()"
+            (keydown.escape)="onCompactGitEscape($event)"
           >
             <header
               class="flex min-h-[48px] shrink-0 items-center gap-2 border-b border-surface-border bg-surface-1 px-1.5"
@@ -872,6 +879,7 @@ export class ElectronShellComponent {
     effect(() => {
       if (!this.breakpoints.isCompact() || !this.layout.hasWorkspaceFolders?.()) {
         this.compactGitOpen.set(false);
+        this.compactGitOpener = null;
       }
     });
 
@@ -930,8 +938,15 @@ export class ElectronShellComponent {
 
   protected openCompactGit(): void {
     if (!this.layout.hasWorkspaceFolders?.()) return;
+    if (this.navDrawer.isOpen()) {
+      this.navDrawer.close({ restoreFocus: false });
+    }
+    const moreBtn = this.document.querySelector<HTMLElement>(
+      '[data-testid="compact-more-menu-button"]',
+    );
     const active = this.document.activeElement;
-    this.compactGitOpener = active instanceof HTMLElement ? active : null;
+    this.compactGitOpener =
+      moreBtn ?? (active instanceof HTMLElement ? active : null);
     this.compactGitOpen.set(true);
     afterNextRender(
       () => this.compactGitBackBtn()?.nativeElement.focus(),
@@ -939,15 +954,42 @@ export class ElectronShellComponent {
     );
   }
 
-  protected closeCompactGit(): void {
-    this.compactGitOpen.set(false);
-    if (this.compactGitOpener?.isConnected) {
-      this.compactGitOpener.focus();
+  protected onCompactGitEscape(event: Event): void {
+    if (!this.breakpoints.isCompact() || !this.compactGitOpen()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.closeCompactGit();
+  }
+
+  protected onDocumentEscape(event: Event): void {
+    if (
+      !this.breakpoints.isCompact() ||
+      !this.compactGitOpen() ||
+      event.defaultPrevented
+    ) {
       return;
     }
-    this.document
-      .querySelector<HTMLElement>('[data-testid="compact-more-menu-button"]')
-      ?.focus();
+    event.preventDefault();
+    this.closeCompactGit();
+  }
+
+  protected closeCompactGit(): void {
+    if (!this.compactGitOpen()) return;
+    const opener = this.compactGitOpener;
+    this.compactGitOpener = null;
+    this.compactGitOpen.set(false);
+    afterNextRender(
+      () => {
+        if (opener?.isConnected) {
+          opener.focus();
+          return;
+        }
+        this.document
+          .querySelector<HTMLElement>('[data-testid="compact-more-menu-button"]')
+          ?.focus();
+      },
+      { injector: this.injector },
+    );
   }
 
   protected onDrawerSurfaceSelected(view: ViewType): void {
