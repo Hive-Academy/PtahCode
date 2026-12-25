@@ -535,9 +535,19 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
           )
         : this.turn(session, first, { clientMessageId });
     } catch (error) {
+      if (
+        prepared?.seed.profile !== 'pi' &&
+        config.checkBeforeDispatch &&
+        opening.session &&
+        this.sessions.get(opening.session.id) === opening.session
+      ) {
+        this.sessions.delete(opening.session.id);
+        opening.session.releaseChildLimit?.();
+        opening.session.releaseChildLimit = undefined;
+        await this.releaseQuietly(opening.session.id, 'tab-closed');
+      }
       releaseLimit?.();
-      if (prepared?.seed.profile === 'pi' && error instanceof RpcUserError)
-        throw error;
+      if (error instanceof RpcUserError) throw error;
       throw this.failure(error, 'open', prepared);
     } finally {
       this.opening.delete(key);

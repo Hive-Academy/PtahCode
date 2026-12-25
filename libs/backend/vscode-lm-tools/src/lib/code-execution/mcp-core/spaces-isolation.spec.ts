@@ -69,7 +69,7 @@ describe('Spaces isolation: Ptah MCP server (tools/list and tools/call)', () => 
       selection: [],
     });
 
-    const gateway: IMcpGateway = {
+    const gateway = {
       listTools: jest.fn(async () => [
         {
           name: 'agent_read',
@@ -80,7 +80,7 @@ describe('Spaces isolation: Ptah MCP server (tools/list and tools/call)', () => 
       callTool: jest.fn(async () => ({
         content: [{ type: 'text', text: 'ok' }],
       })),
-    };
+    } as unknown as IMcpGateway;
     const deps = makeDeps({ spaceState, gateway });
 
     const callers: Array<{
@@ -110,7 +110,7 @@ describe('Spaces isolation: Ptah MCP server (tools/list and tools/call)', () => 
             sessionId: 'space-dock-session',
             capability: 'privileged',
             toolProfile: 'apps',
-            gatewayApproval: true,
+            gatewayApproval: { mode: 'host-prompted' },
           },
         },
       },
