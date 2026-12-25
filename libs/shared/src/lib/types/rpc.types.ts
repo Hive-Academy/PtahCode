@@ -207,6 +207,7 @@ export * from './rpc/rpc-decision-model-catalog.types';
 export * from './rpc/rpc-machines.types';
 export * from './rpc/rpc-remote-access.types';
 export * from './rpc/rpc-github-setup.types';
+export * from './rpc/rpc-space.types';
 
 import type {
   AgentGetLanePlanLimitsParams,
@@ -215,6 +216,7 @@ import type {
 import type { ProviderAccountRpcMethodRegistry } from './rpc/rpc-provider-accounts.types';
 import type { BotsRpcMethods } from './rpc-bots.types';
 import type { GithubSetupRpcMethodRegistry } from './rpc/rpc-github-setup.types';
+import type { SpaceRpcMethodRegistry } from './rpc/rpc-space.types';
 import type { MachinesRpcMethodRegistry } from './rpc/rpc-machines.types';
 import type { RemoteAccessRpcMethodRegistry } from './rpc/rpc-remote-access.types';
 export type {
@@ -738,7 +740,6 @@ import type {
   CorpusSuggestResult,
 } from './rpc/rpc-corpus.types';
 
-
 import type {
   IndexingGetStatusParams,
   IndexingGetStatusResult,
@@ -833,6 +834,12 @@ import type {
   HarnessGetProposalParams,
   HarnessGetProposalResult,
 } from './rpc/rpc-harness-proposal.types';
+import type {
+  HarnessExtractFactsParams,
+  HarnessExtractFactsResult,
+  HarnessGetProjectStateParams,
+  HarnessGetProjectStateResult,
+} from './rpc/rpc-project-state.types';
 
 // The reconciler's own surface (TASK_2026_278 Batch 4). It shares the
 // `harness:` namespace with the setup builder above but not its types: these
@@ -1241,6 +1248,7 @@ export interface RpcMethodRegistry
     MachinesRpcMethodRegistry,
     RemoteAccessRpcMethodRegistry,
     GithubSetupRpcMethodRegistry,
+    SpaceRpcMethodRegistry,
     BotsRpcMethods,
     ReviewRpcMethodRegistry,
     ReviewP2RpcMethodRegistry,
@@ -1804,6 +1812,10 @@ export interface RpcMethodRegistry
   'llm:clearProviderBaseUrl': {
     params: LlmClearProviderBaseUrlParams;
     result: LlmClearProviderBaseUrlResponse;
+  };
+  'provider:piSettings': {
+    params: import('./rpc/rpc-providers.types').PiSettingsAction;
+    result: import('./rpc/rpc-providers.types').PiSettingsResult;
   };
   'provider:listModels': {
     params: ProviderListModelsParams;
@@ -2664,6 +2676,14 @@ export interface RpcMethodRegistry
   'harness:get-proposal': {
     params: HarnessGetProposalParams;
     result: HarnessGetProposalResult;
+  };
+  'harness:get-project-state': {
+    params: HarnessGetProjectStateParams;
+    result: HarnessGetProjectStateResult;
+  };
+  'harness:extract-facts': {
+    params: HarnessExtractFactsParams;
+    result: HarnessExtractFactsResult;
   };
   'harness:workflow-prompt': {
     params: HarnessWorkflowPromptParams;
@@ -4122,6 +4142,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'llm:setProviderBaseUrl': true,
   'llm:getProviderBaseUrl': true,
   'llm:clearProviderBaseUrl': true,
+  'provider:piSettings': true,
   'provider:listModels': true,
   'provider:setModelTier': true,
   'provider:getModelTiers': true,
@@ -4328,6 +4349,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'harness:analyze-intent': true,
   'harness:start-new-project': true,
   'harness:get-proposal': true,
+  'harness:get-project-state': true,
+  'harness:extract-facts': true,
   'harness:workflow-prompt': true,
   'harness:health': true,
   'harness:reconcile': true,
@@ -4604,6 +4627,17 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'github:checkGitAccess': true,
   'github:answerGitAccess': true,
   'github:showFolder': true,
+  // Space connections and runtime. Capability-gated to Electron in RPC_HANDLER_MANIFEST.
+  'space:listConnections': true,
+  'space:saveConnection': true,
+  'space:removeConnection': true,
+  'space:list': true,
+  'space:open': true,
+  'space:appRequest': true,
+  'space:close': true,
+  'space:reportState': true,
+  'space:bindSession': true,
+  'space:navigateResult': true,
 };
 
 /**

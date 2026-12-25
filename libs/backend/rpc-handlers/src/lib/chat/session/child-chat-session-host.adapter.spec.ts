@@ -133,7 +133,12 @@ function makeHarness(
     order.push('start');
     return { success: true };
   });
-  const resolveAgentChildModel = jest.fn(async ({ model }: { model: string }) => ({ accepted: true, resolvedModel: model }));
+  const resolveAgentChildModel = jest.fn(
+    async ({ model }: { model: string }) => ({
+      accepted: true,
+      resolvedModel: model,
+    }),
+  );
   const isNamedAccountParent = jest.fn(async () => false);
   const startHandoffSession = jest.fn(async () => {
     order.push('start-handoff');
@@ -173,47 +178,148 @@ function chatErrorCalls(h: Harness): unknown[][] {
 }
 
 describe('ChildChatSessionHostAdapter', () => {
+  it('reads the admitted SDK profile and live model and level only for the child', () => {
+    const abortController = new AbortController();
+    const record = {
+      query: {},
+      abortController,
+      config: { providerProfile: { providerId: 'fixture' } },
+      currentModel: 'live',
+      permissionLevel: 'ask',
+    };
+    const find = jest.fn().mockReturnValue(record);
+    const { adapter } = makeHarness({ find });
+    expect(
+      adapter.piChildRoute('parent', undefined, 'requested'),
+    ).toBeUndefined();
+    expect(find).not.toHaveBeenCalled();
+    expect(adapter.piChildRoute('parent', 'child', 'requested')).toEqual({
+      target: 'fixture',
+      model: 'live',
+      permission: 'ask',
+      network: 'allow',
+    });
+    record.currentModel = '';
+    expect(adapter.piChildRoute('parent', 'child')).toBeUndefined();
+    abortController.abort();
+    record.currentModel = 'live';
+    expect(adapter.piChildRoute('parent', 'child')).toBeUndefined();
+  });
+
+  it('refuses withdrawn approval before announcing a child tab', async () => {
+    const h = makeHarness();
+    await expect(
+      h.adapter.startApprovedChild(input, () => {
+        throw new Error('Approval withdrawn');
+      }),
+    ).rejects.toThrow('Approval withdrawn');
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    expect(h.startAgentChildSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps the tab unpublished on a late dispatch refusal', async () => {
+    const h = makeHarness();
+    h.startAgentChildSession.mockResolvedValueOnce({
+      success: false,
+      error: 'withdrawn',
+    });
+    expect(await h.adapter.startApprovedChild(input, jest.fn())).toMatchObject({
+      started: false,
+    });
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    expect(h.broadcastMessage).not.toHaveBeenCalled();
+  });
+
+  it('passes the host check separately to the child launcher', async () => {
+    const h = makeHarness();
+    const check = jest.fn();
+    await h.adapter.startApprovedChild(input, check);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(h.startAgentChildSession).toHaveBeenCalledWith(
+      expect.not.objectContaining({ checkBeforeDispatch: expect.anything() }),
+      check,
+    );
+  });
+
   it('uses the chat stop history for the watchdog cutoff', () => {
-    const stoppedSince = jest.fn()
+    const stoppedSince = jest
+      .fn()
       .mockReturnValueOnce(true)
       .mockReturnValueOnce(false);
     const { adapter } = makeHarness(null, { stoppedSince });
     expect(adapter.wasStoppedSince(CHILD_TAB, 1_000)).toBe(true);
     expect(adapter.wasStoppedSince(CHILD_TAB, 2_000)).toBe(false);
-    expect(stoppedSince.mock.calls).toEqual([[CHILD_TAB, 1_000], [CHILD_TAB, 2_000]]);
+    expect(stoppedSince.mock.calls).toEqual([
+      [CHILD_TAB, 1_000],
+      [CHILD_TAB, 2_000],
+    ]);
     expect(makeHarness().adapter.wasStoppedSince(CHILD_TAB, 1_000)).toBe(false);
   });
 
   it('passes effort to the chat session start', async () => {
     const h = makeHarness();
     await h.adapter.startChildSession({ ...input, effort: 'high' });
-    expect(h.startAgentChildSession).toHaveBeenCalledWith(expect.objectContaining({ effort: 'high' }));
+    expect(h.startAgentChildSession).toHaveBeenCalledWith(
+      expect.objectContaining({ effort: 'high' }),
+    );
   });
   it('passes a phase to the child chat start', async () => {
     const h = makeHarness();
     const definition = {
-      version: 1 as const, kind: 'review' as const,
-      input: ['task'], deliverable: ['report'], verdict: ['done'], acceptanceStep: ['check'],
-      requiredCapabilities: [], machineCapabilities: [], toolProfile: { disallowedTools: ['Write'], permission: 'allow' as const },
-      discipline: { method: 'Review.', outputContract: 'Report.', returnValue: 'Evidence.',
-        refusals: 'Report.', escalationProtocol: 'Ask.' },
+      version: 1 as const,
+      kind: 'review' as const,
+      input: ['task'],
+      deliverable: ['report'],
+      verdict: ['done'],
+      acceptanceStep: ['check'],
+      requiredCapabilities: [],
+      machineCapabilities: [],
+      toolProfile: { disallowedTools: ['Write'], permission: 'allow' as const },
+      discipline: {
+        method: 'Review.',
+        outputContract: 'Report.',
+        returnValue: 'Evidence.',
+        refusals: 'Report.',
+        escalationProtocol: 'Ask.',
+      },
     };
-    const phase = { version: 1 as const, kind: 'review' as const, text: 'Review.',
-      definition, toolProfile: definition.toolProfile };
+    const phase = {
+      version: 1 as const,
+      kind: 'review' as const,
+      text: 'Review.',
+      definition,
+      toolProfile: definition.toolProfile,
+    };
     await h.adapter.startChildSession({ ...input, phase });
-    expect(h.startAgentChildSession).toHaveBeenCalledWith(expect.objectContaining({ phase }));
+    expect(h.startAgentChildSession).toHaveBeenCalledWith(
+      expect.objectContaining({ phase }),
+    );
   });
   it('returns the applied SDK tool profile evidence', async () => {
     const h = makeHarness();
-    h.startAgentChildSession.mockResolvedValueOnce({ success: true, toolProfileApplied: true });
+    h.startAgentChildSession.mockResolvedValueOnce({
+      success: true,
+      toolProfileApplied: true,
+    });
     await expect(h.adapter.startChildSession(input)).resolves.toMatchObject({
-      started: true, toolProfileApplied: true,
+      started: true,
+      toolProfileApplied: true,
     });
   });
   it('validates the explicit model through the chat session before launch', async () => {
     const h = makeHarness();
-    await expect(h.adapter.resolveChildModel({ model: 'opus', workspaceRoot: '/repo', parentSessionId: 'parent' })).resolves.toMatchObject({ accepted: true, resolvedModel: 'opus' });
-    expect(h.resolveAgentChildModel).toHaveBeenCalledWith({ model: 'opus', workspaceRoot: '/repo', parentSessionId: 'parent' });
+    await expect(
+      h.adapter.resolveChildModel({
+        model: 'opus',
+        workspaceRoot: '/repo',
+        parentSessionId: 'parent',
+      }),
+    ).resolves.toMatchObject({ accepted: true, resolvedModel: 'opus' });
+    expect(h.resolveAgentChildModel).toHaveBeenCalledWith({
+      model: 'opus',
+      workspaceRoot: '/repo',
+      parentSessionId: 'parent',
+    });
     expect(h.startAgentChildSession).not.toHaveBeenCalled();
   });
   it('announces the tab with the descriptor, then starts the session', async () => {

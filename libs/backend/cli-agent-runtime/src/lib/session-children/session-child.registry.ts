@@ -21,6 +21,7 @@ import type {
   SessionChildTerminalStatus,
 } from './session-spawner.port';
 import type { SessionChildEndCause } from './session-child-outcome';
+import type { PiChildStartReceipt } from './session-child-start.store';
 
 /** Ended records kept for `ptah_session_status`; older ones are pruned. */
 export const SESSION_CHILD_ENDED_HISTORY_SIZE = 20;
@@ -41,6 +42,7 @@ export interface SessionChildRecord extends Omit<
 > {
   /** The task as given to {@link ISessionSpawner.start} (without the contract). */
   readonly task: string;
+  readonly piInstruction?: PiChildStartReceipt;
   readonly rollback?: readonly SessionChildRollbackStep[];
   /** Phase kind from start. Kept off the public snapshot. */
   readonly phaseKind?: PhaseKind;
@@ -155,6 +157,20 @@ function filterByParent(
 
 @injectable()
 export class SessionChildRegistry {
+  // Pending and live records share one identity until the child is removed.
+  private readonly generations = new Map<string, number>();
+  private nextGeneration = 0;
+
+  childGeneration(childSessionId: string): number {
+    const current = this.generations.get(childSessionId);
+    if (current !== undefined) return current;
+    if (!this.pending.has(childSessionId) && !this.records.has(childSessionId))
+      throw new Error('Unknown child session');
+    const generation = ++this.nextGeneration;
+    this.generations.set(childSessionId, generation);
+    return generation;
+  }
+
   /** Keyed by child tab id (`childSessionId`). Insertion order = start order. */
   private readonly records = new Map<string, SessionChildRecord>();
   private readonly closeOwnership = new Set<string>();
@@ -277,7 +293,9 @@ export class SessionChildRegistry {
 
   /** Drop a pending start (refusal or failure). Returns whether it existed. */
   removePending(childSessionId: string): boolean {
-    return this.pending.delete(childSessionId);
+    if (!this.pending.delete(childSessionId)) return false;
+    this.generations.delete(childSessionId);
+    return true;
   }
 
   updatePending(record: SessionChildRecord): void {
@@ -362,8 +380,10 @@ export class SessionChildRegistry {
     if (record.sdkSessionId) this.bySdkId.delete(record.sdkSessionId);
     const index = this.endedOrder.indexOf(childSessionId);
     if (index >= 0) this.endedOrder.splice(index, 1);
-    if (notifyRemoval)
+    if (notifyRemoval) {
+      this.generations.delete(childSessionId);
       for (const listener of this.removalListeners) listener(childSessionId);
+    }
     if (releasesSlot && !record.terminalStatus) this.slotReleased();
     return true;
   }

@@ -162,6 +162,8 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'agentOrchestration.routingGuidance',
   // Opt-in: child-session keyword tier promotion (default off).
   'agentOrchestration.childKeywordPromotion',
+  // Opt-in: delegate-first gate for child sessions (default off).
+  'agentOrchestration.delegateFirst.childSessions',
   // Model for scheduled runs without their own model; '' = off.
   'cron.defaultModel',
   // Compaction threshold and budgets are file-based for Electron.
@@ -329,6 +331,9 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   ]),
   // Session budget (TASK_2026_597 N7): ten keys spread from the shared table.
   ...Object.keys(SESSION_BUDGET_SETTINGS_DEFAULTS),
+  // Built-in Pi chat harness (TASK_2026_2549_3549). Unused until a
+  // model is saved here.
+  'provider.ptah-pi.selection',
 ]);
 
 /**
@@ -355,6 +360,8 @@ export const FILE_BASED_OBJECT_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   // Expects an array of rule objects; listing it here also keeps an invalid
   // plain-object value whole so the router can validate and report it.
   'agentOrchestration.routingRules',
+  // Source, connection, model and limits of new Pi chats.
+  'provider.ptah-pi.selection',
 ]);
 
 /**
@@ -422,6 +429,7 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   // Free-text guidance for the decision model, max 1000 chars (clamped on read).
   'agentOrchestration.routingGuidance': '',
   'agentOrchestration.childKeywordPromotion': false,
+  'agentOrchestration.delegateFirst.childSessions': false,
   'cron.defaultModel': '',
   // Compaction budgets: see ADVANCED_SETTINGS_DEFAULTS.
   // Preserve old reader defaults until every host has run agentBudgetV1.

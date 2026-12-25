@@ -25,10 +25,12 @@ import { OnboardingWorkspaceStore } from './onboarding-workspace.store';
       aria-label="Workspace folder"
       data-testid="workspace-header"
     >
-      <p class="font-medium">
-        Current folder:
-        {{ store.active()?.name ?? store.activePath() ?? 'No folder open' }}
-      </p>
+      @if (!compact() || !canSwitch() || !store.isElectron) {
+        <p class="font-medium">
+          Current folder:
+          {{ store.active()?.name ?? store.activePath() ?? 'No folder open' }}
+        </p>
+      }
       @if (store.isElectron) {
         @if (canSwitch()) {
           <div class="mt-2 flex flex-wrap items-center gap-2">
@@ -92,6 +94,8 @@ import { OnboardingWorkspaceStore } from './onboarding-workspace.store';
   `,
 })
 export class WorkspaceHeaderComponent {
+  /** Shows the folder name once: the switch list names it, so the label is dropped. */
+  readonly compact = input(false);
   readonly canSwitch = input(false);
   protected readonly store = inject(OnboardingWorkspaceStore);
   protected switchTo(event: Event): void {

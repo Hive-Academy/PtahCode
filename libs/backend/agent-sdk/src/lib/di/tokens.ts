@@ -385,6 +385,12 @@ export const SDK_TOKENS = {
    * to feed child-session cap state.
    */
   SDK_SESSION_TOOL_DISPOSITION: Symbol.for('SdkSessionToolDisposition'),
+
+  /**
+   * `DelegateFirstService`: owns the delegate-first session records and gate
+   * state machine (`TASK_2026_2604_e0c2`).
+   */
+  SDK_DELEGATE_FIRST_SERVICE: Symbol.for('SdkDelegateFirstService'),
 } as const;
 
 /**

@@ -12,7 +12,11 @@
  */
 
 import type { Logger } from '@ptah-extension/vscode-core';
-import { formatExplicitUserStopContext, type AISessionConfig, type SessionId } from '@ptah-extension/shared';
+import {
+  formatExplicitUserStopContext,
+  type AISessionConfig,
+  type SessionId,
+} from '@ptah-extension/shared';
 
 import { SdkError, SessionAdmissionRefusedError } from '../../errors';
 import { SessionRegistry } from './session-registry.service';
@@ -21,7 +25,10 @@ import { randomUUID } from 'node:crypto';
 import { SessionStreamPump } from './session-stream-pump.service';
 import 'reflect-metadata';
 import { SdkMessageFactory } from '../sdk-message-factory';
-import type { SDKMessage, SDKUserMessage } from '../../types/sdk-types/claude-sdk.types';
+import type {
+  SDKMessage,
+  SDKUserMessage,
+} from '../../types/sdk-types/claude-sdk.types';
 
 const TAB = 'tab_pump' as SessionId;
 
@@ -129,56 +136,107 @@ describe('SessionStreamPump — one message per turn (TASK_2026_294)', () => {
     const guard = registry.falseCancellation;
     if (parallel) {
       guard.observe(rec, {
-        type: 'assistant', session_id: String(TAB),
-        message: { content: [
-          { type: 'tool_use', id: 'read', name: 'Read', input: { file_path: 'notes.md' } },
-          { type: 'tool_use', id: 'glob', name: 'Glob', input: { pattern: '*.md' } },
-        ] },
+        type: 'assistant',
+        session_id: String(TAB),
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 'read',
+              name: 'Read',
+              input: { file_path: 'notes.md' },
+            },
+            {
+              type: 'tool_use',
+              id: 'glob',
+              name: 'Glob',
+              input: { pattern: '*.md' },
+            },
+          ],
+        },
       } as SDKMessage);
     }
     guard.observe(rec, {
       type: 'user',
       session_id: TAB,
       parent_tool_use_id: null,
-      message: { role: 'user', content: (parallel ? ['read', 'glob'] : ['toolu_cancelled']).map((tool_use_id) => ({
-        type: 'tool_result', tool_use_id, is_error: true,
-        content: "The user doesn't want to take this action right now.",
-      })) },
+      message: {
+        role: 'user',
+        content: (parallel ? ['read', 'glob'] : ['toolu_cancelled']).map(
+          (tool_use_id) => ({
+            type: 'tool_result',
+            tool_use_id,
+            is_error: true,
+            content: "The user doesn't want to take this action right now.",
+          }),
+        ),
+      },
     } as SDKMessage);
     return () => {
-      const admission = guard.observe(rec, { type: 'result', subtype: 'success', session_id: String(TAB) } as SDKMessage);
+      const admission = guard.observe(rec, {
+        type: 'result',
+        subtype: 'success',
+        session_id: String(TAB),
+      } as SDKMessage);
       if (!admission) throw new Error('Expected an eligible continuation');
       return admission;
     };
   }
 
-  it.each([false, true])('merges parallel cancellation with queued task completion (completion queued first: %s)', async (completionFirst) => {
-    const h = makeHarness();
-    const rec = h.registry.find(TAB);
-    if (!rec) throw new Error('Expected a registered session');
-    h.registry.markTurnStarted(rec);
-    const finish = observeCancellation(h.registry, true);
-    const completion = () => h.pump.sendMessage(TAB, 'Background task completed', undefined, undefined, {
-      origin: { kind: 'task-notification' },
-    });
-    if (completionFirst) await completion();
-    const automaticContinuation = finish();
-    await h.pump.sendMessage(TAB, automaticContinuation.text, undefined, undefined, { automaticContinuation });
-    if (!completionFirst) await completion();
-    h.registry.markTurnEnded(TAB);
-    expect(await h.iterator.next()).toMatchObject({ value: {
-      origin: { kind: 'task-notification' },
-      priority: 'later',
-      message: { content: [
-        { type: 'text', text: 'Background task completed' },
-        { type: 'text', text: expect.stringContaining('The user did not deny anything') },
-      ] },
-    } });
-    expect(rec.messageQueue).toHaveLength(0);
-    await h.iterator.return?.();
-  });
+  it.each([false, true])(
+    'merges parallel cancellation with queued task completion (completion queued first: %s)',
+    async (completionFirst) => {
+      const h = makeHarness();
+      const rec = h.registry.find(TAB);
+      if (!rec) throw new Error('Expected a registered session');
+      h.registry.markTurnStarted(rec);
+      const finish = observeCancellation(h.registry, true);
+      const completion = () =>
+        h.pump.sendMessage(
+          TAB,
+          'Background task completed',
+          undefined,
+          undefined,
+          {
+            origin: { kind: 'task-notification' },
+          },
+        );
+      if (completionFirst) await completion();
+      const automaticContinuation = finish();
+      await h.pump.sendMessage(
+        TAB,
+        automaticContinuation.text,
+        undefined,
+        undefined,
+        { automaticContinuation },
+      );
+      if (!completionFirst) await completion();
+      h.registry.markTurnEnded(TAB);
+      expect(await h.iterator.next()).toMatchObject({
+        value: {
+          origin: { kind: 'task-notification' },
+          priority: 'later',
+          message: {
+            content: [
+              { type: 'text', text: 'Background task completed' },
+              {
+                type: 'text',
+                text: expect.stringContaining('The user did not deny anything'),
+              },
+            ],
+          },
+        },
+      });
+      expect(rec.messageQueue).toHaveLength(0);
+      await h.iterator.return?.();
+    },
+  );
 
-  it.each(['notification starts', 'notification finishes', 'human input'] as const)(
+  it.each([
+    'notification starts',
+    'notification finishes',
+    'human input',
+  ] as const)(
     'checks a pending correction when the next SDK event is %s',
     async (nextEvent) => {
       const h = makeHarness();
@@ -186,21 +244,36 @@ describe('SessionStreamPump — one message per turn (TASK_2026_294)', () => {
       if (!rec) throw new Error('Expected a registered session');
       h.registry.markTurnStarted(rec);
       const automaticContinuation = observeCancellation(h.registry, true)();
-      await h.pump.sendMessage(TAB, automaticContinuation.text, undefined, undefined, { automaticContinuation });
+      await h.pump.sendMessage(
+        TAB,
+        automaticContinuation.text,
+        undefined,
+        undefined,
+        { automaticContinuation },
+      );
       h.registry.falseCancellation.observe(rec, {
-        type: 'system', subtype: 'task_notification', session_id: String(TAB),
-        task_id: 'background-task', status: 'completed', output_file: '',
-        summary: 'Background task completed', uuid: randomUUID(),
+        type: 'system',
+        subtype: 'task_notification',
+        session_id: String(TAB),
+        task_id: 'background-task',
+        status: 'completed',
+        output_file: '',
+        summary: 'Background task completed',
+        uuid: randomUUID(),
       });
       if (nextEvent === 'notification finishes') {
         h.registry.falseCancellation.observe(rec, {
-          type: 'result', subtype: 'success', session_id: String(TAB),
+          type: 'result',
+          subtype: 'success',
+          session_id: String(TAB),
         } as SDKMessage);
       }
-      if (nextEvent === 'human input') await h.pump.sendMessage(TAB, 'New human input');
+      if (nextEvent === 'human input')
+        await h.pump.sendMessage(TAB, 'New human input');
       h.registry.markTurnEnded(TAB);
       const yielded = (await h.iterator.next()).value;
-      if (nextEvent === 'human input') expect(yielded?.message.content).toBe('New human input');
+      if (nextEvent === 'human input')
+        expect(yielded?.message.content).toBe('New human input');
       else {
         expect(yielded?.origin).toEqual({ kind: 'task-notification' });
         expect(yielded?.message.content).toBe(automaticContinuation.text);
@@ -212,15 +285,24 @@ describe('SessionStreamPump — one message per turn (TASK_2026_294)', () => {
 
   it('keeps recovery eligible after an idempotent follow-up resend', async () => {
     const h = makeHarness();
-    const options = { queueIntent: 'next-turn', clientMessageId: 'follow-up' } as const;
+    const options = {
+      queueIntent: 'next-turn',
+      clientMessageId: 'follow-up',
+    } as const;
     await h.pump.sendMessage(TAB, 'Follow-up', undefined, undefined, options);
     await h.iterator.next();
 
     const finish = observeCancellation(h.registry);
     await h.pump.sendMessage(TAB, 'Follow-up', undefined, undefined, options);
-    await h.pump.sendMessage(TAB, 'Automatic continuation', undefined, undefined, {
-      automaticContinuation: finish(),
-    });
+    await h.pump.sendMessage(
+      TAB,
+      'Automatic continuation',
+      undefined,
+      undefined,
+      {
+        automaticContinuation: finish(),
+      },
+    );
     h.registry.markTurnEnded(TAB);
     expect(await settle(h.iterator.next())).toMatchObject({
       value: { message: { content: 'Automatic continuation' } },
@@ -232,7 +314,13 @@ describe('SessionStreamPump — one message per turn (TASK_2026_294)', () => {
     const h = makeHarness();
     for (let attempt = 0; attempt < 2; attempt++) {
       const automaticContinuation = observeCancellation(h.registry)();
-      await h.pump.sendMessage(TAB, 'Discarded continuation', undefined, undefined, { automaticContinuation });
+      await h.pump.sendMessage(
+        TAB,
+        'Discarded continuation',
+        undefined,
+        undefined,
+        { automaticContinuation },
+      );
       expect(h.registry.find(TAB)?.messageQueue).toHaveLength(1);
       await h.pump.sendMessage(TAB, 'Human steering');
       expect(await h.iterator.next()).toMatchObject({
@@ -243,7 +331,13 @@ describe('SessionStreamPump — one message per turn (TASK_2026_294)', () => {
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const automaticContinuation = observeCancellation(h.registry)();
-      await h.pump.sendMessage(TAB, 'Automatic continuation', undefined, undefined, { automaticContinuation });
+      await h.pump.sendMessage(
+        TAB,
+        'Automatic continuation',
+        undefined,
+        undefined,
+        { automaticContinuation },
+      );
       expect(await settle(h.iterator.next())).toMatchObject({
         value: { message: { content: 'Automatic continuation' } },
       });
@@ -492,6 +586,37 @@ function makeDeferredHarness(): Harness & {
 const flush = (): Promise<void> => new Promise((r) => setImmediate(r));
 
 describe('SessionStreamPump — require-idle admission (TASK_2026_538)', () => {
+  it.each(['model', 'permission', 'generation'] as const)(
+    'refuses an approved send when %s changes during message preparation',
+    async (key) => {
+      const h = makeDeferredHarness();
+      const approved = {
+        model: 'original',
+        permission: 'ask',
+        generation: 'current',
+      };
+      const live = { ...approved };
+      const sent = h.pump.sendMessage(
+        TAB,
+        'instruction',
+        undefined,
+        undefined,
+        {
+          admission: 'require-idle',
+          checkBeforeDispatch: () => {
+            if (live[key] !== approved[key])
+              throw new Error('Approval changed');
+          },
+        },
+      );
+      await flush();
+      live[key] = 'changed';
+      h.release(0);
+      await expect(sent).rejects.toThrow('Approval changed');
+      expect(h.registry.find(TAB as string)?.messageQueue).toHaveLength(0);
+    },
+  );
+
   it('runs the claim check immediately before enqueue and propagates a veto', async () => {
     const h = makeDeferredHarness();
     let claim = true;
@@ -720,10 +845,16 @@ describe('SessionStreamPump — late-bound content (TASK_2026_2378 D18)', () => 
     const h = makeDeferredHarness();
     let cause = 'provider-error';
     const resolveContent = jest.fn(() => `Cause: ${cause}.`);
-    const sent = h.pump.sendMessage(TAB, resolveContent(), undefined, undefined, {
-      origin: { kind: 'peer', from: 'ptah-session:child' },
-      resolveContent,
-    });
+    const sent = h.pump.sendMessage(
+      TAB,
+      resolveContent(),
+      undefined,
+      undefined,
+      {
+        origin: { kind: 'peer', from: 'ptah-session:child' },
+        resolveContent,
+      },
+    );
     await flush();
     expect(h.createUserMessage).toHaveBeenCalledWith(
       expect.objectContaining({ content: 'Cause: provider-error.' }),
@@ -751,7 +882,9 @@ describe('SessionStreamPump queued input', () => {
       { kind: 'peer', from: 'ptah-session:child' },
       { kind: 'task-notification' },
     ] as const) {
-      await pump.sendMessage(TAB, origin.kind, undefined, undefined, { origin });
+      await pump.sendMessage(TAB, origin.kind, undefined, undefined, {
+        origin,
+      });
     }
     expect(pump.queuedInputCount(TAB)).toBe(3);
     for (const remaining of [2, 1, 0]) {

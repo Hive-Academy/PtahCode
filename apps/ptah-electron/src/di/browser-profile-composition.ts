@@ -12,7 +12,11 @@ import {
   SDK_TOKENS,
   type HostAttentionCoordinator,
 } from '@ptah-extension/agent-sdk';
-import { SessionChildRegistry } from '@ptah-extension/cli-agent-runtime';
+import {
+  CLI_AGENT_RUNTIME_TOKENS,
+  SessionChildRegistry,
+  type ISessionSpawner,
+} from '@ptah-extension/cli-agent-runtime';
 import {
   PLATFORM_TOKENS,
   type IPlatformInfo,
@@ -35,6 +39,7 @@ import {
   ChromeLauncherBrowserCapabilities,
   type PermissionPromptService,
 } from '@ptah-extension/vscode-lm-tools';
+import { resolveSystemProxy } from './browser-system-proxy';
 
 /**
  * Binds the runtime for the browser tools and for `browserProfile:*`. Creating
@@ -52,7 +57,8 @@ export function registerBrowserProfileHost(
     PLATFORM_TOKENS.PLATFORM_INFO,
   );
   const runtime = new BrowserProfileRuntime({
-    createBrowser: () => new ChromeLauncherBrowserCapabilities(recordingDir),
+    createBrowser: () =>
+      new ChromeLauncherBrowserCapabilities(recordingDir, resolveSystemProxy),
     userDataDir: globalStoragePath,
     readSettingsFile: () => fileSettings.readFileImage(),
     writeSettings: (entries) => fileSettings.setMany(entries),
@@ -64,7 +70,20 @@ export function registerBrowserProfileHost(
       if (!container.isRegistered(SessionChildRegistry, true)) {
         throw new Error('The registry of child sessions is not available.');
       }
-      return container.resolve(SessionChildRegistry).isChild(sessionId);
+      if (container.resolve(SessionChildRegistry).isChild(sessionId)) {
+        return true;
+      }
+      // After a restart the registry is empty. The spawner also reads the
+      // restored limit of a resumed child and the tab and SDK id mapping.
+      return (
+        container.isRegistered(
+          CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER,
+          true,
+        ) &&
+        container
+          .resolve<ISessionSpawner>(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER)
+          .isChildSession(sessionId)
+      );
     },
     approval: new BrowserApprovalCard({
       permissionPrompts: container.resolve<PermissionPromptService>(

@@ -1,8 +1,13 @@
 import 'reflect-metadata';
 
 // The RPC barrel loads VS Code and an import.meta-based AST loader outside this test.
-jest.mock('vscode', () => jest.requireActual('../../../../../../__mocks__/vscode'));
-jest.mock('../../../../workspace-intelligence/src/ast/wasm-bundle-dir', () => ({}));
+jest.mock('vscode', () =>
+  jest.requireActual('../../../../../../__mocks__/vscode'),
+);
+jest.mock(
+  '../../../../workspace-intelligence/src/ast/wasm-bundle-dir',
+  () => ({}),
+);
 
 import { PERMISSION_BEARING_METHODS } from '@ptah-extension/rpc-handlers';
 import {
@@ -30,14 +35,62 @@ import {
   redactQueuedMessageBody,
 } from './remote-redactions';
 
+import { checkRemoteRpc } from './remote-rpc-gate';
+
 describe('remote capability registry', () => {
+  it.each(['provider.ptah-pi.selection'])(
+    'refuses generic remote settings writes to %s',
+    (key) => {
+      expect(
+        checkRemoteRpc('settings:set', { key, value: true }),
+      ).toMatchObject({
+        allow: false,
+        errorCode: 'HOST_ONLY',
+      });
+    },
+  );
+  it.each(['read', 'models', 'save', 'withdraw'])(
+    'refuses remote Pi settings %s',
+    (action) => {
+      expect(checkRemoteRpc('provider:piSettings', { action })).toMatchObject({
+        allow: false,
+        errorCode: 'HOST_ONLY',
+      });
+    },
+  );
+
   it.each([
     'auth:setApiKey',
     'auth:deleteStoredKey',
     'auth:activateSavedCodexKey',
     'auth:setCodexActiveAccountConsent',
-  ] as const)('keeps %s host-only', method => {
+  ] as const)('keeps %s host-only', (method) => {
     expect(remotePolicyOf(method).policy).toBe('host-only');
+  });
+
+  it('keeps every Space method host-only', () => {
+    const methods = RPC_METHOD_NAMES.filter((method) =>
+      method.startsWith('space:'),
+    );
+    expect(methods).toEqual([
+      'space:listConnections',
+      'space:saveConnection',
+      'space:removeConnection',
+      'space:list',
+      'space:open',
+      'space:appRequest',
+      'space:close',
+      'space:reportState',
+      'space:bindSession',
+      'space:navigateResult',
+    ]);
+    for (const method of methods) {
+      expect(remotePolicyOf(method).policy).toBe('host-only');
+      expect(checkRemoteRpc(method, {})).toMatchObject({
+        allow: false,
+        errorCode: 'HOST_ONLY',
+      });
+    }
   });
 
   it('contains exactly the shared RPC catalog and is frozen', () => {
@@ -45,7 +98,9 @@ describe('remote capability registry', () => {
       [...RPC_METHOD_NAMES].sort(),
     );
     expect(Object.isFrozen(REMOTE_METHOD_POLICIES)).toBe(true);
-    expect(Object.values(REMOTE_METHOD_POLICIES).every(Object.isFrozen)).toBe(true);
+    expect(Object.values(REMOTE_METHOD_POLICIES).every(Object.isFrozen)).toBe(
+      true,
+    );
     expect(REMOTE_PERMISSION_CEILING).toBe('auto-edit');
   });
 
@@ -54,8 +109,12 @@ describe('remote capability registry', () => {
       (method) => remotePolicyOf(method).policy === 'desktop-admin',
     );
     expect(admin.sort()).toEqual([...REMOTE_ACCESS_RPC_METHOD_NAMES].sort());
-    expect(admin.every((method) => method.startsWith(REMOTE_ACCESS_RPC_PREFIX))).toBe(true);
-    expect(remotePolicyOf('agent:e2eSeedPermission')).toEqual({ policy: 'host-only' });
+    expect(
+      admin.every((method) => method.startsWith(REMOTE_ACCESS_RPC_PREFIX)),
+    ).toBe(true);
+    expect(remotePolicyOf('agent:e2eSeedPermission')).toEqual({
+      policy: 'host-only',
+    });
   });
 
   it('declares exactly the five browser alternatives', () => {
@@ -73,7 +132,9 @@ describe('remote capability registry', () => {
     expect(browserMethods.sort()).toEqual(Object.keys(alternatives).sort());
     // Guards the frontend's degraded-snapshot fallback set against drifting
     // from the registry: both import BROWSER_FALLBACK_METHOD_NAMES.
-    expect(browserMethods.sort()).toEqual([...BROWSER_FALLBACK_METHOD_NAMES].sort());
+    expect(browserMethods.sort()).toEqual(
+      [...BROWSER_FALLBACK_METHOD_NAMES].sort(),
+    );
     for (const [method, fallback] of Object.entries(alternatives)) {
       expect(remotePolicyOf(method as RpcMethodName)).toEqual({
         policy: 'remote-fallback',
@@ -100,10 +161,14 @@ describe('remote capability registry', () => {
   it('keeps all but three permission-bearing methods host-only', () => {
     const reachable = RPC_METHOD_NAMES.filter((method) => {
       const row = remotePolicyOf(method);
-      return row.policy === 'shared' ||
-        (row.policy === 'remote-fallback' && row.via === 'redacted');
+      return (
+        row.policy === 'shared' ||
+        (row.policy === 'remote-fallback' && row.via === 'redacted')
+      );
     });
-    const permitted = PERMISSION_BEARING_METHODS.filter((method) => reachable.includes(method));
+    const permitted = PERMISSION_BEARING_METHODS.filter((method) =>
+      reachable.includes(method),
+    );
     expect(permitted.sort()).toEqual(
       ['agent:setConfig', 'config:autopilot-toggle', 'config:model-set'].sort(),
     );
@@ -142,7 +207,9 @@ describe('remote capability registry', () => {
   it.each(['missing:method', 'constructor', '__proto__', 'toString'])(
     'fails closed for %s even if inherited',
     (name) => {
-      expect(remotePolicyOf(name as RpcMethodName)).toEqual({ policy: 'host-only' });
+      expect(remotePolicyOf(name as RpcMethodName)).toEqual({
+        policy: 'host-only',
+      });
     },
   );
 });

@@ -6,13 +6,19 @@ import {
   GITHUB_SETUP_PREFIX,
   MESSAGE_TYPES,
   REMOTE_ACCESS_RPC_PREFIX,
+  SPACE_PREFIX,
   isDesktopOnlyMessageType,
 } from '@ptah-extension/shared';
 
-export function isReplayExcludedRpc(method: string): boolean {
+export function isReplayExcludedRpc(method: string, params?: unknown): boolean {
   return (
     method.startsWith(REMOTE_ACCESS_RPC_PREFIX) ||
     method.startsWith(GITHUB_SETUP_PREFIX) ||
+    method.startsWith(SPACE_PREFIX) ||
+    ((method === 'chat:start' || method === 'chat:continue') &&
+      !!params &&
+      typeof params === 'object' &&
+      'spaceTurn' in params) ||
     method === 'agent:permissionResponse' ||
     method === 'embedder:key'
   );
@@ -358,7 +364,7 @@ export class ReplayRecorder {
     this.runSafely(() => {
       if (!method || typeof method !== 'string') return;
       const key = correlationId || `__anon_${method}`;
-      if (isReplayExcludedRpc(method)) {
+      if (isReplayExcludedRpc(method, params)) {
         this.pendingCalls.delete(key);
         return;
       }
@@ -405,8 +411,11 @@ export class ReplayRecorder {
       const method = pending?.method ?? methodFallback;
       if (
         !method ||
-        isReplayExcludedRpc(method) ||
-        (methodFallback && isReplayExcludedRpc(methodFallback))
+        isReplayExcludedRpc(
+          method,
+          pending ? pending.params : paramsFallback,
+        ) ||
+        (methodFallback && isReplayExcludedRpc(methodFallback, paramsFallback))
       )
         return;
       const params = pending ? pending.params : cloneJson(paramsFallback);
@@ -464,7 +473,11 @@ export class ReplayRecorder {
   recordPush(message: unknown): void {
     this.runSafely(() => {
       const filtered = filterReplayPush(message);
-      if (!filtered || typeof filtered !== 'object' || Array.isArray(filtered)) {
+      if (
+        !filtered ||
+        typeof filtered !== 'object' ||
+        Array.isArray(filtered)
+      ) {
         return;
       }
       const msg = filtered as Record<string, unknown>;

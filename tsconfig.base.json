@@ -244,6 +244,9 @@
       "@ptah-extension/rpc-handlers": [
         "./libs/backend/rpc-handlers/src/index.ts"
       ],
+      "@ptah-extension/project-page": [
+        "./libs/frontend/project-page/src/index.ts"
+      ],
       "@ptah-extension/onboarding": ["./libs/frontend/onboarding/src/index.ts"],
       "@ptah-extension/onboarding/services": [
         "./libs/frontend/onboarding/src/services.ts"
@@ -266,6 +269,7 @@
       "@ptah-extension/mcp-apps-page/focus": [
         "./libs/frontend/mcp-apps-page/src/focus.ts"
       ],
+      "@ptah-extension/spaces": ["./libs/frontend/spaces/src/index.ts"],
       "@ptah-extension/marketplace": [
         "./libs/frontend/marketplace/src/index.ts"
       ],

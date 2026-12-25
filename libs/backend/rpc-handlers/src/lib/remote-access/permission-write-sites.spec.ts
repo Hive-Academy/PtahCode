@@ -350,6 +350,9 @@ const safeReceivers: Record<string, string[]> = {
   'handlers/knowledge-rpc.handlers.ts › KnowledgeRpcHandlers.start': [
     'this.runs.set = new Map',
   ],
+  'harness/ai/new-project-facts.service.ts › applyQuoteGuard': [
+    'stated.set = new Map',
+  ],
   'handlers/plugin-rpc.handlers.ts › PluginRpcHandlers.registerReplaceKeptItems.plugins:replace-kept-items':
     ['byFamily.set = new Map', 'offered.set = new Map'],
   'handlers/review-rpc.handlers.ts › ReviewRpcHandlers.register.review:refresh':
@@ -601,8 +604,11 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'createNativeSessionControls.change' },
   'chat/codex-host/native-session-controls.ts › createNativeSessionControls.change › update:dynamic':
     { count: 1, nonRpcCaller: 'createNativeSessionControls.change' },
-  'chat/codex-host/native-session-controls.ts › createNativeSessionControls.setPermission › setSessionPermissionLevel':
-    { count: 1, nonRpcCaller: 'createNativeSessionControls.setPermission' },
+  'chat/codex-host/native-session-controls.ts › createNativeSessionControls.setPermission.apply › setSessionPermissionLevel':
+    {
+      count: 1,
+      nonRpcCaller: 'createNativeSessionControls.setPermission.apply',
+    },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.constructor › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatFollowUpQueueService.constructor' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.trackSubmission › set:dynamic':
@@ -657,6 +663,12 @@ const reviewed: Record<string, Review> = {
     { count: 2, nonRpcCaller: 'createProviderSessionAuthStatusProbe.probeOne' },
   'chat/provider-session-host/provider-session-chat-host-ports.ts › createProviderSessionChatHostPorts.acquire › set:dynamic':
     { count: 2, nonRpcCaller: 'createProviderSessionChatHostPorts.acquire' },
+  // The tab map of a provider-session stream, not a setting.
+  'chat/provider-session-host/provider-session-chat-host-ports.ts › createProviderSessionChatHostPorts.setTabId › set:dynamic':
+    { count: 1, nonRpcCaller: 'createProviderSessionChatHostPorts.setTabId' },
+  // A hash of the Pi open options, not a setting.
+  'chat/provider-session-host/provider-session-open-request.ts › piPoolRequest › update:dynamic':
+    { count: 1, nonRpcCaller: 'piPoolRequest' },
   'chat/provider-session-host/provider-session-open-request.ts › createProviderSessionOpenRequests.openOptionsKey › update:dynamic':
     {
       count: 1,
@@ -737,7 +749,7 @@ const reviewed: Record<string, Review> = {
   'chat/session/surface-submit-turn.service.ts › SurfaceSubmitTurnService.dispatch › set:dynamic':
     { count: 1, nonRpcCaller: 'SurfaceSubmitTurnService.dispatch' },
   'chat/session/user-lane-submission-recorder.ts › UserLaneSubmissionRecorder.note › set:dynamic':
-    { count: 1, nonRpcCaller: 'UserLaneSubmissionRecorder.note' },
+    { count: 2, nonRpcCaller: 'UserLaneSubmissionRecorder.note' },
   'chat/session/user-lane-submission-recorder.ts › UserLaneSubmissionRecorder.bind › set:dynamic':
     { count: 1, nonRpcCaller: 'UserLaneSubmissionRecorder.bind' },
   'chat/streaming/chat-stream-broadcaster.service.ts › ChatStreamBroadcaster.streamEventsToWebview › set:dynamic':
@@ -843,6 +855,11 @@ const reviewed: Record<string, Review> = {
       count: 1,
       nonRpcCaller: 'HarnessProposalTurnAttributionService.onPromptSubmit',
     },
+  'harness/ai/new-project-facts.service.ts › applyQuoteGuard › set:dynamic': {
+    count: 1,
+    reviewedSafe:
+      'stated is a local Map of the facts that applyQuoteGuard extracts from one text (new-project-facts.service.ts). It has no settings, file or permission access, and no permission or approval key is a FactId.',
+  },
   'harness/selection/skill-catalog.ts › claim › set:dynamic': {
     count: 1,
     nonRpcCaller: 'claim',
@@ -1326,6 +1343,17 @@ describe('census invariants', () => {
     );
     expect(audit(collect(file, changed), reviewed)).toContainEqual(
       expect.stringContaining('invalid reviewedSafe proof for fromLedger.set'),
+    );
+  });
+
+  it('rejects replacing the fact guard Map with a settings receiver under the same name', () => {
+    const file = 'harness/ai/new-project-facts.service.ts';
+    const changed = read(file).replace(
+      'new Map<FactId, ProjectFact>()',
+      'this.configManager',
+    );
+    expect(audit(collect(file, changed), reviewed)).toContainEqual(
+      expect.stringContaining('invalid reviewedSafe proof for stated.set'),
     );
   });
 

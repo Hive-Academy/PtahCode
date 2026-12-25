@@ -115,6 +115,7 @@ export function enqueueLaneCompletionOutcome(
   >,
   resolvedParentSessionId: string | null,
   usage?: CliOutputSegment['usage'],
+  onChanges?: (filesChanged: number | null) => void,
 ): void {
   const startedAt = Date.parse(info.startedAt);
   const endedAt = Date.parse(signal.completedAt);
@@ -213,7 +214,7 @@ export function enqueueLaneCompletionOutcome(
       status: info.status,
       failureKind: info.failureKind ?? null,
       exitCode: info.exitCode ?? null,
-    }, { brief: info.task, turnSeq: info.turnSeq });
+    }, { brief: info.task, turnSeq: info.turnSeq, ...(onChanges ? { onChanges } : {}) });
   } catch (error: unknown) {
     logger.warn('[LaneCompletionNotifier] Outcome enqueue failed', {
       runId,

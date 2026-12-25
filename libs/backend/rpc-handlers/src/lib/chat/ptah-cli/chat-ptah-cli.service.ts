@@ -1,7 +1,10 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
-import { UserLaneSubmissionRecorder } from '../session/user-lane-submission-recorder';
+import {
+  UserLaneSubmissionRecorder,
+  type UserLaneSubmission,
+} from '../session/user-lane-submission-recorder';
 import { endCauseForAbortSource } from '../session/abort-end-cause';
 import { injectable, inject } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
@@ -132,7 +135,7 @@ export class ChatPtahCliService {
     // `releaseLeaseAfterFailedStart` and strand the proxy lease taken by
     // `getProfile` above — the exact leak TASK_2026_326 closed.
     let sessionName: string;
-    let pin: { undo(): void } | undefined;
+    let pin: UserLaneSubmission | undefined;
     try {
       sessionName = name?.trim()
         ? name
@@ -182,6 +185,7 @@ export class ChatPtahCliService {
         enhancedPromptsContent,
         providerProfile: profile,
       })) as AsyncIterable<unknown>;
+      pin?.accept?.();
     } catch (error: unknown) {
       pin?.undo();
       await this.releaseLeaseAfterFailedStart(leaseKey, error);
@@ -298,6 +302,7 @@ export class ChatPtahCliService {
     const pin = this.userLanePins?.noteChat({ ...params, tabId: entry.leaseKey });
     try {
       await this.agentAdapter.sendMessageToSession(sessionId, prompt, { files });
+      pin?.accept?.();
     } catch (error) {
       pin?.undo();
       throw error;

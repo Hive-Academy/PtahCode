@@ -142,6 +142,19 @@ describe('chat-rpc.schema', () => {
     },
   );
 
+  it.each([ChatStartParamsSchema, ChatContinueParamsSchema, ChatResumeParamsSchema])(
+    'accepts only page and cards as questionCards',
+    (schema) => {
+      const base = { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID };
+      expect(schema.parse({ ...base, questionCards: 'page' }).questionCards).toBe('page');
+      expect(schema.parse(base)).not.toHaveProperty('questionCards');
+      expect(schema.parse({ ...base, questionCards: 'cards' }).questionCards).toBe('cards');
+      for (const questionCards of ['sidebar', '', 'PAGE', null, true]) {
+        expect(schema.safeParse({ ...base, questionCards }).success).toBe(false);
+      }
+    },
+  );
+
   describe('ChatStartParamsSchema', () => {
     it('bounds options.systemPrompt and preserves other options', () => {
       const prompt = 'x'.repeat(SYSTEM_PROMPT_MAX_LENGTH);
@@ -493,8 +506,10 @@ describe.each([
       'tabId',
       'options',
       'surfaceMode',
+      'spaceTurn',
       'mcpToolProfile',
       'sessionRole',
+      'questionCards',
       'ptahUiFence',
       'accountSelection',
       'clientMessageId',
@@ -512,8 +527,10 @@ describe.each([
       'tabId',
       'sessionId',
       'surfaceMode',
+      'spaceTurn',
       'mcpToolProfile',
       'sessionRole',
+      'questionCards',
       'ptahUiFence',
       'accountSelection',
       // Backend-owned follow-up queue (TASK_2026_884).

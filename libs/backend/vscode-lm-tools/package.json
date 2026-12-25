@@ -17,6 +17,7 @@
     "@ptah-extension/cli-agent-runtime": "0.0.1",
     "@ptah-extension/agent-sdk": "0.0.1",
     "@ptah-extension/tool-output-reducers": "0.0.1",
+    "ajv": "*",
     "json2md": "*",
     "minimatch": "*",
     "picomatch": "*",

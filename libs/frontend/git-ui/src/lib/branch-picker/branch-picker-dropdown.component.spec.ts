@@ -485,15 +485,26 @@ describe('BranchPickerDropdownComponent', () => {
     document.body.click();
     expect(closed).toHaveBeenCalledTimes(1);
 
+    const escEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    (
+      query(fixture, '[aria-label="Search branches"]') as HTMLElement
+    ).dispatchEvent(escEvent);
+    expect(closed).toHaveBeenCalledTimes(2);
+    expect(escEvent.defaultPrevented).toBe(true);
+
     document.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
     );
-    expect(closed).toHaveBeenCalledTimes(2);
+    expect(closed).toHaveBeenCalledTimes(3);
 
     fixture.componentRef.setInput('isOpen', false);
     fixture.detectChanges();
     document.body.click();
-    expect(closed).toHaveBeenCalledTimes(2);
+    expect(closed).toHaveBeenCalledTimes(3);
   });
 
   it('renders the ten most recent branches per group until search is used', async () => {

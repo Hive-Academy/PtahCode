@@ -1,3 +1,6 @@
+import { getAnthropicProvider } from '@ptah-extension/shared';
+import type { IAuthSecretsService } from '@ptah-extension/vscode-core';
+
 /**
  * The requested provider is configured but cannot be used right now — no API
  * key, an unauthenticated OAuth provider, or a proxy that would not start.
@@ -17,6 +20,20 @@ export class ProviderAuthError extends Error {
     this.providerId = providerId;
     Object.setPrototypeOf(this, ProviderAuthError.prototype);
   }
+}
+
+/**
+ * Why a provider has no usable key: `fallback`, or a request to enter the key
+ * again when the saved one belongs to another address.
+ */
+export async function missingProviderKeyMessage(
+  secrets: Pick<IAuthSecretsService, 'providerKeyNeedsReentry'>,
+  providerId: string,
+  fallback: string,
+): Promise<string> {
+  if (!(await secrets.providerKeyNeedsReentry?.(providerId))) return fallback;
+  const name = getAnthropicProvider(providerId)?.name ?? providerId;
+  return `The address of ${name} changed, so its saved API key is not used. Enter the ${name} API key again for the new address in Settings.`;
 }
 
 /** Fail-closed message for a provider id the registry does not know. */

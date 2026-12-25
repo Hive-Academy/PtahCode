@@ -214,6 +214,7 @@ export type {
 export { ArtifactStoreError } from './interfaces/artifact-store.interface';
 export type { IDisplayWindowHost } from './interfaces/display-window-host.interface';
 export type { GitWindowHost } from './interfaces/git-window-host.interface';
+export type { ISpaceHost } from './interfaces/space-host.interface';
 export { DesktopOnlyDisplayWindowHost } from './display-window/desktop-only-display-window-host';
 export type { ITracer } from './interfaces/tracer.interface';
 export type {
@@ -433,6 +434,7 @@ export {
 } from './utils/run-process-to-completion';
 export {
   WindowsOrphanDescendants,
+  WindowsOrphanSurvivorError,
   queryWindowsProcesses,
   type ProcessQuery,
 } from './utils/windows-orphan-descendants';

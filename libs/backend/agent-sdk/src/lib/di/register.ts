@@ -84,6 +84,7 @@ import { SessionStatsReaderService } from '../session-stats';
 import { SessionStatsOwnerService } from '../session-stats/session-stats-owner.service';
 import { SdkPermissionHandler } from '../sdk-permission-handler';
 import { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
+import { isLimitedChildPolicy } from '../permission/sdk-permission-mode';
 import { SessionToolDispositionRegistry } from '../helpers/session-tool-disposition.port';
 import { HostAttentionCoordinator } from '../permission/host-attention-coordinator';
 import { SdkMessageTransformer } from '../sdk-message-transformer';
@@ -194,6 +195,7 @@ import {
   MODEL_DISPATCH_PROVENANCE_TAP,
   type ModelDispatchProvenanceTap,
 } from '../curator-llm-adapter/model-dispatch-provenance';
+import { DelegateFirstService } from '../delegate-first/delegate-first.service';
 import { SDK_TOKENS } from './tokens';
 import {
   SessionHistoryRouter,
@@ -475,6 +477,11 @@ export function registerSdkServices(
   container.register(
     SDK_TOKENS.SDK_POST_TOOL_USE_CALLBACK_REGISTRY,
     { useClass: PostToolUseCallbackRegistry },
+    { lifecycle: Lifecycle.Singleton },
+  );
+  container.register(
+    SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE,
+    { useClass: DelegateFirstService },
     { lifecycle: Lifecycle.Singleton },
   );
   container.register(
@@ -1239,7 +1246,29 @@ export function registerCodexChatServices(
       const ports = c.resolve<LegacySessionControlPorts | null>(
         SDK_TOKENS.LEGACY_SESSION_CONTROL_PORTS,
       );
-      return ports ? createLegacySessionControls(ports) : null;
+      const policies = c.isRegistered(
+        SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+        true,
+      )
+        ? c.resolve<UnattendedSessionPolicyRegistry>(
+            SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+          )
+        : undefined;
+      return ports
+        ? createLegacySessionControls(
+            ports,
+            (sessionId, tabId) =>
+              isLimitedChildPolicy(policies?.get(sessionId)) ||
+              isLimitedChildPolicy(policies?.get(tabId)),
+            // Resolved on use: these controls must not construct the adapter.
+            (sessionId, level) =>
+              c
+                .resolve<SdkAgentAdapter>(SDK_TOKENS.SDK_AGENT_ADAPTER)
+                .recordUserPermissionLevel(sessionId, level),
+            (sessionId, level, source) =>
+              policies?.notifyLevelChange(sessionId, level, source),
+          )
+        : null;
     }),
   });
   container.register(SDK_TOKENS.SESSION_RUNTIME_ROUTER, {
@@ -1376,15 +1405,41 @@ export function registerCodexChatServices(
           SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP,
         );
       if (!identities) return null;
+      const permissionHandler = c.isRegistered(
+        SDK_TOKENS.SDK_PERMISSION_HANDLER,
+        true,
+      )
+        ? c.resolve<SdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER)
+        : undefined;
       return new CodexChatAdapter(
         {
           ...ports,
+          ...(ports.holdPageQuestions
+            ? {}
+            : typeof permissionHandler?.holdPageQuestions === 'function'
+              ? {
+                  holdPageQuestions: (tabId: string) =>
+                    permissionHandler.holdPageQuestions(tabId),
+                }
+              : {}),
           logger: c.resolve<Logger>(TOKENS.LOGGER),
           approvals: c.resolve<SessionApprovalRouter>(
             SDK_TOKENS.SESSION_APPROVAL_ROUTER,
           ),
           metadata: {
             ...createCodexChatMetadataPort(identities),
+            // The host port stores the page-question mode with the session row.
+            ...(ports.metadata.readQuestionCards
+              ? { readQuestionCards: ports.metadata.readQuestionCards }
+              : {}),
+            // One queued write stores the identity, the title and the mode.
+            save: (sessionId, identity, title, questionCards) =>
+              createCodexChatMetadataPort(identities).save(
+                sessionId,
+                identity,
+                title,
+                questionCards,
+              ),
             readUsage: ports.metadata.readUsage,
             persistUsage: ports.metadata.persistUsage,
             persistDuration: ports.metadata.persistDuration,

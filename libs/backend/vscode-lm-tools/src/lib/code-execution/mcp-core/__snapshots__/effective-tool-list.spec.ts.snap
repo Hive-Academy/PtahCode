@@ -1,5 +1,12 @@
 // Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
 
+exports[`Space tool profile enrollment (issue 2016) lists and calls both Space tools only for a bound desktop Space session with apps profile 1`] = `
+[
+  "ptah_space_get_state 99334726611ccf58",
+  "ptah_space_navigate 874860ce3d179327",
+]
+`;
+
 exports[`effective tool list characterization cron write tools (issue #1400) lists them only for a credential that proves user approval 1`] = `
 [
   "ptah_cron_list ab8ef76521510485",
@@ -42,6 +49,7 @@ exports[`effective tool list characterization denied ptah tool hides execute_cod
   "ptah_route_decide c65f249c908913a7",
   "ptah_outcome_report ec589f6511172c25",
   "ptah_artifact_publish 7438689f649a6d43",
+  "ptah_project_state_update df378757e0045d44",
   "ptah_agent_spawn 798f878dad9873a4",
   "ptah_agent_status 54a259f1a7b4ae01",
   "ptah_agent_read 55527c29905e5600",
@@ -127,6 +135,7 @@ exports[`effective tool list characterization no phase keeps the ordered names a
   "ptah_route_decide c65f249c908913a7",
   "ptah_outcome_report ec589f6511172c25",
   "ptah_artifact_publish 7438689f649a6d43",
+  "ptah_project_state_update df378757e0045d44",
   "ptah_agent_spawn 798f878dad9873a4",
   "ptah_agent_status 54a259f1a7b4ae01",
   "ptah_agent_read 55527c29905e5600",
@@ -211,6 +220,7 @@ exports[`effective tool list characterization phase with denials keeps the order
   "ptah_route_decide c65f249c908913a7",
   "ptah_outcome_report ec589f6511172c25",
   "ptah_artifact_publish 7438689f649a6d43",
+  "ptah_project_state_update df378757e0045d44",
   "ptah_agent_spawn 798f878dad9873a4",
   "ptah_agent_status 54a259f1a7b4ae01",
   "ptah_agent_read 55527c29905e5600",

@@ -372,12 +372,15 @@ describe('SettingsRpcHandlers', () => {
           call<T>(h, 'settings:get', { key }),
         );
 
-      it.each([0, 1, 15, 50])('answers the valid whole number %d', async (n) => {
-        const h = makeHarness();
-        h.workspaceProvider.getConfiguration.mockReturnValue(n);
-        h.handlers.register();
-        expect(await remote(h, KEY)).toEqual({ success: true, value: n });
-      });
+      it.each([0, 1, 15, 50])(
+        'answers the valid whole number %d',
+        async (n) => {
+          const h = makeHarness();
+          h.workspaceProvider.getConfiguration.mockReturnValue(n);
+          h.handlers.register();
+          expect(await remote(h, KEY)).toEqual({ success: true, value: n });
+        },
+      );
 
       it.each([-1, 51, 1.5, Number.NaN, '15', null, undefined, {}, [3], true])(
         'answers no value for the stored value %p',
@@ -794,6 +797,18 @@ describe('SettingsRpcHandlers', () => {
         success: false,
         error: "Setting key 'not.a.real.setting' is not writable",
       });
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    });
+
+    it('refuses the Pi model choice and writes nothing', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      expect(
+        await call<{ success: boolean }>(h, 'settings:set', {
+          key: 'provider.ptah-pi.selection',
+          value: { model: 'other' },
+        }),
+      ).toMatchObject({ success: false });
       expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
     });
 
@@ -1315,6 +1330,7 @@ describe('SettingsRpcHandlers', () => {
         '/tmp/provider-pins.json',
       ]);
       const config = {
+        'provider.ptah-pi.selection': {},
         'setup.provider': agreement.providers.codex,
         'setup.model': 'gpt-test',
         'memory.curatorProvider': 'kimi-code',
@@ -1335,6 +1351,7 @@ describe('SettingsRpcHandlers', () => {
       );
       expect(result.imported).toEqual(['config:model.selected']);
       expect(result.errors).toEqual([
+        expect.stringContaining('Choose the model in Pi settings'),
         expect.stringContaining('config:setup.provider:'),
         expect.stringContaining('config:setup.model:'),
         expect.stringContaining('unsupported-on-host'),

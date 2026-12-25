@@ -61,6 +61,7 @@ import {
 // three unroutable agent states stay distinguishable to the calling model.
 // `vscode-lm-tools` already depends on this barrel (`ptah-api-builder`).
 import {
+  AgentSpawnEnvironment,
   AgentMessageError,
   AgentRoleError,
   LaneSpawnPolicyError,
@@ -197,6 +198,9 @@ import {
   buildSurfaceGetStateTool,
   buildSurfaceUpdateTool,
 } from './surface-tools';
+import { handleSpaceToolCall } from './space-tool-handlers';
+import { isSpaceTool } from './space-tools';
+import type { SpaceStateService } from '../../space/space-state.service';
 import { handleSurfaceToolCall } from './surface-tool-handlers';
 import {
   ARTIFACT_PUBLISH_TOOL_NAME,
@@ -206,8 +210,15 @@ import {
   handleArtifactPublish,
   type ArtifactNotification,
 } from './artifact-tool-handlers';
+import { PROJECT_STATE_TOOL_NAME } from './project-state-tool';
+import {
+  handleProjectStateUpdate,
+  resolveProjectStateScope,
+  type ProjectStateNotification,
+} from './project-state-tool-handlers';
 import type {
   IArtifactStore,
+  IFileSystemProvider,
   LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
 import type { McpToolProfile } from '@ptah-extension/shared';
@@ -242,6 +253,10 @@ import { handleSessionToolCall } from './session-tool-handlers';
 import { lifecycleTools } from './lifecycle-tools';
 import { ROUTE_DECIDE_TOOL_NAME, buildRouteDecideTool } from './route-tools';
 import { describeZodIssues, handleRouteToolCall } from './route-tool-handlers';
+import {
+  reportSpawnFailure,
+  type NoteSpawnFailure,
+} from './spawn-failure-cause';
 import { handleGrep } from './nav/grep';
 import { GREP_TOOL_NAME } from './nav/grep.limits';
 import { handleReadSymbol } from './nav/read-symbol';
@@ -279,10 +294,14 @@ import {
 } from './mcp-caller';
 import {
   isCronWriteDenied,
+  isSpaceToolDenied,
   isToolPermitted,
   MCP_CRON_WRITE_DENIED_MESSAGE,
 } from './mcp-caller-policy';
-import { composeEffectiveToolList } from './effective-tool-list';
+import {
+  composeEffectiveToolList,
+  nativeEffectiveTools,
+} from './effective-tool-list';
 import {
   ANTIGRAVITY_CALLER_CLI,
   compactToolsForAntigravity,
@@ -422,11 +441,23 @@ export type ToolResultCallback = (
  * depend on these capabilities are excluded from the tools/list response.
  */
 export interface ProtocolHandlerDependencies {
+  /** Main-only native session catalog. Never populated by HTTP or stdio. */
+  nativeSkills?: readonly string[];
+  findNativeFiles?: (
+    pattern: string,
+    limit: number,
+    signal: AbortSignal,
+  ) => Promise<string[]>;
+  readNativeSkill?: (name: string, signal: AbortSignal) => Promise<string>;
   ptahAPI: PtahAPI;
   /** Host-owned persistence; absent in hosts that cannot display artifacts. */
   artifactStore?: IArtifactStore;
   /** Host adapter sends a validated metadata-only webview message. */
   notifyArtifactPublished?: ArtifactNotification;
+  /** Host file system for `.ptah/project-state.json`; absent where the page is not shown. */
+  projectStateFileSystem?: IFileSystemProvider;
+  /** Host adapter sends a validated `project-state:changed` message. */
+  notifyProjectStateChanged?: ProjectStateNotification;
   /**
    * The registered workspace of one session or tab id, with no fallback to
    * another session or folder. Absent, or an unknown id: artifact publishing
@@ -479,6 +510,12 @@ export interface ProtocolHandlerDependencies {
    * auth secrets): `tools/list` and `tools/call` serve Ptah's tools only.
    */
   gateway?: IMcpGateway;
+  /**
+   * Tells the delegate-first gate why a session's spawn got no lane. Absent (a
+   * host without the gate): nothing is reported.
+   */
+  noteSpawnFailure?: NoteSpawnFailure;
+  spaceState?: SpaceStateService;
 }
 
 /**
@@ -635,12 +672,32 @@ async function handleToolsList(
 ): Promise<MCPResponse> {
   const profile = resolveMcpToolProfile(request);
   const capability = requestCapability(request);
-  const tools = composeEffectiveToolList(
-    resolveMcpCaller(request),
-    profile,
-    capability,
-    request._callerBinding,
-    deps,
+  const effectiveTools =
+    deps.nativeSkills && request._callerBinding
+      ? nativeEffectiveTools(
+          resolveMcpCaller(request),
+          profile,
+          request._callerBinding,
+          deps,
+          deps.nativeSkills,
+        )
+      : composeEffectiveToolList(
+          resolveMcpCaller(request),
+          profile,
+          capability,
+          request._callerBinding,
+          deps,
+        );
+  const tools = effectiveTools.filter(
+    (tool) =>
+      !isSpaceTool(tool.name) ||
+      (profile === 'apps' &&
+        !isSpaceToolDenied(
+          tool.name,
+          request._callerBinding,
+          request._callerSessionId,
+        ) &&
+        deps.spaceState?.instanceFor(request._callerSessionId) !== undefined),
   );
 
   markEagerTools(tools, deps, profile);
@@ -756,6 +813,9 @@ const ALWAYS_EAGER_TOOLS: ReadonlySet<string> = new Set([
   'ptah_agent_read',
   'ptah_agent_status',
   'ptah_session_handoff_ack',
+  // The New Project wizard relies on it from the first turn; a deferred tool
+  // costs a tool-search round trip and the agent then asks in chat instead.
+  PROJECT_STATE_TOOL_NAME,
 ]);
 
 /** Eager only where VS Code IDE capabilities are present. */
@@ -964,9 +1024,15 @@ async function handleToolsCall(
   let response: MCPResponse | undefined;
   try {
     if (
-      !isToolPermitted(toolNameOf(request), requestCapability(request)) ||
+      (!(deps.nativeSkills && toolNameOf(request) === 'ptah_skill_read') &&
+        !isToolPermitted(toolNameOf(request), requestCapability(request))) ||
       isPhaseToolDenied(toolNameOf(request), request._callerBinding) ||
-      laneReportTargetsAnotherAgent(request)
+      laneReportTargetsAnotherAgent(request) ||
+      isSpaceToolDenied(
+        toolNameOf(request),
+        request._callerBinding,
+        request._callerSessionId,
+      )
     ) {
       response = createErrorResponse(
         request.id,
@@ -983,7 +1049,15 @@ async function handleToolsCall(
       );
       return response;
     }
-    response = await dispatchToolsCall(request, deps);
+    const name = toolNameOf(request);
+    const args = request.params?.['arguments'] as Record<string, unknown>;
+    if (deps.nativeSkills && name === 'ptah_skill_read') {
+      response = await nativeSkillResponse(request, args, deps);
+    } else if (deps.nativeSkills && name === 'ptah_get_diagnostics') {
+      response = await diagnosticsResponse(request, args, deps);
+    } else {
+      response = await dispatchToolsCall(request, deps);
+    }
     return response;
   } finally {
     if (breadcrumb !== undefined) deps.hangBreadcrumbs?.end(breadcrumb);
@@ -1130,6 +1204,17 @@ async function dispatchToolsCall(
   if (APPS_ONLY_TOOL_NAMES.has(name) && getCallerToolProfile() !== 'apps') {
     return toolErrorResponse(request, appsOnlyToolMessage(name));
   }
+  if (isSpaceTool(name)) {
+    const reply = await handleSpaceToolCall(
+      name,
+      args ?? {},
+      getCallerSessionId(),
+      deps.spaceState,
+    );
+    return reply.isError
+      ? toolErrorResponse(request, reply.text)
+      : await createToolSuccessResponse(request, reply.text, deps);
+  }
   // Gateway first: a name its reverse map holds is never a host tool name.
   const gatewayResult = await routeGatewayCall(
     request,
@@ -1209,6 +1294,87 @@ async function dispatchToolsCall(
  * Returns MCPResponse if the tool name matches, null otherwise.
  * Each handler directly calls deps.ptahAPI — no sandbox, no code execution.
  */
+function nativeUnavailable(request: MCPRequest, message: string): MCPResponse {
+  const response = toolErrorResponse(request, message);
+  attachStructuredContent(response, { status: 'unavailable' });
+  return response;
+}
+
+async function nativeSkillResponse(
+  request: MCPRequest,
+  args: Record<string, unknown>,
+  deps: ProtocolHandlerDependencies,
+) {
+  const name = args['name'];
+  const signal = request._abortSignal;
+  if (
+    !signal ||
+    !deps.readNativeSkill ||
+    typeof name !== 'string' ||
+    !deps.nativeSkills?.includes(name)
+  )
+    return nativeUnavailable(request, 'Skill unavailable');
+  const content = await deps.readNativeSkill(name, signal);
+  signal.throwIfAborted();
+  if (
+    !content ||
+    tokensWithinBudget(content, getToolResultBudget('ptah_skill_read')) === null
+  )
+    return nativeUnavailable(
+      request,
+      'Complete skill unavailable within the result budget',
+    );
+  return createToolSuccessResponse(request, content, deps);
+}
+
+async function diagnosticsResponse(
+  request: MCPRequest,
+  args: Record<string, unknown>,
+  deps: ProtocolHandlerDependencies,
+) {
+  const { ptahAPI } = deps;
+  const { severity, files } = args as {
+    severity?: 'error' | 'warning' | 'all';
+    files?: string[];
+  };
+  let result;
+  if (severity === 'error') {
+    result = await ptahAPI.diagnostics.getErrors(files);
+  } else if (severity === 'warning') {
+    result = await ptahAPI.diagnostics.getWarnings(files);
+  } else {
+    result = await ptahAPI.diagnostics.getAll(files);
+  }
+  if (deps.nativeSkills) {
+    request._abortSignal?.throwIfAborted();
+    if (
+      result &&
+      typeof result === 'object' &&
+      ('error' in result ||
+        ('status' in result && result.status === 'unavailable'))
+    )
+      return nativeUnavailable(request, 'Diagnostics unavailable');
+  }
+  // The payload carries the scope, resolved against the session root, as
+  // `requestedFiles`: the formatter lists diagnostics in those files
+  // first and in full, and caps the sibling files around them.
+  const formatted = formatDiagnostics(result);
+  const response = await createToolSuccessResponse(request, formatted, deps);
+  if (deps.nativeSkills && result && typeof result === 'object') {
+    const details = JSON.stringify(result);
+    if (
+      details.length <= 65536 &&
+      tokensWithinBudget(
+        formatted + details,
+        getToolResultBudget('ptah_get_diagnostics'),
+      ) !== null
+    ) {
+      attachStructuredContent(response, result);
+    }
+  }
+  return response;
+}
+
 async function handleIndividualTool(
   name: string,
   args: Record<string, unknown>,
@@ -1260,7 +1426,18 @@ async function handleIndividualTool(
         }
         // One file past the limit tells a capped result apart from one that
         // matched exactly `limit` files.
-        const files = await ptahAPI.search.findFiles(pattern, limit + 1);
+        let files: readonly string[];
+        if (deps.nativeSkills) {
+          if (!deps.findNativeFiles || !request._abortSignal)
+            return toolErrorResponse(request, 'Native search unavailable');
+          files = await deps.findNativeFiles(
+            pattern,
+            limit + 1,
+            request._abortSignal,
+          );
+        } else {
+          files = await ptahAPI.search.findFiles(pattern, limit + 1);
+        }
         return await createToolSuccessResponse(
           request,
           formatSearchFiles(files.slice(0, limit), files.length > limit),
@@ -1333,29 +1510,8 @@ async function handleIndividualTool(
           : await createToolSuccessResponse(request, reply.text, deps);
       }
 
-      case 'ptah_get_diagnostics': {
-        const { severity, files } = args as {
-          severity?: 'error' | 'warning' | 'all';
-          files?: string[];
-        };
-        let result;
-        if (severity === 'error') {
-          result = await ptahAPI.diagnostics.getErrors(files);
-        } else if (severity === 'warning') {
-          result = await ptahAPI.diagnostics.getWarnings(files);
-        } else {
-          result = await ptahAPI.diagnostics.getAll(files);
-        }
-        // The payload carries the scope, resolved against the session root, as
-        // `requestedFiles`: the formatter lists diagnostics in those files
-        // first and in full, and caps the sibling files around them.
-        return await createToolSuccessResponse(
-          request,
-          formatDiagnostics(result),
-          deps,
-        );
-      }
-
+      case 'ptah_get_diagnostics':
+        return await diagnosticsResponse(request, args, deps);
       case 'ptah_lsp_references': {
         const { file, line, col } = args as {
           file: string;
@@ -1431,6 +1587,11 @@ async function handleIndividualTool(
           const routeOwner = requestRouteOwner(deps.getSessionTabId);
           const callerSessionId =
             laneSessionId ?? (request._callerSessionId?.trim() || undefined);
+          const pi = deps.nativeSkills
+            ? AgentSpawnEnvironment.piCall
+            : undefined;
+          if (deps.nativeSkills && !pi?.card)
+            return toolErrorResponse(request, 'Missing Pi approval');
           const parsed = AgentSpawnArgsSchema.safeParse(
             args !== null && typeof args === 'object' ? args : {},
           );
@@ -1477,6 +1638,41 @@ async function handleIndividualTool(
             effort: spawnArgs.effort,
           });
 
+          const approvedPin =
+            pi?.card?.action === 'spawn' && !spawnArgs.resume_session_id;
+          if (approvedPin) {
+            AgentSpawnEnvironment.checkPiRegistryTarget(
+              spawnArgs.cli,
+              spawnArgs.ptahCliId,
+              true,
+            );
+            AgentSpawnEnvironment.checkPiOptions(pi.card, spawnArgs);
+            AgentSpawnEnvironment.checkPiTarget(pi, {
+              action: 'spawn',
+              owner: callerSessionId,
+              target: spawnArgs.ptahCliId ? 'ptah-cli' : spawnArgs.cli,
+              targetId: spawnArgs.ptahCliId,
+              folder:
+                request._callerWorkspaceRoot &&
+                path.resolve(
+                  request._callerWorkspaceRoot,
+                  spawnArgs.workingDirectory ?? '.',
+                ),
+              instruction: task,
+              permission: spawnArgs.permission,
+              network:
+                spawnArgs.network ?? (pi.card.network ? 'allow' : 'deny'),
+            });
+          }
+          const approvedSpawn = pi?.card
+            ? {
+                ...spawnArgs,
+                workingDirectory: pi.card.folder,
+                ...((spawnArgs.cli || spawnArgs.ptahCliId) && {
+                  pinReason: 'Pi chat: lane approved by the user',
+                }),
+              }
+            : spawnArgs;
           let resolvedTier: typeof modelTier;
           let target: ReturnType<typeof spawnRequestTarget>;
           let gate:
@@ -1485,7 +1681,10 @@ async function handleIndividualTool(
 
           let result: Awaited<ReturnType<PtahAPI['agent']['spawn']>>;
           try {
-            const root = knownWorkspaceFolders(deps)[0] ?? process.cwd();
+            const root =
+              deps.nativeSkills && request._callerWorkspaceRoot
+                ? request._callerWorkspaceRoot
+                : (knownWorkspaceFolders(deps)[0] ?? process.cwd());
             const scope = httpSpawnOwnerScope(
               root,
               callerSessionId,
@@ -1501,15 +1700,17 @@ async function handleIndividualTool(
             const deduped = await agentSpawnDedupe.run(
               scope,
               root,
-              parsed.data,
+              approvedSpawn,
               async () => {
-                const resolution = await resolveSpawnRoute(parsed.data, {
+                const resolution = await resolveSpawnRoute(approvedSpawn, {
                   route: ptahAPI.route ?? {},
                   resumeRecord: ptahAPI.agent.resumeRecord,
                   spawnLimitModel: ptahAPI.agent.spawnLimitModel,
+                  limitedByChild: ptahAPI.agent.isLimitedChildCaller?.(),
                   transport: 'http',
                   debug: (message) => logger.debug(message, 'CodeExecutionMCP'),
-                  callerSessionId: routeOwner,
+                  callerSessionId: approvedPin ? pi.ownerId : routeOwner,
+                  ...(approvedPin && { verifyUserPin: () => 'named' as const }),
                 });
                 const {
                   spawnArgs,
@@ -1545,8 +1746,9 @@ async function handleIndividualTool(
                   skills: spawnArgs.skills,
                   effort: spawnArgs.effort,
                   taskKind: spawnArgs.taskKind,
-                  routingSource: spawnArgs.routingSource,
-                  route: spawnArgs.route,
+                  // Ranking may synthesize route metadata. Pi authorizes the pinned CLI only.
+                  routingSource: pi ? undefined : spawnArgs.routingSource,
+                  route: pi ? undefined : spawnArgs.route,
                   accountSelection: spawnArgs.accountSelection,
                   permission: spawnArgs.permission,
                   network: spawnArgs.network,
@@ -1716,6 +1918,12 @@ async function handleIndividualTool(
           } catch (error: unknown) {
             const failure =
               error instanceof SpawnAttemptError ? error.original : error;
+            reportSpawnFailure(failure, failure instanceof SpawnGateRefusal, {
+              callerAgentId,
+              callerSessionId,
+              note: deps.noteSpawnFailure,
+              logger,
+            });
             const replyGate =
               error instanceof SpawnAttemptError ? error.gate : gate;
             if (failure instanceof SpawnRouteRefusal) {
@@ -3046,6 +3254,20 @@ async function handleIndividualTool(
           { workspaceRoot: callerWorkspace, sessionId },
           deps.artifactStore,
           deps.notifyArtifactPublished,
+          logger,
+        );
+        return reply.isError
+          ? toolErrorResponse(request, reply.text)
+          : await createToolSuccessResponse(request, reply.text, deps);
+      }
+
+      case PROJECT_STATE_TOOL_NAME: {
+        // Scope comes ONLY from the transport session; the arguments carry no path.
+        const reply = await handleProjectStateUpdate(
+          args,
+          resolveProjectStateScope(getCallerSessionId(), deps),
+          deps.projectStateFileSystem,
+          deps.notifyProjectStateChanged,
           logger,
         );
         return reply.isError

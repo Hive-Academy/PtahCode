@@ -11,6 +11,7 @@ import {
 } from '@ptah-extension/vscode-core';
 import {
   SDK_TOKENS,
+  type LaneTerminalPort,
   type McpServerBackoffService,
   type PluginLoaderService,
   type SessionToolDispositionRegistry,
@@ -396,6 +397,12 @@ export function registerCliAgentRuntimeServices(
                 CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE,
               )
             : null,
+          () =>
+            c.isRegistered(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, true)
+              ? c.resolve<LaneTerminalPort>(
+                  SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE,
+                )
+              : null,
         ),
     ),
   });

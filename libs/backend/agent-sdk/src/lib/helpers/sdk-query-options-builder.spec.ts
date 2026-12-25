@@ -16,6 +16,13 @@
  */
 
 import 'reflect-metadata';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import {
+  UnattendedSessionPolicyRegistry,
+  type UnattendedSessionPolicy,
+} from '../permission/unattended-session-policy.registry';
 import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 import {
   mkdirSync,
@@ -1318,6 +1325,7 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
   function makeBuilder(
     logger: LoggerStub,
     baseUrl: string | undefined,
+    unattended?: UnattendedSessionPolicyRegistry,
   ): SdkQueryOptionsBuilder {
     const noopHooks = { createHooks: jest.fn().mockReturnValue({}) };
     const ctor = SdkQueryOptionsBuilder as unknown as new (
@@ -1370,6 +1378,14 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
         issue: jest.fn().mockReturnValue('test-token'),
         revokeSubject: jest.fn(),
       },
+      // Optional ports up to the last one, which is the child policy registry.
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      unattended,
     );
   }
 
@@ -1386,12 +1402,25 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
     logger: LoggerStub,
     builderBaseUrl: string | undefined,
     authEnvOverride?: AuthEnv,
+    child?: {
+      registry: UnattendedSessionPolicyRegistry;
+      level?: 'ask' | 'auto-edit' | 'plan' | 'yolo';
+      permissionMode?: 'acceptEdits' | 'default';
+    },
   ): Promise<Awaited<ReturnType<SdkQueryOptionsBuilder['build']>>['options']> {
     const userMessageStream = (async function* () {
       // Intentionally empty.
     })();
-    const cfg = await makeBuilder(logger, builderBaseUrl).build({
+    const cfg = await makeBuilder(
+      logger,
+      builderBaseUrl,
+      child?.registry,
+    ).build({
       userMessageStream,
+      ...(child?.level ? { permissionLevelResolver: () => child.level! } : {}),
+      ...(child?.permissionMode
+        ? { permissionMode: child.permissionMode }
+        : {}),
       abortController: new AbortController(),
       sessionConfig: {
         model: 'claude-sonnet-4-5',
@@ -1439,6 +1468,146 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
       expect(opts.settingSources).toEqual(['user', 'project', 'local']);
     },
   );
+
+  describe('child session below yolo', () => {
+    const policy = (
+      extra: Partial<UnattendedSessionPolicy> = {},
+    ): UnattendedSessionPolicy => ({
+      bashAllowlist: [],
+      writableRoot: '/tmp/child',
+      denyWindowMs: 0,
+      ownerLabel: 'owner',
+      childLabel: 'child',
+      parentRoutingId: 'parent-tab',
+      ...extra,
+    });
+
+    it.each(['ask', 'auto-edit', 'plan'] as const)(
+      '%s: loads only user settings, on every build of the same tab (resume, successor)',
+      async (level) => {
+        const registry = new UnattendedSessionPolicyRegistry();
+        registry.register('tab-fixture', policy());
+        for (let build = 0; build < 2; build++) {
+          const opts = await buildWith(
+            makeLogger(),
+            'https://api.anthropic.com',
+            undefined,
+            { registry, level },
+          );
+          expect(opts.settingSources).toEqual(['user']);
+        }
+      },
+    );
+
+    it('a limited auto-edit child never gets acceptEdits, so canUseTool runs first', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.register('tab-fixture', policy());
+      const opts = await buildWith(
+        makeLogger(),
+        'https://api.anthropic.com',
+        undefined,
+        {
+          registry,
+          level: 'auto-edit',
+          permissionMode: 'acceptEdits',
+        },
+      );
+      expect(opts.permissionMode).toBe('default');
+      expect(opts.canUseTool).toBeDefined();
+    });
+
+    it('an auto-edit session that is not limited keeps acceptEdits', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      const opts = await buildWith(
+        makeLogger(),
+        'https://api.anthropic.com',
+        undefined,
+        {
+          registry,
+          level: 'auto-edit',
+          permissionMode: 'acceptEdits',
+        },
+      );
+      expect(opts.permissionMode).toBe('acceptEdits');
+    });
+
+    it('a child with an unreadable level counts as limited', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.register('tab-fixture', policy());
+      const opts = await buildWith(
+        makeLogger(),
+        'https://api.anthropic.com',
+        undefined,
+        { registry },
+      );
+      expect(opts.settingSources).toEqual(['user']);
+    });
+
+    it('a child at yolo and a normal session keep all sources', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.register('tab-fixture', policy());
+      const yolo = await buildWith(
+        makeLogger(),
+        'https://api.anthropic.com',
+        undefined,
+        { registry, level: 'yolo' },
+      );
+      expect(yolo.settingSources).toEqual(['user', 'project', 'local']);
+      const other = await buildWith(
+        makeLogger(),
+        'https://api.anthropic.com',
+        undefined,
+        {
+          registry: new UnattendedSessionPolicyRegistry(),
+          level: 'ask',
+        },
+      );
+      expect(other.settingSources).toEqual(['user', 'project', 'local']);
+    });
+
+    it('a limited child gets CLAUDE.md as prompt text, and a normal session does not', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qb-instr-'));
+      fs.writeFileSync(path.join(dir, 'CLAUDE.md'), 'Run few tests.');
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.register('tab-fixture', policy());
+      const run = async (reg: UnattendedSessionPolicyRegistry) => {
+        const cfg = await makeBuilder(
+          makeLogger(),
+          'https://api.anthropic.com',
+          reg,
+        ).build({
+          userMessageStream: (async function* () {
+            /* empty */
+          })(),
+          abortController: new AbortController(),
+          permissionLevelResolver: () => 'ask',
+          sessionConfig: {
+            model: 'claude-sonnet-4-5',
+            projectPath: dir,
+            tabId: 'tab-fixture',
+          } as AISessionConfig,
+        });
+        return JSON.stringify(cfg.options.systemPrompt);
+      };
+      expect(await run(registry)).toContain('Run few tests.');
+      expect(await run(new UnattendedSessionPolicyRegistry())).not.toContain(
+        'Run few tests.',
+      );
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('a localhost provider keeps no user tier for a limited child', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.register('tab-fixture', policy());
+      const opts = await buildWith(
+        makeLogger(),
+        'http://127.0.0.1:4000',
+        undefined,
+        { registry, level: 'ask' },
+      );
+      expect(opts.settingSources).toEqual([]);
+    });
+  });
 
   it('follows authEnvOverride, the same env settingSources is derived from', async () => {
     const logger = makeLogger();
@@ -3185,6 +3354,18 @@ describe('getActiveProviderId — retired Codex proxy', () => {
       }),
     ).toBe('openai-codex');
   });
+
+  it.each([
+    ['http://127.0.0.1:8888', 'unsloth-studio'],
+    ['http://127.0.0.1:11434', 'ollama'],
+  ])('tells local servers on one host apart (%s)', (baseUrl, id) => {
+    expect(
+      getActiveProviderId({
+        ANTHROPIC_BASE_URL: baseUrl,
+        ANTHROPIC_AUTH_TOKEN: 'fixture',
+      }),
+    ).toBe(id);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -3282,6 +3463,11 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
   interface BuiltinBuildInput {
     tabId?: string;
     sessionRole?: 'command-center';
+    questionCards?: 'page' | 'cards';
+    /** Builds a resume of this SDK session instead of a new session. */
+    resumeSessionId?: string;
+    abortController?: AbortController;
+    holdPageQuestions?: jest.Mock;
     phase?: PhaseDispatchV1;
     issue?: jest.Mock;
     settings?: Record<string, unknown>;
@@ -3469,6 +3655,7 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
         createCallback: jest
           .fn()
           .mockReturnValue(() => ({ behavior: 'allow' })),
+        holdPageQuestions: input.holdPageQuestions ?? jest.fn(() => jest.fn()),
       },
       noopHooks,
       {
@@ -3524,11 +3711,15 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
       userMessageStream: (async function* () {
         // Intentionally empty — build() attaches the stream, it does not iterate.
       })(),
-      abortController: new AbortController(),
+      abortController: input.abortController ?? new AbortController(),
+      ...(input.resumeSessionId
+        ? { resumeSessionId: input.resumeSessionId as never }
+        : {}),
       sessionConfig: {
         model: 'claude-sonnet-4-5',
         projectPath: input.projectPath ?? PROJECT,
         ...(input.sessionRole ? { sessionRole: input.sessionRole } : {}),
+        ...(input.questionCards ? { questionCards: input.questionCards } : {}),
         tabId: input.tabId ?? 'tab-fixture',
         ...(styleResources
           ? { preset: 'enhanced', outputStyleName: 'Example' }
@@ -3616,6 +3807,78 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
     expect(
       merged.options.disallowedTools?.filter((name) => name === 'Edit'),
     ).toHaveLength(1);
+  });
+
+  describe('page questions', () => {
+    it('removes AskUserQuestion only with the flag, on a start and on a resume', async () => {
+      const normal = await buildWith();
+      const start = await buildWith({ questionCards: 'page' });
+      const resume = await buildWith({
+        questionCards: 'page',
+        resumeSessionId: '11111111-1111-4111-8111-111111111111',
+      });
+      const plainResume = await buildWith({
+        resumeSessionId: '11111111-1111-4111-8111-111111111111',
+      });
+      expect(normal.options.disallowedTools).not.toContain('AskUserQuestion');
+      expect(plainResume.options.disallowedTools).not.toContain(
+        'AskUserQuestion',
+      );
+      for (const built of [start, resume]) {
+        expect(built.options.disallowedTools).toEqual([
+          ...DEFAULT_TOOLS,
+          'AskUserQuestion',
+        ]);
+      }
+      expect(resume.options.resume).toBe(
+        '11111111-1111-4111-8111-111111111111',
+      );
+    });
+
+    it('merges with the other denials without a duplicate', async () => {
+      const merged = await buildWith({
+        questionCards: 'page',
+        sessionRole: 'command-center',
+        phase: phaseFixture(['AskUserQuestion', 'mcp__firecrawl']),
+      });
+      expect(
+        merged.options.disallowedTools?.filter(
+          (name) => name === 'AskUserQuestion',
+        ),
+      ).toHaveLength(1);
+      expect(merged.options.disallowedTools).toEqual(
+        expect.arrayContaining(['Edit', 'mcp__firecrawl', ...DEFAULT_TOOLS]),
+      );
+    });
+
+    it('registers the tab with the permission handler until the query aborts', async () => {
+      const release = jest.fn();
+      const hold = jest.fn(() => release);
+      const controller = new AbortController();
+      await buildWith({
+        questionCards: 'page',
+        tabId: 'tab-page',
+        holdPageQuestions: hold,
+        abortController: controller,
+      });
+      expect(hold).toHaveBeenCalledWith('tab-page');
+      expect(release).not.toHaveBeenCalled();
+      controller.abort();
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps AskUserQuestion and registers no tab without the flag or with cards', async () => {
+      const hold = jest.fn(() => jest.fn());
+      await buildWith({ holdPageQuestions: hold });
+      const cards = await buildWith({
+        questionCards: 'cards',
+        tabId: 'tab-page',
+        holdPageQuestions: hold,
+        resumeSessionId: '11111111-1111-4111-8111-111111111111',
+      });
+      expect(cards.options.disallowedTools).toEqual(DEFAULT_TOOLS);
+      expect(hold).not.toHaveBeenCalled();
+    });
   });
 
   it('denies the six tools and hides the seven terminal skills by default', async () => {

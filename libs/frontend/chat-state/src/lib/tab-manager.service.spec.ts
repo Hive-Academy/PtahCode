@@ -24,7 +24,10 @@ import {
   MODEL_REFRESH_CONTROL,
   type ModelRefreshControl,
 } from './model-refresh-control';
-import { ABORT_REASON_TAB_RESET, TabManagerService } from './tab-manager.service';
+import {
+  ABORT_REASON_TAB_RESET,
+  TabManagerService,
+} from './tab-manager.service';
 import { TabWorkspacePartitionService } from './tab-workspace-partition.service';
 
 describe('TabManagerService — abort streaming on tab close (Wave E2)', () => {
@@ -823,6 +826,58 @@ describe('TabManagerService — abort streaming on tab close (Wave E2)', () => {
       };
       return jest.spyOn(internal, 'updateTabInternal');
     }
+
+    it('switches a restored Pi model only on an admitted session snapshot', () => {
+      const id = tabWithFill();
+      service.setSessionProvider(id, SESSION, 'ptah-pi');
+      service.applyLoadedSessionStats(id, snapshot(1), MODEL);
+      const current = snapshot(3, {
+        model: 'current',
+        modelUsageList: [
+          { model: MODEL, inputTokens: 200, outputTokens: 5, costUSD: 0.4 },
+          { model: 'current', inputTokens: 100, outputTokens: 5, costUSD: 0.1 },
+        ],
+      });
+      expect(service.installSessionStats(id, current)).toBe(true);
+      expect(tabOf(id)).toMatchObject({
+        sessionModel: 'current',
+        liveModelStats: { model: 'current', contextKnown: false },
+      });
+      expect(tabOf(id)?.sessionStats).toBe(current);
+      expect(service.installSessionStats(id, snapshot(2))).toBe(false);
+      expect(
+        service.installSessionStats(
+          id,
+          snapshot(4, { sessionId: SessionId.create() }),
+        ),
+      ).toBe(false);
+      expect(tabOf(id)?.sessionModel).toBe('current');
+      expect(tabOf(id)?.sessionStats).toBe(current);
+    });
+
+    it.each(['claude-cli', 'openai-codex', 'acp'])(
+      'preserves the selected %s model despite a different primary model',
+      (provider) => {
+        const id = tabWithFill();
+        service.setSessionProvider(id, SESSION, provider);
+        service.applyLoadedSessionStats(id, snapshot(1), MODEL);
+        service.installSessionStats(id, snapshot(2, { model: 'lane' }));
+        expect(tabOf(id)?.sessionModel).toBe(MODEL);
+        expect(tabOf(id)?.liveModelStats?.model).toBe(MODEL);
+      },
+    );
+
+    it('keeps the Pi model on failed or model-less accounting', () => {
+      const id = tabWithFill();
+      service.setSessionProvider(id, SESSION, 'ptah-pi');
+      service.applyLoadedSessionStats(id, snapshot(1), MODEL);
+      service.installSessionStats(
+        id,
+        snapshot(2, { status: 'error', model: 'lane' }),
+      );
+      service.installSessionStats(id, snapshot(3, { model: null }));
+      expect(tabOf(id)?.sessionModel).toBe(MODEL);
+    });
 
     it('installs an admitted snapshot and its fill (prior capacity) in one update', () => {
       const tabId = tabWithFill();

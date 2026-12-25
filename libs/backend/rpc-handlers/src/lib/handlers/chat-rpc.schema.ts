@@ -1,3 +1,4 @@
+import { SpaceTurnContextSchema } from '@ptah-extension/shared/mcp-apps-contracts';
 /**
  * Zod schemas for {@link ChatRpcHandlers}.
  *
@@ -79,8 +80,10 @@ export const ChatStartParamsSchema = z
       .passthrough()
       .optional(),
     surfaceMode: z.boolean().optional(),
+    spaceTurn: SpaceTurnContextSchema.optional(),
     mcpToolProfile: z.enum(MCP_TOOL_PROFILES).optional(),
     sessionRole: z.literal('command-center').optional(),
+    questionCards: z.enum(['page', 'cards']).optional(),
     ptahUiFence: z.boolean().optional(),
     accountSelection: ProviderAccountSelectionSchema.optional(),
     clientMessageId: uuidString('clientMessageId').optional(),
@@ -127,8 +130,10 @@ export const ChatContinueParamsSchema = z
     tabId: uuidString('tabId'),
     sessionId: uuidString('sessionId'),
     surfaceMode: z.boolean().optional(),
+    spaceTurn: SpaceTurnContextSchema.optional(),
     mcpToolProfile: z.enum(MCP_TOOL_PROFILES).optional(),
     sessionRole: z.literal('command-center').optional(),
+    questionCards: z.enum(['page', 'cards']).optional(),
     ptahUiFence: z.boolean().optional(),
     accountSelection: ProviderAccountSelectionSchema.optional(),
     /** Backend-owned follow-up (TASK_2026_884). */
@@ -138,6 +143,16 @@ export const ChatContinueParamsSchema = z
   })
   .passthrough()
   .superRefine((value, ctx) => {
+    if (
+      value.spaceTurn &&
+      (value.queueIntent !== undefined || value.admission !== 'require-idle')
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['admission'],
+        message: 'Space turns require idle admission',
+      });
+    }
     if (value.queueIntent !== undefined && value.admission !== undefined) {
       ctx.addIssue({
         code: 'custom',
@@ -202,6 +217,7 @@ export const ChatResumeParamsSchema = z
     sessionId: uuidString('sessionId'),
     ptahUiFence: z.boolean().optional(),
     sessionRole: z.literal('command-center').optional(),
+    questionCards: z.enum(['page', 'cards']).optional(),
     historyBlockOwners: z.literal(true).optional(),
     adoptFollowUps: z.literal(true).optional(),
     historyPage: z

@@ -17,7 +17,10 @@ import {
   ReadySettingsStepPage,
 } from './ready/ready-settings-step.page';
 import { OnboardingShellComponent } from './shell/onboarding-shell.component';
+import { BlueprintFlowPage } from './proposal/blueprint-flow.page';
+import { BlueprintRegistryComponent } from './proposal/blueprint-registry.component';
 import { NewProjectIntakePage } from './proposal/new-project-intake.page';
+import { ProjectStartPage } from './proposal/project-start.page';
 import { TeamBuilderStartPage } from './proposal/team-builder-start.page';
 
 /**
@@ -104,9 +107,33 @@ export const ONBOARDING_ROUTES: Routes = [
         data: { crumb: 'Project guidance', standalone: true },
       },
       {
+        // The start screen is the default. The classic form stays reachable
+        // under "Advanced" for one release. Both live below one `new-project`
+        // path so the shell treats them as the same entry page.
         path: 'new-project',
-        component: NewProjectIntakePage,
         data: { crumb: 'New project' },
+        children: [
+          { path: '', pathMatch: 'full', component: ProjectStartPage },
+          { path: 'classic', component: NewProjectIntakePage },
+          {
+            // Start from a blueprint: the list, then one blueprint's preview
+            // and fill-in-the-gaps step (two steps of the same page).
+            path: 'blueprints',
+            children: [
+              {
+                path: '',
+                pathMatch: 'full',
+                component: BlueprintRegistryComponent,
+                data: { layout: 'wide' },
+              },
+              {
+                path: ':id',
+                component: BlueprintFlowPage,
+                data: { layout: 'wide' },
+              },
+            ],
+          },
+        ],
       },
       {
         path: 'team-builder',

@@ -2747,6 +2747,9 @@ export function formatBrowserStatus(result: BrowserStatusResult): string {
     if (result.recording !== undefined) {
       statusText += `  \n**Recording:** ${result.recording ? 'Active' : 'Inactive'}`;
     }
+    if (result.network) {
+      statusText += `  \n**Network:** ${result.network}`;
+    }
 
     return json2md([{ h2: 'Browser Status' }, { p: statusText }]);
   } catch {

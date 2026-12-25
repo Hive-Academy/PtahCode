@@ -1,18 +1,20 @@
 import type { ElectronApplication } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
+import { UiDriver } from '../support/ui-driver';
 
 /**
  * IPC contract specs for `get-startup-config`.
  *
  * The preload script issues `ipcRenderer.sendSync('get-startup-config')` once
  * during page load to obtain the initial view and workspace bootstrap state. The main
- * handler is registered in apps/ptah-electron/src/activation/post-window.ts
+ * handler is registered in apps/ptah-electron/src/activation/startup-config-ipc.ts
  * and synchronously returns:
  *
  *   {
  *     initialView:    string | null,
  *     workspaceRoot:  string,    // '' when no workspace is set
  *     workspaceName:  string,    // basename(workspaceRoot) or ''
+ *     gpuCompositing: 'hardware' | 'software' | 'disabled',
  *   }
  */
 
@@ -20,6 +22,7 @@ interface StartupConfig {
   initialView: string | null;
   workspaceRoot: string;
   workspaceName: string;
+  gpuCompositing?: string;
 }
 
 async function readStartupConfig(
@@ -98,5 +101,37 @@ test.describe('get-startup-config IPC', () => {
     // workspace change mid-test.
     expect(typeof a.initialView).toBe(typeof b.initialView);
     expect(typeof a.workspaceRoot).toBe(typeof b.workspaceRoot);
+  });
+
+  // The UI driver replaces this responder with a seeded one. The seed must keep
+  // the app's own gpuCompositing, or every UI spec runs with 'hardware' and the
+  // software-compositing glass guard never engages on a GPU-less CI runner
+  // (issue 1787: review-canvas-large measured the blur path, not the app).
+  test('a seeded startup config keeps the app gpuCompositing', async ({
+    electronApp,
+    mainWindow,
+  }) => {
+    await mainWindow.waitForLoadState('domcontentloaded');
+    const real = await readStartupConfig(electronApp);
+    expect(['hardware', 'software', 'disabled']).toContain(real.gpuCompositing);
+
+    // The first document already carries the app's own mode. Mark it, so the
+    // wait below can only pass on the document that loaded the seeded config.
+    await mainWindow.evaluate(() => {
+      (globalThis as { __ptahPreSeed?: boolean }).__ptahPreSeed = true;
+    });
+
+    const driver = new UiDriver(electronApp, mainWindow);
+    await driver.prepare();
+    const seeded = await readStartupConfig(electronApp);
+    expect(seeded.gpuCompositing).toBe(real.gpuCompositing);
+
+    // waitForFunction survives the reload; an evaluate in a poll does not.
+    await mainWindow.waitForFunction(
+      (mode) =>
+        !(globalThis as { __ptahPreSeed?: boolean }).__ptahPreSeed &&
+        document.documentElement.getAttribute('data-gpu-compositing') === mode,
+      real.gpuCompositing,
+    );
   });
 });

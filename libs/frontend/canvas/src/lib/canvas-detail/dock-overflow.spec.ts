@@ -46,12 +46,38 @@ describe('dock overflow planner', () => {
     expect(dockCapacity(200)).toBe(0);
     expect(dockCapacity(300)).toBeGreaterThan(0);
     expect(dockCapacity(340)).toBe(2);
+    expect(dockCapacity(344)).toBe(2);
     expect(dockCapacity(450)).toBe(5);
     expect(dockCapacity(760)).toBe(5);
     const agents = Array.from({ length: 8 }, (_, index) => agent(`a${index}`));
     expect(keys(planDockOverflow(agents, 'a7', dockCapacity(0)).visible)).toEqual([]);
     expect(keys(planDockOverflow(agents, 'a7', dockCapacity(Number.NaN)).visible)).toEqual(['a7']);
   });
+
+  it.each([
+    [344, 2, ['orchestrator', 'selected'], ['other', 'finished']],
+    [360, 2, ['orchestrator', 'selected'], ['other', 'finished']],
+    [390, 3, ['orchestrator', 'other', 'selected'], ['finished']],
+  ] as const)(
+    'overflows extra agents at %spx while preserving the selected and pinned chips',
+    (width, expectedCapacity, expectedVisible, expectedHidden) => {
+      const agents = [
+        agent('orchestrator', 'running', 'orchestrator'),
+        agent('other'),
+        agent('selected'),
+        agent('finished', 'done'),
+      ];
+      expect(dockCapacity(width)).toBe(expectedCapacity);
+      const { visible, hidden } = planDockOverflow(
+        agents,
+        'selected',
+        dockCapacity(width),
+      );
+      expect(keys(visible)).toEqual([...expectedVisible]);
+      expect(keys(hidden)).toEqual([...expectedHidden]);
+      expect(dockCapacity(1280)).toBe(5);
+    },
+  );
 
   it('pins the orchestrator first, then active agents in roster order, then finished ones', () => {
     const agents = [agent('done', 'done', 'subagent'), agent('wait', 'waiting', 'subagent'),

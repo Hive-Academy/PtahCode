@@ -11,6 +11,7 @@ import type { DependencyContainer } from 'tsyringe';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { GitInfoService, Logger } from '@ptah-extension/vscode-core';
 import {
+  PiSettingsRpcHandlers,
   capabilities,
   ElectronFileOpenRpcHandlers,
   type HostProfile,
@@ -65,6 +66,7 @@ export function createElectronRpcHostProfile(
       // Serves `git:watchRoots`; the `GitRootWatcherPool` behind it is bound
       // in `phase-4-handlers.ts` and attached by the heavy boot.
       gitRootWatch: true,
+      piSettings: true,
       remoteMachines: true,
       remoteAccess: true,
       // Serves `agent:installCli` / `agent:openCliSignIn` (TASK_2026_2421);
@@ -76,9 +78,12 @@ export function createElectronRpcHostProfile(
       // Serves `github:*`; its service is bound in
       // `di/github-setup-composition.ts`.
       githubSetup: true,
+      // Serves `space:*`; its host is bound in `di/space-composition.ts`.
+      spaces: true,
     }),
     hostHandlers: {
       'host.fileOpen': ElectronFileOpenRpcHandlers,
+      'host.piSettings': PiSettingsRpcHandlers,
       'host.remoteMachines': MachinesRpcHandlers,
       'host.remoteAccess': RemoteAccessRpcHandlers,
     },

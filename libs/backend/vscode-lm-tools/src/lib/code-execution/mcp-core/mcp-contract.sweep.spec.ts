@@ -59,6 +59,7 @@ import {
   getToolResultBudget,
 } from './tool-result-budget';
 import { APPS_ONLY_TOOL_NAMES } from './mcp-tool-profile';
+import { isSpaceTool } from './space-tools';
 import * as ToolResultBudgetModule from './tool-result-budget';
 import { formatWorkspaceAnalysis } from './mcp-response-formatter';
 import { buildBrowserNavigateTool } from './tool-description.builder';
@@ -1543,6 +1544,8 @@ const BELOW_OUTLINE_CAP_DRIVERS: Readonly<Record<string, ToolDriver>> = {
  * these, so a new tool can never be skipped silently).
  */
 const CONTROL_TOOL_EXCEPTIONS: Readonly<Record<string, string>> = {
+  ptah_project_state_update:
+    'writes .ptah/project-state.json in the caller session workspace through the host file system port; project-state-tool.spec.ts and project-state-io.spec.ts cover replies, the file write and the full-read budget, which the generic oversized reply fixture cannot fake',
   ptah_artifact_publish:
     'bounded metadata acknowledgement after an optional host persistence call; focused artifact tool specs cover the response and failures',
   ptah_route_decide:
@@ -1699,6 +1702,12 @@ const PINNED_BUDGET_OVERRIDES: Readonly<
   ptah_read_symbol: { chars: 16_000, tokens: 6_000 },
   ptah_grep: { chars: 16_000, tokens: 6_000 },
   ptah_inspect: { chars: 24_000, tokens: 9_000 },
+  // TASK_2026_2581: a full read is at most the 96,000-char state cap plus a
+  // short header; tokens at 2.4 chars/token like ptah_route_decide.
+  ptah_project_state_update: { chars: 98_000, tokens: 41_000 },
+  // Spaces (issue 2016): fenced snapshot and navigate result budgets.
+  ptah_space_get_state: { chars: 650_000, tokens: 650_000 },
+  ptah_space_navigate: { chars: 13_000, tokens: 13_000 },
 };
 
 function pinnedBudget(budgetName: string): { chars: number; tokens: number } {
@@ -1715,6 +1724,7 @@ const PINNED_PREFORMATTED_TOOLS: ReadonlySet<string> = new Set([
   'ptah_read_symbol',
   'ptah_grep',
   'ptah_inspect',
+  'ptah_project_state_update',
   'ptah_get_symbol_index',
   'ptah_agent_spawn',
   'ptah_agent_status',
@@ -2107,7 +2117,7 @@ describe('independently pinned budgets (TASK_2026_559 Batch 21 r1, defect 3)', (
 // ---------------------------------------------------------------------------
 
 describe('coverage matrix — served tools across host, caller and transport (defect 1)', () => {
-  it('HTTP coding with IDE capabilities serves 82 identically-named tools across every caller kind', async () => {
+  it('HTTP coding with IDE capabilities serves 83 identically-named tools across every caller kind', async () => {
     const deps = buildDeps({}, { hasIDECapabilities: true });
     const callers: Array<Partial<MCPRequest>> = [
       {},
@@ -2140,11 +2150,12 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // +2: ptah_read_symbol and ptah_grep (TASK_2026_2299).
     // +1: ptah_session_close (TASK_2026_2529_f5c5, P6).
     // +1: ptah_knowledge_search (TASK_2026_2577).
-    expect(namesPerCaller[0]).toHaveLength(83);
+    // +1: ptah_project_state_update (TASK_2026_2581).
+    expect(namesPerCaller[0]).toHaveLength(84);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
   });
 
-  it('HTTP coding without IDE capabilities serves 79 tools, identically across caller kinds, minus exactly the 3 IDE-gated tools', async () => {
+  it('HTTP coding without IDE capabilities serves 80 tools, identically across caller kinds, minus exactly the 3 IDE-gated tools', async () => {
     const deps = buildDeps({}, { hasIDECapabilities: false });
     const callers: Array<Partial<MCPRequest>> = [
       {},
@@ -2170,8 +2181,9 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // ptah_agent_message_control; P2-G: +1, ptah_agent_message_ack;
     // TASK_2026_932: +1, ptah_session_clear_finished; TASK_2026_2299: +2,
     // ptah_read_symbol and ptah_grep; TASK_2026_2529_f5c5: +1, ptah_session_close;
-    // TASK_2026_2577: +1, ptah_knowledge_search.
-    expect(namesPerCaller[0]).toHaveLength(80);
+    // TASK_2026_2577: +1, ptah_knowledge_search;
+    // TASK_2026_2581: +1, ptah_project_state_update.
+    expect(namesPerCaller[0]).toHaveLength(81);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
     for (const ideOnly of [
       'ptah_lsp_references',
@@ -2218,13 +2230,13 @@ describe('coverage matrix — served tools across host, caller and transport (de
         // TASK_2026_2529_f5c5: +1, ptah_session_close.
         // TASK_2026_2577: +1, ptah_knowledge_search (listed for apps too: a
         // prepared base is the user's own content, not a coding capability).
-        expect(apps).toHaveLength(hasIDECapabilities ? 86 : 83);
+        expect(apps).toHaveLength(hasIDECapabilities ? 87 : 84);
         expect(apps.filter((name) => !APPS_ONLY_TOOL_NAMES.has(name))).toEqual(
           coding,
         );
-        expect(apps.filter((name) => APPS_ONLY_TOOL_NAMES.has(name))).toEqual([
-          ...APPS_ONLY_TOOL_NAMES,
-        ]);
+        expect(apps.filter((name) => APPS_ONLY_TOOL_NAMES.has(name))).toEqual(
+          [...APPS_ONLY_TOOL_NAMES].filter((name) => !isSpaceTool(name)),
+        );
         if (firstApps) expect(apps).toEqual(firstApps);
         firstApps = apps;
       }
@@ -2609,6 +2621,9 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
     // default that would hide its own growth.
     const DESCRIPTION_BUDGETS: Readonly<Record<string, number>> = {
       ptah_artifact_publish: 420,
+      // TASK_2026_2581: the description is kept within 700 characters because
+      // the tool is eager and is sent with every turn.
+      ptah_project_state_update: 700,
       ptah_surface_update: 4956,
       // TASK_2026_2394, measured 2026-12-03: 2075 chars after the Smithery
       // source was retired; ceil(2075 * 1.1) + 10.
@@ -2744,6 +2759,9 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       // TASK_2026_597 Batch 34, measured 2026-10-04: 491 chars.
       ptah_run_check: 540,
       ptah_run_check_wait: 320,
+      // Spaces (issue 2016): measured 65 and 72 chars; ceil(len * 1.1) + 10.
+      ptah_space_get_state: 82,
+      ptah_space_navigate: 90,
     };
     const tools = await listAllTools();
     const violations: string[] = [];

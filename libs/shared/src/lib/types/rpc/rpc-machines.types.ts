@@ -533,6 +533,14 @@ export interface MachinesEventPayload {
   readonly seq: number;
   readonly type: string;
   readonly payload: unknown;
+  /**
+   * Set by Electron main on the first frame of a restarted replay: the worker
+   * lost the tail of its log and kept its epoch, so the cursor went back and
+   * this frame is at or below the cursor that the renderer holds. The renderer
+   * starts its view of this epoch over at this frame. Without it, a frame at
+   * or below the cursor is a duplicate.
+   */
+  readonly restart?: true;
 }
 
 /**

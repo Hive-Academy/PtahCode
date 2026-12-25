@@ -82,10 +82,16 @@ export function resolveProviderSessionExecution(
   }
   if (!input.hostCapabilities.providerSessions?.includes(profile)) {
     throw new AuthRequiredError(
-      `This session requires a host with ${name} support.`,
+      // Pi is built in. The desktop app lists it when a saved model is usable.
+      profile === 'pi'
+        ? 'Pi is not ready. In the Ptah desktop app, check that a model is selected for Pi.'
+        : `This session requires a host with ${name} support.`,
       {
         providerId,
-        recoveryHint: `Use the Ptah desktop app with ${name} installed, or choose another provider in Settings.`,
+        recoveryHint:
+          profile === 'pi'
+            ? 'Open the Pi settings in the Ptah desktop app and check its model.'
+            : `Use the Ptah desktop app with ${name} installed, or choose another provider in Settings.`,
       },
     );
   }
@@ -126,13 +132,18 @@ export function resolveProviderSessionExecution(
     }
   }
   const credentialKind = nativeSessionCredentialKind(providerId);
-  const model = providerSessionModel(
-    providerId,
-    cachedModelIds,
-    requestedModel,
-    input.requestedModelIsStored === true,
-    activeProviderId,
-  );
+  const model =
+    profile === 'pi'
+      ? !resume && input.requestedModelIsStored
+        ? undefined
+        : requestedModel.trim() || undefined
+      : providerSessionModel(
+          providerId,
+          cachedModelIds,
+          requestedModel,
+          input.requestedModelIsStored === true,
+          activeProviderId,
+        );
   return {
     runtime: 'provider-session',
     seed: {

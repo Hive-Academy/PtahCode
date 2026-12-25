@@ -76,6 +76,7 @@ const ALL_INSTALLED: NewProjectPromptContext = {
 const BASE_INTAKE: NewProjectIntake = {
   what: 'A booking tool for physiotherapy clinics',
   audience: 'b2b',
+  platform: 'node-ts',
   stack: 'recommend',
 };
 
@@ -186,19 +187,29 @@ describe('buildNewProjectSeedPrompt', () => {
   });
 
   it('names no Claude-only tool, so it reads correctly on Codex too', () => {
-    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
-    expect(prompt).not.toMatch(
+    // Classic wording names no Claude-only tool at all. Page mode names one,
+    // AskUserQuestion, and only to forbid it.
+    const classic = buildNewProjectSeedPrompt(BASE_INTAKE, {
+      pageMode: false,
+    });
+    expect(classic).not.toMatch(
       /AskUserQuestion|TodoWrite|WebFetch|\bGlob\b|\bGrep\b/,
     );
-    expect(prompt).not.toMatch(/\bSkill tool\b|`Skill`/);
+    const page = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(page).not.toMatch(/TodoWrite|WebFetch|\bGlob\b|\bGrep\b/);
+    expect(page.match(/AskUserQuestion/g)).toHaveLength(1);
+    for (const prompt of [classic, page]) {
+      expect(prompt).not.toMatch(/\bSkill tool\b|`Skill`/);
+    }
   });
 
-  it('omits the platform line entirely when the intake did not answer it', () => {
-    // An absent platform means Node/TypeScript. Printing a line the user never
-    // picked would change the prompt every existing project gets.
-    expect(buildNewProjectSeedPrompt(BASE_INTAKE)).not.toContain(
-      '**Platform:**',
-    );
+  it('omits the platform line and tells the agent to ask when the intake did not answer it', () => {
+    const { platform: _platform, ...unanswered } = BASE_INTAKE;
+    const prompt = buildNewProjectSeedPrompt(unanswered, ALL_INSTALLED);
+    expect(prompt).not.toContain('**Platform:**');
+    expect(prompt).toContain('I have not said which platform');
+    // No Node/TypeScript preset skill is named for a platform nobody chose.
+    expect(prompt).not.toContain('saas-workspace-initializer');
   });
 
   it('sequences the Stage A skills: initializer, then ddd, then nx', () => {
@@ -524,8 +535,18 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     // Named, not counted. Deleting the record step or swapping topology and
     // sourcing leaves the ordinals [1..N] intact, so only this test catches it.
     const base = [
-      'stage-a', 'round-1', 'round-2a', 'domain-model', 'topology',
-      'sourcing', 'record', 'status', 'layout', 'roadmap', 'scaffold', 'ai-team',
+      'stage-a',
+      'round-1',
+      'round-2a',
+      'domain-model',
+      'topology',
+      'sourcing',
+      'record',
+      'status',
+      'layout',
+      'roadmap',
+      'scaffold',
+      'ai-team',
     ];
     expect(stepNames(buildNewProjectSeedPrompt(BASE_INTAKE))).toEqual(base);
 
@@ -533,8 +554,18 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     expect(
       stepNames(buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED)),
     ).toEqual([
-      'stage-a', 'round-1', 'round-2a', 'domain-model', 'topology',
-      'sourcing', 'record', 'status', 'layout', 'design', 'roadmap', 'scaffold',
+      'stage-a',
+      'round-1',
+      'round-2a',
+      'domain-model',
+      'topology',
+      'sourcing',
+      'record',
+      'status',
+      'layout',
+      'design',
+      'roadmap',
+      'scaffold',
       'ai-team',
     ]);
 
@@ -542,23 +573,46 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     expect(
       stepNames(buildNewProjectSeedPrompt(DOTNET_INTAKE, ALL_INSTALLED)),
     ).toEqual([
-      'stage-a', 'round-1', 'round-2a', 'nx-decision', 'domain-model',
-      'topology', 'sourcing', 'record', 'status', 'layout', 'design', 'roadmap',
-      'scaffold', 'ai-team',
+      'stage-a',
+      'round-1',
+      'round-2a',
+      'nx-decision',
+      'domain-model',
+      'topology',
+      'sourcing',
+      'record',
+      'status',
+      'layout',
+      'design',
+      'roadmap',
+      'scaffold',
+      'ai-team',
     ]);
 
     // .NET without the design skill: the Nx question stays, the design step
     // goes. Review finding: a reorder confined to this branch escaped the
     // cases above, which all carried ALL_INSTALLED.
     expect(stepNames(buildNewProjectSeedPrompt(DOTNET_INTAKE))).toEqual([
-      'stage-a', 'round-1', 'round-2a', 'nx-decision', 'domain-model',
-      'topology', 'sourcing', 'record', 'status', 'layout', 'roadmap', 'scaffold',
+      'stage-a',
+      'round-1',
+      'round-2a',
+      'nx-decision',
+      'domain-model',
+      'topology',
+      'sourcing',
+      'record',
+      'status',
+      'layout',
+      'roadmap',
+      'scaffold',
       'ai-team',
     ]);
 
     // `other` resolves no profile, so it keeps the base sequence.
     expect(
-      stepNames(buildNewProjectSeedPrompt({ ...BASE_INTAKE, platform: 'other' })),
+      stepNames(
+        buildNewProjectSeedPrompt({ ...BASE_INTAKE, platform: 'other' }),
+      ),
     ).toEqual(base);
   });
 
@@ -578,29 +632,448 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     }
   });
 
-  it('updates a page in place and keeps the content when no surface exists', () => {
-    // Approver requirement 1: the page is updated in place, and the flow says
-    // what it does when `ptah_artifact_publish` is not available to it.
+  it('updates the project page through the state file, with no artifact per stage', () => {
     const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
-    // The identity block joins its lines with newlines, so each assertion must
-    // sit inside one line of it.
-    //
-    // `ptah_artifact_publish` takes only a title plus html or path, mints a
-    // new id on every call, and cannot replace or delete. So the prompt must
-    // tell the agent to supersede a page by name; telling it to republish
-    // "under the same title" produces the two indistinguishable cards the
-    // rule exists to prevent.
-    expect(prompt).toContain('Each publish makes a new page');
-    expect(prompt).toContain('cannot replace or delete one');
-    expect(prompt).toContain('supersedes the old by name');
-    expect(prompt).toContain('Never reuse the exact title');
-    expect(prompt).not.toContain('republish that same page updated');
-    // The fallback, and the failure mode worth naming: dropping the content,
-    // or claiming a page that was never published.
-    expect(prompt).toContain('If the artifact tool is not');
-    expect(prompt).toContain('put the same content');
-    expect(prompt).toContain('never claim to have');
-    expect(prompt).toContain('published a page you did not publish');
+    expect(prompt).toContain('## Project state file');
+    expect(prompt).toContain('`ptah_project_state_update`');
+    expect(prompt).toContain('`.ptah/project-state.json`');
+    expect(prompt).toContain('Do not publish a separate');
+    expect(prompt).not.toContain('ptah_artifact_publish');
+    expect(prompt).not.toContain('Each publish makes a new page');
+    expect(prompt).not.toContain('published with');
+    // The fallback when the surface is missing, and the failure mode worth
+    // naming: dropping the content, or claiming a page that was not updated.
+    expect(prompt).toContain('If the state tool is not available to you');
+    expect(prompt).toContain('never claim to have updated the');
+  });
+
+  it('tells the agent to load the tool and read the file before asking', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('load it with tool search first');
+    expect(prompt).toContain('`read: "digest"`');
+    expect(prompt).toContain(
+      'Never ask me in chat what the file already settles',
+    );
+    expect(prompt).toContain('you never fill it with a default or a guess');
+    expect(prompt).toContain('each unknown fact on the page as a `question`');
+  });
+
+  it('keeps consent rules: costly decisions are decided only after I said so', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('Costly decisions live only on the page');
+    expect(prompt).toContain('only after I said it in chat');
+    expect(prompt).toContain('Never record a costly decision I did not state');
+    expect(prompt).toContain('a timeout or a silent card is not consent');
+    expect(prompt).toContain('The page never speaks as me');
+    expect(prompt).toContain('Never set `source: "user"` yourself');
+    // The older rules stay: weigh the request, explain a term, deferral first.
+    expect(prompt).toContain('that is a preference to weigh');
+    expect(prompt).toContain('Define a');
+    expect(prompt).toContain('In a consequential card, make the first option');
+  });
+
+  it('asks the agent to set gate.created after the scaffold', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('set `gate.created` to true');
+  });
+
+  it('says to create the state file with baseRevision 0 when the seed failed', () => {
+    const seeded = buildNewProjectSeedPrompt(BASE_INTAKE, {
+      stateSeeded: true,
+    });
+    const failed = buildNewProjectSeedPrompt(BASE_INTAKE, {
+      stateSeeded: false,
+    });
+    expect(seeded).toContain('The file already exists');
+    expect(seeded).not.toContain('`baseRevision: 0`');
+    expect(failed).toContain('Create it with your');
+    expect(failed).toContain('`baseRevision: 0`');
+    expect(failed).not.toContain('The file already exists');
+  });
+
+  it('names the scaffold .gitignore rule unless the host already added it', () => {
+    const ask = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(ask).toContain('`.ptah/project-state*` and `.ptah/tmp/`');
+    const covered = buildNewProjectSeedPrompt(BASE_INTAKE, {
+      gitignoreCovered: true,
+    });
+    expect(covered).toContain('already ignores the state files');
+    expect(covered).not.toContain('`.ptah/project-state*` and `.ptah/tmp/`');
+  });
+
+  it('names the absolute project folder, scratch directory and no helper scripts', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE, {
+      projectRoot: '/work/demo',
+    });
+    expect(prompt).toContain('The project folder is `/work/demo`');
+    expect(prompt).toContain('Every file you write stays inside it');
+    expect(prompt).toContain('Put scratch files in `.ptah/tmp/`');
+    expect(prompt).toContain('generator or helper scripts');
+    expect(buildNewProjectSeedPrompt(BASE_INTAKE)).not.toContain(
+      'The project folder is',
+    );
+  });
+
+  it('adds a blocking decision after a design edit and holds the stage', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED);
+    expect(prompt).toContain('with `blocksStage: true`');
+    expect(prompt).toContain(
+      'do not raise the stage until that decision is `decided`',
+    );
+  });
+
+  it('records the four design facts at the end of the design stage', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED);
+    for (const id of [
+      'design-colors',
+      'design-type',
+      'design-journey',
+      'design-accessibility',
+    ]) {
+      expect(prompt).toContain(`\`${id}\``);
+    }
+  });
+
+  it('plans one accessibility item in the roadmap', () => {
+    expect(buildNewProjectSeedPrompt(BASE_INTAKE)).toContain(
+      'The roadmap holds one accessibility item',
+    );
+  });
+
+  it('checks every design token and the font in the scaffold before done', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('uses every design token');
+    expect(prompt).toContain('and the chosen font');
+    expect(prompt).toContain('search the scaffold for each token');
+  });
+
+  it('makes the state file the record and the decisions file a final export', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('The state file is the record of this project');
+    expect(prompt).toContain('only a plain ');
+    expect(prompt).toMatch(
+      /export of it that you write once, at the very end, with each id appearing exactly once/,
+    );
+  });
+
+  it('requires a plain explain text on every decision', () => {
+    expect(buildNewProjectSeedPrompt(BASE_INTAKE)).toContain(
+      'Every decision has a plain `explain` text',
+    );
+  });
+
+  describe('page mode', () => {
+    it('forbids AskUserQuestion and sends an unplanned question to the page', () => {
+      const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+      expect(prompt).toContain('Never use AskUserQuestion here');
+      expect(prompt).toContain('goes into `questions` on the page');
+      expect(prompt).toContain('a plain `simple` text');
+      expect(prompt).toContain('It shows in "Waiting for you"');
+    });
+
+    it('is the default, and the start handler value true gives the same prompt', () => {
+      expect(buildNewProjectSeedPrompt(BASE_INTAKE, { pageMode: true })).toBe(
+        buildNewProjectSeedPrompt(BASE_INTAKE),
+      );
+    });
+
+    it('keeps the classic card wording when the host has no page', () => {
+      const prompt = buildNewProjectSeedPrompt(BASE_INTAKE, {
+        pageMode: false,
+      });
+      expect(prompt).not.toContain('Never use AskUserQuestion');
+      expect(prompt).not.toContain('goes into `questions` on the page');
+      expect(prompt).toContain('Ask a question the plan did not cover');
+      expect(prompt).toContain('with your question tool');
+      // The older card rules stay in both modes.
+      expect(prompt).toContain(
+        'In a consequential card, make the first option',
+      );
+    });
+  });
+
+  describe('blueprint seed', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE, {
+      stateSeeded: true,
+      blueprintSeeded: true,
+    });
+
+    it('says the page already holds the blueprint and that its values are drafts', () => {
+      expect(prompt).toContain('The page already holds the blueprint');
+      expect(prompt).toContain(
+        'the parts, the open decisions and the estimates',
+      );
+      expect(prompt).toContain('They are drafts');
+      expect(prompt).not.toContain('holds what I told you');
+    });
+
+    it.each([
+      [true, 'The file already exists and holds only my typed text.'],
+      [false, 'Create it with your first call: send a complete valid state with `baseRevision: 0`.'],
+    ] as const)('recovers the listed answers when stateSeeded is %s', (stateSeeded, disclosure) => {
+      const intake = { ...BASE_INTAKE, blueprintInput: { name: 'Club' } };
+      const fallback = buildNewProjectSeedPrompt(intake, { stateSeeded, blueprintSeeded: false });
+      expect(fallback).toContain(disclosure);
+      expect(fallback).toContain('Use `ptah_project_state_update` to add the blueprint answers listed in my message to the page. Mark them as my own answers.');
+      expect(fallback).not.toContain('holds what I told you');
+      const seeded = buildNewProjectSeedPrompt(intake, { stateSeeded: true, blueprintSeeded: true });
+      expect(seeded).not.toContain('Mark them as my own answers.');
+    });
+
+    it('refines with the state tool after reading first', () => {
+      expect(prompt).toContain('Read it first with an empty patch');
+      expect(prompt).toContain('refine it with `ptah_project_state_update`');
+      expect(prompt).toContain('Refine, do not rebuild');
+    });
+
+    it('never answers a decision for the user and keeps costly ones open', () => {
+      expect(prompt).toContain('Every decision in the file is open');
+      expect(prompt).toContain('Never answer one for me');
+      expect(prompt).toContain(
+        'A costly decision stays open until I say it in chat',
+      );
+    });
+
+    it('keeps the blueprint source on blueprint values', () => {
+      expect(prompt).toContain('Keep `source: "blueprint"`');
+      expect(prompt).toContain('"From blueprint"');
+      expect(prompt).toContain('draft estimates');
+    });
+
+    it('still forbids AskUserQuestion in page mode', () => {
+      expect(prompt).toContain('Never use AskUserQuestion here');
+    });
+
+    it('does not appear without the blueprint flag', () => {
+      for (const context of [
+        {},
+        { stateSeeded: true },
+        { stateSeeded: false, blueprintSeeded: true },
+      ]) {
+        expect(buildNewProjectSeedPrompt(BASE_INTAKE, context)).not.toContain(
+          'The page already holds the blueprint',
+        );
+      }
+    });
+  });
+
+  describe('costly decisions', () => {
+    it('defines costly as expensive or expensiveAfter', () => {
+      const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+      expect(prompt).toContain(
+        'A decision is costly when it has `expensive: true` or an `expensiveAfter` text',
+      );
+      expect(prompt).toContain('Costly decisions live only on the page');
+    });
+  });
+
+  describe('build-path decision', () => {
+    const block = (prompt: string): string => {
+      const start = prompt.indexOf('## Build path');
+      const end = prompt.indexOf('## Two depths');
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      return prompt.slice(start, end);
+    };
+
+    it('adds the early costly decision with three option ids', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain('Early in discovery');
+      expect(text).toContain('id `build-path`');
+      expect(text).toContain('`kind: "build-path"`');
+      expect(text).toContain('`expensive: true`');
+      expect(text).toContain('`supabase`, `convex` and `custom`');
+      expect(text).toContain('"How do you want to build it?"');
+    });
+
+    it('leaves the choice to the user click', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain('Never set `recommended`');
+      expect(text).toContain('Never claim that I named a platform');
+      expect(text).toContain('I pick a path by clicking its option');
+    });
+
+    it('describes both platforms and says custom code is not a fourth option', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain(
+        'Supabase is hosted Postgres with sign-in, file storage, realtime and row-level access rules',
+      );
+      expect(text).toContain(
+        'Convex is a hosted reactive backend: the data model and the server functions are TypeScript, and data updates live by default',
+      );
+      expect(text).toContain('Both can work with custom code for the core');
+      expect(text).toContain('There is no fourth option');
+    });
+
+    it('says what stays custom and that access rules are tested before real data', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain('what stays custom');
+      expect(text).toContain('payouts and complex rules');
+      expect(text).toContain('must be tested before real data');
+    });
+
+    it('gives each option a profile, a simple text and relative estimates', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      for (const field of ['`cost`', '`limits`', '`lockIn`', '`leave`']) {
+        expect(text).toContain(field);
+      }
+      expect(text).toContain('`scoreNow` and `scoreLater` from 1 to 5');
+      expect(text).toContain('relative estimate: label it "estimate"');
+    });
+
+    it('allows product examples only on this decision, marked as examples', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain('go only on this decision');
+      expect(text).toContain('"Example only. Check current terms."');
+    });
+
+    it('requires "check current terms" for claims and bans invented numbers', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain('must say "check current terms" or come from me');
+      expect(text).toContain('Never invent a number');
+    });
+
+    it('copies no price or limit into the prompt', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).not.toMatch(/[$€£]\s?\d/);
+      expect(text).not.toMatch(
+        /\d\s?(MB|GB|TB|seconds?|minutes?|requests?)\b/i,
+      );
+    });
+
+    it('puts `paths` on roadmap items and `pathMap` on parts', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain(
+        'Roadmap items that depend on the path carry `paths`',
+      );
+      expect(text).toContain('Each part carries `pathMap`');
+      expect(text).toContain('`how` (covered, partly, custom or gap)');
+    });
+  });
+
+  describe('two depths', () => {
+    const block = (prompt: string): string => {
+      const start = prompt.indexOf('## Two depths');
+      const end = prompt.indexOf('## Dashboard data');
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      return prompt.slice(start, end);
+    };
+
+    it('fills simple and learn for every decision and part', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain(
+        'Fill both depths for every decision and every part',
+      );
+      expect(text).toContain('`what`, `meaning`');
+      expect(text).toContain('`why`, `example`');
+      expect(text).toContain('`explain`, `compare`');
+      expect(text).toContain('`mistakes`');
+      expect(text).toContain('`ask`');
+    });
+
+    it('gives each option of a decision a simple label and meaning', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain('Each option of a decision has `simple`');
+    });
+
+    it('allows a technical word in Simple text only when `terms` defines it', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain(
+        'no technical word unless you define it as an entry of `terms`',
+      );
+      expect(text).toContain('`plain` text in everyday words');
+    });
+
+    it('keeps the Technical text as detailed as before', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain('Technical text');
+      expect(text).toContain('stays as detailed as it is');
+    });
+  });
+
+  describe('dashboard data', () => {
+    const block = (prompt: string): string => {
+      const start = prompt.indexOf('## Dashboard data');
+      const end = prompt.indexOf('## How to proceed');
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      return prompt.slice(start, end);
+    };
+
+    it('keeps risks, deadline, journeys, entities, week bounds and features', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain('`risks`: time and money risks');
+      expect(text).toContain('a `why`');
+      expect(text).toContain('`journeys`');
+      expect(text).toContain('`entities`');
+      expect(text).toContain(
+        'Roadmap `startWeek` and `endWeek`, in whole weeks',
+      );
+      expect(text).toContain('`features`: optional features');
+    });
+
+    it('takes the deadline from my text or adds a question', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain('`deadline`: take it from my text');
+      expect(text).toContain('If my text has none, add a question');
+    });
+
+    it('sources every number and bans invented metrics', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain('comes from my facts or is labelled an estimate');
+      expect(text).toContain('Never invent a metric');
+    });
+  });
+
+  it('keeps the whole prompt within a reasonable size', () => {
+    // The new blocks add a few kilobytes; a long prompt costs every first turn.
+    expect(
+      buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED).length,
+    ).toBeLessThan(40_000);
+  });
+
+  it('prints only the intake fields that exist and lists what was not said', () => {
+    const prompt = buildNewProjectSeedPrompt({
+      what: 'A paid community for creators',
+      facts: [
+        {
+          id: 'what',
+          label: 'What you are building',
+          value: 'A paid community',
+          quote: 'A paid community for creators',
+          source: 'text',
+        },
+        {
+          id: 'preferences', label: 'Platform preference', value: 'Convex',
+          quote: 'Avoid Convex', source: 'text',
+        },
+        {
+          id: 'earning',
+          label: 'How it earns money',
+          value: null,
+          source: 'unknown',
+        },
+      ],
+      groups: [
+        {
+          id: 'creators',
+          label: 'Creators',
+          description: 'Run spaces',
+          source: 'text',
+        },
+      ],
+      unknown: [{ id: 'deadline', label: 'When you need it' }],
+    });
+    expect(prompt).not.toContain('**Who is it for?**');
+    expect(prompt).not.toContain('**Tech stack preference:**');
+    expect(prompt).toContain('- What you are building: A paid community for creators');
+    expect(prompt).toContain('- Platform preference: Avoid Convex');
+    expect(prompt).not.toContain('- Platform preference: Convex');
+    expect(prompt).toContain('- Creators: Run spaces');
+    expect(prompt).toContain('**Not said yet**');
+    expect(prompt).toContain('- How it earns money');
+    expect(prompt).toContain('- When you need it');
   });
 
   it('makes going deeper cost the same as accepting', () => {
@@ -675,7 +1148,9 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     // expensive and cheap cards keep their default.
     const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
     expect(prompt).toContain('In a consequential card, make the first option');
-    expect(prompt).toContain('In a low-cost card, put the recommended option first');
+    expect(prompt).toContain(
+      'In a low-cost card, put the recommended option first',
+    );
     // "Consequential" has to be decidable without asking the user, so the
     // prompt names the costly set and resolves ties against the cheap branch.
     expect(prompt).toContain('asks permission to scaffold');
@@ -683,7 +1158,9 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     expect(prompt).toContain('consequential, it is');
     // The low-cost branch must not become an excuse to skip the label.
     expect(prompt).toContain('reverse it later for the price of an edit');
-    expect(prompt).toContain('Never buy safety on a cheap question with a stall');
+    expect(prompt).toContain(
+      'Never buy safety on a cheap question with a stall',
+    );
     // The unanswered-card rule still only fires on the consequential branch.
     expect(prompt).toContain('If a consequential card comes back with that');
   });

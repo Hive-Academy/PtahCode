@@ -261,7 +261,7 @@ export class CapabilityTogglesStore {
     let inventory: CapabilitiesGetStateResult | null = null;
     try {
       const result = await this.rpc.call('capabilities:getState', {});
-      if (result.isSuccess()) inventory = result.data;
+      if (result.isSuccess()) inventory = result.data ?? null;
     } catch (error: unknown) {
       // degradation-audit: reported — the store's `error` state renders it.
       console.warn('[CapabilityTogglesStore] getState threw:', error);
@@ -274,14 +274,22 @@ export class CapabilityTogglesStore {
     ) {
       return;
     }
-    if (inventory === null) {
+    if (inventory === null || typeof inventory !== 'object') {
       this._loadError.set(LOAD_FAILURE);
       this._state.set('error');
       return;
     }
-    this._entries.set(inventory.entries);
-    this._status.set(inventory.status);
-    this._reasons.set(inventory.reasons);
+    this._entries.set(
+      Array.isArray(inventory.entries) ? inventory.entries : [],
+    );
+    this._status.set(
+      inventory.status === 'verified' || inventory.status === 'unverified'
+        ? inventory.status
+        : null,
+    );
+    this._reasons.set(
+      Array.isArray(inventory.reasons) ? inventory.reasons : [],
+    );
     this._state.set('ready');
   }
 

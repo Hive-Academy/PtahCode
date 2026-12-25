@@ -78,6 +78,17 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'github:checkGitAccess',
   'github:answerGitAccess',
   'github:showFolder',
+  // Spaces — `spaces` capability is Electron-only.
+  'space:listConnections',
+  'space:saveConnection',
+  'space:removeConnection',
+  'space:list',
+  'space:open',
+  'space:appRequest',
+  'space:close',
+  'space:reportState',
+  'space:bindSession',
+  'space:navigateResult',
   // Remote browser access (TASK_2026_2458) — `remoteAccess` capability is
   // Electron-only, see expected-absent.ts.
   'remoteAccess:cancelPairingCode',
@@ -152,6 +163,7 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'machines:inventory',
   'machines:storage.preflight',
   'machines:profile.apply',
+  'provider:piSettings',
   // Claude account management (TASK_2026_712 D30) — `providerAccounts`
   // capability is Electron-only, see expected-absent.ts.
   'provider:addAccount',

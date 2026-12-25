@@ -349,6 +349,8 @@ export interface ResumeLaneRecord {
 export interface AgentNamespace {
   /** Resolve a transport caller ID to the parent ID stored on spawned lanes. */
   resolveCallerParentId?: (rawCallerId: string) => string;
+  /** True when the in-flight caller is a limited child session or a lane it started. */
+  isLimitedChildCaller?: (sessionId?: string) => boolean;
 
   /**
    * Spawn a CLI agent with a task
@@ -467,7 +469,12 @@ export interface AgentNamespace {
     action: 'retry' | 'cancel',
     confirmDuplicateRisk?: boolean,
   ) => Promise<
-    AgentMessageOutcome | import('@ptah-extension/shared').AgentDeliveryReceipt
+    | AgentMessageOutcome
+    | import('@ptah-extension/shared').AgentDeliveryReceipt
+    | {
+        status: 'pending' | 'delivered' | 'failed' | 'unknown';
+        reason?: string;
+      }
   >;
   /**
    * Acknowledge a message delivered to the calling lane. The lane is the one
@@ -781,6 +788,8 @@ export interface BrowserStatusResult {
   recording?: boolean;
   /** Current viewport dimensions */
   viewport?: ViewportDimensions;
+  /** How the browser connects, when that needs the caller's attention. */
+  network?: string;
 }
 
 /**

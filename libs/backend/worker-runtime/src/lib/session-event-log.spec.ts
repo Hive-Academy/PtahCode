@@ -127,9 +127,10 @@ it('chooses the baseline in the requested view for stale and past-head cursors',
   await writer.enqueue2(hidden);
   await transcript.baseline('s', writer);
   await writer.enqueue2(hidden);
+  // A profile 1 cursor past the head stays, so the controller restarts.
   expect(await transcript.attach('s', log, writer, 2, true)).toMatchObject({
     epoch: log.epoch,
-    fromSeq: 0,
+    fromSeq: 2,
     headSeq: 1,
   });
   for (const cursor of [

@@ -60,7 +60,33 @@ export async function listHarnessInstalledMcpServers(
     servers.push(...(await readProjectFile(deps, file)));
   }
   servers.push(...(await readIntentRows(deps)));
-  return servers;
+  return servers.map((server) => ({
+    ...server,
+    config: withoutValues(server.config),
+  }));
+}
+
+/**
+ * The result goes to a model. It names the command or the server address and
+ * each variable and header. It holds no value, argument or address path,
+ * because each of them can be a token.
+ */
+function withoutValues(
+  config: Record<string, unknown>,
+): Record<string, unknown> {
+  const safe: Record<string, unknown> = {};
+  for (const field of ['type', 'command'])
+    if (typeof config[field] === 'string') safe[field] = config[field];
+  if (typeof config['url'] === 'string' && URL.canParse(config['url']))
+    safe['url'] = new URL(config['url']).origin;
+  for (const field of ['env', 'headers']) {
+    const values = config[field];
+    if (typeof values !== 'object' || values === null) continue;
+    safe[field] = Object.fromEntries(
+      Object.keys(values).map((name) => [name, '']),
+    );
+  }
+  return safe;
 }
 
 async function readProjectFile(

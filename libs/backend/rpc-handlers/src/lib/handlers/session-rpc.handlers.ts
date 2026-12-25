@@ -7,11 +7,24 @@
  * SDK handles message persistence natively to ~/.claude/projects/{sessionId}.jsonl.
  */
 
+import {
+  piBranchActions,
+  piJournalRemoval,
+  type PiBranches,
+} from '../chat/provider-session-host/pi-branch';
 import { injectable, inject } from 'tsyringe';
 import { UserLaneSubmissionRecorder } from '../chat/session/user-lane-submission-recorder';
-import { ChildTabCloseCoordinator, MAX_CHILD_TAB_RESULTS } from './child-tab-close-coordinator';
+import {
+  ChildTabCloseCoordinator,
+  MAX_CHILD_TAB_RESULTS,
+} from './child-tab-close-coordinator';
 import { SessionHandoffCloser } from './session-handoff-closer';
-import { claudeProjectDir, CHILD_TAB_CLOSE_SKIP_REASONS, HANDOFF_CLOSE_BLOCKER_CODES, type HandoffCloseBlockerCode } from '@ptah-extension/shared';
+import {
+  claudeProjectDir,
+  CHILD_TAB_CLOSE_SKIP_REASONS,
+  HANDOFF_CLOSE_BLOCKER_CODES,
+  type HandoffCloseBlockerCode,
+} from '@ptah-extension/shared';
 import { ChatResumeParamsSchema } from './chat-rpc.schema';
 import {
   Logger,
@@ -45,6 +58,7 @@ import {
   SessionTitleService,
   nativeExecutionOf,
   parseProviderSessionThreadRecord,
+  type DelegateFirstService,
   type JsonlReaderService,
   type SessionMetadata,
 } from '@ptah-extension/agent-sdk';
@@ -153,6 +167,7 @@ const SESSION_LIST_SLOW_MS = 200;
  * that admits provider sessions (Electron); absent elsewhere.
  */
 export interface ProviderSessionDeleteRelease {
+  readonly branches?: PiBranches;
   release(sessionId: SessionId): Promise<void>;
 }
 
@@ -162,14 +177,16 @@ export const SESSION_DELETE_TOKENS = {
 
 // The metadata parser is internal to agent-sdk; validate the persisted resume
 // fields here before treating a native session as available without a JSONL.
-const CodexThreadResumeSchema = z.object({
-  version: z.literal(1),
-  contextId: z.string().min(1),
-  processGeneration: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  workspaceId: z.string().min(1),
-  profileFingerprint: z.string().min(1),
-  state: z.enum(['active', 'inactive']),
-}).strict();
+const CodexThreadResumeSchema = z
+  .object({
+    version: z.literal(1),
+    contextId: z.string().min(1),
+    processGeneration: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    workspaceId: z.string().min(1),
+    profileFingerprint: z.string().min(1),
+    state: z.enum(['active', 'inactive']),
+  })
+  .strict();
 
 /**
  * `session:delete` reply. `messagingCleanup: 'pending-retry'` means the
@@ -301,7 +318,10 @@ export class SessionRpcHandlers {
   ] as const satisfies readonly RpcMethodName[];
 
   private readonly reportedCorruptSessionIds = new Set<string>();
-  private readonly pendingSessionList = new Map<string, Promise<SessionListResult>>();
+  private readonly pendingSessionList = new Map<
+    string,
+    Promise<SessionListResult>
+  >();
   /** Serializes one session's transcript file work (delete vs. recovery). */
   private readonly sessionFileLock = new SessionFileLock();
   private static readonly MAX_PENDING_SESSION_LISTS = 64;
@@ -387,7 +407,9 @@ export class SessionRpcHandlers {
     @inject(SessionHandoffCloser, { isOptional: true })
     private readonly handoffCloser: SessionHandoffCloser | null = null,
     /** Stops a deleted provider session's agent; absent without provider sessions. */
-    @inject(SESSION_DELETE_TOKENS.PROVIDER_SESSION_RELEASE, { isOptional: true })
+    @inject(SESSION_DELETE_TOKENS.PROVIDER_SESSION_RELEASE, {
+      isOptional: true,
+    })
     private readonly providerSessionRelease: ProviderSessionDeleteRelease | null = null,
     /**
      * Resolves where each linked task folder lives — the session's worktree,
@@ -400,6 +422,8 @@ export class SessionRpcHandlers {
     private readonly childTabCloser: ChildTabCloseCoordinator | null = null,
     @inject(UserLaneSubmissionRecorder, { isOptional: true })
     private readonly submissions?: UserLaneSubmissionRecorder,
+    @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
+    private readonly delegateFirst?: Pick<DelegateFirstService, 'inherit'>,
   ) {
     this.messageCounter = new SessionMessageCounter(jsonlReader, logger);
   }
@@ -451,7 +475,9 @@ export class SessionRpcHandlers {
    * apply a permissive guard (non-empty, max 100 chars, no path separators)
    * and let the SDK do final validation.
    */
-  private validateUserMessageId(value: unknown): string {
+  private validateUserMessageId(value: unknown, pi = false): string {
+    // Pi projects user rows as <turn>:user:entry/<id>. They never form paths.
+    if (pi && typeof value === 'string' && value.length > 0) return value;
     if (
       typeof value !== 'string' ||
       value.length === 0 ||
@@ -519,7 +545,9 @@ export class SessionRpcHandlers {
    *   - `session-not-found` — no metadata for this id
    *   - `unauthorized-workspace` — metadata workspace not in active folders
    */
-  private async authorizeSessionAccess(sessionId: string): Promise<void> {
+  private async authorizeSessionAccess(
+    sessionId: string,
+  ): Promise<SessionMetadata> {
     const metadata = await this.metadataStore.get(sessionId);
     if (!metadata) {
       throw new Error(
@@ -532,6 +560,7 @@ export class SessionRpcHandlers {
         `unauthorized-workspace: session ${sessionId} workspace not in active folders`,
       );
     }
+    return metadata;
   }
 
   /**
@@ -549,34 +578,74 @@ export class SessionRpcHandlers {
     this.registerForkSession();
     this.registerRewindFiles();
     this.registerSessionStatus();
-    this.rpcHandler.registerMethod<{ requestId: string; outcome: 'closed' | 'absent' | 'blocked'; blockerCode?: HandoffCloseBlockerCode }, { accepted: boolean }>(
-      'session:handoffCloseResult', async (params) => {
-        const parsed = z.object({ requestId: z.string().uuid(), outcome: z.enum(['closed', 'absent', 'blocked']), blockerCode: z.enum(HANDOFF_CLOSE_BLOCKER_CODES).optional() }).strict().safeParse(params);
-        if (!parsed.success) throw new RpcUserError('Invalid session:handoffCloseResult params', 'INVALID_PARAMS');
-        return { accepted: this.handoffCloser?.complete(parsed.data.requestId, parsed.data.outcome, parsed.data.blockerCode) ?? false };
+    this.rpcHandler.registerMethod<
+      {
+        requestId: string;
+        outcome: 'closed' | 'absent' | 'blocked';
+        blockerCode?: HandoffCloseBlockerCode;
       },
-    );
+      { accepted: boolean }
+    >('session:handoffCloseResult', async (params) => {
+      const parsed = z
+        .object({
+          requestId: z.string().uuid(),
+          outcome: z.enum(['closed', 'absent', 'blocked']),
+          blockerCode: z.enum(HANDOFF_CLOSE_BLOCKER_CODES).optional(),
+        })
+        .strict()
+        .safeParse(params);
+      if (!parsed.success)
+        throw new RpcUserError(
+          'Invalid session:handoffCloseResult params',
+          'INVALID_PARAMS',
+        );
+      return {
+        accepted:
+          this.handoffCloser?.complete(
+            parsed.data.requestId,
+            parsed.data.outcome,
+            parsed.data.blockerCode,
+          ) ?? false,
+      };
+    });
 
     const tabId = z.string().min(1);
-    const closeResult = z.object({
-      requestId: z.string().uuid(),
-      results: z.array(z.union([
-        z.object({ tabId, outcome: z.enum(['closed', 'not-open']) }).strict(),
-        z.object({
-          tabId,
-          outcome: z.literal('skipped'),
-          reason: z.enum(CHILD_TAB_CLOSE_SKIP_REASONS),
-        }).strict(),
-      ])).max(MAX_CHILD_TAB_RESULTS),
-    }).strict();
-    this.rpcHandler.registerMethod<z.infer<typeof closeResult>, { accepted: boolean }>(
-      'session:childTabsCloseResult', async (params) => {
-        const parsed = closeResult.safeParse(params);
-        if (!parsed.success) throw new RpcUserError('Invalid session:childTabsCloseResult params', 'INVALID_PARAMS');
-        const { requestId, results } = parsed.data;
-        return { accepted: this.childTabCloser?.complete(requestId, results) ?? false };
-      },
-    );
+    const closeResult = z
+      .object({
+        requestId: z.string().uuid(),
+        results: z
+          .array(
+            z.union([
+              z
+                .object({ tabId, outcome: z.enum(['closed', 'not-open']) })
+                .strict(),
+              z
+                .object({
+                  tabId,
+                  outcome: z.literal('skipped'),
+                  reason: z.enum(CHILD_TAB_CLOSE_SKIP_REASONS),
+                })
+                .strict(),
+            ]),
+          )
+          .max(MAX_CHILD_TAB_RESULTS),
+      })
+      .strict();
+    this.rpcHandler.registerMethod<
+      z.infer<typeof closeResult>,
+      { accepted: boolean }
+    >('session:childTabsCloseResult', async (params) => {
+      const parsed = closeResult.safeParse(params);
+      if (!parsed.success)
+        throw new RpcUserError(
+          'Invalid session:childTabsCloseResult params',
+          'INVALID_PARAMS',
+        );
+      const { requestId, results } = parsed.data;
+      return {
+        accepted: this.childTabCloser?.complete(requestId, results) ?? false,
+      };
+    });
 
     this.logger.debug('Session RPC handlers registered', {
       methods: [
@@ -623,196 +692,207 @@ export class SessionRpcHandlers {
         const existing = this.pendingSessionList.get(key);
         if (existing) return existing;
         const pending = this.executeSessionList(params);
-        if (this.pendingSessionList.size < SessionRpcHandlers.MAX_PENDING_SESSION_LISTS) {
+        if (
+          this.pendingSessionList.size <
+          SessionRpcHandlers.MAX_PENDING_SESSION_LISTS
+        ) {
           this.pendingSessionList.set(key, pending);
         }
         void pending.then(
-          () => { if (this.pendingSessionList.get(key) === pending) this.pendingSessionList.delete(key); },
-          () => { if (this.pendingSessionList.get(key) === pending) this.pendingSessionList.delete(key); },
+          () => {
+            if (this.pendingSessionList.get(key) === pending)
+              this.pendingSessionList.delete(key);
+          },
+          () => {
+            if (this.pendingSessionList.get(key) === pending)
+              this.pendingSessionList.delete(key);
+          },
         );
         return pending;
       },
     );
   }
 
-  private async executeSessionList(params: SessionListParams): Promise<SessionListResult> {
-        const startedAt = Date.now();
-        const query = this.parseSessionListQuery(params);
+  private async executeSessionList(
+    params: SessionListParams,
+  ): Promise<SessionListResult> {
+    const startedAt = Date.now();
+    const query = this.parseSessionListQuery(params);
+    try {
+      const { workspacePath, limit = 10, offset = 0, since } = params;
+      this.logger.debug('RPC: session:list called', {
+        workspacePath,
+        limit,
+        offset,
+        since,
+        queryMode: isSessionListQueryMode(query),
+      });
+
+      if (!this.isAuthorizedWorkspace(workspacePath)) {
+        this.logger.warn(
+          'RPC: session:list rejected — workspacePath outside active workspace',
+          { workspacePath },
+        );
+        throw new Error('workspace-not-authorized');
+      }
+      const workspaceSessions =
+        await this.metadataStore.getForWorkspace(workspacePath);
+      const sinceSessions =
+        since === undefined
+          ? workspaceSessions
+          : workspaceSessions.filter((s) => s.lastActiveAt >= since);
+      const organizationAvailable = this.organization?.isAvailable() ?? false;
+      const organization = organizationAvailable
+        ? this.readOrganization(workspacePath)
+        : undefined;
+      const { rows: allSessions, total } = applySessionListQuery(
+        sinceSessions,
+        organization?.map,
+        query,
+      );
+      const paginated = allSessions.slice(offset, offset + limit);
+      const hasMore = offset + limit < total;
+      // Metadata rows outlive their transcripts — the Claude CLI prunes
+      // ~/.claude/projects after `cleanupPeriodDays` (default 30) while
+      // this store is never pruned. Index the surviving transcripts once
+      // so the sidebar can mark the rows that will open empty.
+      const transcriptDirectories = await this.resolveTranscriptDirectories(
+        paginated,
+        workspacePath,
+      );
+      const transcriptIdsByDirectory = await this.listTranscriptIdsByDirectory(
+        transcriptDirectories,
+      );
+      const transcriptIndexOf = (sessionId: string) =>
+        transcriptIdsByDirectory.get(
+          transcriptDirectories.get(sessionId) ?? workspacePath,
+        );
+      // Counts come from the counter's cache with no I/O; this page's
+      // surviving transcripts are warmed in the background, and one push
+      // per page refreshes the open list when a count changed. A row
+      // without a count keeps 0, which hides "N msgs".
+      const messageCounts = this.messageCounter.peekAndWarm(
+        paginated.flatMap((s): SessionTranscriptRef[] => {
+          if (nativeExecutionOf(s)) return [];
+          const index = transcriptIndexOf(s.sessionId);
+          return index && index.ids.has(s.sessionId)
+            ? [
+                {
+                  sessionId: s.sessionId,
+                  filePath: path.join(
+                    index.sessionsDir,
+                    `${s.sessionId}.jsonl`,
+                  ),
+                },
+              ]
+            : [];
+        }),
+        (changedSessionIds) =>
+          this.pushMessageCountsChanged(workspacePath, changedSessionIds),
+      );
+      const taskLinks = organization
+        ? await this.resolveTaskLinks(
+            workspacePath,
+            paginated.map((s) => s.sessionId),
+            organization.map,
+          )
+        : undefined;
+      const sessions = paginated.flatMap((s) => {
+        let id: SessionId;
         try {
-          const { workspacePath, limit = 10, offset = 0, since } = params;
-          this.logger.debug('RPC: session:list called', {
-            workspacePath,
-            limit,
-            offset,
-            since,
-            queryMode: isSessionListQueryMode(query),
-          });
-
-          if (!this.isAuthorizedWorkspace(workspacePath)) {
+          id = SessionId.from(s.sessionId);
+        } catch (parseError: unknown) {
+          // degradation-audit: optional-capability - rows imported from
+          // non-session files before the importer checked ids. Harmless,
+          // so each is reported once, not on every list.
+          if (!this.reportedCorruptSessionIds.has(s.sessionId)) {
+            this.reportedCorruptSessionIds.add(s.sessionId);
             this.logger.warn(
-              'RPC: session:list rejected — workspacePath outside active workspace',
-              { workspacePath },
-            );
-            throw new Error('workspace-not-authorized');
-          }
-          const workspaceSessions =
-            await this.metadataStore.getForWorkspace(workspacePath);
-          const sinceSessions =
-            since === undefined
-              ? workspaceSessions
-              : workspaceSessions.filter((s) => s.lastActiveAt >= since);
-          const organizationAvailable =
-            this.organization?.isAvailable() ?? false;
-          const organization = organizationAvailable
-            ? this.readOrganization(workspacePath)
-            : undefined;
-          const { rows: allSessions, total } = applySessionListQuery(
-            sinceSessions,
-            organization?.map,
-            query,
-          );
-          const paginated = allSessions.slice(offset, offset + limit);
-          const hasMore = offset + limit < total;
-          // Metadata rows outlive their transcripts — the Claude CLI prunes
-          // ~/.claude/projects after `cleanupPeriodDays` (default 30) while
-          // this store is never pruned. Index the surviving transcripts once
-          // so the sidebar can mark the rows that will open empty.
-          const transcriptDirectories = await this.resolveTranscriptDirectories(
-            paginated,
-            workspacePath,
-          );
-          const transcriptIdsByDirectory =
-            await this.listTranscriptIdsByDirectory(transcriptDirectories);
-          const transcriptIndexOf = (sessionId: string) =>
-            transcriptIdsByDirectory.get(
-              transcriptDirectories.get(sessionId) ?? workspacePath,
-            );
-          // Counts come from the counter's cache with no I/O; this page's
-          // surviving transcripts are warmed in the background, and one push
-          // per page refreshes the open list when a count changed. A row
-          // without a count keeps 0, which hides "N msgs".
-          const messageCounts = this.messageCounter.peekAndWarm(
-            paginated.flatMap((s): SessionTranscriptRef[] => {
-              if (nativeExecutionOf(s)) return [];
-              const index = transcriptIndexOf(s.sessionId);
-              return index && index.ids.has(s.sessionId)
-                ? [
-                    {
-                      sessionId: s.sessionId,
-                      filePath: path.join(
-                        index.sessionsDir,
-                        `${s.sessionId}.jsonl`,
-                      ),
-                    },
-                  ]
-                : [];
-            }),
-            (changedSessionIds) =>
-              this.pushMessageCountsChanged(workspacePath, changedSessionIds),
-          );
-          const taskLinks = organization
-            ? await this.resolveTaskLinks(
-                workspacePath,
-                paginated.map((s) => s.sessionId),
-                organization.map,
-              )
-            : undefined;
-          const sessions = paginated.flatMap((s) => {
-            let id: SessionId;
-            try {
-              id = SessionId.from(s.sessionId);
-            } catch (parseError: unknown) {
-              // degradation-audit: optional-capability - rows imported from
-              // non-session files before the importer checked ids. Harmless,
-              // so each is reported once, not on every list.
-              if (!this.reportedCorruptSessionIds.has(s.sessionId)) {
-                this.reportedCorruptSessionIds.add(s.sessionId);
-                this.logger.warn(
-                  'RPC: session:list skipping row with an invalid sessionId',
-                  {
-                    sessionId: s.sessionId,
-                    reason:
-                      parseError instanceof Error
-                        ? parseError.message
-                        : String(parseError),
-                  },
-                );
-              }
-              return [];
-            }
-            const livePhase = this.turnState.get(s.sessionId)?.phase;
-            const transcriptIndex = transcriptIndexOf(s.sessionId);
-            return [
+              'RPC: session:list skipping row with an invalid sessionId',
               {
-                id,
-                ...(s.providerId ? { providerId: s.providerId } : {}),
-                name: s.name,
-                lastActivityAt: s.lastActiveAt,
-                createdAt: s.createdAt,
-                messageCount: nativeExecutionOf(s)
-                  ? storedNativeMessageCount(s)
-                  : messageCounts.get(s.sessionId) ?? 0,
-                isActive: false, // Listed sessions are not currently active
-                ...(transcriptIndex
-                  ? { hasTranscript: transcriptIndex.ids.has(s.sessionId) }
-                  : {}),
-                ...(s.totalTokens &&
-                (s.totalTokens.input > 0 || s.totalTokens.output > 0)
-                  ? {
-                      tokenUsage: {
-                        input: s.totalTokens.input,
-                        output: s.totalTokens.output,
-                      },
-                    }
-                  : {}),
-                ...(organization
-                  ? {
-                      organization: toSessionOrganizationSummary(
-                        organization.map.get(s.sessionId),
-                        organization.childCounts.get(s.sessionId) ?? 0,
-                        taskLinks,
-                      ),
-                    }
-                  : {}),
-                ...(livePhase ? { livePhase } : {}),
-                // The opaque profile id only; the rest of the binding (run
-                // id, route fingerprint, identity) never leaves the host.
-                ...(s.accountBinding?.profileId
-                  ? { accountProfileId: s.accountBinding.profileId }
-                  : {}),
+                sessionId: s.sessionId,
+                reason:
+                  parseError instanceof Error
+                    ? parseError.message
+                    : String(parseError),
               },
-            ];
-          });
-
-          return {
-            sessions,
-            total,
-            hasMore,
-            organizationAvailable: organization !== undefined,
-          };
-        } catch (error) {
-          this.logger.error(
-            'RPC: session:list failed',
-            error instanceof Error ? error : new Error(String(error)),
-          );
-          this.sentryService.captureException(
-            error instanceof Error ? error : new Error(String(error)),
-            { errorSource: 'SessionRpcHandlers.registerSessionList' },
-          );
-          throw new Error(
-            `Failed to list sessions: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        } finally {
-          const elapsedMs = Date.now() - startedAt;
-          if (elapsedMs > SESSION_LIST_SLOW_MS) {
-            this.logger.warn(
-              `[SessionOrganization] session:list took ${elapsedMs} ms (budget ${SESSION_LIST_SLOW_MS} ms)`,
-              { workspacePath: params.workspacePath, elapsedMs },
             );
           }
+          return [];
         }
+        const livePhase = this.turnState.get(s.sessionId)?.phase;
+        const transcriptIndex = transcriptIndexOf(s.sessionId);
+        return [
+          {
+            id,
+            ...(s.providerId ? { providerId: s.providerId } : {}),
+            name: s.name,
+            lastActivityAt: s.lastActiveAt,
+            createdAt: s.createdAt,
+            messageCount: nativeExecutionOf(s)
+              ? storedNativeMessageCount(s)
+              : (messageCounts.get(s.sessionId) ?? 0),
+            isActive: false, // Listed sessions are not currently active
+            ...(transcriptIndex
+              ? { hasTranscript: transcriptIndex.ids.has(s.sessionId) }
+              : {}),
+            ...(s.totalTokens &&
+            (s.totalTokens.input > 0 || s.totalTokens.output > 0)
+              ? {
+                  tokenUsage: {
+                    input: s.totalTokens.input,
+                    output: s.totalTokens.output,
+                  },
+                }
+              : {}),
+            ...(organization
+              ? {
+                  organization: toSessionOrganizationSummary(
+                    organization.map.get(s.sessionId),
+                    organization.childCounts.get(s.sessionId) ?? 0,
+                    taskLinks,
+                  ),
+                }
+              : {}),
+            ...(livePhase ? { livePhase } : {}),
+            // The opaque profile id only; the rest of the binding (run
+            // id, route fingerprint, identity) never leaves the host.
+            ...(s.accountBinding?.profileId
+              ? { accountProfileId: s.accountBinding.profileId }
+              : {}),
+          },
+        ];
+      });
+
+      return {
+        sessions,
+        total,
+        hasMore,
+        organizationAvailable: organization !== undefined,
+      };
+    } catch (error) {
+      this.logger.error(
+        'RPC: session:list failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      this.sentryService.captureException(
+        error instanceof Error ? error : new Error(String(error)),
+        { errorSource: 'SessionRpcHandlers.registerSessionList' },
+      );
+      throw new Error(
+        `Failed to list sessions: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    } finally {
+      const elapsedMs = Date.now() - startedAt;
+      if (elapsedMs > SESSION_LIST_SLOW_MS) {
+        this.logger.warn(
+          `[SessionOrganization] session:list took ${elapsedMs} ms (budget ${SESSION_LIST_SLOW_MS} ms)`,
+          { workspacePath: params.workspacePath, elapsedMs },
+        );
+      }
+    }
   }
 
   /**
@@ -891,10 +971,13 @@ export class SessionRpcHandlers {
         // degradation-audit: optional-capability - the resolver promises never
         // to throw; if it does, the page's links stay unresolved and none is
         // claimed missing, rather than failing the whole session list.
-        this.logger.warn('RPC: session:list could not resolve linked task folders', {
-          workspacePath,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        this.logger.warn(
+          'RPC: session:list could not resolve linked task folders',
+          {
+            workspacePath,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
         return () => undefined;
       }
     }
@@ -1033,12 +1116,15 @@ export class SessionRpcHandlers {
     >('session:delete', async (params: { sessionId: SessionId }) => {
       try {
         const sessionId = this.validateSessionId(params.sessionId);
-        await this.authorizeSessionAccess(sessionId);
+        const metadata = await this.authorizeSessionAccess(sessionId);
 
         this.logger.info('RPC: session:delete called', { sessionId });
         this.chatSession.recordSessionStop(sessionId);
-        const metadata = await this.metadataStore.get(sessionId);
-        const workspacePath = metadata?.workspaceId;
+        const removePiJournal = piJournalRemoval(
+          metadata,
+          sessionId,
+          this.providerSessionRelease?.branches,
+        );
         await this.releaseProviderSession(sessionId, metadata);
         await this.beginMessagingPurge(sessionId);
         const transcriptCleanup = await this.sessionFileLock.run(
@@ -1046,8 +1132,9 @@ export class SessionRpcHandlers {
           () =>
             this.deleteMetadataAndTranscripts(
               sessionId,
-              workspacePath,
-              metadata?.workingDirectory,
+              metadata.workspaceId,
+              metadata.workingDirectory,
+              removePiJournal,
             ),
         );
         this.submissions?.clear(sessionId);
@@ -1114,10 +1201,15 @@ export class SessionRpcHandlers {
     sessionId: string,
     workspacePath: string | undefined,
     workingDirectory: string | undefined,
+    removePiJournal?: (checkOnly?: boolean) => void,
   ): Promise<'incomplete' | undefined> {
     let staged: StagedSessionTranscripts | null = null;
     if (workspacePath) {
-      staged = await this.stageSessionFiles(sessionId, workspacePath, workingDirectory);
+      staged = await this.stageSessionFiles(
+        sessionId,
+        workspacePath,
+        workingDirectory,
+      );
     } else {
       this.logger.warn(
         'RPC: session:delete - no workspace path in metadata, skipping file deletion',
@@ -1125,13 +1217,38 @@ export class SessionRpcHandlers {
       );
     }
     try {
+      // Refuse here. The journal goes only after its chat left the list.
+      removePiJournal?.(true);
       await this.metadataStore.delete(sessionId);
     } catch (error: unknown) {
-      await this.undoStagedSessionFiles(sessionId, staged);
-      await this.purge.abortDelete(sessionId);
-      throw error;
+      // The store can fail after the row is gone. Then a Pi journal must not
+      // stay, because no retry can find the chat.
+      const kept =
+        !removePiJournal ||
+        (await this.metadataStore.get(sessionId).catch(() => error));
+      if (kept) {
+        await this.undoStagedSessionFiles(sessionId, staged);
+        await this.purge.abortDelete(sessionId);
+        throw error;
+      }
+      this.logger.error(
+        'RPC: session:delete - cleanup failed after the metadata delete',
+        error instanceof Error ? error : new Error(String(error)),
+      );
     }
-    return this.finalizeSessionFiles(sessionId, staged);
+    let journalKept = false;
+    try {
+      removePiJournal?.();
+    } catch (error: unknown) {
+      // degradation-audit: reported - the result says the cleanup is incomplete.
+      journalKept = true;
+      this.logger.error(
+        'RPC: session:delete - Pi journal not removed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+    const files = await this.finalizeSessionFiles(sessionId, staged);
+    return journalKept ? 'incomplete' : files;
   }
 
   /**
@@ -1235,10 +1352,13 @@ export class SessionRpcHandlers {
       await this.purge.markMetadataDeleted(sessionId);
     } catch (error: unknown) {
       // degradation-audit: optional-capability - the tombstone stays at intent; recovery re-checks the metadata and finishes the purge
-      this.logger.warn('RPC: session:delete - messaging tombstone not advanced', {
-        sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      this.logger.warn(
+        'RPC: session:delete - messaging tombstone not advanced',
+        {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
     }
     try {
       const outcome = await this.purge.completeDelete(sessionId);
@@ -1456,13 +1576,17 @@ export class SessionRpcHandlers {
       const restored = await recoverStagedTranscripts(
         sessionsDir,
         sessionId,
-        async (staged) => (await this.flatTranscriptOwner(staged)) === sessionId,
+        async (staged) =>
+          (await this.flatTranscriptOwner(staged)) === sessionId,
       );
       if (restored.length > 0) {
-        this.logger.warn('RPC: restored staged transcripts of a listed session', {
-          sessionId,
-          restored,
-        });
+        this.logger.warn(
+          'RPC: restored staged transcripts of a listed session',
+          {
+            sessionId,
+            restored,
+          },
+        );
       }
     } catch (error: unknown) {
       this.logger.error(
@@ -1535,9 +1659,12 @@ export class SessionRpcHandlers {
             metadata?.codexExecution?.runtime === 'codex-app-server' &&
             CodexThreadResumeSchema.safeParse(metadata.codexThread).success
           ) {
-            this.logger.debug('RPC: session:validate - native Codex session exists', {
-              sessionId,
-            });
+            this.logger.debug(
+              'RPC: session:validate - native Codex session exists',
+              {
+                sessionId,
+              },
+            );
             return { exists: true };
           }
           if (metadata && hasResumableProviderSession(sessionId, metadata)) {
@@ -1555,12 +1682,15 @@ export class SessionRpcHandlers {
           // Under the session file lock: the lookup may restore staged files.
           // The metadata is read again inside the lock, so a delete that
           // finished while this call waited cannot have its files revived.
-          const filePath = await this.sessionFileLock.run(sessionId, async () => {
-            const current = await this.metadataStore.get(sessionId);
-            return this.findSessionFile(sessionId, resolvedWorkspacePath, {
-              recoverStaged: current !== null && current !== undefined,
-            });
-          });
+          const filePath = await this.sessionFileLock.run(
+            sessionId,
+            async () => {
+              const current = await this.metadataStore.get(sessionId);
+              return this.findSessionFile(sessionId, resolvedWorkspacePath, {
+                recoverStaged: current !== null && current !== undefined,
+              });
+            },
+          );
 
           if (filePath) {
             this.logger.debug('RPC: session:validate - session file exists', {
@@ -1619,7 +1749,9 @@ export class SessionRpcHandlers {
         const cliSessions =
           await this.metadataStore.getCliSessionsForRestore(sessionId);
 
-        return { cliSessions: await this.restoreAgentRecords(sessionId, cliSessions) };
+        return {
+          cliSessions: await this.restoreAgentRecords(sessionId, cliSessions),
+        };
       } catch (error) {
         this.logger.error(
           'RPC: session:cli-sessions failed',
@@ -1713,7 +1845,9 @@ export class SessionRpcHandlers {
       });
       manager.restoreAgents(refs, folder, sessionId);
       // A recovered checkpoint must be stored before the webview pages it.
-      await manager.awaitRecoveredOutput(refs.map((ref) => String(ref.agentId)));
+      await manager.awaitRecoveredOutput(
+        refs.map((ref) => String(ref.agentId)),
+      );
       // Each restored card learns when a host restart cut its output.
       return withRestoredOutputLoss(refs, (id) => manager.findAgentInfo(id));
     } catch (error: unknown) {
@@ -1782,40 +1916,76 @@ export class SessionRpcHandlers {
         if (scope.kind === 'range' && this.statsRepository) {
           for (const sessionId of sessionIds) {
             try {
-              const entry = await readSessionStatsRangeFromLedger(this.statsRepository, sessionId, workspacePath, scope.since, scope.until);
+              const entry = await readSessionStatsRangeFromLedger(
+                this.statsRepository,
+                sessionId,
+                workspacePath,
+                scope.since,
+                scope.until,
+              );
               if (entry) fromLedger.set(sessionId, entry);
               else if (await this.statsRepository.hasSessionStats(sessionId)) {
                 fromLedger.set(sessionId, {
-                  sessionId, model: null, totalCost: null,
-                  tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 },
-                  messageCount: 0, status: 'error', coverage: 'partial', scope: 'range',
+                  sessionId,
+                  model: null,
+                  totalCost: null,
+                  tokens: {
+                    input: 0,
+                    output: 0,
+                    cacheRead: 0,
+                    cacheCreation: 0,
+                  },
+                  messageCount: 0,
+                  status: 'error',
+                  coverage: 'partial',
+                  scope: 'range',
                 });
               } else fallbackIds.push(sessionId);
             } catch (error: unknown) {
-              const failure = error instanceof Error ? error : new Error(String(error));
+              const failure =
+                error instanceof Error ? error : new Error(String(error));
               this.logger.error('RPC: session ledger read failed', failure);
               fromLedger.set(sessionId, {
-                sessionId, model: null, totalCost: null,
+                sessionId,
+                model: null,
+                totalCost: null,
                 tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 },
-                messageCount: 0, status: 'error', coverage: 'partial', scope: 'range',
+                messageCount: 0,
+                status: 'error',
+                coverage: 'partial',
+                scope: 'range',
               });
             }
           }
         } else {
           fallbackIds.push(...sessionIds);
         }
-        const fallback = fallbackIds.length > 0 ? await this.statsReader.readStats({
-          sessionIds: fallbackIds,
-          workspacePath,
-          scope,
-          signal: budget.signal,
-        }) : [];
-        const fallbackById = new Map(fallback.map((entry) => [entry.sessionId, entry]));
-        entries = sessionIds.map((sessionId) => fromLedger.get(sessionId) ?? fallbackById.get(sessionId) ?? {
-          sessionId, model: null, totalCost: null,
-          tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 },
-          messageCount: 0, status: 'error', coverage: 'partial', scope: scope.kind,
-        });
+        const fallback =
+          fallbackIds.length > 0
+            ? await this.statsReader.readStats({
+                sessionIds: fallbackIds,
+                workspacePath,
+                scope,
+                signal: budget.signal,
+              })
+            : [];
+        const fallbackById = new Map(
+          fallback.map((entry) => [entry.sessionId, entry]),
+        );
+        entries = sessionIds.map(
+          (sessionId) =>
+            fromLedger.get(sessionId) ??
+            fallbackById.get(sessionId) ?? {
+              sessionId,
+              model: null,
+              totalCost: null,
+              tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 },
+              messageCount: 0,
+              status: 'error',
+              coverage: 'partial',
+              scope: scope.kind,
+            },
+        );
       } catch (error: unknown) {
         // A deliberate refusal keeps its code and its (already safe) message.
         if (error instanceof RpcUserError) throw error;
@@ -1900,65 +2070,81 @@ export class SessionRpcHandlers {
   private registerForkSession(): void {
     this.rpcHandler.registerMethod<
       SessionForkParams,
-      SessionForkResult | NonNullable<ReturnType<typeof mainSessionAccountFailure>>
-    >(
-      'session:forkSession',
-      async (params: SessionForkParams) => {
-        try {
-          const sessionId = this.validateSessionId(params.sessionId);
-          const upToMessageId =
-            params.upToMessageId !== undefined
-              ? this.validateUserMessageId(params.upToMessageId)
-              : undefined;
-          const title = this.sanitizeForkTitle(params.title);
-          const kind =
-            params.kind === 'rewind' || params.kind === 'branch'
-              ? params.kind
-              : undefined;
-          const anchorHint = this.sanitizeAnchorHint(params.anchorHint);
-          await this.authorizeSessionAccess(sessionId);
-          await this.chatSession.gateSessionAccount(sessionId as SessionId);
-
-          this.logger.debug('RPC: session:forkSession called', {
-            sessionId,
+      | SessionForkResult
+      | NonNullable<ReturnType<typeof mainSessionAccountFailure>>
+    >('session:forkSession', async (params: SessionForkParams) => {
+      try {
+        const sessionId = this.validateSessionId(params.sessionId);
+        const stored = await this.authorizeSessionAccess(sessionId);
+        const pi = piBranchActions(
+          stored,
+          sessionId,
+          this.providerSessionRelease?.branches,
+        );
+        const upToMessageId =
+          params.upToMessageId !== undefined
+            ? this.validateUserMessageId(params.upToMessageId, !!pi)
+            : undefined;
+        const title = this.sanitizeForkTitle(params.title);
+        const kind =
+          params.kind === 'rewind' || params.kind === 'branch'
+            ? params.kind
+            : undefined;
+        const anchorHint = this.sanitizeAnchorHint(params.anchorHint);
+        await this.chatSession.gateSessionAccount(sessionId as SessionId);
+        if (pi)
+          return await pi.fork(this.metadataStore, {
+            sessionId: params.sessionId,
             upToMessageId,
-            title,
-            kind,
-            hasAnchorHint: !!anchorHint,
-          });
-
-          const result = await this.sdkAdapter.forkSession(
-            sessionId as SessionId,
-            upToMessageId,
-            title,
-            kind,
             anchorHint,
-          );
-          return { newSessionId: result.sessionId as SessionId };
-        } catch (error) {
-          const refusal = mainSessionAccountFailure(error);
-          if (refusal) return refusal;
-          const errorObj =
-            error instanceof Error ? error : new Error(String(error));
-          if (
-            error instanceof SdkError &&
-            errorObj.message.includes(MESSAGE_ID_NOT_FOUND_PHRASE)
-          ) {
-            this.logger.warn(
-              'RPC: session:forkSession upToMessageId not found in history',
-              { message: errorObj.message },
-            );
-            throw new RpcUserError(errorObj.message, 'MESSAGE_ID_NOT_FOUND');
-          }
-
-          this.logger.error('RPC: session:forkSession failed', errorObj);
-          this.sentryService.captureException(errorObj, {
-            errorSource: 'SessionRpcHandlers.registerForkSession',
+            title,
+            kind,
           });
-          throw new Error(`Failed to fork session: ${errorObj.message}`);
+
+        this.logger.debug('RPC: session:forkSession called', {
+          sessionId,
+          upToMessageId,
+          title,
+          kind,
+          hasAnchorHint: !!anchorHint,
+        });
+
+        const result = await this.sdkAdapter.forkSession(
+          sessionId as SessionId,
+          upToMessageId,
+          title,
+          kind,
+          anchorHint,
+        );
+        this.delegateFirst?.inherit(
+          { sessionId },
+          { sessionId: result.sessionId },
+        );
+        return { newSessionId: result.sessionId as SessionId };
+      } catch (error) {
+        const refusal = mainSessionAccountFailure(error);
+        if (refusal) return refusal;
+        if (error instanceof RpcUserError) throw error;
+        const errorObj =
+          error instanceof Error ? error : new Error(String(error));
+        if (
+          error instanceof SdkError &&
+          errorObj.message.includes(MESSAGE_ID_NOT_FOUND_PHRASE)
+        ) {
+          this.logger.warn(
+            'RPC: session:forkSession upToMessageId not found in history',
+            { message: errorObj.message },
+          );
+          throw new RpcUserError(errorObj.message, 'MESSAGE_ID_NOT_FOUND');
         }
-      },
-    );
+
+        this.logger.error('RPC: session:forkSession failed', errorObj);
+        this.sentryService.captureException(errorObj, {
+          errorSource: 'SessionRpcHandlers.registerForkSession',
+        });
+        throw new Error(`Failed to fork session: ${errorObj.message}`);
+      }
+    });
   }
 
   /**
@@ -1980,142 +2166,151 @@ export class SessionRpcHandlers {
   private registerRewindFiles(): void {
     this.rpcHandler.registerMethod<
       SessionRewindParams,
-      SessionRewindResult | NonNullable<ReturnType<typeof mainSessionAccountFailure>>
-    >(
-      'session:rewindFiles',
-      async (params: SessionRewindParams) => {
-        try {
-          const activation = RewindActivationSchema.safeParse(params);
-          if (!activation.success) {
-            const field = activation.error.issues[0]?.path[0] === 'sessionRole'
+      | SessionRewindResult
+      | NonNullable<ReturnType<typeof mainSessionAccountFailure>>
+    >('session:rewindFiles', async (params: SessionRewindParams) => {
+      try {
+        const activation = RewindActivationSchema.safeParse(params);
+        if (!activation.success) {
+          const field =
+            activation.error.issues[0]?.path[0] === 'sessionRole'
               ? 'sessionRole'
               : 'systemPrompt';
-            throw new RpcUserError(`Invalid ${field}`, 'INVALID_PARAMS');
-          }
-          const { sessionRole, systemPrompt } = activation.data;
-          const sessionId = this.validateSessionId(params.sessionId);
-          const userMessageId = this.validateUserMessageId(
-            params.userMessageId,
-          );
-          const anchorHint = this.sanitizeAnchorHint(params.anchorHint);
-          const dryRun = params.dryRun;
-          await this.authorizeSessionAccess(sessionId);
-          await this.chatSession.gateSessionAccount(sessionId as SessionId);
-
-          this.logger.debug('RPC: session:rewindFiles called', {
-            sessionId,
-            userMessageId,
-            dryRun: dryRun ?? false,
-            hasAnchorHint: !!anchorHint,
-          });
-
-          if (!this.sdkAdapter.isSessionActive(sessionId as SessionId)) {
-            const metadata = await this.metadataStore.get(sessionId);
-            const workspacePath = metadata?.workspaceId;
-            if (!workspacePath) {
-              throw new Error(
-                'session-not-active: cannot auto-resume — session metadata missing workspacePath',
-              );
-            }
-            this.logger.info(
-              'RPC: session:rewindFiles — session inactive, attempting auto-resume',
-              { sessionId, workspacePath },
-            );
-            const outcome = await this.chatSession.ensureSessionActiveForRewind(
-              sessionId as SessionId,
-              sessionId,
-              workspacePath,
-              systemPrompt,
-              ...(sessionRole ? [sessionRole] : []),
-            );
-            if ('resumed' in outcome && outcome.resumed === false) {
-              if (outcome.accountRefusal) throw outcome.accountRefusal;
-              throw new Error(`session-not-active: ${outcome.error}`);
-            }
-          }
-
-          const result = await this.sdkAdapter.rewindFiles(
-            sessionId as SessionId,
-            userMessageId,
-            dryRun,
-            anchorHint,
-          );
-          if (
-            dryRun !== true &&
-            Array.isArray(result.filesChanged) &&
-            result.filesChanged.length > 0
-          ) {
-            const roots = this.getAuthorizedWorkspaceRoots();
-            const escapingPaths: string[] = [];
-            for (const p of result.filesChanged) {
-              if (!path.isAbsolute(p)) {
-                escapingPaths.push(p);
-                continue;
-              }
-              const resolved = path
-                .resolve(p)
-                .replace(/\\/g, '/')
-                .toLowerCase();
-              const contained = roots.some(
-                (root) =>
-                  resolved === root ||
-                  resolved.startsWith(root.endsWith('/') ? root : root + '/'),
-              );
-              if (!contained) {
-                escapingPaths.push(p);
-              }
-            }
-
-            if (escapingPaths.length > 0) {
-              const message = `unauthorized-path-rewrite: rewindFiles touched ${escapingPaths.length} path(s) outside the active workspace`;
-              const err = new Error(message);
-              this.logger.warn(message, {
-                sessionId,
-                escapingCount: escapingPaths.length,
-                samplePaths: escapingPaths.slice(0, 5),
-              });
-              this.sentryService.captureException(err, {
-                errorSource:
-                  'SessionRpcHandlers.registerRewindFiles.pathContainment',
-              });
-              throw err;
-            }
-          }
-          return {
-            canRewind: result.canRewind,
-            error: result.error,
-            filesChanged: result.filesChanged,
-            insertions: result.insertions,
-            deletions: result.deletions,
-          };
-        } catch (error) {
-          const refusal = mainSessionAccountFailure(error);
-          if (refusal) return refusal;
-          if (error instanceof RpcUserError) throw error;
-          const errorObj =
-            error instanceof Error ? error : new Error(String(error));
-          this.logger.error('RPC: session:rewindFiles failed', errorObj);
-          if (error instanceof SessionNotActiveError) {
-            throw new Error(`session-not-active: ${errorObj.message}`);
-          }
-          if (
-            /is not active or has no live Query handle/i.test(errorObj.message)
-          ) {
-            throw new Error(`session-not-active: ${errorObj.message}`);
-          }
-          if (errorObj.message.startsWith('session-not-active:')) {
-            throw errorObj;
-          }
-          if (errorObj.message.startsWith('unauthorized-path-rewrite:')) {
-            throw errorObj;
-          }
-          this.sentryService.captureException(errorObj, {
-            errorSource: 'SessionRpcHandlers.registerRewindFiles',
-          });
-          throw new Error(`Failed to rewind files: ${errorObj.message}`);
+          throw new RpcUserError(`Invalid ${field}`, 'INVALID_PARAMS');
         }
-      },
-    );
+        const { sessionRole, systemPrompt } = activation.data;
+        const sessionId = this.validateSessionId(params.sessionId);
+        const stored = await this.authorizeSessionAccess(sessionId);
+        const pi = piBranchActions(
+          stored,
+          sessionId,
+          this.providerSessionRelease?.branches,
+        );
+        const userMessageId = this.validateUserMessageId(
+          params.userMessageId,
+          !!pi,
+        );
+        const anchorHint = this.sanitizeAnchorHint(params.anchorHint);
+        const dryRun = params.dryRun;
+        await this.chatSession.gateSessionAccount(sessionId as SessionId);
+        if (pi)
+          return pi.rewind({
+            sessionId: params.sessionId,
+            userMessageId,
+            anchorHint,
+            dryRun,
+          });
+
+        this.logger.debug('RPC: session:rewindFiles called', {
+          sessionId,
+          userMessageId,
+          dryRun: dryRun ?? false,
+          hasAnchorHint: !!anchorHint,
+        });
+
+        if (!this.sdkAdapter.isSessionActive(sessionId as SessionId)) {
+          const metadata = await this.metadataStore.get(sessionId);
+          const workspacePath = metadata?.workspaceId;
+          if (!workspacePath) {
+            throw new Error(
+              'session-not-active: cannot auto-resume — session metadata missing workspacePath',
+            );
+          }
+          this.logger.info(
+            'RPC: session:rewindFiles — session inactive, attempting auto-resume',
+            { sessionId, workspacePath },
+          );
+          const outcome = await this.chatSession.ensureSessionActiveForRewind(
+            sessionId as SessionId,
+            sessionId,
+            workspacePath,
+            systemPrompt,
+            ...(sessionRole ? [sessionRole] : []),
+          );
+          if ('resumed' in outcome && outcome.resumed === false) {
+            if (outcome.accountRefusal) throw outcome.accountRefusal;
+            throw new Error(`session-not-active: ${outcome.error}`);
+          }
+        }
+
+        const result = await this.sdkAdapter.rewindFiles(
+          sessionId as SessionId,
+          userMessageId,
+          dryRun,
+          anchorHint,
+        );
+        if (
+          dryRun !== true &&
+          Array.isArray(result.filesChanged) &&
+          result.filesChanged.length > 0
+        ) {
+          const roots = this.getAuthorizedWorkspaceRoots();
+          const escapingPaths: string[] = [];
+          for (const p of result.filesChanged) {
+            if (!path.isAbsolute(p)) {
+              escapingPaths.push(p);
+              continue;
+            }
+            const resolved = path.resolve(p).replace(/\\/g, '/').toLowerCase();
+            const contained = roots.some(
+              (root) =>
+                resolved === root ||
+                resolved.startsWith(root.endsWith('/') ? root : root + '/'),
+            );
+            if (!contained) {
+              escapingPaths.push(p);
+            }
+          }
+
+          if (escapingPaths.length > 0) {
+            const message = `unauthorized-path-rewrite: rewindFiles touched ${escapingPaths.length} path(s) outside the active workspace`;
+            const err = new Error(message);
+            this.logger.warn(message, {
+              sessionId,
+              escapingCount: escapingPaths.length,
+              samplePaths: escapingPaths.slice(0, 5),
+            });
+            this.sentryService.captureException(err, {
+              errorSource:
+                'SessionRpcHandlers.registerRewindFiles.pathContainment',
+            });
+            throw err;
+          }
+        }
+        return {
+          canRewind: result.canRewind,
+          error: result.error,
+          filesChanged: result.filesChanged,
+          insertions: result.insertions,
+          deletions: result.deletions,
+        };
+      } catch (error) {
+        const refusal = mainSessionAccountFailure(error);
+        if (refusal) return refusal;
+        if (error instanceof RpcUserError) throw error;
+        const errorObj =
+          error instanceof Error ? error : new Error(String(error));
+        this.logger.error('RPC: session:rewindFiles failed', errorObj);
+        if (error instanceof SessionNotActiveError) {
+          throw new Error(`session-not-active: ${errorObj.message}`);
+        }
+        if (
+          /is not active or has no live Query handle/i.test(errorObj.message)
+        ) {
+          throw new Error(`session-not-active: ${errorObj.message}`);
+        }
+        if (errorObj.message.startsWith('session-not-active:')) {
+          throw errorObj;
+        }
+        if (errorObj.message.startsWith('unauthorized-path-rewrite:')) {
+          throw errorObj;
+        }
+        this.sentryService.captureException(errorObj, {
+          errorSource: 'SessionRpcHandlers.registerRewindFiles',
+        });
+        throw new Error(`Failed to rewind files: ${errorObj.message}`);
+      }
+    });
   }
 
   /**
@@ -2192,7 +2387,8 @@ export class SessionRpcHandlers {
     }
     const dirs = await fs.readdir(projectsDir);
     const olderKey = workspacePath.replace(/[:\\/]/g, '-');
-    const normalize = (value: string) => value.toLowerCase().replace(/[-_]/g, '-');
+    const normalize = (value: string) =>
+      value.toLowerCase().replace(/[-_]/g, '-');
     const matchingDirs = [
       dirs.find((dir) => dir.toLowerCase() === exactKey.toLowerCase()),
       dirs.find((dir) => normalize(dir) === normalize(exactKey)),
@@ -2200,22 +2396,33 @@ export class SessionRpcHandlers {
     ].filter((dir): dir is string => Boolean(dir));
     const recoveryKey = matchingDirs[0];
     const workspaceName = path.win32.basename(workspacePath);
-    const exactCandidates = [...new Set([
-      exactDir,
-      ...matchingDirs.map((dir) => path.join(projectsDir, dir)),
-    ])];
-    const partialDirs = workspaceName.length >= 3
-      ? dirs.filter((dir) =>
-          dir.toLowerCase().includes(workspaceName.toLowerCase()) ||
-          normalize(dir).includes(normalize(workspaceName)),
-        ).sort().slice(0, 20 - exactCandidates.length)
-      : [];
+    const exactCandidates = [
+      ...new Set([
+        exactDir,
+        ...matchingDirs.map((dir) => path.join(projectsDir, dir)),
+      ]),
+    ];
+    const partialDirs =
+      workspaceName.length >= 3
+        ? dirs
+            .filter(
+              (dir) =>
+                dir.toLowerCase().includes(workspaceName.toLowerCase()) ||
+                normalize(dir).includes(normalize(workspaceName)),
+            )
+            .sort()
+            .slice(0, 20 - exactCandidates.length)
+        : [];
     const candidates = [
       ...exactCandidates,
       ...partialDirs.map((dir) => path.join(projectsDir, dir)),
     ];
     for (const sessionDir of new Set(candidates)) {
-      if (opts.recoverStaged && recoveryKey && sessionDir === path.join(projectsDir, recoveryKey)) {
+      if (
+        opts.recoverStaged &&
+        recoveryKey &&
+        sessionDir === path.join(projectsDir, recoveryKey)
+      ) {
         await this.recoverStagedSessionFiles(sessionDir, sessionId);
       }
       const sessionFilePath = path.join(sessionDir, `${sessionId}.jsonl`);
@@ -2272,7 +2479,9 @@ export class SessionRpcHandlers {
 
       if (!sessionDir) {
         const olderKey = workspacePath.replace(/[:\\/]/g, '-');
-        sessionDir = dirs.find((d) => d.toLowerCase() === olderKey.toLowerCase());
+        sessionDir = dirs.find(
+          (d) => d.toLowerCase() === olderKey.toLowerCase(),
+        );
       }
 
       if (!sessionDir && opts.allowPartialMatch) {

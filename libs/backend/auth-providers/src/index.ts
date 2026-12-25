@@ -48,11 +48,17 @@ export type {
   ExecutionProfileRequest,
   ResolvedExecutionProfile,
 } from './lib/auth/workspace-provider-profile-resolver';
-export { WorkspaceProviderProfileResolver, resolveDirectApiKey } from './lib/auth/workspace-provider-profile-resolver';
+export {
+  WorkspaceProviderProfileResolver,
+  resolveDirectApiKey,
+} from './lib/auth/workspace-provider-profile-resolver';
 export { CodexHomeAuthService } from './lib/providers/codex/codex-home-auth.service';
 export { CodexAccountRefService } from './lib/providers/codex/codex-account-ref.service';
 export { codexSessionsRootFor } from './lib/providers/codex/codex-sessions-root';
-export type { CodexHomeIdentity, CodexUsageRoot } from './lib/providers/codex/codex-home-registry';
+export type {
+  CodexHomeIdentity,
+  CodexUsageRoot,
+} from './lib/providers/codex/codex-home-registry';
 export { CodexUsageRefResolver } from './lib/providers/codex/codex-usage-ref.resolver';
 export { WorkspaceLlmResolver } from './lib/auth/workspace-llm-resolver';
 export { NativeApiKeyAccess } from './lib/auth/native-api-key-access';
@@ -154,3 +160,6 @@ export {
   isOllamaProviderId,
 } from './lib/providers/local';
 export * from './lib/quota';
+
+export * from './lib/auth/pi-model-source';
+export { createStoredLoopbackCatalog } from './lib/auth/stored-loopback-catalog';
