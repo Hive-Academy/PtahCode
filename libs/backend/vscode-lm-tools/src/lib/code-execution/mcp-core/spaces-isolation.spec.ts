@@ -1,9 +1,6 @@
 /**
  * Spaces (issue 2016, Section 6): isolation proofs for the Ptah MCP server
  * (`tools/list`, `tools/call`) and the `execute_code` sandbox/API surface.
- *
- * Keeps `mcp-tool-profile.ts` and `__snapshots__/effective-tool-list.spec.ts.snap`
- * unchanged (Space tool profile enrollment belongs to B5b).
  */
 import 'reflect-metadata';
 import * as fs from 'node:fs';
@@ -152,9 +149,13 @@ describe('Spaces isolation: Ptah MCP server (tools/list and tools/call)', () => 
       for (const appTool of APP_ONLY_TOOLS) {
         expect(names).not.toContain(appTool);
       }
-      // Space tools stay unlisted until B5b profile enrollment.
-      expect(names).not.toContain(SPACE_GET_STATE_TOOL_NAME);
-      expect(names).not.toContain(SPACE_NAVIGATE_TOOL_NAME);
+      if (caller.label === 'Space-bound apps session') {
+        expect(names).toContain(SPACE_GET_STATE_TOOL_NAME);
+        expect(names).toContain(SPACE_NAVIGATE_TOOL_NAME);
+      } else {
+        expect(names).not.toContain(SPACE_GET_STATE_TOOL_NAME);
+        expect(names).not.toContain(SPACE_NAVIGATE_TOOL_NAME);
+      }
 
       const serialized = JSON.stringify(tools);
       expect(serialized).not.toContain(SPACE_SERVER_URL);

@@ -1,9 +1,11 @@
 /** Spaces (issue 2016): binds the host of `space:*`, desktop app only. */
 
+import { randomUUID } from 'node:crypto';
 import { app, session } from 'electron';
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import {
   PLATFORM_TOKENS,
+  type IMcpCallerCredentials,
   type ISecretStorage,
   type ISpaceHost,
   type IStateStorage,
@@ -148,4 +150,68 @@ export function registerSpaceHost(
       };
     }),
   });
+
+  if (
+    app.isPackaged === false &&
+    process.env['PTAH_E2E'] === '1' &&
+    process.env['PTAH_E2E_SPACE_TOOL_BRIDGE'] === '1'
+  ) {
+    (globalThis as Record<string, unknown>)['__ptahE2eSpaceTools'] = {
+      activeInstanceId: (spaceId: string) =>
+        managerRef?.activeInstanceId(spaceId),
+      callBoundSpaceMcp: async (
+        sessionId: string,
+        rpcBody: Record<string, unknown>,
+      ): Promise<unknown> => {
+        if (
+          !container.isRegistered(PLATFORM_TOKENS.MCP_SERVER_STATUS) ||
+          !container.isRegistered(PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS)
+        ) {
+          throw new Error(
+            'MCP server status or caller credentials are not registered',
+          );
+        }
+        const status = container.resolve<{ getPort(): number | null }>(
+          PLATFORM_TOKENS.MCP_SERVER_STATUS,
+        );
+        const port = status.getPort();
+        if (!port) {
+          throw new Error('CodeExecutionMCP HTTP server is not running');
+        }
+        const credentials = container.resolve<IMcpCallerCredentials>(
+          PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS,
+        );
+        const subject = `e2e-space:${sessionId}:${randomUUID()}`;
+        const token = credentials.issue(
+          {
+            kind: 'session',
+            sessionId,
+            capability: 'privileged',
+            toolProfile: 'apps',
+          },
+          subject,
+          60_000,
+        );
+        try {
+          const response = await fetch(
+            `http://localhost:${port}/session/${encodeURIComponent(sessionId)}/profile/apps`,
+            {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify(rpcBody),
+            },
+          );
+          if (!response.ok) {
+            throw new Error(`MCP HTTP status ${response.status}`);
+          }
+          return await response.json();
+        } finally {
+          credentials.revokeSubject(subject);
+        }
+      },
+    };
+  }
 }

@@ -59,6 +59,7 @@ import {
   getToolResultBudget,
 } from './tool-result-budget';
 import { APPS_ONLY_TOOL_NAMES } from './mcp-tool-profile';
+import { isSpaceTool } from './space-tools';
 import * as ToolResultBudgetModule from './tool-result-budget';
 import { formatWorkspaceAnalysis } from './mcp-response-formatter';
 import { buildBrowserNavigateTool } from './tool-description.builder';
@@ -1704,6 +1705,9 @@ const PINNED_BUDGET_OVERRIDES: Readonly<
   // TASK_2026_2581: a full read is at most the 96,000-char state cap plus a
   // short header; tokens at 2.4 chars/token like ptah_route_decide.
   ptah_project_state_update: { chars: 98_000, tokens: 41_000 },
+  // Spaces (issue 2016): fenced snapshot and navigate result budgets.
+  ptah_space_get_state: { chars: 650_000, tokens: 650_000 },
+  ptah_space_navigate: { chars: 13_000, tokens: 13_000 },
 };
 
 function pinnedBudget(budgetName: string): { chars: number; tokens: number } {
@@ -2230,9 +2234,9 @@ describe('coverage matrix — served tools across host, caller and transport (de
         expect(apps.filter((name) => !APPS_ONLY_TOOL_NAMES.has(name))).toEqual(
           coding,
         );
-        expect(apps.filter((name) => APPS_ONLY_TOOL_NAMES.has(name))).toEqual([
-          ...APPS_ONLY_TOOL_NAMES,
-        ]);
+        expect(apps.filter((name) => APPS_ONLY_TOOL_NAMES.has(name))).toEqual(
+          [...APPS_ONLY_TOOL_NAMES].filter((name) => !isSpaceTool(name)),
+        );
         if (firstApps) expect(apps).toEqual(firstApps);
         firstApps = apps;
       }
@@ -2755,6 +2759,9 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       // TASK_2026_597 Batch 34, measured 2026-10-04: 491 chars.
       ptah_run_check: 540,
       ptah_run_check_wait: 320,
+      // Spaces (issue 2016): measured 65 and 72 chars; ceil(len * 1.1) + 10.
+      ptah_space_get_state: 82,
+      ptah_space_navigate: 90,
     };
     const tools = await listAllTools();
     const violations: string[] = [];

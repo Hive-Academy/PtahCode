@@ -5,11 +5,17 @@ import {
   SURFACE_UPDATE_TOOL_NAME,
   SURFACE_GET_STATE_TOOL_NAME,
 } from './surface-tools';
+import {
+  SPACE_GET_STATE_TOOL_NAME,
+  SPACE_NAVIGATE_TOOL_NAME,
+} from './space-tools';
 
 export const APPS_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   DASHBOARD_PROPOSE_SPEC_TOOL_NAME,
   SURFACE_UPDATE_TOOL_NAME,
   SURFACE_GET_STATE_TOOL_NAME,
+  SPACE_GET_STATE_TOOL_NAME,
+  SPACE_NAVIGATE_TOOL_NAME,
 ]);
 
 /** URL-derived profile; unknown or absent values can only shrink the tool set. */
@@ -56,7 +62,10 @@ export function withAppsNamespaceProfile<T extends object>(
       if (!descriptor || !('value' in descriptor) || !descriptor.configurable) {
         return descriptor;
       }
-      return { ...descriptor, value: guard(target, property, descriptor.value) };
+      return {
+        ...descriptor,
+        value: guard(target, property, descriptor.value),
+      };
     },
   });
 }

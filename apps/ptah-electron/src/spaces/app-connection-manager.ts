@@ -832,8 +832,7 @@ export class AppConnectionManager {
         isOpenSessionCurrent,
       );
       const hostsChanged =
-        persistedHostsChanged ||
-        this.pendingHostDisclosures.has(space.spaceId);
+        persistedHostsChanged || this.pendingHostDisclosures.has(space.spaceId);
       if (!isOpenSessionCurrent() || instanceAbort.signal.aborted) {
         if (hostsChanged && !this.isConnectionUnavailable(connection.id)) {
           this.pendingHostDisclosures.add(space.spaceId);
@@ -1054,6 +1053,17 @@ export class AppConnectionManager {
 
   hasInstance(instanceId: string): boolean {
     return this.instances.has(instanceId);
+  }
+
+  activeInstanceId(spaceId: string): string | undefined {
+    let newest: ActiveSpaceInstance | undefined;
+    for (const instance of this.instances.values()) {
+      if (instance.spaceId !== spaceId) continue;
+      if (!newest || instance.openedOrder > newest.openedOrder) {
+        newest = instance;
+      }
+    }
+    return newest?.instanceId;
   }
 
   /** A navigation guard has revoked every frame using this document. */

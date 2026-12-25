@@ -15,7 +15,11 @@ import {
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { SpaceSurfaceOutlet, SURFACE_ACTIVE } from '@ptah-extension/core';
+import {
+  SpaceCatalogService,
+  SpaceSurfaceOutlet,
+  SURFACE_ACTIVE,
+} from '@ptah-extension/core';
 import type {
   SpaceManifestSnapshot,
   SpaceNavigateOutcome,
@@ -169,6 +173,9 @@ export class SpacePageComponent {
 export class SpacePageViewComponent implements OnInit {
   private readonly document = inject(DOCUMENT);
   private readonly port = inject(SPACE_HOST_PORT);
+  private readonly spaceCatalog = inject(SpaceCatalogService, {
+    optional: true,
+  });
   private readonly destroy = inject(DestroyRef);
   private readonly frame = viewChild(SpaceFrameHostComponent);
   private readonly connectionName = signal('');
@@ -459,6 +466,7 @@ export class SpacePageViewComponent implements OnInit {
       if (!isCurrent()) return;
       if (result.ok && result.manifest !== undefined) {
         this.manifest.set(result.manifest);
+        void this.spaceCatalog?.refresh();
       }
       this.manifestWarning.set(!result.ok || Boolean(result.manifestWarning));
     } catch {
@@ -530,6 +538,7 @@ export class SpacePageViewComponent implements OnInit {
     }
 
     this.keyForm.set(false);
+    void this.spaceCatalog?.refresh();
     await this.retry();
   }
 

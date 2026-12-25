@@ -90,6 +90,15 @@ export { ORCHESTRA_CANVAS_COMPONENT } from './lib/tokens/lazy-view-components.to
 export * from './lib/routing';
 export * from './lib/layout';
 export {
+  SpaceCatalogService,
+  isDevelopmentSpaceUrl,
+  resolveSpaceLocalizedTitle,
+  extractSpaceIconName,
+  extractSpaceCount,
+  toSpaceNavEntry,
+  type SpaceNavEntry,
+} from './lib/services/space-catalog.service';
+export {
   UnavailableGitRootsStore,
   UNAVAILABLE_GIT_ROOT_MS,
 } from './lib/services/unavailable-git-roots.store';

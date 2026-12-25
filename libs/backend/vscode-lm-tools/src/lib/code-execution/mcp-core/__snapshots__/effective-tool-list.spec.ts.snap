@@ -1,5 +1,12 @@
 // Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
 
+exports[`Space tool profile enrollment (issue 2016) lists and calls both Space tools only for a bound desktop Space session with apps profile 1`] = `
+[
+  "ptah_space_get_state 99334726611ccf58",
+  "ptah_space_navigate 874860ce3d179327",
+]
+`;
+
 exports[`effective tool list characterization cron write tools (issue #1400) lists them only for a credential that proves user approval 1`] = `
 [
   "ptah_cron_list ab8ef76521510485",

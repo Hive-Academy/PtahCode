@@ -84,6 +84,7 @@ import {
 } from './tool-description.builder';
 import { buildServerInstructions } from './server-instructions';
 import { APPS_ONLY_TOOL_NAMES } from './mcp-tool-profile';
+import { isSpaceTool } from './space-tools';
 import { getExecutionAbortSignal } from './code-execution.engine';
 import { buildHelpMethod } from '../namespace-builders/system-namespace.builders';
 import {
@@ -639,7 +640,9 @@ describe('project state dispatch scope', () => {
     );
     expect(projectFs.__state.files.has(stateFile)).toBe(true);
     expect(
-      projectFs.__state.files.has('/untrusted/workspace/.ptah/project-state.json'),
+      projectFs.__state.files.has(
+        '/untrusted/workspace/.ptah/project-state.json',
+      ),
     ).toBe(false);
   });
 
@@ -4618,33 +4621,79 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     const verifyUserPin = jest.fn().mockReturnValue('not-named');
     const markPrimaryDispatched = jest.fn();
     const rankForSpawn = jest.fn().mockResolvedValue({
-      kind: 'chosen', executor: { cli: 'cursor' }, alternative: null,
-      facts: { routeId: 'http-route', phaseId: 'review', laneId: 'cursor', model: 'default',
-        effort: 'medium', source: 'ranking', decisionModel: null, proposalConfidence: null },
+      kind: 'chosen',
+      executor: { cli: 'cursor' },
+      alternative: null,
+      facts: {
+        routeId: 'http-route',
+        phaseId: 'review',
+        laneId: 'cursor',
+        model: 'default',
+        effort: 'medium',
+        source: 'ranking',
+        decisionModel: null,
+        proposalConfidence: null,
+      },
     });
-    const route = { verifyUserPin, markPrimaryDispatched, rankForSpawn, decide: jest.fn() };
-    const beginSpawn = jest.fn().mockReturnValue({ agentId: 'started', startedAt: spawned.startedAt });
+    const route = {
+      verifyUserPin,
+      markPrimaryDispatched,
+      rankForSpawn,
+      decide: jest.fn(),
+    };
+    const beginSpawn = jest
+      .fn()
+      .mockReturnValue({ agentId: 'started', startedAt: spawned.startedAt });
     const executeSpawn = jest.fn().mockImplementation(async () => {
-      expect(markPrimaryDispatched).toHaveBeenCalledWith('http-route', 'review', 'lane-a', { cli: 'cursor' });
+      expect(markPrimaryDispatched).toHaveBeenCalledWith(
+        'http-route',
+        'review',
+        'lane-a',
+        { cli: 'cursor' },
+      );
       return { ...spawned, cli: 'cursor' };
     });
-    const manager = Object.assign(Object.create(AgentProcessManager.prototype) as AgentProcessManager, {
-      beginSpawn, executeSpawn,
-    });
+    const manager = Object.assign(
+      Object.create(AgentProcessManager.prototype) as AgentProcessManager,
+      {
+        beginSpawn,
+        executeSpawn,
+      },
+    );
     const agent = buildAgentNamespace({
       agentProcessManager: manager,
-      cliDetectionService: Object.create(CliDetectionService.prototype) as CliDetectionService,
-      getWorkspaceRoot: () => '/ws', logger: asLogger(createMockLogger()),
+      cliDetectionService: Object.create(
+        CliDetectionService.prototype,
+      ) as CliDetectionService,
+      getWorkspaceRoot: () => '/ws',
+      logger: asLogger(createMockLogger()),
     });
-    const deps = buildDeps({ ptahAPI: buildPtahAPIStub({
-      route, agent: { ...agent, list: async () => [], limits: async () => [] },
-    }) });
-    const res = await handleMCPRequest({
-      ...spawnRequest({ task: 'review HTTP routing', cli: 'claude', model: 'private-model',
-        modelTier: 'opus', effort: 'high', accountSelection: { kind: 'ambient' } }),
-      _callerAgentId: 'lane-a', _callerSessionId: 'parent-session',
-      _callerBinding: { kind: 'agent', capability: 'privileged', agentId: 'lane-a' },
-    }, deps);
+    const deps = buildDeps({
+      ptahAPI: buildPtahAPIStub({
+        route,
+        agent: { ...agent, list: async () => [], limits: async () => [] },
+      }),
+    });
+    const res = await handleMCPRequest(
+      {
+        ...spawnRequest({
+          task: 'review HTTP routing',
+          cli: 'claude',
+          model: 'private-model',
+          modelTier: 'opus',
+          effort: 'high',
+          accountSelection: { kind: 'ambient' },
+        }),
+        _callerAgentId: 'lane-a',
+        _callerSessionId: 'parent-session',
+        _callerBinding: {
+          kind: 'agent',
+          capability: 'privileged',
+          agentId: 'lane-a',
+        },
+      },
+      deps,
+    );
     expect(agentToolResult(res).isError).toBeFalsy();
     expect(verifyUserPin).toHaveBeenCalledWith('lane-a', { cli: 'claude' });
     expect(beginSpawn).toHaveBeenCalledTimes(1);
@@ -5420,7 +5469,12 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
 
 describe('protocol-handlers › ptah_agent_spawn limited child lane routing', () => {
   function limitedHttpFixture() {
-    const routingLogger = { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const routingLogger = {
+      info: jest.fn(),
+      debug: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    };
     const spawn = jest.fn().mockResolvedValue({
       agentId: 'a-1',
       cli: 'claude',
@@ -5429,7 +5483,9 @@ describe('protocol-handlers › ptah_agent_spawn limited child lane routing', ()
     });
     const service = new RouteDecideService({
       logger: routingLogger,
-      guard: new DecisionGuard(routingLogger, { fetch: () => Promise.reject(new Error('unexpected guard probe')) }),
+      guard: new DecisionGuard(routingLogger, {
+        fetch: () => Promise.reject(new Error('unexpected guard probe')),
+      }),
       config: new DecisionModelConfig(
         createMockWorkspaceProvider(),
         createMockSecretStorage(),
@@ -5458,24 +5514,35 @@ describe('protocol-handlers › ptah_agent_spawn limited child lane routing', ()
       },
     });
     const agent = buildAgentNamespace({
-      agentProcessManager: Object.assign(Object.create(AgentProcessManager.prototype) as AgentProcessManager, {
-        spawn,
-        beginSpawn: jest.fn(() => ({ agentId: 'a-1', startedAt: '2026-12-01T00:00:00Z' })),
-        executeSpawn: (_ticket: unknown, req: unknown) => spawn(req),
-        markSpawnReplied: jest.fn(() => true),
-        failSpawn: jest.fn(),
-        getStatus: jest.fn(() => []),
-        resumeRecord: jest.fn(),
-        findAgentInfo: jest.fn((id: string) =>
-          id === 'limited-lane' ? { limitedByChild: true, effectivePolicy: { permission: 'ask' } } : undefined,
-        ),
-      }),
-      cliDetectionService: Object.assign(Object.create(CliDetectionService.prototype) as CliDetectionService, {
-        detectAll: jest.fn().mockResolvedValue([
-          { cli: 'codex', installed: true, messagingMode: 'steer' },
-          { cli: 'claude', installed: true, messagingMode: 'queue' },
-        ]),
-      }),
+      agentProcessManager: Object.assign(
+        Object.create(AgentProcessManager.prototype) as AgentProcessManager,
+        {
+          spawn,
+          beginSpawn: jest.fn(() => ({
+            agentId: 'a-1',
+            startedAt: '2026-12-01T00:00:00Z',
+          })),
+          executeSpawn: (_ticket: unknown, req: unknown) => spawn(req),
+          markSpawnReplied: jest.fn(() => true),
+          failSpawn: jest.fn(),
+          getStatus: jest.fn(() => []),
+          resumeRecord: jest.fn(),
+          findAgentInfo: jest.fn((id: string) =>
+            id === 'limited-lane'
+              ? { limitedByChild: true, effectivePolicy: { permission: 'ask' } }
+              : undefined,
+          ),
+        },
+      ),
+      cliDetectionService: Object.assign(
+        Object.create(CliDetectionService.prototype) as CliDetectionService,
+        {
+          detectAll: jest.fn().mockResolvedValue([
+            { cli: 'codex', installed: true, messagingMode: 'steer' },
+            { cli: 'claude', installed: true, messagingMode: 'queue' },
+          ]),
+        },
+      ),
       getWorkspaceRoot: () => '/ws',
       logger: buildDeps().logger,
       getParentLevel: (id) => (id === 'child-ask' ? 'ask' : 'yolo'),
@@ -5487,7 +5554,8 @@ describe('protocol-handlers › ptah_agent_spawn limited child lane routing', ()
       readSpawnRoutingPolicy: () => 'enforce',
       container: {
         isRegistered: (token, recursive) =>
-          recursive === true && token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE,
+          recursive === true &&
+          token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE,
         resolve: <T>() => service as T,
       },
     });
@@ -5505,7 +5573,11 @@ describe('protocol-handlers › ptah_agent_spawn limited child lane routing', ()
         method: 'tools/call',
         params: {
           name: 'ptah_agent_spawn',
-          arguments: { task: 'Review', cli: 'codex', pinReason: 'user requested codex' },
+          arguments: {
+            task: 'Review',
+            cli: 'codex',
+            pinReason: 'user requested codex',
+          },
         },
       }),
       deps,
@@ -5527,7 +5599,11 @@ describe('protocol-handlers › ptah_agent_spawn limited child lane routing', ()
         method: 'tools/call',
         params: {
           name: 'ptah_agent_spawn',
-          arguments: { task: 'Review', cli: 'codex', pinReason: 'user requested codex' },
+          arguments: {
+            task: 'Review',
+            cli: 'codex',
+            pinReason: 'user requested codex',
+          },
         },
       }),
       deps,
@@ -5549,13 +5625,19 @@ describe('protocol-handlers › ptah_agent_spawn limited child lane routing', ()
         method: 'tools/call',
         params: {
           name: 'ptah_agent_spawn',
-          arguments: { task: 'Review', cli: 'codex', pinReason: 'user requested codex' },
+          arguments: {
+            task: 'Review',
+            cli: 'codex',
+            pinReason: 'user requested codex',
+          },
         },
       }),
       deps,
     );
     expect(agentToolResult(allowed).isError).toBeFalsy();
-    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ cli: 'codex' }));
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ cli: 'codex' }),
+    );
 
     const unknown = await handleMCPRequest(
       makeRequest({
@@ -5564,7 +5646,11 @@ describe('protocol-handlers › ptah_agent_spawn limited child lane routing', ()
         method: 'tools/call',
         params: {
           name: 'ptah_agent_spawn',
-          arguments: { task: 'Review', cli: 'kimi', pinReason: 'user requested kimi' },
+          arguments: {
+            task: 'Review',
+            cli: 'kimi',
+            pinReason: 'user requested kimi',
+          },
         },
       }),
       deps,
@@ -6065,7 +6151,9 @@ describe('protocol-handlers › tool-result budget (TASK_2026_559 2f.1)', () => 
   it('keeps a failed route namespace as the unavailable stand-in in execute_code', async () => {
     const deps = buildDeps({
       ptahAPI: buildPtahAPIStub({
-        route: buildUnavailableNamespace('route') as unknown as PtahAPI['route'],
+        route: buildUnavailableNamespace(
+          'route',
+        ) as unknown as PtahAPI['route'],
       }),
     });
 
@@ -6086,7 +6174,9 @@ describe('protocol-handlers › tool-result budget (TASK_2026_559 2f.1)', () => 
   it('reports the start failure for any member of a failed namespace in execute_code', async () => {
     const deps = buildDeps({
       ptahAPI: buildPtahAPIStub({
-        route: buildUnavailableNamespace('route') as unknown as PtahAPI['route'],
+        route: buildUnavailableNamespace(
+          'route',
+        ) as unknown as PtahAPI['route'],
       }),
     });
 
@@ -6094,7 +6184,7 @@ describe('protocol-handlers › tool-result budget (TASK_2026_559 2f.1)', () => 
       await callTool(
         'execute_code',
         {
-          code: "try { await ptah.route.decide({}); } catch (e) { return e.message; }",
+          code: 'try { await ptah.route.decide({}); } catch (e) { return e.message; }',
         },
         deps,
       ),
@@ -9959,9 +10049,8 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
         'ptah_artifact_publish',
       );
       expect(
-        coding.find((tool) => tool.name === 'ptah_project_state_update')?._meta?.[
-          'anthropic/alwaysLoad'
-        ],
+        coding.find((tool) => tool.name === 'ptah_project_state_update')
+          ?._meta?.['anthropic/alwaysLoad'],
       ).toBe(true);
       expect(coding.map((tool) => tool.name)).toEqual(
         expect.arrayContaining(['ptah_route_decide', 'ptah_outcome_report']),
@@ -9986,6 +10075,9 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
           ],
         ).toBe(true);
       }
+      const unboundAppsTools = [...APPS_ONLY_TOOL_NAMES].filter(
+        (name) => !isSpaceTool(name),
+      );
       expect(
         apps.filter((tool) => !APPS_ONLY_TOOL_NAMES.has(tool.name)),
       ).toEqual(coding);
@@ -9993,9 +10085,11 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
         apps
           .filter((tool) => APPS_ONLY_TOOL_NAMES.has(tool.name))
           .map((tool) => tool.name),
-      ).toEqual([...APPS_ONLY_TOOL_NAMES]);
+      ).toEqual(unboundAppsTools);
       for (const name of APPS_ONLY_TOOL_NAMES) {
         expect(coding.some((tool) => tool.name === name)).toBe(false);
+      }
+      for (const name of unboundAppsTools) {
         expect(
           apps.find((tool) => tool.name === name)?._meta?.[
             'anthropic/alwaysLoad'
@@ -10023,6 +10117,12 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
             makeRequest({
               method: 'tools/call',
               _callerToolProfile: profile,
+              _callerSessionId: 'session-coding',
+              _callerBinding: {
+                kind: 'session',
+                sessionId: 'session-coding',
+                capability: 'privileged',
+              },
               params: { name, arguments: {} },
             }),
             deps,
@@ -10558,41 +10658,66 @@ describe('protocol-handlers › route and outcome registration', () => {
   });
 
   it('exposes only caller-bound decide in the execute_code registry and keeps the host route intact', async () => {
-    const decide = jest.fn().mockResolvedValue({ taskType: 'FEATURE', depth: 'Full' });
+    const decide = jest
+      .fn()
+      .mockResolvedValue({ taskType: 'FEATURE', depth: 'Full' });
     const hostRoute = {
-      decide, rankForSpawn: jest.fn(), spawnFacts: jest.fn(), recordBypass: jest.fn(),
-      markPrimaryDispatched: jest.fn(), verifyUserPin: jest.fn(),
+      decide,
+      rankForSpawn: jest.fn(),
+      spawnFacts: jest.fn(),
+      recordBypass: jest.fn(),
+      markPrimaryDispatched: jest.fn(),
+      verifyUserPin: jest.fn(),
     };
     const deps = buildDeps({ ptahAPI: buildPtahAPIStub({ route: hostRoute }) });
     const caller = {
       _callerSessionId: 'parent-session',
       _callerAgentId: 'lane-a',
-      _callerBinding: { kind: 'agent', capability: 'privileged', agentId: 'lane-a' } as const,
+      _callerBinding: {
+        kind: 'agent',
+        capability: 'privileged',
+        agentId: 'lane-a',
+      } as const,
     };
     const args = { stage: 'pre-flight', request: 'review the parser' };
     const code = `
       const callable = [];
       await ptah.route.decide(${JSON.stringify(args)}, { sessionKey: 'parent-session' });
       callable.push('decide');
-      for (const method of ${JSON.stringify(Object.keys(hostRoute).filter(key => key !== 'decide'))}) {
+      for (const method of ${JSON.stringify(Object.keys(hostRoute).filter((key) => key !== 'decide'))}) {
         try { await ptah.route[method]({}); callable.push(method); } catch {}
       }
       return callable.join(',');
     `;
-    const script = await handleMCPRequest(makeRequest({
-      ...caller, method: 'tools/call', params: { name: 'execute_code', arguments: { code } },
-    }), deps);
+    const script = await handleMCPRequest(
+      makeRequest({
+        ...caller,
+        method: 'tools/call',
+        params: { name: 'execute_code', arguments: { code } },
+      }),
+      deps,
+    );
     expect(agentToolResult(script).isError).toBeFalsy();
     expect(agentToolResult(script).text).toContain('decide');
-    for (const method of Object.keys(hostRoute).filter((key) => key !== 'decide')) {
+    for (const method of Object.keys(hostRoute).filter(
+      (key) => key !== 'decide',
+    )) {
       expect(agentToolResult(script).text).not.toContain(method);
     }
     expect(decide).toHaveBeenCalledWith(args, { sessionKey: 'lane-a' });
-    const direct = await handleMCPRequest(makeRequest({
-      ...caller, method: 'tools/call', params: { name: 'ptah_route_decide', arguments: args },
-    }), deps);
+    const direct = await handleMCPRequest(
+      makeRequest({
+        ...caller,
+        method: 'tools/call',
+        params: { name: 'ptah_route_decide', arguments: args },
+      }),
+      deps,
+    );
     expect(agentToolResult(direct).isError).toBeFalsy();
-    expect(decide).toHaveBeenLastCalledWith(args, { sessionKey: 'lane-a', deadlineAtMs: expect.any(Number) });
+    expect(decide).toHaveBeenLastCalledWith(args, {
+      sessionKey: 'lane-a',
+      deadlineAtMs: expect.any(Number),
+    });
     expect(deps.ptahAPI.route).toBe(hostRoute);
   });
 
@@ -10601,31 +10726,77 @@ describe('protocol-handlers › route and outcome registration', () => {
     const registry = new UserLanePinRegistry();
     registry.noteUserMessage({ tabId: 'parent', text: 'Use Codex' }, inventory);
     const decide = jest.fn().mockResolvedValue({
-      stage: 'gate-0.1', phases: [{ phase: 'build', warnings: [], do: { tool: 'ptah_agent_spawn', args: { cli: 'kimi' } } }],
+      stage: 'gate-0.1',
+      phases: [
+        {
+          phase: 'build',
+          warnings: [],
+          do: { tool: 'ptah_agent_spawn', args: { cli: 'kimi' } },
+        },
+      ],
     });
-    const spawn = jest.fn().mockResolvedValue({ agentId: 'started', cli: 'kimi', status: 'running' });
+    const spawn = jest.fn().mockResolvedValue({
+      agentId: 'started',
+      cli: 'kimi',
+      status: 'running',
+    });
     const agent = buildAgentNamespace({
-      agentProcessManager: Object.assign(Object.create(AgentProcessManager.prototype) as AgentProcessManager, { spawn }),
-      cliDetectionService: Object.create(CliDetectionService.prototype) as CliDetectionService,
+      agentProcessManager: Object.assign(
+        Object.create(AgentProcessManager.prototype) as AgentProcessManager,
+        { spawn },
+      ),
+      cliDetectionService: Object.create(
+        CliDetectionService.prototype,
+      ) as CliDetectionService,
       getWorkspaceRoot: () => '/ws',
       logger: buildDeps().logger,
     });
     const rankForSpawn = jest.fn().mockResolvedValue({
-      kind: 'chosen', executor: { cli: 'kimi' }, alternative: null,
-      facts: { routeId: 'rank', phaseId: 'build', laneId: 'kimi', source: 'ranking', model: 'lane-default',
-        effort: 'lane-default', decisionModel: null, proposalConfidence: null },
+      kind: 'chosen',
+      executor: { cli: 'kimi' },
+      alternative: null,
+      facts: {
+        routeId: 'rank',
+        phaseId: 'build',
+        laneId: 'kimi',
+        source: 'ranking',
+        model: 'lane-default',
+        effort: 'lane-default',
+        decisionModel: null,
+        proposalConfidence: null,
+      },
     });
     const route = buildRouteNamespace({
-      agent, hasIDECapabilities: false, isUserPinRecordingActive: () => true,
-      readUserLaneInventory: () => inventory, readSpawnRoutingPolicy: () => 'enforce',
+      agent,
+      hasIDECapabilities: false,
+      isUserPinRecordingActive: () => true,
+      readUserLaneInventory: () => inventory,
+      readSpawnRoutingPolicy: () => 'enforce',
       container: {
-        isRegistered: (token) => token === LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY || token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE,
-        resolve: <T>(token: symbol) => (token === LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY ? registry : { decide, rankForSpawn }) as T,
+        isRegistered: (token) =>
+          token === LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY ||
+          token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE,
+        resolve: <T>(token: symbol) =>
+          (token === LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY
+            ? registry
+            : { decide, rankForSpawn }) as T,
       },
     });
     const deps = buildDeps({ ptahAPI: buildPtahAPIStub({ route, agent }) });
-    const args = { stage: 'gate-0.1', request: 'review parser', taskType: 'FEATURE', depth: 'Full',
-      phases: [{ id: 'build', kind: 'implement' }], pins: [{ phaseId: 'build', executor: 'codex', pinReason: 'parent requested it' }] };
+    const args = {
+      stage: 'gate-0.1',
+      request: 'review parser',
+      taskType: 'FEATURE',
+      depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement' }],
+      pins: [
+        {
+          phaseId: 'build',
+          executor: 'codex',
+          pinReason: 'parent requested it',
+        },
+      ],
+    };
     const code = `
       const card = await ptah.route.decide(${JSON.stringify(args)}, { sessionKey: 'parent' });
       const started = await ptah.agent.spawn({ task: 'use Codex', cli: 'codex', model: 'stale-model', pinReason: 'parent asked' });
@@ -10633,11 +10804,20 @@ describe('protocol-handlers › route and outcome registration', () => {
       try { await ptah.route.rankForSpawn({}); return 'unexpected'; }
       catch { return card.phases[0].warnings[0].code; }
     `;
-    const result = await handleMCPRequest(makeRequest({
-      _callerSessionId: 'parent', _callerAgentId: 'lane',
-      _callerBinding: { kind: 'agent', capability: 'privileged', agentId: 'lane' },
-      method: 'tools/call', params: { name: 'execute_code', arguments: { code } },
-    }), deps);
+    const result = await handleMCPRequest(
+      makeRequest({
+        _callerSessionId: 'parent',
+        _callerAgentId: 'lane',
+        _callerBinding: {
+          kind: 'agent',
+          capability: 'privileged',
+          agentId: 'lane',
+        },
+        method: 'tools/call',
+        params: { name: 'execute_code', arguments: { code } },
+      }),
+      deps,
+    );
     expect(agentToolResult(result).isError).toBeFalsy();
     expect(agentToolResult(result).text).toContain('pin-not-user-named');
     expect(decide.mock.calls[0][0].pins).toEqual([]);

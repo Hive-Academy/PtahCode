@@ -1205,10 +1205,6 @@ async function dispatchToolsCall(
     return toolErrorResponse(request, appsOnlyToolMessage(name));
   }
   if (isSpaceTool(name)) {
-    // B5b publishes the definitions and adds both names to the Apps profile.
-    if (!APPS_ONLY_TOOL_NAMES.has(name)) {
-      return createErrorResponse(request.id, -32602, `Unknown tool: ${name}`);
-    }
     const reply = await handleSpaceToolCall(
       name,
       args ?? {},

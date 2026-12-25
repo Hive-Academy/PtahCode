@@ -8,13 +8,18 @@ import {
   signal,
 } from '@angular/core';
 import { LucideAngularModule, X } from 'lucide-angular';
-import { ElectronLayoutService } from '@ptah-extension/core';
+import { ElectronLayoutService, VSCodeService } from '@ptah-extension/core';
 import { ElectronResizeHandleComponent } from '@ptah-extension/chat-ui';
 import { AppsSessionService } from '../services/apps-session.service';
 import { AppsFocusMemoryDirective } from './apps-focus-memory.directive';
 import { AppsSurfacePanelComponent } from './apps-surface-panel.component';
 import { AppsTranscriptComponent } from './apps-transcript.component';
-import { PtahButtonDirective, PtahIconButtonDirective, PtahTextareaDirective } from '@ptah-extension/ui';
+import { SpaceConnectionsPanelComponent } from './space-connections-panel.component';
+import {
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+  PtahTextareaDirective,
+} from '@ptah-extension/ui';
 
 /**
  * `AppsPageComponent` — the routed Apps page (implementation-plan.md:648-693).
@@ -125,11 +130,17 @@ export const APPS_PAGE_STYLES = `
     AppsTranscriptComponent,
     AppsSurfacePanelComponent,
     ElectronResizeHandleComponent,
-    LucideAngularModule, PtahButtonDirective, PtahIconButtonDirective, PtahTextareaDirective,],
+    SpaceConnectionsPanelComponent,
+    LucideAngularModule,
+    PtahButtonDirective,
+    PtahIconButtonDirective,
+    PtahTextareaDirective,
+  ],
   hostDirectives: [AppsFocusMemoryDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'apps-page',
+    '(document:keydown.escape)': 'onEscape($event)',
   },
   styles: [APPS_PAGE_STYLES],
   template: `
@@ -151,18 +162,36 @@ export const APPS_PAGE_STYLES = `
               Conversation for this page only. The coding chat is unaffected.
             </p>
           </div>
-          @if (hasConversation()) {
-            <button
-              type="button"
-              ptahButton variant="ghost" size="xs"
-              class="shrink-0"
-              data-apps-focus-key="apps:new-conversation"
-              data-testid="apps-new-conversation"
-              (click)="newConversation()"
-            >
-              New conversation
-            </button>
-          }
+          <div class="flex shrink-0 items-center gap-1">
+            @if (canManageSpaceConnections) {
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                class="shrink-0"
+                data-apps-focus-key="apps:manage-connections"
+                data-testid="apps-manage-connections"
+                (click)="connectionsOpen.set(true)"
+              >
+                App connections
+              </button>
+            }
+            @if (hasConversation()) {
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                class="shrink-0"
+                data-apps-focus-key="apps:new-conversation"
+                data-testid="apps-new-conversation"
+                (click)="newConversation()"
+              >
+                New conversation
+              </button>
+            }
+          </div>
         </header>
 
         <ptah-apps-transcript />
@@ -233,7 +262,9 @@ export const APPS_PAGE_STYLES = `
             @if (hasConversation()) {
               <button
                 type="button"
-                ptahButton variant="ghost" size="xs"
+                ptahButton
+                variant="ghost"
+                size="xs"
                 data-apps-focus-key="apps:stop"
                 [disabled]="!session.isProcessing()"
                 [attr.title]="
@@ -248,7 +279,9 @@ export const APPS_PAGE_STYLES = `
             }
             <button
               type="button"
-              ptahButton variant="primary" size="xs"
+              ptahButton
+              variant="primary"
+              size="xs"
               data-apps-focus-key="apps:send"
               data-testid="apps-send"
               [disabled]="!canSend()"
@@ -290,15 +323,45 @@ export const APPS_PAGE_STYLES = `
 
       <ptah-apps-surface-panel class="apps-surface" />
     </div>
+
+    @if (canManageSpaceConnections && connectionsOpen()) {
+      <div
+        role="presentation"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        data-testid="space-connections-backdrop"
+        (click)="connectionsOpen.set(false)"
+        (keydown.escape)="connectionsOpen.set(false)"
+      >
+        <ptah-space-connections-panel
+          (click)="$event.stopPropagation()"
+          (keydown.escape)="
+            $event.stopPropagation(); connectionsOpen.set(false)
+          "
+          (closed)="connectionsOpen.set(false)"
+        />
+      </div>
+    }
   `,
 })
 export class AppsPageComponent {
   protected readonly session = inject(AppsSessionService);
   private readonly layout = inject(ElectronLayoutService);
+  private readonly vscode = inject(VSCodeService, { optional: true });
   private readonly host =
     inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
 
   protected readonly XIcon = X;
+  protected readonly canManageSpaceConnections = Boolean(
+    this.vscode?.isElectron && !this.vscode?.isRemoteClient,
+  );
+  protected readonly connectionsOpen = signal(false);
+
+  protected onEscape(event: Event): void {
+    if (this.connectionsOpen() && !event.defaultPrevented) {
+      event.preventDefault();
+      this.connectionsOpen.set(false);
+    }
+  }
 
   /**
    * The page's measured inline size (null until first measured). A layout

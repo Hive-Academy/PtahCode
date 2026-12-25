@@ -2,6 +2,7 @@ import 'reflect-metadata';
 
 jest.mock('electron', () => ({
   app: {
+    isPackaged: true,
     getVersion: jest.fn(() => '2.1.5'),
     getPreferredSystemLanguages: jest.fn(() => ['ar-EG', 'en-US']),
     getLocale: jest.fn(() => 'en-US'),
@@ -178,3 +179,105 @@ it.each(['close', 'connection', 'guard'] as const)(
     ).toBe(true);
   },
 );
+
+describe('E2E Space MCP bridge guard and URL/subject binding', () => {
+  const originalE2e = process.env['PTAH_E2E'];
+  const originalBridge = process.env['PTAH_E2E_SPACE_TOOL_BRIDGE'];
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    if (originalE2e === undefined) delete process.env['PTAH_E2E'];
+    else process.env['PTAH_E2E'] = originalE2e;
+    if (originalBridge === undefined) {
+      delete process.env['PTAH_E2E_SPACE_TOOL_BRIDGE'];
+    } else {
+      process.env['PTAH_E2E_SPACE_TOOL_BRIDGE'] = originalBridge;
+    }
+    globalThis.fetch = originalFetch;
+    delete (globalThis as Record<string, unknown>)['__ptahE2eSpaceTools'];
+    (app as { isPackaged: boolean | undefined }).isPackaged = true;
+  });
+
+  it('requires app.isPackaged === false strictly before exposing __ptahE2eSpaceTools', () => {
+    process.env['PTAH_E2E'] = '1';
+    process.env['PTAH_E2E_SPACE_TOOL_BRIDGE'] = '1';
+
+    for (const packagedValue of [true, undefined] as const) {
+      delete (globalThis as Record<string, unknown>)['__ptahE2eSpaceTools'];
+      (app as { isPackaged: boolean | undefined }).isPackaged = packagedValue;
+      const child = container.createChildContainer();
+      registerSpaceHost(child, {
+        warn: jest.fn(),
+        error: jest.fn(),
+      } as unknown as Logger);
+      expect(
+        (globalThis as Record<string, unknown>)['__ptahE2eSpaceTools'],
+      ).toBeUndefined();
+    }
+  });
+
+  it('calls /session/{id}/profile/apps on localhost with a per-call unique subject', async () => {
+    process.env['PTAH_E2E'] = '1';
+    process.env['PTAH_E2E_SPACE_TOOL_BRIDGE'] = '1';
+    (app as { isPackaged: boolean | undefined }).isPackaged = false;
+
+    const issuedSubjects: string[] = [];
+    const revokedSubjects: string[] = [];
+    const credentials = {
+      issue: jest.fn((_binding: unknown, subject: string) => {
+        issuedSubjects.push(subject);
+        return `tok-${issuedSubjects.length}`;
+      }),
+      revokeSubject: jest.fn((subject: string) => {
+        revokedSubjects.push(subject);
+      }),
+    };
+    const fetchMock = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ jsonrpc: '2.0', id: 1, result: { tools: [] } }),
+    }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const child = container.createChildContainer();
+    child.registerInstance(PLATFORM_TOKENS.MCP_SERVER_STATUS, {
+      getPort: () => 51820,
+    });
+    child.registerInstance(PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS, credentials);
+    registerSpaceHost(child, {
+      warn: jest.fn(),
+      error: jest.fn(),
+    } as unknown as Logger);
+
+    const bridge = (globalThis as Record<string, unknown>)[
+      '__ptahE2eSpaceTools'
+    ] as {
+      callBoundSpaceMcp(
+        sessionId: string,
+        body: Record<string, unknown>,
+      ): Promise<unknown>;
+    };
+    expect(bridge).toBeDefined();
+
+    await Promise.all([
+      bridge.callBoundSpaceMcp('tab/1', { method: 'tools/list' }),
+      bridge.callBoundSpaceMcp('tab/1', { method: 'tools/list' }),
+    ]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      'http://localhost:51820/session/tab%2F1/profile/apps',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({
+          authorization: 'Bearer tok-1',
+        }),
+      }),
+    );
+    expect(issuedSubjects).toHaveLength(2);
+    expect(issuedSubjects[0]).not.toBe(issuedSubjects[1]);
+    expect(issuedSubjects[0]).toMatch(/^e2e-space:tab\/1:/);
+    expect(revokedSubjects.sort()).toEqual([...issuedSubjects].sort());
+  });
+});

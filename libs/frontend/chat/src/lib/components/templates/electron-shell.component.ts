@@ -22,6 +22,7 @@
 import {
   Component,
   ChangeDetectionStrategy,
+  DestroyRef,
   inject,
   signal,
   computed,
@@ -35,11 +36,12 @@ import {
 } from '@angular/core';
 import { CdkTrapFocus } from '@angular/cdk/a11y';
 import { DOCUMENT, NgComponentOutlet } from '@angular/common';
-import { Router, RouterOutlet } from '@angular/router';
+import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import {
   LucideAngularModule,
   BarChart3,
   ArrowLeft,
+  ChevronDown,
   LayoutGrid,
   ClipboardList,
   Bot,
@@ -56,11 +58,14 @@ import {
   VSCodeService,
   AppStateManager,
   SETUP_RUN_ENTRY,
+  SpaceCatalogService,
   SurfaceRouterService,
   SpaceSurfaceOutletDirective,
   NOTIFICATION_FOCUS_ROUTER,
+  type SpaceNavEntry,
   type ViewType,
 } from '@ptah-extension/core';
+import { spaceTabIcon } from './space-tab-icons';
 // Component-free entry: the Machines view loads through the route table's
 // `loadComponent`; the shell reads only the store for the tab badge.
 import { MachinesStore } from '@ptah-extension/machines-ui/services';
@@ -97,6 +102,18 @@ import {
   PtahButtonDirective,
   PtahIconButtonDirective,
 } from '@ptah-extension/ui';
+
+function extractActiveSpaceId(url: string): string | null {
+  const match = /^\/spaces\/([^/?#]+)/.exec(url);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    // degradation-audit: optional-capability - malformed URI segment falls back to raw segment.
+    return match[1];
+  }
+}
+
 @Component({
   selector: 'ptah-electron-shell',
   standalone: true,
@@ -134,6 +151,7 @@ import {
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(document:keydown.escape)': 'onDocumentEscape($event)',
+    '(document:click)': 'onDocumentClick()',
   },
   styles: `
     :host {
@@ -376,6 +394,79 @@ import {
                   <span class="tab-label whitespace-nowrap">Apps</span>
                 </button>
               }
+              @if (showSpaceTabs && visibleSpaceTabs().length > 0) {
+                @for (space of visibleSpaceTabs(); track space.spaceId) {
+                  <button
+                    role="tab"
+                    class="tab gap-1.5 no-drag whitespace-nowrap"
+                    data-testid="space-nav-tab"
+                    [attr.data-space-id]="space.spaceId"
+                    [class.tab-active]="
+                      appState.currentView() === 'space' &&
+                      activeSpaceId() === space.spaceId
+                    "
+                    [attr.aria-selected]="
+                      appState.currentView() === 'space' &&
+                      activeSpaceId() === space.spaceId
+                    "
+                    [title]="space.title"
+                    [attr.aria-label]="spaceTabLabel(space)"
+                    (click)="openSpace(space.spaceId)"
+                  >
+                    <lucide-angular
+                      [img]="spaceIcon(space.iconName)"
+                      class="w-3.5 h-3.5"
+                    />
+                    <span class="tab-label whitespace-nowrap">{{
+                      space.title
+                    }}</span>
+                    @if (space.isDevelopment) {
+                      <span
+                        ptahBadge
+                        tone="warn"
+                        size="xs"
+                        data-testid="space-tab-dev-badge"
+                        >dev</span
+                      >
+                    }
+                    @if (
+                      space.state !== 'offline' &&
+                      typeof space.count === 'number'
+                    ) {
+                      <span
+                        ptahBadge
+                        tone="neutral"
+                        size="xs"
+                        count
+                        data-testid="space-tab-count"
+                        aria-hidden="true"
+                        >{{ space.count }}</span
+                      >
+                    }
+                  </button>
+                }
+                @if (overflowSpaces().length > 0) {
+                  <button
+                    #spacesOverflowBtn
+                    type="button"
+                    class="tab gap-1 no-drag whitespace-nowrap"
+                    data-testid="spaces-overflow-trigger"
+                    [class.tab-active]="overflowSpaceActive()"
+                    aria-haspopup="menu"
+                    [attr.aria-expanded]="spacesMenuOpen()"
+                    title="Spaces"
+                    aria-label="Spaces"
+                    (click)="toggleSpacesMenu($event, spacesOverflowBtn)"
+                  >
+                    <span class="tab-label whitespace-nowrap">Spaces</span>
+                    <lucide-angular
+                      [img]="ChevronDownIcon"
+                      class="w-3.5 h-3.5"
+                      aria-hidden="true"
+                    />
+                  </button>
+                }
+              }
               <button
                 role="tab"
                 class="tab gap-1.5 no-drag whitespace-nowrap"
@@ -493,6 +584,66 @@ import {
       <!-- U5 (TASK_2026_2458 P1): desktop-only "New device paired" toast; never in a remote client. -->
       @if (showRemoteAccessToast) {
         <ptah-remote-access-toast />
+      }
+      @if (
+        !breakpoints.isCompact() &&
+        showSpaceTabs &&
+        spacesMenuOpen() &&
+        overflowSpaces().length > 0
+      ) {
+        <div
+          role="menu"
+          aria-label="More Spaces"
+          data-testid="spaces-overflow-menu"
+          class="fixed z-50 min-w-44 rounded-md border border-surface-border bg-surface-1 py-1 shadow-lg"
+          [style.top.px]="spacesMenuPosition().top"
+          [style.left.px]="spacesMenuPosition().left"
+          (click)="$event.stopPropagation()"
+        >
+          @for (space of overflowSpaces(); track space.spaceId) {
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="spaces-overflow-item"
+              [attr.data-space-id]="space.spaceId"
+              class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-base-content hover:bg-surface-2"
+              [class.font-semibold]="
+                appState.currentView() === 'space' &&
+                activeSpaceId() === space.spaceId
+              "
+              (click)="openSpace(space.spaceId)"
+            >
+              <lucide-angular
+                [img]="spaceIcon(space.iconName)"
+                class="w-3.5 h-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span class="min-w-0 flex-1 truncate">{{ space.title }}</span>
+              @if (space.isDevelopment) {
+                <span
+                  ptahBadge
+                  tone="warn"
+                  size="xs"
+                  data-testid="space-tab-dev-badge"
+                  >dev</span
+                >
+              }
+              @if (
+                space.state !== 'offline' && typeof space.count === 'number'
+              ) {
+                <span
+                  ptahBadge
+                  tone="neutral"
+                  size="xs"
+                  count
+                  data-testid="space-tab-count"
+                  aria-hidden="true"
+                  >{{ space.count }}</span
+                >
+              }
+            </button>
+          }
+        </div>
       }
 
       @let showSpace =
@@ -839,10 +990,41 @@ export class ElectronShellComponent {
   private readonly vscodeService = inject(VSCodeService);
   /** U5 shows only in the desktop window: a remote client never renders admin data (R-P1-31). */
   protected readonly showRemoteAccessToast = !this.vscodeService.isRemoteClient;
+  /** Spaces are desktop Electron only (never VS Code or remote browser clients). */
+  protected readonly showSpaceTabs = Boolean(
+    this.vscodeService.isElectron && !this.vscodeService.isRemoteClient,
+  );
+  private readonly spaceCatalog = inject(SpaceCatalogService, {
+    optional: true,
+  });
   protected readonly appState = inject(AppStateManager);
   private readonly surfaceRouter = inject(SurfaceRouterService);
   private readonly router = inject(Router);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
+  protected readonly activeSpaceId = signal<string | null>(
+    extractActiveSpaceId(this.router.url ?? ''),
+  );
+  protected readonly visibleSpaceTabs = computed<readonly SpaceNavEntry[]>(
+    () =>
+      this.showSpaceTabs ? (this.spaceCatalog?.spaces() ?? []).slice(0, 3) : [],
+  );
+  protected readonly overflowSpaces = computed<readonly SpaceNavEntry[]>(() =>
+    this.showSpaceTabs ? (this.spaceCatalog?.spaces() ?? []).slice(3) : [],
+  );
+  protected readonly overflowSpaceActive = computed(
+    () =>
+      this.appState.currentView() === 'space' &&
+      this.overflowSpaces().some(
+        (space) => space.spaceId === this.activeSpaceId(),
+      ),
+  );
+  protected readonly spacesMenuOpen = signal(false);
+  protected readonly spacesMenuPosition = signal<{
+    readonly top: number;
+    readonly left: number;
+  }>({ top: 40, left: 0 });
+  protected readonly spaceIcon = spaceTabIcon;
   private readonly electronTabs =
     viewChild<ElementRef<HTMLElement>>('electronTabs');
   // Injected only to instantiate the root singleton eagerly: it ends the backend session of a closed tab.
@@ -869,6 +1051,18 @@ export class ElectronShellComponent {
   readonly dockLoadFailed = signal(false);
 
   constructor() {
+    if (this.showSpaceTabs) {
+      this.spaceCatalog?.ensureLoaded();
+    }
+    const routerSub = this.router.events?.subscribe((event) => {
+      if (event instanceof NavigationEnd) {
+        this.activeSpaceId.set(extractActiveSpaceId(event.urlAfterRedirects));
+        this.spacesMenuOpen.set(false);
+      }
+    });
+    if (routerSub) {
+      this.destroyRef.onDestroy(() => routerSub.unsubscribe());
+    }
     effect(() => {
       const bell = this.notificationCenter();
       if (!bell) return;
@@ -919,6 +1113,9 @@ export class ElectronShellComponent {
     });
 
     effect(() => {
+      if (this.breakpoints.isCompact()) {
+        this.spacesMenuOpen.set(false);
+      }
       if (
         !this.breakpoints.isCompact() ||
         !this.layout.hasWorkspaceFolders?.()
@@ -1012,7 +1209,18 @@ export class ElectronShellComponent {
     this.closeCompactGit();
   }
 
+  protected onDocumentClick(): void {
+    if (this.spacesMenuOpen()) {
+      this.spacesMenuOpen.set(false);
+    }
+  }
+
   protected onDocumentEscape(event: Event): void {
+    if (this.spacesMenuOpen() && !event.defaultPrevented) {
+      event.preventDefault();
+      this.spacesMenuOpen.set(false);
+      return;
+    }
     if (
       !this.breakpoints.isCompact() ||
       !this.compactGitOpen() ||
@@ -1022,6 +1230,39 @@ export class ElectronShellComponent {
     }
     event.preventDefault();
     this.closeCompactGit();
+  }
+
+  protected toggleSpacesMenu(event: MouseEvent, trigger: HTMLElement): void {
+    event.stopPropagation();
+    const next = !this.spacesMenuOpen();
+    if (next) {
+      const rect = trigger.getBoundingClientRect();
+      const viewportWidth = this.document.defaultView?.innerWidth;
+      const clampedLeft =
+        typeof viewportWidth === 'number' && viewportWidth > 0
+          ? Math.max(8, Math.min(Math.round(rect.left), viewportWidth - 200))
+          : Math.max(8, Math.round(rect.left));
+      this.spacesMenuPosition.set({
+        top: Math.round(rect.bottom + 4),
+        left: clampedLeft,
+      });
+    }
+    this.spacesMenuOpen.set(next);
+  }
+
+  protected spaceTabLabel(space: SpaceNavEntry): string {
+    if (space.state !== 'offline' && typeof space.count === 'number') {
+      return `${space.title}, ${space.count}`;
+    }
+    return space.title;
+  }
+
+  protected openSpace(spaceId: string): void {
+    if (this.appState.canSwitchViews && !this.appState.canSwitchViews()) return;
+    this.spacesMenuOpen.set(false);
+    this.beginShellNavigation();
+    // degradation-audit: reported — Angular Router handles navigation errors through its own error handler.
+    void this.router.navigate(['/spaces', spaceId]).catch(() => undefined);
   }
 
   protected closeCompactGit(): void {
@@ -1097,6 +1338,8 @@ export class ElectronShellComponent {
         return 'Reviews';
       case 'apps':
         return 'Apps';
+      case 'space':
+        return 'Space';
       case 'bots':
         return 'Bots';
       case 'machines':
@@ -1132,6 +1375,7 @@ export class ElectronShellComponent {
   }
   readonly BarChart3Icon = BarChart3;
   readonly ArrowLeftIcon = ArrowLeft;
+  readonly ChevronDownIcon = ChevronDown;
   readonly LayoutGridIcon = LayoutGrid;
   readonly ClipboardListIcon = ClipboardList;
   readonly BotIcon = Bot;
