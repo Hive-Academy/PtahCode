@@ -446,10 +446,17 @@ export class BrowserRequestGuard {
       if (typeof sessionId !== 'string') {
         throw new Error('The attached target has no session.');
       }
-      await connection.Fetch?.enable?.(
-        { patterns: INTERCEPTION_PATTERNS },
-        sessionId,
-      );
+      if (info?.type === 'worker') {
+        // A dedicated worker session has no Fetch domain: its requests pause
+        // on the session of the page or frame that owns it. Auto-attach on
+        // this session holds nested workers in the same way.
+        await connection.Target?.setAutoAttach?.(AUTO_ATTACH, sessionId);
+      } else {
+        await connection.Fetch?.enable?.(
+          { patterns: INTERCEPTION_PATTERNS },
+          sessionId,
+        );
+      }
       if (info?.type === 'page' || info?.type === 'iframe') {
         await this.prepareDocumentTarget(connection, sessionId);
       }

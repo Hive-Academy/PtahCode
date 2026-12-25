@@ -165,6 +165,8 @@ export interface IBrowserCapabilities {
     viewport?: ViewportDimensions;
     /** Id of the persistent profile. Absent for a sandbox session. */
     profile?: string;
+    /** How the browser connects, when that needs the caller's attention. */
+    network?: string;
   }>;
 
   isConnected(): boolean;

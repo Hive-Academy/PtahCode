@@ -355,6 +355,13 @@ export function createResolverProcessLookup(
       noteFailedStart();
       return undefined;
     }
+    // A spawn that fails for lack of file handles (EMFILE, ENFILE) returns a
+    // child without a channel. Its error event comes later.
+    if (typeof child.send !== 'function') {
+      child.once('error', () => undefined);
+      noteFailedStart();
+      return undefined;
+    }
     helper = child;
     let closed = false;
     const stopped = (): void => {
