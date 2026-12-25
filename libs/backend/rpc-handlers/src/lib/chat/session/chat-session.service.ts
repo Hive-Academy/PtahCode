@@ -61,10 +61,9 @@ import {
   type WorkspaceProviderProfileResolver,
 } from '@ptah-extension/auth-providers';
 import { piWorkingDirectory } from '@ptah-extension/provider-session-contracts';
-import {
+import type {
   CodeExecutionMCP,
-  SPACE_STATE_SERVICE,
-  type SpaceStateService,
+  SpaceStateService,
 } from '@ptah-extension/vscode-lm-tools';
 import {
   SessionMetadataStore,
@@ -803,7 +802,7 @@ export class ChatSessionService {
       DelegateFirstService,
       'begin' | 'inherit'
     >,
-    @inject(SPACE_STATE_SERVICE, { isOptional: true })
+    @inject(PLATFORM_TOKENS.SPACE_STATE_SERVICE, { isOptional: true })
     private readonly spaceState?: SpaceStateService,
   ) {
     this.subscribeToMcpStatus();

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type {
   SpaceNavigateOutcome,
   SpaceNavigatePush,
   SpaceSharedSnapshot,
 } from '@ptah-extension/shared';
 
-export const SPACE_STATE_SERVICE = Symbol('SpaceStateService');
+export const SPACE_STATE_SERVICE = PLATFORM_TOKENS.SPACE_STATE_SERVICE;
 export const SPACE_NAVIGATE_TIMEOUT_MS = 15_000;
 
 interface SpaceBinding {
