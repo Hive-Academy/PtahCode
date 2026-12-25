@@ -2,10 +2,17 @@
  * Spaces (issue 2016): the port between a Space frame and the main process
  * (`implementation-plan.md` 3.4, rows with the handler "main").
  *
- * The app that shows a Space provides `SPACE_HOST_PORT`. The library has no
- * default, so a frame host without a provider fails when it is created.
+ * The production port uses webview RPC and can be replaced in tests.
  */
-import { InjectionToken } from '@angular/core';
+import { inject, InjectionToken } from '@angular/core';
+import type {
+  SpaceConnection,
+  SpaceListResult,
+  SpaceOpenResult,
+  SpaceReportStateResult,
+  SpaceSaveConnectionResult,
+} from '@ptah-extension/shared';
+import { RpcSpaceHostPort } from './rpc-space-host-port';
 import type {
   SpaceBridgeErrorObject,
   SpaceSelectionItem,
@@ -15,6 +22,8 @@ import type {
 export interface SpaceRef {
   readonly host: string;
   readonly spaceKey: string;
+  readonly instanceId?: string;
+  readonly spaceId?: string;
 }
 
 /** What the launch gives to the renderer. A new object is a new launch. */
@@ -61,6 +70,16 @@ export type SpaceReport =
   | { readonly kind: 'menu' };
 
 export interface SpaceHostPort {
+  list(connectionId: string): Promise<SpaceListResult>;
+  connection(connectionId: string): Promise<SpaceConnection | undefined>;
+  refreshManifest(spaceId: string): Promise<SpaceReportStateResult>;
+  open(spaceId: string, path?: string): Promise<SpaceOpenResult>;
+  close(instanceId: string): Promise<void>;
+  saveConnection(
+    connectionId: string,
+    key: string,
+  ): Promise<SpaceSaveConnectionResult>;
+  readonly supportsOpenLink?: boolean;
   /** One upstream request for each call. It never sends a request again. */
   appRequest(
     space: SpaceRef,
@@ -73,9 +92,10 @@ export interface SpaceHostPort {
    * Main tells that the frame of this Space must go. The listener does not run
    * during this call. Returns the unsubscribe.
    */
-  onTeardown(space: SpaceRef, listener: () => void): () => void;
+  onTeardown?(space: SpaceRef, listener: () => void): () => void;
 }
 
 export const SPACE_HOST_PORT = new InjectionToken<SpaceHostPort>(
   'SPACE_HOST_PORT',
+  { providedIn: 'root', factory: () => inject(RpcSpaceHostPort) },
 );

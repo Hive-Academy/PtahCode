@@ -1,10 +1,17 @@
 import 'reflect-metadata';
 
-const clearStorageData = jest.fn(async () => undefined);
 jest.mock('electron', () => ({
-  session: { defaultSession: { clearStorageData } },
+  app: {
+    getVersion: jest.fn(() => '2.1.5'),
+    getPreferredSystemLanguages: jest.fn(() => ['ar-EG', 'en-US']),
+    getLocale: jest.fn(() => 'en-US'),
+  },
+  session: {
+    defaultSession: { clearStorageData: jest.fn(async () => undefined) },
+  },
 }));
 
+import { app, session } from 'electron';
 import { container } from 'tsyringe';
 import {
   PLATFORM_TOKENS,
@@ -54,6 +61,29 @@ it('registers SpaceDocumentRegistry, AppConnectionManager, document source, and 
   const spaceHost = spaceConnectionHost(id, serverUrl);
   const spaceKey = 'a'.repeat(16);
 
+  jest.spyOn(manager, 'openSpace').mockResolvedValue({
+    ok: true,
+    instanceId: 'instance',
+    spaceId: `${id}:launch`,
+    host: spaceHost,
+    spaceKey,
+    documentUrl: `ptah-space://${spaceHost}/s/${spaceKey}/index.html`,
+    manifest: null,
+    manifestWarning: null,
+    launchResult: {},
+    toolInfo: { name: 'launch' },
+  });
+  const request = { spaceId: `${id}:launch` };
+  await expect(host.openSpace(request)).resolves.toMatchObject({
+    hostVersion: '2.1.5',
+    hostLocale: 'ar-EG',
+  });
+  jest.mocked(app.getPreferredSystemLanguages).mockReturnValueOnce([]);
+  await expect(host.openSpace(request)).resolves.toMatchObject({
+    hostVersion: '2.1.5',
+    hostLocale: 'en-US',
+  });
+
   // Wired through setSpaceDocumentSource(registry) -> spaceDocuments.
   registry.register(spaceHost, spaceKey, {
     body: new TextEncoder().encode('<p>ok</p>'),
@@ -64,7 +94,7 @@ it('registers SpaceDocumentRegistry, AppConnectionManager, document source, and 
   expect(spaceDocuments.isOpen(spaceHost, spaceKey)).toBe(true);
 
   expect(await host.removeConnection(id)).toEqual({ ok: true, warning: null });
-  expect(clearStorageData).toHaveBeenCalledWith({
+  expect(session.defaultSession.clearStorageData).toHaveBeenCalledWith({
     origin: `ptah-space://${spaceHost}`,
   });
   // Step 4 evicted waiting documents for the removed connection's host.

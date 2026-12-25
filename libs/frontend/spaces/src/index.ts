@@ -1,3 +1,4 @@
+export { SpacePageComponent } from './lib/components/space-page.component';
 export { SpaceFrameHostComponent } from './lib/components/space-frame-host.component';
 export {
   SPACE_HOST_PORT,

@@ -14,7 +14,10 @@ import { onboardingFirstRunGuard } from '@ptah-extension/onboarding/services';
 
 import { appRoutes } from './app.routes';
 import { reviewOnlySurface } from './review-only-surface.guard';
-import { electronOnlySurface } from './electron-only-surface.guard';
+import {
+  desktopOnlySurface,
+  electronOnlySurface,
+} from './electron-only-surface.guard';
 
 describe('Electron shell layout boundary', () => {
   it('bounds the outer row and configuration host', () => {
@@ -26,7 +29,7 @@ describe('Electron shell layout boundary', () => {
       'utf-8',
     );
     const rowClasses = source.match(
-      /<!-- 3-Panel Content Area -->\s*<div class="([^"]+)"/,
+      /<!-- 3-Panel Content Area -->\s*<div\s+class="([^"]+)"/,
     )?.[1];
     const hostClasses = source.match(
       /data-test="configuration-surface-host"[\s\S]*?class="([^"]+)"/,
@@ -191,4 +194,32 @@ describe('onboarding route (TASK_2026_ONBOARDING)', () => {
       'blueprints',
     ]);
   });
+});
+
+describe('Space route', () => {
+  it.each([
+    { isElectron: true, isRemoteClient: false, matches: true },
+    { isElectron: false, isRemoteClient: false, matches: false },
+    { isElectron: true, isRemoteClient: true, matches: false },
+  ])(
+    'matches local Electron only for $isElectron/$isRemoteClient',
+    async ({ isElectron, isRemoteClient, matches }) => {
+      const route = routeFor('spaces/:spaceId');
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: VSCodeService, useValue: { isElectron, isRemoteClient } },
+        ],
+      });
+      expect(route.canMatch).toEqual([desktopOnlySurface]);
+      expect(
+        TestBed.runInInjectionContext(() =>
+          desktopOnlySurface(route, [], {} as Parameters<CanMatchFn>[2]),
+        ),
+      ).toBe(matches);
+      if (matches) {
+        const { SpacePageComponent } = await import('@ptah-extension/spaces');
+        expect(await route.loadComponent?.()).toBe(SpacePageComponent);
+      }
+    },
+  );
 });

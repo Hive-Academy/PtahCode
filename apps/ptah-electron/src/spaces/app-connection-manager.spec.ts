@@ -14,6 +14,7 @@ import { spaceKeyFromDigest } from '@ptah-extension/shared/mcp-apps-contracts';
 import { AppConnectionManager } from './app-connection-manager';
 import {
   SpaceConnectionStore,
+  spaceAllowedHostsKey,
   spaceConnectionHost,
   spaceLastPathKey,
   spaceManifestKey,
@@ -671,6 +672,7 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
     expect(h.registry.isOpen(opened.host, opened.spaceKey)).toBe(false);
     expect(h.state.get(spaceLastPathKey(opened.spaceId))).toBeUndefined();
     expect(h.state.get(spaceManifestKey(opened.spaceId))).toBeUndefined();
+    expect(h.state.get(spaceAllowedHostsKey(opened.spaceId))).toBeUndefined();
   });
 });
 
@@ -759,6 +761,11 @@ describe('AppConnectionManager (protocol edge cases)', () => {
     let manifestBad = false;
     let oversizedResource = false;
     let wrongMime = false;
+    let connectDomains = [
+      'https://api.example.com',
+      'https://other.example.com',
+    ];
+    let resourceDomains = ['https://assets.example.com'];
     let returnHttp500 = false;
     const SECRET_BODY = 'SECRET_RAW_HTTP_BODY_9911';
 
@@ -871,6 +878,7 @@ describe('AppConnectionManager (protocol edge cases)', () => {
                     uri: 'ui://app/main',
                     mimeType: wrongMime ? 'text/html' : SPACE_APP_MIME_TYPE,
                     blob: Buffer.from('<main>blob</main>').toString('base64'),
+                    _meta: { ui: { csp: { connectDomains, resourceDomains } } },
                   },
                 ],
               },
@@ -890,7 +898,16 @@ describe('AppConnectionManager (protocol edge cases)', () => {
 
         // Invalid manifest keeps last good + warning.
         manifestBad = true;
-        await h.manager.refreshManifest(listed.spaces[0].spaceId);
+        await expect(
+          h.manager.reportSpaceState({
+            spaceId: listed.spaces[0].spaceId,
+            menuChanged: true,
+          }),
+        ).resolves.toMatchObject({
+          ok: true,
+          manifest: validManifest,
+          manifestWarning: expect.any(String),
+        });
         const listedAfterBad = await h.manager.listSpaces({});
         expect(listedAfterBad.spaces[0].manifest?.home).toBe('/home');
         expect(listedAfterBad.spaces[0].manifestWarning).toBeTruthy();
@@ -918,6 +935,29 @@ describe('AppConnectionManager (protocol edge cases)', () => {
         if (!opened.ok) throw new Error(opened.message);
         const doc = h.registry.take(opened.host, opened.spaceKey);
         expect(new TextDecoder().decode(doc?.body)).toBe('<main>blob</main>');
+        expect(opened.hostsChanged).toBeUndefined();
+        expect(h.state.get(spaceAllowedHostsKey(opened.spaceId))).toBe(
+          JSON.stringify([connectDomains, resourceDomains]),
+        );
+        connectDomains = [
+          'https://other.example.com',
+          'https://API.example.com/',
+          'file://example.com',
+        ];
+        const reordered = await h.manager.openSpace({
+          spaceId: opened.spaceId,
+        });
+        expect(reordered.ok).toBe(true);
+        if (!reordered.ok) throw new Error(reordered.message);
+        expect(reordered.hostsChanged).toBeUndefined();
+
+        resourceDomains = ['https://new-assets.example.com'];
+        await expect(
+          h.manager.openSpace({ spaceId: opened.spaceId }),
+        ).resolves.toMatchObject({
+          ok: true,
+          hostsChanged: true,
+        });
 
         // Oversized resource in appRequest fails closed.
         oversizedResource = true;
@@ -1080,15 +1120,22 @@ describe('AppConnectionManager (protocol edge cases)', () => {
             return orig(...args);
           });
 
-        const p1 = h.manager.refreshManifest(spaceId);
+        const p1 = h.manager.reportSpaceState({ spaceId, menuChanged: true });
         await manifestStarted;
-        const p2 = h.manager.refreshManifest(spaceId);
-        const p3 = h.manager.refreshManifest(spaceId);
-        const p4 = h.manager.refreshManifest(spaceId);
+        const p2 = h.manager.reportSpaceState({ spaceId, menuChanged: true });
+        const p3 = h.manager.reportSpaceState({ spaceId, menuChanged: true });
+        const p4 = h.manager.reportSpaceState({ spaceId, menuChanged: true });
 
         blockManifest = false;
         releaseManifest();
-        await Promise.all([p1, p2, p3, p4]);
+        const refreshed = await Promise.all([p1, p2, p3, p4]);
+        expect(refreshed).toEqual(
+          Array(4).fill({
+            ok: true,
+            manifest: validManifest,
+            manifestWarning: null,
+          }),
+        );
         // 1 in-flight + at most 1 queued = 2 executions.
         expect(manifestCalls - baseCalls).toBe(2);
 
