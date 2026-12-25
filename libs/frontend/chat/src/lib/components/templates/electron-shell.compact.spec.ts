@@ -72,6 +72,8 @@ import {
   LAYOUT_BREAKPOINT_QUERIES,
   LayoutBreakpointService,
   NavigationDrawerService,
+  NotificationService,
+  SETUP_RUN_ENTRY,
   SURFACE_ACTIVE,
   SurfaceRouterService,
   VSCodeService,
@@ -228,6 +230,15 @@ describe('ElectronShellComponent compact branch & state split', () => {
     detach: jest.fn(),
   };
 
+  let openSetupResult: Promise<
+    'navigated' | 'already-there' | 'cancelled' | 'failed'
+  > = Promise.resolve('navigated');
+  const setupEntryStub = {
+    attentionCount: signal(0),
+    runningCount: signal(0),
+    openSetup: jest.fn(() => openSetupResult),
+  };
+
   async function mount(initialCompact: boolean, beforeCreate?: () => void) {
     appShellCreateCount = 0;
     fakeMedia = createFakeMatchMedia(initialCompact);
@@ -249,7 +260,10 @@ describe('ElectronShellComponent compact branch & state split', () => {
         NavigationDrawerService,
         { provide: ClosedTabSessionEnderService, useValue: {} },
         { provide: ChatFailedTurnAttentionService, useValue: {} },
-        { provide: NotificationSoundService, useValue: {} },
+        {
+          provide: NotificationSoundService,
+          useValue: { muted: signal(false), setMuted: jest.fn() },
+        },
         { provide: ElectronLayoutService, useValue: layoutStub },
         { provide: AppStateManager, useValue: appStateStub },
         { provide: SurfaceRouterService, useValue: surfaceRouterStub },
@@ -258,6 +272,7 @@ describe('ElectronShellComponent compact branch & state split', () => {
           useValue: { pendingApprovalCount: signal(0) },
         },
         { provide: GitWindowSync, useValue: gitWindowSyncStub },
+        { provide: SETUP_RUN_ENTRY, useValue: setupEntryStub },
         {
           provide: VSCodeService,
           useValue: {
@@ -310,6 +325,10 @@ describe('ElectronShellComponent compact branch & state split', () => {
     appStateStub.currentView.set('chat');
     appStateStub.openConfigurationSurface.set(null);
     appStateStub.setCurrentView.mockClear();
+    surfaceRouterStub.navigateToSurface.mockClear();
+    gitWindowSyncStub.error.set(null);
+    setupEntryStub.openSetup.mockClear();
+    openSetupResult = Promise.resolve('navigated');
   });
 
   function el(): HTMLElement {
@@ -690,5 +709,218 @@ describe('ElectronShellComponent compact branch & state split', () => {
     expect(
       el().querySelector('[data-testid="workspace-switch-error"]'),
     ).toBeNull();
+  });
+
+  it('renders gitWindowSync.error() in a flex column above a min-h-0 flex-1 dock wrapper', async () => {
+    await mount(true);
+    gitWindowSyncStub.error.set(
+      'Git scope is unavailable because the remote workspace disconnected unexpectedly',
+    );
+
+    el()
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="compact-more-menu-button"]',
+      )
+      ?.click();
+    fixture.detectChanges();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="more-menu-git"]')
+      ?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    const sheet = el().querySelector('[data-testid="compact-git-sheet"]');
+    const body = sheet?.querySelector('[data-testid="compact-git-body"]');
+    const status = body?.querySelector('[role="status"]');
+    const dockSlot = body?.querySelector(
+      '[data-testid="compact-git-dock-slot"]',
+    );
+
+    expect(body?.classList.contains('flex')).toBe(true);
+    expect(body?.classList.contains('flex-col')).toBe(true);
+    expect(body?.classList.contains('min-h-0')).toBe(true);
+    expect(body?.classList.contains('flex-1')).toBe(true);
+    expect(body?.classList.contains('overflow-hidden')).toBe(true);
+    expect(status?.classList.contains('shrink-0')).toBe(true);
+    expect(status?.textContent?.trim()).toBe(
+      'Git scope is unavailable because the remote workspace disconnected unexpectedly',
+    );
+    expect(status?.nextElementSibling).toBe(dockSlot);
+    expect(dockSlot?.classList.contains('min-h-0')).toBe(true);
+    expect(dockSlot?.classList.contains('flex-1')).toBe(true);
+    expect(
+      dockSlot?.querySelector('[data-testid="review-shell-stub"]'),
+    ).not.toBeNull();
+  });
+
+  it('hides and marks snackbars inert while compact Git sheet is open and restores them on close', async () => {
+    await mount(true);
+    const notifications = TestBed.inject(NotificationService);
+    notifications.upsert({
+      key: 'req-1',
+      generation: 1,
+      kind: 'permission',
+      source: 'test',
+      workspacePath: '/ws/one',
+      workspaceName: 'one',
+      severity: 'warning',
+      title: 'Approve command',
+      actions: [{ id: 'allow', label: 'Allow' }],
+      actionable: true,
+      soundEligible: false,
+    });
+    fixture.detectChanges();
+
+    const snackbarHost = el().querySelector('ptah-notification-snackbar');
+    expect(snackbarHost?.querySelectorAll('.snackbar-card')).toHaveLength(1);
+    expect(snackbarHost?.hasAttribute('inert')).toBe(false);
+
+    el()
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="compact-more-menu-button"]',
+      )
+      ?.click();
+    fixture.detectChanges();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="more-menu-git"]')
+      ?.click();
+    fixture.detectChanges();
+
+    expect(snackbarHost?.hasAttribute('inert')).toBe(true);
+    expect(snackbarHost?.querySelectorAll('.snackbar-card')).toHaveLength(0);
+
+    el()
+      .querySelector<HTMLButtonElement>('[data-testid="compact-git-back"]')
+      ?.click();
+    fixture.detectChanges();
+
+    expect(snackbarHost?.hasAttribute('inert')).toBe(false);
+    expect(snackbarHost?.querySelectorAll('.snackbar-card')).toHaveLength(1);
+  });
+
+  it('marks a pending Setup fallback stale when opening compact Git', async () => {
+    let resolveSetup!: (
+      value: 'navigated' | 'already-there' | 'cancelled' | 'failed',
+    ) => void;
+    openSetupResult = new Promise((resolve) => {
+      resolveSetup = resolve;
+    });
+
+    await mount(true);
+    const setupPromise = fixture.componentInstance.openSetupHub();
+
+    el()
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="compact-more-menu-button"]',
+      )
+      ?.click();
+    fixture.detectChanges();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="more-menu-git"]')
+      ?.click();
+    fixture.detectChanges();
+
+    expect(
+      el().querySelector('[data-testid="compact-git-sheet"]'),
+    ).not.toBeNull();
+
+    resolveSetup('failed');
+    await setupPromise;
+    fixture.detectChanges();
+
+    expect(surfaceRouterStub.navigateToSurface).not.toHaveBeenCalled();
+    expect(
+      el().querySelector('[data-testid="compact-git-sheet"]'),
+    ).not.toBeNull();
+  });
+
+  it('does not close compact Git sheet on Escape when a nested control captures Escape', async () => {
+    await mount(true);
+
+    el()
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="compact-more-menu-button"]',
+      )
+      ?.click();
+    fixture.detectChanges();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="more-menu-git"]')
+      ?.click();
+    fixture.detectChanges();
+
+    const sheet = el().querySelector<HTMLElement>(
+      '[data-testid="compact-git-sheet"]',
+    );
+    let popoverOpen = true;
+    const nestedTab = document.createElement('button');
+    nestedTab.setAttribute('role', 'tab');
+    sheet?.appendChild(nestedTab);
+
+    const onCaptureEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && popoverOpen) {
+        popoverOpen = false;
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    document.addEventListener('keydown', onCaptureEscape, { capture: true });
+    try {
+      nestedTab.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      fixture.detectChanges();
+      expect(popoverOpen).toBe(false);
+      expect(
+        el().querySelector('[data-testid="compact-git-sheet"]'),
+      ).not.toBeNull();
+    } finally {
+      document.removeEventListener('keydown', onCaptureEscape, {
+        capture: true,
+      });
+      nestedTab.remove();
+    }
+  });
+
+  it('releases notification snackbar suppression when crossing compact to expanded with panel open', async () => {
+    await mount(true);
+    const notifications = TestBed.inject(NotificationService);
+    notifications.upsert({
+      key: 'req-2',
+      generation: 1,
+      kind: 'permission',
+      source: 'test',
+      workspacePath: '/ws/one',
+      workspaceName: 'one',
+      severity: 'warning',
+      title: 'Approve edit',
+      actions: [{ id: 'allow', label: 'Allow' }],
+      actionable: true,
+      soundEligible: false,
+    });
+    fixture.detectChanges();
+
+    el()
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="notification-center-bell"]',
+      )
+      ?.click();
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    expect(notifications.snackbars()).toEqual([]);
+
+    fakeMedia.setCompact(false);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    fixture.detectChanges();
+
+    expect(notifications.snackbars().map((item) => item.key)).toEqual([
+      'req-2',
+    ]);
   });
 });

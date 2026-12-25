@@ -133,7 +133,7 @@ describe('NavigationDrawerComponent', () => {
       panel
         ?.querySelector('[data-testid="drawer-sessions-placeholder"]')
         ?.textContent?.trim(),
-    ).toBe('Open Chat to see sessions');
+    ).toBe('No sessions to display');
     expect(
       panel?.querySelector('[data-testid="nav-surfaces-grid"]'),
     ).not.toBeNull();

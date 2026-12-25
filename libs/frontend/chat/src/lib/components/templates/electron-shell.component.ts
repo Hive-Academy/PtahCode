@@ -485,6 +485,7 @@ import {
       <ptah-notification-announcer class="absolute" />
       <ptah-notification-snackbar
         [panelOpen]="notificationPanelOpen()"
+        [suppressed]="breakpoints.isCompact() && compactGitOpen()"
         (openNotifications)="openNotifications()"
       />
       <!-- U5 (TASK_2026_2458 P1): desktop-only "New device paired" toast; never in a remote client. -->
@@ -750,17 +751,27 @@ import {
                 Git
               </h2>
             </header>
-            <div class="min-h-0 flex-1 overflow-hidden">
+            <div
+              class="flex min-h-0 flex-1 flex-col overflow-hidden"
+              data-testid="compact-git-body"
+            >
+              @if (gitWindowSync.error()) {
+                <div class="shrink-0 text-xs text-error p-2" role="status">
+                  {{ gitWindowSync.error() }}
+                </div>
+              }
               @if (dockComponent()) {
-                <ng-container
-                  *ngComponentOutlet="
-                    dockComponent()!;
-                    injector: dockInjector()
-                  "
-                />
+                <div class="min-h-0 flex-1" data-testid="compact-git-dock-slot">
+                  <ng-container
+                    *ngComponentOutlet="
+                      dockComponent()!;
+                      injector: dockInjector()
+                    "
+                  />
+                </div>
               } @else if (dockLoadFailed()) {
                 <div
-                  class="flex h-full flex-col items-center justify-center gap-2 p-4 text-center"
+                  class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-center"
                 >
                   <span class="text-xs text-error"
                     >Failed to load the git panel.</span
@@ -775,7 +786,7 @@ import {
                   </button>
                 </div>
               } @else {
-                <div class="flex h-full items-center justify-center">
+                <div class="flex min-h-0 flex-1 items-center justify-center">
                   <span class="loading loading-spinner loading-md"></span>
                 </div>
               }
@@ -987,6 +998,7 @@ export class ElectronShellComponent {
 
   protected openCompactGit(): void {
     if (!this.layout.hasWorkspaceFolders?.()) return;
+    this.beginShellNavigation();
     if (this.navDrawer.isOpen()) {
       this.navDrawer.close({ restoreFocus: false });
     }
@@ -1003,7 +1015,13 @@ export class ElectronShellComponent {
   }
 
   protected onCompactGitEscape(event: Event): void {
-    if (!this.breakpoints.isCompact() || !this.compactGitOpen()) return;
+    if (
+      !this.breakpoints.isCompact() ||
+      !this.compactGitOpen() ||
+      event.defaultPrevented
+    ) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     this.closeCompactGit();

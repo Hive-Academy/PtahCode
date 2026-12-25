@@ -156,7 +156,7 @@ import { NavigationDrawerSurfacesComponent } from './navigation-drawer-surfaces.
                 class="rounded-lg border border-dashed border-surface-border px-3 py-4 text-center text-xs text-base-content-muted"
                 data-testid="drawer-sessions-placeholder"
               >
-                Open Chat to see sessions
+                No sessions to display
               </p>
             }
           </section>

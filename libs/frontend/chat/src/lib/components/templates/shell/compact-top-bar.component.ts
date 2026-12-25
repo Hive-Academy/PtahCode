@@ -35,8 +35,14 @@ import { ShellMoreMenuComponent } from './shell-more-menu.component';
     :host
       ::ng-deep
       ptah-notification-center
-      [data-testid='notification-center-bell'][data-ptah-button].btn-square:is(.btn, #ptah-button),
-    :host ::ng-deep ptah-command-center-voice-indicator button:is(.btn, #ptah-button),
+      [data-testid='notification-center-bell'][data-ptah-button].btn-square:is(
+        .btn,
+        #ptah-button
+      ),
+    :host
+      ::ng-deep
+      ptah-command-center-voice-indicator
+      button:is(.btn, #ptah-button),
     :host ::ng-deep ptah-command-center-voice-indicator button {
       min-width: 44px;
       min-height: 44px;
@@ -121,7 +127,7 @@ import { ShellMoreMenuComponent } from './shell-more-menu.component';
 
       <div class="flex shrink-0 items-center gap-0.5">
         <ptah-command-center-voice-indicator />
-        <ptah-notification-center #notificationCenter />
+        <ptah-notification-center #notificationCenter [compact]="true" />
         <ptah-shell-more-menu
           [showGit]="showGit()"
           [setupAttentionCount]="setupAttentionCount()"

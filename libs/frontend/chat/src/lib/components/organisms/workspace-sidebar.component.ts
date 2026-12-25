@@ -12,6 +12,7 @@
 import {
   Component,
   ChangeDetectionStrategy,
+  DestroyRef,
   ElementRef,
   Injector,
   afterNextRender,
@@ -154,8 +155,9 @@ import { McpServersCardComponent } from '../molecules/mcp-servers-card.component
                   size="lg"
                   class="min-w-[44px] min-h-[44px]"
                   data-testid="workspace-row-menu-trigger"
+                  [attr.data-workspace-path]="folder.path"
                   aria-haspopup="menu"
-                  [attr.aria-expanded]="openMenuIndex() === i"
+                  [attr.aria-expanded]="openMenuPath() === folder.path"
                   (click)="toggleRowMenu($event, i)"
                 >
                   <lucide-angular
@@ -164,7 +166,7 @@ import { McpServersCardComponent } from '../molecules/mcp-servers-card.component
                     aria-hidden="true"
                   />
                 </button>
-                @if (openMenuIndex() === i) {
+                @if (openMenuPath() === folder.path) {
                   <div
                     role="menu"
                     class="surface-3 absolute right-0 top-full z-20 mt-1 min-w-[11rem] rounded-lg border border-surface-border p-1 shadow-lg"
@@ -244,7 +246,7 @@ import { McpServersCardComponent } from '../molecules/mcp-servers-card.component
             align="start"
             class="w-full gap-2 text-base-content-muted hover:text-base-content"
             [class.min-h-[44px]]="mode() === 'compact'"
-            (click)="layout.addFolder()"
+            (click)="onAddFolder()"
             aria-label="Add workspace folder"
           >
             <lucide-angular
@@ -288,6 +290,16 @@ export class WorkspaceSidebarComponent {
   private readonly router = inject(Router);
   private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
+  private interactionGeneration = 0;
+  private destroyed = false;
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+      this.interactionGeneration += 1;
+    });
+  }
 
   /** True only in the unpackaged Electron dev instance. Hidden by default. */
   protected readonly isDevInstance = computed(
@@ -305,7 +317,7 @@ export class WorkspaceSidebarComponent {
   readonly mode = input<'sidebar' | 'compact'>('sidebar');
   readonly workspaceSelected = output<number>();
 
-  protected readonly openMenuIndex = signal<number | null>(null);
+  protected readonly openMenuPath = signal<string | null>(null);
   readonly FolderOpenIcon = FolderOpen;
   readonly FolderPlusIcon = FolderPlus;
   readonly MoreIcon = MoreVertical;
@@ -315,20 +327,35 @@ export class WorkspaceSidebarComponent {
     void this.router.navigateByUrl('/ui-gallery');
   }
 
+  protected onAddFolder(): void {
+    this.interactionGeneration += 1;
+    this.openMenuPath.set(null);
+    void this.layout.addFolder();
+  }
+
   protected onSelectWorkspace(index: number): void {
-    this.openMenuIndex.set(null);
+    this.interactionGeneration += 1;
+    this.openMenuPath.set(null);
     this.layout.switchWorkspace(index);
     this.workspaceSelected.emit(index);
   }
 
   protected toggleRowMenu(event: Event, index: number): void {
     event.stopPropagation();
-    const opening = this.openMenuIndex() !== index;
-    this.openMenuIndex.set(opening ? index : null);
-    if (opening) {
+    const generation = ++this.interactionGeneration;
+    const folderPath = this.layout.workspaceFolders()[index]?.path ?? null;
+    const opening = folderPath !== null && this.openMenuPath() !== folderPath;
+    this.openMenuPath.set(opening ? folderPath : null);
+    if (opening && !this.destroyed) {
       afterNextRender(
         () => {
-          if (this.openMenuIndex() !== index) return;
+          if (
+            this.destroyed ||
+            generation !== this.interactionGeneration ||
+            this.openMenuPath() !== folderPath
+          ) {
+            return;
+          }
           this.hostRef.nativeElement
             .querySelector<HTMLElement>(
               '[data-testid="workspace-row-remove-menuitem"]',
@@ -341,44 +368,160 @@ export class WorkspaceSidebarComponent {
   }
 
   protected onEscape(event: Event): void {
-    const openIndex = this.openMenuIndex();
-    if (openIndex === null) return;
+    const openPath = this.openMenuPath();
+    if (openPath === null) return;
     event.preventDefault();
     event.stopPropagation();
-    this.closeRowMenu(openIndex, true);
+    this.closeRowMenu(openPath, true);
   }
 
-  protected closeRowMenu(index: number, restoreFocus = false): void {
-    this.openMenuIndex.set(null);
+  protected closeRowMenu(folderPath: string, restoreFocus = false): void {
+    this.interactionGeneration += 1;
+    this.openMenuPath.set(null);
     if (!restoreFocus) return;
+    this.findRowMenuTrigger(folderPath)?.focus();
+  }
+
+  protected onDocumentClick(event: Event): void {
+    const openPath = this.openMenuPath();
+    if (openPath === null) return;
+    const target = event.target;
+    if (!(target instanceof Node)) {
+      this.interactionGeneration += 1;
+      this.openMenuPath.set(null);
+      return;
+    }
+    const menu = this.hostRef.nativeElement.querySelector('[role="menu"]');
+    const activeTrigger = this.findRowMenuTrigger(openPath);
+    if (!menu?.contains(target) && !activeTrigger?.contains(target)) {
+      this.interactionGeneration += 1;
+      this.openMenuPath.set(null);
+    }
+  }
+
+  async onRemoveFolder(event: Event, index: number): Promise<void> {
+    event.stopPropagation();
+    const generation = ++this.interactionGeneration;
+    const folderPath = this.layout.workspaceFolders()[index]?.path ?? null;
+    const fromMenu = folderPath !== null && this.openMenuPath() === folderPath;
+    this.openMenuPath.set(null);
+    let removed: boolean;
+    try {
+      removed = Boolean(await this.layout.removeFolder(index));
+    } catch {
+      removed = false;
+    }
+    if (
+      this.destroyed ||
+      !fromMenu ||
+      generation !== this.interactionGeneration
+    ) {
+      return;
+    }
+    if (!removed) {
+      if (this.shouldRestoreRemovalFocus(folderPath)) {
+        this.focusTriggerForRemovalFailure(folderPath, index);
+      }
+      return;
+    }
+    afterNextRender(
+      () => {
+        if (
+          this.destroyed ||
+          generation !== this.interactionGeneration ||
+          !this.hostRef.nativeElement.isConnected ||
+          !this.shouldRestoreRemovalFocus(folderPath)
+        ) {
+          return;
+        }
+        const rows =
+          this.hostRef.nativeElement.querySelectorAll<HTMLButtonElement>(
+            '[data-testid="workspace-row-button"]',
+          );
+        if (rows.length > 0) {
+          rows[Math.min(index, rows.length - 1)]?.focus();
+          return;
+        }
+        const addBtn =
+          this.hostRef.nativeElement.querySelector<HTMLButtonElement>(
+            '[aria-label="Add workspace folder"]',
+          );
+        if (addBtn) {
+          addBtn.focus();
+          return;
+        }
+        const doc = this.hostRef.nativeElement.ownerDocument;
+        const active = doc.activeElement;
+        if (
+          !active ||
+          active === doc.body ||
+          active === doc.documentElement ||
+          !active.isConnected
+        ) {
+          this.hostRef.nativeElement
+            .closest<HTMLElement>(
+              '[role="dialog"], [data-testid="native-drawer-panel"]',
+            )
+            ?.querySelector<HTMLElement>(
+              '[data-testid^="nav-surface-"], [data-testid="native-drawer-close"], button:not(:disabled)',
+            )
+            ?.focus();
+        }
+      },
+      { injector: this.injector },
+    );
+  }
+
+  private shouldRestoreRemovalFocus(folderPath: string | null): boolean {
+    const doc = this.hostRef.nativeElement.ownerDocument;
+    const active = doc.activeElement;
+    if (
+      !active ||
+      active === doc.body ||
+      active === doc.documentElement ||
+      !active.isConnected
+    ) {
+      return true;
+    }
+    if (
+      active.closest('[role="menu"]') !== null &&
+      this.hostRef.nativeElement.contains(active)
+    ) {
+      return true;
+    }
+    if (folderPath !== null) {
+      const trigger = this.findRowMenuTrigger(folderPath);
+      const row = trigger?.closest('.sidebar-item') ?? null;
+      if (trigger === active || row?.contains(active)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private findRowMenuTrigger(folderPath: string): HTMLButtonElement | null {
+    const triggers = Array.from(
+      this.hostRef.nativeElement.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="workspace-row-menu-trigger"]',
+      ),
+    );
+    return (
+      triggers.find((t) => t.dataset['workspacePath'] === folderPath) ?? null
+    );
+  }
+
+  private focusTriggerForRemovalFailure(
+    folderPath: string | null,
+    fallbackIndex: number,
+  ): void {
+    if (folderPath !== null) {
+      this.findRowMenuTrigger(folderPath)?.focus();
+      return;
+    }
     const triggers =
       this.hostRef.nativeElement.querySelectorAll<HTMLButtonElement>(
         '[data-testid="workspace-row-menu-trigger"]',
       );
-    triggers[index]?.focus();
-  }
-
-  protected onDocumentClick(event: Event): void {
-    const openIndex = this.openMenuIndex();
-    if (openIndex === null) return;
-    const target = event.target;
-    if (!(target instanceof Node)) {
-      this.openMenuIndex.set(null);
-      return;
-    }
-    const menu = this.hostRef.nativeElement.querySelector('[role="menu"]');
-    const triggers = this.hostRef.nativeElement.querySelectorAll(
-      '[data-testid="workspace-row-menu-trigger"]',
-    );
-    const activeTrigger = triggers[openIndex] ?? null;
-    if (!menu?.contains(target) && !activeTrigger?.contains(target)) {
-      this.openMenuIndex.set(null);
-    }
-  }
-
-  onRemoveFolder(event: Event, index: number): void {
-    event.stopPropagation();
-    this.openMenuIndex.set(null);
-    void this.layout.removeFolder(index);
+    triggers[fallbackIndex]?.focus();
   }
 }
