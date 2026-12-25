@@ -1,6 +1,8 @@
+import { existsSync } from 'node:fs';
 import { isGeminiConnectionId } from '@ptah-extension/shared';
 import type {
   AgentProcessInfo,
+  CliType,
   InlineImageAttachment,
   SpawnAgentRequest,
   SpawnAgentResult,
@@ -20,8 +22,38 @@ import type {
   PtahCliResumeParams,
 } from './lane-resumers/ptah-cli-lane-resumer';
 import { SystemCliLaneResumer } from './lane-resumers/system-cli-lane-resumer';
-import type { ParentLaneLevel } from './parent-lane-level';
+import type { LimitedParent, ParentLaneLevel } from './parent-lane-level';
 import { LANE_IMAGES_NEED_RUNNING_TEXT } from './agent-effective-capabilities';
+
+export class CodexProviderResumeError extends LaneResumeError {
+  constructor() {
+    super('spawn-failed', 'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.');
+  }
+}
+
+export function isCodexLane(cli: CliType | undefined): cli is 'codex' | 'codex-api' {
+  return cli === 'codex' || cli === 'codex-api';
+}
+
+/** A lane reference can veto resume. Only the host thread identity proves transport. */
+export function checkCodexResumeRecord(
+  cli: CliType | undefined,
+  record: AgentProcessInfo,
+): void {
+  if (!isCodexLane(cli)) return;
+  if (record.cli !== cli) throw new CodexProviderResumeError();
+  if (cli === 'codex-api') {
+    if (record.providerId !== 'codex-api' ||
+        ('apiTransport' in record && record.apiTransport !== 'env-key')) {
+      throw new CodexProviderResumeError();
+    }
+    return;
+  }
+  if (record.providerId === 'codex-api' || record.quotaOwner?.providerId === 'codex-api' ||
+      ('apiTransport' in record && record.apiTransport !== undefined)) {
+    throw new CodexProviderResumeError();
+  }
+}
 
 /** Validate before spreading a request, which would erase inherited overrides. */
 export function laneNativeConnection(
@@ -67,12 +99,14 @@ export class AgentLaneResumeService {
     private readonly manager: Pick<
       AgentProcessManager,
       'spawn' | 'prepareSdkHandleSpawn' | 'releaseIdleForResume' | 'findAgentInfo'
-    >,
+    > & Partial<Pick<AgentProcessManager, 'assertCodexResume' | 'resumeRecord'>>,
     private readonly ptahCli: Pick<PtahCliLaneResumer, 'resume' | 'resumePtahCli'>,
     private readonly parentLevel?: ParentLaneLevel,
     private readonly lastModel?: LaneResumeModelLookup,
+    private readonly fileExists: (path: string) => boolean = existsSync,
+    private readonly limitedParent?: LimitedParent,
   ) {
-    this.system = new SystemCliLaneResumer(manager, parentLevel);
+    this.system = new SystemCliLaneResumer(manager, parentLevel, limitedParent);
   }
 
   /**
@@ -80,7 +114,10 @@ export class AgentLaneResumeService {
    * blocked `/command` is refused with `blocked-command` before any spawn.
    * `info.model` / `info.reasoningEffort`, `files` and `images` reach the
    * resumed spawn. A Ptah CLI resume has no image channel, so it refuses
-   * images before any spawn.
+   * images before any spawn. A `files` entry the host can no longer read
+   * (for example a remote upload a restart wiped) refuses with
+   * `attachment-unavailable` before any spawn, the same way: a cold resume
+   * must not silently start without the attachment it was asked to carry.
    */
   async resume(
     info: AgentProcessInfo,
@@ -91,10 +128,26 @@ export class AgentLaneResumeService {
   ): Promise<LaneResumeResult> {
     const blocked = guard ? blockedLaneCommand(guard.rawBody, guard.blocked) : undefined;
     if (blocked) throw new LaneResumeError('blocked-command', blockedLaneCommandReason(blocked));
+    const missing = files?.filter((path) => !this.fileExists(path)) ?? [];
+    if (missing.length > 0)
+      throw new LaneResumeError(
+        'attachment-unavailable',
+        missing.length === 1
+          ? 'An attached file is no longer available on this device. Attach it again and resend.'
+          : `${missing.length} attached files are no longer available on this device. Attach them again and resend.`,
+      );
     const hasImages = (images?.length ?? 0) > 0;
     if (hasImages && info.cli === 'ptah-cli')
       throw new LaneResumeError('turn-input-refused', LANE_IMAGES_NEED_RUNNING_TEXT);
-    const nativeConnectionId = laneNativeConnection(info, this.manager.findAgentInfo(info.agentId));
+    const previous = this.manager.findAgentInfo(info.agentId);
+    const nativeConnectionId = laneNativeConnection(info, previous);
+    if (isCodexLane(info.cli)) {
+      checkCodexResumeRecord(info.cli, info);
+      if (previous) checkCodexResumeRecord(info.cli, previous);
+      if (info.cliSessionId && info.cli === 'codex-api') {
+        await this.verifyApiResume(info.cliSessionId);
+      }
+    }
     if (info.cli === 'ptah-cli') {
       return files && files.length > 0 ? this.ptahCli.resume(info, task, files) : this.ptahCli.resume(info, task);
     }
@@ -105,7 +158,7 @@ export class AgentLaneResumeService {
       const bound = new SystemCliLaneResumer({
         releaseIdleForResume: (id) => this.manager.releaseIdleForResume(id),
         spawn: (request) => this.manager.spawn({ ...request, nativeConnectionId }),
-      }, this.parentLevel);
+      }, this.parentLevel, this.limitedParent);
       return bound.resume(resumed, task, files, images);
     }
     if (hasImages) return this.system.resume(resumed, task, files, images);
@@ -124,14 +177,46 @@ export class AgentLaneResumeService {
     const previous = request.resumedFromAgentId
       ? this.manager.findAgentInfo(request.resumedFromAgentId) : undefined;
     const nativeConnectionId = laneNativeConnection(request, previous);
+    if (isCodexLane(request.cli)) {
+      if (previous) checkCodexResumeRecord(request.cli, previous);
+      if (request.cli === 'codex-api') {
+        await this.verifyApiResume(request.resumeSessionId);
+      }
+    }
     const model = request.model === undefined && previous && previous.cli === request.cli
       ? (await this.withResumeModel(previous)).model : undefined;
+    // A lane of a limited child resumes at the level it ran at, never at a default.
+    // Both the previous agent and the record of the CLI session can carry a mark.
+    const session = this.manager.resumeRecord?.(request.resumeSessionId, request.cli);
+    const marked = previous?.limitedByChild === true || session?.limitedByChild === true;
+    const unrestricted = !marked
+      && (previous?.unrestrictedByChild === true || session?.unrestrictedByChild === true);
+    const limited = marked || this.limitedParent?.(request.parentSessionId, unrestricted) === true;
+    // A level from the caller counts only when it is below yolo.
+    const requested = request.resumePolicy?.permission && request.resumePolicy.permission !== 'yolo'
+      ? request.resumePolicy : undefined;
+    const storedPolicy = previous?.effectivePolicy?.permission
+      && previous.effectivePolicy.permission !== 'yolo' ? previous.effectivePolicy : undefined;
+    const limitedPolicy = limited
+      ? strictestPolicy(requested, storedPolicy)
+      : undefined;
     return this.manager.spawn({ ...forwarded,
+      ...(limitedPolicy ? {
+        resumePolicy: limitedPolicy,
+        permission: limitedPolicy.permission,
+        ...(limitedPolicy.network ? { network: limitedPolicy.network } : {}),
+      } : {}),
       ...(nativeConnectionId && previous ? { nativeConnectionId } : {}),
       ...(model ? { model } : {}),
       ...(this.parentLevel && request.parentSessionId
         ? { parentLevel: this.parentLevel(request.parentSessionId) } : {}),
+      ...(limited ? { limitedByChild: true } : unrestricted ? { unrestrictedByChild: true } : {}),
     });
+  }
+
+  private verifyApiResume(threadId: string): Promise<void> {
+    if (!this.manager.assertCodexResume) throw new CodexProviderResumeError();
+    return this.manager.assertCodexResume('codex-api', threadId);
   }
 
   /**
@@ -166,6 +251,32 @@ export class AgentLaneResumeService {
     params: PtahCliResumeParams,
     workspaceRoot: string,
   ): Promise<SpawnAgentResult> {
-    return this.ptahCli.resumePtahCli(params, workspaceRoot);
+    // The stored record of the thread decides too, not only the caller fields.
+    const stored = this.manager.resumeRecord?.(params.cliSessionId, 'ptah-cli');
+    return this.ptahCli.resumePtahCli(
+      {
+        ...params,
+        ...(stored?.limitedByChild ? { limitedByChild: true } : {}),
+        ...(stored?.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
+      },
+      workspaceRoot,
+    );
   }
+}
+
+const LIMITED_RANK: Record<string, number> = { plan: 0, ask: 1, 'auto-edit': 2 };
+
+/**
+ * A caller level never raises a limited lane above its stored level. With no
+ * stored level (or a yolo one) the lane is capped at plan.
+ */
+function strictestPolicy(
+  requested: SpawnAgentRequest['resumePolicy'],
+  stored: SpawnAgentRequest['resumePolicy'],
+): NonNullable<SpawnAgentRequest['resumePolicy']> {
+  if (!stored) return { permission: 'plan' };
+  if (!requested) return stored;
+  const rank = (p: NonNullable<SpawnAgentRequest['resumePolicy']>) =>
+    LIMITED_RANK[p.permission as string] ?? 0;
+  return rank(requested) < rank(stored) ? requested : stored;
 }

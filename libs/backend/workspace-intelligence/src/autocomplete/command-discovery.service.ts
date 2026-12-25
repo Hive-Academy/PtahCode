@@ -14,6 +14,14 @@ import type {
 } from '@ptah-extension/platform-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger, SentryService } from '@ptah-extension/vscode-core';
+import {
+  type ContainedFile,
+  type ContainedRoot,
+  containedFile,
+  readContainedText,
+  realpathWithin,
+  resolveProjectRoot,
+} from './contained-read';
 import { watchWorkspaceFolders } from './workspace-folder-watchers';
 
 /**
@@ -209,6 +217,8 @@ export class CommandDiscoveryService {
    */
   private readonly reportedSkillsDirFailures = new Set<string>();
 
+  private readonly reportedScanFailures = new Map<string, Set<string>>();
+
   constructor(
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspaceProvider: IWorkspaceProvider,
@@ -256,14 +266,32 @@ export class CommandDiscoveryService {
         return { success: false, error: 'No workspace folder open' };
       }
       const builtins = this.getBuiltinCommands();
-      const projectCommands = await this.scanCommandDirectory(
-        path.join(workspaceRoot, '.claude/commands'),
-      );
-      const userCommands = await this.scanCommandDirectory(
+      const root = await resolveProjectRoot(workspaceRoot);
+      let projectCommands: CommandInfo[] = [];
+      let workspaceSkills: CommandInfo[] = [];
+      if (root === null) {
+        this.reportScanFailure(
+          workspaceRoot,
+          new Error('Cannot resolve workspace root'),
+        );
+      } else {
+        this.reportedScanFailures.delete(workspaceRoot);
+        projectCommands = await this.scanProjectCommandDirectory(
+          path.join(workspaceRoot, '.claude/commands'),
+          root,
+        );
+        const skillsDir = path.join(workspaceRoot, '.claude/skills');
+        const realDir = await this.resolveScanDirectory(skillsDir, root);
+        if (realDir !== null) {
+          workspaceSkills = await this.scanWorkspaceSkills(
+            realDir,
+            root,
+            skillsDir,
+          );
+        }
+      }
+      const userCommands = await this.scanUserCommandDirectory(
         path.join(os.homedir(), '.claude/commands'),
-      );
-      const workspaceSkills = await this.scanWorkspaceSkills(
-        path.join(workspaceRoot, '.claude/skills'),
       );
 
       const allCommands = [
@@ -417,10 +445,89 @@ export class CommandDiscoveryService {
     ];
   }
 
-  /**
-   * Scan command directory for .md files
-   */
-  private async scanCommandDirectory(dir: string): Promise<CommandInfo[]> {
+  private reportScanFailure(dir: string, error: unknown): void {
+    const code = (error as NodeJS.ErrnoException | null)?.code ?? '';
+    const reported = this.reportedScanFailures.get(dir) ?? new Set<string>();
+    if (reported.has(code)) return;
+    reported.add(code);
+    this.reportedScanFailures.set(dir, reported);
+
+    const detail = {
+      dir,
+      code: code || undefined,
+      error: error instanceof Error ? error.message : String(error),
+    };
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      this.logger.debug('[CommandDiscovery] No entry here', detail);
+      return;
+    }
+    this.logger.warn('[CommandDiscovery] Scan failed for path', detail);
+  }
+
+  private async resolveScanDirectory(
+    dir: string,
+    root: ContainedRoot,
+  ): Promise<string | null> {
+    const realDir = await realpathWithin(dir, root);
+    if (realDir !== null) return realDir;
+
+    // Distinguish an absent optional directory from a rejected link for logging.
+    // Never list the unresolved path.
+    try {
+      await fs.lstat(dir);
+      this.reportScanFailure(
+        dir,
+        new Error('Cannot resolve directory within workspace'),
+      );
+    } catch (error) {
+      this.reportScanFailure(dir, error);
+    }
+    return null;
+  }
+
+  private async scanProjectCommandDirectory(
+    dir: string,
+    root: ContainedRoot,
+  ): Promise<CommandInfo[]> {
+    const realDir = await this.resolveScanDirectory(dir, root);
+    if (realDir === null) return [];
+
+    const commands: CommandInfo[] = [];
+    try {
+      const entries = await fs.readdir(realDir, { withFileTypes: true });
+      this.reportedScanFailures.delete(dir);
+      for (const entry of entries) {
+        const filePath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          const nested = await this.scanProjectCommandDirectory(filePath, root);
+          commands.push(...nested);
+        } else if (
+          entry.name.endsWith('.md') &&
+          (entry.isFile() || entry.isSymbolicLink())
+        ) {
+          const real = await containedFile(
+            path.join(realDir, entry.name),
+            root,
+          );
+          if (real === null) {
+            this.reportScanFailure(
+              filePath,
+              new Error('Cannot resolve command file within workspace'),
+            );
+            continue;
+          }
+          const command = await this.parseCommandFile(filePath, real, root);
+          if (command) commands.push(command);
+        }
+      }
+    } catch (error) {
+      this.reportScanFailure(dir, error);
+    }
+    return commands;
+  }
+
+  // User-managed dotfiles may intentionally link outside the home directory.
+  private async scanUserCommandDirectory(dir: string): Promise<CommandInfo[]> {
     try {
       const files = await this.getAllMarkdownFiles(dir);
 
@@ -454,8 +561,17 @@ export class CommandDiscoveryService {
 
           if (entry.isDirectory()) {
             await scan(fullPath);
-          } else if (entry.isFile() && entry.name.endsWith('.md')) {
+          } else if (entry.name.endsWith('.md') && entry.isFile()) {
             files.push(fullPath);
+          } else if (entry.name.endsWith('.md') && entry.isSymbolicLink()) {
+            // The dirent only reports the link itself, not its target.
+            // `stat` follows the link without blocking on a FIFO the way
+            // the later read would, so check the target's type first.
+            try {
+              if ((await fs.stat(fullPath)).isFile()) files.push(fullPath);
+            } catch {
+              // Dangling or unreadable link target; not a markdown file to scan.
+            }
           }
         }
       } catch (error) {
@@ -475,9 +591,15 @@ export class CommandDiscoveryService {
    */
   private async parseCommandFile(
     filePath: string,
+    realFile?: ContainedFile,
+    root?: ContainedRoot,
   ): Promise<CommandInfo | null> {
     try {
-      const content = await fs.readFile(filePath, 'utf-8');
+      const content =
+        realFile === undefined || root === undefined
+          ? await fs.readFile(filePath, 'utf-8')
+          : await readContainedText(realFile, root);
+      this.reportedScanFailures.delete(filePath);
       const { data: frontmatter, content: template } = parseFrontmatterLenient(
         content,
         () =>
@@ -504,6 +626,10 @@ export class CommandDiscoveryService {
         model: frontmatter['model'],
       };
     } catch (error) {
+      if (realFile !== undefined) {
+        this.reportScanFailure(filePath, error);
+        return null;
+      }
       const errorMessage =
         error instanceof Error ? error.message : String(error);
       console.error(
@@ -551,18 +677,34 @@ export class CommandDiscoveryService {
    * (name, description). Skills are listed without a plugin namespace prefix so
    * they resolve correctly when invoked as /skill-name.
    */
-  private async scanWorkspaceSkills(skillsDir: string): Promise<CommandInfo[]> {
+  private async scanWorkspaceSkills(
+    realDir: string,
+    root: ContainedRoot,
+    skillsDir = realDir,
+  ): Promise<CommandInfo[]> {
     const skills: CommandInfo[] = [];
 
     try {
-      const entries = await fs.readdir(skillsDir, { withFileTypes: true });
+      const entries = await fs.readdir(realDir, { withFileTypes: true });
 
       for (const entry of entries) {
         if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
 
         const skillMdPath = path.join(skillsDir, entry.name, 'SKILL.md');
+        const real = await containedFile(
+          path.join(realDir, entry.name, 'SKILL.md'),
+          root,
+        );
+        if (real === null) {
+          this.reportScanFailure(
+            skillMdPath,
+            new Error('Cannot resolve skill file within workspace'),
+          );
+          continue;
+        }
         try {
-          const content = await fs.readFile(skillMdPath, 'utf-8');
+          const content = await readContainedText(real, root);
+          this.reportedScanFailures.delete(skillMdPath);
           // Tolerant parse: an unquoted colon in `description:` is legal for
           // Claude Code's reader but a hard js-yaml error, and it used to drop
           // the skill from discovery altogether.
@@ -595,6 +737,7 @@ export class CommandDiscoveryService {
           );
         }
       }
+      this.reportedScanFailures.delete(skillsDir);
       this.reportedSkillsDirFailures.delete(skillsDir);
     } catch (error: unknown) {
       // A workspace with no `.claude/skills` is the ordinary state of a

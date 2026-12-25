@@ -17,6 +17,7 @@ import {
 } from '@ptah-extension/platform-core';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import type { Logger } from '@ptah-extension/vscode-core';
+import { normalizeWorkspaceRoot } from '../normalize-workspace-root';
 import { TASK_SPECS_TOKENS } from './tokens';
 import { startTaskSpecsIndex } from './start-index';
 
@@ -33,8 +34,12 @@ interface Harness {
   container: DependencyContainer;
   logger: Logger;
   ensureStarted: jest.Mock;
+  /** `TaskIndexService.stop` — the per-root release (TASK_2026_2502 F2). */
+  stop: jest.Mock;
   fireFolderChange: () => void;
   setRoot: (root: string | undefined) => void;
+  /** Replace the open-folder list the fake provider reports. */
+  setFolders: (folders: readonly string[] | 'throw') => void;
   /** Simulate `SqliteConnectionService.openAndMigrate()` completing. */
   fireConnectionOpen: () => void;
   /** How many `onDidOpen` subscriptions are currently live. */
@@ -48,6 +53,7 @@ interface Harness {
 function makeHarness(options?: {
   root?: string | undefined;
   ensureStarted?: jest.Mock;
+  stop?: jest.Mock;
   omitIndex?: boolean;
   throwingFolderEvent?: boolean;
   /**
@@ -61,13 +67,20 @@ function makeHarness(options?: {
   const logger = makeLogger();
   const ensureStarted =
     options?.ensureStarted ?? jest.fn().mockResolvedValue(undefined);
+  const stop = options?.stop ?? jest.fn();
 
   let root = 'root' in (options ?? {}) ? options?.root : 'd:/ws';
+  /** `null` mirrors the default: the open list is whatever the root is. */
+  let folders: readonly string[] | 'throw' | null = null;
   const [onDidChangeWorkspaceFolders, fireFolderChange] = createEvent<void>();
 
   const workspace: Partial<IWorkspaceProvider> = {
     getWorkspaceRoot: () => root,
-    getWorkspaceFolders: () => (root ? [root] : []),
+    getWorkspaceFolders: () => {
+      if (folders === 'throw') throw new Error('provider is gone');
+      if (folders !== null) return [...folders];
+      return root ? [root] : [];
+    },
     onDidChangeWorkspaceFolders: options?.throwingFolderEvent
       ? ((() => {
           throw new Error('no event plumbing on this host');
@@ -80,7 +93,7 @@ function makeHarness(options?: {
   });
   if (!options?.omitIndex) {
     container.register(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE, {
-      useValue: { ensureStarted },
+      useValue: { ensureStarted, stop },
     });
   }
 
@@ -111,9 +124,13 @@ function makeHarness(options?: {
     container,
     logger,
     ensureStarted,
+    stop,
     fireFolderChange: () => fireFolderChange(),
     setRoot: (next) => {
       root = next;
+    },
+    setFolders: (next) => {
+      folders = next;
     },
     fireConnectionOpen: () => {
       for (const listener of [...openListeners]) listener();
@@ -374,5 +391,98 @@ describe('startTaskSpecsIndex', () => {
       expect(h.ensureStarted).toHaveBeenCalledTimes(1);
       expect(h.logger.warn).not.toHaveBeenCalled();
     });
+  });
+});
+
+/**
+ * TASK_2026_2502 F2 — a closed folder gives its watcher back.
+ *
+ * The release is driven from here because this helper is the only place that
+ * knows which roots it warmed for the HOST, as opposed to the roots a `tasks:*`
+ * request warmed for an agent worktree, which the service's own cap releases.
+ */
+describe('startTaskSpecsIndex folder close', () => {
+  it('releases a warmed root once the host stops listing it', async () => {
+    const h = makeHarness();
+    startTaskSpecsIndex(h.container, h.logger);
+    await settle();
+
+    h.setRoot('d:/ws-2');
+    h.setFolders(['d:/ws-2']);
+    h.fireFolderChange();
+    await settle();
+
+    expect(h.stop).toHaveBeenCalledWith(normalizeWorkspaceRoot('d:/ws'));
+  });
+
+  it('keeps a root that is no longer active but is still open', async () => {
+    const h = makeHarness();
+    startTaskSpecsIndex(h.container, h.logger);
+    await settle();
+
+    // A multi-root workspace: the user switched to the second folder, the
+    // first is still open, so its index stays warm.
+    h.setRoot('d:/ws-2');
+    h.setFolders(['d:/ws', 'd:/ws-2']);
+    h.fireFolderChange();
+    await settle();
+
+    expect(h.stop).not.toHaveBeenCalled();
+
+    // Now the first folder is closed, while the active root does not change.
+    h.setFolders(['d:/ws-2']);
+    h.fireFolderChange();
+    await settle();
+
+    expect(h.stop).toHaveBeenCalledWith(normalizeWorkspaceRoot('d:/ws'));
+    expect(h.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the last folder when the host reports no root at all', async () => {
+    const h = makeHarness();
+    startTaskSpecsIndex(h.container, h.logger);
+    await settle();
+
+    h.setRoot(undefined);
+    h.setFolders([]);
+    h.fireFolderChange();
+    await settle();
+
+    expect(h.stop).toHaveBeenCalledWith(normalizeWorkspaceRoot('d:/ws'));
+  });
+
+  it('releases nothing when the open-folder list cannot be read', async () => {
+    const h = makeHarness();
+    startTaskSpecsIndex(h.container, h.logger);
+    await settle();
+
+    h.setFolders('throw');
+    h.fireFolderChange();
+    await settle();
+
+    expect(h.stop).not.toHaveBeenCalled();
+    expect(h.logger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('could not read the open folders'),
+      expect.objectContaining({ error: 'provider is gone' }),
+    );
+  });
+
+  it('does not start a root that closed while its warm-up was queued', async () => {
+    const h = makeHarness();
+    startTaskSpecsIndex(h.container, h.logger);
+    await settle();
+    h.ensureStarted.mockClear();
+
+    // Two changes in the same tick: the folder is added and closed again
+    // before the queued `ensureStarted` runs.
+    h.setRoot('d:/ws-3');
+    h.setFolders(['d:/ws-3']);
+    h.fireFolderChange();
+    h.setRoot(undefined);
+    h.setFolders([]);
+    h.fireFolderChange();
+    await settle();
+
+    expect(h.ensureStarted).not.toHaveBeenCalledWith('d:/ws-3');
   });
 });

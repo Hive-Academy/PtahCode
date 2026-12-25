@@ -10,6 +10,9 @@ import type {
 
 export const GOVERNOR_LANE = 'memory-retention';
 
+const PACED_WINDOW_MS = 10_000;
+const PACED_WAIT_MS = 250;
+
 export type RetentionBatchKind = 'queue' | 'archive' | 'delete';
 
 export interface RetentionRunBudgetOptions {
@@ -35,8 +38,12 @@ export class RetentionRunBudget {
   private queueRows = 0;
   private memoryRows = 0;
   private governorWarned = false;
-  /** One minimum-size batch may make progress after a still-busy timeout. */
-  private busyTimeoutBatchGranted = false;
+  private pacedUntil = 0;
+  private pacedWaitMs = PACED_WAIT_MS;
+
+  get isPaced(): boolean {
+    return this.pacedUntil !== 0;
+  }
   private readonly sizes: Record<RetentionBatchKind, number>;
 
   constructor(private readonly input: RetentionRunBudgetOptions) {
@@ -61,7 +68,9 @@ export class RetentionRunBudget {
     ) {
       return 'foreground-active';
     }
-    if (now() >= startedAt + limits.maxRunMs) return 'time-budget';
+    const time = now();
+    if (time >= startedAt + limits.maxRunMs) return 'time-budget';
+    if (this.isPaced && time >= this.pacedUntil) return 'governor-busy';
     return null;
   }
 
@@ -71,32 +80,39 @@ export class RetentionRunBudget {
     const { governor, options, logger } = this.input;
     if (governor === null) return this.hardStop();
     if (governor.isClear()) {
-      this.busyTimeoutBatchGranted = false;
+      this.pacedUntil = 0;
       return this.hardStop();
     }
-    // A still-busy timeout below already granted one deliberately small unit
-    // of work. Do not wait and barge in repeatedly during sustained lag.
-    if (this.busyTimeoutBatchGranted) return 'governor-busy';
-    if (this.msLeft() <= 0) return this.hardStop();
+    const stop = this.hardStop();
+    if (stop) return stop;
+    // Give foreground work the full first deferral, then recheck between
+    // small batches without spending the entire run waiting for idle.
+    const deferMs = Math.min(
+      this.input.limits.governorMaxDeferMs,
+      this.msLeft(),
+      this.isPaced ? this.pacedUntil - this.input.now() : Infinity,
+    );
+    if (deferMs <= 0) return this.hardStop() ?? 'time-budget';
     try {
       const outcome = await governor.whenClear({
         signal: options.signal,
         lane: GOVERNOR_LANE,
-        maxDeferMs: this.input.limits.governorMaxDeferMs,
+        maxDeferMs: this.isPaced
+          ? Math.min(this.pacedWaitMs, deferMs)
+          : deferMs,
       });
-      if (outcome === 'timeout' && !governor.isClear()) {
-        // Ledger prune and page reclaim have no row batch size this budget can
-        // reduce. Stop rather than dispatching an unshrinkable operation while
-        // the host remains busy.
-        if (kind === undefined) return 'governor-busy';
-        this.busyTimeoutBatchGranted = true;
+      if (outcome !== 'timeout' || governor.isClear()) {
+        this.pacedUntil = 0;
+      } else if (!this.isPaced) {
+        this.pacedUntil = this.input.now() + PACED_WINDOW_MS;
+      }
+      this.pacedWaitMs = PACED_WAIT_MS;
+      // Ledger prune and page reclaim have independent bounds. They must
+      // also run when a preceding (possibly empty) queue batch timed out.
+      if (this.isPaced && kind !== undefined) {
         this.sizes[kind] = Math.min(
           this.sizes[kind],
           this.input.limits.minBatchSize,
-        );
-        logger.info(
-          '[memory-curator] governor remained busy; allowing one minimum retention batch',
-          { kind, batchSize: this.input.limits.minBatchSize },
         );
       }
     } catch (error: unknown) {
@@ -139,8 +155,12 @@ export class RetentionRunBudget {
     return this.sizes[kind];
   }
 
-  observe(kind: RetentionBatchKind, durationMs: number): void {
+  observe(kind: RetentionBatchKind | 'reclaim', durationMs: number): void {
     const { limits, logger } = this.input;
+    if (this.isPaced && durationMs > limits.slowCallMs) {
+      this.pacedWaitMs = Math.max(1_000, durationMs);
+    }
+    if (kind === 'reclaim') return;
     const current = this.sizes[kind];
     if (durationMs <= limits.slowCallMs || current <= limits.minBatchSize) {
       return;

@@ -59,15 +59,18 @@ export function isNewProjectIntakeValid(
   const audience = value['audience'];
   const stack = value['stack'];
   const platform = value['platform'];
+  // `audience` and `stack` are optional: the start screen leaves them out when
+  // the user did not say, and the seed records them as unknown.
   return (
     typeof value['what'] === 'string' &&
     !!value['what'].trim() &&
-    (audience === 'b2b' ||
+    (audience === undefined ||
+      audience === 'b2b' ||
       audience === 'b2c' ||
       audience === 'internal' ||
       audience === 'unsure') &&
-    typeof stack === 'string' &&
-    isNewProjectStack(stack) &&
+    (stack === undefined ||
+      (typeof stack === 'string' && isNewProjectStack(stack))) &&
     (platform === undefined ||
       NEW_PROJECT_PLATFORM_OPTIONS.some(
         (option) => option.value === platform,
@@ -75,7 +78,21 @@ export function isNewProjectIntakeValid(
     (value['constraints'] === undefined ||
       typeof value['constraints'] === 'string') &&
     (stack !== 'other' ||
-      (typeof value['stackOther'] === 'string' && !!value['stackOther'].trim()))
+      (typeof value['stackOther'] === 'string' &&
+        !!value['stackOther'].trim())) &&
+    isBlueprintStartValid(value)
+  );
+}
+
+/** A blueprint's inputs make sense only with the blueprint reference, and they need a project name. */
+function isBlueprintStartValid(value: Record<string, unknown>): boolean {
+  const input = value['blueprintInput'];
+  if (input === undefined) return true;
+  return (
+    isRecord(value['blueprint']) &&
+    isRecord(input) &&
+    typeof input['name'] === 'string' &&
+    !!input['name'].trim()
   );
 }
 
@@ -92,27 +109,67 @@ function labelFor(
  * Render the intake as the user's own words for display as the first
  * transcript bubble while the full seed prompt stays in `firstMessagePreamble`.
  */
-export function formatIntakeSummary(intake: NewProjectIntake): string {
-  const stackLabel =
-    intake.stack === 'other' && intake.stackOther?.trim()
-      ? intake.stackOther.trim()
-      : stackLabelForPlatform(intake.platform, intake.stack);
+export function formatIntakeSummary(
+  intake: NewProjectIntake,
+  seed?: { blueprintSeeded?: boolean; stateSeeded: boolean },
+): string {
+  const lines = [intake.what.trim()];
 
-  const lines = [
-    intake.what.trim(),
-    '',
-    `Who it's for: ${labelFor(NEW_PROJECT_AUDIENCE_OPTIONS, intake.audience)}`,
-  ];
+  // A value the user did not give is left out, never shown as a default.
+  if (intake.audience !== undefined) {
+    lines.push(
+      '',
+      `Who it's for: ${labelFor(NEW_PROJECT_AUDIENCE_OPTIONS, intake.audience)}`,
+    );
+  }
 
   if (intake.platform) {
     lines.push(`Platform: ${platformLabel(intake.platform)}`);
   }
 
-  lines.push(`Stack: ${stackLabel}`);
+  if (intake.stack !== undefined) {
+    const stackLabel =
+      intake.stack === 'other' && intake.stackOther?.trim()
+        ? intake.stackOther.trim()
+        : stackLabelForPlatform(intake.platform, intake.stack);
+    lines.push(`Stack: ${stackLabel}`);
+  }
 
   const constraints = intake.constraints?.trim();
   if (constraints) {
     lines.push(`Must-haves: ${constraints}`);
+  }
+
+  const input = intake.blueprintInput;
+  if (intake.blueprint && seed?.blueprintSeeded) {
+    lines.push(
+      '',
+      `Started from the blueprint ${intake.blueprint.id}, version ${intake.blueprint.version}${intake.blueprint.status === 'draft' ? ' (draft)' : ''}.`,
+    );
+  } else if (input) {
+    if (seed) {
+      lines.push(
+        '',
+        seed.stateSeeded
+          ? 'The project page holds only your text. Your blueprint answers are listed below so Ptah can add them.'
+          : 'The project page could not be saved. Ptah will write it from your answers below.',
+      );
+    }
+    lines.push('', `Project name: ${input.name}`);
+    if (input.groups) {
+      lines.push(`Groups: ${input.groups.join(', ') || 'None'}`);
+    }
+    for (const [id, enabled] of Object.entries(input.featureChoices ?? {})) {
+      lines.push(`Optional feature ${id.replace(/[-_]/g, ' ')}: ${enabled ? 'on' : 'off'}`);
+    }
+    for (const [id, answer] of Object.entries(input.gapAnswers ?? {})) {
+      if (id === 'deadline' && input.deadlineWeeks !== undefined) continue;
+      const value = Array.isArray(answer) ? answer.join(', ') : answer;
+      lines.push(`${id.replace(/[-_]/g, ' ')}: ${value}`);
+    }
+  }
+  if (input?.deadlineWeeks !== undefined) {
+    lines.push(`Deadline: ${input.deadlineWeeks} weeks`);
   }
 
   return lines.join('\n');

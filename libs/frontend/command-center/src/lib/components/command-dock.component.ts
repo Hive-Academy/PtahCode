@@ -12,14 +12,24 @@ import {
   viewChild,
   ViewEncapsulation,
 } from '@angular/core';
-import { Activity, Keyboard, LucideAngularModule, MicOff, Paperclip } from 'lucide-angular';
+import {
+  Activity,
+  Keyboard,
+  LucideAngularModule,
+  MicOff,
+  Paperclip,
+} from 'lucide-angular';
 import {
   AttachmentTrayComponent,
   ComposerAttachMenuComponent,
   ComposerAttachmentsService,
 } from '@ptah-extension/chat';
 import { VSCodeService } from '@ptah-extension/core';
-import { PtahAlertComponent, PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
+import {
+  PtahAlertComponent,
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
 import type {
   CommandMicMode,
   CommandMicState,
@@ -29,42 +39,26 @@ import type {
   CommandVoiceOutputState,
   DraftSendError,
 } from '../model/command-center.store';
-import type { ClipSlotId, NarrationDraftSnapshot } from '../model/narration-draft';
+import {
+  type ClipSlotId,
+  type DockAlertAction,
+  dockAlertOf,
+  type NarrationDraftSnapshot,
+  type OrbAction,
+  orbInkVar,
+  orbStateOf,
+  type OrbView,
+  OUTPUT_ACTIVE_STATES,
+  STATUS_SHORTCUT,
+  TYPE_SHORTCUT,
+  VoiceDraftComposerComponent,
+  VoiceMicControlsComponent,
+  VoiceOrbComponent,
+  VoiceOutputControlsComponent,
+} from '@ptah-extension/live-voice';
 import type { CommandCenterAttachmentsSnapshot } from '../model/session-coordinator';
 import { CommandCloseSessionControlComponent } from './command-close-session-control.component';
-import { CommandDraftComposerComponent } from './command-draft-composer.component';
-import { CommandMicControlsComponent } from './command-mic-controls.component';
-import { MOD_KEY, orbStateOf, type OrbAction, type OrbView } from './command-orb-state';
 import { CommandSessionControlsComponent } from './command-session-controls.component';
-import { CommandVoiceOrbComponent, orbInkVar } from './command-voice-orb.component';
-import { CommandVoiceOutputControlsComponent } from './command-voice-output-controls.component';
-
-/** Mic states in which the device is open and words are being captured. */
-const MIC_OPEN_STATES: readonly CommandMicState[] = ['narrating', 'narration-paused', 'ptt-held', 'hands-free-listening'];
-/** Ptah voice states in which Pause/Resume and Skip apply. */
-const OUTPUT_ACTIVE_STATES: readonly CommandVoiceOutputState[] = ['speaking', 'held', 'paused'];
-
-/** Hands-free keeps the device open while a send is admitted (its clips park for the next draft). */
-export function isMicOpen(state: CommandMicState, mode?: CommandMicMode): boolean {
-  return MIC_OPEN_STATES.includes(state) || (state === 'sending' && mode === 'hands-free');
-}
-
-/** A page-wide dock shortcut: Ctrl/Cmd+Shift plus one key (D37). */
-export interface DockShortcut {
-  readonly code: string;
-  /** `aria-keyshortcuts` value. */
-  readonly aria: string;
-  /** Tooltip text. */
-  readonly label: string;
-}
-
-/** Ctrl/Cmd+Shift+T: open or focus the typing field. */
-export const TYPE_SHORTCUT: DockShortcut = { code: 'KeyT', aria: 'Control+Shift+T', label: `${MOD_KEY}+Shift+T` };
-/**
- * Ctrl/Cmd+Shift+A: ask Ptah for status. Not Ctrl+Shift+I, which the Electron View menu's
- * toggleDevTools role owns on Windows and Linux (D37 follow-up).
- */
-export const STATUS_SHORTCUT: DockShortcut = { code: 'KeyA', aria: 'Control+Shift+A', label: `${MOD_KEY}+Shift+A` };
 
 /**
  * Dock layout (dock spec §2.1): the dock host is the query container, so the rows follow the
@@ -102,6 +96,8 @@ export const commandDockStyles = `
     }
   `;
 
+let nextDockId = 0;
+
 /**
  * The voice-first Command dock (D36/D37): the orb is the control, one status line, the caption
  * and Pause/Skip/Mute around it, Stop work only while work runs, and a collapsed typing zone.
@@ -116,10 +112,10 @@ export const commandDockStyles = `
     AttachmentTrayComponent,
     ComposerAttachMenuComponent,
     CommandCloseSessionControlComponent,
-    CommandDraftComposerComponent,
-    CommandMicControlsComponent,
-    CommandVoiceOrbComponent,
-    CommandVoiceOutputControlsComponent,
+    VoiceDraftComposerComponent,
+    VoiceMicControlsComponent,
+    VoiceOrbComponent,
+    VoiceOutputControlsComponent,
     CommandSessionControlsComponent,
     PtahAlertComponent,
     PtahButtonDirective,
@@ -129,67 +125,167 @@ export const commandDockStyles = `
   changeDetection: ChangeDetectionStrategy.OnPush,
   encapsulation: ViewEncapsulation.None,
   template: `
-    <div class="command-dock border border-base-300 bg-base-200 text-base-content" role="group" aria-label="Command dock"
-      data-dock-layout="voice-first" [attr.data-orb-state]="orb().state"
-      [attr.data-glass-surface]="isElectron ? null : 'chrome'">
+    <div
+      class="command-dock border border-base-300 bg-base-200 text-base-content"
+      role="group"
+      aria-label="Command dock"
+      data-dock-layout="voice-first"
+      [attr.data-orb-state]="orb().state"
+      [attr.data-glass-surface]="isElectron ? null : 'chrome'"
+    >
       <div class="dock-corner dock-corner-start">
-        <button #typeButton type="button" ptahIconButton variant="ghost" size="md" class="relative" data-testid="dock-type"
-          [label]="'Type a message (' + typeShortcut.label + ')'" [attr.aria-keyshortcuts]="typeShortcut.aria"
-          [attr.aria-expanded]="typing()" [attr.aria-controls]="composerZoneId()" (click)="toggleTyping()">
+        <button
+          #typeButton
+          type="button"
+          ptahIconButton
+          variant="ghost"
+          size="md"
+          class="relative"
+          data-testid="dock-type"
+          [label]="'Type a message (' + typeShortcut.label + ')'"
+          [attr.aria-keyshortcuts]="typeShortcut.aria"
+          [attr.aria-expanded]="typing()"
+          [attr.aria-controls]="composerZoneId()"
+          (click)="toggleTyping()"
+        >
           <lucide-angular [img]="Keyboard" class="h-4 w-4" aria-hidden="true" />
-          @if (!typing() && hasDraft()) { <span class="dock-type-dot" aria-hidden="true" data-testid="dock-type-dot"></span> }
+          @if (!typing() && hasDraft()) {
+            <span
+              class="dock-type-dot"
+              aria-hidden="true"
+              data-testid="dock-type-dot"
+            ></span>
+          }
         </button>
       </div>
-      <div class="dock-corner dock-corner-end" role="group" aria-label="Session and microphone">
-        <button type="button" ptahIconButton variant="ghost" size="sm" data-testid="dock-status-request"
-          [label]="'Ask Ptah for status (' + statusShortcut.label + ')'" [attr.aria-keyshortcuts]="statusShortcut.aria"
-          (click)="requestStatus.emit()">
+      <div
+        class="dock-corner dock-corner-end"
+        role="group"
+        aria-label="Session and microphone"
+      >
+        <button
+          type="button"
+          ptahIconButton
+          variant="ghost"
+          size="sm"
+          data-testid="dock-status-request"
+          [label]="'Ask Ptah for status (' + statusShortcut.label + ')'"
+          [attr.aria-keyshortcuts]="statusShortcut.aria"
+          (click)="requestStatus.emit()"
+        >
           <lucide-angular [img]="Activity" class="h-4 w-4" aria-hidden="true" />
         </button>
-        <ptah-composer-attach-menu [triggerIcon]="Paperclip" triggerLabel="Add attachments" triggerTitle="Add attachments"
-          (pickFiles)="attachments.pickFiles()" (pickImages)="attachments.pickImages()" />
+        <ptah-composer-attach-menu
+          [triggerIcon]="Paperclip"
+          triggerLabel="Add attachments"
+          triggerTitle="Add attachments"
+          (pickFiles)="attachments.pickFiles()"
+          (pickImages)="attachments.pickImages()"
+        />
         <span class="dock-divider" aria-hidden="true"></span>
-        <ptah-command-mic-controls [mode]="micMode()" [state]="micState()" [hasDraft]="hasDraft()"
-          (modeChange)="modeChange.emit($event)" />
+        <ptah-voice-mic-controls
+          [mode]="micMode()"
+          [state]="micState()"
+          [hasDraft]="hasDraft()"
+          (modeChange)="modeChange.emit($event)"
+        />
         <span class="dock-divider" aria-hidden="true"></span>
         @if (voiceActive()) {
-          <button type="button" ptahIconButton variant="ghost" size="sm" data-testid="dock-end-voice"
-            label="End voice" title="End voice" (click)="endVoice.emit(); focusOrb()">
+          <button
+            type="button"
+            ptahIconButton
+            variant="ghost"
+            size="sm"
+            data-testid="dock-end-voice"
+            label="End voice"
+            title="End voice"
+            (click)="endVoice.emit(); focusOrb()"
+          >
             <lucide-angular [img]="MicOff" class="h-4 w-4" aria-hidden="true" />
           </button>
           <span class="dock-divider" aria-hidden="true"></span>
         }
-        <ptah-command-close-session-control [turnAbortable]="turnAbortable()" (closeSession)="closeSession.emit()" />
+        <ptah-command-close-session-control
+          [turnAbortable]="turnAbortable()"
+          (closeSession)="closeSession.emit()"
+        />
       </div>
       <div class="dock-main">
         <div class="dock-caption"><ng-content select="[dockCaption]" /></div>
         <div class="dock-center">
-          <ptah-command-voice-orb [view]="orb()" [inputLevel]="inputLevel()" [agents]="agents()"
-            (activate)="runOrbAction(orb().action)" (holdStart)="pttStart.emit()" (holdEnd)="pttEnd.emit()"
-            (holdCancel)="pttCancel.emit()" />
-          <p class="dock-status" role="status" aria-live="polite" [id]="statusId" data-testid="dock-status">
-            <span class="dock-status-word" [style.color]="statusInk()">{{ orb().word }}</span>
+          <ptah-voice-orb
+            [view]="orb()"
+            [inputLevel]="inputLevel()"
+            [agents]="agents()"
+            (activate)="runOrbAction(orb().action)"
+            (holdStart)="pttStart.emit()"
+            (holdEnd)="pttEnd.emit()"
+            (holdCancel)="pttCancel.emit()"
+          />
+          <p
+            class="dock-status"
+            role="status"
+            aria-live="polite"
+            [id]="statusId"
+            data-testid="dock-status"
+          >
+            <span class="dock-status-word" [style.color]="statusInk()">{{
+              orb().word
+            }}</span>
             <span class="text-base-content-muted"> {{ orb().detail }}</span>
           </p>
         </div>
         <div class="dock-side">
-          <ptah-command-voice-output-controls [state]="voiceOutputState()"
-            (togglePause)="togglePause.emit()" (skip)="skip.emit()" (toggleMute)="toggleMute.emit()" />
-          <ptah-command-session-controls [turnAbortable]="turnAbortable()" [runningAgents]="runningAgents()"
-            [sessionKey]="sessionKey()" (stopWork)="stopWork.emit()" (stopped)="focusOrb()" />
+          <ptah-voice-output-controls
+            [state]="voiceOutputState()"
+            (togglePause)="togglePause.emit()"
+            (skip)="skip.emit()"
+            (toggleMute)="toggleMute.emit()"
+          />
+          <ptah-command-session-controls
+            [turnAbortable]="stopAvailable()"
+            [runningAgents]="runningAgents()"
+            [sessionKey]="sessionKey()"
+            (stopWork)="stopWork.emit()"
+            (stopped)="focusOrb()"
+          />
         </div>
       </div>
       <ptah-attachment-tray [showPickButtons]="false" />
-      <ptah-command-draft-composer
-        [draft]="draft()" [micState]="micState()" [open]="typing()" [followUp]="turnAbortable()"
-        [answersQuestion]="answersQuestion()" [describedBy]="statusId"
-        (draftEdit)="draftEdit.emit($event)" (submitDraft)="submitDraft.emit()"
-        (retryClip)="retryClip.emit($event)" (removeClip)="removeClip.emit($event)"
-        (openField)="openTyping()" (closeField)="closeTyping()" (discard)="cancelDraft.emit()" />
+      <ptah-voice-draft-composer
+        [draft]="draft()"
+        [micState]="micState()"
+        [open]="typing()"
+        [followUp]="turnAbortable()"
+        [answersQuestion]="answersQuestion()"
+        [describedBy]="statusId"
+        (draftEdit)="draftEdit.emit($event)"
+        (submitDraft)="submitDraft.emit()"
+        (retryClip)="retryClip.emit($event)"
+        (removeClip)="removeClip.emit($event)"
+        (openField)="openTyping()"
+        (closeField)="closeTyping()"
+        (discard)="cancelDraft.emit()"
+      />
       @if (alert(); as row) {
-        <ptah-alert [tone]="row.tone" [compact]="true" live="assertive" data-testid="dock-alert">
+        <ptah-alert
+          [tone]="row.tone"
+          [compact]="true"
+          live="assertive"
+          data-testid="dock-alert"
+        >
           <span>{{ row.message }}</span>
-          <button alertAction type="button" ptahButton variant="outline" size="sm" data-testid="dock-alert-action" (click)="runAlertAction(row.action)">{{ row.actionLabel }}</button>
+          <button
+            alertAction
+            type="button"
+            ptahButton
+            variant="outline"
+            size="sm"
+            data-testid="dock-alert-action"
+            (click)="runAlertAction(row.action)"
+          >
+            {{ row.actionLabel }}
+          </button>
         </ptah-alert>
       }
     </div>
@@ -216,8 +312,10 @@ export class CommandDockComponent {
   public readonly draft = input.required<NarrationDraftSnapshot>();
   public readonly sendError = input<DraftSendError>(null);
   public readonly answersQuestion = input(false);
-  /** Work is running: a send goes out as a follow-up and Stop work shows. */
+  /** A backend turn is running: a send goes out as a follow-up. */
   public readonly turnAbortable = input(false);
+  /** Stop work has something to stop: a running turn, or pending speech alone. */
+  public readonly stopAvailable = input(false);
   public readonly runningAgents = input(0);
   /** Running agents for the working orb's satellites (one each, max 4). */
   public readonly agents = input<number>(0);
@@ -256,32 +354,41 @@ export class CommandDockComponent {
 
   private readonly injector = inject(Injector);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
-  private readonly composer = viewChild.required(CommandDraftComposerComponent);
-  private readonly typeButton = viewChild.required<ElementRef<HTMLButtonElement>>('typeButton');
+  private readonly composer = viewChild.required(VoiceDraftComposerComponent);
+  private readonly typeButton =
+    viewChild.required<ElementRef<HTMLButtonElement>>('typeButton');
 
   /** The typing zone starts collapsed (D36). */
   public readonly typing = signal(false);
-  public readonly hasDraft = computed(() => this.draft().text.trim() !== '' || this.draft().pendingClips > 0);
-  public readonly outputActive = computed(() => OUTPUT_ACTIVE_STATES.includes(this.voiceOutputState()));
+  public readonly hasDraft = computed(
+    () => this.draft().text.trim() !== '' || this.draft().pendingClips > 0,
+  );
+  public readonly outputActive = computed(() =>
+    OUTPUT_ACTIVE_STATES.includes(this.voiceOutputState()),
+  );
   protected readonly composerZoneId = computed(() => this.composer().zoneId);
 
   /** The one orb state, derived from the inputs the dock already receives (dock spec §3). */
-  public readonly orb = computed<OrbView>(() => orbStateOf({
-    micMode: this.micMode(),
-    micState: this.micState(),
-    voiceOutputState: this.voiceOutputState(),
-    sessionStatus: this.sessionStatus(),
-    draftText: this.draft().text,
-    pendingClips: this.draft().pendingClips,
-    answersQuestion: this.answersQuestion(),
-    sendError: this.sendError(),
-    voiceError: this.voiceError(),
-    provider: this.provider(),
-    followUp: this.turnAbortable(),
-    agents: this.runningAgents(),
-  }));
+  public readonly orb = computed<OrbView>(() =>
+    orbStateOf({
+      micMode: this.micMode(),
+      micState: this.micState(),
+      voiceOutputState: this.voiceOutputState(),
+      sessionStatus: this.sessionStatus(),
+      draftText: this.draft().text,
+      pendingClips: this.draft().pendingClips,
+      answersQuestion: this.answersQuestion(),
+      sendError: this.sendError(),
+      voiceError: this.voiceError(),
+      provider: this.provider(),
+      followUp: this.turnAbortable(),
+      agents: this.runningAgents(),
+    }),
+  );
   protected readonly statusInk = computed(() => orbInkVar(this.orb().ink));
-  public readonly alert = computed(() => dockAlertOf(this.voiceError(), this.provider(), this.sendError()));
+  public readonly alert = computed(() =>
+    dockAlertOf(this.voiceError(), this.provider(), this.sendError()),
+  );
 
   /** The page reads this once per send and hands it to the coordinator. */
   public attachmentsSnapshot(): CommandCenterAttachmentsSnapshot {
@@ -291,7 +398,10 @@ export class CommandDockComponent {
   /** Opens the typing field and focuses it (Ctrl+Shift+T, the keyboard button, Edit). */
   public openTyping(): void {
     this.typing.set(true);
-    afterNextRender({ write: () => this.composer().focusDraft() }, { injector: this.injector });
+    afterNextRender(
+      { write: () => this.composer().focusDraft() },
+      { injector: this.injector },
+    );
   }
 
   /** Collapses the field; the draft is kept and focus returns to the keyboard button. */
@@ -312,7 +422,12 @@ export class CommandDockComponent {
 
   protected focusOrb(): void {
     afterNextRender(
-      { write: () => this.host.nativeElement.querySelector<HTMLElement>('[data-testid="orb-button"]')?.focus() },
+      {
+        write: () =>
+          this.host.nativeElement
+            .querySelector<HTMLElement>('[data-testid="orb-button"]')
+            ?.focus(),
+      },
       { injector: this.injector },
     );
   }
@@ -320,134 +435,33 @@ export class CommandDockComponent {
   /** Emits what a tap on the orb does; Ctrl/Cmd+Shift+Space runs the same action (dock spec §5). */
   public runOrbAction(action: OrbAction): void {
     switch (action) {
-      case 'start': return this.start.emit();
-      case 'finish': return this.finish.emit();
-      case 'pauseListening': return this.pauseListening.emit();
-      case 'openVoiceSettings': return this.openVoiceSettings.emit();
-      case 'goToRequest': return this.goToRequest.emit();
-      case 'retrySend': return this.retrySend.emit();
-      default: return;
+      case 'start':
+        return this.start.emit();
+      case 'finish':
+        return this.finish.emit();
+      case 'pauseListening':
+        return this.pauseListening.emit();
+      case 'openVoiceSettings':
+        return this.openVoiceSettings.emit();
+      case 'goToRequest':
+        return this.goToRequest.emit();
+      case 'retrySend':
+        return this.retrySend.emit();
+      default:
+        return;
     }
   }
 
   protected runAlertAction(action: DockAlertAction): void {
     switch (action) {
-      case 'openVoiceSettings': return this.openVoiceSettings.emit();
-      case 'retryMic': return this.start.emit();
-      case 'retrySend': return this.retrySend.emit();
-      case 'goToRequest': return this.goToRequest.emit();
+      case 'openVoiceSettings':
+        return this.openVoiceSettings.emit();
+      case 'retryMic':
+        return this.start.emit();
+      case 'retrySend':
+        return this.retrySend.emit();
+      case 'goToRequest':
+        return this.goToRequest.emit();
     }
   }
-}
-
-let nextDockId = 0;
-
-export type DockAlertAction = 'openVoiceSettings' | 'retryMic' | 'retrySend' | 'goToRequest';
-
-export interface DockAlert {
-  readonly tone: 'warning' | 'error';
-  readonly message: string;
-  readonly actionLabel: string;
-  readonly action: DockAlertAction;
-}
-
-/** The dock's one alert row: mic error, missing voice provider, send failure or a waiting request. */
-export function dockAlertOf(
-  voiceError: CommandVoiceError | null,
-  provider: CommandProviderReadiness,
-  sendError: DraftSendError,
-): DockAlert | null {
-  if (sendError === 'failed')
-    return { tone: 'error', message: "Couldn't send your draft. It's still here.", actionLabel: 'Retry send', action: 'retrySend' };
-  if (sendError === 'question' || sendError === 'approval') {
-    const message = sendError === 'question'
-      ? 'Answer the pending question on the page. Your draft is kept.'
-      : 'Approve or deny the request on the page. Your draft is kept.';
-    return { tone: 'warning', message, actionLabel: 'Go to the request', action: 'goToRequest' };
-  }
-  if (voiceError?.kind === 'mic-denied')
-    return { tone: 'error', message: voiceError.message, actionLabel: 'Open Voice settings', action: 'openVoiceSettings' };
-  if (voiceError?.kind === 'mic-unavailable' || voiceError?.kind === 'worklet')
-    return { tone: 'error', message: voiceError.message, actionLabel: 'Retry microphone', action: 'retryMic' };
-  if (!provider.transcription || !provider.synthesis)
-    return { tone: 'warning', message: 'A voice provider is missing.', actionLabel: 'Open Voice settings', action: 'openVoiceSettings' };
-  return null;
-}
-
-/** An orb tap action the dock emits itself (`hold` is the page's push-to-talk instead). */
-export type DockOrbKeyAction = Exclude<OrbAction, 'hold' | null>;
-
-/** A dock intent the page keyboard map can trigger (dock spec §5, D37). */
-export type DockKeyAction =
-  | DockOrbKeyAction | 'cancelDraft' | 'pttStart' | 'pttEnd'
-  | 'togglePause' | 'skip' | 'toggleMute' | 'openTyping' | 'requestStatus';
-
-export interface DockKeyContext {
-  readonly micMode: CommandMicMode;
-  readonly micState: CommandMicState;
-  readonly voiceOutputState: CommandVoiceOutputState;
-  readonly hasDraft: boolean;
-  /** What tapping the orb does now (`CommandDockComponent.orb().action`); Ctrl/Cmd+Shift+Space does the same. */
-  readonly orbAction: OrbAction;
-  /** The page host; the background rules accept only it and the dock element. */
-  readonly host: Element;
-}
-
-/** Elements that count as the page, stage or dock background for Space and Enter. */
-const BACKGROUND_SELECTOR = '.command-dock, .stage, .stage-column, .deck';
-
-function isBackground(target: EventTarget | null, host: Element): boolean {
-  if (!(target instanceof Element)) return false;
-  if (target === host) return true;
-  if (!host.contains(target) || !target.matches(BACKGROUND_SELECTOR)) return false;
-  // The dock element is a labelled group; any other role or tabindex has its own key meaning.
-  return target.matches('.command-dock') || (!target.hasAttribute('role') && !target.hasAttribute('tabindex'));
-}
-
-function isComposing(event: KeyboardEvent): boolean {
-  return event.isComposing || event.keyCode === 229;
-}
-
-/**
- * Resolves a page-host keydown to a dock intent. Stop work has no shortcut by
- * design; Escape from the typing field or the Stop confirm is consumed there
- * first, so it never reaches this map.
- */
-export function resolveDockKeydown(event: KeyboardEvent, ctx: DockKeyContext): DockKeyAction | null {
-  if (isComposing(event)) return null;
-  const mod = (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey;
-  const state = ctx.micState;
-  if (mod && event.code === 'Space') {
-    // Exactly the orb tap in every orb state: a hold starts only from rest, and a busy orb does nothing.
-    if (event.repeat || ctx.orbAction === null) return null;
-    if (ctx.orbAction === 'hold') return state === 'idle' || state === 'error' ? 'pttStart' : null;
-    return ctx.orbAction;
-  }
-  if (mod && event.code === TYPE_SHORTCUT.code) return event.repeat ? null : 'openTyping';
-  if (mod && event.code === STATUS_SHORTCUT.code) return event.repeat ? null : 'requestStatus';
-  if (mod && (event.code === 'Period' || event.code === 'KeyS')) {
-    if (event.repeat || !OUTPUT_ACTIVE_STATES.includes(ctx.voiceOutputState)) return null;
-    return event.code === 'Period' ? 'togglePause' : 'skip';
-  }
-  if (mod && event.code === 'KeyM') return event.repeat ? null : 'toggleMute';
-  if (event.ctrlKey || event.metaKey || event.altKey) return null;
-  if (event.key === ' ' && !event.shiftKey) {
-    if (ctx.micMode !== 'ptt' || !isBackground(event.target, ctx.host)) return null;
-    return !event.repeat && (state === 'idle' || state === 'error') ? 'pttStart' : null;
-  }
-  if (event.key === 'Enter' && !event.shiftKey) {
-    if (event.repeat || !isMicOpen(state) || !isBackground(event.target, ctx.host)) return null;
-    return state === 'ptt-held' ? null : 'finish';
-  }
-  if (event.key === 'Escape') {
-    const capturing = state === 'narrating' || state === 'narration-paused' || state === 'ptt-held'
-      || (state === 'hands-free-listening' && ctx.hasDraft);
-    return capturing ? 'cancelDraft' : null;
-  }
-  return null;
-}
-
-/** True when a Space keydown on the background should not scroll the page (PTT mode). */
-export function isBackgroundSpace(event: KeyboardEvent, ctx: DockKeyContext): boolean {
-  return event.key === ' ' && ctx.micMode === 'ptt' && isBackground(event.target, ctx.host);
 }

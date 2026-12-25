@@ -85,7 +85,7 @@ import {
   type SubagentBudgetSink,
 } from './session-lifecycle/session-query-executor.service';
 import type { ContextUsageReading, IContextUsagePort } from './compaction/context-usage.port';
-import { SessionControl } from './session-lifecycle/session-control.service';
+import { SessionControl, type EndSessionOutcome } from './session-lifecycle/session-control.service';
 import { isRootBusy } from './session-lifecycle/root-quiet';
 import { SessionBudgetService } from './session-budget/session-budget.service';
 import type { AgentNoticeCallbackRegistry } from './agent-notice-callback-registry';
@@ -94,7 +94,10 @@ import type { SessionEndCause } from './session-end-callback-registry';
 import type { SdkAdapterEvents } from './sdk-adapter-events.service';
 import type { SdkQueryRunner } from './sdk-query-runner.service';
 import type { NoActivityWatchdog } from './no-activity-watchdog';
+import { SESSION_USAGE_SINK, type SessionUsageSink } from '../session-stats/session-usage-sink';
 import type { UsageCostSource } from '../session-stats/session-stats-owner.service';
+import { isLimitedChildPolicy } from '../permission/sdk-permission-mode';
+import type { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import type { HarnessPolicySync } from '../harness/harness-policy-sync';
 import type { CompactionConfigProvider } from './compaction-config-provider';
 import {
@@ -213,6 +216,8 @@ export interface ExecuteQueryConfig {
     content: string;
     files?: string[];
     images?: InlineImageAttachment[];
+    /** Reported as `consumedClientMessageId` when its turn ends. */
+    clientMessageId?: string;
   };
   /**
    * Callback for compaction start events.
@@ -304,6 +309,8 @@ export interface ExecuteQueryConfig {
  */
 export interface SlashCommandConfig {
   phase?: PhaseDispatchV1;
+  /** Level of a limited child. Absent: the relaunch takes the global level. */
+  permissionLevel?: PermissionLevel;
   /** Synchronous refusal message read immediately before replacing the query. */
   readQueryReplacementBlocker?: () => string | undefined;
   sessionConfig?: AISessionConfig;
@@ -415,6 +422,13 @@ export class SessionLifecycleManager {
   private readonly _control: SessionControl;
   /** The `compaction.threshold` subscription; released in `dispose()`. */
   private compactionThresholdWatch: { dispose(): void } | null = null;
+  /**
+   * One `${sessionId}\n${clientMessageId}` entry per open pending-admission
+   * hold (a multiset): user turns a caller has committed to sending that have
+   * not yet reached the record (P2-D63, recheck B). Kept outside the record,
+   * which may not exist yet.
+   */
+  private readonly pendingAdmissions: string[] = [];
 
   constructor(
     @inject(TOKENS.LOGGER) private logger: Logger,
@@ -483,6 +497,10 @@ export class SessionLifecycleManager {
     private readonly subagentStarts: SubagentToolStartCallbackRegistry | null = null,
     @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
     private readonly noticeWebview: Pick<WebviewManager, 'broadcastMessage'> | null = null,
+    @inject(SESSION_USAGE_SINK, { isOptional: true })
+    usageSink: SessionUsageSink | null = null,
+    @inject(SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY, { isOptional: true })
+    private readonly unattendedPolicies: UnattendedSessionPolicyRegistry | null = null,
   ) {
     this._registry = new SessionRegistry(this.logger, (id) => this.adapterEvents?.clearStopCause(id));
     this._streamPump = new SessionStreamPump(
@@ -514,6 +532,7 @@ export class SessionLifecycleManager {
       (tabId, sessionId, text) => {
         void this.publishCancellationBackstop(tabId, sessionId, text);
       },
+      usageSink,
     );
     const compactionProvider = this.compactionConfigProvider;
     this._control = new SessionControl(
@@ -527,6 +546,9 @@ export class SessionLifecycleManager {
       (sessionId, preserveStopCause) => this.onTurnTerminal(sessionId, preserveStopCause),
       (tabId) => this.queryOptionsBuilder.revokeMcpSubject(tabId),
       this.adapterEvents,
+      (tabId, sessionId) =>
+        isLimitedChildPolicy(this.unattendedPolicies?.get(tabId) ?? undefined) ||
+        isLimitedChildPolicy(this.unattendedPolicies?.get(sessionId) ?? undefined),
     );
     this._registry.startEvictionSweep();
     this.watchCompactionThreshold();
@@ -591,6 +613,43 @@ export class SessionLifecycleManager {
     const id = rec.currentTurnClientMessageId;
     rec.currentTurnClientMessageId = null;
     return id;
+  }
+
+  /**
+   * True while the live record still holds `clientMessageId` anywhere a turn
+   * can consume or retire it, or while it is a pending admission
+   * ({@link holdPendingAdmission}). `currentTurnUserMessageUuid` holds the SDK
+   * message uuid, not a client id: the same turn's client id is read from
+   * `currentTurnClientMessageId` and `awaitingEcho`.
+   */
+  hasLiveClientMessage(sessionId: SessionId, clientMessageId: string): boolean {
+    const rec = this._registry.find(sessionId as string);
+    return (
+      this.pendingAdmissions.includes(`${sessionId}\n${clientMessageId}`) ||
+      rec?.currentTurnClientMessageId === clientMessageId ||
+      rec?.awaitingEcho?.clientMessageId === clientMessageId ||
+      rec?.interruptRetirement === clientMessageId ||
+      rec?.displacedRetirements?.includes(clientMessageId) === true ||
+      rec?.messageQueue.some((turn) => turn.clientMessageId === clientMessageId) === true
+    );
+  }
+
+  /**
+   * The sixth live state of {@link hasLiveClientMessage}: `clientMessageId`
+   * is accepted for `sessionId` but still being built or dispatched, so none
+   * of the record's five slots holds it yet. Each hold must be released once,
+   * by {@link releasePendingAdmission}, when the send has resolved (the turn
+   * then sits in one of those slots) or has failed. Holds count, so
+   * concurrent retries of one id each keep it live until their own release.
+   */
+  holdPendingAdmission(sessionId: SessionId, clientMessageId: string): void {
+    this.pendingAdmissions.push(`${sessionId}\n${clientMessageId}`);
+  }
+
+  /** Ends one {@link holdPendingAdmission} hold; a hold never taken is a no-op. */
+  releasePendingAdmission(sessionId: SessionId, clientMessageId: string): void {
+    const at = this.pendingAdmissions.indexOf(`${sessionId}\n${clientMessageId}`);
+    if (at >= 0) this.pendingAdmissions.splice(at, 1);
   }
 
   wasLastResultInterruptedLate(sessionId: SessionId): boolean {
@@ -670,6 +729,7 @@ export class SessionLifecycleManager {
     this._registry.stopEvictionSweep();
     this.compactionThresholdWatch?.dispose();
     this.compactionThresholdWatch = null;
+    this.pendingAdmissions.length = 0;
   }
 
   /**
@@ -825,8 +885,8 @@ export class SessionLifecycleManager {
   async endSession(
     sessionId: SessionId,
     cause: SessionEndCause = 'unknown',
-  ): Promise<void> {
-    await this._control.endSession(sessionId, cause);
+  ): Promise<EndSessionOutcome> {
+    return this._control.endSession(sessionId, cause);
   }
 
   /**
@@ -965,6 +1025,7 @@ export class SessionLifecycleManager {
       clientMessageId?: string;
       queueIntent?: AIMessageOptions['queueIntent'];
       resolveContent?: AIMessageOptions['resolveContent'];
+      renderAtDelivery?: AIMessageOptions['renderAtDelivery'];
     },
   ): Promise<void> {
     const record = this._registry.find(sessionId as string);
@@ -976,6 +1037,10 @@ export class SessionLifecycleManager {
       images,
       options,
     );
+  }
+
+  queuedInputCount(sessionId: SessionId): number {
+    return this._streamPump.queuedInputCount(sessionId);
   }
 
   onQueuedFollowUpState(
@@ -1055,7 +1120,7 @@ export class SessionLifecycleManager {
           origin: 'slash-relaunch', sessionId, outcome: 'retired',
         });
       } else {
-        this.logger.info('[SessionLifecycle] Automatic action', {
+        this.logger.debug('[SessionLifecycle] Automatic action', {
           origin: 'slash-relaunch', sessionId, outcome: 'refused-busy',
         });
         throw new Error('The session is busy. Retry the slash command after the current turn finishes.');
@@ -1063,7 +1128,7 @@ export class SessionLifecycleManager {
     }
     await config.beforeRelaunch?.();
     if (this._registry.find(sessionId as string)) {
-      this.logger.info('[SessionLifecycle] Automatic action', {
+      this.logger.debug('[SessionLifecycle] Automatic action', {
         origin: 'slash-relaunch', sessionId, outcome: 'refused-busy',
       });
       throw new Error('The session was reopened. Retry the slash command from the active session.');
@@ -1073,6 +1138,9 @@ export class SessionLifecycleManager {
       sessionId,
       sessionConfig: config.sessionConfig,
       resumeSessionId: realSessionId,
+      ...(config.permissionLevel
+        ? { permissionLevel: config.permissionLevel }
+        : {}),
       initialPrompt: { content: command, files: [], images: [] },
       onCompactionStart: config.onCompactionStart,
       onWorktreeCreated: config.onWorktreeCreated,

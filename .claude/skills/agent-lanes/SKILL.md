@@ -13,7 +13,7 @@ Skill and workflow authors: write and trim prompts against the [prompt-authoring
 ## 1. Discover
 
 No `ptah_agent_*` tools in this session → do the work natively and say so. Otherwise call
-`ptah_agent_list` before choosing. Its rows are the only lanes that exist on this machine now.
+`ptah_agent_list` for live availability — its rows are the only lanes that exist on this machine now, and never rank the results yourself.
 Read each row's Limit state: never pick an AT LIMIT lane (spawn refuses it unless force: true); treat "unknown (…)" as unverified, not as room.
 The `cli` enum on the `ptah_agent_spawn` schema lists adapters this build ships, not what is installed.
 
@@ -39,7 +39,7 @@ That sample is one machine's output at one moment — yours will differ.
 | Param                 | Use                                                                                                                                                                                                                                                                   |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `task`                | Required. The self-contained prompt (§3).                                                                                                                                                                                                                             |
-| `cli`                 | A system CLI from an `installed` row. Omit for the user's default CLI.                                                                                                                                                                                                |
+| `cli`                 | A system CLI from an `installed` row. Omit to auto-route by phase context; supply `pinReason` for an intentional pin.                                                                                                                                                                                                |
 | `ptahCliId`           | A ptah-cli row's id. When set, `cli` is ignored.                                                                                                                                                                                                                      |
 | `model`               | Raw model ID from that lane's own model list; overrides tier mapping where available. Never invent one.                                                                                                                                                               |
 | `modelTier`           | `opus` / `sonnet` / `haiku`; mapped only for ptah-cli providers and `cli: "claude"`.                                                                                                                                                                                  |
@@ -54,16 +54,11 @@ That sample is one machine's output at one moment — yours will differ.
 | `accountSelection`    | Claude CLI only: omitted uses stored/login, `ambient` uses login, `named` + `profileId` requires a fresh `cli: "claude"` lane; named selection is refused with `ptahCliId`, other CLIs or resume. |
 | `effort`              | One of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; overrides the CLI effort setting.                                                                                                           |
 
-A user-pinned spawn args line (lane, model) is passed through unchanged. Before a lane spawn,
-the orchestrator may call `ptah_route_decide` as described at orchestration Gate 0.1. It returns
-a Decision Brief: copy the chosen card's `do.args` onto `ptah_agent_spawn` and add the phase
-`task`. Do not hand-assemble cli, model, modelTier, effort, taskKind or route; the card holds them
-(`route` is the identity the host uses to link the spawn to its decision). A card with `do.tool`
-`Agent` or `ptah_session_start` is not a lane spawn; use that tool. If `ptah_route_decide` is not
-listed, skip it silently. `ptah_agent_spawn` accepts only documented parameters; advanced
-controls are listed below.
+Reuse the matching current phase route or call `ptah_route_decide` with real phases (`stage: 'gate-0.1'`) as described at orchestration Gate 0.1. It returns a Decision Brief: copy the chosen card's `do.args` onto `ptah_agent_spawn` and add the phase `task`. Do not hand-assemble `cli`, `model`, `modelTier`, `effort`, `taskKind` or `route`; the card holds them (`route` is the identity the host uses to link the spawn to its decision). A card with `do.tool` `Agent` or `ptah_session_start` is not a lane spawn; use that tool. For one-off ad hoc work outside a gate plan, omit lane selectors (`cli` / `ptahCliId`) and pass phase context (`phase` / `taskKind` and optional `routingContext`) so `ptah_agent_spawn` auto-ranks using host facts. Supply `pinReason` for any intentional pin (including an explicit user request in chat, e.g. `pinReason: "user: explicitly requested this lane"`): under the default `enforce` policy, pins without `pinReason` are refused. Only fall back when the host reports routing is unavailable. `ptah_agent_spawn` accepts only documented parameters; advanced controls are listed below.
 On a failure, use the first `fallbacks[]` entry whose `on` has the observed trigger
-(`at-limit`, `spawn-failed`, `spawn-refused`, `run-failed`, `review-rejected`), and report with
+(`at-limit`, `spawn-failed`, `spawn-refused`, `run-failed`, `review-rejected`). When copying a
+fallback card that changes the route's lane, add a `pinReason` describing why you selected it.
+Copying the matching primary route requires no additional reason. Report a fallback pin with
 `routingSource:'pin'`. Act on `warnings[]` by code. A spawn to a lane that is at its limit
 returns a `pinned-at-limit` warning. If that spawn is `running` or `starting`, start no fallback
 until the user confirms or you stop it (`ptah_agent_stop`), so the task never runs in two lanes;
@@ -119,6 +114,17 @@ A lane shares none of your context and cannot ask the user anything. Every `task
     mechanism, renders the output, and checks it with `ptah_browser_navigate` (a `file://` URL
     inside the workspace is allowed) and `ptah_browser_screenshot`. The report states what it
     checked. If those browser tools are absent from the lane's tool list, say so.
+11. **Review lanes** (`taskKind: 'review'`, phase `review`, `document-review` or
+    `visual-review`): put `Reviewed-Run: <runId>` in the `task` as a given fact, where
+    `<runId>` is the exact `agentId` `ptah_agent_spawn` returned for the lane being reviewed —
+    never the review lane's own `agentId` from this spawn call (or that reviewed lane's kept
+    `ptah-run: runId=...` tag). Never construct or guess this value, and never substitute the
+    reviewer's own id: the parser refuses that as `self-review`, a silent false negative that
+    looks like a captured verdict's absence rather than a wiring mistake. Tell the lane to copy
+    it verbatim into its deliverable and reply, per the phase file's Return value contract — the
+    host's review capture refuses and counts a missing or wrong id rather than accept a guess.
+    When no id was kept for the reviewed lane, state that plainly in the `task` and omit the
+    fact; expect a counted refusal instead of a false verdict.
 
 Every lane receives `PTAH_LANE_POLICY`
 (`libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.utils.ts`) on that
@@ -227,10 +233,12 @@ For a non-limit failure, resume once when `ptah_agent_status` supplies a `CLI Se
 there is useful work to continue: spawn on the same lane with `resume_session_id` and a specific
 continuation task. Otherwise respawn once with a narrower, self-contained task; an ephemeral
 adapter needs the context restated. Name missing deliverables and missed items explicitly. After
-two non-limit failures on that lane, choose the next eligible lane, then a subagent with a
-`Subagent reason` if no lane is eligible. Report the fallback, cause, and reset time or
-`reset unknown` when a limit was involved. Never silently replace a user pin: disclose that its
-lane is unavailable and get direction before using another executor.
+two non-limit failures on that lane, use the card's next eligible fallback with a `pinReason`
+if it changes the route's lane, or re-route via `ptah_route_decide` / unpinned auto-ranking with
+phase context, then a subagent with a `Subagent reason` if no lane is
+eligible. Report the fallback, cause, and reset time or `reset unknown` when a limit was involved.
+Never silently replace a user pin: disclose that its lane is unavailable and get direction before
+using another executor.
 
 ## 6. Verify and revise
 
@@ -373,15 +381,22 @@ the parent.
   completion that arrived then is held, not lost. Every `ptah_session_*` result ends with those held
   completions under "Held while this session was not live". A child's `ptah_agent_report` while you
   are not live is refused and counted, not queued.
-- **Permissions.** There is no permission, path or parent argument. The child starts at your
-  session's autopilot level as it is at `ptah_session_start`. In full autopilot (YOLO) it runs
-  without prompts, except `AskUserQuestion`, which still routes to you (below). At any other
-  level, file edits inside the worktree and allowlisted Bash commands run without asking;
-  anything else waits in the child's tab for the user, then is denied (`ptah_session_status`
-  shows `awaiting-permission` with the denial time). Plan mode is not inherited: a planning
-  parent's child starts at Ask. A child CAN call `AskUserQuestion` and enter plan mode: the
-  question, or its plan's `ExitPlanMode` approval, is shown in *your* tab, named with the child,
-  and your answer there returns to the child. With you not live, `AskUserQuestion` is refused
+- **Permissions.** The child copies your level at startup. Later level changes and stored Always Allow
+  rules do not pass to it. A plan child is read-only and writes are denied immediately. A YOLO child
+  runs without permission prompts. At ask or auto-edit, worktree edits and allowlisted Bash commands
+  can run without approval. Only a fixed list of Ptah reads, reports, lane and task tools can do so,
+  and only while their `workingDirectory`, `taskFolder` or `worktreePath` stays inside the child's
+  worktree (an omitted `workingDirectory` or `worktreePath` waits for approval). Lane control tools (`ptah_agent_message`,
+  `ptah_agent_stop`, `ptah_agent_message_control`) wait for approval: give a lane a complete brief at
+  the start, read its result, and start a new lane or ask for approval to steer. A lane that a child
+  below YOLO starts gets no more Ptah tools than the child: a Claude lane at auto-edit follows the
+  child's table, and a lane of another CLI is refused. A child below YOLO can start and resume only Claude lanes. Any other lane type fails with code `limited-child-lane-refused`. A plan child keeps the handoff tools, which need an
+  existing absolute `handoffPath`.
+  Other Ptah tools, including `execute_code`, browser, harness and worktree tools, wait for approval
+  in the child's tab and are denied when the deny window expires. The child's `AskUserQuestion`
+  request appears in your tab, and your answer returns to the child. So does the `ExitPlanMode`
+  request of a child that is not in plan mode; a plan child cannot leave plan mode.
+  With you not live, `AskUserQuestion` is refused
   (the child decides itself and reports) while `ExitPlanMode` is allowed.
 - **Limits.** No live-child limit by default; `agentSessions.maxConcurrent` sets a host-wide limit. Depth 1 (a child cannot start sessions).
   An idle child still holds its slot until `ptah_session_stop`. A refusal is returned as text with a

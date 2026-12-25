@@ -15,6 +15,7 @@ import { DecisionGuard } from '../decision-model/decision-guard';
 import type { StructuredDecisionCompleter } from '../decision-model/structured-decision.port';
 import { DecisionModelFailureClassifier } from '../failure-class/decision-model-failure-classifier';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
+import { UserLanePinRegistry } from '../route/user-lane-pin.registry';
 import { RouteDecideService } from '../route-decide.service';
 import { registerLaneRoutingServices } from './register';
 import { LANE_ROUTING_TOKENS } from './tokens';
@@ -74,6 +75,9 @@ describe('registerLaneRoutingServices', () => {
     const config = child.resolve(LANE_ROUTING_TOKENS.DECISION_MODEL_CONFIG);
     const service = child.resolve(LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE);
 
+    const pins = child.resolve(LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY);
+    expect(pins).toBeInstanceOf(UserLanePinRegistry);
+    expect(child.resolve(LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY)).toBe(pins);
     expect(config).toBeInstanceOf(DecisionModelConfig);
     expect(config).toBe(
       child.resolve(LANE_ROUTING_TOKENS.DECISION_MODEL_CONFIG),

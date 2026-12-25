@@ -1,0 +1,24 @@
+:host {
+  display: block;
+  container-type: inline-size;
+}
+
+/* Options in a row so they compare in the first view: one column when narrow,
+   two from 480 px of width, up to three from 720 px. */
+.options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--np-space-item, 1rem);
+}
+
+@container (min-width: 480px) {
+  .options {
+    grid-template-columns: repeat(var(--cols-mid, 2), minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 720px) {
+  .options {
+    grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr));
+  }
+}

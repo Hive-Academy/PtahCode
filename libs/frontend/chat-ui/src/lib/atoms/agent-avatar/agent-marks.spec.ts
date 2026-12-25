@@ -67,6 +67,10 @@ describe('cliMarkFor with a provider id', () => {
     expect(cliMarkFor('ptah-cli')).toEqual(fallback);
   });
 
+  it('uses the Codex mark for the API lane', () => {
+    expect(cliMarkFor('codex-api')).toEqual(cliMarkFor('codex'));
+  });
+
   it('ignores the provider id for system CLI lanes', () => {
     expect(cliMarkFor('codex', 'anthropic-api')).toEqual({
       kind: 'provider',

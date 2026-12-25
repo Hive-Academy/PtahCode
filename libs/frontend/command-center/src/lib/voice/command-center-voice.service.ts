@@ -8,11 +8,16 @@ import {
   untracked,
 } from '@angular/core';
 import {
-  CommandCenterVoiceSessionService,
   TabManagerService,
+  VoiceOwnerService,
   type TerminalTurnPulse,
+  type VoiceReleaseReason,
 } from '@ptah-extension/chat-state';
-import { ChatStore } from '@ptah-extension/chat';
+import { ChatStore, CloudSpeechConsentService } from '@ptah-extension/chat';
+import {
+  needsFullApprovalCard,
+  needsFullApprovalText,
+} from '@ptah-extension/chat-ui';
 import { buildStatusContext } from '../model/status-context';
 import {
   computeAgesMs,
@@ -20,22 +25,30 @@ import {
   rootWorkState,
 } from '../model/work-projection';
 import { CommandCenterProjectionSource } from '../components/command-center-projection.source';
-import { ClaudeRpcService, injectWallClock } from '@ptah-extension/core';
-import { CommandCenterStore } from '../model/command-center.store';
-import { summarizeVoiceProviders } from '../model/voice-provider-summary';
-import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
-import type { DraftSource } from '../model/narration-draft';
 import {
-  CommandVoiceLoop,
+  AppStateManager,
+  ClaudeRpcService,
+  injectWallClock,
+} from '@ptah-extension/core';
+import { CommandCenterStore } from '../model/command-center.store';
+import {
+  type DraftSource,
+  replyExcerpt,
   type SubmitDraftResult,
-} from './command-voice-loop';
-import { replyExcerpt } from './spoken-text';
+  summarizeVoiceProviders,
+  type VoiceReplySource,
+  type SpeechScope,
+  scopeAnd,
+  voiceReplySource,
+  VoiceSessionLoop,
+} from '@ptah-extension/live-voice';
+import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
+import { commandCenterVoiceSurface } from './command-center-voice-surface';
 import {
   CommandCenterQuestionProvider,
   isIdleWithoutPendingRequest,
 } from '../components/command-center-question.provider';
 import { trackTurnStatus } from '../components/command-center-turn-status';
-import { commandCenterSpokenSource } from '../components/command-center-spoken-source';
 import { trackWorkspaceBinding } from '../components/command-center-workspace-binding';
 
 @Injectable({ providedIn: 'root' })
@@ -49,15 +62,21 @@ export class CommandCenterVoiceService {
     this.coordinator,
   );
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly appState = inject(AppStateManager, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
   private readonly chat = inject(ChatStore);
-  private readonly voiceSessions = inject(CommandCenterVoiceSessionService);
+  /** The question and the answers that live voice in chat uses. */
+  private readonly consent = inject(CloudSpeechConsentService);
+  private readonly voiceOwner = inject(VoiceOwnerService);
+  /** Set from the claim until this service gives the voice up or loses it. */
+  private ownerToken: string | null = null;
   private readonly questions = new CommandCenterQuestionProvider(
     this.store,
     this.chat,
     (prompt) => this.voice.onPendingPrompt(prompt),
   );
-  public readonly turnAbortable = computed(() => {
+  /** True while the marked tab's backend turn is streaming. */
+  private isTurnStreaming(): boolean {
     const tabId = this.store.markedTabId();
     return (
       !!tabId &&
@@ -65,7 +84,26 @@ export class CommandCenterVoiceService {
         .tabs()
         .some((tab) => tab.id === tabId && tab.status === 'streaming')
     );
-  });
+  }
+  /**
+   * True while the marked tab's backend turn is streaming. Drives the
+   * follow-up composer, the "Sent as a follow-up" toast, the orb's working
+   * state and the Close-session confirmation — every reader that means "a
+   * backend turn runs", not the wider Stop-work scope below.
+   */
+  public readonly turnAbortable = computed(() => this.isTurnStreaming());
+  /** Same signal, exposed under its own name for `trackTurnStatus`. */
+  public readonly turnStreaming = this.turnAbortable;
+  /**
+   * True while Stop work has something to stop: a streaming backend turn, or
+   * — idle at the backend — speech still queued, synthesizing or playing.
+   * Drives both the Stop control's visibility and its click guard from the
+   * one signal, so a shown Stop button is never a dead click. Not used by
+   * any other reader: those mean an actual backend turn (`turnAbortable`).
+   */
+  public readonly stopAvailable = computed(
+    () => this.isTurnStreaming() || this.voice.hasPendingSpeechWork,
+  );
   /** Last terminal pulse seen for the marked tab, so only new replies are captioned. */
   private replyCaptionMark: { tabId: string | null; seq: number } = {
     tabId: null,
@@ -82,6 +120,13 @@ export class CommandCenterVoiceService {
   private deliveredPulseSeq = 0;
   /** Tabs with a send RPC in flight, so a fast terminal pulse cannot steal the arm. */
   private readonly pendingSendTabs = new Set<string>();
+  /**
+   * A send started before any tab was marked, so its destination tab is
+   * still unknown. A single flag, not a set: relies on `sendCommand` callers
+   * single-flighting through `VoiceSessionLoop`'s own submit window, so at
+   * most one unbound send is ever in flight at a time.
+   */
+  private pendingUnboundSend = false;
   /** Bumped whenever a pending send settles, so a pulse deferred during it is re-evaluated even if the send never arms a turn. */
   private readonly pendingSendSettled = signal(0);
   private graceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -91,11 +136,8 @@ export class CommandCenterVoiceService {
   public readonly ordinaryChoices = this.questions.ordinaryChoices;
   public readonly permissionRequest = this.questions.permissionRequest;
   public readonly shownInput = this.questions.shownInput;
-  public readonly voice: CommandVoiceLoop = new CommandVoiceLoop(
-    this.store,
-    this.coordinator,
-    this.rpc,
-    {
+  public readonly voice: VoiceSessionLoop = new VoiceSessionLoop(
+    commandCenterVoiceSurface(this.store, this.coordinator, {
       submitDraft: (text, source) => this.submitDraft(text, source),
       onVoiceSend: (token, minPulseSeq) => {
         const tabId = this.store.markedTabId() ?? '';
@@ -113,8 +155,6 @@ export class CommandCenterVoiceService {
         this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
       },
       onCaptureOpened: (justActivated) => {
-        const tabId = this.store.markedTabId();
-        if (tabId) this.voiceSessions.activate(tabId);
         // Baselined synchronously, in the same call stack as activation, not
         // in a deferred effect: a zoneless host schedules the effect on a
         // later tick, and a reply that finishes in that gap must still
@@ -126,7 +166,26 @@ export class CommandCenterVoiceService {
         this.publishPresence();
       },
       onTurnsAbandoned: () => this.clearArmedTurns(),
-    },
+      // Before every microphone opening, so a provider that changed to a cloud
+      // one is asked about, and a refusal opens nothing.
+      beforeOpenCapture: async (scope) => {
+        // The question outlives a release of push-to-talk; the claim does not.
+        const question = this.generationScope(scope.session);
+        const capture = this.generationScope(scope);
+        return (
+          (await this.consent.allows(this.store.provider(), question)) &&
+          capture.valid() &&
+          this.claimVoice()
+        );
+      },
+      beforeSendClip: (scope) =>
+        this.consent.check(this.generationScope(scope)),
+      beforeSynthesis: (scope) =>
+        this.consent.checkSpeech(this.generationScope(scope)),
+      isStillOwner: () => this.ownsVoice(),
+      onStartAbandoned: () => this.abandonClaim(),
+    }),
+    this.rpc,
   );
 
   public readonly active = this.store.voiceActive;
@@ -178,14 +237,10 @@ export class CommandCenterVoiceService {
   private ending: Promise<void> | null = null;
 
   public constructor() {
-    const unregister = this.voiceSessions.registerControls({
-      stop: () => void this.endVoice(),
-      toggleMute: () => this.voice.toggleOutputMute(),
-    });
     const unsubscribe = this.tabs.onTabClosed(({ tabId }) => {
-      if (tabId === this.store.markedTabId()) void this.endVoice();
+      if (tabId === this.store.markedTabId()) void this.endVoice('tab-closed');
     });
-    const onHide = () => void this.endVoice();
+    const onHide = () => void this.endVoice('page-hide');
     if (typeof window !== 'undefined')
       window.addEventListener('pagehide', onHide);
     this.destroyRef.onDestroy(() => {
@@ -193,7 +248,23 @@ export class CommandCenterVoiceService {
         window.removeEventListener('pagehide', onHide);
       unsubscribe();
       void this.endVoice();
-      unregister();
+    });
+
+    // Follows the saved endpoint and send-wait settings, so a change applies to
+    // the next pause with no restart, even while the Command Center page is
+    // closed (this service is root-scoped and outlives the page). The applied
+    // endpoint is capped at the selected send wait, so an endpoint saved before
+    // this setting existed (up to the old 2500 ms maximum) cannot push the real
+    // total wait past the number the settings UI shows.
+    effect(() => {
+      const sendWaitMs = this.appState?.commandCenterSendWaitMs();
+      const rawEndpointMs = this.appState?.commandCenterEndpointMs();
+      if (sendWaitMs === undefined || rawEndpointMs === undefined) return;
+      const endpointMs = Math.min(rawEndpointMs, sendWaitMs);
+      untracked(() => {
+        this.voice.setEndpointMs(endpointMs);
+        this.voice.setContinueWindowMs(Math.max(0, sendWaitMs - endpointMs));
+      });
     });
 
     let previousWorkspace = this.tabs.activeWorkspacePath;
@@ -208,10 +279,12 @@ export class CommandCenterVoiceService {
         previousWorkspace !== null && workspace !== previousWorkspace;
       previousWorkspace = workspace;
       // A fresh tab gains its first session id on send. Only a bound id can change.
-      const rebound = previousSessionId && previousSessionId !== sessionId && this.active();
+      const rebound =
+        previousSessionId && previousSessionId !== sessionId && this.active();
       if (
         switchedWorkspace ||
-        (this.previousMarkedTabId && (tabId !== this.previousMarkedTabId || rebound))
+        (this.previousMarkedTabId &&
+          (tabId !== this.previousMarkedTabId || rebound))
       ) {
         this.deliveredPulseSeq = 0;
         untracked(() => void this.endVoice());
@@ -221,7 +294,12 @@ export class CommandCenterVoiceService {
     });
     effect(() => {
       const tabId = this.active() ? this.store.markedTabId() : null;
-      untracked(() => this.holdTab(tabId));
+      untracked(() => {
+        this.holdTab(tabId);
+        // Push-to-talk can claim before a tab is bound.
+        if (tabId && this.ownerToken)
+          this.voiceOwner.rebind(this.ownerToken, tabId);
+      });
     });
     effect(() => this.publishPresence());
     this.coordinator.setStatusContextProvider(() => {
@@ -234,7 +312,7 @@ export class CommandCenterVoiceService {
       if (!rootId) return;
       this.store.setProjection(rootId, projection.nodes, projection.edges);
     });
-    trackTurnStatus(this.tabs, this.store, this.turnAbortable);
+    trackTurnStatus(this.tabs, this.store, this.turnStreaming);
     effect(() => {
       const tabId = this.store.markedTabId();
       const pulse = tabId
@@ -268,8 +346,12 @@ export class CommandCenterVoiceService {
         // second, now-stale turn once that send finally calls armTypedTurn.
         // Leave it unconsumed; sendCommand's own arm will claim it once the
         // pending send settles (or voice deactivation marks it seen instead).
-        if (this.pendingSendTabs.has(tabId)) return;
-        this.voice.armTypedTurn(this.deliveredPulseSeq);
+        // A send that started before any tab was marked (push-to-talk ahead
+        // of binding) has no tabId to track yet, so it fences every tab.
+        if (this.pendingSendTabs.has(tabId) || this.pendingUnboundSend) return;
+        // Ruled out above: never a pending user send, so this reply must
+        // never cancel or drop whatever the user is already hearing.
+        this.voice.armTypedTurn(this.deliveredPulseSeq, { origin: 'backend' });
         armed = this.armedTurns[0];
         if (!armed || armed.tabId !== tabId) return;
       }
@@ -280,7 +362,16 @@ export class CommandCenterVoiceService {
       this.armedTurns.shift();
       this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
       if (candidate.classification === 'success') {
-        this.voice.onTurnBoundary(this.replySource(candidate), turnToken);
+        const source = this.replySource(candidate);
+        // A cut recap is unreadable aloud (mid-sentence or mid-word): caption
+        // it instead of speaking it. Otherwise this pulse would go unspoken
+        // for an unrelated reason (voice off, muted, no synthesis), and
+        // captionUnspokenReply already captions it without this detour.
+        const excerpt = source.truncated ? replyExcerpt(source.text) : '';
+        if (source.truncated && excerpt && this.voice.speaksReplies) {
+          this.voice.showReplyCaption(excerpt);
+          this.voice.onTurnBoundary(source.text, turnToken, false);
+        } else this.voice.onTurnBoundary(source.text, turnToken);
       } else
         this.voice.abandonTurn(
           turnToken,
@@ -348,15 +439,58 @@ export class CommandCenterVoiceService {
     });
   }
 
+  private generationScope(scope: SpeechScope): SpeechScope {
+    const generation = this.voiceGeneration;
+    return scopeAnd(scope, () => generation === this.voiceGeneration);
+  }
+
+  private ownsVoice(): boolean {
+    return this.ownerToken !== null && this.voiceOwner.isOwner(this.ownerToken);
+  }
+
+  /** Takes the app-wide voice before the microphone opens; a chat session that has it ends first. */
+  private async claimVoice(): Promise<boolean> {
+    if (this.ownsVoice()) return true;
+    const generation = this.voiceGeneration;
+    const claim = await this.voiceOwner.claim(
+      'command-center',
+      this.store.markedTabId() ?? '',
+      {
+        toggleMute: () => this.voice.toggleOutputMute(),
+        // Without a token there is no session to end, only a claim that was given up.
+        release: (reason) =>
+          this.ownerToken ? this.teardown(reason) : Promise.resolve(),
+      },
+    );
+    if (!claim.ok) return false;
+    this.ownerToken = claim.token;
+    if (generation === this.voiceGeneration) return true;
+    // Voice was ended while the claim waited.
+    this.abandonClaim();
+    return false;
+  }
+
+  /** Gives up a claim that never became a voice session. */
+  private abandonClaim(): void {
+    const token = this.ownerToken;
+    this.ownerToken = null;
+    if (token) void this.voiceOwner.release(token, 'error');
+  }
+
   private publishPresence(): void {
-    if (!this.active()) {
-      this.voiceSessions.publishPresence(null);
+    const active = this.active();
+    const token = this.ownerToken;
+    if (!token) return;
+    if (!active) {
+      this.voiceOwner.publishPresence(token, null);
       return;
     }
     const state = this.store.voiceState();
-    this.voiceSessions.publishPresence({
-      state: state === 'listening' || state === 'speaking' || state === 'thinking'
-        ? state : 'idle',
+    this.voiceOwner.publishPresence(token, {
+      state:
+        state === 'listening' || state === 'speaking' || state === 'thinking'
+          ? state
+          : 'idle',
       micOpen: this.store.captureOpen(),
       muted: this.store.muted(),
     });
@@ -384,8 +518,8 @@ export class CommandCenterVoiceService {
       this.active() &&
       marked &&
       this.store.workspace() === this.tabs.activeWorkspacePath
-      ? marked
-      : await this.workspaceBinding.open();
+        ? marked
+        : await this.workspaceBinding.open();
     try {
       const response = await this.rpc.call(
         'voice:getProviderConfig',
@@ -394,7 +528,8 @@ export class CommandCenterVoiceService {
       );
       if (response.success && response.data?.ok)
         this.store.setProvider(summarizeVoiceProviders(response.data.config));
-      else if (!this.active()) this.store.setProvider(summarizeVoiceProviders(null));
+      else if (!this.active())
+        this.store.setProvider(summarizeVoiceProviders(null));
     } catch {
       // degradation-audit: reported — retain confirmed readiness during an active session.
       if (!this.active()) this.store.setProvider(summarizeVoiceProviders(null));
@@ -419,6 +554,10 @@ export class CommandCenterVoiceService {
     this.voice.abandonAllTurns();
     this.clearArmedTurns();
     this.voice.silenceSpeech();
+    // A Stop with nothing streaming (only local speech/synthesis pending)
+    // has nothing for the backend to abort: skip chat:abort so a successful
+    // local stop is never reported as a failure (gap c).
+    if (!this.isTurnStreaming()) return true;
     return this.coordinator.stop();
   }
   /**
@@ -444,7 +583,9 @@ export class CommandCenterVoiceService {
     if (pending?.kind === 'approval')
       return this.refuseDraft(
         'approval',
-        'Approve or deny the request on the page. Your draft is kept.',
+        'requiresChatReview' in pending && pending.requiresChatReview
+          ? 'Review the full tool inputs in chat to approve, or deny on the page. Your draft is kept.'
+          : 'Approve or deny the request on the page. Your draft is kept.',
       );
     const followUp = this.turnAbortable();
     let sent: boolean;
@@ -489,11 +630,15 @@ export class CommandCenterVoiceService {
     });
     return true;
   }
+  /** Click/keyboard responses from the pending card; voice drafts use submitDraft. */
   public answerPermission(id: string, answer: string): boolean {
     const request = this.permissionRequest();
     if (
       !request ||
       request.id !== id ||
+      (answer === 'Approve' &&
+        needsFullApprovalCard(request) &&
+        !needsFullApprovalText(request.toolName)) ||
       (answer !== 'Approve' && answer !== 'Deny')
     )
       return false;
@@ -511,49 +656,66 @@ export class CommandCenterVoiceService {
     const generation = this.voiceGeneration;
     const workspace = this.tabs.activeWorkspacePath;
     const sessionId = this.store.sessionId();
-    const minPulseSeq = this.currentPulseSeq();
+    // No tab is marked yet (push-to-talk ahead of binding): the fence cannot
+    // be read now, since it would read as 0 and let a tab's pre-existing
+    // history pass as new once binding lands. Leave it undefined so the arm
+    // falls back to that tab's real last pulse once it is known.
+    const minPulseSeq = tabId ? this.currentPulseSeq() : undefined;
     if (tabId) this.pendingSendTabs.add(tabId);
+    else this.pendingUnboundSend = true;
     let sent: boolean;
     try {
       sent = await this.coordinator.send(content);
     } finally {
-      if (tabId) {
-        this.pendingSendTabs.delete(tabId);
-        this.pendingSendSettled.update((version) => version + 1);
-      }
+      if (tabId) this.pendingSendTabs.delete(tabId);
+      else this.pendingUnboundSend = false;
+      this.pendingSendSettled.update((version) => version + 1);
     }
+    const boundTabId = this.store.markedTabId();
     if (
       sent &&
       generation === this.voiceGeneration &&
-      tabId === this.store.markedTabId() &&
+      (tabId ? tabId === boundTabId : boundTabId !== null) &&
       workspace === this.tabs.activeWorkspacePath &&
       (!sessionId || sessionId === this.store.sessionId())
     )
-      this.voice.armTypedTurn(minPulseSeq);
+      this.voice.armTypedTurn(minPulseSeq, { origin: 'user' });
     return sent;
   }
-  public getLatencyMarks(): ReturnType<CommandVoiceLoop['getLatencyMarks']> {
+  public getLatencyMarks(): ReturnType<VoiceSessionLoop['getLatencyMarks']> {
     return this.voice.getLatencyMarks();
   }
 
-  public endVoice(): Promise<void> {
+  public endVoice(reason: VoiceReleaseReason = 'user'): Promise<void> {
+    const token = this.ownerToken;
+    return token && this.voiceOwner.isOwner(token)
+      ? this.voiceOwner.release(token, reason)
+      : this.teardown(reason);
+  }
+
+  /** The owner's release: everything up to the first await runs before the next owner can start. */
+  private teardown(reason: VoiceReleaseReason): Promise<void> {
+    this.ownerToken = null;
     this.voiceGeneration++;
     if (this.ending && !this.active()) {
       this.voice.cancelPendingStart();
       return this.ending;
     }
-    const tabId = this.previousMarkedTabId ?? this.store.markedTabId();
-    if (tabId) this.voiceSessions.deactivate(tabId);
     this.clearArmedTurns();
-    const ending = this.voice.exit().catch(() => {
-      // degradation-audit: reported — capture shutdown failure is surfaced in the dock.
-      this.store.setToast({ message: 'Could not stop voice capture.', tone: 'error' });
-    }).finally(() => {
-      if (this.ending === ending) this.ending = null;
-    });
+    const ending = this.voice
+      .exit({ keepDraft: reason === 'preempted' })
+      .catch(() => {
+        // degradation-audit: reported — capture shutdown failure is surfaced in the dock.
+        this.store.setToast({
+          message: 'Could not stop voice capture.',
+          tone: 'error',
+        });
+      })
+      .finally(() => {
+        if (this.ending === ending) this.ending = null;
+      });
     this.ending = ending;
     this.holdTab(null);
-    this.voiceSessions.publishPresence(null);
     return this.ending;
   }
 
@@ -574,14 +736,15 @@ export class CommandCenterVoiceService {
   /** Marks the marked tab's current pulse as already seen, so activating voice does not retroactively speak a reply that finished before it. */
   private baselinePulseSeq(): void {
     const currentSeq = this.currentPulseSeq();
-    if (currentSeq > this.deliveredPulseSeq) this.deliveredPulseSeq = currentSeq;
+    if (currentSeq > this.deliveredPulseSeq)
+      this.deliveredPulseSeq = currentSeq;
   }
 
-  private replySource(pulse: TerminalTurnPulse): string {
+  private replySource(pulse: TerminalTurnPulse): VoiceReplySource {
     const tab = untracked(
       () => this.tabs.findTabByIdAcrossWorkspaces(pulse.tabId)?.tab,
     );
-    return commandCenterSpokenSource(pulse, tab);
+    return voiceReplySource(pulse, tab);
   }
 
   /**
@@ -601,7 +764,7 @@ export class CommandCenterVoiceService {
     if (!pulse || seq <= this.replyCaptionMark.seq) return;
     this.replyCaptionMark = { tabId, seq };
     if (pulse.classification !== 'success' || this.voice.speaksReplies) return;
-    const excerpt = replyExcerpt(this.replySource(pulse));
+    const excerpt = replyExcerpt(this.replySource(pulse).text);
     if (excerpt) this.voice.showReplyCaption(excerpt);
   }
 

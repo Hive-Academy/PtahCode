@@ -1,10 +1,16 @@
 import {
+  authenticateWithoutRegistry,
   extractAuthToken,
   isAllowedHost,
   isJsonContentType,
   isRejectedOrigin,
+  resetMcpGateRegistryLog,
   splitCredential,
 } from './mcp-http-gate';
+import {
+  MCP_AUTH_REQUIRED_CODE,
+  MCP_AUTH_REQUIRED_MESSAGE,
+} from '../mcp-core/mcp-caller-auth.types';
 
 const TOKEN = 'a'.repeat(43);
 const OTHER = 'b'.repeat(43);
@@ -66,5 +72,48 @@ describe('mcp http gate', () => {
     expect(
       extractAuthToken(`/auth/${TOKEN}/x /auth/${OTHER}/y`),
     ).toBeUndefined();
+  });
+
+  // TASK_2026_2498: with a token required, a server started without a registry
+  // refuses every request. That is the one availability risk of the change, so
+  // the refusal names its cause once, and not once per request.
+  describe('authenticateWithoutRegistry', () => {
+    beforeEach(() => resetMcpGateRegistryLog());
+
+    const failure = {
+      ok: false,
+      failure: {
+        httpStatus: 401,
+        jsonRpcCode: MCP_AUTH_REQUIRED_CODE,
+        message: MCP_AUTH_REQUIRED_MESSAGE,
+      },
+    };
+
+    it('refuses a tokened and an untokened request alike', () => {
+      expect(authenticateWithoutRegistry({ token: TOKEN })).toEqual(failure);
+      expect(authenticateWithoutRegistry({ agentId: 'lane-a' })).toEqual(
+        failure,
+      );
+    });
+
+    it('logs the missing registry once, naming the cause', () => {
+      const error = jest.fn();
+      authenticateWithoutRegistry({ agentId: 'lane-a' }, { error });
+      authenticateWithoutRegistry({ token: TOKEN }, { error });
+      authenticateWithoutRegistry({}, { error });
+      expect(error).toHaveBeenCalledTimes(1);
+      const [message, context] = error.mock.calls[0] ?? [];
+      expect(message).toContain('no caller token registry');
+      expect(message).toContain('dependency-injection failure');
+      expect(context).toEqual({ tokenPresented: false });
+      // The token itself is never logged.
+      expect(JSON.stringify(error.mock.calls)).not.toContain(TOKEN);
+    });
+
+    it('refuses with no logger at all', () => {
+      expect(authenticateWithoutRegistry({ agentId: 'lane-a' })).toEqual(
+        failure,
+      );
+    });
   });
 });

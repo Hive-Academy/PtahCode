@@ -19,6 +19,8 @@ import {
 import { readDevOverrides, type DevOverrides } from './dev-overrides';
 import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 import { TOKENS } from '@ptah-extension/vscode-core';
+import { KNOWLEDGE_CONTRACT_TOKENS } from '@ptah-extension/knowledge-contracts';
+import { KnowledgePromptInjector } from '../helpers/knowledge-prompt-injector';
 import {
   PLATFORM_TOKENS,
   type IMcpGateway,
@@ -82,6 +84,7 @@ import { SessionStatsReaderService } from '../session-stats';
 import { SessionStatsOwnerService } from '../session-stats/session-stats-owner.service';
 import { SdkPermissionHandler } from '../sdk-permission-handler';
 import { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
+import { isLimitedChildPolicy } from '../permission/sdk-permission-mode';
 import { SessionToolDispositionRegistry } from '../helpers/session-tool-disposition.port';
 import { HostAttentionCoordinator } from '../permission/host-attention-coordinator';
 import { SdkMessageTransformer } from '../sdk-message-transformer';
@@ -667,6 +670,28 @@ export function registerSdkServices(
     ),
   });
 
+  /*
+   * The knowledge prompt injector (TASK_2026_2577_b7a3, U9 path 1).
+   *
+   * A factory that can decline. Both consumers inject this token with
+   * `isOptional: true`, and "absent is the normal state on a host with
+   * knowledge off" — so when no host bound the knowledge ports, this returns
+   * `undefined` rather than resolving an injector whose own dependencies
+   * would throw. A host that wants knowledge calls `registerKnowledgeAbsent`
+   * (and then `registerKnowledgeServices`) from `knowledge-ingestion` first,
+   * and the injector then resolves normally.
+   *
+   * The search port is the probe because it is the one the injector cannot do
+   * anything without.
+   */
+  container.register(SDK_TOKENS.SDK_KNOWLEDGE_PROMPT_INJECTOR, {
+    useFactory: instanceCachingFactory((c) =>
+      c.isRegistered(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_SEARCH, true)
+        ? c.resolve(KnowledgePromptInjector)
+        : undefined,
+    ),
+  });
+
   // A factory rather than `useClass`: `SDK_CODE_OUTLINER` is optional and is
   // bound by the hosts, not here. It is looked up when the capper is first
   // resolved; when no host bound it, the capper gets none and Read reduction
@@ -1215,7 +1240,29 @@ export function registerCodexChatServices(
       const ports = c.resolve<LegacySessionControlPorts | null>(
         SDK_TOKENS.LEGACY_SESSION_CONTROL_PORTS,
       );
-      return ports ? createLegacySessionControls(ports) : null;
+      const policies = c.isRegistered(
+        SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+        true,
+      )
+        ? c.resolve<UnattendedSessionPolicyRegistry>(
+            SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+          )
+        : undefined;
+      return ports
+        ? createLegacySessionControls(
+            ports,
+            (sessionId, tabId) =>
+              isLimitedChildPolicy(policies?.get(sessionId)) ||
+              isLimitedChildPolicy(policies?.get(tabId)),
+            // Resolved on use: these controls must not construct the adapter.
+            (sessionId, level) =>
+              c
+                .resolve<SdkAgentAdapter>(SDK_TOKENS.SDK_AGENT_ADAPTER)
+                .recordUserPermissionLevel(sessionId, level),
+            (sessionId, level, source) =>
+              policies?.notifyLevelChange(sessionId, level, source),
+          )
+        : null;
     }),
   });
   container.register(SDK_TOKENS.SESSION_RUNTIME_ROUTER, {
@@ -1352,15 +1399,41 @@ export function registerCodexChatServices(
           SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP,
         );
       if (!identities) return null;
+      const permissionHandler = c.isRegistered(
+        SDK_TOKENS.SDK_PERMISSION_HANDLER,
+        true,
+      )
+        ? c.resolve<SdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER)
+        : undefined;
       return new CodexChatAdapter(
         {
           ...ports,
+          ...(ports.holdPageQuestions
+            ? {}
+            : typeof permissionHandler?.holdPageQuestions === 'function'
+              ? {
+                  holdPageQuestions: (tabId: string) =>
+                    permissionHandler.holdPageQuestions(tabId),
+                }
+              : {}),
           logger: c.resolve<Logger>(TOKENS.LOGGER),
           approvals: c.resolve<SessionApprovalRouter>(
             SDK_TOKENS.SESSION_APPROVAL_ROUTER,
           ),
           metadata: {
             ...createCodexChatMetadataPort(identities),
+            // The host port stores the page-question mode with the session row.
+            ...(ports.metadata.readQuestionCards
+              ? { readQuestionCards: ports.metadata.readQuestionCards }
+              : {}),
+            // One queued write stores the identity, the title and the mode.
+            save: (sessionId, identity, title, questionCards) =>
+              createCodexChatMetadataPort(identities).save(
+                sessionId,
+                identity,
+                title,
+                questionCards,
+              ),
             readUsage: ports.metadata.readUsage,
             persistUsage: ports.metadata.persistUsage,
             persistDuration: ports.metadata.persistDuration,

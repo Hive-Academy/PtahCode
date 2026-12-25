@@ -1,3 +1,4 @@
+import { capFinalizedTree } from '@ptah-extension/chat-streaming';
 import type {
   ExecutionChatMessage,
   ExecutionNode,
@@ -21,8 +22,15 @@ function patchNode(node: ExecutionNode, event: ToolResultEvent): ExecutionNode {
       node.isError !== event.isError ||
       node.isPermissionRequest !== event.isPermissionRequest
     ) {
+      // A replacement output has never been capped. Preserve the input's
+      // notice so the tree pass cannot fold an already folded input again.
+      const prior = node.retention;
+      const retention = prior?.capped.includes('toolInput')
+        ? { ...prior, capped: ['toolInput'] as const }
+        : undefined;
       return {
         ...node,
+        retention,
         children,
         status: 'complete',
         toolOutput: event.output,
@@ -48,7 +56,7 @@ export function patchHistoryToolResult(
     const tree = patchNode(message.streamingState, event);
     if (tree === message.streamingState) return;
     result ??= [...messages];
-    result[index] = { ...message, streamingState: tree };
+    result[index] = { ...message, streamingState: capFinalizedTree(tree) };
   });
   return result ?? messages;
 }

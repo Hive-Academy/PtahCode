@@ -5,10 +5,15 @@ import {
   type IEmbedder,
 } from '@ptah-extension/persistence-sqlite';
 import { type EmbedderDownloadPhase } from '@ptah-extension/memory-contracts';
+import {
+  projectEmbedderStatus,
+  type EmbedderStatusWire,
+  type ReembedProgressWire,
+} from '@ptah-extension/shared';
 import { MEMORY_TOKENS } from '../di/tokens';
 import { MemoryCuratorService } from '../memory-curator.service';
 import {
-  EmbedderWorkerClient,
+  type PipelineProgressListener,
   type Disposable,
   type PipelineProgressInfo,
 } from './embedder-worker-client';
@@ -18,11 +23,19 @@ export interface EmbedderStatusError {
   readonly code?: string;
 }
 
-export interface EmbedderStatusSnapshot {
-  readonly ready: boolean;
-  readonly downloading: boolean;
-  readonly progress?: number;
-  readonly error?: EmbedderStatusError;
+export type EmbedderStatusSnapshot = EmbedderStatusWire;
+
+export interface ReembedProgressSource {
+  snapshot(): ReembedProgressWire | undefined;
+  on(
+    event: 'change',
+    listener: (snapshot: ReembedProgressWire) => void,
+  ): Disposable;
+  retry(): Promise<void>;
+}
+
+interface PipelineSource {
+  onPipelineProgress(listener: PipelineProgressListener): Disposable;
 }
 
 export interface EmbedderStatusChangeListener {
@@ -39,6 +52,14 @@ export class EmbedderStatusService {
   private lastError: EmbedderStatusError | undefined;
   private inFlight: Promise<void> | null = null;
   private lastRingEmitAt = 0;
+  private downloadTarget?: PipelineProgressInfo['target'];
+  private readonly completed = new Set<
+    NonNullable<PipelineProgressInfo['target']>
+  >();
+  private reembed?: ReembedProgressWire;
+  private readonly jobSubscription?: Disposable;
+  private lastChangeAt = 0;
+  private pending?: ReturnType<typeof setTimeout>;
   private progressSubscription: Disposable | null = null;
   private readonly listeners = new Set<EmbedderStatusChangeListener>();
 
@@ -47,22 +68,63 @@ export class EmbedderStatusService {
     @inject(PERSISTENCE_TOKENS.EMBEDDER) private readonly embedder: IEmbedder,
     @inject(MEMORY_TOKENS.MEMORY_CURATOR)
     private readonly curator: MemoryCuratorService,
+    @inject(MEMORY_TOKENS.REEMBED_COORDINATOR, { isOptional: true })
+    private readonly coordinator?: ReembedProgressSource,
   ) {
     this.attachProgressSource();
+    if (coordinator) {
+      this.jobSubscription = coordinator.on('change', (job) =>
+        this.updateJob(job),
+      );
+      const current = coordinator.snapshot();
+      if (current) this.updateJob(current);
+    }
+  }
+
+  dispose(): void {
+    this.progressSubscription?.dispose();
+    this.jobSubscription?.dispose();
+    clearTimeout(this.pending);
+    this.listeners.clear();
+  }
+
+  async retry(): Promise<void> {
+    if (this.coordinator && this.reembed?.stage === 'failed') {
+      return this.coordinator.retry();
+    }
+    return this.ensureReady();
+  }
+
+  private updateJob(job: ReembedProgressWire): void {
+    const previous = this.reembed;
+    if (
+      previous &&
+      (job.generation < previous.generation ||
+        (job.generation === previous.generation &&
+          (previous.stage === 'ready' || job.sequence <= previous.sequence)))
+    )
+      return;
+    const safe = projectEmbedderStatus({
+      ready: this.ready,
+      downloading: this.downloading,
+      reembed: job,
+    }).reembed;
+    if (!safe) return;
+    this.reembed = safe;
+    this.notifyChange(
+      previous?.stage === job.stage && previous.generation === job.generation,
+    );
   }
 
   getStatus(): EmbedderStatusSnapshot {
-    const snapshot: EmbedderStatusSnapshot = {
+    return projectEmbedderStatus({
       ready: this.ready,
       downloading: this.downloading,
-    };
-    if (this.progress !== undefined) {
-      return { ...snapshot, progress: this.progress, error: this.lastError };
-    }
-    if (this.lastError) {
-      return { ...snapshot, error: this.lastError };
-    }
-    return snapshot;
+      downloadTarget: this.downloadTarget,
+      progress: this.progress,
+      error: this.lastError,
+      reembed: this.reembed,
+    });
   }
 
   on(event: 'change', listener: EmbedderStatusChangeListener): Disposable {
@@ -80,7 +142,7 @@ export class EmbedderStatusService {
   }
 
   async ensureReady(): Promise<void> {
-    if (this.ready) return;
+    if (this.ready && !this.lastError) return;
     if (this.inFlight) return this.inFlight;
 
     this.inFlight = this.runWarmup();
@@ -92,14 +154,20 @@ export class EmbedderStatusService {
   }
 
   recordError(error: EmbedderStatusError): void {
-    this.lastError = error;
+    this.lastError = projectEmbedderStatus({
+      ready: this.ready,
+      downloading: false,
+      error,
+    }).error;
+    this.downloadTarget = undefined;
     this.downloading = false;
     this.progress = undefined;
-    this.emitRing('failed', undefined, error.message);
+    this.emitRing('failed', undefined, this.lastError?.message);
     this.notifyChange();
   }
 
   private async runWarmup(): Promise<void> {
+    this.completed.clear();
     this.downloading = true;
     this.progress = 0;
     this.lastError = undefined;
@@ -111,6 +179,8 @@ export class EmbedderStatusService {
       if (typeof this.embedder.warmup === 'function') {
         await this.embedder.warmup();
       }
+      this.downloadTarget = undefined;
+      this.completed.add('embedder');
       this.ready = true;
       this.downloading = false;
       this.progress = 1;
@@ -118,68 +188,72 @@ export class EmbedderStatusService {
       this.notifyChange();
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      let code: string | undefined;
-      if (error instanceof Error) {
-        const candidate = (error as unknown as { code?: unknown }).code;
-        if (typeof candidate === 'string') {
-          code = candidate;
-        }
-      }
-      this.lastError = code ? { message, code } : { message };
-      this.downloading = false;
-      this.progress = undefined;
-      this.emitRing('failed', undefined, message);
-      this.notifyChange();
+      const code =
+        error instanceof Error && 'code' in error ? error.code : undefined;
+      this.recordError(
+        typeof code === 'string' ? { message, code } : { message },
+      );
       throw error instanceof Error ? error : new Error(message);
     }
   }
 
   private attachProgressSource(): void {
-    if (this.progressSubscription) return;
-    if (!(this.embedder instanceof EmbedderWorkerClient)) {
-      this.logger.debug(
-        '[memory-curator] EmbedderStatusService: embedder does not expose progress source — skipping subscription',
-      );
-      return;
-    }
-    this.progressSubscription = this.embedder.onPipelineProgress((info) => {
-      this.handlePipelineProgress(info);
-    });
+    const source: IEmbedder & Partial<PipelineSource> = this.embedder;
+    this.progressSubscription =
+      source.onPipelineProgress?.((info) => {
+        this.handlePipelineProgress(info);
+      }) ?? null;
   }
 
   private handlePipelineProgress(info: PipelineProgressInfo): void {
-    if (info.status === 'initiate' || info.status === 'download') {
-      if (!this.downloading) {
-        this.downloading = true;
-        this.progress = 0;
-        this.emitRing('starting', 0);
-        this.notifyChange();
+    const target = info.target ?? 'embedder';
+    if (info.status === 'done') return;
+    if (info.status === 'failed') {
+      this.completed.add(target);
+      if (target === 'embedder') {
+        this.ready = false;
+        this.lastError = { message: 'The model could not load.' };
       }
-      return;
-    }
-
-    if (info.status === 'progress') {
-      const ratio = this.deriveProgressRatio(info);
-      this.downloading = true;
-      this.progress = ratio;
-      this.maybeEmitRingProgress(ratio);
+      if (this.downloadTarget === target) {
+        this.downloadTarget = undefined;
+        this.downloading = false;
+        this.progress = undefined;
+      }
+      this.emitRing('failed');
       this.notifyChange();
       return;
     }
-
-    if (info.status === 'done') {
-      return;
-    }
-
     if (info.status === 'ready') {
-      this.ready = true;
-      this.downloading = false;
-      this.progress = 1;
-      this.lastError = undefined;
+      this.completed.add(target);
+      if (target === 'embedder') {
+        this.ready = true;
+        this.lastError = undefined;
+      }
+      if (!this.downloadTarget || this.downloadTarget === target) {
+        this.downloadTarget = undefined;
+        this.downloading = false;
+        this.progress = 1;
+      }
       this.lastRingEmitAt = 0;
       this.emitRing('ready', 1);
       this.notifyChange();
+      return;
     }
+
+    if (info.status === 'progress' && this.completed.has(target)) return;
+    const starting = !this.downloading || this.downloadTarget !== target;
+    if (starting) {
+      this.completed.delete(target);
+      this.downloadTarget = target;
+      this.downloading = true;
+      this.progress = 0;
+      this.emitRing('starting', 0);
+    }
+    if (info.status === 'progress') {
+      this.progress = this.deriveProgressRatio(info);
+      this.maybeEmitRingProgress(this.progress);
+    }
+    if (starting || info.status === 'progress') this.notifyChange(!starting);
   }
 
   private deriveProgressRatio(info: PipelineProgressInfo): number {
@@ -227,7 +301,15 @@ export class EmbedderStatusService {
     }
   }
 
-  private notifyChange(): void {
+  private notifyChange(intermediate = false): void {
+    const remaining = 250 - (Date.now() - this.lastChangeAt);
+    if (intermediate && remaining > 0) {
+      this.pending ??= setTimeout(() => this.notifyChange(), remaining);
+      return;
+    }
+    clearTimeout(this.pending);
+    this.pending = undefined;
+    this.lastChangeAt = Date.now();
     const snapshot = this.getStatus();
     for (const listener of this.listeners) {
       try {

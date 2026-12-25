@@ -36,6 +36,7 @@ import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
 import { ClockService } from '@ptah-extension/core';
 import { CanvasStore, RETAINED_WORKSPACE_CAP } from './canvas.store';
 import { CanvasLayoutPersistenceService } from './canvas-layout-persistence.service';
+import { CanvasRunningCapService } from './canvas-running-cap.service';
 import { DEFAULT_BOARD_STATE } from './canvas-board-mode';
 import type { CanvasLayoutLoadResult } from './canvas-layout-persistence.service';
 import type { TileIntent } from './canvas-layout-intent';
@@ -76,6 +77,9 @@ describe('CanvasStore', () => {
   let activeWorkspacePath: ReturnType<typeof signal<string | null>>;
   let clockNow: ReturnType<typeof signal<number>>;
   let clockHolders: number;
+  let runningLimit: ReturnType<typeof signal<number>>;
+  let limitSettled: ReturnType<typeof signal<boolean>>;
+  let graceElapsed: ReturnType<typeof signal<boolean>>;
 
   beforeEach(() => {
     getWorkspaceTabs = jest.fn(() => []);
@@ -85,6 +89,9 @@ describe('CanvasStore', () => {
     subagents = signal(new Map());
     clockNow = signal(1_000);
     clockHolders = 0;
+    runningLimit = signal(15);
+    limitSettled = signal(true);
+    graceElapsed = signal(false);
     persistence = {
       load: jest.fn((_path: string) => ({
         tiles: null,
@@ -110,6 +117,16 @@ describe('CanvasStore', () => {
                 clockHolders--;
               };
             },
+          },
+        },
+        {
+          provide: CanvasRunningCapService,
+          useValue: {
+            limit: runningLimit,
+            settled: limitSettled,
+            graceElapsed,
+            refresh: jest.fn(),
+            refreshOnActivation: jest.fn(),
           },
         },
         { provide: AgentMonitorStore, useValue: { agents, subagents } },
@@ -164,6 +181,7 @@ describe('CanvasStore', () => {
   });
 
   it('counts only active tile sessions and reopens a slot when one finishes', () => {
+    runningLimit.set(9);
     const ids = Array.from({ length: 10 }, (_, i) => `tab-${i}`);
     hydrate('/ws/a', ids);
     tabs.set(
@@ -203,6 +221,7 @@ describe('CanvasStore', () => {
   });
 
   it('counts running tiles across all workspaces, reading hidden tabs from the partition', () => {
+    runningLimit.set(9);
     const streaming = (ids: readonly string[]) =>
       ids.map((id) => ({
         id,
@@ -236,6 +255,7 @@ describe('CanvasStore', () => {
   });
 
   it('rechecks hidden tab status at the cap and stops polling when a slot opens', async () => {
+    runningLimit.set(9);
     const first = Array.from({ length: 5 }, (_, i) => `a-${i}`);
     const second = Array.from({ length: 4 }, (_, i) => `b-${i}`);
     const streaming = (ids: readonly string[]) =>
@@ -552,5 +572,130 @@ describe('CanvasStore', () => {
     expect(store.tilesFor('/ws/a')()).toEqual([]);
     store.removeWorkspaceTileState('/ws/a');
     expect(persistence.remove).toHaveBeenCalledWith('/ws/a');
+  });
+  describe('running session limit', () => {
+    const streamTabs = (running: number, total: number) => {
+      const ids = Array.from({ length: total }, (_, i) => `tab-${i}`);
+      hydrate('/ws/a', ids);
+      tabs.set(
+        ids.map((id, i) => ({
+          id,
+          name: id,
+          claudeSessionId: `session-${i}`,
+          status: i < running ? 'streaming' : 'loaded',
+        })),
+      );
+    };
+
+    it('defaults to 15: 14 running sessions leave a slot, 15 fill it', () => {
+      expect(store.runningLimit()).toBe(15);
+      streamTabs(14, 16);
+      expect(store.canStartRunningSession()).toBe(true);
+      streamTabs(15, 16);
+      expect(store.canStartRunningSession()).toBe(false);
+      expect(store.startBlockReason('tab-15')).toBe(
+        '15 sessions are running. Wait for one to finish to start another.',
+      );
+    });
+
+    it('uses a custom limit in the check and in the message', () => {
+      runningLimit.set(4);
+      streamTabs(4, 6);
+      expect(store.canStartRunningSession()).toBe(false);
+      expect(store.runningCapMessage()).toBe(
+        '4 sessions are running. Wait for one to finish to start another.',
+      );
+      expect(store.startBlockReason('tab-5')).toBe(store.runningCapMessage());
+    });
+
+    it('0 means no limit', () => {
+      runningLimit.set(0);
+      streamTabs(16, 16);
+      expect(store.runningSessionCount()).toBe(16);
+      expect(store.canStartRunningSession()).toBe(true);
+      expect(store.startBlockReason('tab-0')).toBeNull();
+    });
+
+    it('refuses a start with a short message until the first read of the limit ends', () => {
+      limitSettled.set(false);
+      streamTabs(1, 3);
+      expect(store.canStartRunningSession()).toBe(false);
+      expect(store.runningCapMessage()).toBe(
+        'Checking the session limit. Try again in a moment.',
+      );
+      // A session that already runs is not blocked from its own turns.
+      expect(store.startBlockReason('tab-0')).toBeNull();
+      expect(store.startBlockReason('tab-2')).toBe(store.runningCapMessage());
+      limitSettled.set(true);
+      expect(store.canStartRunningSession()).toBe(true);
+      expect(store.startBlockReason('tab-2')).toBeNull();
+    });
+
+    it('applies the limit that the first read returns, never the default, once it ends', () => {
+      limitSettled.set(false);
+      streamTabs(1, 3);
+      // The saved limit is 1: the default 15 must not admit a second session.
+      runningLimit.set(1);
+      limitSettled.set(true);
+      expect(store.canStartRunningSession()).toBe(false);
+      expect(store.startBlockReason('tab-2')).toBe(
+        '1 session is running. Wait for it to finish to start another.',
+      );
+    });
+
+    it('says "1 session is running" for a limit of 1', () => {
+      runningLimit.set(1);
+      streamTabs(1, 3);
+      expect(store.runningCapMessage()).toBe(
+        '1 session is running. Wait for it to finish to start another.',
+      );
+    });
+
+    it('shows the real count when more sessions run than the lowered limit allows', () => {
+      runningLimit.set(3);
+      streamTabs(8, 10);
+      expect(store.canStartRunningSession()).toBe(false);
+      expect(store.runningCapMessage()).toBe(
+        '8 sessions are running and the limit is 3. Wait for sessions to finish to start another.',
+      );
+      expect(store.startBlockReason('tab-9')).toBe(store.runningCapMessage());
+    });
+
+    describe('passive start block during the first read', () => {
+      const pendingText = 'Checking the session limit. Try again in a moment.';
+
+      it('hides the passive text for the grace period, but still refuses a start', () => {
+        limitSettled.set(false);
+        streamTabs(1, 3);
+        expect(store.canStartRunningSession()).toBe(false);
+        expect(store.showsStartBlock()).toBe(false);
+        // A click gets the message at once.
+        expect(store.startBlockReason('tab-2')).toBe(pendingText);
+      });
+
+      it('shows the passive text once the grace period has passed and the read is open', () => {
+        limitSettled.set(false);
+        streamTabs(1, 3);
+        graceElapsed.set(true);
+        expect(store.showsStartBlock()).toBe(true);
+        expect(store.runningCapMessage()).toBe(pendingText);
+      });
+
+      it('shows the block of a reached limit at once after the read ends', () => {
+        runningLimit.set(2);
+        streamTabs(2, 3);
+        expect(store.showsStartBlock()).toBe(true);
+      });
+
+      it('shows no block when a start is allowed, also after the grace period', () => {
+        streamTabs(1, 3);
+        expect(store.showsStartBlock()).toBe(false);
+        limitSettled.set(false);
+        graceElapsed.set(true);
+        runningLimit.set(0);
+        limitSettled.set(true);
+        expect(store.showsStartBlock()).toBe(false);
+      });
+    });
   });
 });

@@ -21,6 +21,7 @@ export const SettingsGetParamsSchema = z.object({
 export const SettingsSetParamsSchema = z.object({
   key: z.string().min(1),
   value: z.unknown(),
+  benchmarkBase: z.unknown().optional(),
 });
 
 /**
@@ -49,6 +50,6 @@ export function parseSettingsSetParams(
 ): RpcMethodParams<'settings:set'> | null {
   const result = SettingsSetParamsSchema.safeParse(raw);
   return result.success
-    ? { key: result.data.key, value: result.data.value }
+    ? { ...result.data, value: result.data.value }
     : null;
 }

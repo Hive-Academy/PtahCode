@@ -17,7 +17,9 @@ import {
   type CDPSession,
 } from '../../support/perf-page-capture';
 import {
+  closePreviousSessionsAfterOpen,
   makeSessionFixture,
+  openPreviousSessions,
   prepareCanvasWithSessions,
   sessionRowButton,
 } from '../../support/perf-session-fixture';
@@ -227,7 +229,7 @@ async function installWindowProbe(page: Page): Promise<void> {
         splitPaneSelector: '[data-testid="rail-pane-container"] > section[data-pane-side]',
         viewTransition: document.documentElement.matches(':active-view-transition'),
         focus: { tag: document.activeElement?.tagName ?? null, testId: document.activeElement?.getAttribute('data-testid') ?? null, title: document.activeElement?.getAttribute('title') ?? null },
-        surface: document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.getAttribute('title') ?? location.pathname,
+        surface: ((tab) => tab?.getAttribute('title') || tab?.textContent?.trim())(document.querySelector('[role="tab"][aria-selected="true"]')) || location.pathname,
         splitPanes: document.querySelectorAll('[data-testid="rail-pane-container"] > [data-pane-side]').length,
         railShifts: document.querySelector('[data-canvas-rail-shifts]') ? Number(document.querySelector('[data-canvas-rail-shifts]')?.getAttribute('data-canvas-rail-shifts')) : null,
         focusSwaps: document.querySelector('[data-canvas-focus-swaps]') ? Number(document.querySelector('[data-canvas-focus-swaps]')?.getAttribute('data-canvas-focus-swaps')) : null,
@@ -461,7 +463,9 @@ test('records Electron navigation and session motion S1-S8', async ({ ui, electr
   const nav = (name: string) => page.getByRole('tab', { name, exact: true });
   const cards = () => page.locator('ptah-canvas-rail-board:visible ptah-canvas-rail [data-rail-card]');
   const openAndFocusSession = async (name: string, minimumCards: number) => {
+    await openPreviousSessions(page);
     await sessionRowButton(page, name).click();
+    await closePreviousSessionsAfterOpen(page);
     await expect.poll(() => cards().count(), { timeout: 20_000 }).toBeGreaterThanOrEqual(minimumCards);
     await cards().getByRole('button', { name: `${name}, done` }).evaluate((el) => {
       (window as Window & { __ptahMotionProbe?: { rearm: () => void } }).__ptahMotionProbe?.rearm();
@@ -512,7 +516,7 @@ test('records Electron navigation and session motion S1-S8', async ({ ui, electr
         if (p) { document.removeEventListener('click', p.clickListener, true); document.removeEventListener('pointerdown', p.pointerListener, true); document.removeEventListener('keydown', p.keyListener, true); document.removeEventListener('animationstart', p.animationListener, true); document.removeEventListener('animationend', p.animationListener, true); }
         delete (window as Window & { __ptahMotionProbe?: typeof p }).__ptahMotionProbe;
         return p ? { clickAt: p.clickAt, clickEpochMs: performance.timeOrigin + (p.clickAt ?? 0), visibleAtSwitch: p.visibleAtSwitch, clickTimes: p.clickTimes, shifts: p.shifts, shiftsAll: p.shiftsAll, samples: p.samples, scrollFrames: p.scrollFrames, placements: p.placements, viewTransitionEvents: p.viewTransitionEvents, splitPaneEvents: p.splitPaneEvents, entranceEvents: p.entranceEvents, inputEvents: p.inputEvents,
-          finalSurface: document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.getAttribute('title') ?? location.pathname } : null;
+          finalSurface: ((tab) => tab?.getAttribute('title') || tab?.textContent?.trim())(document.querySelector('[role="tab"][aria-selected="true"]')) || location.pathname } : null;
       });
       if (cast) {
         await cast.send('Page.stopScreencast').catch(() => undefined);
@@ -656,7 +660,9 @@ test('records Electron navigation and session motion S1-S8', async ({ ui, electr
     w.__ptahMotionClicks = {};
     document.addEventListener('click', (event) => {
       const t = event.target as HTMLElement;
-      const key = t.closest('[role="tab"]')?.getAttribute('title') ?? (t.closest('ptah-tasks-view button') ? 'tasks-button' : null);
+      const tab = t.closest('[role="tab"]');
+      // The title is blank while the pointer is over the tab (PtahTitleTooltipService).
+      const key = tab?.getAttribute('title') || tab?.textContent?.trim() || (t.closest('ptah-tasks-view button') ? 'tasks-button' : null);
       if (key) { const clicks = w.__ptahMotionClicks; if (clicks) clicks[key] = (clicks[key] ?? 0) + 1; }
     }, true);
   });

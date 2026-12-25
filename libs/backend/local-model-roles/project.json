@@ -1,0 +1,32 @@
+{
+  "name": "@ptah-extension/local-model-roles",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "library",
+  "sourceRoot": "libs/backend/local-model-roles/src",
+  "tags": ["scope:extension", "type:feature"],
+  "targets": {
+    "typecheck-spec": {},
+    "build": {
+      "executor": "@nx/esbuild:esbuild",
+      "outputs": ["{options.outputPath}"],
+      "options": {
+        "outputPath": "dist/libs/backend/local-model-roles",
+        "main": "libs/backend/local-model-roles/src/index.ts",
+        "tsConfig": "libs/backend/local-model-roles/tsconfig.lib.json",
+        "assets": [],
+        "format": ["cjs"]
+      }
+    },
+    "test": {
+      "options": {
+        "passWithNoTests": false
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tsc --noEmit --project libs/backend/local-model-roles/tsconfig.lib.json"
+      }
+    }
+  }
+}

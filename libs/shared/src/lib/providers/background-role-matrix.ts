@@ -8,19 +8,32 @@ import {
   type ProviderSessionProviderId,
 } from './provider-registry';
 
-export type BackgroundRole = 'setup' | 'memory-curator' | 'enhancement';
+export type BackgroundRole =
+  'setup' | 'memory-curator' | 'enhancement' | 'intern' | 'voice-refiner';
+
+/** Roles a one-shot runner may dispatch. `intern` is deliberately absent: it runs as a CLI lane. */
+export type OneShotBackgroundRole = Exclude<BackgroundRole, 'intern'>;
+
+/** Roles that run as a CLI lane and take a device lease. */
+export type LaneBackgroundRole = Extract<BackgroundRole, 'intern'>;
 
 export type BackgroundRoleCell =
   | 'setup-tools'
   | 'setup-tools-off'
   | 'memory-curator'
-  | 'enhancement';
+  | 'enhancement'
+  | 'intern'
+  | 'voice-refiner';
 
 export const BACKGROUND_ROLE_CELLS = {
   setup: ['setup-tools', 'setup-tools-off'],
   'memory-curator': ['memory-curator'],
   enhancement: ['enhancement'],
-} as const satisfies Readonly<Record<BackgroundRole, readonly BackgroundRoleCell[]>>;
+  intern: ['intern'],
+  'voice-refiner': ['voice-refiner'],
+} as const satisfies Readonly<
+  Record<BackgroundRole, readonly BackgroundRoleCell[]>
+>;
 
 export const BACKGROUND_ROLES_SHIPPED = true;
 
@@ -55,7 +68,8 @@ const SDK_CELL = {
   observation: 'inferred',
 } as const satisfies MatrixCell;
 
-type NativeProviderId = 'openai-codex' | 'codex-api' | ProviderSessionProviderId;
+type NativeProviderId =
+  'openai-codex' | 'codex-api' | ProviderSessionProviderId;
 type SdkProviderId = Exclude<AnthropicProviderId, NativeProviderId>;
 
 const SDK_CELLS = {
@@ -64,6 +78,7 @@ const SDK_CELLS = {
   ollama: SDK_CELL,
   'ollama-cloud': SDK_CELL,
   'lm-studio': SDK_CELL,
+  'unsloth-studio': SDK_CELL,
   [CLAUDE_CLI_PROVIDER_ID]: SDK_CELL,
   sakana: SDK_CELL,
   requesty: SDK_CELL,
@@ -79,8 +94,14 @@ const CODEX_DISCLOSURES = ['native-automatic-mode'] as const;
 // Tools-off uses a confirmed mode that asks before edits (Kimi default, others plan):
 // built-in workspace reads may run, and every permission request is refused.
 // Ptah MCP is detached.
-const ACP_DISCLOSURES = ['native-automatic-mode', 'vendor-retains-history'] as const;
-const ACP_TOOLS_OFF_DISCLOSURES = ['vendor-retains-history', 'tools-off-reads-workspace'] as const;
+const ACP_DISCLOSURES = [
+  'native-automatic-mode',
+  'vendor-retains-history',
+] as const;
+const ACP_TOOLS_OFF_DISCLOSURES = [
+  'vendor-retains-history',
+  'tools-off-reads-workspace',
+] as const;
 
 const COPILOT_CELL = {
   status: 'supported-unverified',
@@ -128,6 +149,7 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
     'copilot-cli': COPILOT_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
+    'ptah-pi': DEFERRED_CELL,
   },
   'setup-tools-off': {
     ...SDK_CELLS,
@@ -159,6 +181,7 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
     },
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
+    'ptah-pi': DEFERRED_CELL,
   },
   'memory-curator': {
     ...SDK_CELLS,
@@ -183,6 +206,7 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
     'copilot-cli': COPILOT_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
+    'ptah-pi': DEFERRED_CELL,
   },
   enhancement: {
     ...SDK_CELLS,
@@ -212,6 +236,69 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
     },
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
+    'ptah-pi': DEFERRED_CELL,
+  },
+  // Both roles target a local or custom provider in practice
+  // (TASK_2026_2496_6e9f); a custom provider id resolves through
+  // getBackgroundRoleCell's SDK_CELL fallback regardless of this entry. The
+  // native-CLI cells below carry the same host-capability findings as the
+  // existing roles: that capability is per-CLI, not per-role. `intern` runs
+  // tools, like memory-curator; `voice-refiner` is a tools-off one-shot,
+  // like enhancement.
+  intern: {
+    ...SDK_CELLS,
+    ...codexCells({
+      status: 'supported',
+      evidence: ['Q2', 'P2', 'P5a', 'P5b'],
+      observation: 'observed',
+      disclosures: CODEX_DISCLOSURES,
+    }),
+    'kimi-cli': {
+      status: 'supported',
+      evidence: ['Q8', 'P1', 'P2', 'P5a', 'P5b'],
+      observation: 'observed',
+      disclosures: ACP_DISCLOSURES,
+    },
+    ...geminiCells({
+      status: 'supported',
+      evidence: ['Q8', 'P1', 'P2', 'P5a', 'P5b'],
+      observation: 'observed',
+      disclosures: ACP_DISCLOSURES,
+    }),
+    'copilot-cli': COPILOT_CELL,
+    'grok-cli': DEFERRED_CELL,
+    'opencode-cli': DEFERRED_CELL,
+    'ptah-pi': DEFERRED_CELL,
+  },
+  'voice-refiner': {
+    ...SDK_CELLS,
+    ...codexCells({
+      status: 'supported',
+      evidence: ['P3b', 'P4'],
+      observation: 'inferred',
+    }),
+    'kimi-cli': {
+      status: 'supported-with-difference',
+      evidence: ['P3', 'P4'],
+      observation: 'observed',
+      differenceRef: 'tools-off-reads-workspace',
+      disclosures: ACP_TOOLS_OFF_DISCLOSURES,
+    },
+    ...geminiCells({
+      status: 'supported-with-difference',
+      evidence: ['P3', 'P4'],
+      observation: 'observed',
+      differenceRef: 'tools-off-reads-workspace',
+      disclosures: ACP_TOOLS_OFF_DISCLOSURES,
+    }),
+    'copilot-cli': {
+      ...COPILOT_CELL,
+      differenceRef: 'tools-off-reads-workspace',
+      disclosures: [...ACP_TOOLS_OFF_DISCLOSURES, 'not-verified'],
+    },
+    'grok-cli': DEFERRED_CELL,
+    'opencode-cli': DEFERRED_CELL,
+    'ptah-pi': DEFERRED_CELL,
   },
 };
 

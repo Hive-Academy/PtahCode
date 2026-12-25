@@ -49,7 +49,7 @@ import type {
   VoiceProviderCapabilityDto,
   VoiceProviderErrorPayload,
 } from '@ptah-extension/shared';
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { MESSAGE_TYPES, VOICE_PROVIDER_CHANGED } from '@ptah-extension/shared';
 import {
   VOICE_CONTRACT_TOKENS,
   isVoiceProviderError,
@@ -483,6 +483,18 @@ export class VoiceRpcHandlers {
     }
 
     try {
+      // Any client can change the provider. No await may come between this
+      // check and `activeTts()`, or the text could go to another provider.
+      const providerId = this.selector.activeProviderId('tts');
+      const { expectedProviderId } = parsed.data;
+      if (expectedProviderId && expectedProviderId !== providerId) {
+        return {
+          ok: false,
+          code: VOICE_PROVIDER_CHANGED,
+          providerId,
+          error: 'The speech provider changed. The text was not sent.',
+        };
+      }
       const { audio, mimeType } = await this.selector
         .activeTts()
         .synthesize({ text: parsed.data.text, voice: parsed.data.voice });
@@ -867,7 +879,7 @@ export class VoiceRpcHandlers {
       return { ok: false, error: message };
     }
 
-    const { audioBase64, mimeType } = parsed.data;
+    const { audioBase64, mimeType, expectedProviderId } = parsed.data;
     const inputPath = path.join(
       os.tmpdir(),
       `ptah-voice-${randomUUID()}${extensionForMime(mimeType)}`,
@@ -876,6 +888,17 @@ export class VoiceRpcHandlers {
     try {
       await fs.writeFile(inputPath, Buffer.from(audioBase64, 'base64'));
 
+      // Any client can change the provider. No await may come between this
+      // check and `activeStt()`, or the audio could go to another provider.
+      const providerId = this.selector.activeProviderId('stt');
+      if (expectedProviderId && expectedProviderId !== providerId) {
+        return {
+          ok: false,
+          code: VOICE_PROVIDER_CHANGED,
+          providerId,
+          error: 'The speech provider changed. The audio was not sent.',
+        };
+      }
       const { text } = await this.selector
         .activeStt()
         .transcribe({ audioPath: inputPath, mimeType });

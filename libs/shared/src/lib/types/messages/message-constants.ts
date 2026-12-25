@@ -2,6 +2,19 @@
  * MESSAGE_TYPES runtime constants + derived MessageType.
  */
 
+export const REMOTE_ACCESS_PUSH_PREFIX = 'remoteAccess:';
+/** Common prefix of the GitHub setup RPC methods and their push. */
+export const GITHUB_SETUP_PREFIX = 'github:';
+
+/** Exclude the namespaces of the desktop window from remote pushes and replay. */
+export function isDesktopOnlyMessageType(type: unknown): boolean {
+  return (
+    typeof type === 'string' &&
+    (type.startsWith(REMOTE_ACCESS_PUSH_PREFIX) ||
+      type.startsWith(GITHUB_SETUP_PREFIX))
+  );
+}
+
 /**
  * MESSAGE_TYPES - Runtime constants for type-safe message handling
  *
@@ -319,6 +332,18 @@ export const MESSAGE_TYPES = {
   /** Backend → Frontend: workspace indexing run finished successfully. */
   INDEXING_COMPLETE: 'indexing:complete',
   INDEXING_FAILED: 'indexing:failed',
+  /**
+   * Backend → Frontend: knowledge preparation progress tick
+   * (TASK_2026_2577_b7a3). A dedicated push message mirroring
+   * `indexing:progress`, NOT the activity emitter, which forbids dual
+   * broadcast.
+   */
+  KNOWLEDGE_PROGRESS: 'knowledge:progress',
+  /**
+   * Backend → Frontend: the passages host injection put into one turn (U9
+   * limit 5). Drives the expandable "Knowledge used" strip.
+   */
+  KNOWLEDGE_INJECTED: 'knowledge:injected',
   BATCH: 'batch',
   /** Backend → Frontend: observation queue row captured by a hook. */
   MEMORY_OBSERVATION_CAPTURED: 'memory:observationCaptured',
@@ -431,6 +456,14 @@ export const MESSAGE_TYPES = {
    * changed. Carries `MachinesStatePayload`.
    */
   MACHINES_STATE: 'machines:state',
+  REMOTE_ACCESS_STATUS_CHANGED: 'remoteAccess:statusChanged',
+  REMOTE_ACCESS_DEVICE_PAIRED: 'remoteAccess:devicePaired',
+  REMOTE_ACCESS_PAIRING_CODE_ENDED: 'remoteAccess:pairingCodeEnded',
+  /**
+   * Backend → Frontend (Electron main window only): GitHub setup state with a
+   * higher revision. Carries `GithubSetupPush`.
+   */
+  GITHUB_SETUP_CHANGED: 'github:setupChanged',
 } as const;
 
 /**

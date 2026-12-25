@@ -1,3 +1,5 @@
+import { selectedRoute } from './providers/workspace-embedding-settings';
+import { queueWorkspaceVectors } from './providers/workspace-vector-targets';
 import { createHash } from 'node:crypto';
 import { access, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -13,7 +15,9 @@ import type {
 import {
   PERSISTENCE_TOKENS,
   type IEmbedder,
-  type SqliteDatabase,
+  VectorIndexReader,
+  VectorIndexRegistry,
+  type Route,
 } from '@ptah-extension/persistence-sqlite';
 import {
   type ICodeSymbolReader,
@@ -23,7 +27,22 @@ import {
 } from '@ptah-extension/memory-contracts';
 import { buildFtsQueryPlan, executeFtsQueryPlan } from './fts-query.util';
 import { SearchFlight } from './search-flight';
-import { scopedVectorCandidates } from './scoped-vector-search';
+import { codeVectorCandidates, localSpace } from './scoped-vector-search';
+import {
+  textHash,
+  releaseUnreferenced,
+  resolveMisses,
+} from './code-vector-keys';
+import { publishCodePage } from './code-vector-backfill';
+
+export interface CodeQueryResolver {
+  query(
+    scope: string | undefined,
+    kind: 'code',
+    text: string,
+    deadlineMs?: number,
+  ): Promise<{ route: Route; vector: Float32Array; degraded: boolean }>;
+}
 import {
   BudgetExceededError,
   remainingMs,
@@ -126,11 +145,6 @@ interface CodeSymbolHitRow {
   token_count: number;
 }
 
-interface CodeVecRow {
-  rowid: number;
-  distance: number;
-}
-
 /** Default k for Reciprocal Rank Fusion — matches MemorySearchService. */
 const CODE_RRF_K = 25;
 
@@ -147,13 +161,6 @@ const CODE_SEARCH_MAX_TOP_K = 50;
  */
 const EXACT_NAME_RRF_WEIGHT = 3;
 
-/**
- * RRF weight of the name-token candidate list (multi-word queries only, so
- * it never competes with the exact list, which skips them). The same
- * derivation as {@link EXACT_NAME_RRF_WEIGHT}: every row whose name holds at
- * least two query words outranks every row matched by text or vector alone.
- */
-const NAME_TOKEN_RRF_WEIGHT = EXACT_NAME_RRF_WEIGHT;
 /** Query words the name-token tier looks for at most. */
 const NAME_TOKEN_MAX_WORDS = 6;
 /** A query word shorter than this is too common to narrow the name scan. */
@@ -180,24 +187,7 @@ const PURGE_MISSING_BATCH = 200;
 /** Symbol rows deleted per transaction by the stale-root purge. */
 const STALE_ROOT_BATCH = 128;
 
-/**
- * Marker row in `indexing_state`, the database's existing per-key meta
- * table (migration 0012). Real workspace fingerprints are 16 hex characters
- * (`deriveWorkspaceFingerprint`); this key is not, and every reader of the
- * table looks up a fingerprint it already has, so the row is not a workspace.
- * Presence means a symbol replace, purge, delete, or insert committed while
- * sqlite-vec was unloaded. The next time vec is available, every
- * `code_symbols_vec` row is deleted and this row is removed. Embeddings are
- * absent until the next index run. Lexical search does not read them.
- */
-const VEC_STALE_FINGERPRINT = 'code-symbols-vec-stale';
-
-/**
- * `code_symbol_files` (migration 0077) records that one file was indexed
- * under a fingerprint, with every row carrying its vector. Every writer that
- * changes or removes a file's rows deletes its record in the same
- * transaction, so a record never outlives the rows it describes.
- */
+/** Parse fingerprints are independent of embedding coverage. */
 const DELETE_FILE_RECORD_SQL = `DELETE FROM code_symbol_files WHERE workspace_root = ? AND file_path = ?`;
 const UPSERT_FILE_RECORD_SQL = `INSERT INTO code_symbol_files (workspace_root, file_path, fingerprint, updated_at)
        VALUES (?, ?, ?, ?)
@@ -205,7 +195,7 @@ const UPSERT_FILE_RECORD_SQL = `INSERT INTO code_symbol_files (workspace_root, f
          fingerprint = excluded.fingerprint,
          updated_at = excluded.updated_at`;
 /** Current file path of the row a `(workspace_root, subject)` upsert would update. */
-const SELECT_SUBJECT_FILE_SQL = `SELECT rowid AS rowid, file_path AS file_path FROM code_symbols WHERE workspace_root = ? AND subject = ?`;
+const SELECT_SUBJECT_FILE_SQL = `SELECT workspace_root, text_hash, file_path AS file_path FROM code_symbols WHERE workspace_root = ? AND subject = ?`;
 
 function normalizeStoredPath(filePath: string): string {
   return filePath.replaceAll('\\', '/');
@@ -228,12 +218,6 @@ export class CodeSymbolStore implements ICodeSymbolReader {
   private revision = 0;
   private embedderWarnedOnce = false;
   private fileRecordWarnedOnce = false;
-  /**
-   * Set after orphan `code_symbols_vec` rows have been removed for the
-   * current stretch of vec availability. Cleared when vec is unavailable
-   * so the next time it loads, leftovers from that outage are removed.
-   */
-  private vecOrphansReconciled = false;
   private lastStaleRootPurgeAt = Number.NEGATIVE_INFINITY;
   /**
    * A stale-root scan is running. The throttle timestamp advances only after
@@ -251,6 +235,8 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     private readonly vecStatus: VecAvailability,
     @inject(MEMORY_TOKENS.SQLITE_SEARCH_WORKER, { isOptional: true })
     private readonly searchWorker: ISqliteSearchWorker | null = null,
+    @inject('memory.codeQueryResolver', { isOptional: true })
+    private readonly resolver: CodeQueryResolver | null = null,
   ) {}
 
   /**
@@ -346,16 +332,12 @@ export class CodeSymbolStore implements ICodeSymbolReader {
         }
         continue;
       }
-      const vecAvailable = this.vecStatus.available;
       const select = db.prepare(
-        `SELECT rowid AS rowid FROM code_symbols WHERE workspace_root = ? LIMIT ${STALE_ROOT_BATCH}`,
+        `SELECT rowid, workspace_root, text_hash FROM code_symbols WHERE workspace_root = ? LIMIT ${STALE_ROOT_BATCH}`,
       );
       const deleteSymbol = db.prepare(
         'DELETE FROM code_symbols WHERE rowid = ?',
       );
-      const deleteVec = vecAvailable
-        ? db.prepare('DELETE FROM code_symbols_vec WHERE rowid = ?')
-        : null;
       const deleteRecords = db.prepare(
         'DELETE FROM code_symbol_files WHERE workspace_root = ?',
       );
@@ -405,14 +387,15 @@ export class CodeSymbolStore implements ICodeSymbolReader {
         let batch: { readonly rows: number; readonly meta: number };
         try {
           batch = db.transaction((): { rows: number; meta: number } => {
-            const ids = select.all(root) as Array<{ rowid: number }>;
-            for (const { rowid } of ids) {
-              deleteVec?.run(rowid);
-              deleteSymbol.run(rowid);
-            }
+            const ids = select.all(root) as {
+              rowid: number;
+              workspace_root: string;
+              text_hash: string;
+            }[];
+            for (const { rowid } of ids) deleteSymbol.run(rowid);
+            this.changed(ids);
             const meta =
               deleteRecords.run(root).changes + deleteRootRow.run(root).changes;
-            if (!vecAvailable && ids.length > 0) this.markVecStale();
             return { rows: ids.length, meta };
           })();
         } catch (error: unknown) {
@@ -445,147 +428,85 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     return { roots: purgedRoots, rows: purgedRows };
   }
 
-  /**
-   * `code_symbols.id` is `TEXT PRIMARY KEY` (migration 0013), not
-   * `INTEGER PRIMARY KEY AUTOINCREMENT`. The implicit rowid can be reused
-   * after a delete. sqlite-vec's `vec0` table cannot be written while the
-   * extension is unloaded, so a delete or replace during an outage leaves
-   * the old `code_symbols_vec` row in place. Once vec returns, that rowid
-   * may already belong to a different symbol, so deleting only orphans
-   * keeps the stale embedding.
-   *
-   * A committed symbol write during the outage inserts
-   * {@link VEC_STALE_FINGERPRINT} in the same transaction. The first call
-   * after vec is available again, including a search, deletes every vec
-   * row and clears the marker. A missing vector is not a semantic
-   * candidate. Lexical search still runs. While vec stayed available, only
-   * true orphans are removed, and each vec insert still deletes that rowid
-   * first (`vec0` is not written with `INSERT OR REPLACE`).
-   *
-   * The marker lives in SQLite, so an outage that lasts the whole process
-   * is still repaired in the next process. Electron and the CLI can open the
-   * same database file, so another connection can write the marker after
-   * this one warmed: the writable branch reads the marker on every call (one
-   * primary-key lookup). `vecOrphansReconciled` only skips the orphan scan.
-   * Returns whether vec reads and writes may run.
-   */
-  private reconcileOrphanVecRows(): boolean {
-    const vecAvailable = this.vecStatus.available;
-    if (!vecAvailable) this.vecOrphansReconciled = false;
-    if (this.readOnlySearch) {
-      if (!vecAvailable) return false;
-      const stale = this.connection.db
-        .prepare(
-          `SELECT 1 AS present FROM indexing_state WHERE workspace_fingerprint = ?`,
-        )
-        .get(VEC_STALE_FINGERPRINT);
-      return !stale;
+  /** Run after all occurrence changes, inside the source transaction. */
+  private changed(
+    rows: readonly { workspace_root: string; text_hash: string }[],
+    missingOnly = false,
+  ): void {
+    if (!rows.length || this.readOnlySearch) return;
+    const byRoot = new Map<string, string[]>();
+    for (const row of rows) {
+      const keys = byRoot.get(row.workspace_root) ?? [];
+      keys.push(row.text_hash);
+      byRoot.set(row.workspace_root, keys);
     }
-
+    for (const [root, keys] of byRoot)
+      queueWorkspaceVectors(
+        this.connection.db,
+        'code',
+        keys,
+        root,
+        missingOnly,
+      );
     const db = this.connection.db;
+    const reader = new VectorIndexReader(db);
+    const route = reader.lookup(localSpace(this.embedder), 'code');
+    if (!route) return;
+    const registry = new VectorIndexRegistry(db);
+    const hashes = new Set(rows.map((row) => row.text_hash).filter(Boolean));
+    const handle = this.vecStatus.available && reader.resolve(route);
+    if (missingOnly && !handle) return;
+    if (handle && !missingOnly) releaseUnreferenced(db, handle, hashes);
+    const pending = handle
+      ? resolveMisses(db, handle, hashes).map((row) => row.text_hash)
+      : hashes;
+    for (const sourceKey of pending)
+      registry.markDirty(route.namespaceId, {
+        sourceKey,
+        sourceRevision: ulid(),
+      });
+  }
+
+  /** A busy namespace already has a writer. Its dirty drain owns these misses. */
+  private async fill(hashes: string[]): Promise<void> {
+    if (!this.vecStatus.available || !hashes.length) return;
+    const db = this.connection.db;
+    const reader = new VectorIndexReader(db);
+    const route = reader.lookup(localSpace(this.embedder), 'code');
+    if (!route || !reader.resolve(route)) return;
+    const registry = new VectorIndexRegistry(db);
+    let lease = registry.claim(route, ulid(), 120000);
+    if (!lease) return;
     try {
-      const stale = this.isVecStale(db);
-      if (!vecAvailable) return false;
-      if (stale) {
-        this.recoverVecIfStale(db);
-      } else if (!this.vecOrphansReconciled) {
-        this.dropOrphanVecRows(db);
+      const progress = registry.job(route.namespaceId);
+      if (!progress) return;
+      for (let i = 0; i < hashes.length; i += 32) {
+        const batch = hashes.slice(i, i + 32);
+        const sources = reader.withResolved(lease, (h) =>
+          resolveMisses(db, h, batch),
+        );
+        if (!sources) return;
+        const vectors = sources.length
+          ? await this.embedderEmbed(sources.map((s) => s.text))
+          : [];
+        // Roots sharing a hash can arrive during inference. Capture revisions
+        // just before publication, which revalidates each representative.
+        const dirty = registry.dirtyForKeys(lease, batch);
+        if (!sources.length && !dirty.length) continue;
+        const caughtUp =
+          progress.stage === 'dirty' && registry.coversDirtyQueue(lease, batch);
+        const next = publishCodePage(
+          db,
+          lease,
+          caughtUp ? { ...progress, stage: 'ready' } : progress,
+          { hashes: batch, sources, dirty },
+          vectors,
+        );
+        if (!next) return;
+        lease = next;
       }
-    } catch (err: unknown) {
-      this.connection.handleFatalWriteError(err);
-      throw err;
-    }
-    this.vecOrphansReconciled = true;
-    return true;
-  }
-
-  private isVecStale(db: SqliteDatabase): boolean {
-    const stale = db
-      .prepare(
-        `SELECT 1 AS present FROM indexing_state WHERE workspace_fingerprint = ?`,
-      )
-      .get(VEC_STALE_FINGERPRINT) as { present: number } | undefined;
-    return stale !== undefined;
-  }
-
-  /** Record that symbol rows changed while vec rows could not. */
-  private markVecStale(): void {
-    this.connection.db
-      .prepare(
-        `INSERT OR IGNORE INTO indexing_state (workspace_fingerprint) VALUES (?)`,
-      )
-      .run(VEC_STALE_FINGERPRINT);
-  }
-
-  /**
-   * Wipe the vector index once per marker. Explicit `BEGIN IMMEDIATE`
-   * (the `observation-queue.store.ts` idiom) takes the write lock before the
-   * marker is read again, so of two connections that both saw the marker
-   * only the first wipes; the second finds it cleared and commits nothing.
-   */
-  private recoverVecIfStale(db: SqliteDatabase): void {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      if (this.isVecStale(db)) this.dropAllVecRows(db);
-      db.exec('COMMIT');
-    } catch (err: unknown) {
-      if (db.inTransaction) db.exec('ROLLBACK');
-      throw err;
-    }
-  }
-
-  /**
-   * Delete every vec row, every file record and root validation, then the
-   * stale marker. The records claim "indexed with vectors", which no longer
-   * holds once the vectors are gone. Runs inside the caller's write
-   * transaction, rowid selection included: a failure rolls everything back
-   * and leaves the marker so the next call tries again. vec0 is deleted by
-   * rowid.
-   */
-  private dropAllVecRows(db: SqliteDatabase): void {
-    const rowids = db
-      .prepare(`SELECT rowid AS rowid FROM code_symbols_vec_rowids`)
-      .all() as Array<{ rowid: number }>;
-    const deleteVec = db.prepare(
-      `DELETE FROM code_symbols_vec WHERE rowid = ?`,
-    );
-    for (const row of rowids) deleteVec.run(row.rowid);
-    db.prepare(`DELETE FROM code_symbol_files`).run();
-    db.prepare(`DELETE FROM code_index_roots`).run();
-    db.prepare(
-      `DELETE FROM indexing_state WHERE workspace_fingerprint = ?`,
-    ).run(VEC_STALE_FINGERPRINT);
-    this.logger.debug?.(
-      '[code-symbol-store] dropped code_symbols_vec after a vec outage',
-      { removed: rowids.length },
-    );
-  }
-
-  /**
-   * vec0 accepts `DELETE … WHERE rowid = ?`. A `NOT IN` delete against the
-   * virtual table is not that shape, so the predicate runs on the vec0
-   * rowid shadow and each orphan is deleted by rowid.
-   */
-  private dropOrphanVecRows(db: SqliteDatabase): void {
-    const removed = db.transaction(() => {
-      const orphans = db
-        .prepare(
-          `SELECT rowid AS rowid FROM code_symbols_vec_rowids
-           WHERE rowid NOT IN (SELECT rowid FROM code_symbols)`,
-        )
-        .all() as Array<{ rowid: number }>;
-      if (orphans.length === 0) return 0;
-      const deleteVec = db.prepare(
-        `DELETE FROM code_symbols_vec WHERE rowid = ?`,
-      );
-      for (const { rowid } of orphans) deleteVec.run(rowid);
-      return orphans.length;
-    })();
-    if (removed > 0) {
-      this.logger.debug?.(
-        '[code-symbol-store] removed orphan code_symbols_vec rows',
-        { removed },
-      );
+    } finally {
+      registry.release(lease);
     }
   }
 
@@ -593,53 +514,26 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     return this.deleteFileRows(workspaceRoot, filePath);
   }
 
-  /**
-   * Delete every symbol row for `filePath` and insert `rows` in one
-   * transaction. A failed insert leaves the previous rows (and their FTS
-   * and vector rows) in place. FTS follows the `code_symbols` triggers;
-   * vector rows are deleted by rowid before the symbol rows.
-   *
-   * `fingerprint` is the indexer's value without the embedder model id. The
-   * same transaction records the file as `${fingerprint}:${modelId}` when it
-   * is a string and every row got a valid vector (or vec is unavailable,
-   * which sets the stale marker and makes the record unusable until the
-   * recovery wipe removes it). Otherwise the file's record is deleted.
-   */
   async replaceFileSymbols(
     workspaceRoot: string,
     filePath: string,
     rows: readonly CodeSymbolInsert[],
     fingerprint?: string | null,
   ): Promise<void> {
-    const now = Date.now();
-    const vecAvailable = this.reconcileOrphanVecRows();
-    const hashes = rows.map(({ text }) => this.textHash(text));
-    const embeddings = new Map<string, Float32Array>();
-    if (vecAvailable && rows.length > 0) {
-      const textsByHash = new Map(hashes.map((hash, i) => [hash, rows[i].text]));
-      this.readDonorVectors(textsByHash.keys(), embeddings);
-      const misses = [...textsByHash].filter(([hash]) => !embeddings.has(hash));
-      if (misses.length > 0) {
-        const embedded = await this.embedderEmbed(misses.map(([, text]) => text));
-        misses.forEach(([hash], i) => {
-          const vector = embedded[i];
-          if (vector?.length === this.embedder.dim) embeddings.set(hash, vector);
-        });
-      }
-    }
+    await this.writeSymbols(rows, { workspaceRoot, filePath, fingerprint });
+  }
 
+  private async writeSymbols(
+    rows: readonly CodeSymbolInsert[],
+    file?: {
+      workspaceRoot: string;
+      filePath: string;
+      fingerprint?: string | null;
+    },
+  ): Promise<void> {
     const db = this.connection.db;
-    const selectRowidsStmt = vecAvailable
-      ? db.prepare(
-          `SELECT rowid AS rowid FROM code_symbols WHERE workspace_root = ? AND file_path = ?`,
-        )
-      : null;
-    const deleteVecStmt = vecAvailable
-      ? db.prepare(`DELETE FROM code_symbols_vec WHERE rowid = ?`)
-      : null;
-    const deleteSymbolsStmt = db.prepare(
-      `DELETE FROM code_symbols WHERE workspace_root = ? AND file_path = ?`,
-    );
+    const now = Date.now();
+    const hashes = rows.map((row) => textHash(row.text));
     const upsertStmt = db.prepare(
       `INSERT INTO code_symbols (id, workspace_root, file_path, kind, symbol_name, subject, text, text_hash, token_count, created_at, updated_at)
        VALUES (@id, @workspace_root, @file_path, @kind, @symbol_name, @subject, @text, @text_hash, @token_count, @created_at, @updated_at)
@@ -652,135 +546,71 @@ export class CodeSymbolStore implements ICodeSymbolReader {
          token_count = excluded.token_count,
          updated_at = excluded.updated_at`,
     );
-    const fetchRowidStmt = db.prepare(
-      `SELECT rowid AS rowid FROM code_symbols WHERE workspace_root = ? AND subject = ?`,
-    );
-    const insertVecStmt = vecAvailable
-      ? db.prepare(
-          `INSERT INTO code_symbols_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)`,
-        )
-      : null;
-
-    const selectSubjectStmt = db.prepare(SELECT_SUBJECT_FILE_SQL);
-    const deleteRecordStmt = db.prepare(DELETE_FILE_RECORD_SQL);
-    const upsertRecordStmt = db.prepare(UPSERT_FILE_RECORD_SQL);
-
-    type Payload = { readonly entries: readonly CodeSymbolInsert[] };
-    const txnFn = ((payload: Payload): void => {
-      if (selectRowidsStmt && deleteVecStmt) {
-        const oldRows = selectRowidsStmt.all(workspaceRoot, filePath) as Array<{
-          rowid: number;
-        }>;
-        for (const old of oldRows) {
-          deleteVecStmt.run(old.rowid);
-        }
-      }
-      const removed = deleteSymbolsStmt.run(workspaceRoot, filePath);
-      if (
-        !vecAvailable &&
-        (removed.changes > 0 || payload.entries.length > 0)
-      ) {
-        this.markVecStale();
-      }
-      let everyRowHasVector = true;
-      for (let i = 0; i < payload.entries.length; i++) {
-        const e = payload.entries[i];
-        // The file's own rows are gone, so a row still holding this subject
-        // belongs to another file: the upsert moves it here, and that
-        // file's record no longer describes its rows.
-        const moved = selectSubjectStmt.get(e.workspaceRoot, e.subject) as
-          | { rowid: number; file_path: string }
-          | undefined;
-        if (moved) {
-          deleteRecordStmt.run(e.workspaceRoot, moved.file_path);
-        }
-        upsertStmt.run({
-          id: ulid(),
-          workspace_root: e.workspaceRoot,
-          file_path: e.filePath,
-          kind: e.kind,
-          symbol_name: e.symbolName,
-          subject: e.subject,
-          text: e.text,
-          text_hash: hashes[i],
-          token_count: e.tokenCount,
-          created_at: now,
-          updated_at: now,
-        });
-        let wroteVector = false;
-        if (insertVecStmt && deleteVecStmt) {
-          const row = moved ?? (fetchRowidStmt.get(e.workspaceRoot, e.subject) as
-            { rowid: number } | undefined);
-          const vec = embeddings.get(hashes[i]);
-          if (row) {
-            // A moved or reused rowid may still have an old embedding.
-            deleteVecStmt.run(row.rowid);
-            if (vec) {
-              insertVecStmt.run(
-                row.rowid,
-                Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength),
-              );
-              wroteVector = true;
-            }
-          }
-        }
-        if (!wroteVector) everyRowHasVector = false;
-      }
-      if (
-        typeof fingerprint === 'string' &&
-        (!vecAvailable || everyRowHasVector)
-      ) {
-        upsertRecordStmt.run(
-          workspaceRoot,
-          filePath,
-          `${fingerprint}:${this.embedder.modelId}`,
-          now,
-        );
-      } else {
-        deleteRecordStmt.run(workspaceRoot, filePath);
-      }
-    }) as unknown as (...args: unknown[]) => unknown;
-    const txn = db.transaction(txnFn) as unknown as (p: Payload) => void;
+    const prior = db.prepare(SELECT_SUBJECT_FILE_SQL);
+    const forget = db.prepare(DELETE_FILE_RECORD_SQL);
     try {
-      txn({ entries: rows });
+      db.transaction(() => {
+        const touched: { workspace_root: string; text_hash: string }[] = file
+          ? (db
+              .prepare(
+                'DELETE FROM code_symbols WHERE workspace_root=? AND file_path=? RETURNING workspace_root, text_hash',
+              )
+              .all(file.workspaceRoot, file.filePath) as {
+              workspace_root: string;
+              text_hash: string;
+            }[])
+          : [];
+        if (file) forget.run(file.workspaceRoot, file.filePath);
+        rows.forEach((e, i) => {
+          const old = prior.get(e.workspaceRoot, e.subject) as
+            | { file_path: string; workspace_root: string; text_hash: string }
+            | undefined;
+          if (old) {
+            touched.push(old);
+            forget.run(e.workspaceRoot, old.file_path);
+          }
+          if (!file) forget.run(e.workspaceRoot, e.filePath);
+          touched.push({
+            workspace_root: e.workspaceRoot,
+            text_hash: hashes[i],
+          });
+          upsertStmt.run({
+            id: ulid(),
+            workspace_root: e.workspaceRoot,
+            file_path: e.filePath,
+            kind: e.kind,
+            symbol_name: e.symbolName,
+            subject: e.subject,
+            text: e.text,
+            text_hash: hashes[i],
+            token_count: e.tokenCount,
+            created_at: now,
+            updated_at: now,
+          });
+        });
+        this.changed(touched);
+        if (typeof file?.fingerprint === 'string')
+          db.prepare(UPSERT_FILE_RECORD_SQL).run(
+            file.workspaceRoot,
+            file.filePath,
+            file.fingerprint,
+            now,
+          );
+      })();
       this.revision++;
-    } catch (err: unknown) {
-      this.connection.handleFatalWriteError(err);
-      throw err;
+    } catch (error: unknown) {
+      this.connection.handleFatalWriteError(error);
+      throw error;
     }
-  }
-
-  private textHash(text: string): string {
-    return createHash('sha256')
-      .update(`${this.embedder.modelId}\0${text}`)
-      .digest('hex');
-  }
-
-  private readDonorVectors(
-    hashes: Iterable<string>,
-    embeddings: Map<string, Float32Array>,
-  ): void {
-    const db = this.connection.db;
-    db.transaction(() => {
-      // The marker and all donor reads share one SQLite snapshot, including
-      // when a second connection writes while we read.
-      if (this.isVecStale(db)) return;
-      const donor = db.prepare(
-        `SELECT v.embedding FROM code_symbols s
-         CROSS JOIN code_symbols_vec v ON v.rowid = s.rowid
-         WHERE s.text_hash = ? AND length(v.embedding) = ? LIMIT 1`,
+    try {
+      await this.fill([...new Set(hashes)]);
+    } catch (error: unknown) {
+      // degradation-audit: reported - source and dirty keys committed together.
+      this.connection.handleFatalWriteError(error);
+      this.logger.warn(
+        '[code-symbol-store] Vector publication deferred for repair',
       );
-      const byteLength = this.embedder.dim * Float32Array.BYTES_PER_ELEMENT;
-      for (const hash of hashes) {
-        const row = donor.get(hash, byteLength) as { embedding: Buffer } | undefined;
-        if (row) {
-          const blob = row.embedding;
-          const owned = new Float32Array(this.embedder.dim);
-          new Uint8Array(owned.buffer).set(blob);
-          embeddings.set(hash, owned);
-        }
-      }
-    })();
+    }
   }
 
   /**
@@ -794,7 +624,6 @@ export class CodeSymbolStore implements ICodeSymbolReader {
    * set would hold the write lock for every missing file.
    */
   purgeMissing(workspaceRoot: string, presentPaths: readonly string[]): number {
-    const vecAvailable = this.reconcileOrphanVecRows();
     const present = new Set(
       presentPaths.map((filePath) => normalizeStoredPath(filePath)),
     );
@@ -816,35 +645,23 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     }
     if (missing.length === 0) return 0;
 
-    const selectRowidsStmt = vecAvailable
-      ? db.prepare(
-          `SELECT rowid AS rowid FROM code_symbols WHERE workspace_root = ? AND file_path = ?`,
-        )
-      : null;
-    const deleteVecStmt = vecAvailable
-      ? db.prepare(`DELETE FROM code_symbols_vec WHERE rowid = ?`)
-      : null;
     const deleteSymbolsStmt = db.prepare(
-      `DELETE FROM code_symbols WHERE workspace_root = ? AND file_path = ?`,
+      `DELETE FROM code_symbols WHERE workspace_root = ? AND file_path = ? RETURNING workspace_root, text_hash`,
     );
 
     const deleteRecordStmt = db.prepare(DELETE_FILE_RECORD_SQL);
 
     type Payload = { readonly paths: readonly string[] };
     const txnFn = ((payload: Payload): number => {
-      if (!vecAvailable && payload.paths.length > 0) this.markVecStale();
       let changes = 0;
       for (const filePath of payload.paths) {
         deleteRecordStmt.run(workspaceRoot, filePath);
-        if (selectRowidsStmt && deleteVecStmt) {
-          const ids = selectRowidsStmt.all(workspaceRoot, filePath) as Array<{
-            rowid: number;
-          }>;
-          for (const id of ids) {
-            deleteVecStmt.run(id.rowid);
-          }
-        }
-        changes += deleteSymbolsStmt.run(workspaceRoot, filePath).changes;
+        const rows = deleteSymbolsStmt.all(workspaceRoot, filePath) as {
+          workspace_root: string;
+          text_hash: string;
+        }[];
+        this.changed(rows);
+        changes += rows.length;
       }
       return changes;
     }) as unknown as (...args: unknown[]) => unknown;
@@ -868,17 +685,8 @@ export class CodeSymbolStore implements ICodeSymbolReader {
   /** Delete one file's symbol rows and their vector rows, FTS via triggers. */
   private deleteFileRows(workspaceRoot: string, filePath: string): number {
     const db = this.connection.db;
-    const vecAvailable = this.reconcileOrphanVecRows();
-    const selectRowidsStmt = vecAvailable
-      ? db.prepare(
-          `SELECT rowid AS rowid FROM code_symbols WHERE workspace_root = ? AND file_path = ?`,
-        )
-      : null;
-    const deleteVecStmt = vecAvailable
-      ? db.prepare(`DELETE FROM code_symbols_vec WHERE rowid = ?`)
-      : null;
     const deleteSymbolsStmt = db.prepare(
-      `DELETE FROM code_symbols WHERE workspace_root = ? AND file_path = ?`,
+      `DELETE FROM code_symbols WHERE workspace_root = ? AND file_path = ? RETURNING workspace_root, text_hash`,
     );
     const deleteRecordStmt = db.prepare(DELETE_FILE_RECORD_SQL);
     type Payload = {
@@ -887,21 +695,12 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     };
     const txnFn = ((payload: Payload): number => {
       deleteRecordStmt.run(payload.workspaceRoot, payload.filePath);
-      if (selectRowidsStmt && deleteVecStmt) {
-        const ids = selectRowidsStmt.all(
-          payload.workspaceRoot,
-          payload.filePath,
-        ) as Array<{ rowid: number }>;
-        for (const id of ids) {
-          deleteVecStmt.run(id.rowid);
-        }
-      }
-      const removed = deleteSymbolsStmt.run(
+      const rows = deleteSymbolsStmt.all(
         payload.workspaceRoot,
         payload.filePath,
-      );
-      if (!vecAvailable && removed.changes > 0) this.markVecStale();
-      return removed.changes;
+      ) as { workspace_root: string; text_hash: string }[];
+      this.changed(rows);
+      return rows.length;
     }) as unknown as (...args: unknown[]) => unknown;
     const txn = db.transaction(txnFn) as unknown as (p: Payload) => number;
     try {
@@ -915,95 +714,7 @@ export class CodeSymbolStore implements ICodeSymbolReader {
   }
 
   async insertBatch(entries: readonly CodeSymbolInsert[]): Promise<void> {
-    if (entries.length === 0) return;
-    const now = Date.now();
-    const vecAvailable = this.reconcileOrphanVecRows();
-    const embeddings: Float32Array[] = vecAvailable
-      ? await this.embedderEmbed(entries.map((e) => e.text))
-      : [];
-
-    const db = this.connection.db;
-    const upsertStmt = db.prepare(
-      `INSERT INTO code_symbols (id, workspace_root, file_path, kind, symbol_name, subject, text, text_hash, token_count, created_at, updated_at)
-       VALUES (@id, @workspace_root, @file_path, @kind, @symbol_name, @subject, @text, @text_hash, @token_count, @created_at, @updated_at)
-       ON CONFLICT(workspace_root, subject) DO UPDATE SET
-         file_path = excluded.file_path,
-         kind = excluded.kind,
-         symbol_name = excluded.symbol_name,
-         text = excluded.text,
-         text_hash = excluded.text_hash,
-         token_count = excluded.token_count,
-         updated_at = excluded.updated_at`,
-    );
-    const fetchRowidStmt = db.prepare(
-      `SELECT rowid AS rowid FROM code_symbols WHERE workspace_root = ? AND subject = ?`,
-    );
-    const deleteVecStmt = vecAvailable
-      ? db.prepare(`DELETE FROM code_symbols_vec WHERE rowid = ?`)
-      : null;
-    const insertVecStmt = vecAvailable
-      ? db.prepare(
-          `INSERT INTO code_symbols_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)`,
-        )
-      : null;
-
-    const selectSubjectStmt = db.prepare(SELECT_SUBJECT_FILE_SQL);
-    const deleteRecordStmt = db.prepare(DELETE_FILE_RECORD_SQL);
-
-    type Payload = { readonly entries: readonly CodeSymbolInsert[] };
-    const txnFn = ((payload: Payload): void => {
-      if (!vecAvailable) this.markVecStale();
-      for (let i = 0; i < payload.entries.length; i++) {
-        const e = payload.entries[i];
-        // This write changes the rows of `e.filePath` and, on a subject
-        // conflict, of the file the row came from: neither record holds.
-        deleteRecordStmt.run(e.workspaceRoot, e.filePath);
-        const prior = selectSubjectStmt.get(e.workspaceRoot, e.subject) as
-          | { rowid: number; file_path: string }
-          | undefined;
-        if (prior) {
-          if (prior.file_path !== e.filePath) {
-            deleteRecordStmt.run(e.workspaceRoot, prior.file_path);
-          }
-        }
-        upsertStmt.run({
-          id: ulid(),
-          workspace_root: e.workspaceRoot,
-          file_path: e.filePath,
-          kind: e.kind,
-          symbol_name: e.symbolName,
-          subject: e.subject,
-          text: e.text,
-          text_hash: this.textHash(e.text),
-          token_count: e.tokenCount,
-          created_at: now,
-          updated_at: now,
-        });
-        if (insertVecStmt && deleteVecStmt) {
-          const row = prior ?? (fetchRowidStmt.get(e.workspaceRoot, e.subject) as
-            { rowid: number } | undefined);
-          const vec = embeddings[i];
-          if (row) {
-            // Discard the old vector even if the new one cannot be stored.
-            deleteVecStmt.run(row.rowid);
-            if (vec?.length === this.embedder.dim) {
-              insertVecStmt.run(
-                row.rowid,
-                Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength),
-              );
-            }
-          }
-        }
-      }
-    }) as unknown as (...args: unknown[]) => unknown;
-    const txn = db.transaction(txnFn) as unknown as (p: Payload) => void;
-    try {
-      txn({ entries });
-      this.revision++;
-    } catch (err: unknown) {
-      this.connection.handleFatalWriteError(err);
-      throw err;
-    }
+    if (entries.length) await this.writeSymbols(entries);
   }
 
   /** Count indexed symbols. See `workspaceClause` for the tri-state contract. */
@@ -1016,36 +727,36 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     return row?.n ?? 0;
   }
 
-  /**
-   * Whether `filePath` was last written by {@link replaceFileSymbols} with
-   * this `candidate` (the indexer's fingerprint without the model id) under
-   * the current embedder model, every row carrying its vector. Reconcile
-   * runs first, so a stale marker another connection wrote is recovered
-   * (records wiped) before any record is read. The lookup also checks the
-   * marker in the same statement, for a marker written after reconcile.
-   * `false` when vec is unusable or on any error: a false answer re-indexes
-   * the file, which is always correct.
-   */
+  /** A parse hit can still need a vector repair. */
   isFileUnchanged(
     workspaceRoot: string,
     filePath: string,
     candidate: string,
   ): boolean {
     try {
-      if (!this.reconcileOrphanVecRows()) return false;
-      const row = this.connection.db
-        .prepare(
-          `SELECT 1 AS present FROM code_symbol_files
-           WHERE workspace_root = ? AND file_path = ? AND fingerprint = ?
-             AND NOT EXISTS (SELECT 1 FROM indexing_state WHERE workspace_fingerprint = ?)`,
+      const db = this.connection.db;
+      return db.transaction(() => {
+        if (
+          !db
+            .prepare(
+              'SELECT 1 FROM code_symbol_files WHERE workspace_root=? AND file_path=? AND fingerprint=?',
+            )
+            .get(workspaceRoot, filePath, candidate)
         )
-        .get(
-          workspaceRoot,
-          filePath,
-          `${candidate}:${this.embedder.modelId}`,
-          VEC_STALE_FINGERPRINT,
+          return false;
+        this.changed(
+          db
+            .prepare(
+              'SELECT DISTINCT workspace_root, text_hash FROM code_symbols WHERE workspace_root=? AND file_path=?',
+            )
+            .all(workspaceRoot, filePath) as {
+            workspace_root: string;
+            text_hash: string;
+          }[],
+          true,
         );
-      return row !== undefined;
+        return true;
+      })();
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn once per store
       // (fileRecordWarnedOnce); the file is re-indexed instead of skipped.
@@ -1236,13 +947,25 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     deadlineMs?: number,
   ): Promise<CodeSymbolHitPage> {
     if (this.searchWorker)
-      return this.searchWorker.searchSymbols(query, topK, workspaceRoot);
+      return this.searchWorker.searchSymbols(
+        query,
+        topK,
+        workspaceRoot,
+        deadlineMs ?? performance.now() + 5000,
+      );
     const changes = this.connection.db
       .prepare('SELECT total_changes() AS n')
       .get() as { n: number };
-    const key = JSON.stringify([query.trim(), topK, workspaceRoot, changes.n]);
+    const key = JSON.stringify([
+      query.trim(),
+      topK,
+      workspaceRoot,
+      changes.n,
+      selectedRoute(this.connection.db, workspaceRoot, 'code'),
+    ]);
+    const deadline = deadlineMs ?? performance.now() + 5000;
     const search = () =>
-      this.searchSymbolsInner(query, topK, workspaceRoot, deadlineMs);
+      this.searchSymbolsInner(query, topK, workspaceRoot, deadline);
     if (deadlineMs === undefined) return this.searchFlight.run(key, search);
     // Deadline-bound (the search worker): see MemorySearchService.searchRich.
     return this.searchFlight.run(
@@ -1270,7 +993,7 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     const nameTokenRows = this.nameTokenSymbols(trimmed, limit, workspaceRoot);
     const bm25Rows = this.bm25SearchSymbols(trimmed, limit * 4, workspaceRoot);
     let vecRows: CodeSymbolHitRow[] = [];
-    let bm25Only = !this.reconcileOrphanVecRows();
+    let bm25Only = !this.vecStatus.available;
     if (!bm25Only) {
       try {
         // Bounded by the request deadline, so the BM25 rows always answer in time.
@@ -1556,45 +1279,61 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     workspaceRoot: string | undefined,
     deadlineMs: number | undefined,
   ): Promise<CodeSymbolHitRow[]> {
-    const [vec] = await (this.embedder instanceof HostBridgeEmbedder
-      ? this.embedder.embed([query], deadlineMs)
-      : this.embedder.embed([query]));
-    if (!vec || vec.length !== this.embedder.dim) return [];
+    const reader = new VectorIndexReader(this.connection.db);
+    const result = this.resolver
+      ? await this.resolver.query(workspaceRoot, 'code', query, deadlineMs)
+      : null;
+    const route =
+      result?.route ?? reader.lookup(localSpace(this.embedder), 'code');
+    if (!route || reader.resolve(route)?.kind !== 'code')
+      throw new Error('Code index pending');
+    const vec =
+      result?.vector ??
+      (
+        await (this.embedder instanceof HostBridgeEmbedder
+          ? this.embedder.embed([query], deadlineMs)
+          : this.embedder.embed([query], { inputType: 'query', deadlineMs }))
+      )[0];
+    if (!vec || vec.length !== route.dim)
+      throw new Error('Invalid query dimension');
     // The caller stopped waiting: skip the synchronous KNN it no longer needs.
     if (remainingMs(deadlineMs) <= 0)
       throw new BudgetExceededError('symbol vector search', 0);
     const buf = Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength);
     const startedAt = performance.now();
-    const distRows = workspaceRoot
-      ? scopedVectorCandidates(
-          this.connection,
-          'code_symbols_vec',
-          buf,
-          limit,
-          'JOIN code_symbols cs ON cs.rowid = candidates.rowid',
-          'cs.workspace_root = ?',
-          [workspaceRoot],
-          this.logger,
+    const hits = reader.withResolved(route, (handle) => {
+      if (handle.kind !== 'code') return null;
+      if (handle.space.providerId !== 'local') {
+        const current = selectedRoute(
+          this.connection.db,
+          workspaceRoot,
+          'code',
+        );
+        if (
+          current?.namespaceId !== route.namespaceId ||
+          current.selectionRevision !== route.selectionRevision ||
+          current.generation !== route.generation
         )
-      : (this.connection.db
-          .prepare(
-            `
-          SELECT rowid AS rowid, distance AS distance FROM code_symbols_vec
-          WHERE embedding MATCH ? ORDER BY distance ASC LIMIT ?
-        `,
-          )
-          .all(buf, Math.min(limit, 100)) as CodeVecRow[]);
-    const elapsedMs = Math.round(performance.now() - startedAt);
-    if (elapsedMs > 200) {
-      this.logger.warn('[code-symbol-store] slow query', {
-        statement: 'code_symbols_vec.knn',
-        elapsedMs,
-      });
-    }
-    if (distRows.length === 0) return [];
-    const placeholders = distRows.map(() => '?').join(',');
-    const wsFilter = workspaceRoot ? 'AND cs.workspace_root = ?' : '';
-    const sql = `
+          return null;
+      }
+      const distRows = codeVectorCandidates(
+        this.connection,
+        handle,
+        buf,
+        limit,
+        workspaceRoot,
+      );
+      const elapsedMs = Math.round(performance.now() - startedAt);
+      if (elapsedMs > 200) {
+        this.logger.warn('[code-symbol-store] slow query', {
+          statement: 'code_symbols_vec.knn',
+          elapsedMs,
+        });
+      }
+      if (distRows.length === 0) return [];
+      const placeholders = distRows.map(() => '?').join(',');
+      const wsFilter = workspaceRoot ? 'AND cs.workspace_root = ?' : '';
+      const sql = `
       SELECT cs.rowid AS rowid, cs.id AS id, cs.workspace_root AS workspace_root,
              cs.file_path AS file_path, cs.kind AS kind, cs.symbol_name AS symbol_name,
              cs.subject AS subject, cs.text AS text, cs.token_count AS token_count
@@ -1602,21 +1341,24 @@ export class CodeSymbolStore implements ICodeSymbolReader {
       WHERE cs.rowid IN (${placeholders})
       ${wsFilter}
     `;
-    const params: unknown[] = distRows.map((r) => r.rowid);
-    if (workspaceRoot) params.push(workspaceRoot);
-    const rows = this.connection.db
-      .prepare(sql)
-      .all(...params) as CodeSymbolHitRow[];
-    const byRowid = new Map(rows.map((r) => [r.rowid, r]));
-    const out: CodeSymbolHitRow[] = [];
-    for (const v of distRows) {
-      const row = byRowid.get(v.rowid);
-      if (row) out.push(row);
-    }
-    return out;
+      const params: unknown[] = distRows.map((r) => r.rowid);
+      if (workspaceRoot) params.push(workspaceRoot);
+      const rows = this.connection.db
+        .prepare(sql)
+        .all(...params) as CodeSymbolHitRow[];
+      const byRowid = new Map(rows.map((r) => [r.rowid, r]));
+      const out: CodeSymbolHitRow[] = [];
+      for (const v of distRows) {
+        const row = byRowid.get(v.rowid);
+        if (row) out.push(row);
+      }
+      return out;
+    });
+    if (!hits) throw new Error('Stale code route');
+    return hits;
   }
 
-  /** Reciprocal Rank Fusion over the exact-name, BM25 and vector result lists, keyed by rowid. */
+  /** Reciprocal Rank Fusion over the exact-name, BM25 and vector result lists, keyed by stable symbol ID. */
   private rrfFuseSymbols(
     exact: readonly CodeSymbolHitRow[],
     bm25: readonly CodeSymbolHitRow[],
@@ -1625,13 +1367,13 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     weights: { exact: number; bm25: number; vec: number },
   ): Array<{ row: CodeSymbolHitRow; score: number }> {
     const k = CODE_RRF_K;
-    const acc = new Map<number, { row: CodeSymbolHitRow; score: number }>();
+    const acc = new Map<string, { row: CodeSymbolHitRow; score: number }>();
     const add = (list: readonly CodeSymbolHitRow[], weight: number): void => {
       list.forEach((row, idx) => {
         const contribution = weight / (k + idx + 1);
-        const existing = acc.get(row.rowid);
+        const existing = acc.get(row.id);
         if (existing) existing.score += contribution;
-        else acc.set(row.rowid, { row, score: contribution });
+        else acc.set(row.id, { row, score: contribution });
       });
     };
     add(exact, weights.exact);
@@ -1661,19 +1403,12 @@ export class CodeSymbolStore implements ICodeSymbolReader {
       '/tmp/',
     ];
     const db = this.connection.db;
-    const vecAvailable = this.reconcileOrphanVecRows();
     const clause = workspaceClause(workspaceRoot);
     const where = `file_path LIKE ? ESCAPE '\\'${
       clause.sql ? ` AND ${clause.sql}` : ''
     }`;
-    const selectRowidsStmt = vecAvailable
-      ? db.prepare(`SELECT rowid AS rowid FROM code_symbols WHERE ${where}`)
-      : null;
-    const deleteVecStmt = vecAvailable
-      ? db.prepare(`DELETE FROM code_symbols_vec WHERE rowid = ?`)
-      : null;
     const deleteSymbolsStmt = db.prepare(
-      `DELETE FROM code_symbols WHERE ${where}`,
+      `DELETE FROM code_symbols WHERE ${where} RETURNING workspace_root, text_hash`,
     );
     const deleteRecordsStmt = db.prepare(
       `DELETE FROM code_symbol_files WHERE ${where}`,
@@ -1689,19 +1424,14 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     const txnFn = ((payload: Payload): number => {
       let totalDeleted = 0;
       for (const pattern of payload.patterns) {
-        if (selectRowidsStmt && deleteVecStmt) {
-          const ids = selectRowidsStmt.all(pattern, ...clause.values) as Array<{
-            rowid: number;
-          }>;
-          for (const id of ids) {
-            deleteVecStmt.run(id.rowid);
-          }
-        }
-        const removed = deleteSymbolsStmt.run(pattern, ...clause.values);
+        const rows = deleteSymbolsStmt.all(pattern, ...clause.values) as {
+          workspace_root: string;
+          text_hash: string;
+        }[];
+        this.changed(rows);
         deleteRecordsStmt.run(pattern, ...clause.values);
-        totalDeleted += removed.changes;
+        totalDeleted += rows.length;
       }
-      if (!vecAvailable && totalDeleted > 0) this.markVecStale();
       return totalDeleted;
     }) as unknown as (...args: unknown[]) => unknown;
     const txn = db.transaction(txnFn) as unknown as (p: Payload) => number;
@@ -1717,17 +1447,8 @@ export class CodeSymbolStore implements ICodeSymbolReader {
 
   purgeWorkspace(workspaceRoot: string): number {
     const db = this.connection.db;
-    const vecAvailable = this.reconcileOrphanVecRows();
-    const selectRowidsStmt = vecAvailable
-      ? db.prepare(
-          `SELECT rowid AS rowid FROM code_symbols WHERE workspace_root = ?`,
-        )
-      : null;
-    const deleteVecStmt = vecAvailable
-      ? db.prepare(`DELETE FROM code_symbols_vec WHERE rowid = ?`)
-      : null;
     const deleteSymbolsStmt = db.prepare(
-      `DELETE FROM code_symbols WHERE workspace_root = ?`,
+      `DELETE FROM code_symbols WHERE workspace_root = ? RETURNING workspace_root, text_hash`,
     );
     const deleteRecordsStmt = db.prepare(
       `DELETE FROM code_symbol_files WHERE workspace_root = ?`,
@@ -1739,17 +1460,12 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     const txnFn = ((payload: Payload): number => {
       deleteRecordsStmt.run(payload.workspaceRoot);
       deleteRootStmt.run(payload.workspaceRoot);
-      if (selectRowidsStmt && deleteVecStmt) {
-        const ids = selectRowidsStmt.all(payload.workspaceRoot) as Array<{
-          rowid: number;
-        }>;
-        for (const id of ids) {
-          deleteVecStmt.run(id.rowid);
-        }
-      }
-      const removed = deleteSymbolsStmt.run(payload.workspaceRoot);
-      if (!vecAvailable && removed.changes > 0) this.markVecStale();
-      return removed.changes;
+      const rows = deleteSymbolsStmt.all(payload.workspaceRoot) as {
+        workspace_root: string;
+        text_hash: string;
+      }[];
+      this.changed(rows);
+      return rows.length;
     }) as unknown as (...args: unknown[]) => unknown;
     const txn = db.transaction(txnFn) as unknown as (p: Payload) => number;
     try {
@@ -1766,14 +1482,14 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     texts: readonly string[],
   ): Promise<Float32Array[]> {
     try {
-      return await this.embedder.embed(texts);
+      return await this.embedder.embed(texts, { inputType: 'document' });
     } catch (err) {
       // degradation-audit: reported - logged at warn once per process
       // (embedderWarnedOnce); symbols are stored without vectors.
       if (!this.embedderWarnedOnce) {
         this.embedderWarnedOnce = true;
         this.logger.warn(
-          '[code-symbol-store] embedder unavailable; symbols will be stored without vectors until restart',
+          '[code-symbol-store] embedder unavailable; symbols will be stored without vectors pending repair',
           {
             error: err instanceof Error ? err.message : String(err),
           },

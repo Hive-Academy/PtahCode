@@ -319,7 +319,10 @@ it.each(['off', 'advise', 'enforce'] as const)(
       task: 'benchmark pin', cli: 'codex', pinReason: 'benchmark controls the lane',
     });
     await dispatcher.dispatch('agent_spawn', request, {
-      task: 'benchmark override', cli: 'codex', route: { routeId: facts.routeId, phaseId: facts.phaseId },
+      task: 'benchmark override',
+      cli: 'codex',
+      route: { routeId: facts.routeId, phaseId: facts.phaseId },
+      ...(policy === 'enforce' ? { pinReason: 'benchmark controls the override' } : {}),
     });
     expect(spawn).toHaveBeenCalledTimes(2);
     expect(spawn.mock.calls[0]?.[0]).toMatchObject({ cli: 'codex', parentSessionId: 'benchmark-session' });
@@ -330,5 +333,26 @@ it.each(['off', 'advise', 'enforce'] as const)(
         route: { routeId: facts.routeId, phaseId: facts.phaseId },
       }),
     });
+    if (policy === 'enforce') {
+      const deniedPin = await dispatcher.dispatch('agent_spawn', request, { task: 'unreasoned pin', cli: 'codex' });
+      const deniedOverride = await dispatcher.dispatch('agent_spawn', request, {
+        task: 'unreasoned override', cli: 'codex', route: { routeId: facts.routeId, phaseId: facts.phaseId },
+      });
+      expect((deniedPin?.result as { isError?: boolean })?.isError).toBe(true);
+      expect((deniedOverride?.result as { isError?: boolean })?.isError).toBe(true);
+      expect(spawn).toHaveBeenCalledTimes(2);
+
+      const matching = await dispatcher.dispatch('agent_spawn', request, {
+        task: 'matching route', route: { routeId: facts.routeId, phaseId: facts.phaseId },
+      });
+      const auto = await dispatcher.dispatch('agent_spawn', request, { task: 'auto unpinned' });
+      const provider = await dispatcher.dispatch('agent_spawn', request, {
+        task: 'provider pin', ptahCliId: 'bench-provider', pinReason: 'benchmark provider pin',
+      });
+      expect((matching?.result as { isError?: boolean })?.isError).toBeUndefined();
+      expect((auto?.result as { isError?: boolean })?.isError).toBeUndefined();
+      expect((provider?.result as { isError?: boolean })?.isError).toBeUndefined();
+      expect(spawn).toHaveBeenCalledTimes(5);
+    }
   },
 );

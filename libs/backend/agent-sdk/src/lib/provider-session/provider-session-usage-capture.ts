@@ -55,14 +55,17 @@ export interface ProviderSessionUsageTurn {
 export function providerSessionUsageContribution(
   turn: ProviderSessionUsageTurn,
 ): Record<string, unknown> {
-  const { turnPrice, billingMode } = turn.recorded;
+  const { turnPrice, billingMode, observedSubtotal } = turn.recorded;
+  const knownCost = observedSubtotal === undefined ? turnPrice.totalCost : null;
+  const costBasis =
+    observedSubtotal === undefined ? turnPrice.costBasis : 'unknown';
   const knownCostMicroUsd =
-    turnPrice.totalCost === null ? null : usdToMicroUsd(turnPrice.totalCost);
+    knownCost === null ? null : usdToMicroUsd(knownCost);
   const costAuthority =
     knownCostMicroUsd === null
       ? 'unpriced'
       : turnPrice.costBasis === 'reported' ||
-          (billingMode === 'subscription' && turn.usage.costUsd === turnPrice.totalCost)
+          (billingMode === 'subscription' && turn.usage.costUsd === knownCost)
         ? 'provider-reported'
         : 'model-priced';
   const pricingVersion = turnPrice.priceProvenance?.catalogVersion;
@@ -79,8 +82,11 @@ export function providerSessionUsageContribution(
     subagentId: null,
     providerId: turn.providerId,
     billingMode,
-    ...(billingMode === 'api-key' && turn.providerId === 'gemini-api' &&
-      turn.ownerKey?.startsWith('gemini-api#credential:') ? { ownerKey: turn.ownerKey } : {}),
+    ...(billingMode === 'api-key' &&
+    turn.providerId === 'gemini-api' &&
+    turn.ownerKey?.startsWith('gemini-api#credential:')
+      ? { ownerKey: turn.ownerKey }
+      : {}),
     occurredAtMs: turn.endedAtMs,
     revision: turn.recorded.revision,
     models: [
@@ -92,12 +98,12 @@ export function providerSessionUsageContribution(
         cacheCreationTokens: turn.usage.cacheWriteTokens ?? 0,
         knownCostMicroUsd,
         costAuthority,
-        costBasis: turnPrice.costBasis,
+        costBasis,
       },
     ],
     totalCostMicroUsd: knownCostMicroUsd,
     totalCostAuthority: costAuthority,
-    totalCostBasis: turnPrice.costBasis,
+    totalCostBasis: costBasis,
     pricingVersion: pricingVersion ? pricingVersion : null,
     // Fallback only: the sessions row's workspace key wins in every read. The
     // raw path: the ledger derives its own key and keeps POSIX case.
@@ -136,7 +142,10 @@ export function createProviderSessionUsagePersistence(
         }
         // Sink failures can quote rejected input. Never log the payload.
         void Promise.resolve(sink.recordUsage(contribution)).catch(() => {
-          logger.error('[ProviderSessionChatAdapter] Usage capture failed', new Error('Usage sink rejected write'));
+          logger.error(
+            '[ProviderSessionChatAdapter] Usage capture failed',
+            new Error('Usage sink rejected write'),
+          );
         });
       } catch {
         // degradation-audit: reported - persistence never breaks the turn
@@ -173,10 +182,13 @@ export function createProviderSessionUsagePersistence(
         // fails before it reaches the outer catch.
         reading.catch((error: unknown) => {
           if (!timedOut) return;
-          logger.warn('[ProviderSessionChatAdapter] Persisted usage read failed after its timeout', {
-            sessionId,
-            error: error instanceof Error ? error.message : 'unknown',
-          });
+          logger.warn(
+            '[ProviderSessionChatAdapter] Persisted usage read failed after its timeout',
+            {
+              sessionId,
+              error: error instanceof Error ? error.message : 'unknown',
+            },
+          );
         });
         try {
           const read = await Promise.race([reading, timeout]);

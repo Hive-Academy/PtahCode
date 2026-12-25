@@ -176,13 +176,19 @@ describe('onboarding route (TASK_2026_ONBOARDING)', () => {
     expect(source).not.toMatch(/from '@ptah-extension\/onboarding'/);
   });
 
-  it('declares flat new-project and team-builder launcher routes with no workspace or review children', async () => {
+  it('declares a flat team-builder route and a new-project route with only the start, classic and blueprint pages', async () => {
     const module = await import('@ptah-extension/onboarding');
     const children = module.ONBOARDING_ROUTES[0]?.children ?? [];
-    for (const path of ['new-project', 'team-builder'] as const) {
-      const child = children.find((entry) => entry.path === path);
-      expect(child).toBeDefined();
-      expect(child?.children).toBeUndefined();
-    }
+    const teamBuilder = children.find((entry) => entry.path === 'team-builder');
+    expect(teamBuilder).toBeDefined();
+    expect(teamBuilder?.children).toBeUndefined();
+
+    const newProject = children.find((entry) => entry.path === 'new-project');
+    expect(newProject).toBeDefined();
+    expect(newProject?.children?.map((entry) => entry.path)).toEqual([
+      '',
+      'classic',
+      'blueprints',
+    ]);
   });
 });

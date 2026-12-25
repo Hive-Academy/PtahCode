@@ -1,3 +1,4 @@
+import { MCP_REQUEST_BYTE_LIMIT } from '../mcp-core/mcp-caller-policy';
 /**
  * HTTP Server Handler
  *
@@ -8,12 +9,18 @@
 
 import * as http from 'http';
 import { z } from 'zod';
-import { mcpAttachmentObserver, type McpSessionEvidenceEvent } from './mcp-attachment-observer';
+import {
+  mcpAttachmentObserver,
+  type McpSessionEvidenceEvent,
+} from './mcp-attachment-observer';
 import { writeHttpMcpResponse } from './http-response-writer';
 import { HttpConnectionOwners } from './http-connection-owners';
 import type { McpNotificationHub } from './mcp-notification-hub';
 import type { ExternalCompletionOutbox } from '@ptah-extension/cli-agent-runtime';
-import { normalizeWorkspaceRoot, type ExternalOwnerKey } from '@ptah-extension/shared';
+import {
+  normalizeWorkspaceRoot,
+  type ExternalOwnerKey,
+} from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   IStateStorage,
@@ -48,13 +55,22 @@ const jsonRpcEnvelopeSchema = z
   })
   .passthrough();
 
-const repositoryToolCatalogSchema = z.object({
-  tools: z.array(z.object({ name: z.string() }).passthrough()),
-}).passthrough();
-const toolErrorResultSchema = z.object({ isError: z.literal(true) }).passthrough();
+const repositoryToolCatalogSchema = z
+  .object({
+    tools: z.array(z.object({ name: z.string() }).passthrough()),
+  })
+  .passthrough();
+const toolErrorResultSchema = z
+  .object({ isError: z.literal(true) })
+  .passthrough();
 // Conservative search/control probes. Encoded gateway aliases can also begin
 // with `ptah_`, so a prefix alone cannot prove that a built-in tool ran.
-const observedPtahTools = new Set(['ptah_grep', 'ptah_read_symbol', 'ptah_inspect', 'ptah_task_list']);
+const observedPtahTools = new Set([
+  'ptah_grep',
+  'ptah_read_symbol',
+  'ptah_inspect',
+  'ptah_task_list',
+]);
 
 /**
  * A JSON-RPC response the client sends back to a server request: an id plus
@@ -250,13 +266,38 @@ export async function startHttpServer(
   config: HttpServerConfig,
 ): Promise<HttpServerResult> {
   const { port: configuredPort, logger, workspaceState, onMCPRequest } = config;
-  const connectionOwners = new HttpConnectionOwners(Date.now, owner => config.completionOutbox?.discardOwner(owner));
+  if (config.authenticate === undefined) {
+    // A token is required of every caller (TASK_2026_2498), so without a
+    // registry the server can verify nothing and refuses every request. Say so
+    // at startup rather than leaving the first caller to discover it.
+    logger.error(
+      '[CodeExecutionMCP] Started with no caller token registry. Every MCP ' +
+        'request will be refused with 401, so Ptah tools are unavailable to ' +
+        'every session and lane. Check the dependency-injection wiring of ' +
+        'the MCP caller credentials.',
+    );
+  }
+  const connectionOwners = new HttpConnectionOwners(Date.now, (owner) =>
+    config.completionOutbox?.discardOwner(owner),
+  );
 
   const server = http.createServer((req, res) => {
-    handleHttpRequest(req, res, onMCPRequest, logger, config.authenticate, config.completionOutbox, connectionOwners, config.notificationHub);
+    handleHttpRequest(
+      req,
+      res,
+      onMCPRequest,
+      logger,
+      config.authenticate,
+      config.completionOutbox,
+      connectionOwners,
+      config.notificationHub,
+    );
   });
-  config.completionOutbox?.setHttpOwnerIsActive(owner =>
-    server.listening && (connectionOwners.isActive(owner) || (config.isExclusiveOwnerActive?.(owner) ?? false)),
+  config.completionOutbox?.setHttpOwnerIsActive(
+    (owner) =>
+      server.listening &&
+      (connectionOwners.isActive(owner) ||
+        (config.isExclusiveOwnerActive?.(owner) ?? false)),
   );
 
   const candidates = getMcpPortCandidates(configuredPort);
@@ -321,7 +362,7 @@ export async function stopHttpServer(
 }
 
 /** Maximum request body size (1MB) to prevent resource exhaustion */
-const MAX_BODY_SIZE = 1024 * 1024;
+const MAX_BODY_SIZE = MCP_REQUEST_BYTE_LIMIT;
 
 /**
  * Extract caller session ID from MCP URL path.
@@ -511,18 +552,33 @@ async function handleHttpRequest(
     req.url !== '/health' &&
     acceptsEventStream(req.headers.accept)
   ) {
-    const authenticated = authenticateHttpRequest(req, res, authenticate, recordRejected);
+    const authenticated = authenticateHttpRequest(
+      req,
+      res,
+      authenticate,
+      recordRejected,
+      logger,
+    );
     if (authenticated === undefined) return;
-    // The legacy grace path accepts an untokened POST as read-only so old
-    // config files keep working. No old client opens a stream, so a stream
-    // needs a real credential: an untokened GET gets the same 401 as a POST
-    // after the grace window.
+    // Unreachable since TASK_2026_2498: `MCP_LEGACY_UNTOKENED_READ_ONLY` is
+    // false, so no decision carries `legacy: true` any more and an untokened
+    // GET is already refused above. Kept with the switch, which stays a
+    // one-line revert for one release.
     if (authenticated.accepted.legacy) {
       recordRejected(authenticated.identityUrl, 'auth-required');
-      endAuthFailure(res, 401, MCP_AUTH_REQUIRED_CODE, MCP_AUTH_REQUIRED_MESSAGE);
+      endAuthFailure(
+        res,
+        401,
+        MCP_AUTH_REQUIRED_CODE,
+        MCP_AUTH_REQUIRED_MESSAGE,
+      );
       return;
     }
-    openNotificationStream(res, authenticated.accepted.binding, notificationHub);
+    openNotificationStream(
+      res,
+      authenticated.accepted.binding,
+      notificationHub,
+    );
     return;
   }
   if (req.method === 'GET' && (req.url === '/health' || req.url === '/')) {
@@ -541,10 +597,20 @@ async function handleHttpRequest(
     endAuthFailure(res, 415, MCP_AUTH_REQUIRED_CODE, MCP_CONTENT_TYPE_MESSAGE);
     return;
   }
-  const authenticated = authenticateHttpRequest(req, res, authenticate, recordRejected);
+  const authenticated = authenticateHttpRequest(
+    req,
+    res,
+    authenticate,
+    recordRejected,
+    logger,
+  );
   if (authenticated === undefined) return;
   const { accepted, identityUrl } = authenticated;
-  const externalOwner = connectionOwners?.resolve(accepted.externalOwner, req.headers['mcp-session-id']) ?? accepted.externalOwner;
+  const externalOwner =
+    connectionOwners?.resolve(
+      accepted.externalOwner,
+      req.headers['mcp-session-id'],
+    ) ?? accepted.externalOwner;
 
   let body = '';
   let bodySize = 0;
@@ -656,16 +722,18 @@ async function handleHttpRequest(
           time: Date.now(),
         });
       }
-      const catalog = mcpRequest.method === 'tools/list'
-        ? repositoryToolCatalogSchema.safeParse(mcpResponse.result)
-        : undefined;
+      const catalog =
+        mcpRequest.method === 'tools/list'
+          ? repositoryToolCatalogSchema.safeParse(mcpResponse.result)
+          : undefined;
       const servedSentinelCatalog =
-        mcpRequest.method === 'tools/list' && !mcpResponse.error &&
+        mcpRequest.method === 'tools/list' &&
+        !mcpResponse.error &&
         catalog?.success === true &&
         catalog.data.tools.some(({ name }) => name === 'ptah_grep');
       // Evidence is keyed only by the authenticated token binding. The body
-      // and the URL cannot supply an identity, and a legacy, untokened caller
-      // is excluded.
+      // and the URL cannot supply an identity. The `!accepted.legacy` guards
+      // below are now always true (TASK_2026_2498); they stay with the switch.
       const binding = accepted.binding;
       // The caller is gone: there is no one to write the reply to.
       if (res.destroyed) return;
@@ -678,13 +746,18 @@ async function handleHttpRequest(
             : mcpResponse,
         method: mcpRequest.method,
         status: isToolDenial(mcpResponse) ? 403 : 200,
-        owner: externalOwner, initialOwner: accepted.externalOwner,
-        outbox: completionOutbox, connections: connectionOwners, logger,
+        owner: externalOwner,
+        initialOwner: accepted.externalOwner,
+        outbox: completionOutbox,
+        connections: connectionOwners,
+        logger,
       });
       const laneAgentId = binding.agentId;
       if (
-        servedSentinelCatalog && !accepted.legacy &&
-        binding.kind === 'agent' && laneAgentId !== undefined &&
+        servedSentinelCatalog &&
+        !accepted.legacy &&
+        binding.kind === 'agent' &&
+        laneAgentId !== undefined &&
         /^[A-Za-z0-9-]{1,128}$/.test(laneAgentId) &&
         req.socket.localPort
       ) {
@@ -699,8 +772,11 @@ async function handleHttpRequest(
         });
       }
       if (
-        res.writableEnded && !res.destroyed && !accepted.legacy &&
-        binding.kind === 'session' && binding.sessionId &&
+        res.writableEnded &&
+        !res.destroyed &&
+        !accepted.legacy &&
+        binding.kind === 'session' &&
+        binding.sessionId &&
         req.socket.localPort
       ) {
         const key = {
@@ -713,7 +789,8 @@ async function handleHttpRequest(
           mcpAttachmentObserver.recordSessionEvidence(key, event);
           if (accepted.credentialSubject !== undefined) {
             mcpAttachmentObserver.recordSessionEvidence(
-              { ...key, credentialSubject: accepted.credentialSubject }, event,
+              { ...key, credentialSubject: accepted.credentialSubject },
+              event,
             );
           }
         };
@@ -725,24 +802,32 @@ async function handleHttpRequest(
           // flushes; only a finished response proves the catalog went out.
           onResponseFinished(res, () => {
             recordEvidence({
-              kind: 'catalog-served', time: Date.now(),
+              kind: 'catalog-served',
+              time: Date.now(),
               requestedAt: requestStartedAt,
             });
           });
         } else if (mcpRequest.method === 'tools/call') {
           const toolName = mcpRequest.params?.['name'];
-          const category = typeof toolName !== 'string'
-            ? 'other'
-            : observedPtahTools.has(toolName)
-              ? 'ptah'
-              : toolName.includes('__') ? 'gateway' : 'other';
+          const category =
+            typeof toolName !== 'string'
+              ? 'other'
+              : observedPtahTools.has(toolName)
+                ? 'ptah'
+                : toolName.includes('__')
+                  ? 'gateway'
+                  : 'other';
           const outcome = isToolDenial(mcpResponse)
             ? 'denied'
-            : mcpResponse.error || toolErrorResultSchema.safeParse(mcpResponse.result).success
+            : mcpResponse.error ||
+                toolErrorResultSchema.safeParse(mcpResponse.result).success
               ? 'error'
               : 'success';
           recordEvidence({
-            kind: 'tool-call', time, outcome, category,
+            kind: 'tool-call',
+            time,
+            outcome,
+            category,
           });
         }
       }
@@ -789,6 +874,7 @@ function authenticateHttpRequest(
   res: http.ServerResponse,
   authenticate: ((input: McpHttpAuthInput) => McpRequestAuth) | undefined,
   recordRejected: (url: string | undefined, reason: RejectionReason) => void,
+  logger?: Logger,
 ): AuthenticatedRequest | undefined {
   const presented = splitCredential(req.headers.authorization, req.url);
   if (!presented.ok) {
@@ -828,7 +914,7 @@ function authenticateHttpRequest(
   try {
     decision =
       authenticate === undefined
-        ? authenticateWithoutRegistry(authInput)
+        ? authenticateWithoutRegistry(authInput, logger)
         : authenticate(authInput);
   } catch {
     // degradation-audit: reported - the fixed 401 response avoids disclosure
@@ -864,7 +950,10 @@ function acceptsEventStream(accept: string | undefined): boolean {
   if (accept === undefined) return false;
   return accept
     .split(',')
-    .some((part) => part.split(';')[0]?.trim().toLowerCase() === 'text/event-stream');
+    .some(
+      (part) =>
+        part.split(';')[0]?.trim().toLowerCase() === 'text/event-stream',
+    );
 }
 
 /**
@@ -889,12 +978,20 @@ function openNotificationStream(
 /** `initialize` result with `capabilities.tools.listChanged: true` added. */
 function advertiseListChanged(response: MCPResponse): MCPResponse {
   const result = response.result;
-  if (response.error !== undefined || typeof result !== 'object' || result === null) {
+  if (
+    response.error !== undefined ||
+    typeof result !== 'object' ||
+    result === null
+  ) {
     return response;
   }
   const record = result as Record<string, unknown>;
-  const capabilities = isPlainRecord(record['capabilities']) ? record['capabilities'] : {};
-  const tools = isPlainRecord(capabilities['tools']) ? capabilities['tools'] : {};
+  const capabilities = isPlainRecord(record['capabilities'])
+    ? record['capabilities']
+    : {};
+  const tools = isPlainRecord(capabilities['tools'])
+    ? capabilities['tools']
+    : {};
   return {
     ...response,
     result: {

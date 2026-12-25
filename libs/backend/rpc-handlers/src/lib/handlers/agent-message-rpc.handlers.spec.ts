@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { expectDirectSteerToPreservePin } from '../../test-utils/user-lane-pin-fixture';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { RpcHandler } from '@ptah-extension/vscode-core';
@@ -8,7 +9,11 @@ import type {
   ParentDeliveryDrainerService,
 } from '@ptah-extension/cli-agent-runtime';
 import { AgentId, type AgentDeliveryReceipt, type ParentDeliveryView } from '@ptah-extension/shared';
-import { AgentMessageRpcHandlers } from './agent-message-rpc.handlers';
+import {
+  AgentMessageRpcHandlers,
+  isValidSendMessageParams,
+  SEND_MESSAGE_IDEMPOTENCY_KEY_MAX_CHARS,
+} from './agent-message-rpc.handlers';
 
 jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   CLI_AGENT_RUNTIME_TOKENS: {
@@ -74,6 +79,13 @@ describe('AgentMessageRpcHandlers', () => {
     return { coordinator, parentDelivery, laneCompletion, envelopes, rpc, call };
   };
 
+  it('leaves the lane pin unchanged on direct steering', async () => {
+    const { call } = setup();
+    await expectDirectSteerToPreservePin(AGENT_ID, () =>
+      expect(call('agent:sendMessage', { agentId: AGENT_ID, message: 'use Codex', delivery: 'steer' }))
+        .resolves.toMatchObject({ success: true }));
+  });
+
   it('registers exactly the eleven agent message methods', () => {
     const { rpc } = setup();
     expect(rpc.getRegisteredMethods()).toEqual(AgentMessageRpcHandlers.METHODS);
@@ -117,6 +129,20 @@ describe('AgentMessageRpcHandlers', () => {
     const atLimit = await call('agent:sendMessage', { agentId: AGENT_ID, message: 'x'.repeat(102_400) });
     expect(atLimit.success).toBe(true);
     expect(coordinator.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('isValidSendMessageParams matches exactly what the handler itself accepts (P2 round 9)', () => {
+    expect(isValidSendMessageParams({ agentId: AGENT_ID, message: 'hi' })).toBe(true);
+    expect(isValidSendMessageParams({ agentId: AGENT_ID, message: 'hello', delivery: 'later' })).toBe(false);
+    expect(isValidSendMessageParams({
+      agentId: AGENT_ID, message: 'hello',
+      idempotencyKey: 'k'.repeat(SEND_MESSAGE_IDEMPOTENCY_KEY_MAX_CHARS),
+    })).toBe(true);
+    expect(isValidSendMessageParams({
+      agentId: AGENT_ID, message: 'hello',
+      idempotencyKey: 'k'.repeat(SEND_MESSAGE_IDEMPOTENCY_KEY_MAX_CHARS + 1),
+    })).toBe(false);
+    expect(isValidSendMessageParams(undefined)).toBe(false);
   });
 
   it('accepts an image-only message and rejects one with neither text nor images', async () => {

@@ -6,7 +6,8 @@ import { DEFAULT_MAX_CONCURRENT_PRS, MaxConcurrentPrsSchema, RepoIdentitySchema,
 import { PERSISTENCE_TOKENS, SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import type {
-  ReviewQueueAttempt, ReviewQueueClaim, ReviewQueueHead, ReviewReleaseStatus, ReviewReleaseOptions,
+  IReviewMentionQueueRepository, ReviewMentionDecision, ReviewMentionDecisionResult, ReviewMentionScanState,
+  ReviewQueueAttempt, ReviewQueueClaim, ReviewQueueHead, ReviewReconciledAttempt, ReviewReleaseStatus, ReviewReleaseOptions,
   ReviewRequeueOptions, ReviewRequeueResult,
 } from '../review-queue.service';
 import type { IReviewRepository, ReviewAttemptRecord, ReviewStageRecord, ReviewStatusSyncRecord } from './review-repository.interface';
@@ -22,7 +23,7 @@ const UPSERT_CHECKPOINT = `INSERT INTO review_stages (attempt_id, stage, ordinal
 const attemptRow = z.object({ attempt_id: z.string(), repo_id: z.string(), pr_number: z.number(), head_sha: z.string(),
   attempt_number: z.number(), trigger: z.enum(['automatic', 'manual']), state: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted']),
   queued_at: z.number(), started_at: z.number().nullable(), ended_at: z.number().nullable(), lease_owner: z.string().nullable(), lease_expires_at: z.number().nullable(),
-  owner: z.string(), name: z.string(), dry_run: z.number().int(),
+  owner: z.string(), name: z.string(), dry_run: z.number().int(), mention_attempt_id: z.string().nullable(),
   first_queued_at: z.number(), due_at: z.number().nullable(), auto_requeue_count: z.number(),
   generation: z.number(), target_generation: z.number(), target_head_sha: z.string().nullable(),
   failure_code: z.string().nullable(), retry_disposition: z.literal('terminal').nullable() });
@@ -31,10 +32,23 @@ const stageRow = z.object({ attempt_id: z.string(), stage: z.string(), ordinal: 
   started_at: z.number().nullable(), ended_at: z.number().nullable(), outcome: z.string().nullable(), error_summary: z.string().nullable(),
   artifact_hash: z.string().nullable(), artifact_path: z.string().nullable() });
 const countRow = z.object({ count: z.number() });
+const mentionStateRow = z.object({
+  mention_enabled_at: z.number().int(),
+  watermark_at: z.number().int().nullable(),
+  mode: z.enum(['dry_run', 'live']),
+});
+const receiptIdRow = z.object({ comment_id: z.number().int() });
 const iso = (value: number | null): string | null => value === null ? null : new Date(value).toISOString();
 const ms = (value: string): number => { const result = Date.parse(value); if (!Number.isFinite(result)) throw new Error('Invalid review timestamp'); return result; };
 const repoId = (head: ReviewQueueHead): string => `${head.repo.owner.toLowerCase()}/${head.repo.name.toLowerCase()}`;
-const SELECT_ATTEMPT = `SELECT a.*, r.owner, r.name FROM review_attempts a JOIN review_repositories r ON r.repo_id = a.repo_id`;
+const SELECT_ATTEMPT = `SELECT a.*, r.owner, r.name, m.attempt_id AS mention_attempt_id
+  FROM review_attempts a JOIN review_repositories r ON r.repo_id = a.repo_id
+  LEFT JOIN review_mention_receipts m ON m.attempt_id = a.attempt_id`;
+
+export function projectReviewTrigger(stored: 'automatic' | 'manual', mentionAttemptId: string | null): ReviewQueueAttempt['trigger'] {
+  if (mentionAttemptId !== null) return 'mention';
+  return stored === 'automatic' ? 'poll' : 'manual';
+}
 // Both the claim and the position query use this eligible queue, independent of available capacity.
 export const ELIGIBLE_REVIEW_QUEUE = `a.state = 'queued' AND a.retry_disposition IS NULL
   AND (a.due_at IS NULL OR a.due_at <= @now) AND a.generation = a.target_generation
@@ -59,7 +73,7 @@ function mapStatus(row: unknown): ReviewStatusSyncRecord {
 }
 
 @injectable()
-export class SqliteReviewRepository implements IReviewRepository {
+export class SqliteReviewRepository implements IReviewRepository, IReviewMentionQueueRepository {
   constructor(
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION) private readonly sqlite: SqliteConnectionService,
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -168,7 +182,8 @@ export class SqliteReviewRepository implements IReviewRepository {
   private queueAttempt(row: unknown): ReviewQueueAttempt {
     const a = attemptRow.parse(row);
     return { attemptId: a.attempt_id, repo: RepoIdentitySchema.parse({ owner: a.owner, name: a.name }), prNumber: a.pr_number,
-      headSha: a.head_sha, generation: a.generation, firstQueuedAt: new Date(a.first_queued_at).toISOString(), trigger: a.trigger === 'automatic' ? 'poll' : 'manual', queuedAt: new Date(a.queued_at).toISOString(), dryRun: a.dry_run === 1 };
+      headSha: a.head_sha, generation: a.generation, firstQueuedAt: new Date(a.first_queued_at).toISOString(),
+      trigger: projectReviewTrigger(a.trigger, a.mention_attempt_id), queuedAt: new Date(a.queued_at).toISOString(), dryRun: a.dry_run === 1 };
   }
 
   async enqueueDiscovered(head: ReviewQueueHead, queuedAt: string, dryRun = true): Promise<ReviewQueueAttempt> {
@@ -177,6 +192,103 @@ export class SqliteReviewRepository implements IReviewRepository {
 
   async enqueueManual(head: ReviewQueueHead, attemptId: string, queuedAt: string, dryRun = true): Promise<ReviewQueueAttempt> {
     return this.enqueue(head, 'manual', attemptId, queuedAt, dryRun);
+  }
+
+  async getMentionScanState(head: ReviewQueueHead): Promise<ReviewMentionScanState | null> {
+    return this.readMentionScanState(head);
+  }
+
+  async getMentionReceiptIds(head: ReviewQueueHead, commentIds: readonly number[]): Promise<ReadonlySet<number>> {
+    return this.readMentionReceiptIds(head, commentIds);
+  }
+
+  async decideMention(decision: ReviewMentionDecision, queuedAt: string): Promise<ReviewMentionDecisionResult> {
+    const db = this.sqlite.db;
+    const at = ms(queuedAt);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.applyMentionDecision(decision, at);
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (db.inTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private readMentionScanState(head: ReviewQueueHead): ReviewMentionScanState | null {
+    const row = this.sqlite.db.prepare(`SELECT r.mention_enabled_at, c.watermark_at, r.mode
+      FROM review_repositories r
+      JOIN review_heads h ON h.repo_id = r.repo_id AND h.pr_number = @pr
+      LEFT JOIN review_mention_cursors c ON c.repo_id = r.repo_id AND c.pr_number = h.pr_number
+      WHERE r.repo_id = @repo AND r.enabled = 1 AND r.mention_enabled_at IS NOT NULL
+        AND h.state = 'active' AND h.draft = 0 AND h.head_sha = @sha
+        AND EXISTS (SELECT 1 FROM review_operator_settings WHERE id = 1
+          AND json_type(settings_json, '$.mentionReviewsEnabled') = 'true')`)
+      .get({ repo: repoId(head), pr: head.prNumber, sha: head.headSha });
+    if (!row) return null;
+    const state = mentionStateRow.parse(row);
+    return { enabledAtMs: state.mention_enabled_at, watermarkMs: state.watermark_at, dryRun: state.mode === 'dry_run' };
+  }
+
+  private readMentionReceiptIds(head: ReviewQueueHead, commentIds: readonly number[]): Set<number> {
+    if (commentIds.length === 0) return new Set();
+    const rows = this.sqlite.db.prepare(`SELECT comment_id FROM review_mention_receipts
+      WHERE repo_id = ? AND pr_number = ? AND comment_id IN (SELECT value FROM json_each(?))`)
+      .all(repoId(head), head.prNumber, JSON.stringify(commentIds));
+    return new Set(rows.map((row) => receiptIdRow.parse(row).comment_id));
+  }
+
+  /** Called with the immediate write transaction held. */
+  private applyMentionDecision(decision: ReviewMentionDecision, at: number): ReviewMentionDecisionResult {
+    const { head, expected, candidates } = decision;
+    const state = this.readMentionScanState(head);
+    if (!state || state.enabledAtMs !== expected.enabledAtMs ||
+        state.watermarkMs !== expected.watermarkMs || state.dryRun !== expected.dryRun) {
+      return { kind: 'stale' };
+    }
+    if (decision.kind === 'complete' &&
+        (!Number.isSafeInteger(decision.scanStartedAtMs) ||
+         decision.scanStartedAtMs < (state.watermarkMs ?? state.enabledAtMs) || decision.scanStartedAtMs > at)) {
+      return { kind: 'stale' };
+    }
+
+    const db = this.sqlite.db;
+    const repo = repoId(head);
+    const seen = this.readMentionReceiptIds(head, candidates.map(({ commentId }) => commentId));
+    const receipt = db.prepare(`INSERT INTO review_mention_receipts
+      (repo_id, pr_number, comment_id, disposition, attempt_id) VALUES (?, ?, ?, ?, ?)`);
+    const ordered = [...candidates].sort((a, b) => a.createdAtMs - b.createdAtMs || a.commentId - b.commentId);
+    let result: ReviewMentionDecisionResult = { kind: 'consumed' };
+    let busy: boolean | undefined;
+    for (const candidate of ordered) {
+      const { commentId, createdAtMs, disposition } = candidate;
+      if (!Number.isSafeInteger(commentId) || commentId < 1 || !Number.isSafeInteger(createdAtMs)) {
+        throw new Error('Invalid review mention metadata');
+      }
+      if (seen.has(commentId) || createdAtMs < state.enabledAtMs) continue;
+      seen.add(commentId);
+      if (disposition !== 'authorized') {
+        receipt.run(repo, head.prNumber, commentId, disposition, null);
+        continue;
+      }
+      busy ??= !!db.prepare(`SELECT 1 FROM review_attempts
+        WHERE repo_id = ? AND pr_number = ? AND state IN ('queued', 'running') LIMIT 1`).get(repo, head.prNumber);
+      if (busy || result.kind === 'accepted') {
+        receipt.run(repo, head.prNumber, commentId, busy ? 'busy' : 'coalesced', null);
+        continue;
+      }
+      const attemptId = this.insertQueuedAttempt(head, repo, 'manual', null, at, at, state.dryRun);
+      receipt.run(repo, head.prNumber, commentId, 'accepted', attemptId);
+      const attempt = this.queueAttempt(db.prepare(`${SELECT_ATTEMPT} WHERE a.attempt_id = ?`).get(attemptId));
+      result = { kind: 'accepted', attempt, commentId };
+    }
+    if (decision.kind === 'complete') {
+      db.prepare(`INSERT INTO review_mention_cursors (repo_id, pr_number, watermark_at) VALUES (?, ?, ?)
+        ON CONFLICT(repo_id, pr_number) DO UPDATE SET watermark_at = excluded.watermark_at`)
+        .run(repo, head.prNumber, decision.scanStartedAtMs);
+    }
+    return result;
   }
 
   async recordDraft(head: ReviewQueueHead, queuedAt: string): Promise<void> {
@@ -288,13 +400,21 @@ export class SqliteReviewRepository implements IReviewRepository {
       }
 
       const slot = pending.find(a => a.retry_disposition === null && (a.state === 'queued' || headChanged))?.first_queued_at ?? at;
-      const number = this.nextAttemptNumber(repo, head.prNumber, head.headSha);
-      const attemptId = id ?? ulid(at);
-      db.prepare(`INSERT INTO review_attempts (attempt_id, repo_id, pr_number, head_sha, attempt_number, trigger,
-        state, queued_at, first_queued_at, dry_run) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`)
-        .run(attemptId, repo, head.prNumber, head.headSha, number, trigger, at, slot, Number(dryRun));
+      const attemptId = this.insertQueuedAttempt(head, repo, trigger, id, at, slot, dryRun);
       return this.queueAttempt(db.prepare(`${SELECT_ATTEMPT} WHERE a.attempt_id = ?`).get(attemptId));
     })();
+  }
+
+  private insertQueuedAttempt(
+    head: ReviewQueueHead, repo: string, trigger: 'automatic' | 'manual', id: string | null,
+    at: number, slot: number, dryRun: boolean,
+  ): string {
+    const number = this.nextAttemptNumber(repo, head.prNumber, head.headSha);
+    const attemptId = id ?? ulid(at);
+    this.sqlite.db.prepare(`INSERT INTO review_attempts (attempt_id, repo_id, pr_number, head_sha, attempt_number, trigger,
+      state, queued_at, first_queued_at, dry_run) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`)
+      .run(attemptId, repo, head.prNumber, head.headSha, number, trigger, at, slot, Number(dryRun));
+    return attemptId;
   }
 
   async claimNext(owner: string, now: string, expiresAt: string, maxConcurrentPrs = DEFAULT_MAX_CONCURRENT_PRS): Promise<ReviewQueueClaim | null> {
@@ -340,6 +460,11 @@ export class SqliteReviewRepository implements IReviewRepository {
           stage: failure?.stage ?? null, code: failure?.code ?? null,
           message: failure ? sanitizeReviewFailureMessage(failure.message) : null });
       if (!row) return false;
+      // An abandoned stage can still hold a 'running' row (its own signal did not stop it in time).
+      // Close it here too, the same way requeue() and reconcileExpiredLeases() already do, so a
+      // released attempt never leaves a stage row claiming to still be running under it.
+      db.prepare(`UPDATE review_stages SET state = 'interrupted', ended_at = @now, error_summary = 'Attempt released'
+        WHERE attempt_id = @attemptId AND state = 'running'`).run({ attemptId, now: at });
       if (status !== 'failed') return true;
 
       const failed = z.object({ trigger: z.string(), failure_code: z.string().nullable() }).parse(row);
@@ -396,13 +521,14 @@ export class SqliteReviewRepository implements IReviewRepository {
       .run(count, dueAt, attemptId);
   }
 
-  async reconcileExpiredLeases(now: string): Promise<number> {
+  async reconcileExpiredLeases(now: string): Promise<ReviewReconciledAttempt[]> {
     const db = this.sqlite.db;
     const at = ms(now);
     return db.transaction(() => {
       db.prepare(`UPDATE review_stages SET state = 'interrupted', ended_at = ?, error_summary = 'Lease expired'
         WHERE state = 'running' AND attempt_id IN (SELECT attempt_id FROM review_attempts WHERE state = 'running' AND lease_expires_at <= ?)`).run(at, at);
       const expired = db.prepare(`${SELECT_ATTEMPT} WHERE a.state = 'running' AND a.lease_expires_at <= ?`).all(at);
+      const reconciled: ReviewReconciledAttempt[] = [];
       for (const row of expired) {
         const attempt = attemptRow.parse(row);
         const target = attempt.target_head_sha ?? attempt.head_sha;
@@ -412,14 +538,16 @@ export class SqliteReviewRepository implements IReviewRepository {
         if (!eligible) {
           db.prepare(`UPDATE review_attempts SET state = 'cancelled', result_status = 'superseded', ended_at = ?,
             lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL WHERE attempt_id = ?`).run(at, attempt.attempt_id);
+          reconciled.push({ ...this.queueAttempt(row), disposition: 'cancelled' });
           continue;
         }
         db.prepare(`UPDATE review_attempts SET state = 'queued', started_at = NULL, ended_at = NULL,
           lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL WHERE attempt_id = ?`).run(attempt.attempt_id);
         if (attempt.target_generation > attempt.generation) this.applyQueuedTarget(attempt, target, at);
+        reconciled.push({ ...this.queueAttempt(row), disposition: 'requeued' });
       }
-      if (expired.length) this.logger.info(`Reconciled ${expired.length} expired review leases`);
-      return expired.length;
+      if (reconciled.length) this.logger.info(`Reconciled ${reconciled.length} expired review leases`);
+      return reconciled;
     })();
   }
 

@@ -33,6 +33,7 @@ import type { WebviewManager } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type {
   IArtifactStore,
+  IFileSystemProvider,
   IWorkspaceProvider,
   IStateStorage,
   IDisposable,
@@ -53,14 +54,23 @@ import { type IIDECapabilities } from '../namespace-builders';
 import { PermissionPromptService } from '../../permission/permission-prompt.service';
 import { PtahAPI } from '../types';
 import { handleMCPRequest, type ToolResultCallback } from '../mcp-core';
+import {
+  NativeToolBridge,
+  type NativeToolSession,
+} from '../mcp-core/native-tool-bridge';
+import type { ProtocolHandlerDependencies } from '../mcp-core/protocol-dispatcher';
 import type { ArtifactNotification } from '../mcp-core/artifact-tool-handlers';
+import type { ProjectStateNotification } from '../mcp-core/project-state-tool-handlers';
 import { killRunningChecks } from '../mcp-core/run-check.tool';
 import {
   TreeSitterCodeOutliner,
   type OutlineQueryRunner,
 } from '../mcp-core/code-outliner.adapter';
 import type { CodeOutliner } from '@ptah-extension/tool-output-reducers';
-import { CLI_AGENT_RUNTIME_TOKENS, type ExternalCompletionOutbox } from '@ptah-extension/cli-agent-runtime';
+import {
+  CLI_AGENT_RUNTIME_TOKENS,
+  type ExternalCompletionOutbox,
+} from '@ptah-extension/cli-agent-runtime';
 import {
   HARNESS_SYNC_TOKENS,
   type IHarnessCliDetector,
@@ -81,6 +91,11 @@ import {
 
 /** Host callback for metadata-only artifact pushes. Registered by Electron. */
 export const ARTIFACT_NOTIFICATION_TOKEN = Symbol('ArtifactNotification');
+
+/** Host callback for `project-state:changed` pushes. Registered by Electron. */
+export const PROJECT_STATE_NOTIFICATION_TOKEN = Symbol(
+  'ProjectStateNotification',
+);
 
 /** Why a session cannot be told that Ptah's server is reachable. */
 export type McpRegistrationFailure =
@@ -242,7 +257,9 @@ export class CodeExecutionMCP
     /** Once-per-process grace notice. CLI and tests may omit it. */
     @inject(PLATFORM_TOKENS.USER_INTERACTION, { isOptional: true })
     legacyNotice?: IUserInteraction,
-    @inject(CLI_AGENT_RUNTIME_TOKENS.EXTERNAL_COMPLETION_OUTBOX, { isOptional: true })
+    @inject(CLI_AGENT_RUNTIME_TOKENS.EXTERNAL_COMPLETION_OUTBOX, {
+      isOptional: true,
+    })
     private readonly completionOutbox?: ExternalCompletionOutbox,
     /**
      * The user's own MCP servers served through `ptah`. Optional: a host
@@ -253,6 +270,11 @@ export class CodeExecutionMCP
     private readonly gateway?: IMcpGateway,
     @inject(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, { isOptional: true })
     private readonly liveChatSessions?: LiveChatSessionResolver,
+    /** Host file system for `.ptah/project-state.json`. */
+    @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER, { isOptional: true })
+    private readonly projectStateFileSystem?: IFileSystemProvider,
+    @inject(PROJECT_STATE_NOTIFICATION_TOKEN, { isOptional: true })
+    private readonly notifyProjectStateChanged?: ProjectStateNotification,
   ) {
     this.codeOutliner =
       treeSitterParser === undefined
@@ -266,7 +288,9 @@ export class CodeExecutionMCP
       logger: this.logger,
       externalCallerAccess: this.externalCallerAccess(),
       ...(legacyNotice === undefined ? {} : { notice: legacyNotice }),
-      onExclusiveOwnerRevoked: (owner) => { this.completionOutbox?.discardOwner(owner); },
+      onExclusiveOwnerRevoked: (owner) => {
+        this.completionOutbox?.discardOwner(owner);
+      },
     });
     // A changed folder set can bring a retired entry into view; the next chat
     // start sweeps it. Nothing is written from the event itself.
@@ -300,6 +324,50 @@ export class CodeExecutionMCP
     return run;
   }
 
+  createNativeToolBridge(
+    current: () => NativeToolSession | undefined,
+  ): NativeToolBridge {
+    return new NativeToolBridge(current, () =>
+      this.dispatchDependencies('native'),
+    );
+  }
+
+  private dispatchDependencies(
+    transport: 'http' | 'native',
+  ): ProtocolHandlerDependencies {
+    return {
+      ptahAPI: this.ptahAPI,
+      artifactStore: this.artifactStore,
+      notifyArtifactPublished: this.notifyArtifactPublished,
+      projectStateFileSystem: this.projectStateFileSystem,
+      notifyProjectStateChanged: this.notifyProjectStateChanged,
+      liveChatSessions: this.liveChatSessions,
+      getSessionWorkspace: (id) =>
+        this.sessionWorkspaces?.getSessionWorkspace(id),
+      getSessionTabId: (id) => this.sessionWorkspaces?.find(id)?.tabId,
+      permissionPromptService: this.permissionPromptService,
+      webviewManager: this.webviewManager,
+      logger: this.logger,
+      onToolResult: this.toolResultCallback,
+      hasIDECapabilities: this.hasIDECapabilities,
+      hasSqliteLayer: this.hasSqliteLayer,
+      codeOutliner: this.codeOutliner,
+      workspaceProvider: this.workspaceProvider,
+      disabledMcpNamespaces:
+        this.workspaceProvider.getConfiguration<string[]>(
+          'ptah',
+          'agentOrchestration.disabledMcpNamespaces',
+          [],
+        ) ?? [],
+      resolveOutcomeReport: () =>
+        typeof this.apiBuilder.outcomeReportDependencies === 'function'
+          ? this.apiBuilder.outcomeReportDependencies()
+          : undefined,
+      hangBreadcrumbs,
+      gateway: transport === 'http' ? this.gateway : undefined,
+    };
+  }
+
   /**
    * Start HTTP MCP server on configured localhost port (default: 51820)
    * Stores port in workspace state for Claude CLI discovery
@@ -319,7 +387,9 @@ export class CodeExecutionMCP
     // Every name Ptah serves itself, so `isGatewayTool` treats only the rest
     // as third-party. The same superset the dispatcher's collision filter uses.
     this.gateway?.registerHostToolNames(
-      buildToolDefinitions({ hasIDECapabilities: true }).map((tool) => tool.name),
+      buildToolDefinitions({ hasIDECapabilities: true }).map(
+        (tool) => tool.name,
+      ),
     );
 
     const result = await startHttpServer({
@@ -327,39 +397,12 @@ export class CodeExecutionMCP
       logger: this.logger,
       workspaceState: this.workspaceState,
       authenticate: (input) => this.callerCredentials.authorize(input),
-      isExclusiveOwnerActive: (owner) => this.callerCredentials.isExclusiveOwnerActive(owner),
+      isExclusiveOwnerActive: (owner) =>
+        this.callerCredentials.isExclusiveOwnerActive(owner),
       completionOutbox: this.completionOutbox,
       notificationHub: this.notificationHub,
       onMCPRequest: (request) =>
-        handleMCPRequest(request, {
-          ptahAPI: this.ptahAPI,
-          artifactStore: this.artifactStore,
-          notifyArtifactPublished: this.notifyArtifactPublished,
-          liveChatSessions: this.liveChatSessions,
-          getSessionWorkspace: (id) =>
-            this.sessionWorkspaces?.getSessionWorkspace(id),
-          getSessionTabId: (id) => this.sessionWorkspaces?.find(id)?.tabId,
-          permissionPromptService: this.permissionPromptService,
-          webviewManager: this.webviewManager,
-          logger: this.logger,
-          onToolResult: this.toolResultCallback,
-          hasIDECapabilities: this.hasIDECapabilities,
-          hasSqliteLayer: this.hasSqliteLayer,
-          codeOutliner: this.codeOutliner,
-          workspaceProvider: this.workspaceProvider,
-          disabledMcpNamespaces:
-            this.workspaceProvider.getConfiguration<string[]>(
-              'ptah',
-              'agentOrchestration.disabledMcpNamespaces',
-              [],
-            ) ?? [],
-          resolveOutcomeReport: () =>
-            typeof this.apiBuilder.outcomeReportDependencies === 'function'
-              ? this.apiBuilder.outcomeReportDependencies()
-              : undefined,
-          hangBreadcrumbs,
-          gateway: this.gateway,
-        }),
+        handleMCPRequest(request, this.dispatchDependencies('http')),
     });
 
     this.server = result.server;
@@ -504,15 +547,14 @@ export class CodeExecutionMCP
   }
 
   /** Update live persistent capabilities without rotating any token. */
-  async applyExternalCallerAccess(
-    access: McpExternalAccess,
-  ): Promise<void> {
+  async applyExternalCallerAccess(access: McpExternalAccess): Promise<void> {
     this.callerCredentials.clampExternalCallerAccess(access);
     await this.enqueueMcpOp(() =>
-      this.callerCredentials.applyExternalCallerAccess(this.externalCallerAccess()),
+      this.callerCredentials.applyExternalCallerAccess(
+        this.externalCallerAccess(),
+      ),
     );
   }
-
 
   private externalCallerAccess(): 'read-only' | 'full' {
     return parseExternalCallerAccess(
@@ -523,7 +565,6 @@ export class CodeExecutionMCP
       ),
     );
   }
-
 
   /**
    * Set callback for tool result notifications.

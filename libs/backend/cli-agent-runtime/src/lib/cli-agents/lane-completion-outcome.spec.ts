@@ -1,5 +1,16 @@
+import { EventEmitter } from 'node:events';
+import { container } from 'tsyringe';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   InMemoryLaneOutcomeStore,
+  LANE_OUTCOME_PIPELINE,
+  LANE_OUTCOME_TOKENS,
+  startLaneOutcomes,
   LaneOutcomeRecorder,
   OutcomeWritePipeline,
 } from '@ptah-extension/lane-outcomes';
@@ -7,7 +18,7 @@ import {
   AgentId, registerProviderPricing, resetPricingMapForTesting,
   type AgentProcessInfo, type LaneCompletionSignal, type PhaseKind,
 } from '@ptah-extension/shared';
-import { Logger } from '@ptah-extension/vscode-core';
+import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { SessionUsageSink, SessionUsageContribution } from '@ptah-extension/platform-core';
 import { enqueueLaneCompletionOutcome, recordLaneUsageOutcome } from './lane-completion-outcome';
 
@@ -30,7 +41,10 @@ describe('enqueueLaneCompletionOutcome', () => {
     },
   };
 
-  async function writeOutcome(overrides: Partial<Parameters<typeof enqueueLaneCompletionOutcome>[2]>) {
+  async function writeOutcome(
+    overrides: Partial<Parameters<typeof enqueueLaneCompletionOutcome>[2]>,
+    reports: Partial<Parameters<typeof enqueueLaneCompletionOutcome>[4]> = {},
+  ) {
     const logger = Object.create(Logger.prototype) as Logger;
     jest.spyOn(logger, 'warn').mockImplementation();
     jest.spyOn(logger, 'error').mockImplementation();
@@ -38,7 +52,7 @@ describe('enqueueLaneCompletionOutcome', () => {
     const pipeline = new OutcomeWritePipeline(store, logger);
     const recorder = new LaneOutcomeRecorder(pipeline, store, logger);
     try {
-      enqueueLaneCompletionOutcome(() => recorder, logger, { ...info, ...overrides }, 'run-1', signal, false, false, null);
+      enqueueLaneCompletionOutcome(() => recorder, logger, { ...info, ...overrides }, 'run-1', { ...signal, ...reports }, { authMatched: false }, null);
       await pipeline.flush();
       return await store.get('run-1');
     } finally {
@@ -47,7 +61,8 @@ describe('enqueueLaneCompletionOutcome', () => {
   }
 
   it('stores working directory case on case-sensitive hosts', async () => {
-    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    if (!platform) throw new Error('Expected a platform descriptor');
     Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
     try {
       expect(await writeOutcome({ workingDirectory: '/work/Repo' })).toMatchObject({
@@ -66,7 +81,9 @@ describe('enqueueLaneCompletionOutcome', () => {
 
   it.each(phaseCases)('records phase $expected for $overrides', async ({ overrides, expected }) => {
     const outcome = await writeOutcome(overrides);
-    expect(outcome).toMatchObject({ phaseKind: expected, verdict: 'delivered', failureClass: null });
+    expect(outcome).toMatchObject({
+      phaseKind: expected, phaseKindOrigin: expected ? 'host' : null, verdict: 'delivered', failureClass: null,
+    });
     expect(outcome).not.toHaveProperty('declaredSkills');
 
     const logger = Object.create(Logger.prototype) as Logger;
@@ -82,12 +99,140 @@ describe('enqueueLaneCompletionOutcome', () => {
 
   it.each([
     ['verified override', { ...routeFacts, source: 'pin', pinOverride: true }, 'route-1', 'phase-1'],
-    ['synthetic pin', { ...routeFacts, source: 'pin' }, null, null],
-    ['policy off', { ...routeFacts, source: 'pin', pinOverride: true, spawnRoutingPolicy: 'off' }, null, null],
-  ] as const)('attributes the %s and records only verified override identity', async (_name, facts, routeId, phaseId) => {
+    ['synthetic pin', { ...routeFacts, source: 'pin' }, 'route-1', 'phase-1'],
+    ['policy off', { ...routeFacts, source: 'pin', pinOverride: true, spawnRoutingPolicy: 'off' }, 'route-1', 'phase-1'],
+  ] as const)('retains the supplied route identity for %s', async (_name, facts, routeId, phaseId) => {
     expect(await writeOutcome({ routeFacts: facts })).toMatchObject({
       routingSource: 'pin', routeId, phaseId,
     });
+  });
+
+  it('retains the original decision but takes capabilities from the lane that actually executed', async () => {
+    // `chosenIndex` points at "codex", the candidate ranking originally
+    // favored. An authorized pin override can still run a different lane
+    // (laneId "claude" below) while keeping this same snapshot: capabilities
+    // must come from "claude"'s own candidate, never "codex"'s.
+    const decisionSnapshot = {
+      decidedAt: 123, chosenIndex: 1,
+      candidates: ['claude', 'codex'].map(lane => ({
+        lane, model: 'm', effort: null, contextTokens: lane === 'codex' ? 8192 : 2048,
+        machineCapabilities: lane === 'codex' ? ['browser'] : [],
+        limitState: null, usedPct: null, hoursToReset: null, billing: null,
+      })),
+    };
+    for (const source of ['model', 'ranking', 'pin'] as const) {
+      const facts = { ...routeFacts, source, decisionSnapshot, ...(source === 'pin' ? { pinOverride: true as const } : {}) };
+      expect(await writeOutcome({ routeFacts: facts, taskKind: 'implement' }, { plannedTokens: 123 })).toMatchObject({
+        routeId: 'route-1', phaseId: 'phase-1', laneId: 'claude', decisionSnapshot, routingSource: source,
+        phaseKindOrigin: 'host', machineCapabilities: null, machineCapabilitiesOrigin: null,
+        // plannedTokens never comes from the chosen candidate's contextTokens (that is context-window
+        // capacity, not a plan): only a value the agent itself reported counts.
+        plannedTokens: 123, plannedTokensOrigin: 'agent', userVerifiedPin: source === 'pin' ? null : false,
+      });
+    }
+    expect(await writeOutcome({})).toMatchObject({ decisionSnapshot: null, routeId: null, phaseId: null });
+  });
+
+  it('falls back to reported evidence when the executed lane has no matching candidate', async () => {
+    const decisionSnapshot = {
+      decidedAt: 123, chosenIndex: 0,
+      candidates: [{
+        lane: 'codex', model: 'm', effort: null, contextTokens: 8192,
+        machineCapabilities: ['browser'],
+        limitState: null, usedPct: null, hoursToReset: null, billing: null,
+      }],
+    };
+    const facts = { ...routeFacts, laneId: 'claude', decisionSnapshot };
+    expect(
+      await writeOutcome(
+        { routeFacts: facts },
+        { machineCapabilities: ['browser'] },
+      ),
+    ).toMatchObject({
+      laneId: 'claude', decisionSnapshot,
+      machineCapabilities: ['browser'], machineCapabilitiesOrigin: 'agent',
+    });
+  });
+
+  it('attributes only reported facts to the agent and leaves missing facts unknown', async () => {
+    expect(await writeOutcome({}, {
+      phaseKind: 'review', machineCapabilities: ['browser', 'unknown', 'browser'], plannedTokens: 4096,
+    })).toMatchObject({
+      phaseKind: 'review', phaseKindOrigin: 'agent',
+      machineCapabilities: ['browser'], machineCapabilitiesOrigin: 'agent',
+      plannedTokens: 4096, plannedTokensOrigin: 'agent', userVerifiedPin: null,
+    });
+    expect(await writeOutcome({}, { machineCapabilities: [], plannedTokens: 0 })).toMatchObject({
+      machineCapabilities: null, machineCapabilitiesOrigin: null, plannedTokens: null,
+      plannedTokensOrigin: null, phaseKindOrigin: null, userVerifiedPin: null,
+    });
+  });
+
+  it('distinguishes user verification from a pin override or a pin reason', async () => {
+    for (const userVerifiedPin of [true, false, null]) {
+      const facts = { ...routeFacts, source: 'pin' as const, userVerifiedPin };
+      expect(await writeOutcome({ routeFacts: facts })).toMatchObject({ userVerifiedPin });
+    }
+  });
+
+  it('persists run evidence separately and marks concurrent writers on both rows', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lane-evidence-'));
+    // The evidence store stays outside the observed worktree, as in the app:
+    // inside it, each run's evidence file shows up in the other run's capture.
+    const storage = mkdtempSync(join(tmpdir(), 'lane-evidence-store-'));
+    const logger = Object.create(Logger.prototype) as Logger;
+    jest.spyOn(logger, 'warn').mockImplementation();
+    const store = new InMemoryLaneOutcomeStore();
+    const pipeline = new OutcomeWritePipeline(store, logger);
+    const recorder = new LaneOutcomeRecorder(pipeline, store, logger);
+    const host = container.createChildContainer();
+    const events = new EventEmitter();
+    host.registerInstance(LANE_OUTCOME_TOKENS.RECORDER, recorder);
+    host.registerInstance(LANE_OUTCOME_PIPELINE, pipeline);
+    host.registerInstance(PLATFORM_TOKENS.PLATFORM_INFO, { extensionPath: root, globalStoragePath: storage });
+    host.registerInstance(TOKENS.AGENT_PROCESS_MANAGER, { events, findAgentInfo: () => info });
+    const dispose = startLaneOutcomes(host, logger);
+    try {
+      host.resolve(TOKENS.AGENT_PROCESS_MANAGER);
+      host.resolve(TOKENS.AGENT_PROCESS_MANAGER);
+      expect(events.listenerCount('agent:lane-run-started')).toBe(1);
+      // hostVersion() still reads this file, but its mtime is pinned well
+      // before the run starts: a real delay here would still race the
+      // baseline snapshot's own clock-skew tolerance under load.
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3' }));
+      const longAgo = new Date(Date.now() - 60_000);
+      utimesSync(join(root, 'package.json'), longAgo, longAgo);
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+        '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'start'], { cwd: root });
+      const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+      const baseCommit = head();
+      execFileSync('git', ['update-ref', 'refs/remotes/origin/main', baseCommit], { cwd: root });
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+        '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'task'], { cwd: root });
+      const headSha = head();
+      const agents = [info, { ...info, agentId: AgentId.create() }].map(agent => ({ ...agent, workingDirectory: root }));
+      events.emit('agent:lane-run-started', {
+        agentId: agents[0].agentId, turnSeq: 1, workingDirectory: root,
+      });
+      for (const agent of agents) events.emit('agent:spawned', agent);
+      for (const agent of agents) {
+        events.emit('agent:turn-settled', agent);
+        enqueueLaneCompletionOutcome(() => recorder, logger, agent, agent.agentId, signal, { authMatched: false }, null);
+      }
+      await dispose();
+      for (const { agentId } of agents) {
+        expect(await store.get(agentId)).toMatchObject({ hostVersion: '1.2.3', headSha, baseCommit, overlapped: true });
+        const key = createHash('sha256').update(agentId).digest('hex');
+        expect(JSON.parse(readFileSync(join(storage, 'lane-run-changes', key + '.json'), 'utf8')))
+          .toMatchObject({ runId: agentId, source: 'git', paths: expect.any(Array) });
+      }
+    } finally {
+      if (events.listenerCount('agent:lane-run-started')) await dispose();
+      rmSync(root, { recursive: true, force: true });
+      rmSync(storage, { recursive: true, force: true });
+    }
+    expect(events.eventNames()).toEqual([]);
   });
 
   it('leaves the routed values null when routing supplies only display defaults', async () => {
@@ -247,6 +392,23 @@ describe('recordLaneUsageOutcome model attribution', () => {
   jest.spyOn(logger, 'warn').mockImplementation();
   jest.spyOn(logger, 'error').mockImplementation();
 
+  it('counts missing API usage while preserving the API provider without a subscription reference', async () => {
+    const count = jest.spyOn(LaneOutcomeRecorder, 'countCodexUsageReason').mockImplementation();
+    try {
+      const recordUsage = jest.fn();
+      const completedAt = '2026-11-08T00:01:00.000Z';
+      recordLaneUsageOutcome({ recordUsage }, logger, {
+        ...info, cli: 'codex-api', providerId: 'codex-api',
+      }, completedAt, undefined);
+      await Promise.resolve();
+      expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'codex-api' }));
+      expect(recordUsage.mock.calls[0][0]).not.toHaveProperty('accountRef');
+      expect(count).toHaveBeenCalledWith(`${info.agentId}:${completedAt}`, 'no-usage-event');
+    } finally {
+      count.mockRestore();
+    }
+  });
+
   it.each(['ambient', `ambient:${'b'.repeat(64)}`, 'profile-1'])('uses the admitted Codex reference %s', (usageRef) => {
     const recordUsage = jest.fn();
     recordLaneUsageOutcome({ recordUsage }, logger, {
@@ -379,7 +541,7 @@ describe('enqueueLaneCompletionOutcome verdict', () => {
       startedAt: '2026-11-08T00:00:00.000Z',
     };
     const signal = { verdict: 'stopped', completedAt: '2026-11-08T00:01:00.000Z', durationMs: 60_000 } as LaneCompletionSignal;
-    enqueueLaneCompletionOutcome(() => ({ recordLaneCompletion }), logger, info, 'run-1', signal, false, false, null);
+    enqueueLaneCompletionOutcome(() => ({ recordLaneCompletion }), logger, info, 'run-1', signal, { authMatched: false }, null);
     expect(recordLaneCompletion).toHaveBeenCalledWith(
       expect.objectContaining({ verdict: 'failed', status: 'stopped', failureClass: 'user-stop' }),
       expect.anything(),
@@ -393,7 +555,11 @@ describe('enqueueLaneCompletionOutcome limit window and reset', () => {
     verdict: 'failed', completedAt: '2026-11-08T00:01:00.000Z', durationMs: 60_000,
   } as LaneCompletionSignal;
 
-  function recordedRow(overrides: Partial<AgentProcessInfo>, signal = failedSignal) {
+  function recordedRow(
+    overrides: Partial<AgentProcessInfo>,
+    signal = failedSignal,
+    infrastructureMatched?: boolean,
+  ) {
     const logger = Object.create(Logger.prototype) as Logger;
     jest.spyOn(logger, 'warn').mockImplementation();
     const recordLaneCompletion = jest.fn();
@@ -403,7 +569,15 @@ describe('enqueueLaneCompletionOutcome limit window and reset', () => {
       startedAt: '2026-11-08T00:00:00.000Z',
       ...overrides,
     };
-    enqueueLaneCompletionOutcome(() => ({ recordLaneCompletion }), logger, info, 'run-1', signal, false, false, null);
+    enqueueLaneCompletionOutcome(
+      () => ({ recordLaneCompletion }),
+      logger,
+      info,
+      'run-1',
+      signal,
+      { authMatched: false, infrastructureMatched },
+      null,
+    );
     expect(recordLaneCompletion).toHaveBeenCalledTimes(1);
     return recordLaneCompletion.mock.calls[0][0];
   }
@@ -414,6 +588,23 @@ describe('enqueueLaneCompletionOutcome limit window and reset', () => {
       stopWindowKind: 'weekly', stopResetSource: 'error-derived',
     })).toMatchObject({
       failureClass: 'usage-limit', limitWindowKind: 'weekly', limitResetAt: reset,
+    });
+  });
+
+  it.each([0, 1])('persists the Grok weekly window without a reset for exit %i', (exitCode) => {
+    expect(recordedRow({
+      cli: 'grok', exitCode, failureKind: 'quota', stopReason: 'usage-limit',
+      stopWindowKind: 'weekly',
+    })).toMatchObject({
+      failureClass: 'usage-limit', limitWindowKind: 'weekly', limitResetAt: null,
+    });
+  });
+
+  it('retains a delivered verdict when transport evidence is also present', () => {
+    expect(recordedRow(
+      { status: 'completed' }, { ...failedSignal, verdict: 'delivered' }, true,
+    )).toMatchObject({
+      verdict: 'delivered', failureClass: null, limitWindowKind: null, limitResetAt: null,
     });
   });
 

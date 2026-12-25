@@ -16,6 +16,7 @@
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import { app } from 'electron';
 import { registerBotsComposition } from './register-bots-composition';
+import { resolveForPr } from './github-setup-composition';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -25,14 +26,23 @@ import {
   type ISecretStorage,
 } from '@ptah-extension/platform-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
-import { CODEX_RUNTIME_TOKENS, CodexActiveSkillCatalog } from '@ptah-extension/codex-runtime';
-import { LANE_ROUTING_TOKENS, SkillRankingCallerService } from '@ptah-extension/lane-routing';
+import {
+  CODEX_RUNTIME_TOKENS,
+  CodexActiveSkillCatalog,
+} from '@ptah-extension/codex-runtime';
+import {
+  LANE_ROUTING_TOKENS,
+  SkillRankingCallerService,
+} from '@ptah-extension/lane-routing';
 import {
   TOKENS,
   GitInfoService,
   type Logger,
 } from '@ptah-extension/vscode-core';
 import {
+  PiSettingsRpcHandlers,
+  PI_SETTINGS_PORT,
+  type PiSettingsPort,
   SessionRpcHandlers,
   ChildTabCloseCoordinator,
   SessionHandoffCloser,
@@ -58,6 +68,7 @@ import {
   MemoryRpcHandlers,
   MemRpcHandlers,
   CorpusRpcHandlers,
+  KnowledgeRpcHandlers,
   SkillsSynthesisRpcHandlers,
   CronRpcHandlers,
   GatewayRpcHandlers,
@@ -82,7 +93,9 @@ import {
   ParentActivationHostAdapter,
   registerHostRouting,
   registerSharedRpcHandlers,
+  clientIdReference,
 } from '@ptah-extension/rpc-handlers';
+import { PERMISSION_ID_REFERENCE } from '@ptah-extension/shared';
 import { UpdateManager } from '../services/update/update-manager';
 import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { UPDATE_MANAGER_TOKEN } from '../services/update/update-tokens';
@@ -97,6 +110,7 @@ import {
   SshTunnelKeyProvisioner,
   type MachinesBroadcaster,
 } from '@ptah-extension/remote-machines';
+import { registerRemoteAccess } from '../remote-access/register-remote-access';
 
 /**
  * Phase 4: Register all RPC handler classes with the container.
@@ -114,7 +128,11 @@ export function registerPhase4Handlers(
   container: DependencyContainer,
   logger: Logger,
 ): void {
-  container.registerSingleton(CODEX_RUNTIME_TOKENS.ActiveSkillCatalog, CodexActiveSkillCatalog);
+  container.registerInstance(PERMISSION_ID_REFERENCE, clientIdReference);
+  container.registerSingleton(
+    CODEX_RUNTIME_TOKENS.ActiveSkillCatalog,
+    CodexActiveSkillCatalog,
+  );
   // The lane-routing library registers the caller token during phase 2.
   container.register(SkillRankingCallerService, {
     useToken: LANE_ROUTING_TOKENS.SKILL_RANKING_CALLER,
@@ -122,7 +140,10 @@ export function registerPhase4Handlers(
   registerHarnessServices(container);
   registerBotsComposition(container, logger);
   registerChatServices(container);
-  container.registerSingleton(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST, ParentActivationHostAdapter);
+  container.registerSingleton(
+    CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST,
+    ParentActivationHostAdapter,
+  );
   registerHostRouting(container);
   container.registerSingleton(ChildTabCloseCoordinator);
   container.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
@@ -161,7 +182,9 @@ export function registerPhase4Handlers(
   const gitSpawner = container.isRegistered(SDK_TOKENS.SDK_PROCESS_SPAWNER)
     ? container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER)
     : undefined;
-  const gitInfoService = new GitInfoService(logger, gitSpawner);
+  const gitInfoService = new GitInfoService(logger, gitSpawner, undefined, () =>
+    resolveForPr(container),
+  );
   container.register(TOKENS.GIT_INFO_SERVICE, {
     useValue: gitInfoService,
   });
@@ -169,6 +192,7 @@ export function registerPhase4Handlers(
   container.registerSingleton(MemoryRpcHandlers);
   container.registerSingleton(MemRpcHandlers);
   container.registerSingleton(CorpusRpcHandlers);
+  container.registerSingleton(KnowledgeRpcHandlers);
   container.registerSingleton(SkillsSynthesisRpcHandlers);
   container.registerSingleton(CronRpcHandlers);
   container.registerSingleton(GatewayRpcHandlers);
@@ -216,6 +240,7 @@ export function registerPhase4Handlers(
       'MemoryRpcHandlers',
       'MemRpcHandlers',
       'CorpusRpcHandlers',
+      'KnowledgeRpcHandlers',
       'SkillsSynthesisRpcHandlers',
       'CronRpcHandlers',
       'GatewayRpcHandlers',
@@ -298,7 +323,21 @@ export function registerPhase4Handlers(
         }),
     ),
   });
+  container.register(PiSettingsRpcHandlers, {
+    useFactory: instanceCachingFactory(
+      (provider) =>
+        new PiSettingsRpcHandlers(
+          provider.resolve(TOKENS.RPC_HANDLER),
+          () =>
+            provider.isRegistered(PI_SETTINGS_PORT, true)
+              ? provider.resolve<PiSettingsPort>(PI_SETTINGS_PORT)
+              : undefined,
+          () => provider.resolve(AuthRpcHandlers).invalidateAuthStatusCache(),
+        ),
+    ),
+  });
   container.registerSingleton(MachinesRpcHandlers);
+  registerRemoteAccess(container);
 
   logger.info('[Electron DI] Capability-gated RPC handler classes registered', {
     // These live in @ptah-extension/rpc-handlers and are registered here
@@ -312,6 +351,7 @@ export function registerPhase4Handlers(
       'UpdateRpcHandlers',
       'GitWatchRpcHandlers',
       'MachinesRpcHandlers',
+      'RemoteAccessRpcHandlers',
     ],
   });
 }

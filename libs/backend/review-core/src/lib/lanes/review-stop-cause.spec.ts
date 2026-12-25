@@ -12,7 +12,7 @@ it.each([
   ['status-failed: future', 'lane-failed', null],
   ['timeout', 'timeout', null], ['cancelled', 'other', null], ['aborted', 'other', null],
   ['deadline', 'deadline', null], ['no-confirmed-room', 'no-room', null],
-  ['budget', 'no-room', null], ['review-capacity', 'no-room', null], ['operator-reserve', 'no-room', null],
+  ['budget', 'budget', null], ['review-capacity', 'review-capacity', null], ['operator-reserve', 'operator-reserve', null],
   ['lane-settings-unavailable', 'other', null], ['output-missing', 'output-missing', null],
   ['output-invalid: detail', 'output-invalid', null], ['source-mutated', 'source-mutated', null],
   ['lane-failed: x; Error; Review lane is at its limit', 'usage-limit', null],

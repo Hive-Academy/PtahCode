@@ -345,13 +345,21 @@ export class HarnessWorkspaceContextService {
    *
    * Maps PluginSkillEntry objects from the PluginLoaderService
    * to SkillSummary objects for the harness wizard UI.
+   *
+   * @param workspaceRoot Folder whose enabled plugins and disabled skills
+   *   apply. Omitted: the active folder, as before.
    */
-  discoverAvailableSkills(): SkillSummary[] {
+  discoverAvailableSkills(workspaceRoot?: string): SkillSummary[] {
     try {
-      const pluginPaths = this.pluginLoader.resolveCurrentPluginPaths();
-      const pluginSkills =
-        this.pluginLoader.discoverSkillsForPlugins(pluginPaths);
-      const disabledSkillIds = new Set(this.pluginLoader.getDisabledSkillIds());
+      const pluginPaths =
+        this.pluginLoader.resolveCurrentPluginPaths(workspaceRoot);
+      const pluginSkills = this.pluginLoader.discoverSkillsForPlugins(
+        pluginPaths,
+        workspaceRoot,
+      );
+      const disabledSkillIds = new Set(
+        this.pluginLoader.getDisabledSkillIds(workspaceRoot),
+      );
 
       return pluginSkills.map((skill) => ({
         id: skill.skillId,

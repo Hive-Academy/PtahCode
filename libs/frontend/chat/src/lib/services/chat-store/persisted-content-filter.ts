@@ -85,6 +85,28 @@ function jsonEqual(a: unknown, b: unknown): boolean {
   return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && jsonEqual(left[key], right[key]));
 }
 
+// Retired filters only need to avoid repeating a history patch. A signature
+// never suppresses delivery of a live event. Keep active comparisons exact.
+function resultSignature(output: unknown, isError: boolean): string | undefined {
+  let text: string;
+  try {
+    text = typeof output === 'string' ? output : JSON.stringify(output);
+  } catch {
+    // degradation-audit: optional-capability - an unserializable output (cycle,
+    // BigInt) gets no signature, so the retired filter never suppresses it.
+    return undefined;
+  }
+  if (typeof text !== 'string') return undefined;
+  let a = 0x811c9dc5;
+  let b = 5381;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    a = Math.imul(a ^ unit, 16777619);
+    b = Math.imul(b, 33) ^ unit;
+  }
+  return `${isError}:${typeof output}:${text.length}:${a}:${b}`;
+}
+
 /** Per-tab filter for live events after a history reload. Construct one per rebuilt tab. */
 export class PersistedContentFilter {
   readonly tabId: string;
@@ -97,10 +119,14 @@ export class PersistedContentFilter {
   private retiredDiscarded = false;
   private warned = false;
 
-  constructor(private readonly options: PersistedContentFilterOptions) {
+  private readonly retiredResults = new Map<string, string>();
+  private options: Omit<PersistedContentFilterOptions, 'historyToolResults'>;
+
+  constructor({ historyToolResults, ...options }: PersistedContentFilterOptions) {
+    this.options = options;
     this.tabId = options.tabId;
     this.sessionId = options.sessionId;
-    this.toolResults = new Map(options.historyToolResults);
+    this.toolResults = new Map(historyToolResults);
   }
 
   /** Return this tab's decision; released earlier events go through deliverToTab. After retirement, history tool results are kept and reconciled when changed. */
@@ -150,13 +176,29 @@ export class PersistedContentFilter {
 
   /** Release unresolved content before a claim/terminal; pass true when the tab was removed, also disabling later tool reconciliation. */
   retire(discard = false): void {
-    if (this.retired) return;
+    if (this.retired) {
+      if (discard) {
+        this.retiredDiscarded = true;
+        this.retiredResults.clear();
+      }
+      return;
+    }
     this.retired = true;
     this.retiredDiscarded = discard;
-    if (!discard) {
-      for (const [id, state] of this.states) this.retireState(id, state);
+    try {
+      if (!discard) {
+        for (const [id, result] of this.toolResults) {
+          if (result.synthetic || !this.options.historyToolIds.has(id)) continue;
+          const signature = resultSignature(result.output, result.isError);
+          if (signature !== undefined) this.retiredResults.set(id, signature);
+        }
+        for (const [id, state] of this.states) this.retireState(id, state);
+      }
+    } finally {
+      this.states.clear();
+      this.toolResults.clear();
+      this.options = { ...this.options, history: new Map() };
     }
-    this.states.clear();
   }
 
   private isContent(event: FlatStreamEventUnion): event is ContentEvent {
@@ -185,7 +227,11 @@ export class PersistedContentFilter {
   }
 
   private reconcileRetiredResult(event: ToolResultEvent): void {
-    if (!this.sameResult(this.toolResults.get(event.toolCallId), event)) this.reconcileResult(event);
+    const signature = resultSignature(event.output, event.isError);
+    if (signature !== undefined && this.retiredResults.get(event.toolCallId) === signature) return;
+    if (!this.options.reconcileHistoryToolResult(event)) return;
+    if (signature === undefined) this.retiredResults.delete(event.toolCallId);
+    else this.retiredResults.set(event.toolCallId, signature);
   }
 
   private newState(id: string, phase: MessageState['phase'], k: number): MessageState {

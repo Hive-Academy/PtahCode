@@ -16,9 +16,11 @@ import {
   getAnthropicProvider,
   getProviderAuthEnvVar,
   isCodexConnectionId,
+  isCustomProviderId,
   isNativeApiProviderId,
   isProviderSessionProviderId,
   resolveStrategy,
+  stripAnthropicApiVersionSuffix,
 } from '@ptah-extension/shared';
 import {
   buildProviderTierValues,
@@ -29,6 +31,7 @@ import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ProviderModelsService } from '../provider-models.service';
 import { CuratorProxyManager } from './curator-proxy-manager';
 import {
+  missingProviderKeyMessage,
   ProviderAuthError,
   unavailableProviderMessage,
 } from './provider-auth.error';
@@ -44,7 +47,10 @@ export function assertGenericAuthProvider(id: string): void {
   if (isCodexConnectionId(providerId)) {
     throw codexNativeRuntimeRequired(undefined, providerId);
   }
-  if (isNativeApiProviderId(providerId) || isProviderSessionProviderId(providerId)) {
+  if (
+    isNativeApiProviderId(providerId) ||
+    isProviderSessionProviderId(providerId)
+  ) {
     throw providerSessionNativeRuntimeRequired(providerId);
   }
 }
@@ -184,10 +190,16 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     providerId: string,
     scope: ProviderTierScope,
   ): OneShotAuthOverride | Promise<OneShotAuthOverride> {
-    if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey') {
+    if (
+      providerId === ANTHROPIC_DIRECT_PROVIDER_ID ||
+      providerId === 'apiKey'
+    ) {
       return this.resolveDirectAnthropic();
     }
-    const strategy = resolveStrategy('thirdParty', getAnthropicProvider(providerId));
+    const strategy = resolveStrategy(
+      'thirdParty',
+      getAnthropicProvider(providerId),
+    );
     if (strategy === 'cli') {
       return this.resolveCli();
     }
@@ -301,10 +313,21 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     if (!providerKey?.trim()) {
       throw new ProviderAuthError(
         providerId,
-        `API key is not configured for provider: ${providerId}`,
+        await missingProviderKeyMessage(
+          this.authSecrets,
+          providerId,
+          `API key is not configured for provider: ${providerId}`,
+        ),
       );
     }
-    const baseUrl = this.resolveProviderBaseUrl(providerId);
+    // The Claude Agent SDK always appends `/v1/messages` to
+    // ANTHROPIC_BASE_URL itself. Only a user-defined entry's base URL is free
+    // text the user may have typed WITH a trailing `/v1`; a built-in
+    // provider's registry base URL never carries one, so this must not run
+    // for Z.AI, Requesty, and the like.
+    const baseUrl = isCustomProviderId(providerId)
+      ? stripAnthropicApiVersionSuffix(this.resolveProviderBaseUrl(providerId))
+      : this.resolveProviderBaseUrl(providerId);
     const authEnvVar = getProviderAuthEnvVar(providerId);
     const values: AuthEnv = {
       ANTHROPIC_BASE_URL: baseUrl,
@@ -318,7 +341,9 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     providerId: string,
     scope: ProviderTierScope,
   ): OneShotAuthOverride {
-    const baseUrl = this.resolveProviderBaseUrl(providerId);
+    const baseUrl = stripAnthropicApiVersionSuffix(
+      this.resolveProviderBaseUrl(providerId),
+    );
     // A local server needs no real credential, but the Anthropic client
     // refuses to send a request with none at all. The override is used as
     // the child's provider env as it stands, so it carries the placeholder
@@ -551,7 +576,7 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
       (draft.authMode === 'local-native' || draft.authMode === 'local-proxy') &&
       draft.baseUrl?.trim()
     ) {
-      const baseUrl = draft.baseUrl.trim();
+      const baseUrl = stripAnthropicApiVersionSuffix(draft.baseUrl.trim());
       const values: AuthEnv = {
         ANTHROPIC_BASE_URL: baseUrl,
         ...this.buildTierValues(providerId, 'mainAgent'),
@@ -580,19 +605,24 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
         return this.resolveLocalNative(providerId, 'mainAgent');
       case 'custom': {
         const draftKey = draft.credential?.value.trim();
-        const draftBaseUrl = draft.baseUrl?.trim();
+        const rawDraftBaseUrl = draft.baseUrl?.trim();
         if (!draftKey) {
           throw new ProviderAuthError(
             providerId,
             'A draft API key is required to verify this connection.',
           );
         }
-        if (!draftBaseUrl) {
+        if (!rawDraftBaseUrl) {
           throw new ProviderAuthError(
             providerId,
             'A base URL is required to verify a custom connection.',
           );
         }
+        // The SDK always appends `/v1/messages` to ANTHROPIC_BASE_URL itself,
+        // so a trailing `/v1` the user typed (copied from the endpoint's
+        // OpenAI-style docs) must be stripped here too, or the probe doubles
+        // the path exactly as the persisted connection would.
+        const draftBaseUrl = stripAnthropicApiVersionSuffix(rawDraftBaseUrl);
         const values: AuthEnv = {
           ANTHROPIC_BASE_URL: draftBaseUrl,
           [getProviderAuthEnvVar(providerId)]: draftKey,

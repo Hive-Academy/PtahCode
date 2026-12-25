@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/nx/schemas/nx-schema.json",
-  "//parallel": "Nx defaults to 3 concurrent TASKS, and each task starts its own Jest coordinator with its own worker pool, so the two numbers MULTIPLY. Measured 2026-09-20 on a 16-core host: one `nx run-many -t test` held 3 run-executor children and ~50 jest workers at 675-1,014 MB each, saturating the machine while the developer was working in Ptah. Several agent sessions verify at once on this machine, so the local default is 1 task, and `jest.preset.js` caps each task at 2 workers. The verify lock (scripts/verify-lock.mjs) admits up to PTAH_VERIFY_SLOTS runs (default 3), another only while PTAH_VERIFY_MIN_FREE_GB (default 5) is free and PTAH_VERIFY_SETTLE_SEC (default 30) has elapsed; verify.mjs runs lint/typecheck with 2 tasks by default and tests with 1 task. CI keeps its own numbers: the workflows set `NX_PARALLEL` and pass `--parallel`/`--maxWorkers` explicitly, and both beat this default. See TASK_2026_486_3b7e, and TASK_2026_404_edeb for the CI half.",
+  "//parallel": "Nx defaults to 3 concurrent TASKS, and each task starts its own Jest coordinator with its own worker pool, so the two numbers MULTIPLY. Measured 2026-09-20 on a 16-core host: one `nx run-many -t test` held 3 run-executor children and ~50 jest workers at 675-1,014 MB each, saturating the machine while the developer was working in Ptah. Several agent sessions verify at once on this machine, so the local default is 1 task, and `jest.preset.js` caps each task at 2 workers. The verify lock (scripts/verify-lock.mjs) admits up to PTAH_VERIFY_SLOTS runs (default 2), another only while PTAH_VERIFY_MIN_FREE_GB (default 5) is free and PTAH_VERIFY_SETTLE_SEC (default 30) has elapsed; verify.mjs runs lint/typecheck with 2 tasks by default and tests with 1 task. CI keeps its own numbers: the workflows set `NX_PARALLEL` and pass `--parallel`/`--maxWorkers` explicitly, and both beat this default. See TASK_2026_486_3b7e, and TASK_2026_404_edeb for the CI half.",
   "parallel": 1,
   "//cacheDirectory": "Deliberately unset. With no `cacheDirectory` and no NX_CACHE_DIRECTORY, Nx 24 keeps ONE cache and task DB per workspace in ~/.nx/<workspace-id>/{cache,databases}, shared by the main checkout and every .claude-worktrees/* worktree (the id comes from the git remote, not the path). Setting `cacheDirectory` turns that sharing off. See node_modules/nx/dist/src/utils/cache-directory.js.",
   "defaultBase": "origin/main",
@@ -34,6 +34,7 @@
     ],
     "jestRuntime": [
       "{workspaceRoot}/jest.preset.js",
+      "{workspaceRoot}/scripts/jest-cache.cjs",
       "{workspaceRoot}/__mocks__/**/*",
       {
         "externalDependencies": [
@@ -58,6 +59,21 @@
         "^production",
         {
           "externalDependencies": ["typescript"]
+        }
+      ]
+    },
+    "typecheck-spec": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tsc --noEmit --project {projectRoot}/tsconfig.spec.json"
+      },
+      "cache": true,
+      "inputs": [
+        "default",
+        "^production",
+        "{workspaceRoot}/__mocks__/**/*",
+        {
+          "externalDependencies": ["typescript", "@types/jest", "@types/node"]
         }
       ]
     },
@@ -193,8 +209,11 @@
         "libs/backend/cron-scheduler/**/*",
         "libs/backend/gateway-chat-bridge/**/*",
         "libs/backend/harness-sync/**/*",
+        "libs/backend/knowledge-contracts/**/*",
+        "libs/backend/knowledge-ingestion/**/*",
         "libs/backend/lane-outcomes/**/*",
         "libs/backend/lane-routing/**/*",
+        "libs/backend/local-model-roles/**/*",
         "libs/backend/memory-contracts/**/*",
         "libs/backend/memory-curator/**/*",
         "libs/backend/messaging-gateway/**/*",
@@ -209,6 +228,7 @@
         "libs/backend/review-github/**/*",
         "libs/backend/rpc-handlers/**/*",
         "libs/backend/remote-machines/**/*",
+        "libs/backend/remote-access/**/*",
         "libs/backend/session-organization/**/*",
         "libs/backend/skill-synthesis/**/*",
         "libs/backend/task-end-hook/**/*",
@@ -234,6 +254,7 @@
         "libs/frontend/chat-types/**/*",
         "libs/frontend/chat-ui/**/*",
         "libs/frontend/command-center/**/*",
+        "libs/frontend/live-voice/**/*",
         "libs/frontend/core/**/*",
         "libs/frontend/cron-scheduler-ui/**/*",
         "libs/frontend/dashboard/**/*",
@@ -247,6 +268,7 @@
         "libs/frontend/messaging-gateway-ui/**/*",
         "libs/frontend/notification-center/**/*",
         "libs/frontend/onboarding/**/*",
+        "libs/frontend/project-page/**/*",
         "libs/frontend/review-runs-ui/**/*",
         "libs/frontend/setup-wizard/**/*",
         "libs/frontend/skill-synthesis-ui/**/*",
@@ -286,8 +308,11 @@
         "libs/backend/cron-scheduler/**/*",
         "libs/backend/gateway-chat-bridge/**/*",
         "libs/backend/harness-sync/**/*",
+        "libs/backend/knowledge-contracts/**/*",
+        "libs/backend/knowledge-ingestion/**/*",
         "libs/backend/lane-outcomes/**/*",
         "libs/backend/lane-routing/**/*",
+        "libs/backend/local-model-roles/**/*",
         "libs/backend/memory-contracts/**/*",
         "libs/backend/memory-curator/**/*",
         "libs/backend/messaging-gateway/**/*",
@@ -302,6 +327,7 @@
         "libs/backend/review-github/**/*",
         "libs/backend/rpc-handlers/**/*",
         "libs/backend/remote-machines/**/*",
+        "libs/backend/remote-access/**/*",
         "libs/backend/session-organization/**/*",
         "libs/backend/settings-core/**/*",
         "libs/backend/skill-synthesis/**/*",
@@ -327,6 +353,7 @@
         "libs/frontend/chat-streaming/**/*",
         "libs/frontend/chat-ui/**/*",
         "libs/frontend/command-center/**/*",
+        "libs/frontend/live-voice/**/*",
         "libs/frontend/core/**/*",
         "libs/frontend/cron-scheduler-ui/**/*",
         "libs/frontend/dashboard/**/*",
@@ -340,6 +367,7 @@
         "libs/frontend/messaging-gateway-ui/**/*",
         "libs/frontend/notification-center/**/*",
         "libs/frontend/onboarding/**/*",
+        "libs/frontend/project-page/**/*",
         "libs/frontend/review-runs-ui/**/*",
         "libs/frontend/setup-wizard/**/*",
         "libs/frontend/skill-synthesis-ui/**/*",

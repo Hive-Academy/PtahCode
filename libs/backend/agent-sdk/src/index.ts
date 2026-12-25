@@ -66,6 +66,7 @@ export {
   ProviderSessionMetadataError,
   nativeExecutionOf,
   parseProviderSessionThreadRecord,
+  sessionQuestionCards,
 } from './lib/session-metadata-store';
 export {
   LegacySessionStoreMigrator,
@@ -162,6 +163,7 @@ export {
 } from './lib/message-transform/message-transform-helpers';
 export * from './lib/types/sdk-types/claude-sdk.types';
 export { SdkPermissionHandler } from './lib/sdk-permission-handler';
+export { PAGE_QUESTION_DENY_MESSAGE } from './lib/permission/page-question-policy';
 export type {
   PermissionPromptLifecycleEvent,
   PermissionPromptLifecycleListener,
@@ -175,6 +177,13 @@ export {
   type UnattendedSessionPolicy,
 } from './lib/permission/unattended-session-policy.registry';
 export {
+  resolveSdkPermissionMode,
+  limitSdkPermissionMode,
+  isLimitedChildPolicy,
+  type SdkPermissionMode,
+  type SdkPermissionModeOptions,
+} from './lib/permission/sdk-permission-mode';
+export {
   SessionToolDispositionRegistry,
   type SessionToolDisposition,
   type SessionToolDispositionIds,
@@ -184,6 +193,48 @@ export {
   PLAN_LANE_PTAH_TOOLS,
   isPlanLaneAllowedPtahTool,
 } from './lib/permission/plan-lane-tool-policy';
+export { checkLimitedChildPathArgs } from './lib/permission/limited-child-path-args';
+export {
+  appendToSystemPrompt,
+  readLimitedChildInstructions,
+  LIMITED_CHILD_INSTRUCTIONS_MAX_CHARS,
+} from './lib/permission/limited-child-instructions';
+export {
+  CHILD_LIMIT_RECORD_VERSION,
+  readChildLimit,
+  policyFromChildLimit,
+  levelOfChildLimit,
+  narrowerChildLevel,
+} from './lib/permission/child-limit-record';
+export type {
+  SessionChildLimit,
+  ChildLimitLevel,
+  ChildSessionLevel,
+  ChildLimitRead,
+} from './lib/permission/child-limit-record';
+export {
+  restoreChildLimit,
+  resolveChildResume,
+} from './lib/permission/restore-child-limit';
+export type {
+  ChildLimitMetadataReader,
+  RestoreChildLimitInput,
+  RestoredChildLimit,
+  ResolveChildResumeInput,
+  ResolvedChildResume,
+} from './lib/permission/restore-child-limit';
+export {
+  decideLimitedToolCall,
+  isPlanChildAllowedTool,
+  type LimitedToolDecision,
+} from './lib/permission/limited-tool-decision';
+export {
+  LIMITED_CHILD_FREE_PTAH_TOOLS,
+  LIMITED_CHILD_PROMPTED_PTAH_TOOLS,
+  isLimitedChildFreePtahTool,
+  isPlanChildHandoffTool,
+  limitedChildPtahToolClass,
+} from './lib/permission/limited-child-ptah-tools';
 export {
   CRON_MUTATING_TOOL_BASE_NAMES,
   CRON_MUTATING_TOOL_NAMES,
@@ -240,7 +291,10 @@ export { SessionUnavailableError } from './lib/helpers/session-lifecycle/session
 export type { LegacySessionControlPorts } from './lib/wiring/legacy-session-controls-composition';
 export type { AuthOperationContext } from './lib/auth-env.port';
 export { SDK_TOKENS } from './lib/di/tokens';
-export type { SdkCliAgentOwnerLookup, SdkSessionLivenessLookup } from './lib/di/tokens';
+export type {
+  SdkCliAgentOwnerLookup,
+  SdkSessionLivenessLookup,
+} from './lib/di/tokens';
 // Electron codex-runtime-composition.spec.ts constructs this adapter; hosts must override only nullable port tokens.
 export {
   /** @internal Electron composition specs only. */
@@ -268,7 +322,10 @@ export {
   ProviderSessionChatAdapter,
   type ProviderSessionChatAdapterDependencies,
 } from './lib/provider-session/provider-session-chat-adapter';
-export { createProviderSessionUsagePersistence, providerSessionUsageContribution } from './lib/provider-session/provider-session-usage-capture';
+export {
+  createProviderSessionUsagePersistence,
+  providerSessionUsageContribution,
+} from './lib/provider-session/provider-session-usage-capture';
 export { ProviderSessionUsageLedger } from './lib/provider-session/provider-session-usage-ledger';
 export type {
   ProviderSessionAcquireRequest,
@@ -333,6 +390,7 @@ export {
 // stream-parity spec — cannot reach the internal helpers barrel.
 export { CompactionBoundaryGenerationRegistry } from './lib/helpers';
 export { SubagentStopNotices } from './lib/helpers/compaction/subagent-stop-notices';
+export { insideNotesWorkspace } from './lib/helpers/compaction/subagent-notes-path';
 export {
   SessionTurnStateRegistry,
   toTurnStateEvent,
@@ -341,7 +399,10 @@ export {
 } from './lib/helpers';
 export { SessionLifecycleManager } from './lib/helpers';
 export { SessionRegistry } from './lib/helpers/session-lifecycle/session-registry.service';
-export { isRootBusy, whenRootQuiet } from './lib/helpers/session-lifecycle/root-quiet';
+export {
+  isRootBusy,
+  whenRootQuiet,
+} from './lib/helpers/session-lifecycle/root-quiet';
 export { SessionTitleService } from './lib/helpers';
 export {
   CallbackRegistryBase,
@@ -457,8 +518,14 @@ export {
   type SubagentResumeAdviceInput,
 } from './lib/helpers';
 export { SdkModuleLoader, SubagentHookHandler } from './lib/helpers';
-export { NextTurnReminderQueue, type ReminderTicket } from './lib/helpers/next-turn-reminder.queue';
-export { PlanApprovedCallbackRegistry, type PlanApprovedPayload } from './lib/helpers/plan-approved-callback-registry';
+export {
+  NextTurnReminderQueue,
+  type ReminderTicket,
+} from './lib/helpers/next-turn-reminder.queue';
+export {
+  PlanApprovedCallbackRegistry,
+  type PlanApprovedPayload,
+} from './lib/helpers/plan-approved-callback-registry';
 export {
   SdkAdapterEvents,
   type SdkAdapterInitializedEvent,
@@ -766,3 +833,23 @@ export {
 } from './lib/session-importer.service';
 
 export { ProviderTurnEndError } from './lib/helpers/no-activity-watchdog';
+
+// Host-side knowledge injection (TASK_2026_2577 B6b). One injector, one token
+// budget, three seams; the host wires it into the PreToolUse and
+// UserPromptSubmit hooks.
+export {
+  KnowledgePromptInjector,
+  type KnowledgeInjectionRequest,
+} from './lib/helpers/knowledge-prompt-injector';
+export {
+  buildKnowledgePromptBlock,
+  createKnowledgeInjectionGate,
+  isKnowledgeInjectionTool,
+  KNOWLEDGE_PROMPT_SEAM_TOOL,
+  type KnowledgePromptBlockInput,
+  knowledgeQueryFromToolInput,
+  KNOWLEDGE_INJECTION_BUDGET_MS,
+  KNOWLEDGE_INJECTION_HOOK_MATCHER,
+  type KnowledgeInjectionGate,
+  type KnowledgeInjectionGateOptions,
+} from './lib/helpers/knowledge-injection-gate';

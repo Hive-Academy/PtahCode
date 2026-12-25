@@ -5,6 +5,7 @@
  * by `AgentSpawnEnvironment`, which hands the raw values here; the manager
  * logs the result. Nothing in this file touches I/O.
  */
+import { resolveSdkPermissionMode } from '@ptah-extension/agent-sdk';
 import {
   CLAUDE_REASONING_EFFORT_VALUES,
   LANE_DEFAULT_MODEL,
@@ -46,7 +47,7 @@ export type LaneSpawnPolicyTranslation = {
   readonly nativeDescription?: string;
 } & (
   | {
-      readonly cli: 'codex';
+      readonly cli: 'codex' | 'codex-api';
       readonly sandboxMode?:
         'read-only' | 'workspace-write' | 'danger-full-access';
       readonly networkAccess?: boolean;
@@ -135,6 +136,7 @@ export function translateLaneSpawnPolicy(
   const nativeDescription = validated.nativeDescription;
   switch (cli) {
     case 'codex':
+    case 'codex-api':
       return {
         cli,
         requested: validated,
@@ -202,18 +204,9 @@ function codexSandboxMode(
 function claudePermissionMode(
   permission: LanePermissionMode | undefined,
 ): 'plan' | 'default' | 'acceptEdits' | 'bypassPermissions' | undefined {
-  switch (permission) {
-    case 'plan':
-      return 'plan';
-    case 'ask':
-      return 'default';
-    case 'auto-edit':
-      return 'acceptEdits';
-    case 'yolo':
-      return 'bypassPermissions';
-    default:
-      return undefined;
-  }
+  return permission === undefined
+    ? undefined
+    : resolveSdkPermissionMode(permission, { surface: 'lane' });
 }
 
 function opencodeArgv(
@@ -491,6 +484,7 @@ function effortMapperFor(
   switch (cli) {
     // Grok's `reasoning_effort` config option takes the same low..xhigh scale.
     case 'codex':
+    case 'codex-api':
     case 'grok':
       return mapEffortToCli;
     case 'antigravity':

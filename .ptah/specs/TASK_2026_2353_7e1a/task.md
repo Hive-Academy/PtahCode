@@ -11,8 +11,6 @@ description: >-
   WORKTREE_GIT_TIMEOUT_MS on a slow disk (measured 13 min checkout). Raise
   the budget to 30 min. Rollback, link and UI fixes follow in a separate task.
 estimate: S
-relates_to:
-  - TASK_2026_2337_6d89
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

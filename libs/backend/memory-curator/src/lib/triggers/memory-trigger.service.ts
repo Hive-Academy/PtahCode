@@ -88,6 +88,49 @@ const TOOL_FAILURE_REDACT_SCAN = 4096;
  */
 export const MAX_FAILED_PASS_RETRIES = 3;
 
+/**
+ * Backlog sessions curated per boot-scan run by {@link runBacklogRecovery}
+ * (TASK_2026_2561, finding B). Small on purpose: the existing backlog this
+ * fixed (132 sessions, ~28.7k unprocessed rows) would cost several hundred
+ * model calls to drain in one pass, so it drains a few sessions per boot
+ * instead, under the same hourly curate budget every trigger shares — see
+ * the PR description for the estimate.
+ */
+export const BACKLOG_RECOVERY_BATCH = 5;
+
+/** Candidates fetched per pass so a few live sessions among them do not starve the batch. */
+const BACKLOG_RECOVERY_QUERY_LIMIT = BACKLOG_RECOVERY_BATCH * 4;
+
+/**
+ * Minimum time between backlog-recovery attempts on the same session, within
+ * one running process (TASK_2026_2561 review). The boot-scan scheduler can
+ * re-arm on its own idle back-off while the app stays open
+ * ({@link MemoryTriggerService.createBootScanScheduler}), so without this a
+ * transient failure would retry every idle cycle instead of waiting out the
+ * outage. Resets on every restart by design — see
+ * {@link MemoryTriggerService.runBacklogRecovery}'s doc comment.
+ */
+export const BACKLOG_RECOVERY_MIN_RETRY_DELAY_MS = 60 * 60 * 1000;
+
+/**
+ * How long a backlog candidate's own oldest unprocessed row may be before it
+ * stops being read at all (TASK_2026_2561 review, second round). This never
+ * marks or ends a row by itself; it only bounds how far back
+ * {@link MemoryTriggerService.runBacklogRecovery}'s selection query looks.
+ * Measured from the deferred rows' own oldest capture time, not from the
+ * first attempt, so the limit is the same whether the app ran continuously
+ * or was restarted many times in between.
+ */
+export const BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * `boot_scan_state` pipeline key for the one-time backlog-recovery cutoff
+ * (TASK_2026_2561 review, "old rows are not actually left alone"). Shares the
+ * table {@link BootScanRunner}'s watermark already uses, under a pipeline
+ * value that is not `'memory'` or `'skills'` so the two never collide.
+ */
+const BACKLOG_CUTOFF_PIPELINE = 'memory-backlog-cutoff';
+
 type CurateSource =
   | 'idle'
   | 'turn'
@@ -177,6 +220,12 @@ type CurateEventKind =
 /** One live pass's in-flight claim; `sessionId` follows it through re-keys. */
 interface CurateClaim {
   sessionId: string;
+  /**
+   * Set when a task-end step found this pass in flight. The curator knows no
+   * pass yet while the transcript is read, so the raise is kept here and read
+   * again right before `curator.curate`.
+   */
+  closeOut?: boolean;
 }
 
 interface SessionState {
@@ -218,6 +267,13 @@ export class MemoryTriggerService {
   private readonly rekeyHold: PendingRekeyHold;
   /** Consecutive failed passes per session; cleared by a pass that ran. */
   private readonly failedPasses = new Map<string, number>();
+  /**
+   * Last `runBacklogRecovery` attempt per session, this process only. Paces
+   * retries within one running process; see
+   * {@link MemoryTriggerService.runBacklogRecovery}'s doc comment for why it
+   * is not a substitute for the transient age limit.
+   */
+  private readonly lastBacklogAttemptAt = new Map<string, number>();
   /** End-pass identities follow a rekey until their detached pass settles. */
   private readonly endingSessions = new Map<string, { sessionId: string }>();
   private bootScanController: AbortController | null = null;
@@ -852,6 +908,13 @@ export class MemoryTriggerService {
         return { kind: 'gated', gate: 'session-end-disabled' };
       }
       if (this.inFlightCurates.has(sessionId)) {
+        // The claim can belong to a background pass that now lives for many
+        // minutes in the curator queue. The close-out step waits on this gate
+        // only as long as that pass runs, so raise the pass instead of leaving
+        // it behind other background work.
+        this.curator.raisePriority(sessionId, 'close-out');
+        const live = this.inFlightCurates.get(sessionId);
+        if (live) live.closeOut = true;
         return { kind: 'gated', gate: 'in-flight' };
       }
       if (this.heldByNetworkBackoff(sessionId, 'task-end')) {
@@ -1303,15 +1366,18 @@ export class MemoryTriggerService {
 
   /**
    * Give back the hourly slot of a pass that sent no query: the network
-   * back-off deferred it at dispatch, or the configured curator provider can
-   * never run it (`provider-unsupported`). Charging the unsupported passes
-   * would leave no slots for real curation once the user picks a provider
-   * that works.
+   * back-off deferred it at dispatch, the configured curator provider can
+   * never run it (`provider-unsupported`), or the curator queue refused it
+   * because its waiting room was full (`refundSlot`, TASK_2026_2584).
+   * Charging those passes would leave no slots for real curation, and a full
+   * queue would otherwise burn the hourly limit that close-out depends on. A
+   * pass that waited and timed out in the queue still charges its slot.
    */
   private refundUndispatched(stats: CuratorRunStats): void {
     if (
       stats.deferral === 'network-backoff' ||
-      stats.reason === 'provider-unsupported'
+      stats.reason === 'provider-unsupported' ||
+      stats.refundSlot === true
     ) {
       this.rateLimiter.refund(RATE_LIMIT_KEY);
     }
@@ -1561,7 +1627,20 @@ export class MemoryTriggerService {
         ...(owner.kind === 'bot' ? {} : { workspaceRoot }),
         transcript,
         salienceBoost,
+        // Finding A (TASK_2026_2561): the drained row ids are the only
+        // record of which observations this transcript came from. Forward
+        // them so every memory this pass inserts carries real provenance
+        // instead of an empty `source_message_ids`.
+        sourceMessageIds: drainedRows.map((r) => String(r.id)),
         ...(owner.kind === 'bot' ? { access: owner.access } : {}),
+        // The memory step of a finishing task must not wait behind the
+        // background passes (TASK_2026_2584). The key is absent for the other
+        // sources, which stay in the background class.
+        // `claim.closeOut` keeps a raise that arrived while the transcript was
+        // read, before the curator held a pass to raise.
+        ...(source === 'task-end' || claim?.closeOut === true
+          ? { priority: 'close-out' as const }
+          : {}),
       });
       if (stats.outcome === 'stalled') {
         this.refundUndispatched(stats);
@@ -1579,6 +1658,30 @@ export class MemoryTriggerService {
         };
       }
       if (stats.outcome === 'failed') {
+        // A backlog-recovery pass never routes through this per-session
+        // counter (TASK_2026_2561 review, third round): `lastBacklogAttemptAt`
+        // already paces it an hour apart while the app stays open, so
+        // without this, four such attempts (about four hours) would reach
+        // `MAX_FAILED_PASS_RETRIES` and fall through to `markProcessed`
+        // below — marking a transient failure's rows processed uncurated by
+        // attempt count alone, which is exactly what the SQL-level age bound
+        // above exists to prevent. A live pass keeps its own counter
+        // unchanged; only `source === 'boot'` is exempt here.
+        if (source === 'boot') {
+          if (detachedEpisode) {
+            this.episodes.reattach(sessionId, detachedEpisode);
+          }
+          this.logger.warn(
+            '[memory-curator] curation pass failed; observations kept for a retry',
+            { sessionId, source, observations: drainedRows.length },
+          );
+          return {
+            exit: 'failed',
+            reason: stats.reason ?? null,
+            observations: 'kept',
+            transcript: transcriptRead,
+          };
+        }
         const failures = (this.failedPasses.get(sessionId) ?? 0) + 1;
         if (failures <= MAX_FAILED_PASS_RETRIES) {
           this.failedPasses.set(sessionId, failures);
@@ -1901,6 +2004,7 @@ export class MemoryTriggerService {
           retriesDeferred: result.retriesDeferred,
         },
       });
+      await this.runBacklogRecovery(root, fp, signal);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       // Fixed sentence on the event; the raw message stays in the log.
@@ -1919,6 +2023,299 @@ export class MemoryTriggerService {
         this.bootScanScheduler = null;
         this.bootScanController = null;
       }
+    }
+  }
+
+  /**
+   * The one-time backlog-recovery cutoff for one workspace: every candidate
+   * older than this (by its own oldest capture time) is left exactly alone,
+   * forever (TASK_2026_2561 review).
+   *
+   * Reuses {@link BootScanRunner}'s `boot_scan_state` table under the
+   * {@link BACKLOG_CUTOFF_PIPELINE} key instead of `'memory'`/`'skills'`, so
+   * the three never collide. The write is `ON CONFLICT ... DO NOTHING`, not
+   * `DO UPDATE`: this process and any other sharing the same SQLite
+   * connection can race to write the first-ever cutoff, and whichever write
+   * lands first must stick — re-reading afterwards always returns that same
+   * stuck value (condition 4). `better-sqlite3` runs synchronously on one
+   * thread per connection, so there is no interleaving between the INSERT
+   * and the following SELECT within one call to this method either.
+   *
+   * Returns `null` on any read or write failure so the caller fails closed
+   * (condition 1): never falls back to treating every row as new.
+   */
+  private resolveBacklogCutoff(fingerprint: string): number | null {
+    try {
+      const existing = this.sqlite.db
+        .prepare(
+          `SELECT last_scanned_session_mtime FROM boot_scan_state WHERE pipeline = ? AND workspace_fingerprint = ?`,
+        )
+        .get(BACKLOG_CUTOFF_PIPELINE, fingerprint) as
+        { last_scanned_session_mtime: number } | undefined;
+      if (existing && typeof existing.last_scanned_session_mtime === 'number') {
+        return existing.last_scanned_session_mtime;
+      }
+      const now = Date.now();
+      this.sqlite.db
+        .prepare(
+          `INSERT INTO boot_scan_state (pipeline, workspace_fingerprint, last_scanned_session_mtime, last_run_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(pipeline, workspace_fingerprint) DO NOTHING`,
+        )
+        .run(BACKLOG_CUTOFF_PIPELINE, fingerprint, now, now);
+      const written = this.sqlite.db
+        .prepare(
+          `SELECT last_scanned_session_mtime FROM boot_scan_state WHERE pipeline = ? AND workspace_fingerprint = ?`,
+        )
+        .get(BACKLOG_CUTOFF_PIPELINE, fingerprint) as
+        { last_scanned_session_mtime: number } | undefined;
+      return typeof written?.last_scanned_session_mtime === 'number'
+        ? written.last_scanned_session_mtime
+        : null;
+    } catch (err: unknown) {
+      // degradation-audit: reported - logged at warn here; null makes
+      // runBacklogRecovery fail closed and dispatch nothing this start, with
+      // every row left exactly as it is.
+      this.logger.warn(
+        '[memory-curator] backlog-recovery cutoff unavailable; skipping this start',
+        { error: err instanceof Error ? err.message : String(err) },
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Curate the sessions whose observations a stalled or failed pass left
+   * unprocessed after the session ended (TASK_2026_2561, finding B).
+   *
+   * No trigger reaches an ended session again — `this.sessions` no longer
+   * has it — and the boot scan's own `run` callback above never drains
+   * `observation_queue`; it curates straight from the transcript file (see
+   * {@link invokeCurate}'s doc comment on "the boot-scan watermark"). So
+   * without this, a session whose last live pass stalled or failed never
+   * drains again, however many boots follow.
+   *
+   * This calls {@link runCuratePass} directly, not {@link invokeCurate}, and
+   * {@link runCuratePass} exempts `source === 'boot'` from the live path's
+   * own {@link MAX_FAILED_PASS_RETRIES} counter (`failedPasses`) entirely
+   * (TASK_2026_2561 review, third round): `lastBacklogAttemptAt` paces
+   * retries an hour apart WITHIN one running process, so without this
+   * exemption, four paced attempts would reach the ceiling and fall through
+   * to `markProcessed` by attempt count alone — the exact outcome the
+   * SQL-level age bound below exists to prevent. Every non-`'ran'` exit
+   * (network, timeout, provider limit, no capture owner, no transcript, or
+   * any other error the pass cannot name) leaves the row exactly as it was —
+   * no mark, no row-age-based give-up, no retry-count-based mark either
+   * (TASK_2026_2561 review, second and third rounds): a row's own age or
+   * attempt count never by itself ends it or marks it processed. Instead,
+   * a candidate whose oldest row is older than
+   * `max(cutoff, now - `{@link BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS}`)` is
+   * never read in the first place (see the SQL-level lower bound below), so
+   * a session that keeps failing stops being retried without ever being
+   * marked — its observations stay safe, waiting for a later fix that adds
+   * a persisted per-session first-attempt time and can recover them
+   * (TASK_2026_2570 follow-up).
+   *
+   * Nothing the pass itself reports distinguishes a permanent cause from a
+   * transient one, including "no transcript" and "no capture owner":
+   * {@link ITranscriptReader.read}'s failure is a bare `Error`, with nothing
+   * in {@link CuratePassExit} that tells a session
+   * whose transcript file is genuinely gone apart from one whose transcript
+   * is merely not written yet (a very new session, or a slow host flush) or
+   * a transient read error (`EACCES`, a network-mounted filesystem). The
+   * same is true of `resolveCaptureOwner` returning `null`: every path that
+   * produces it — a rekey hold, a thrown {@link MemoryOwnershipError}, or an
+   * untyped throw from the bound resolver — is a condition that can clear on
+   * a later attempt. `lastBacklogAttemptAt` only paces retries WITHIN one
+   * running process (the boot-scan scheduler can re-arm on its own idle
+   * back-off while the app stays open); it resets on every restart by
+   * design, and is not what keeps a permanently failing session bounded —
+   * the SQL-level lower bound is. This pass is bounded to
+   * {@link BACKLOG_RECOVERY_BATCH} sessions per call and draws from the same
+   * hourly rate limiter every trigger shares, so it does not add an
+   * unbounded cost on top of the live triggers — it only spends from that
+   * one shared budget, the same as any of them.
+   *
+   * Claims the same {@link inFlightCurates} slot every live trigger already
+   * checks before starting its own pass, and skips a candidate that already
+   * holds it (CodeRabbit review): `this.sessions` can lose a session's id in
+   * `flushSessionEnd` before that session's own session-end pass has settled,
+   * so without this a session reaching this loop could still have a live
+   * pass in flight for it. `MemoryCuratorService.curate` coalesces a second
+   * call for the same session onto that pass's existing promise, ignoring
+   * this call's own transcript and drained row ids; marking those ids
+   * processed on the coalesced result would lose them — they were drained
+   * here but never read by the pass whose result this call actually got.
+   * Claiming the slot here also protects the other direction: a live pass
+   * that starts for this session while THIS call is still running sees the
+   * slot taken and coalesces or defers instead of joining it.
+   *
+   * Takes the boot scan's own `signal` and re-checks it, and
+   * `readMemoryEnabled()`, before every dispatch, not only once above
+   * (CodeRabbit review): `BootScanRunner.run` can return normally instead of
+   * throwing when cancelled, and the master switch can turn off partway
+   * through a batch of up to {@link BACKLOG_RECOVERY_BATCH}.
+   */
+  private async runBacklogRecovery(
+    root: string,
+    fingerprint: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!this.readMemoryEnabled()) return;
+    // Checked once, before touching any candidate (TASK_2026_2561 review):
+    // the back-off is global, so every candidate would be deferred alike —
+    // same reasoning as `heldByNetworkBackoff`'s other call sites, just
+    // hoisted above the loop since one outage otherwise blocks up to
+    // BACKLOG_RECOVERY_BATCH candidates one at a time, each after its own
+    // owner resolution and transcript read.
+    if (this.heldByNetworkBackoff('(backlog-recovery)', 'boot')) return;
+    // Resolved before any candidate is read (condition 4 of the review that
+    // ordered this cutoff): a row already older than the cutoff at install
+    // time must never be dispatched, not even once, so the boundary itself
+    // cannot depend on which candidate happens to be read first.
+    const cutoff = this.resolveBacklogCutoff(fingerprint);
+    if (cutoff === null) {
+      // Fail closed (condition 1): a cutoff that cannot be read or written
+      // leaves this start unable to tell an old row from a new one, so it
+      // does nothing rather than risk treating the untouched backlog as
+      // all-new. `resolveBacklogCutoff` already logged why.
+      return;
+    }
+    const now = Date.now();
+    // The lower bound a candidate's OWN oldest row must clear to be read at
+    // all (TASK_2026_2561 review, second round): never older than the
+    // one-time cutoff, AND never older than the ordinary transient-failure
+    // budget measured from now. Applied in the SQL itself, before `LIMIT`,
+    // so an old session can never occupy one of the `BACKLOG_RECOVERY_QUERY_LIMIT`
+    // rows fetched — not merely one of the smaller `BACKLOG_RECOVERY_BATCH`
+    // dispatched below — which is what kept a session that fails on every
+    // attempt from ever losing its place to a newer one forever (condition 2).
+    //
+    // This also means a row's own age, by itself, no longer ends it: nothing
+    // below marks a row processed because of how old it is. Once a candidate
+    // is old enough to cross this bound it simply stops being read, and its
+    // rows stay exactly as they were — safe, not lost, until a later fix adds
+    // a persisted per-session first-attempt time and can recover them
+    // (TASK_2026_2570 follow-up). The fixed, per-row `MAX_FAILED_PASS_RETRIES`
+    // ceiling inside the live curate pass is unrelated and unchanged: that one
+    // depends on attempt count within a single pass, never on row age.
+    const minOldestCapturedAt = Math.max(
+      cutoff,
+      now - BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS,
+    );
+    // `deferredSessionsSql` excludes, whole, any session whose unprocessed
+    // rows do not all share one non-null workspace root (TASK_2026_2561
+    // review, second round): `drainForSession` below has no root filter of
+    // its own, so a candidate that mixed roots would have its other root's
+    // rows drained and curated under this one's, leaking one workspace's
+    // observations into another's memory. `workspaceRoot` on every
+    // candidate returned here is therefore always the session's one true
+    // root (or `null` when every row has no root), never an arbitrary pick.
+    const candidates = this.observationQueue.listDeferredSessions(
+      BACKLOG_RECOVERY_QUERY_LIMIT,
+      minOldestCapturedAt,
+    );
+    let dispatched = 0;
+    let skippedLive = 0;
+    let skippedInFlight = 0;
+    let skippedCoolingDown = 0;
+    let budgetExhausted = false;
+    let cancelled = false;
+    for (const candidate of candidates) {
+      if (dispatched >= BACKLOG_RECOVERY_BATCH) break;
+      // Re-checked before every dispatch, not only once above (CodeRabbit
+      // review): a boot scan cancelled after `runner.run()` already returned,
+      // or the master switch turned off mid-batch, must stop this batch from
+      // spending any further provider call, not merely the ones still to
+      // come after the NEXT check of `readMemoryEnabled()` at the top of some
+      // later call.
+      if (signal.aborted || !this.readMemoryEnabled()) {
+        cancelled = true;
+        break;
+      }
+      if (this.sessions.has(candidate.sessionId)) {
+        // Live: its own trigger (idle, episode, session-end) still owns it.
+        skippedLive++;
+        continue;
+      }
+      if (this.inFlightCurates.has(candidate.sessionId)) {
+        // A pass for this session is already running — most plausibly the
+        // live `session-end` pass this very candidate's teardown started,
+        // still in flight when `this.sessions` lost the id (CodeRabbit
+        // review): `MemoryCuratorService.curate` would coalesce a second
+        // call for the same session onto that pass's existing promise, and
+        // this call's own freshly-drained rows would be marked processed on
+        // ITS result without ever being read by it. Left for a later start
+        // instead, exactly like any other skip in this loop.
+        skippedInFlight++;
+        continue;
+      }
+      const lastAttempt = this.lastBacklogAttemptAt.get(candidate.sessionId);
+      if (
+        lastAttempt !== undefined &&
+        now - lastAttempt < BACKLOG_RECOVERY_MIN_RETRY_DELAY_MS
+      ) {
+        // Paces retries within this one process; see the method doc.
+        skippedCoolingDown++;
+        continue;
+      }
+      const decision = this.rateLimiter.tryAcquire(
+        RATE_LIMIT_KEY,
+        this.readMaxCuratesPerHour(),
+      );
+      if (!decision.allowed) {
+        budgetExhausted = true;
+        break;
+      }
+      dispatched++;
+      this.lastBacklogAttemptAt.set(candidate.sessionId, now);
+      // Claimed here, not passed as `null` (CodeRabbit review): this is the
+      // same `inFlightCurates` slot every live trigger already checks before
+      // starting its own pass (`shouldCoalesce`, `curateSessionForTaskEnd`),
+      // so a live pass that starts for this session WHILE this call is still
+      // running sees the slot taken and coalesces or defers instead of
+      // joining this pass and marking rows it never read. `runCuratePass`'s
+      // own `finally` releases it the moment this call settles.
+      const claim = this.claimCurate(candidate.sessionId);
+      const exit = await this.runCuratePass(
+        candidate.sessionId,
+        candidate.workspaceRoot ?? root,
+        'boot',
+        claim,
+      );
+      if (exit.exit === 'ran') {
+        // A clean run: nothing left to decide.
+        this.lastBacklogAttemptAt.delete(candidate.sessionId);
+      }
+      // Any other exit (network, timeout, provider limit, no capture owner,
+      // no transcript, curator-failed, unnamed error) leaves the row exactly
+      // as it was: no mark, no row-age-based give-up, and no retry-count
+      // mark either — `runCuratePass` never reaches `markProcessed` for a
+      // `'boot'` pass that failed (see its own doc comment). See the lower
+      // bound above for how a session that keeps failing eventually stops
+      // being read instead.
+    }
+    if (
+      dispatched > 0 ||
+      skippedLive > 0 ||
+      skippedInFlight > 0 ||
+      skippedCoolingDown > 0 ||
+      budgetExhausted ||
+      cancelled
+    ) {
+      this.curator.pushEvent({
+        kind: 'backlog-recovery',
+        timestamp: Date.now(),
+        stats: {
+          candidates: candidates.length,
+          dispatched,
+          skippedLive,
+          skippedInFlight,
+          skippedCoolingDown,
+          budgetExhausted,
+          cancelled,
+        },
+      });
     }
   }
 

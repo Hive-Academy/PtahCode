@@ -15,6 +15,16 @@ import type { FlatStreamEventUnion } from './execution';
  */
 export type ChatSessionRole = 'command-center';
 
+/**
+ * Where a session's questions to the user are asked. `page` means the project
+ * page shows them, so the host removes the `AskUserQuestion` tool for the
+ * session. `cards` keeps the classic question cards for this turn even when the
+ * session stored `page` (a client without the project page, such as a paired
+ * remote client); it is never stored. Absent falls back to the stored mode, and
+ * to the classic question cards when there is none.
+ */
+export type ChatQuestionCards = 'page' | 'cards';
+
 /** Causes passed through host-neutral adapter methods. */
 export type SessionEndCause =
   | 'user-stop'
@@ -125,12 +135,15 @@ export interface HeldPeerMessage {
   readonly origin: AIMessageOrigin;
   readonly files?: readonly string[];
   readonly images?: ReadonlyArray<{ data: string; mediaType: string }>;
+  readonly renderAtDelivery?: AIMessageOptions['renderAtDelivery'];
 }
 
 /**
  * AI Message Options
  */
 export interface AIMessageOptions {
+  /** Sending chat tab. A provider session adopts it on prompt admission. */
+  readonly tabId?: string;
   /** Opaque client id of the prompt bubble. */
   readonly clientMessageId?: string;
   readonly model?: string;
@@ -166,6 +179,12 @@ export interface AIMessageOptions {
    */
   readonly queueIntent?: 'next-turn';
   /**
+   * Where the sender of this message can answer questions. A Codex thread
+   * applies it to the open session; the Claude adapter ignores it, because a
+   * query keeps the tool list it was built with (the chat host rebuilds it).
+   */
+  readonly questionCards?: ChatQuestionCards;
+  /**
    * In-process only. Returns the text to admit; the adapter calls it at its
    * admission boundary, after any asynchronous preparation, so a sender whose
    * text can still change while the send is prepared (a session child's
@@ -173,6 +192,10 @@ export interface AIMessageOptions {
    * the text known at call time; dedupe fingerprints stay keyed on it.
    */
   readonly resolveContent?: () => string;
+  /** Host-only callback. A throw refuses the message before native dispatch. */
+  readonly checkBeforeDispatch?: () => void;
+  /** Called once synchronously when the queue hands the message to the model. */
+  readonly renderAtDelivery?: () => string | undefined;
 }
 
 /**
@@ -221,6 +244,8 @@ export type McpToolProfile = (typeof MCP_TOOL_PROFILES)[number];
  * AI Session Configuration
  */
 export interface AISessionConfig {
+  /** Host-only callback. A throw refuses the initial native dispatch. */
+  readonly checkBeforeDispatch?: () => void;
   /**
    * Ptah MCP tool profile. Absent means `coding`. Only the Apps page sets
    * `apps`. Read by `SdkQueryOptionsBuilder.buildMcpServers`.
@@ -231,6 +256,12 @@ export interface AISessionConfig {
    * engineering tools; absent means an ordinary session.
    */
   readonly sessionRole?: ChatSessionRole;
+  /**
+   * `page`: questions go to the project page, so `SdkQueryOptionsBuilder`
+   * denies `AskUserQuestion` and the permission handler refuses a call.
+   * `cards`: the classic question cards, over a stored `page`.
+   */
+  readonly questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   readonly ptahUiFence?: boolean;
   readonly projectPath?: string;
@@ -430,6 +461,8 @@ export interface IAIProvider {
     },
   ): Promise<AsyncIterable<FlatStreamEventUnion>>;
   endSession(sessionId: SessionId, cause?: SessionEndCause): void;
+  /** Bind an idle live chat after explicit activation has acquired the drive. */
+  activateSessionTab?(sessionId: SessionId, tabId: string): void;
   sendMessageToSession(
     sessionId: SessionId,
     content: string,

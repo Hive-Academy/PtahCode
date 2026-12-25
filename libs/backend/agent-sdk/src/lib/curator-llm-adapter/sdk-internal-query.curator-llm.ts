@@ -179,6 +179,9 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
       maxCorrections: 0,
       signal,
       lane,
+      ...(options.governorAdmitted === true && options.userInitiated !== true
+        ? { governorAdmitted: true }
+        : {}),
     } satisfies BackgroundRunRequest;
 
     let originalPin: string | undefined;

@@ -13,6 +13,8 @@ const supportedKeys = new Set<string>([
   'model',
   'tabId',
   'prompt',
+  // The adapter forwards typed commands to Pi on the first turn and on resume.
+  'userTypedSlash',
   'name',
   'sessionName',
   'sessionTitle',
@@ -35,6 +37,8 @@ const supportedKeys = new Set<string>([
   'mcpServerRunning',
   'mcpServersOverride',
   'mcpToolProfile',
+  // Pi refuses its question tool in `page` mode; other profiles have no such tool.
+  'questionCards',
   // Capability policy lineage.
   'pluginConfigAncestorRoots',
 ]);
@@ -67,8 +71,9 @@ export function classifyProviderSessionChatOptions(
 ): ProviderSessionChatOptionClasses {
   const stripped: string[] = [];
   const rejected: string[] = [];
-  for (const [key, value] of Object.entries(config)) {
-    if (value === undefined || supportedKeys.has(key)) continue;
+  for (const key of Object.keys(config)) {
+    if (supportedKeys.has(key) || Reflect.get(config, key) === undefined)
+      continue;
     if (strippedKeys.has(key)) stripped.push(key);
     else rejected.push(key);
   }

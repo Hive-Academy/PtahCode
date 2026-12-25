@@ -2,6 +2,7 @@ import { type LaneCandidate, defaultLaneFacts } from '../ranking/candidate.types
 import type { CandidateScore } from '../ranking/score';
 import type { BriefOption } from './brief.types';
 import { optionOf, rankedWithChosen } from './brief-input';
+import { spawnDoOf } from './do-args';
 
 function lane(cli: LaneCandidate['cli']): LaneCandidate {
   return { kind: 'lane', id: cli, cli, family: cli, installed: true, facts: defaultLaneFacts(), disabled: false, limitState: 'unknown' };
@@ -25,6 +26,31 @@ describe('optionOf effortSent without a model listing (PR #1684 review)', () => 
 
   it('keeps fallback efforts a CLI accepts', () => {
     expect(optionOf(lane('codex'), scored(lane('codex')), 'high', noListing).effortSent).toBe(true);
+  });
+});
+
+describe('spawn arguments with a Ptah fallback effort list', () => {
+  it.each([
+    ['antigravity', 'gemini-4-hydrogen-high', [], undefined],
+    ['antigravity', 'gemini-4-hydrogen', [], 'high'],
+    ['antigravity', 'gemini-4-hydrogen-high', ['high'], 'high'],
+    ['codex', 'gemini-4-hydrogen-high', [], 'high'],
+  ] as const)('uses the effort policy for %s/%s with efforts %j', (cli, model, supported, expectedEffort) => {
+    const candidate = lane(cli);
+    const gathered = { models: new Map([[candidate.id, {
+      models: [{ id: model, provenance: 'reported', efforts: { provenance: 'ptah-fallback', supported, default: null } }],
+    }]] as const) };
+    const option = optionOf(candidate, scored(candidate, model), 'high', gathered);
+    const action = spawnDoOf(option, {
+      routeId: 'route-1', phaseId: 'implement', taskKind: 'implement', tier: 'opus', namedAccountParent: false,
+    });
+    expect(action).toEqual({
+      tool: 'ptah_agent_spawn',
+      args: {
+        cli, model, taskKind: 'implement', route: { routeId: 'route-1', phaseId: 'implement' },
+        ...(expectedEffort === undefined ? {} : { effort: expectedEffort }),
+      },
+    });
   });
 });
 

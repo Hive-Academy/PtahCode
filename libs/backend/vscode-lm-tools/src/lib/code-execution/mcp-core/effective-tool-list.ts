@@ -5,7 +5,11 @@ import type {
 import type { McpToolProfile } from '@ptah-extension/shared';
 import type { MCPToolDefinition } from '../types';
 import type { McpCaller } from './mcp-caller';
-import { isCronWriteDenied, isToolPermitted } from './mcp-caller-policy';
+import {
+  isCronWriteDenied,
+  isToolPermitted,
+  nativeToolKind,
+} from './mcp-caller-policy';
 import { applyPhaseToolFilter } from './mcp-caller-phase-filter';
 import { APPS_ONLY_TOOL_NAMES } from './mcp-tool-profile';
 
@@ -62,6 +66,7 @@ import {
   buildGetDependenciesTool,
   buildCodeSearchSymbolsTool,
   buildCodeReindexTool,
+  buildKnowledgeSearchTool,
   buildMemorySearchTool,
   buildRelevanceRankFilesTool,
   buildProjectDetectMonorepoTool,
@@ -78,9 +83,11 @@ import {
   buildSurfaceUpdateTool,
 } from './surface-tools';
 import { buildArtifactPublishTool } from './artifact-tools';
+import { buildProjectStateUpdateTool } from './project-state-tool';
 import { buildSessionLinkTaskTool } from './session-organization-tools';
 import {
   buildSessionClearFinishedTool,
+  buildSessionCloseTool,
   buildSessionHandoffTool,
   buildSessionReadTool,
   buildSessionSendTool,
@@ -177,6 +184,8 @@ export function buildToolDefinitions(
     buildSurfaceUpdateTool(),
     buildSurfaceGetStateTool(),
     buildArtifactPublishTool(),
+    // Always-on: the New Project wizard writes its page through it (TASK_2026_2581).
+    buildProjectStateUpdateTool(),
     ...(deps.hasIDECapabilities === true && !disabled.has('ide')
       ? [
           buildLspReferencesTool(),
@@ -204,6 +213,7 @@ export function buildToolDefinitions(
           buildSessionStatusTool(),
           buildSessionReadTool(),
           buildSessionStopTool(),
+          buildSessionCloseTool(),
           buildSessionClearFinishedTool(),
           // Nx checks (TASK_2026_597, D13): ptah_run_check blocks until the
           // check ends, and ptah_run_check_wait collects a longer HTTP run.
@@ -259,5 +269,167 @@ export function buildToolDefinitions(
           buildProjectDetectMonorepoTool(),
         ]
       : []),
+    // Its own namespace, not part of `code`: a user who turns the code tools
+    // off has said nothing about the documents they prepared themselves.
+    ...(!disabled.has('knowledge') ? [buildKnowledgeSearchTool()] : []),
   ];
+}
+
+export function nativeEffectiveTools(
+  caller: McpCaller,
+  profile: McpToolProfile,
+  binding: McpCallerBinding,
+  deps: EffectiveToolListDependencies,
+  skills: readonly string[],
+) {
+  const tools = composeEffectiveToolList(
+    caller,
+    profile,
+    binding.capability,
+    binding,
+    deps,
+  ).filter((tool) => nativeToolKind(tool.name) !== undefined);
+  if (skills.length && !deps.disabledMcpNamespaces?.includes('skill')) {
+    tools.push(
+      ...applyPhaseToolFilter(
+        [
+          {
+            name: 'ptah_skill_read',
+            description: 'Read one enabled skill by name.',
+            inputSchema: {
+              type: 'object' as const,
+              properties: { name: { type: 'string', enum: [...skills] } },
+              required: ['name'],
+              additionalProperties: false,
+            },
+          },
+        ],
+        binding,
+      ),
+    );
+  }
+  return tools.map(nativeToolDefinition);
+}
+
+// Keep listing, argument validation and worker declarations in sync.
+export function nativeToolDefinition(
+  tool: MCPToolDefinition,
+): MCPToolDefinition {
+  if (nativeToolKind(tool.name) === 'session') {
+    const start = tool.name === 'ptah_session_start';
+    const send = tool.name === 'ptah_session_send';
+    const allowed = start
+      ? ['task', 'branch', 'model']
+      : send
+        ? ['sessionId', 'message']
+        : ['sessionId'];
+    const properties = Object.fromEntries(
+      Object.entries(tool.inputSchema.properties ?? {}).filter(([key]) =>
+        allowed.includes(key),
+      ),
+    );
+    if (send) properties['mode'] = { type: 'string', enum: ['if-idle'] };
+    return {
+      ...tool,
+      description: start
+        ? 'Start a child chat in a new worktree.'
+        : send
+          ? 'Send a message only when the child is idle.'
+          : tool.name === 'ptah_session_stop'
+            ? 'Stop a child of this chat.'
+            : 'Close a child of this chat.',
+      inputSchema: {
+        type: 'object',
+        properties,
+        required: allowed.slice(0, 2),
+        additionalProperties: false,
+      },
+    };
+  }
+  // A retry would dispatch another instruction without a fresh lane card.
+  if (tool.name === 'ptah_agent_message_control') {
+    return {
+      ...tool,
+      description: 'Cancel a pending lane message sent by this chat.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          agentId: { type: 'string', minLength: 1 },
+          messageId: { type: 'string', minLength: 1 },
+          action: { type: 'string', enum: ['cancel'] },
+        },
+        required: ['agentId', 'messageId', 'action'],
+        additionalProperties: false,
+      },
+    };
+  }
+  if (
+    tool.name === 'ptah_agent_message_status' ||
+    tool.name === 'ptah_agent_message'
+  ) {
+    return {
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: Object.fromEntries(
+          Object.entries(tool.inputSchema.properties ?? {}).filter(
+            // Pi messages have no envelope that could match a repeated key.
+            ([key]) => key !== 'delivery' && key !== 'idempotencyKey',
+          ),
+        ),
+        additionalProperties: false,
+      },
+      description:
+        (tool.name === 'ptah_agent_message'
+          ? 'Send a lane message'
+          : 'Check lane message delivery') +
+        ' (Pi can cancel pending messages but cannot retry or acknowledge messages).',
+    };
+  }
+  if (tool.name !== 'ptah_agent_spawn') return tool;
+  const allowed = new Set([
+    'task',
+    'cli',
+    'ptahCliId',
+    'workingDirectory',
+    'permission',
+    'network',
+    'timeout',
+    'files',
+    'taskFolder',
+    'deliverables',
+    'model',
+    'modelTier',
+    'resume_session_id',
+    'role',
+    'effort',
+    'idempotencyKey',
+  ]);
+  const properties = Object.fromEntries(
+    Object.entries(tool.inputSchema.properties).filter(([key]) =>
+      allowed.has(key),
+    ),
+  );
+  const cli = properties['cli'] as { enum: string[] };
+  properties['cli'] = {
+    type: 'string',
+    enum: cli.enum.filter((value) => value !== 'ptah-cli'),
+    description: 'Installed CLI from ptah_agent_list.',
+  };
+  properties['permission'] = {
+    type: 'string',
+    enum: ['plan', 'ask', 'auto-edit', 'yolo'],
+    description: 'Plan is read-only and cannot have deliverables.',
+  };
+  return {
+    ...tool,
+    description:
+      'Provide task, cli or ptahCliId, permission and network for a new lane, or task and resume_session_id to resume an owned lane.',
+    inputSchema: {
+      type: 'object',
+      properties,
+      required: ['task'],
+      additionalProperties: false,
+    },
+  };
 }

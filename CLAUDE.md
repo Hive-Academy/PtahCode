@@ -17,14 +17,14 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
     `npm run verify -- -t typecheck-templates -p ptah-extension-webview` (`ngc --noEmit`, about
     90 s and 2 GB). It also checks the templates of each lib that the renderer imports. It is not in
     the default target list.
-- `npm run verify` takes a slot of a machine-wide FIFO counting lock first, so at most 3 heavy
+- `npm run verify` takes a slot of a machine-wide FIFO counting lock first, so at most 2 heavy
   checks run at a time across all sessions, lanes and worktrees. Another check starts only while
   at least 5 GB of memory is free and the newest check has run for 30 s. A check on an empty lock
   always starts. While it waits it prints why (`waiting for a slot` / `waiting for memory`). Do
   not message other sessions about a "slot". `node scripts/verify.mjs --status` shows the slot
   holders, the queue and the free memory. A slot whose process is dead or older than 120 minutes
   is taken over automatically.
-  - Tune per shell: `PTAH_VERIFY_SLOTS` (default 3; 1 restores one check at a time),
+  - Tune per shell: `PTAH_VERIFY_SLOTS` (default 2; 1 restores one check at a time),
     `PTAH_VERIFY_MIN_FREE_GB` (default 5), `PTAH_VERIFY_SETTLE_SEC` (default 30).
 - `npm run verify` runs lint/typecheck with 2 Nx tasks (override with
   `PTAH_VERIFY_LINT_PARALLEL`) before tests with 1 Nx task and 2 Jest workers
@@ -34,7 +34,13 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
   `node scripts/verify.mjs --exec --task <name> -- <command> [args...]`.
 - Test, lint and typecheck results are cached in one Nx cache that the main checkout and every
   worktree share (`~/.nx/<workspace-id>/`). A check that main already passed is a cache hit.
-  Do not set `cacheDirectory` or `NX_CACHE_DIRECTORY`: that turns the sharing off.
+  Do not set Nx’s `cacheDirectory` or `NX_CACHE_DIRECTORY`: that turns the sharing off.
+- Jest worktrees share a cache location, with separate entries per worktree. Defaults are
+  `$XDG_CACHE_HOME/ptah-jest` (Linux, usually `~/.cache/ptah-jest`), `~/Library/Caches/ptah-jest`
+  (macOS) and `%LOCALAPPDATA%\ptah-jest` (Windows). Override with `PTAH_JEST_CACHE_DIR`.
+  Maintenance rotates above 5 GB of allocated files or seven days. It keeps the two newest
+  generations and removes an older one once its successor is three hours old and its Jest runs have exited.
+  At 2.9 GB/hour, usage is estimated at 9–14 GB with no hard limit.
 - Never run workspace-wide checks, and never `nx run-many` across projects you did not change.
 - Never run `build`, `serve`, `dev`, `e2e` or `package` targets unless the user asks for it.
   Exception: agents must run mandatory visual checks for UI changes (see "Product focus: Electron
@@ -52,19 +58,23 @@ runs every suite, so do not run the full test target after each edit.
   tests related to the files changed since `main` (Jest `--changedSince`).
   `--related` accepts no other target. Run lint and typecheck as a second, separate command:
   `npm run verify -- -t lint,typecheck -p A,B`.
-- Full gate: pull-request CI (`.github/workflows/ci.yml`). On every push it runs `nx affected`
-  for `lint`, `test`, `typecheck`, `build` and `validate-deps`. The renderer `build` compiles
+- Full gate: pull-request CI (`.github/workflows/ci.yml`). It runs `nx affected`
+  for `lint`, `test`, `typecheck`, `typecheck-spec`, `build` and `validate-deps`. The renderer `build` compiles
   the Angular templates. Do not run a local full gate (`npm run verify -- -p A,B` or
   wider) before a push. Push, then read the PR checks with `gh pr checks <n>` and `gh run view
 --log-failed`, and fix the failures that CI reports. Run a local full gate only when the
   user asks for it or when CI cannot run.
 - Before a push, run only the inner loop above, or the focused checks below, for the files that
   changed.
-- CLI lanes do not run `npm run verify` or `nx`. A lane runs only focused checks:
-  `npx jest --config <project>/jest.config.ts --runInBand --coverage=false --runTestsByPath <specs>`,
-  `npx tsc --noEmit --project <tsconfig>` and `npx eslint <changed files>`. The coordinating
+- CLI lanes do not run `npm run verify` or `nx`. Use the project’s
+  `jest.config.ts` or `jest.config.cjs` for focused tests:
+  `node scripts/verify.mjs --exec --task <name> -- npx jest --config <config> --runInBand --coverage=false --runTestsByPath <specs>`.
+  Run `npx tsc --noEmit --project <tsconfig>` and `npx eslint <changed files>` directly. The coordinating
   agent runs the inner loop, pushes, and reads the CI results. Write this rule in each lane
   brief.
+- Jest transpiles backend and frontend specs without type checking. Only backend, shared
+  and Electron projects have `typecheck-spec` in CI. Locally, run
+  `npx tsc --noEmit --project <project>/tsconfig.spec.json`.
 - A pull request is ready for review only when its CI checks pass. Report a failed, pending or
   unavailable CI check. Do not report it as a pass.
 - Do not start a check of a project while a lane edits files of that project.
@@ -102,8 +112,9 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 
      After creating a worktree, link its `node_modules` directory to the primary checkout's `node_modules`. Use a directory junction on Windows and a directory symlink on other platforms. Verify the target before using the worktree.
 
-  3. Create the task folder inside that worktree: `ptah_task_create { worktreePath }`, or
-     `.ptah/specs/<TASK_ID>/` under the worktree by hand.
+  3. Create the task in that worktree. Use only `ptah_task_create { worktreePath }`,
+     the task board, or the `tasks:create` RPC. If none is available, report the failure
+     and stop. Do not create the task folder or `task.md` manually.
 - Never create task files (`.ptah/specs/**`) or task changes in the main checkout.
 - Make every edit, check and commit of the task inside that worktree. The main checkout stays
   on `main` with no task changes in it. Give the worktree path to each subagent and as the

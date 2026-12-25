@@ -265,6 +265,8 @@ export type SubagentPromptCacheTtl = '5m' | '1h';
 export type SubagentPromptCacheTtlEnvOverride =
   SubagentPromptCacheTtl | 'invalid';
 
+export const GEMINI_DECISION_MODEL = 'gemini-decision-2';
+
 /**
  * Parsed decision-model selection on `agent:getConfig`. The validator is
  * `DecisionModelSelectionSchema` in `@ptah-extension/lane-routing`; this is
@@ -278,6 +280,10 @@ export type DecisionModelSelectionDto =
   | { readonly kind: 'unset' }
   | { readonly kind: 'ollama'; readonly model: string }
   | { readonly kind: 'ollama-cloud'; readonly model: string }
+  | {
+      readonly kind: 'gemini-decision';
+      readonly model: typeof GEMINI_DECISION_MODEL;
+    }
   | { readonly kind: 'jev'; readonly model: string }
   | {
       readonly kind: 'custom';
@@ -298,6 +304,10 @@ export type DecisionModelSelectionInputDto =
   | { readonly kind: 'unset' }
   | { readonly kind: 'ollama'; readonly model: string }
   | { readonly kind: 'ollama-cloud'; readonly model: string }
+  | {
+      readonly kind: 'gemini-decision';
+      readonly model: typeof GEMINI_DECISION_MODEL;
+    }
   | { readonly kind: 'jev'; readonly model?: string }
   | {
       readonly kind: 'custom';

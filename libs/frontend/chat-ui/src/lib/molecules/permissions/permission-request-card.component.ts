@@ -1,14 +1,21 @@
 import {
   Component,
+  ElementRef,
+  afterRenderEffect,
   input,
   output,
   signal,
   computed,
   effect,
   inject,
+  viewChild,
   ChangeDetectionStrategy,
 } from '@angular/core';
-import { injectWallClock, VSCodeService, WallClockService } from '@ptah-extension/core';
+import {
+  injectWallClock,
+  VSCodeService,
+  WallClockService,
+} from '@ptah-extension/core';
 import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
 import {
   LucideAngularModule,
@@ -23,7 +30,18 @@ import {
   CheckCircle,
   Clock,
 } from 'lucide-angular';
-import { MESSAGE_TYPES, PermissionRequest, PermissionResponse } from '@ptah-extension/shared';
+import {
+  MESSAGE_TYPES,
+  PermissionRequest,
+  PermissionResponse,
+} from '@ptah-extension/shared';
+import { BrowserApprovalDetailsComponent } from './browser-approval-details.component';
+import {
+  approvalTextParts,
+  needsFullApprovalText,
+  isPiInput,
+  type ApprovalTextPart,
+} from './browser-approval';
 import { DenyMessagePopoverComponent } from './deny-message-popover.component';
 import {
   isReadToolInput,
@@ -32,7 +50,277 @@ import {
   isBashToolInput,
   isGrepToolInput,
   isGlobToolInput,
+  type EditToolInput,
 } from '@ptah-extension/shared';
+import { DiffDisplayComponent } from '../tool-execution/diff-display.component';
+
+interface ApprovalScalarRow {
+  readonly kind: 'scalar';
+  readonly key: string;
+  readonly label: string;
+  readonly parts: readonly ApprovalTextPart[];
+}
+
+interface ApprovalDiffRow {
+  readonly kind: 'diff';
+  readonly key: string;
+  readonly label: string;
+  readonly toolInput: EditToolInput;
+}
+
+type ApprovalDetailRow = ApprovalScalarRow | ApprovalDiffRow;
+
+interface ApprovalDetailsModel {
+  readonly rows: readonly ApprovalDetailRow[];
+  readonly hasHiddenChars: boolean;
+  readonly hasDiff: boolean;
+}
+
+const FIELD_PRIORITY: readonly string[] = [
+  'command',
+  'rights',
+  'effectiveMode',
+  'model',
+  'provider',
+  'providerId',
+  'folder',
+  'cwd',
+  'grantRoot',
+  'network',
+  'target',
+  'host',
+  'url',
+  'separateLaneSpending',
+  'effort',
+  'role',
+  'files',
+  'chatMode',
+  'proposedMode',
+  'action',
+  'targetId',
+  'delivery',
+  'instruction',
+];
+
+const KNOWN_FIELD_LABELS: Readonly<Record<string, string>> = {
+  effectiveMode: 'Effective mode',
+  chatMode: 'Chat mode',
+  proposedMode: 'Proposed mode',
+  model: 'Model',
+  provider: 'Provider',
+  providerId: 'Provider',
+  folder: 'Folder',
+  cwd: 'Folder',
+  grantRoot: 'Grant root',
+  network: 'Network',
+  target: 'Target',
+  targetId: 'Target ID',
+  host: 'Host',
+  url: 'URL',
+  separateLaneSpending: 'Separate spending',
+  action: 'Action',
+  delivery: 'Delivery',
+  instruction: 'Instruction',
+  command: 'Command',
+  effort: 'Effort',
+  role: 'Role',
+  files: 'Files',
+  deliverables: 'Deliverables',
+  taskFolder: 'Task folder',
+  modelTier: 'Model tier',
+  name: 'Name',
+  credentialSource: 'Key',
+  updatedAt: 'Updated at',
+  revision: 'Revision',
+  foldersToCreate: 'Folders to create',
+  offset: 'Offset',
+  limit: 'Limit',
+  timeout: 'Timeout',
+  rights: 'Rights',
+  query: 'Query',
+  tool: 'Tool',
+  origin: 'Origin',
+};
+
+function isScalarValue(value: unknown): value is string | number | boolean {
+  return (
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  );
+}
+
+function scalarText(value: string | number | boolean): string {
+  if (typeof value !== 'boolean') return String(value);
+  return value ? 'yes' : 'no';
+}
+
+/** Pi names its file approvals with the operation kind. The target alone is not enough. */
+function isPiFileToolInput(
+  toolName: string,
+  input: unknown,
+): input is { readonly target: string } {
+  if (toolName !== 'file' && toolName !== 'read') return false;
+  if (!isPiInput(input)) return false;
+  const record: Record<string, unknown> = input;
+  if (typeof record['target'] !== 'string' || !record['target']) return false;
+  return !('action' in record) && !('effectiveMode' in record);
+}
+
+function extractUrlHost(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.host || null;
+  } catch {
+    // degradation-audit: optional-capability — An invalid URL has no host to display in the permission card.
+    return null;
+  }
+}
+
+/** Host objects of a Pi lane whose fields are shown as separate rows. */
+const FLAT_OBJECTS = new Set(['options', 'configuredAgent']);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPiDiffObject(
+  field: string,
+  parent: string,
+  value: unknown,
+): value is Record<string, unknown> {
+  if (parent || field !== 'diff' || !isPlainRecord(value)) return false;
+  return (
+    typeof value['before'] === 'string' || typeof value['after'] === 'string'
+  );
+}
+
+function buildApprovalInputDetails(
+  toolInput: Record<string, unknown>,
+): ApprovalDetailsModel {
+  const rows: (ApprovalDetailRow & { field: string })[] = [];
+  let hasHiddenChars = false;
+  const toParts = (text: string): readonly ApprovalTextPart[] => {
+    const parts = approvalTextParts(text, { keepCarriageReturn: true });
+    if (parts.some((part) => part.marker)) hasHiddenChars = true;
+    return parts;
+  };
+  const uniqueKey = (path: string): string => {
+    // A literal key such as "options.model" can equal a nested path; each row keeps its own key.
+    let key = path;
+    for (let n = 2; rows.some((row) => row.key === key); n++)
+      key = `${path}#${n}`;
+    return key;
+  };
+  const add = (path: string, field: string, label: string, text: string) => {
+    rows.push({
+      kind: 'scalar',
+      key: uniqueKey(path),
+      field,
+      label,
+      parts: toParts(text),
+    });
+  };
+  const addDiff = (
+    path: string,
+    field: string,
+    label: string,
+    value: Record<string, unknown>,
+  ) => {
+    const before = typeof value['before'] === 'string' ? value['before'] : '';
+    const after = typeof value['after'] === 'string' ? value['after'] : '';
+    toParts(before);
+    toParts(after);
+    const targetPath =
+      typeof toolInput['target'] === 'string' ? toolInput['target'] : '';
+    rows.push({
+      kind: 'diff',
+      key: uniqueKey(path),
+      field,
+      label,
+      toolInput: {
+        file_path: targetPath,
+        old_string: before,
+        new_string: after,
+      },
+    });
+    for (const [extraKey, extraValue] of Object.entries(value)) {
+      if (extraValue === undefined) continue;
+      if (
+        (extraKey === 'before' || extraKey === 'after') &&
+        typeof extraValue === 'string'
+      ) {
+        continue;
+      }
+      const extraPath = `${path}.${extraKey}`;
+      if (extraValue === null)
+        add(extraPath, extraKey, `Diff ${extraKey}`, 'none');
+      else if (isScalarValue(extraValue))
+        add(extraPath, extraKey, `Diff ${extraKey}`, scalarText(extraValue));
+      else
+        add(
+          extraPath,
+          extraKey,
+          `Diff ${extraKey}`,
+          JSON.stringify(extraValue, null, 2) ?? String(extraValue),
+        );
+    }
+  };
+  const visit = (value: object, parent: string): void => {
+    for (const [field, item] of Object.entries(value) as [string, unknown][]) {
+      if (item === undefined) continue;
+      // The host repeats the session model in its options. Only that copy is left out.
+      if (
+        parent === 'options' &&
+        field === 'model' &&
+        typeof item === 'string' &&
+        item === toolInput['model']
+      )
+        continue;
+      const path = parent ? `${parent}.${field}` : field;
+      const known = Object.hasOwn(KNOWN_FIELD_LABELS, field)
+        ? KNOWN_FIELD_LABELS[field]
+        : field;
+      const label =
+        parent === 'configuredAgent' ? `Agent ${known.toLowerCase()}` : known;
+      if (item === null) add(path, field, label, 'none');
+      else if (isScalarValue(item)) {
+        if (field === 'url' && typeof item === 'string') {
+          const host = extractUrlHost(item);
+          // A host field of the input keeps its own row, so the derived one says where it is from.
+          if (host)
+            add(
+              parent ? `${parent}.host` : 'host',
+              'host',
+              Object.hasOwn(value, 'host')
+                ? 'URL host'
+                : KNOWN_FIELD_LABELS['host'],
+              host,
+            );
+        }
+        add(path, field, label, scalarText(item));
+      } else if (isPiDiffObject(field, parent, item)) {
+        addDiff(path, field, field === 'diff' ? 'Diff' : label, item);
+      } else if (!parent && FLAT_OBJECTS.has(field) && !Array.isArray(item))
+        visit(item, path);
+      else
+        add(path, field, label, JSON.stringify(item, null, 2) ?? String(item));
+    }
+  };
+  visit(toolInput, '');
+
+  const rankOf = (key: string): number => {
+    const idx = FIELD_PRIORITY.indexOf(key);
+    return idx === -1 ? FIELD_PRIORITY.length : idx;
+  };
+
+  rows.sort((a, b) => rankOf(a.field) - rankOf(b.field));
+  return {
+    rows,
+    hasHiddenChars,
+    hasDiff: rows.some((row) => row.kind === 'diff'),
+  };
+}
 
 /**
  * PermissionRequestCardComponent - Polished card for permission requests
@@ -53,17 +341,35 @@ import {
  */
 @Component({
   selector: 'ptah-permission-request-card',
-  imports: [LucideAngularModule, DenyMessagePopoverComponent, PtahBadgeDirective, PtahButtonDirective],
+  host: { class: 'block min-w-0' },
+  imports: [
+    LucideAngularModule,
+    BrowserApprovalDetailsComponent,
+    DenyMessagePopoverComponent,
+    DiffDisplayComponent,
+    PtahBadgeDirective,
+    PtahButtonDirective,
+  ],
   template: `
     <div
-      class="relative bg-base-300/30 rounded border-l-2"
+      class="relative min-w-0 [container-type:inline-size] bg-base-300/30 rounded border-l-2"
       [class.animate-glow]="!isExpiringSoon()"
       [class.animate-glow-urgent]="isExpiringSoon()"
       [style.border-left-color]="getToolColor()"
-      role="alert"
+      [attr.role]="announcesHeaderOnly() ? 'group' : 'alert'"
+      [attr.aria-label]="
+        showsFullText()
+          ? 'Browser permission request'
+          : inputDetails()
+            ? 'Permission request'
+            : null
+      "
     >
-      <!-- Header row - compact VS Code style -->
-      <div class="py-1.5 px-2 flex items-center gap-1.5 flex-wrap text-[11px]">
+      <!-- Header row - compact VS Code style. With the full text below, only this row is announced. -->
+      <div
+        class="py-1.5 px-2 flex items-center gap-1.5 flex-wrap text-[11px]"
+        [attr.role]="announcesHeaderOnly() ? 'alert' : null"
+      >
         <!-- Shield icon -->
         <lucide-angular
           [img]="ShieldAlertIcon"
@@ -75,56 +381,168 @@ import {
 
         <!-- Lane label (lane surfaces only) -->
         @if (laneLabelText(); as lane) {
-        <span
-          ptahBadge size="xs" tone="accent" appearance="outline"
-          class="px-1.5 max-w-[12rem] flex-shrink-0"
-          data-testid="lane-label"
-          [attr.title]="'Lane: ' + lane"
-        >
-          <span class="sr-only">Lane: </span>
-          <span class="ptah-badge-text">{{ lane }}</span>
-        </span>
+          <span
+            ptahBadge
+            size="xs"
+            tone="accent"
+            appearance="outline"
+            class="px-1.5 max-w-[12rem] flex-shrink-0"
+            data-testid="lane-label"
+            [attr.title]="'Lane: ' + lane"
+          >
+            <span class="sr-only">Lane: </span>
+            <span class="ptah-badge-text">{{ lane }}</span>
+          </span>
         }
 
         <!-- Child-session label (plan approval routed from a child session) -->
         @if (childLabelText(); as childLabel) {
-        <span
-          ptahBadge size="xs" tone="accent" appearance="outline"
-          class="px-1.5 max-w-[12rem] flex-shrink-0"
-          data-testid="child-label"
-          [attr.title]="'From child session: ' + childLabel"
-        >
-          <span class="sr-only">From child session: </span>
-          <span class="ptah-badge-text">{{ childLabel }}</span>
-        </span>
+          <span
+            ptahBadge
+            size="xs"
+            tone="accent"
+            appearance="outline"
+            class="px-1.5 max-w-[12rem] flex-shrink-0"
+            data-testid="child-label"
+            [attr.title]="'From child session: ' + childLabel"
+          >
+            <span class="sr-only">From child session: </span>
+            <span class="ptah-badge-text">{{ childLabel }}</span>
+          </span>
         }
 
         <!-- Tool badge with icon -->
         <span
-          ptahBadge size="xs" [tone]="getToolBadgeTone()"
+          ptahBadge
+          size="xs"
+          [tone]="getToolBadgeTone()"
           class="font-mono px-1.5 gap-0.5"
         >
           <lucide-angular [img]="getToolIcon()" class="w-2.5 h-2.5" />
           <span class="ptah-badge-text">{{ request().toolName }}</span>
         </span>
 
-        <!-- Description inline - compact -->
-        <span
-          class="text-base-content-muted truncate flex-1 font-mono text-[10px]"
-          [title]="getFormattedDescriptionPlain()"
-        >
-          {{ getFormattedDescriptionPlain() }}
-        </span>
+        <!-- Description inline - compact. A browser request shows its full text below instead. -->
+        @if (showsFullText()) {
+          <span class="flex-1"></span>
+        } @else {
+          <span
+            class="text-base-content-muted min-w-0 flex-1 font-mono text-[10px] [overflow-wrap:anywhere] [@container(max-width:480px)]:order-last [@container(max-width:480px)]:flex-none [@container(max-width:480px)]:basis-full"
+            [title]="getHeaderTitle()"
+          >
+            {{ getFormattedDescriptionPlain() }}
+          </span>
+        }
 
         <!-- Expiry badge -->
         <span
-          ptahBadge size="xs" [tone]="isExpiringSoon() ? 'err' : 'warn'"
-          class="font-mono px-1.5 gap-0.5 flex-shrink-0"
+          ptahBadge
+          size="xs"
+          [tone]="isExpiringSoon() ? 'err' : 'warn'"
+          class="font-mono px-1.5 gap-0.5 flex-shrink-0 [@container(max-width:480px)]:ml-auto"
         >
           <lucide-angular [img]="ClockIcon" class="w-2.5 h-2.5" />
           {{ remainingTime() }}
         </span>
       </div>
+
+      @if (showsFullText()) {
+        <ptah-browser-approval-details
+          class="px-2 pb-2"
+          [origin]="request().toolInput['origin']"
+          [text]="request().description"
+        />
+      } @else if (inputDetails(); as details) {
+        <div class="px-2 pb-2" data-testid="permission-input-details">
+          @if (details.rows.length > 0) {
+            @if (inputOverflows()) {
+              <p
+                class="mb-1 text-[11px] font-semibold text-base-content"
+                data-testid="permission-input-scroll-hint"
+              >
+                Scroll to read all tool inputs.
+              </p>
+            }
+            <div
+              #inputScroll
+              role="region"
+              tabindex="0"
+              aria-label="Proposed tool inputs"
+              class="overflow-y-auto rounded-[var(--ptah-card-radius)] border border-surface-border bg-base-100 p-[var(--ptah-gap-controls)] text-xs text-base-content focus-visible:outline focus-visible:outline-[length:var(--ptah-focus-ring-width)] focus-visible:outline-offset-[length:var(--ptah-focus-ring-offset)] focus-visible:outline-[color:var(--ptah-focus-ring-color)]"
+              [class.max-h-64]="!details.hasDiff"
+              [class.max-h-96]="details.hasDiff"
+              data-testid="permission-input-scroll"
+            >
+              @if (details.hasHiddenChars) {
+                <p
+                  class="mb-1.5 text-[11px] text-base-content-muted"
+                  data-testid="permission-input-hidden-hint"
+                >
+                  Hidden characters are shown as codes, for example
+                  <span
+                    class="rounded-sm border border-current px-0.5 text-[0.9em] font-semibold text-state-err"
+                    >U+200B</span
+                  >.
+                </p>
+              }
+              <dl class="m-0 flex flex-col gap-[var(--ptah-gap-label)]">
+                @for (row of details.rows; track row.key) {
+                  @if (row.kind === 'diff') {
+                    <div
+                      class="flex flex-col gap-1 min-w-0"
+                      [attr.data-testid]="'permission-input-row-' + row.key"
+                    >
+                      <dt class="sr-only">
+                        {{ row.label }}
+                      </dt>
+                      <dd
+                        class="m-0 min-w-0"
+                        [attr.data-testid]="'permission-input-value-' + row.key"
+                      >
+                        <ptah-diff-display
+                          [toolInput]="row.toolInput"
+                          [replacements]="0"
+                          [showHiddenCharacters]="true"
+                          [constrainHeight]="false"
+                        />
+                      </dd>
+                    </div>
+                  } @else {
+                    <div
+                      class="flex flex-wrap items-baseline gap-x-[var(--ptah-gap-controls)] gap-y-0.5 min-w-0"
+                      [attr.data-testid]="'permission-input-row-' + row.key"
+                    >
+                      <dt
+                        class="font-semibold text-base-content-muted shrink-0"
+                      >
+                        {{ row.label }}
+                      </dt>
+                      <dd
+                        dir="ltr"
+                        class="m-0 min-w-0 font-mono text-base-content [overflow-wrap:anywhere] whitespace-pre-wrap"
+                        [attr.data-testid]="'permission-input-value-' + row.key"
+                      >
+                        @for (part of row.parts; track $index) {
+                          @if (part.marker) {
+                            <span
+                              class="rounded-sm border border-current px-0.5 text-[0.9em] font-semibold text-state-err"
+                              data-hidden-character
+                              >{{ part.text }}</span
+                            >
+                          } @else {
+                            <!-- No loose text: it would keep a space on each side. -->
+                            <ng-container>{{ part.text }}</ng-container>
+                          }
+                        }
+                      </dd>
+                    </div>
+                  }
+                }
+              </dl>
+            </div>
+          }
+        </div>
+      }
 
       <!-- Action buttons - compact row -->
       <div
@@ -140,17 +558,21 @@ import {
           <lucide-angular [img]="CheckIcon" class="w-3 h-3" />
           Allow
         </button>
-        @if (request().sessionId && request().canAlwaysAllow !== false) {
-        <button
-          class="btn btn-xs btn-info gap-0.5 px-2"
-          (click)="respond('always_allow')"
-          type="button"
-          aria-label="Always allow this tool in this session"
-          [disabled]="isDenyPopoverOpen()"
-        >
-          <lucide-angular [img]="CheckCircleIcon" class="w-3 h-3" />
-          Always in session
-        </button>
+        @if (
+          request().sessionId &&
+          request().canAlwaysAllow !== false &&
+          alwaysAllowAvailable()
+        ) {
+          <button
+            class="btn btn-xs btn-info gap-0.5 px-2"
+            (click)="respond('always_allow')"
+            type="button"
+            aria-label="Always allow this tool in this session"
+            [disabled]="isDenyPopoverOpen()"
+          >
+            <lucide-angular [img]="CheckCircleIcon" class="w-3 h-3" />
+            Always in session
+          </button>
         }
         <button
           ptahButton
@@ -183,7 +605,9 @@ export class PermissionRequestCardComponent {
    * main chat leaves it unset and the card renders exactly as before.
    */
   readonly laneLabel = input<string | null | undefined>(undefined);
-  protected readonly laneLabelText = computed(() => this.laneLabel()?.trim() || null);
+  protected readonly laneLabelText = computed(
+    () => this.laneLabel()?.trim() || null,
+  );
   /**
    * Display label of the child session that asked, when this plan-approval
    * request was routed to its parent's tab. Read from the request itself
@@ -192,6 +616,24 @@ export class PermissionRequestCardComponent {
    */
   protected readonly childLabelText = computed(
     () => this.request().childLabel?.trim() || null,
+  );
+  /** A browser request: the person must be able to read all of the text before the answer. */
+  protected readonly showsFullText = computed(() =>
+    needsFullApprovalText(this.request().toolName),
+  );
+  /** Long request text is read on demand. Only the header row is announced. */
+  protected readonly announcesHeaderOnly = computed(
+    () => this.showsFullText() || this.inputDetails() !== null,
+  );
+  protected readonly inputDetails = computed<ApprovalDetailsModel | null>(
+    () => {
+      const req = this.request();
+      if (needsFullApprovalText(req.toolName)) return null;
+      const toolInput = req.toolInput;
+      if (!isPiInput(toolInput)) return null;
+      const details = buildApprovalInputDetails(toolInput);
+      return details.rows.length > 0 ? details : null;
+    },
   );
   readonly responded = output<PermissionResponse>();
   protected readonly ShieldAlertIcon = ShieldAlert;
@@ -206,6 +648,9 @@ export class PermissionRequestCardComponent {
   protected readonly ClockIcon = Clock;
   private readonly clockNow = inject(WallClockService).now('second');
   private readonly vscode = inject(VSCodeService);
+  protected readonly alwaysAllowAvailable = computed(
+    () => this.vscode.alwaysAllowAvailable,
+  );
   readonly expired = computed(() => {
     const timeout = this.request().timeoutAt;
     return timeout > 0 && this.clockNow() >= timeout;
@@ -213,6 +658,9 @@ export class PermissionRequestCardComponent {
   private expiredRequestId: string | null = null;
   private readonly _isDenyPopoverOpen = signal(false);
   readonly isDenyPopoverOpen = this._isDenyPopoverOpen.asReadonly();
+  private readonly inputScrollEl =
+    viewChild<ElementRef<HTMLElement>>('inputScroll');
+  protected readonly inputOverflows = signal(false);
 
   /**
    * Computed signal for countdown timer
@@ -256,7 +704,10 @@ export class PermissionRequestCardComponent {
   }
 
   constructor() {
-    injectWallClock('second', () => this.request().timeoutAt > 0 && !this.expired());
+    injectWallClock(
+      'second',
+      () => this.request().timeoutAt > 0 && !this.expired(),
+    );
     effect(() => {
       const requestId = this.request().id;
       if (this.expired() && requestId !== this.expiredRequestId) {
@@ -267,13 +718,63 @@ export class PermissionRequestCardComponent {
         });
       }
     });
+    const measure = (): void => {
+      const scroll = this.inputScrollEl()?.nativeElement;
+      this.inputOverflows.set(
+        !!scroll && scroll.scrollHeight > scroll.clientHeight + 1,
+      );
+    };
+    afterRenderEffect(() => {
+      this.request();
+      this.inputDetails();
+      measure();
+    });
+    effect((onCleanup) => {
+      const scroll = this.inputScrollEl()?.nativeElement;
+      if (!scroll || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(measure);
+      observer.observe(scroll);
+      onCleanup(() => observer.disconnect());
+    });
+  }
+
+  protected getHeaderTitle(): string {
+    const req = this.request();
+    const toolInput = req.toolInput;
+    if (!isPiInput(toolInput)) {
+      return this.getFormattedDescriptionPlain();
+    }
+    if (typeof toolInput['command'] === 'string') {
+      return toolInput['command'];
+    }
+    if (isPiFileToolInput(req.toolName, toolInput)) {
+      const op = req.description.trim();
+      return op && op.toLowerCase() !== req.toolName.toLowerCase()
+        ? `${op}: ${toolInput.target}`
+        : toolInput.target;
+    }
+    if (typeof toolInput['target'] === 'string' && toolInput['target']) {
+      return toolInput['target'];
+    }
+    return req.description;
+  }
+
+  private effectiveFileTool(): string {
+    const req = this.request();
+    if (isPiFileToolInput(req.toolName, req.toolInput)) {
+      const op = req.description.trim().toLowerCase();
+      if (op === 'edit') return 'Edit';
+      if (op === 'write') return 'Write';
+      if (op === 'read') return 'Read';
+    }
+    return req.toolName;
   }
 
   /**
    * Get tool-specific icon
    */
   protected getToolIcon(): typeof File {
-    const toolName = this.request().toolName;
+    const toolName = this.effectiveFileTool();
     switch (toolName) {
       case 'Read':
       case 'Write':
@@ -296,7 +797,7 @@ export class PermissionRequestCardComponent {
    * Uses oklch CSS variables for theme-aware styling
    */
   protected getToolColor(): string {
-    const toolName = this.request().toolName;
+    const toolName = this.effectiveFileTool();
     switch (toolName) {
       case 'Read':
         return 'oklch(var(--in))'; // info (blue) - file reading
@@ -319,7 +820,7 @@ export class PermissionRequestCardComponent {
    * Get the tool-specific badge tone.
    */
   protected getToolBadgeTone(): 'info' | 'ok' | 'warn' | 'accent' {
-    const toolName = this.request().toolName;
+    const toolName = this.effectiveFileTool();
     switch (toolName) {
       case 'Read':
         return 'info'; // file reading
@@ -362,6 +863,10 @@ export class PermissionRequestCardComponent {
       const filePath = toolInput.file_path;
       return `Edit file: \`${filePath}\``;
     }
+    if (isPiFileToolInput(this.request().toolName, toolInput)) {
+      const op = this.request().description.trim();
+      return `${op || 'File'}: \`${toolInput.target}\``;
+    }
     if (isGlobToolInput(toolInput)) {
       const pattern = toolInput.pattern;
       return `Search files matching: \`${pattern}\``;
@@ -398,6 +903,13 @@ export class PermissionRequestCardComponent {
     }
     if (isEditToolInput(toolInput)) {
       return this.shortenPath(toolInput.file_path);
+    }
+    if (isPiFileToolInput(this.request().toolName, toolInput)) {
+      const shortPath = this.shortenPath(toolInput.target);
+      const op = this.request().description.trim();
+      return op && op.toLowerCase() !== this.request().toolName.toLowerCase()
+        ? `${op} · ${shortPath}`
+        : shortPath;
     }
     if (isGlobToolInput(toolInput)) {
       const pattern = toolInput.pattern;

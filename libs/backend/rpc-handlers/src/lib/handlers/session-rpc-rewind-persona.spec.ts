@@ -28,7 +28,9 @@ function handler() {
     validateSessionId: jest.fn().mockReturnValue(sessionId),
     validateUserMessageId: jest.fn().mockReturnValue('message'),
     sanitizeAnchorHint: jest.fn().mockReturnValue(undefined),
-    authorizeSessionAccess: jest.fn().mockResolvedValue(undefined),
+    authorizeSessionAccess: jest.fn().mockResolvedValue({
+      workspaceId: '/workspace',
+    }),
     sdkAdapter: {
       isSessionActive: jest.fn().mockReturnValue(false),
       rewindFiles: jest
@@ -68,11 +70,17 @@ describe('session:rewindFiles persona boundary', () => {
   it('validates and forwards the session role on activation', async () => {
     const { callback, ensureSessionActiveForRewind } = handler();
     const base = { sessionId, userMessageId: 'message' };
-    await expect(callback({ ...base, sessionRole: 'other' })).rejects.toThrow('Invalid sessionRole');
+    await expect(callback({ ...base, sessionRole: 'other' })).rejects.toThrow(
+      'Invalid sessionRole',
+    );
     expect(ensureSessionActiveForRewind).not.toHaveBeenCalled();
     await callback({ ...base, sessionRole: 'command-center' });
     expect(ensureSessionActiveForRewind).toHaveBeenCalledWith(
-      sessionId, sessionId, '/workspace', undefined, 'command-center',
+      sessionId,
+      sessionId,
+      '/workspace',
+      undefined,
+      'command-center',
     );
   });
 

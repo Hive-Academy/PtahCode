@@ -1,6 +1,9 @@
 import { TestBed } from '@angular/core/testing';
-import { CAPTION_ANNOUNCE_DEBOUNCE_MS } from '../components/command-caption-strip.component';
-import { createHarness } from './integration-harness.testing';
+import { CAPTION_ANNOUNCE_DEBOUNCE_MS } from '@ptah-extension/live-voice';
+import {
+  createHarness,
+  LOCAL_PROVIDER_CONFIG_ANSWER,
+} from './integration-harness.testing';
 
 const clip = { audioBase64: 'AA==', mimeType: 'audio/wav' } as const;
 
@@ -10,10 +13,15 @@ function transcribeAs(
   transcript: string,
   othersSucceed = true,
 ): void {
-  rpc.call.mockImplementation((async (method: string) => ({
-    success: othersSucceed || method === 'voice:transcribe',
-    data: method === 'voice:transcribe' ? { ok: true, transcript } : null,
-  })) as never);
+  rpc.call.mockImplementation((async (method: string) => {
+    // The consent check reads the provider setup before a clip leaves.
+    if (method === 'voice:getProviderConfig')
+      return LOCAL_PROVIDER_CONFIG_ANSWER;
+    return {
+      success: othersSucceed || method === 'voice:transcribe',
+      data: method === 'voice:transcribe' ? { ok: true, transcript } : null,
+    };
+  }) as never);
 }
 
 describe('Command Center voice loop integration', () => {
@@ -35,11 +43,18 @@ describe('Command Center voice loop integration', () => {
     fixture.destroy();
   });
 
-  it('routes a confirmed Stop work through chat abort', async () => {
-    const { fixture, rpc } = createHarness();
+  it('routes a confirmed Stop work through chat abort while a turn streams', async () => {
+    const { fixture, rpc, tabs } = createHarness();
     const page = fixture.componentInstance.page;
     await page.open();
     page.coordinator.chooseCurrentTab();
+    tabs.update((items) =>
+      items.map((tab) =>
+        tab.id === page.store.markedTabId()
+          ? { ...tab, status: 'streaming' }
+          : tab,
+      ),
+    );
     await page.stopWork();
     expect(rpc.call).toHaveBeenCalledWith(
       'chat:abort',
@@ -50,11 +65,27 @@ describe('Command Center voice loop integration', () => {
     fixture.destroy();
   });
 
+  it('keeps a local-only Stop work off the backend, with no turn streaming (gap c / defect 6)', async () => {
+    const { fixture, rpc } = createHarness();
+    const page = fixture.componentInstance.page;
+    await page.open();
+    page.coordinator.chooseCurrentTab();
+    await page.stopWork();
+    expect(rpc.call).not.toHaveBeenCalledWith('chat:abort', expect.anything());
+    fixture.destroy();
+  });
+
   it('sends nothing for an empty draft and one trimmed draft through the page', async () => {
     const { fixture, rpc, sender } = createHarness();
     const page = fixture.componentInstance.page;
     await page.open();
     page.coordinator.chooseCurrentTab();
+    expect(
+      await page.voice['port'].beforeOpenCapture({
+        valid: () => true,
+        session: { valid: () => true },
+      }),
+    ).toBe(true);
     page.voice['active'] = true;
     transcribeAs(rpc, '  \n ');
     await page.voice['onClip'](clip);
@@ -77,6 +108,12 @@ describe('Command Center voice loop integration', () => {
     page.coordinator.chooseCurrentTab();
     // Binding flushes before the turn can end, as it does in the app.
     fixture.detectChanges();
+    expect(
+      await page.voice['port'].beforeOpenCapture({
+        valid: () => true,
+        session: { valid: () => true },
+      }),
+    ).toBe(true);
     page.voice['active'] = true;
     transcribeAs(rpc, 'Summarize the result.', false);
     await page.voice['onClip'](clip);
@@ -104,7 +141,8 @@ describe('Command Center voice loop integration', () => {
       },
     ]);
     fixture.detectChanges();
-    await Promise.resolve();
+    // The provider is checked before the text is sent for speech.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     const calls = rpc.call.mock.calls as unknown as [string, unknown][];
     const spoken = calls
       .filter(([method]) => method === 'voice:synthesize')

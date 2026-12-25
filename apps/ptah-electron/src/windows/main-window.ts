@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu } from 'electron';
+import { BrowserWindow, Menu, systemPreferences } from 'electron';
 import * as path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import type { IStateStorage } from '@ptah-extension/platform-core';
@@ -69,6 +69,9 @@ export function createMainWindow(
   installPermissionPolicy(
     mainWindow.webContents,
     pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href,
+    process.platform === 'darwin'
+      ? () => systemPreferences.askForMediaAccess('microphone')
+      : undefined,
   );
 
   mainWindow.webContents.on('context-menu', (_event, params) => {

@@ -3,12 +3,17 @@ import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import {
+  CliSetupService,
+  AppStateManager,
+  VSCodeService,
   ProvidersSettingsStateService,
   type ProvidersSettingsCommit,
 } from '@ptah-extension/core';
+import type { CliInstallState } from '@ptah-extension/shared';
 import { NativePopoverComponent } from '@ptah-extension/ui';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import type { SystemCliMatrixRow } from './cli-matrix-rows';
+import { CliInstallStateStore } from '../providers/cli-setup/cli-setup-action.component';
 import { LanesAddMoreStripComponent } from './lanes-add-more-strip.component';
 
 function overlay(): HTMLElement {
@@ -16,7 +21,7 @@ function overlay(): HTMLElement {
 }
 
 const notInstalled = (
-  cli: 'pi' | 'opencode',
+  cli: SystemCliMatrixRow['cli'],
   name = cli === 'pi' ? 'Pi' : 'OpenCode',
 ): SystemCliMatrixRow => ({
   id: cli,
@@ -58,10 +63,23 @@ describe('LanesAddMoreStripComponent', () => {
   const q = <T extends HTMLElement = HTMLElement>(selector: string) =>
     element().querySelector<T>(selector) ?? overlay().querySelector<T>(selector);
 
+  const run = signal<CliInstallState | null>(null);
+  const available = signal(true);
+  const setup = {
+    get available() { return available(); },
+    install: jest.fn(), refreshState: jest.fn(), cancel: jest.fn(),
+    installState: () => run, signInWatch: () => signal('idle'),
+    stopWatch: jest.fn(), openSignIn: jest.fn(), watchSignIn: jest.fn(),
+  };
+  const openSettingsTab = jest.fn();
+  beforeEach(() => { available.set(true); run.set(null); });
   function mount(rows: readonly SystemCliMatrixRow[] = [notInstalled('opencode'), notInstalled('pi')]) {
     TestBed.configureTestingModule({
       imports: [LanesAddMoreStripComponent],
       providers: [
+        { provide: CliSetupService, useValue: setup },
+        { provide: AppStateManager, useValue: { openSettingsTab, currentView: () => 'onboarding' } },
+        { provide: VSCodeService, useValue: { config: signal({ platform: 'win32' }) } },
         { provide: ProvidersSettingsStateService, useValue: new StateStub() },
         SettingsSaveFeedbackService,
       ],
@@ -87,8 +105,93 @@ describe('LanesAddMoreStripComponent', () => {
     const pi = q('[data-testid="cli-provider-card-pi"]');
     expect(pi?.textContent).toContain('Pi');
     expect(pi?.textContent).toContain('Not installed');
-    expect(pi?.querySelector('.lanes-strip-monogram')?.textContent).toBe('P');
-    expect(q('[data-testid="lanes-strip-install-pi"]')?.textContent?.trim()).toBe('Install');
+    expect(pi?.querySelector('ptah-provider-mark')).not.toBeNull();
+    expect(q('[data-testid="lanes-strip-install-pi"]')?.textContent?.trim()).toBe('Guide');
+  });
+
+  it('offers one Install on each catalog lane and only recovery or guides for the other lanes', () => {
+    const ids = ['codex', 'copilot', 'antigravity', 'kimi', 'claude', 'opencode', 'pi', 'grok'] as const;
+    mount(ids.map(id => notInstalled(id, id)));
+    for (const id of ids) {
+      const card = q(`[data-testid="cli-provider-card-${id}"]`);
+      if (!card) throw new Error(`Missing card for ${id}`);
+      const installs = card.querySelectorAll('button[aria-label^="Install "]');
+      expect(installs.length).toBe(['codex', 'copilot', 'antigravity', 'kimi'].includes(id) ? 1 : 0);
+      expect(card.querySelector(`[aria-label="Guide for ${id}"]`)).not.toBeNull();
+    }
+    expect(element().textContent).toContain('Also runs Codex (API)');
+    Array.from(element().querySelectorAll('button')).find(b => b.textContent?.trim() === 'Check Claude account')?.click();
+    expect(openSettingsTab).toHaveBeenCalledWith('providers', 'claude-cli', {
+      step: 'cli',
+      focusKey: 'cli-claude-account',
+    });
+    available.set(false);
+    fixture.detectChanges();
+    expect(q('button[aria-label^="Install "]')).toBeNull();
+  });
+
+  it('keeps Windows Copilot guide-only across remounts after no-installer and moves focus to Guide', async () => {
+    setup.install.mockResolvedValueOnce({ ok: false, reason: 'no-installer' });
+    const rows = [notInstalled('copilot', 'Copilot')];
+    mount(rows);
+    document.body.appendChild(element());
+    const installBtn = q<HTMLButtonElement>('button[aria-label^="Install "]');
+    installBtn?.focus();
+    installBtn?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(q('[aria-label="Guide for Copilot"]'));
+    element().remove();
+
+    fixture.destroy();
+    fixture = TestBed.createComponent(LanesAddMoreStripComponent);
+    fixture.componentRef.setInput('rows', rows);
+    fixture.componentRef.setInput('guides', GUIDES);
+    fixture.detectChanges();
+    expect(element().textContent).toContain('Ptah cannot install');
+    expect(element().textContent).toContain('on this system.');
+    expect(q('ptah-cli-setup-action')).toBeNull();
+    expect(q('[aria-label="Guide for Copilot"]')).not.toBeNull();
+  });
+
+  it('hides Install in Lanes when no-installer was already recorded in the shared store', () => {
+    mount([notInstalled('copilot', 'Copilot')]);
+    TestBed.inject(CliInstallStateStore).markRefused('copilot-cli');
+    fixture.detectChanges();
+    expect(q('ptah-cli-setup-action')).toBeNull();
+    expect(element().textContent).toContain('Ptah cannot install GitHub Copilot on this system.');
+  });
+
+  it('shows one shared running installer in two mounted strips', async () => {
+    const rows = [notInstalled('codex', 'Codex')];
+    mount(rows);
+    const other = TestBed.createComponent(LanesAddMoreStripComponent);
+    other.componentRef.setInput('rows', rows);
+    other.componentRef.setInput('guides', GUIDES);
+    other.detectChanges();
+    setup.install.mockImplementationOnce(async () => {
+      run.set({ providerId: 'openai-codex', runId: 'shared-test', startedAt: 1, status: 'running', lines: [] });
+      return { ok: true, state: run() };
+    });
+    q<HTMLButtonElement>('button[aria-label^="Install "]')?.click();
+    await fixture.whenStable();
+    other.detectChanges();
+    expect(setup.install).toHaveBeenCalledWith('openai-codex');
+    for (const host of [element(), other.nativeElement as HTMLElement]) {
+      expect(host.querySelector('progress')).not.toBeNull();
+      expect(host.querySelector('button[aria-label^="Cancel installing"]')).not.toBeNull();
+    }
+    const firstRecheck = jest.fn();
+    const secondRecheck = jest.fn();
+    fixture.componentInstance.installRecheck.subscribe(firstRecheck);
+    other.componentInstance.installRecheck.subscribe(secondRecheck);
+    run.update(current => current && { ...current, status: 'succeeded' });
+    fixture.detectChanges();
+    other.detectChanges();
+    expect(firstRecheck.mock.calls).toEqual([['codex']]);
+    expect(secondRecheck.mock.calls).toEqual([['codex']]);
+    other.destroy();
   });
 
   it('does not render when no CLI is missing', () => {
@@ -181,5 +284,34 @@ describe('LanesAddMoreStripComponent', () => {
     expect(details.textContent).toContain('Asks before each edit');
     expect(details.querySelector('[data-testid="cli-capability-detail"]')?.textContent).toContain('Messaging');
     expect(details.querySelector('input, select')).toBeNull();
+  });
+
+  it('shows no primary install action on the cards, before or after a failure', () => {
+    mount([notInstalled('codex', 'Codex'), notInstalled('kimi', 'Kimi')]);
+    expect(element().querySelectorAll('button[aria-label^="Install "]')).toHaveLength(2);
+    expect(element().querySelector('.btn-primary')).toBeNull();
+    run.set({ providerId: 'openai-codex', runId: 'failed-test', startedAt: 1, status: 'failed', exitCode: 1, lines: [{ stream: 'stderr', text: 'no network' }] });
+    fixture.detectChanges();
+    expect(element().querySelector('button[aria-label^="Retry installing"]')).not.toBeNull();
+    expect(element().querySelector('.btn-primary')).toBeNull();
+    expect(element().textContent).toContain('choose Guide.');
+  });
+
+  it('heads the open guide with the lane name and Close, and shows the log only on the card', () => {
+    mount([notInstalled('codex', 'Codex')]);
+    run.set({ providerId: 'openai-codex', runId: 'log-test', startedAt: 1, status: 'failed', exitCode: 1, lines: [{ stream: 'stderr', text: 'no network' }] });
+    q('[data-testid="lanes-strip-install-codex"]')?.click();
+    fixture.detectChanges();
+    const close = overlay().querySelector<HTMLButtonElement>('[aria-label="Close guide for Codex"]');
+    expect(close?.previousElementSibling?.textContent).toBe('Codex');
+    expect(overlay().querySelector('ptah-cli-setup-guide h3')).not.toBeNull();
+    expect(overlay().querySelector('ptah-cli-setup-guide [role="log"]')).toBeNull();
+    expect(element().querySelectorAll('[role="log"]')).toHaveLength(1);
+    TestBed.inject(CliInstallStateStore).markRefused('openai-codex');
+    fixture.detectChanges();
+    expect(overlay().querySelector('ptah-cli-setup-guide [role="log"]')).not.toBeNull();
+    close?.click();
+    fixture.detectChanges();
+    expect(overlay().querySelector('ptah-cli-setup-guide')).toBeNull();
   });
 });

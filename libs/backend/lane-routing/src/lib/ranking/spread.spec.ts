@@ -67,7 +67,7 @@ function ids(result: SpreadResult): string[] {
   return result.ranking.map((entry) => entry.candidate.id);
 }
 
-it('scores no-usage-source like any unknown lane, below room, and excludes at-limit (R16)', () => {
+it('scores no-usage-source as neutral (no penalty), keeps unknown below room, and excludes at-limit (R16)', () => {
   const unknown = lane('unknown', 'unknown');
   const noSource: LaneCandidate = {
     ...unknown,
@@ -81,7 +81,7 @@ it('scores no-usage-source like any unknown lane, below room, and excludes at-li
     ranked('blocked', 50, 'at-limit'),
   ]);
   expect(result.rankingByTotal.map(({ candidate, total }) => [candidate.id, total]))
-    .toEqual([['room', 50], ['no-source', 45], ['unknown', 45]]);
+    .toEqual([['room', 50], ['no-source', 50], ['unknown', 45]]);
 });
 
 it('rotates six equal primaries through a cap of four and protects strictly higher totals', () => {

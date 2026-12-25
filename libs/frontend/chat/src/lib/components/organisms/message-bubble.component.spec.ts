@@ -46,6 +46,7 @@ jest.mock('ngx-markdown', () => {
   };
 });
 
+import { signal } from '@angular/core';
 import { TestBed, ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { createExecutionChatMessage } from '@ptah-extension/shared';
@@ -55,10 +56,27 @@ import { buildTurnContexts } from '../../utils/turn-facts.utils';
 import { ExecutionNodeComponent } from './execution/execution-node.component';
 import { VSCodeService } from '@ptah-extension/core';
 import { ChatStore } from '../../services/chat.store';
+import { PROJECT_PAGE_HOST_AVAILABLE } from '../../services/project-question-cards';
 import {
   SESSION_EMBED_CHROME,
   type SessionEmbedChrome,
 } from '../../tokens/session-embed-chrome.token';
+import { SESSION_CONTEXT } from '../../tokens/session-context.token';
+import { TabManagerService } from '@ptah-extension/chat-state';
+
+/** Tab manager fake: the workflow of each known tab, and the active tab id. */
+function tabManagerStub(
+  workflows: Record<string, string | undefined> = {},
+  activeTabId: string | null = null,
+): Partial<TabManagerService> {
+  return {
+    activeTabId: signal(activeTabId).asReadonly(),
+    findTabByIdAcrossWorkspaces: (id: string) =>
+      id in workflows
+        ? ({ tab: { id, workflow: workflows[id] } } as never)
+        : null,
+  };
+}
 
 describe('MessageBubbleComponent — branch/rewind action buttons', () => {
   let fixture: ComponentFixture<MessageBubbleComponent>;
@@ -83,6 +101,7 @@ describe('MessageBubbleComponent — branch/rewind action buttons', () => {
         provideSurfaceActiveTesting(),
         { provide: VSCodeService, useValue: vscodeStub },
         { provide: ChatStore, useValue: chatStoreStub },
+        { provide: TabManagerService, useValue: tabManagerStub() },
       ],
     }).compileComponents();
   });
@@ -264,6 +283,100 @@ describe('MessageBubbleComponent — branch/rewind action buttons', () => {
     );
     fixture.detectChanges();
   }
+
+  describe('Knowledge used strip (U9 limit 5)', () => {
+    const injection = () => ({
+      sessionId: 's1',
+      baseId: 'b1',
+      decisionArea: 'billing-model',
+      toolName: 'AskUserQuestion',
+      tokenCount: 120,
+      injectedAt: 1_000,
+      passages: [
+        {
+          chunkId: 'c1',
+          conceptSlug: 'billing-model',
+          heading: 'Charging per seat',
+          excerpt: 'Seats are counted at the end of the period.',
+          score: 0.8,
+          vendors: [],
+          classes: [],
+          citation: {
+            kind: 'document' as const,
+            chunkId: 'c1',
+            title: 'Pricing',
+            url: null,
+            relativePath: 'docs/pricing.md',
+            anchor: null,
+            startLine: null,
+            endLine: null,
+            commitSha: null,
+            language: null,
+            origin: 'user-authored' as const,
+            extractedAt: 1,
+          },
+        },
+      ],
+    });
+
+    it('renders no strip without injections', () => {
+      setSettledTurn(
+        createExecutionChatMessage({ id: 'k-none', role: 'assistant', rawContent: 'Answer' }),
+      );
+
+      expect(
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="knowledge-used-strip"]',
+        ),
+      ).toBeNull();
+    });
+
+    it('renders the strip on a turn that used knowledge', () => {
+      setSettledTurn(
+        createExecutionChatMessage({ id: 'k-one', role: 'assistant', rawContent: 'Answer' }),
+      );
+      fixture.componentRef.setInput('knowledgeInjections', [injection()]);
+      fixture.detectChanges();
+
+      const strip = (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="knowledge-used-strip"]',
+      );
+      expect(strip?.textContent).toContain('Knowledge used');
+      expect(
+        (fixture.nativeElement as HTMLElement)
+          .querySelector('[data-testid="knowledge-used-toggle"]')
+          ?.getAttribute('aria-controls'),
+      ).toBe('turn-knowledge-k-one');
+    });
+
+    it('shows one strip per turn, on its last message', () => {
+      const first = createExecutionChatMessage({ id: 'k-first', role: 'assistant', rawContent: 'First' });
+      const second = createExecutionChatMessage({ id: 'k-second', role: 'assistant', rawContent: 'Second' });
+      const turns = buildTurnContexts([first, second]);
+      fixture = TestBed.createComponent(MessageBubbleComponent);
+      fixture.componentRef.setInput('message', first);
+      fixture.componentRef.setInput('turn', turns.get(first.id) ?? null);
+      fixture.componentRef.setInput('knowledgeInjections', [injection()]);
+      fixture.detectChanges();
+
+      // The first of two assistant messages is not the turn's last.
+      expect(
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="knowledge-used-strip"]',
+        ),
+      ).toBeNull();
+
+      fixture.componentRef.setInput('message', second);
+      fixture.componentRef.setInput('turn', turns.get(second.id) ?? null);
+      fixture.detectChanges();
+
+      expect(
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="knowledge-used-strip"]',
+        ),
+      ).not.toBeNull();
+    });
+  });
 
   it('shows one compact Ptah header per turn, including the turn after a lane report', () => {
     const first = createExecutionChatMessage({ id: 'assistant-first', role: 'assistant', rawContent: 'First' });
@@ -755,6 +868,7 @@ describe('MessageBubbleComponent — rail chrome answer clamp', () => {
           provide: ChatStore,
           useValue: { getPermissionForTool: () => null },
         },
+        { provide: TabManagerService, useValue: tabManagerStub() },
         ...(chrome ? [{ provide: SESSION_EMBED_CHROME, useValue: chrome }] : []),
       ],
     });
@@ -818,4 +932,159 @@ describe('MessageBubbleComponent — rail chrome answer clamp', () => {
       expect(toggle(root)).toBeNull();
     },
   );
+});
+
+describe('MessageBubbleComponent — wizard progress line', () => {
+  const message = createExecutionChatMessage({
+    id: 'wizard-turn',
+    role: 'assistant',
+    rawContent: 'Updating the page',
+  });
+
+  /** A turn with `tools` tool calls, so the disclosure row renders. */
+  function turnWithTools(tools: number) {
+    const base = buildTurnContexts([message]).get(message.id);
+    if (!base) throw new Error('turn context missing');
+    return {
+      ...base,
+      hasActivity: true,
+      messages: [
+        {
+          id: message.id,
+          timestamp: null,
+          toolCount: tools,
+          filesChanged: 0,
+        },
+      ],
+    };
+  }
+
+  function render(options: {
+    workflows?: Record<string, string | undefined>;
+    activeTabId?: string | null;
+    context?: string | null;
+    live: boolean;
+    logOpen?: boolean | null;
+    tools?: number;
+    pageHost?: boolean;
+  }): ComponentFixture<MessageBubbleComponent> {
+    TestBed.configureTestingModule({
+      imports: [MessageBubbleComponent],
+      providers: [
+        provideSurfaceActiveTesting(),
+        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: PROJECT_PAGE_HOST_AVAILABLE,
+          useValue: () => options.pageHost ?? true,
+        },
+        { provide: ChatStore, useValue: { getPermissionForTool: () => null } },
+        {
+          provide: TabManagerService,
+          useValue: tabManagerStub(
+            options.workflows ?? {},
+            options.activeTabId ?? null,
+          ),
+        },
+        ...(options.context !== undefined
+          ? [
+              {
+                provide: SESSION_CONTEXT,
+                useValue: signal(options.context),
+              },
+            ]
+          : []),
+      ],
+    });
+    const fixture = TestBed.createComponent(MessageBubbleComponent);
+    fixture.componentRef.setInput('message', message);
+    fixture.componentRef.setInput('turn', turnWithTools(options.tools ?? 3));
+    fixture.componentRef.setInput('isStreaming', options.live);
+    fixture.componentRef.setInput('turnLive', options.live);
+    fixture.componentRef.setInput('logOpen', options.logOpen ?? null);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  const row = (fixture: ComponentFixture<MessageBubbleComponent>) =>
+    (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(
+      '[data-test="turn-disclosure-row"]',
+    );
+
+  it('starts collapsed with the project-page label while a wizard tab streams', () => {
+    const fixture = render({
+      workflows: { w1: 'harness-new-project' },
+      activeTabId: 'w1',
+      live: true,
+    });
+    expect(row(fixture)?.getAttribute('aria-expanded')).toBe('false');
+    expect(row(fixture)?.textContent).toContain(
+      'Working: updating the project page - 3 steps',
+    );
+  });
+
+  it('reads the wizard tab from SESSION_CONTEXT before the active tab', () => {
+    const fixture = render({
+      workflows: { w1: 'harness-new-project', other: undefined },
+      activeTabId: 'other',
+      context: 'w1',
+      live: true,
+    });
+    expect(row(fixture)?.getAttribute('aria-expanded')).toBe('false');
+    expect(row(fixture)?.textContent).toContain('Working: updating');
+  });
+
+  it('shows "Done: N steps" once the wizard turn settles', () => {
+    const fixture = render({
+      workflows: { w1: 'harness-new-project' },
+      activeTabId: 'w1',
+      live: false,
+      tools: 1,
+    });
+    expect(row(fixture)?.textContent).toContain('Done: 1 step');
+    expect(row(fixture)?.textContent).not.toContain('1 steps');
+    expect(row(fixture)?.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('lets the user expand the wizard log', () => {
+    const fixture = render({
+      workflows: { w1: 'harness-new-project' },
+      activeTabId: 'w1',
+      live: true,
+      logOpen: true,
+    });
+    expect(row(fixture)?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('keeps the plain tool lines and label for a wizard tab in a host without the project page', () => {
+    const fixture = render({
+      workflows: { w1: 'harness-new-project' },
+      activeTabId: 'w1',
+      live: true,
+      pageHost: false,
+    });
+    expect(row(fixture)?.getAttribute('aria-expanded')).toBe('true');
+    expect(row(fixture)?.textContent).toContain('Working');
+    expect(row(fixture)?.textContent).not.toContain('project page');
+  });
+
+  it('leaves other tabs unchanged: open while streaming, plain label', () => {
+    const fixture = render({
+      workflows: { t1: undefined },
+      activeTabId: 't1',
+      live: true,
+    });
+    expect(row(fixture)?.getAttribute('aria-expanded')).toBe('true');
+    expect(row(fixture)?.textContent).toContain('Working');
+    expect(row(fixture)?.textContent).not.toContain('project page');
+  });
+
+  it('keeps the plain settled label on other tabs', () => {
+    const fixture = render({
+      workflows: { t1: 'harness-configure' },
+      activeTabId: 't1',
+      live: false,
+    });
+    expect(row(fixture)?.textContent).toContain('Worked');
+    expect(row(fixture)?.textContent).not.toContain('Done:');
+  });
 });

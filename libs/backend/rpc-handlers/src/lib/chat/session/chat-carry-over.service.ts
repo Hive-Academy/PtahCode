@@ -303,6 +303,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
           tabId,
           workspacePath: folder,
           prompt: rendered.prompt,
+          authoredText: '',
           ...(params.name !== undefined ? { name: params.name } : {}),
           ...(params.ptahUiFence !== undefined
             ? { ptahUiFence: params.ptahUiFence }

@@ -12,9 +12,14 @@
 
 import {
   ADVANCED_SETTINGS,
+  DEFAULT_BENCHMARK_SOURCES,
   DEFAULT_CODEX_SANDBOX_MODE,
   SESSION_BUDGET_SETTINGS,
 } from '@ptah-extension/shared';
+import {
+  BROWSER_GLOBAL_AND_KIND_SETTING_DEFAULTS,
+  BROWSER_PROFILE_SETTING_KEY_PATTERN,
+} from './browser-policy-settings-keys';
 
 /** Only values actually present in settings.json are eligible for migration. */
 export const SKILL_SETTINGS_MIGRATIONS = [
@@ -139,6 +144,7 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'agentOrchestration.windowsJobs',
   'agentOrchestration.hostRouting',
   'agentOrchestration.spawnRoutingPolicy',
+  'agentOrchestration.benchmarkSources',
   // Lane rotation inside the closeness band. Default true keeps today's
   // cyclic pick. A flip joins ROUTING_KEYS so a cached routing notice refreshes.
   'agentOrchestration.laneRotation',
@@ -207,9 +213,13 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'ptahCliAgents',
   'browser.allowLocalhost',
   'browser.recordingDir',
+  // Real-profile browser policy (TASK_2026_2543). Per-profile keys are matched
+  // by BROWSER_PROFILE_SETTING_KEY_PATTERN below.
+  ...Object.keys(BROWSER_GLOBAL_AND_KIND_SETTING_DEFAULTS),
   'workflows.disabled',
   'diff.renderSideBySide',
   'display.autoOpenArtifacts',
+  'canvas.maxRunningSessions',
   'editorLauncher.lastTarget',
   'memory.embeddingModel',
   'memory.curatorModel',
@@ -224,6 +234,12 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'skills.enhancement.model',
   'skills.enhancement.timeoutMs',
   'skills.telemetry.enabled',
+  // Local model roles (TASK_2026_2496_6e9f PR 1): intern and voice-refiner
+  // each resolve a provider and model the same way enhancement does.
+  'training.intern.provider',
+  'training.intern.model',
+  'voice.refiner.provider',
+  'voice.refiner.model',
   // Setup wizard background model pair (global-only, committed atomically).
   'setup.provider',
   'setup.model',
@@ -313,6 +329,9 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   ]),
   // Session budget (TASK_2026_597 N7): ten keys spread from the shared table.
   ...Object.keys(SESSION_BUDGET_SETTINGS_DEFAULTS),
+  // Built-in Pi chat harness (TASK_2026_2549_3549). Unused until a
+  // model is saved here.
+  'provider.ptah-pi.selection',
 ]);
 
 /**
@@ -332,12 +351,15 @@ export const ENHANCE_TIMEOUT_DEFAULT_MS = 120_000;
  * unset. Each key here must also be in `FILE_BASED_SETTINGS_KEYS`.
  */
 export const FILE_BASED_OBJECT_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  'agentOrchestration.benchmarkSources',
   'agentOrchestration.cliLaneDefaults',
   // `DecisionModelSelection` (TASK_2026_646_136a), e.g. `{ kind, model }`.
   'agentOrchestration.decisionModel',
   // Expects an array of rule objects; listing it here also keeps an invalid
   // plain-object value whole so the router can validate and report it.
   'agentOrchestration.routingRules',
+  // Source, connection, model and limits of new Pi chats.
+  'provider.ptah-pi.selection',
 ]);
 
 /**
@@ -391,7 +413,9 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   // no default entry: absent (`undefined`) means "measure".
   'agentOrchestration.windowsJobs': false,
   'agentOrchestration.hostRouting': true,
-  'agentOrchestration.spawnRoutingPolicy': 'advise',
+  'agentOrchestration.spawnRoutingPolicy': 'enforce',
+  // Local documents stay on this machine. Keep out of KNOWN_CONFIG_KEYS.
+  'agentOrchestration.benchmarkSources': DEFAULT_BENCHMARK_SOURCES,
   // Missing or non-boolean reads stay "on" in the routing reader (R1).
   'agentOrchestration.laneRotation': true,
   // Missing or non-boolean reads stay "on" in the performance routing reader.
@@ -436,9 +460,10 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   ptahCliAgents: [],
   'browser.allowLocalhost': false,
   'browser.recordingDir': '',
+  ...BROWSER_GLOBAL_AND_KIND_SETTING_DEFAULTS,
   'workflows.disabled': false,
   'diff.renderSideBySide': true,
-  'memory.embeddingModel': 'Xenova/bge-small-en-v1.5',
+  'memory.embeddingModel': 'Alibaba-NLP/gte-modernbert-base',
   'memory.curatorModel': '',
   'memory.curatorProvider': '',
   'memory.searchTopK': 20,
@@ -449,6 +474,10 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   'skills.enhancement.model': 'inherit',
   'skills.enhancement.timeoutMs': ENHANCE_TIMEOUT_DEFAULT_MS,
   'skills.telemetry.enabled': true,
+  'training.intern.provider': '',
+  'training.intern.model': '',
+  'voice.refiner.provider': '',
+  'voice.refiner.model': '',
   'setup.provider': '',
   'setup.model': '',
   'memory.enabled': true,
@@ -577,6 +606,7 @@ export function isFileBasedSettingKey(key: string): boolean {
   if (PROVIDER_BASE_URL_PATTERN.test(key)) return true;
   if (PROVIDER_SCOPED_TIER_PATTERN.test(key)) return true;
   if (PROVIDER_AUTH_MODEL_PATTERN.test(key)) return true;
+  if (BROWSER_PROFILE_SETTING_KEY_PATTERN.test(key)) return true;
   if (SCOPED_SETTING_PREFIX_PATTERN.test(key)) return true;
   return false;
 }

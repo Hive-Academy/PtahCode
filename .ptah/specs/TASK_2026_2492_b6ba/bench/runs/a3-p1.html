@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bench B1 - chat stats rows</title>
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 16px;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  color: var(--base-content);
+}
+
+.panel {
+  max-width: 420px;
+  padding: 12px 16px;
+  border: 1px solid var(--base-content-muted);
+  border-radius: 8px;
+}
+
+.section-heading {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  color: var(--base-content-muted);
+  text-transform: uppercase;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--base-content-muted);
+  border-left-width: 3px;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.row-name {
+  font-weight: 600;
+}
+
+.row-pct {
+  margin-left: auto;
+  padding-left: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.row[data-state="ok"] { border-left-color: var(--state-ink-done); }
+.row[data-state="ok"] .row-pct { color: var(--state-ink-done); }
+
+.row[data-state="near-limit"] { border-left-color: var(--state-ink-need); }
+.row[data-state="near-limit"] .row-pct { color: var(--state-ink-need); }
+
+.row[data-state="limit-reached"] { border-left-color: var(--state-ink-err); }
+.row[data-state="limit-reached"] .row-pct { color: var(--state-ink-err); }
+
+.row[data-state="not-confirmed"] { border-left-color: var(--state-ink-idle); }
+.row[data-state="not-confirmed"] .row-pct { color: var(--state-ink-idle); }
+
+.row[data-state="no-source"] { border-left-color: var(--base-content-muted); }
+.row[data-state="no-source"] .row-name,
+.row[data-state="no-source"] .row-pct { color: var(--base-content-muted); }
+</style>
+</head>
+<body>
+<!-- bench: v1 -->

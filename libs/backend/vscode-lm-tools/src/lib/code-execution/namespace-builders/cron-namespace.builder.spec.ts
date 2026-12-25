@@ -1,4 +1,5 @@
 // The cron-scheduler barrel loads tsyringe, which needs the reflect polyfill.
+import { buildUnavailableNamespace } from '../unavailable-namespace';
 import 'reflect-metadata';
 
 import {
@@ -613,6 +614,11 @@ describe('buildCronNamespace', () => {
   });
 
   describe('readOnlyCronNamespace (the execute_code view)', () => {
+    it('returns a stand-in for a failed namespace unchanged', () => {
+      const standIn = buildUnavailableNamespace('cron');
+      expect(readOnlyCronNamespace(standIn as never)).toBe(standIn);
+    });
+
     it('passes reads through and refuses every write', async () => {
       service.list.mockReturnValue([]);
       const view = readOnlyCronNamespace(cron);

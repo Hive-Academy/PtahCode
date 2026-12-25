@@ -1,8 +1,8 @@
 /**
  * TASK_2026_2482_d8c6 visual review: Analytics "Plan limits" grid
  * (`ptah-plan-limits-panel`, `ptah-plan-limit-card[layout="rings"]`) at
- * 1440px, dark and light, across five owner states (at-limit, stale,
- * usage-only-with-evidence, no-source, missing-key).
+ * 1440px, dark and light, across six owner states (at-limit, stale,
+ * usage-only-with-evidence, no-source, missing-key, families).
  *
  * Build first (coordinator, each under the verify lock):
  *   node scripts/verify.mjs --exec --task <n1> -- nx run ptah-electron:build-dev
@@ -18,7 +18,7 @@ import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
-import { fiveStateSnapshot } from './plan-limits-cards.fixtures';
+import { PREVIEW_STATE_OWNERS, fiveStateSnapshot } from './plan-limits-cards.fixtures';
 
 const ROOT = resolve(__dirname, '../../../..');
 const OUT = resolve(
@@ -28,6 +28,7 @@ const OUT = resolve(
 const PREFIX = process.env['PTAH_SHOT_PREFIX'] ?? 'after';
 const WIDTH = 1440;
 const HEIGHT = 2200;
+const CHIP_PROVIDERS = new Set(['grok']);
 
 async function settled(page: Page): Promise<void> {
   // Scoped to the plan-limits panel, not the whole page: the Usage dashboard
@@ -61,13 +62,14 @@ async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
   await expect(page.locator('html')).toHaveAttribute('data-theme-mode', theme);
 }
 
-test('captures the Analytics Plan limits grid in both themes at 1440px, five owner states', async ({
+test('captures the Analytics Plan limits grid in both themes at 1440px, six owner states', async ({
   ui,
   mainWindow: page,
 }) => {
   test.setTimeout(300_000);
   mkdirSync(OUT, { recursive: true });
-  const now = Date.now();
+  const snapshot = fiveStateSnapshot(Date.now());
+  expect(snapshot.owners.map(entry => entry.owner.key)).toEqual(PREVIEW_STATE_OWNERS.map(state => state.key));
   await ui.mockRpc({
     'workspace:getInfo': {
       folders: ['C:\\demo-workspace'],
@@ -75,7 +77,7 @@ test('captures the Analytics Plan limits grid in both themes at 1440px, five own
       activeFolder: 'C:\\demo-workspace',
       name: 'demo-workspace',
     },
-    'provider:getPlanLimits': fiveStateSnapshot(now),
+    'provider:getPlanLimits': snapshot,
   });
   await ui.prepare();
   await ui.goto('dashboard');
@@ -94,6 +96,15 @@ test('captures the Analytics Plan limits grid in both themes at 1440px, five own
   for (const theme of ['dark', 'light'] as const) {
     await setTheme(page, theme);
     await settled(page);
+    for (const { owner } of snapshot.owners) {
+      const provider = `[data-provider="${owner.providerId}"]`;
+      if (CHIP_PROVIDERS.has(owner.providerId)) {
+        await expect(panel.locator(`[data-testid="provider-limit-chip"]${provider}`), owner.key).toBeVisible();
+      } else {
+        const card = panel.locator(`[data-testid="provider-limit-card"]${provider}`);
+        await expect(card.getByTestId('plan-limit-board-row'), owner.key).toBeVisible();
+      }
+    }
     const box = await panel.boundingBox();
     console.log(`plan-limits-cards ${theme} width=${WIDTH} content=${Math.round(box?.width ?? 0)}`);
     await panel.screenshot({

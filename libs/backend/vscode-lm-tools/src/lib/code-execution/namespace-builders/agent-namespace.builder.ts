@@ -10,7 +10,9 @@
  * Pattern: libs/backend/vscode-lm-tools/src/lib/code-execution/namespace-builders/orchestration-namespace.builder.ts
  */
 
+import { formatIgnoredPinWarning } from '../mcp-core/mcp-response-formatter';
 import type { AgentNamespace } from '../types';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
@@ -25,8 +27,25 @@ import {
   agentSpawnAccountRefusal,
   agentSpawnConnectionRefusal,
 } from '../mcp-core/agent-spawn-args.schema';
-import { publicSpawnRouting, spawnRouteContext } from '../mcp-core/spawn-route-resolver';
-import type { AgentSpawnEnvironment, TrustedSpawnRouteFacts } from '@ptah-extension/cli-agent-runtime';
+import {
+  getBoundSpawnRoute,
+  isSpawnRouteResolved,
+  publicSpawnRouting,
+  resolveSpawnRoute,
+  spawnRouteContext,
+  SpawnRouteRefusal,
+  type SpawnRouteReader,
+  type SpawnRouteResolution,
+} from '../mcp-core/spawn-route-resolver';
+import {
+  auditSpawnRefusal,
+  auditSpawnStart,
+  laneAttributionSession,
+} from '../mcp-core/spawn-bypass-audit';
+import {
+  AgentSpawnEnvironment,
+  type TrustedSpawnRouteFacts,
+} from '@ptah-extension/cli-agent-runtime';
 import { readProviderAccountSelectionField } from '@ptah-extension/shared/schemas';
 import { getExecutionAbortSignal } from '../mcp-core/code-execution.engine';
 import {
@@ -49,6 +68,7 @@ import {
 import {
   MAX_AGENT_WAIT_MS,
   AgentMessageError,
+  limitedChildLaneRefusal,
   PTAH_CLI_ROLE_DELIVERY,
   renderLaneCompletionContract,
   type AgentProcessManager,
@@ -72,6 +92,7 @@ import type {
   ProviderAccountSelection,
   SpawnAgentRequest,
   SpawnAgentResult,
+  SpawnRoutingPolicy,
 } from '@ptah-extension/shared';
 import {
   AgentId,
@@ -82,6 +103,7 @@ import {
   classifyLaneState,
   laneDeliverablesPlanRefusal,
   laneFamilyOf,
+  normalizeWorkspaceRoot,
 } from '@ptah-extension/shared';
 
 /**
@@ -198,6 +220,8 @@ interface PtahCliRegistryLike {
     options?: {
       workingDirectory?: string;
       resumeSessionId?: string;
+      /** Throws when the spawn was stopped during setup. */
+      checkSpawnActive?: () => void;
       parentSessionId?: string;
       modelTier?: 'opus' | 'sonnet' | 'haiku';
       model?: string;
@@ -228,11 +252,16 @@ interface PtahCliRegistryLike {
 /**
  * Dependencies for agent namespace
  */
-function trustedContextFacts(request: Pick<SpawnAgentRequest, 'route' | 'cli' | 'ptahCliId'>): TrustedSpawnRouteFacts | undefined {
+function trustedContextFacts(
+  request: Pick<SpawnAgentRequest, 'route' | 'cli' | 'ptahCliId'>,
+): TrustedSpawnRouteFacts | undefined {
   const facts = spawnRouteContext.getStore()?.facts;
-  return facts && facts.routeId === request.route?.routeId &&
+  return facts &&
+    facts.routeId === request.route?.routeId &&
     facts.phaseId === request.route.phaseId &&
-    facts.laneId === (request.ptahCliId ?? request.cli) ? facts : undefined;
+    facts.laneId === (request.ptahCliId ?? request.cli)
+    ? facts
+    : undefined;
 }
 
 export interface AgentNamespaceDependencies {
@@ -269,8 +298,14 @@ export interface AgentNamespaceDependencies {
   /** Lazy resolver for PtahCliRegistry (avoids hard dependency on agent-sdk) */
   getPtahCliRegistry?: () => PtahCliRegistryLike | undefined;
   /** Lazy reader backed by the same route service that issued the route ID. */
-  getRouteRecordReader?: () => (RouteRecordReader & Required<Pick<RouteRecordReader, 'spawnContext'>>) | undefined;
-  resolveModel?: (...args: Parameters<AgentSpawnEnvironment['resolveModel']>) => string | undefined;
+  getRouteRecordReader?: () =>
+    | (RouteRecordReader & Required<Pick<RouteRecordReader, 'spawnContext'>>)
+    | undefined;
+  /** Optional spawn routing policy reader for direct/Code Mode spawns. */
+  readSpawnRoutingPolicy?: () => SpawnRoutingPolicy;
+  resolveModel?: (
+    ...args: Parameters<AgentSpawnEnvironment['resolveModel']>
+  ) => string | undefined;
   /** Returns CLI types that are disabled by the user. Called at spawn/list time to filter out disabled agents. */
   getDisabledClis?: () => string[];
   /** Returns the user's preferred agent order for sorting list() results. */
@@ -280,6 +315,11 @@ export interface AgentNamespaceDependencies {
   getParentLevel?: (
     tabIdOrSessionId: string,
   ) => SpawnAgentRequest['parentLevel'];
+  /**
+   * True when the caller is a recorded child session. A lane that a child
+   * below yolo starts gets no more Ptah tools than that child.
+   */
+  isChildCaller?: (tabIdOrSessionId: string) => boolean;
   /**
    * Deliver a child agent's or child session's report to the session that
    * started it (TASK_2026_402, Component 7; the `childSessionId` form is
@@ -318,8 +358,7 @@ export interface AgentNamespaceDependencies {
    * is registered, which marks the evidence unavailable.
    */
   getLaneOutcomeReader?: () =>
-    | Pick<LaneOutcomeReader, 'recentOutcomes'>
-    | undefined;
+    Pick<LaneOutcomeReader, 'recentOutcomes'> | undefined;
   /** Receives the one-line WARN for a spawn field this layer drops or a lane ignores. */
   logger: {
     warn(message: string, metadata?: Record<string, unknown>): void;
@@ -338,7 +377,134 @@ type UntypedSpawnRequest = Omit<SpawnAgentRequest, 'accountSelection'> & {
   readonly systemPrompt?: unknown;
   /** Read through the strict shared reader; see {@link assertAccountSelection}. */
   readonly accountSelection?: unknown;
+  /** Code Mode callers may supply pinReason, routingContext, resume_session_id, or force. */
+  readonly pinReason?: unknown;
+  readonly routingContext?: unknown;
+  readonly resume_session_id?: unknown;
+  readonly force?: unknown;
 };
+
+/** The HTTP bridge installs the same canonical route owner used by direct tools. */
+export const codeModeRouteCaller = new AsyncLocalStorage<{
+  sessionKey?: string;
+}>();
+
+export function requestRouteOwner(
+  resolveSession?: (id: string) => string | undefined,
+): string | undefined {
+  const agentId = getCallerAgentId();
+  const binding = getCallerBinding();
+  if (agentId || binding?.kind === 'agent')
+    return laneAttributionSession(agentId, binding);
+  const session = getCallerSessionId()?.trim();
+  return session ? (resolveSession?.(session) ?? session) : undefined;
+}
+
+type DispatchRequest = Pick<SpawnAgentRequest, 'route' | 'cli' | 'ptahCliId'>;
+type DispatchMarker = Pick<RouteRecordReader, 'markPrimaryDispatched'>;
+type SpawnMethod = AgentNamespace['spawn'] | AgentNamespace['executeSpawn'];
+const commonSpawnMethods = new WeakSet<SpawnMethod>();
+const pendingDispatchMarks = new WeakMap<DispatchRequest, () => void>();
+
+function markRouteDispatch(
+  host: DispatchMarker | undefined,
+  owner: string | undefined,
+  request: DispatchRequest,
+): void {
+  if (!request.route || !owner || !host?.markPrimaryDispatched) return;
+  const executor = request.ptahCliId
+    ? { ptahCliId: request.ptahCliId }
+    : request.cli
+      ? { cli: request.cli }
+      : undefined;
+  if (executor)
+    host.markPrimaryDispatched(
+      request.route.routeId,
+      request.route.phaseId,
+      owner,
+      executor,
+    );
+}
+
+/** The common namespace still has preflight work. Other adapters dispatch here. */
+export function markTransportDispatch(
+  launch: SpawnMethod,
+  host: DispatchMarker | undefined,
+  owner: string | undefined,
+  request: DispatchRequest,
+): void {
+  if (!host?.markPrimaryDispatched || !owner || !request.route) return;
+  if (commonSpawnMethods.has(launch)) {
+    pendingDispatchMarks.set(request, () =>
+      markRouteDispatch(host, owner, request),
+    );
+  } else {
+    markRouteDispatch(host, owner, request);
+  }
+}
+
+function toCodeModeRouteInput(
+  request: UntypedSpawnRequest,
+  accountSelection: ProviderAccountSelection | undefined,
+  force: boolean | undefined,
+): Parameters<typeof resolveSpawnRoute>[0] {
+  const resumeId =
+    request.resume_session_id !== undefined
+      ? request.resume_session_id
+      : request.resumeSessionId;
+  const raw: Record<string, unknown> = {
+    task: request.task,
+    ...(request.cli !== undefined ? { cli: request.cli } : {}),
+    ...(request.ptahCliId !== undefined
+      ? { ptahCliId: request.ptahCliId }
+      : {}),
+    ...(request.nativeConnectionId !== undefined
+      ? { nativeConnectionId: request.nativeConnectionId }
+      : {}),
+    ...(request.workingDirectory !== undefined
+      ? { workingDirectory: request.workingDirectory }
+      : {}),
+    ...(request.timeout !== undefined ? { timeout: request.timeout } : {}),
+    ...(request.files !== undefined ? { files: request.files } : {}),
+    ...(request.taskFolder !== undefined
+      ? { taskFolder: request.taskFolder }
+      : {}),
+    ...(request.deliverables !== undefined
+      ? { deliverables: request.deliverables }
+      : {}),
+    ...(request.model !== undefined ? { model: request.model } : {}),
+    ...(request.modelTier !== undefined
+      ? { modelTier: request.modelTier }
+      : {}),
+    ...(resumeId !== undefined ? { resume_session_id: resumeId } : {}),
+    ...(request.role !== undefined ? { role: request.role } : {}),
+    ...(request.phase !== undefined ? { phase: request.phase } : {}),
+    ...(request.skills !== undefined ? { skills: request.skills } : {}),
+    ...(request.effort !== undefined ? { effort: request.effort } : {}),
+    ...(request.taskKind !== undefined ? { taskKind: request.taskKind } : {}),
+    ...(request.routingSource !== undefined
+      ? { routingSource: request.routingSource }
+      : {}),
+    ...(request.route !== undefined ? { route: request.route } : {}),
+    ...(request.routingContext !== undefined
+      ? { routingContext: request.routingContext }
+      : {}),
+    ...(request.pinReason !== undefined
+      ? { pinReason: request.pinReason }
+      : {}),
+    ...(accountSelection !== undefined ? { accountSelection } : {}),
+    ...(request.permission !== undefined
+      ? { permission: request.permission }
+      : {}),
+    ...(request.network !== undefined ? { network: request.network } : {}),
+    ...(force !== undefined
+      ? { force }
+      : request.force !== undefined
+        ? { force: request.force }
+        : {}),
+  };
+  return raw as Parameters<typeof resolveSpawnRoute>[0];
+}
 
 /**
  * `accountSelection` at the `execute_code` boundary: the same strict shared
@@ -515,6 +681,7 @@ export function buildAgentNamespace(
     getPreferredAgentOrder,
     resolveSessionId,
     getParentLevel,
+    isChildCaller,
     deliverAgentReport,
     resolveAgentRole,
     listAgentRoles,
@@ -551,411 +718,733 @@ export function buildAgentNamespace(
     }
   };
 
+  /**
+   * The limit of the caller of this call. A lane of a limited child that
+   * starts a lane itself keeps the limit and never gets a wider level than the
+   * calling lane. A caller lane with no lane record counts as limited at plan:
+   * a live lane always has a record, so a missing one cannot be proved free.
+   */
+  const readCallerLimit = (rawSessionId: string | undefined) => {
+    const callerAgentId =
+      isMcpRequestInFlight() && !rawSessionId ? getCallerAgentId() : undefined;
+    const lookup = agentProcessManager.findAgentInfo;
+    const callerLane = callerAgentId
+      ? agentProcessManager.findAgentInfo?.(callerAgentId)
+      : undefined;
+    const callerLaneLimited =
+      callerLane?.limitedByChild === true ||
+      (callerAgentId !== undefined &&
+        lookup !== undefined &&
+        callerLane === undefined);
+    const reportedLevel = rawSessionId
+      ? getParentLevel?.(rawSessionId)
+      : callerLaneLimited
+        ? callerLane?.effectivePolicy?.permission &&
+          callerLane.effectivePolicy.permission !== 'yolo'
+          ? callerLane.effectivePolicy.permission
+          : 'plan'
+        : undefined;
+    // A recognized child caller with an unknown level fails closed at plan.
+    const unknownChildLevel =
+      rawSessionId !== undefined &&
+      reportedLevel === undefined &&
+      isChildCaller?.(rawSessionId) === true;
+    const parentLevel = unknownChildLevel ? ('plan' as const) : reportedLevel;
+    const limitedByChild =
+      callerLaneLimited ||
+      unknownChildLevel ||
+      (rawSessionId !== undefined &&
+        parentLevel !== undefined &&
+        parentLevel !== 'yolo' &&
+        isChildCaller?.(rawSessionId) === true);
+    // A child at yolo: the host records that the lane has no limit.
+    const unrestrictedByChild =
+      rawSessionId !== undefined &&
+      parentLevel === 'yolo' &&
+      isChildCaller?.(rawSessionId) === true;
+    return { parentLevel, limitedByChild, unrestrictedByChild };
+  };
+
   const executeNamespaceSpawn = async (
-    request: UntypedSpawnRequest,
+    rawRequest: UntypedSpawnRequest,
     admission?: SpawnAdmission,
     force?: boolean,
-  ) => {
-      const timing = agentSpawnTiming.getStore();
-      const resolutionStartedAt = performance.now();
-      try {
-        if (request.phase) parsePhaseDispatch(request.phase);
-        assertNativeConnection(request);
-        assertEffort(request.effort);
-        assertPlanDeliverables(request);
-        assertOutcomeField('taskKind', request.taskKind, OUTCOME_TASK_KINDS);
-        assertOutcomeField(
-          'routingSource',
-          request.routingSource,
-          OUTCOME_ROUTING_SOURCES,
+  ): Promise<SpawnAgentResult> => {
+    const timing = agentSpawnTiming.getStore();
+    const resolutionStartedAt = performance.now();
+    try {
+      AgentSpawnEnvironment.rejectPiAuthorityFields(rawRequest, force);
+      if (AgentSpawnEnvironment.piCall) {
+        AgentSpawnEnvironment.checkPiRegistryTarget(
+          rawRequest.cli,
+          rawRequest.ptahCliId,
+          !rawRequest.resumeSessionId,
         );
-        const route = AgentSpawnArgsSchema.shape.route.parse(request.route);
-        const resolvedSkills = resolvedSkillsSchema.parse(
-          request.skills === undefined
-            ? (request.phase?.skills ?? [])
-            : request.skills,
-        );
-        const skillsStartedAt =
-          resolvedSkills.length > 0 ? performance.now() : null;
-        const skillText = resolvedSkills
-          .map((skill) => {
-            if (skill.text) return `### Skill: ${skill.name}\n${skill.text}`;
-            const path = resolveWorkspaceSkillPath(
-              getWorkspaceRoot(),
-              skill.path ?? '',
-            );
-            if (!path)
-              throw new Error(`Resolved skill ${skill.name} could not be read`);
-            try {
-              return `### Skill: ${skill.name}\n${readFileSync(path, 'utf8')}`;
-            } catch {
-              // degradation-audit: reported - the caller receives a bounded skill read error.
-              throw new Error(`Resolved skill ${skill.name} could not be read`);
-            }
-          })
-          .join('\n\n');
-        if (timing && skillsStartedAt !== null) {
-          timing.skillsMs = Math.round(performance.now() - skillsStartedAt);
+        if (rawRequest.ptahCliId) {
+          AgentSpawnEnvironment.checkPiConfiguredOptions(rawRequest);
         }
-        const deliveryText = [request.phase?.text, skillText]
-          .filter(Boolean)
-          .join('\n\n');
-        const deliveredTask = deliveryText
-          ? `${request.task}\n\n${deliveryText}`
-          : request.task;
-        const accountSelection = assertAccountSelection(request);
-        if (request.systemPrompt !== undefined) {
-          logger.warn(
-            'ptah.agent.spawn: "systemPrompt" is not a spawn field and was dropped; ' +
-              'lanes receive the capped project guidance instead.',
+      }
+      if (rawRequest.phase) parsePhaseDispatch(rawRequest.phase);
+      assertNativeConnection(rawRequest);
+      assertEffort(rawRequest.effort);
+      assertPlanDeliverables(rawRequest);
+      assertOutcomeField('taskKind', rawRequest.taskKind, OUTCOME_TASK_KINDS);
+      assertOutcomeField(
+        'routingSource',
+        rawRequest.routingSource,
+        OUTCOME_ROUTING_SOURCES,
+      );
+      const initialRoute = AgentSpawnArgsSchema.shape.route.parse(
+        rawRequest.route,
+      );
+      let accountSelection = assertAccountSelection(rawRequest);
+      if (rawRequest.systemPrompt !== undefined) {
+        logger.warn(
+          'ptah.agent.spawn: "systemPrompt" is not a spawn field and was dropped; ' +
+            'lanes receive the capped project guidance instead.',
+        );
+      }
+
+      // The request context is transport-owned. An explicit parent remains
+      // available to internal callers outside an MCP request.
+      const rawSessionId = isMcpRequestInFlight()
+        ? getCallerSessionId()?.trim() || undefined
+        : rawRequest.parentSessionId?.trim() ||
+          AgentSpawnEnvironment.piCall?.ownerId;
+      const activeSessionId = rawSessionId
+        ? resolveCallerParentId(rawSessionId)
+        : undefined;
+      const { parentLevel, limitedByChild, unrestrictedByChild } =
+        readCallerLimit(rawSessionId);
+
+      const boundRoute = getBoundSpawnRoute(namespace);
+      const bridgeCaller = codeModeRouteCaller.getStore();
+      // Internal calls on legacy hosts may still use their explicit parent for route lookup.
+      const routeOwner = bridgeCaller
+        ? bridgeCaller.sessionKey
+        : isMcpRequestInFlight() || boundRoute?.verifyUserPin
+          ? requestRouteOwner(resolveSessionId)
+          : activeSessionId;
+      const shouldEnforceCodeModeRoute =
+        !isSpawnRouteResolved() &&
+        (isMcpRequestInFlight() ||
+          boundRoute !== undefined ||
+          deps.readSpawnRoutingPolicy !== undefined);
+      let codeModeResolution: SpawnRouteResolution | undefined;
+      let request: UntypedSpawnRequest = rawRequest;
+      let route = initialRoute;
+      const auditContext = {
+        sessionId: routeOwner,
+        workspaceRoot: () => {
+          const root =
+            deps.getScopedWorkspaceRoot?.() ??
+            rawRequest.workingDirectory ??
+            getWorkspaceRoot();
+          return root ? normalizeWorkspaceRoot(root) : undefined;
+        },
+        debug: (message: string) => logger.debug?.(message),
+      };
+      if (shouldEnforceCodeModeRoute) {
+        const reader = getRouteRecordReader?.();
+        const routeDeps: Partial<SpawnRouteReader> = {
+          ...(reader
+            ? {
+                spawnFacts: reader.spawnFacts.bind(reader),
+                spawnContext: reader.spawnContext.bind(reader),
+                ...(reader.sessionPhaseContext
+                  ? {
+                      sessionPhaseContext:
+                        reader.sessionPhaseContext.bind(reader),
+                    }
+                  : {}),
+                ...(reader.routeOwnership
+                  ? { routeOwnership: reader.routeOwnership.bind(reader) }
+                  : {}),
+                ...(reader.fallbackAllowed
+                  ? { fallbackAllowed: reader.fallbackAllowed.bind(reader) }
+                  : {}),
+              }
+            : {}),
+          ...boundRoute,
+          ...(deps.readSpawnRoutingPolicy
+            ? { readSpawnRoutingPolicy: deps.readSpawnRoutingPolicy }
+            : {}),
+        };
+        const resolution = await resolveSpawnRoute(
+          toCodeModeRouteInput(rawRequest, accountSelection, force),
+          {
+            route: routeDeps,
+            resumeRecord: namespace.resumeRecord,
+            spawnLimitModel: namespace.spawnLimitModel,
+            callerSessionId: routeOwner,
+            limitedByChild,
+            transport: 'http',
+            debug: (message) => logger.debug?.(message),
+          },
+        );
+        if (resolution.refusal) {
+          auditSpawnRefusal(
+            boundRoute,
+            auditContext,
+            resolution.audit,
+            resolution.refusal,
+            resolution.spawnArgs,
+          );
+          throw new SpawnRouteRefusal(resolution.refusal, resolution.audit);
+        }
+        codeModeResolution = resolution;
+        route = resolution.spawnArgs.route;
+        accountSelection = resolution.spawnArgs.accountSelection;
+        request = {
+          ...rawRequest,
+          cli: resolution.spawnArgs.cli,
+          ptahCliId: resolution.spawnArgs.ptahCliId,
+          model: resolution.spawnArgs.model,
+          modelTier: resolution.spawnArgs.modelTier,
+          effort: resolution.spawnArgs.effort,
+          nativeConnectionId: resolution.spawnArgs.nativeConnectionId,
+          accountSelection,
+          pinReason: resolution.spawnArgs.pinReason,
+          route: resolution.spawnArgs.route,
+          routingSource: resolution.spawnArgs.routingSource,
+          resumeSessionId: resolution.spawnArgs.resume_session_id,
+        };
+      }
+
+      const pi = AgentSpawnEnvironment.piCall;
+      if (pi) {
+        const card = pi.card;
+        AgentSpawnEnvironment.checkPiRegistryTarget(
+          request.cli,
+          request.ptahCliId,
+          !request.resumeSessionId,
+        );
+        if (request.ptahCliId) {
+          AgentSpawnEnvironment.checkPiConfiguredOptions(request);
+        }
+        if (
+          !card ||
+          (!request.cli && !request.ptahCliId) ||
+          !activeSessionId ||
+          (parentLevel !== undefined && parentLevel !== pi.chatMode)
+        ) {
+          throw new Error(
+            'Pi lane has no matching approved adapter and parent',
           );
         }
+        AgentSpawnEnvironment.checkPiOptions(card, request);
+        AgentSpawnEnvironment.checkPiTarget(pi, {
+          action: request.resumeSessionId ? 'resume' : 'spawn',
+          owner: activeSessionId,
+          target: request.ptahCliId ? 'ptah-cli' : request.cli,
+          targetId: request.ptahCliId ?? request.resumeSessionId,
+          folder:
+            request.workingDirectory ??
+            (request.resumeSessionId ? card.folder : getWorkspaceRoot()),
+          instruction: request.task,
+          permission:
+            request.permission ??
+            (request.resumeSessionId ? card.effectiveMode : undefined),
+          network: request.network ?? (card.network ? 'allow' : 'deny'),
+        });
+      }
+      const resolvedSkills = resolvedSkillsSchema.parse(
+        request.skills === undefined
+          ? (request.phase?.skills ?? [])
+          : request.skills,
+      );
+      const skillsStartedAt =
+        resolvedSkills.length > 0 ? performance.now() : null;
+      const skillText = resolvedSkills
+        .map((skill) => {
+          if (skill.text) return `### Skill: ${skill.name}\n${skill.text}`;
+          const path = resolveWorkspaceSkillPath(
+            getWorkspaceRoot(),
+            skill.path ?? '',
+          );
+          if (!path)
+            throw new Error(`Resolved skill ${skill.name} could not be read`);
+          try {
+            return `### Skill: ${skill.name}\n${readFileSync(path, 'utf8')}`;
+          } catch {
+            // degradation-audit: reported - the caller receives a bounded skill read error.
+            throw new Error(`Resolved skill ${skill.name} could not be read`);
+          }
+        })
+        .join('\n\n');
+      if (timing && skillsStartedAt !== null) {
+        timing.skillsMs = Math.round(performance.now() - skillsStartedAt);
+      }
+      const deliveryText = [request.phase?.text, skillText]
+        .filter(Boolean)
+        .join('\n\n');
+      const deliveredTask = deliveryText
+        ? `${request.task}\n\n${deliveryText}`
+        : request.task;
 
-        // The request context is transport-owned. An explicit parent remains
-        // available to internal callers outside an MCP request.
-        const rawSessionId = isMcpRequestInFlight()
-          ? getCallerSessionId()?.trim() || undefined
-          : request.parentSessionId?.trim() || undefined;
-        const activeSessionId = rawSessionId
-          ? resolveCallerParentId(rawSessionId)
-          : undefined;
-        const parentLevel = rawSessionId
-          ? getParentLevel?.(rawSessionId)
-          : undefined;
-        // An HTTP MCP caller (execute_code) without session identity gets an
-        // ownerless lane. Say so in the result and the log; never guess one.
-        const contextFacts = trustedContextFacts(request);
-        const routing = contextFacts ? spawnRouteContext.getStore() : undefined;
-        const formatSpawnResult = (result: SpawnAgentResult) => {
-          const spawned = result.routing
-            ? { ...result, routing: publicSpawnRouting({
-                ...result.routing, alternative: routing ? routing.alternative : result.routing.alternative,
-              }) }
-            : result;
-          if (!isMcpRequestInFlight() || activeSessionId) return spawned;
-          logger.warn('[agent namespace] Lane spawned without parent session', {
-            transport: 'http',
-            agentId: spawned.agentId,
-          });
-          return {
-            ...spawned,
-            parentSessionId: undefined,
-            notice: getAuthenticatedExternalOwner()?.exclusive
+      // An HTTP MCP caller (execute_code) without session identity gets an
+      // ownerless lane. Say so in the result and the log; never guess one.
+      const contextFacts =
+        codeModeResolution?.routing?.facts ?? trustedContextFacts(request);
+      const routing =
+        codeModeResolution?.routing ??
+        (contextFacts ? spawnRouteContext.getStore() : undefined);
+      const formatSpawnResult = (result: SpawnAgentResult) => {
+        const baseRouting = result.routing
+          ? publicSpawnRouting({
+              ...result.routing,
+              alternative: routing
+                ? routing.alternative
+                : result.routing.alternative,
+            })
+          : publicSpawnRouting(codeModeResolution?.routing);
+        const spawned: SpawnAgentResult = {
+          ...result,
+          ...(baseRouting ? { routing: baseRouting } : {}),
+          ...(codeModeResolution &&
+          result.status === 'running' &&
+          codeModeResolution.routingBypass
+            ? { routingBypass: codeModeResolution.routingBypass }
+            : {}),
+          ...(codeModeResolution &&
+          result.status === 'running' &&
+          codeModeResolution.routingWarnings
+            ? { routingWarnings: codeModeResolution.routingWarnings }
+            : {}),
+        };
+        if (codeModeResolution && spawned.status === 'running') {
+          auditSpawnStart(
+            boundRoute,
+            auditContext,
+            codeModeResolution.audit,
+            spawned.agentId,
+            spawned.ptahCliId ?? spawned.cli,
+            spawned.routingWarnings,
+          );
+        }
+        const warning = [
+          formatIgnoredPinWarning(spawned).trim(),
+          limitedByChild
+            ? 'This lane loads only user settings, so project settings are not loaded. A Claude lane gets the project CLAUDE.md, when the lane directory has one, as plain text, cut at 20000 characters. Put any other rules that the work needs in the brief.'
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        if (!isMcpRequestInFlight() || activeSessionId) {
+          return warning ? { ...spawned, notice: warning } : spawned;
+        }
+        logger.warn('[agent namespace] Lane spawned without parent session', {
+          transport: 'http',
+          agentId: spawned.agentId,
+        });
+        return {
+          ...spawned,
+          parentSessionId: undefined,
+          notice: [
+            getAuthenticatedExternalOwner()?.exclusive
               ? NO_PARENT_NOTICE
               : 'No parent session or exclusive external owner: completion delivery is unavailable. Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.',
-          };
+            warning,
+          ]
+            .filter(Boolean)
+            .join('\n'),
         };
-        let roleDefinition: AgentRoleDefinition | undefined;
-        const roleStartedAt =
-          request.role !== undefined ? performance.now() : null;
-        if (request.role !== undefined) {
-          if (!resolveAgentRole) {
-            throw new Error(
-              'Agent roles are unavailable: no role resolver is wired into this ' +
-                'host, so the agent was not spawned. Register the CLI agent ' +
-                'runtime container before building the Ptah API, or spawn ' +
-                'without "role".',
-            );
-          }
-          roleDefinition = await resolveAgentRole(
-            getWorkspaceRoot(),
-            request.role,
+      };
+      let roleDefinition: AgentRoleDefinition | undefined;
+      const roleStartedAt =
+        request.role !== undefined ? performance.now() : null;
+      if (request.role !== undefined) {
+        if (!resolveAgentRole) {
+          throw new Error(
+            'Agent roles are unavailable: no role resolver is wired into this ' +
+              'host, so the agent was not spawned. Register the CLI agent ' +
+              'runtime container before building the Ptah API, or spawn ' +
+              'without "role".',
           );
         }
-        if (timing && roleStartedAt !== null) {
-          timing.roleMs = Math.round(performance.now() - roleStartedAt);
-        }
-        let routeFacts: TrustedSpawnRouteFacts | undefined;
-        if (route) {
-          const { routeId, phaseId } = route;
-          const laneId = request.ptahCliId || request.cli;
-          const facts = contextFacts ?? getRouteRecordReader?.()?.spawnFacts(routeId, phaseId);
-          if (facts && facts.routeId === routeId && facts.phaseId === phaseId && facts.laneId === laneId) {
-            routeFacts = facts;
-          } else {
-            logger.warn('ptah.agent.spawn: No route facts for the spawn lane.', {
-              routeId,
-              phaseId,
-              laneId,
-            });
-          }
-        }
-        if (request.ptahCliId) {
-          const model = resolveModel?.('ptah-cli', request.model, request.modelTier, routeFacts) ?? request.model;
-          const registry = getPtahCliRegistry?.();
-          if (!registry) {
-            throw new Error(
-              'Ptah CLI registry not available. Ptah CLI agents require the Agent SDK.',
-            );
-          }
-          const workingDirectory =
-            request.workingDirectory ?? getWorkspaceRoot();
-
-          // The registry's spawn options have no effort field: a Ptah CLI lane
-          // runs at its provider's default. Said once, rather than dropped
-          // without notice (PR1-M1).
-          if (request.effort !== undefined) {
-            logger.warn(
-              'ptah.agent.spawn: Ptah CLI lanes do not take "effort"; it is ignored for this lane.',
-              { ptahCliId: request.ptahCliId, effort: request.effort },
-            );
-          }
-
-          // The registry builds AND starts the handle, so the blocked-model check
-          // (R9.5) and the resume gate (R9.1) run here, before it does
-          // (TASK_2026_614, E.4 and B-m2). On `fresh` the lane gets the handoff
-          // task and no resume id; the record keeps the caller's message.
-          const prepared = await agentProcessManager.prepareSdkHandleSpawn({
-            cli: 'ptah-cli',
-            task: request.task,
-            model,
-            resumeSessionId: request.resumeSessionId,
-          });
-
-          // ONE id, minted once, before the handle exists (TASK_2026_402).
-          // `spawnFromSdkHandle` would otherwise mint it AFTER the handle — and
-          // therefore after the MCP URL baked into that handle — so the URL could
-          // never name the record. Reserving here and passing the same value to
-          // both is what lets the child's `/agent/{id}` segment be true.
-          const agentId = admission?.agentId ?? agentProcessManager.reserveAgentId();
-
-          // A Ptah CLI lane's task string goes to the SDK verbatim and never
-          // passes through `buildTaskPrompt`, so the completion contract is
-          // rendered here from the SAME function the rival-CLI adapters use
-          // (TASK_2026_515), with the messaging block included here.
-          const ptahCliTask =
-            `${prepared.task}${deliveryText ? `\n\n${deliveryText}` : ''}\n\n` +
-            renderLaneCompletionContract({
-              effectivePermission:
-                parentLevel === 'plan' || request.permission === 'plan'
-                  ? 'plan'
-                  : undefined,
-              taskFolder: request.taskFolder,
-              deliverables: request.deliverables,
-              canUsePtahMcp: registry.hasMcpPort?.() === true,
-              includeMessaging: !prepared.resumeSessionId,
-            });
-
-          const result = await registry.spawnAgent(
-            request.ptahCliId,
-            ptahCliTask,
-            {
-              workingDirectory,
-              resumeSessionId: prepared.resumeSessionId,
-              ...(prepared.checkResumeOwner ? { checkResumeOwner: prepared.checkResumeOwner } : {}),
-              parentSessionId: activeSessionId,
-              modelTier: request.modelTier,
-              model,
-              agentId,
-              laneToolGate: agentProcessManager.laneToolGateFor(agentId),
-              role: roleDefinition,
-              permission: request.permission,
-              network: request.network,
-              parentLevel,
-              deliverables: request.deliverables,
-              ...(request.phase ? { phase: request.phase } : {}),
-            },
-          );
-          if ('status' in result) {
-            throw new Error(
-              `Ptah CLI agent spawn failed: ${result.message}. ` +
-                'Use ptah_agent_list to see available agents.',
-            );
-          }
-
-          const spawnResult = await agentProcessManager.spawnFromSdkHandle(
-            result.handle,
-            {
-              // The RECORD keeps the task the caller gave, not the prompt the
-              // lane was handed: the tile, the persisted session reference and
-              // the completion signal's headline all read this field, and the
-              // appended contract is plumbing rather than the task.
-              task: request.task,
-              taskKind: request.taskKind,
-              routingSource: routeFacts?.source,
-              ...(model && { model }),
-              ...(routeFacts ? { routeFacts } : {}),
-              spawnEffort: {
-                requested: request.effort ?? null,
-                sent: null,
-                source: request.effort === undefined ? 'none' : 'request',
-                provenance: 'unknown',
-                disposition: request.effort === undefined
-                  ? 'none-requested'
-                  : 'fallback-allowlist',
-              },
-              cli: 'ptah-cli',
-              workingDirectory,
-              taskFolder: request.taskFolder,
-              deliverables: request.deliverables,
-              parentSessionId: activeSessionId,
-              externalOwner: getAuthenticatedExternalOwner(),
-              ptahCliName: result.agentName,
-              ptahCliId: request.ptahCliId,
-              potentialCapabilities: result.potentialCapabilities,
-              effectivePolicy: result.effectivePolicy,
-              requestedPolicy: {
-                permission: request.permission,
-                network: request.network,
-              },
-              ...(request.phase
-                ? { toolProfileApplied: result.toolProfileApplied }
-                : {}),
-              mcpPort: registry.getMcpPort?.(),
-              // A registry that cannot say its port cannot say MCP was expected.
-              expectsMcp: registry.getMcpPort !== undefined,
-              timeout: request.timeout,
-              resumeSessionId: prepared.resumeSessionId,
-              ...(prepared.resumeDecision
-                ? { resumeDecision: prepared.resumeDecision }
-                : {}),
-              ...(prepared.originalTask !== undefined
-                ? { originalTask: prepared.originalTask }
-                : {}),
-              agentId,
-              ...(admission ? { admission } : {}),
-              ...(request.phase ? { phase: request.phase } : {}),
-              ...(roleDefinition
-                ? {
-                    roleStamp: {
-                      role: roleDefinition.name,
-                      ...PTAH_CLI_ROLE_DELIVERY,
-                    },
-                  }
-                : {}),
-            },
-          );
-          result.setAgentId(spawnResult.agentId);
-
-          return {
-            ...formatSpawnResult(spawnResult),
-            ...(resolvedSkills.length && { skillDelivery: 'inline' as const }),
-          };
-        }
-        if (request.cli) {
-          const disabledClis = getDisabledClis?.() ?? [];
-          if (disabledClis.includes(request.cli)) {
-            throw new Error(
-              `CLI agent '${request.cli}' is disabled. ` +
-                'Enable it in Settings > Providers > CLI Agents or use a different CLI. ' +
-                'Use ptah_agent_list to see available agents.',
-            );
-          }
-        }
-
-        // System-CLI lanes get the capped project guidance only. The full
-        // generated system prompt is never fetched for them: `buildTaskPrompt`
-        // preferred it over the guidance, which bypassed the guidance cap on
-        // every lane (TASK_2026_597, R3.4).
-        const guidanceStartedAt = getProjectGuidance
-          ? performance.now()
-          : null;
-        const guidanceStep = measureNamespaceStep(
-          timing,
-          'guidanceMs',
-          guidanceStartedAt,
-          getProjectGuidance?.() ?? Promise.resolve(undefined),
+        roleDefinition = await resolveAgentRole(
+          getWorkspaceRoot(),
+          request.role,
         );
-        // Marked after the guidance call returns its promise, so synchronous
-        // guidance work is not counted as plugin-path time.
-        const pluginPathsStartedAt = getPluginPaths
-          ? performance.now()
-          : null;
-        const [projectGuidance, pluginPaths] = await Promise.all([
-          guidanceStep,
-          measureNamespaceStep(
-            timing,
-            'pluginPathsMs',
-            pluginPathsStartedAt,
-            getPluginPaths?.() ?? Promise.resolve(undefined),
-          ),
-        ]);
+      }
+      if (timing && roleStartedAt !== null) {
+        timing.roleMs = Math.round(performance.now() - roleStartedAt);
+      }
+      const limitedLaneRefusal = limitedChildLaneRefusal(
+        request.ptahCliId ? 'ptah-cli' : request.cli,
+        limitedByChild,
+        request.permission,
+      );
+      if (limitedLaneRefusal) throw new Error(limitedLaneRefusal);
+      if (limitedByChild && !request.workingDirectory) {
+        // The default directory is the workspace root of the process, not
+        // the worktree of the child. The lane would write there freely.
+        throw new Error(
+          '[limited-child-lane-refused] A limited child session must give "workingDirectory" (its own worktree) when it starts a lane.',
+        );
+      }
+      let routeFacts: TrustedSpawnRouteFacts | undefined;
+      if (route) {
+        const { routeId, phaseId } = route;
+        const laneId = request.ptahCliId || request.cli;
+        const facts =
+          contextFacts ??
+          getRouteRecordReader?.()?.spawnFacts(routeId, phaseId);
+        if (
+          facts &&
+          facts.routeId === routeId &&
+          facts.phaseId === phaseId &&
+          facts.laneId === laneId
+        ) {
+          routeFacts = facts;
+        } else {
+          logger.warn('ptah.agent.spawn: No route facts for the spawn lane.', {
+            routeId,
+            phaseId,
+            laneId,
+          });
+        }
+      }
+      const markDispatch =
+        pendingDispatchMarks.get(rawRequest) ??
+        (() => {
+          if (codeModeResolution && routeOwner && request.route) {
+            markRouteDispatch(
+              boundRoute ?? getRouteRecordReader?.(),
+              routeOwner,
+              request,
+            );
+          }
+        });
+      if (request.ptahCliId) {
+        const model = pi
+          ? request.model
+          : (resolveModel?.(
+              'ptah-cli',
+              request.model,
+              request.modelTier,
+              routeFacts,
+            ) ?? request.model);
+        const registry = getPtahCliRegistry?.();
+        if (!registry) {
+          throw new Error(
+            'Ptah CLI registry not available. Ptah CLI agents require the Agent SDK.',
+          );
+        }
         const workingDirectory = request.workingDirectory ?? getWorkspaceRoot();
 
-        // Drop the raw parentSessionId before spreading: `...request` would
-        // otherwise carry an unusable '' straight through, since the conditional
-        // spread below only overwrites when a resolved id exists. A
-        // caller-supplied roleDefinition is dropped too: only the resolver may
-        // produce one. So is a caller-supplied systemPrompt (warned above). The
-        // raw accountSelection is replaced by the parsed one from the check
-        // above: only a selection on a `claude` lane gets this far (ambient,
-        // omitted, or named on a fresh spawn), and it is forwarded as typed.
-        // A caller-supplied externalOwner is dropped: only the authenticated
-        // transport binding may set it, never the request body.
-        const {
-          parentSessionId: _rawParentSessionId,
-          externalOwner: _rawExternalOwner,
-          parentLevel: _rawParentLevel,
-          resumePolicy: _rawResumePolicy,
-          roleDefinition: _callerRoleDefinition,
-          systemPrompt: _callerSystemPrompt,
-          accountSelection: _rawAccountSelection,
-          // Only the route reader can supply facts for a spawn.
-          routeFacts: _callerRouteFacts,
-          routingSource: _callerRoutingSource,
-          // Host-internal ledger key: a caller must not re-key its usage rows.
-          usageWorkspaceRoot: _rawUsageWorkspaceRoot,
-          ...requestFields
-        } = request;
-
-        const enrichedRequest = {
-          ...requestFields,
-          task: deliveredTask,
-          ...(routeFacts && { routeFacts, routingSource: routeFacts.source }),
-          ...(accountSelection && { accountSelection }),
-          ...(workingDirectory && { workingDirectory }),
-          ...(activeSessionId && { parentSessionId: activeSessionId }),
-          ...(getAuthenticatedExternalOwner() && { externalOwner: getAuthenticatedExternalOwner() }),
-          ...(parentLevel && { parentLevel }),
-          ...(roleDefinition && { roleDefinition }),
-          ...(projectGuidance && { projectGuidance }),
-          ...(pluginPaths && pluginPaths.length > 0 && { pluginPaths }),
-        };
-        if (timing)
-          timing.namespaceResolutionMs = Math.round(
-            performance.now() - resolutionStartedAt,
+        // The registry's spawn options have no effort field: a Ptah CLI lane
+        // runs at its provider's default. Said once, rather than dropped
+        // without notice (PR1-M1).
+        if (request.effort !== undefined) {
+          logger.warn(
+            'ptah.agent.spawn: Ptah CLI lanes do not take "effort"; it is ignored for this lane.',
+            { ptahCliId: request.ptahCliId, effort: request.effort },
           );
+        }
+
+        // The registry builds AND starts the handle, so the blocked-model check
+        // (R9.5) and the resume gate (R9.1) run here, before it does
+        // (TASK_2026_614, E.4 and B-m2). On `fresh` the lane gets the handoff
+        // task and no resume id; the record keeps the caller's message.
+        const prepared = await agentProcessManager.prepareSdkHandleSpawn({
+          cli: 'ptah-cli',
+          task: request.task,
+          model,
+          resumeSessionId: request.resumeSessionId,
+        });
+
+        // ONE id, minted once, before the handle exists (TASK_2026_402).
+        // `spawnFromSdkHandle` would otherwise mint it AFTER the handle — and
+        // therefore after the MCP URL baked into that handle — so the URL could
+        // never name the record. Reserving here and passing the same value to
+        // both is what lets the child's `/agent/{id}` segment be true.
+        const agentId =
+          admission?.agentId ?? agentProcessManager.reserveAgentId();
+
+        // A Ptah CLI lane's task string goes to the SDK verbatim and never
+        // passes through `buildTaskPrompt`, so the completion contract is
+        // rendered here from the SAME function the rival-CLI adapters use
+        // (TASK_2026_515), with the messaging block included here.
+        const ptahCliTask =
+          `${prepared.task}${deliveryText ? `\n\n${deliveryText}` : ''}\n\n` +
+          renderLaneCompletionContract({
+            effectivePermission:
+              parentLevel === 'plan' || request.permission === 'plan'
+                ? 'plan'
+                : undefined,
+            taskFolder: request.taskFolder,
+            deliverables: request.deliverables,
+            canUsePtahMcp: registry.hasMcpPort?.() === true,
+            includeMessaging: !prepared.resumeSessionId,
+          });
+
+        const laneToolGate = agentProcessManager.laneToolGateFor(agentId);
+        markDispatch();
+        const result = await registry.spawnAgent(
+          request.ptahCliId,
+          pi ? prepared.task : ptahCliTask,
+          {
+            workingDirectory,
+            resumeSessionId: prepared.resumeSessionId,
+            ...(prepared.checkResumeOwner
+              ? { checkResumeOwner: prepared.checkResumeOwner }
+              : {}),
+            ...(admission
+              ? {
+                  checkSpawnActive: () =>
+                    agentProcessManager.assertSpawnActive(admission),
+                }
+              : {}),
+            parentSessionId: activeSessionId,
+            modelTier: request.modelTier,
+            model,
+            agentId,
+            laneToolGate,
+            role: roleDefinition,
+            permission: request.permission,
+            network: request.network,
+            parentLevel,
+            deliverables: request.deliverables,
+            ...(request.phase ? { phase: request.phase } : {}),
+          },
+        );
+        if ('status' in result) {
+          throw new Error(
+            `Ptah CLI agent spawn failed: ${result.message}. ` +
+              'Use ptah_agent_list to see available agents.',
+          );
+        }
+
+        const spawnResult = await agentProcessManager.spawnFromSdkHandle(
+          result.handle,
+          {
+            // The RECORD keeps the task the caller gave, not the prompt the
+            // lane was handed: the tile, the persisted session reference and
+            // the completion signal's headline all read this field, and the
+            // appended contract is plumbing rather than the task.
+            task: request.task,
+            taskKind: request.taskKind,
+            routingSource: routeFacts?.source,
+            ...(model && { model }),
+            ...(routeFacts ? { routeFacts } : {}),
+            spawnEffort: {
+              requested: request.effort ?? null,
+              sent: null,
+              source: request.effort === undefined ? 'none' : 'request',
+              provenance: 'unknown',
+              disposition:
+                request.effort === undefined
+                  ? 'none-requested'
+                  : 'fallback-allowlist',
+            },
+            cli: 'ptah-cli',
+            workingDirectory,
+            taskFolder: request.taskFolder,
+            deliverables: request.deliverables,
+            parentSessionId: activeSessionId,
+            externalOwner: getAuthenticatedExternalOwner(),
+            ptahCliName: result.agentName,
+            ptahCliId: request.ptahCliId,
+            potentialCapabilities: result.potentialCapabilities,
+            effectivePolicy: result.effectivePolicy,
+            requestedPolicy: {
+              permission: request.permission,
+              network: request.network,
+            },
+            ...(request.phase
+              ? { toolProfileApplied: result.toolProfileApplied }
+              : {}),
+            mcpPort: registry.getMcpPort?.(),
+            // A registry that cannot say its port cannot say MCP was expected.
+            expectsMcp: registry.getMcpPort !== undefined,
+            timeout: request.timeout,
+            resumeSessionId: prepared.resumeSessionId,
+            ...(prepared.resumeDecision
+              ? { resumeDecision: prepared.resumeDecision }
+              : {}),
+            ...(prepared.originalTask !== undefined
+              ? { originalTask: prepared.originalTask }
+              : {}),
+            agentId,
+            ...(unrestrictedByChild ? { unrestrictedByChild: true } : {}),
+            ...(admission ? { admission } : {}),
+            ...(request.phase ? { phase: request.phase } : {}),
+            ...(roleDefinition
+              ? {
+                  roleStamp: {
+                    role: roleDefinition.name,
+                    ...PTAH_CLI_ROLE_DELIVERY,
+                  },
+                }
+              : {}),
+          },
+        );
+        result.setAgentId(spawnResult.agentId);
+
         return {
-          ...formatSpawnResult(await (admission
-            ? (force === undefined
-                ? agentProcessManager.executeSpawn(admission, enrichedRequest)
-                : agentProcessManager.executeSpawn(admission, enrichedRequest, force))
-            : (force === undefined
-                ? agentProcessManager.spawn(enrichedRequest)
-                : agentProcessManager.spawn(enrichedRequest, force)))),
+          ...formatSpawnResult(spawnResult),
           ...(resolvedSkills.length && { skillDelivery: 'inline' as const }),
         };
-      } catch (error: unknown) {
-        if (admission) agentProcessManager.failSpawn(admission, error);
-        throw error;
-      } finally {
-        if (timing && timing.namespaceResolutionMs === null) {
-          timing.namespaceResolutionMs = Math.round(
-            performance.now() - resolutionStartedAt,
+      }
+      if (request.cli) {
+        const disabledClis = getDisabledClis?.() ?? [];
+        if (disabledClis.includes(request.cli)) {
+          throw new Error(
+            `CLI agent '${request.cli}' is disabled. ` +
+              'Enable it in Settings > Providers > CLI Agents or use a different CLI. ' +
+              'Use ptah_agent_list to see available agents.',
           );
         }
       }
-    };
+
+      // System-CLI lanes get the capped project guidance only. The full
+      // generated system prompt is never fetched for them: `buildTaskPrompt`
+      // preferred it over the guidance, which bypassed the guidance cap on
+      // every lane (TASK_2026_597, R3.4).
+      const guidanceStartedAt = getProjectGuidance ? performance.now() : null;
+      const guidanceStep = measureNamespaceStep(
+        timing,
+        'guidanceMs',
+        guidanceStartedAt,
+        getProjectGuidance?.() ?? Promise.resolve(undefined),
+      );
+      // Marked after the guidance call returns its promise, so synchronous
+      // guidance work is not counted as plugin-path time.
+      const pluginPathsStartedAt = getPluginPaths ? performance.now() : null;
+      const [projectGuidance, pluginPaths] = await Promise.all([
+        guidanceStep,
+        measureNamespaceStep(
+          timing,
+          'pluginPathsMs',
+          pluginPathsStartedAt,
+          getPluginPaths?.() ?? Promise.resolve(undefined),
+        ),
+      ]);
+      const workingDirectory =
+        pi?.card?.folder ?? request.workingDirectory ?? getWorkspaceRoot();
+
+      // Drop the raw parentSessionId before spreading: `...request` would
+      // otherwise carry an unusable '' straight through, since the conditional
+      // spread below only overwrites when a resolved id exists. A
+      // caller-supplied roleDefinition is dropped too: only the resolver may
+      // produce one. So is a caller-supplied systemPrompt (warned above). The
+      // raw accountSelection is replaced by the parsed one from the check
+      // above: only a selection on a `claude` lane gets this far (ambient,
+      // omitted, or named on a fresh spawn), and it is forwarded as typed.
+      // A caller-supplied externalOwner is dropped: only the authenticated
+      // transport binding may set it, never the request body.
+      const {
+        parentSessionId: _rawParentSessionId,
+        externalOwner: _rawExternalOwner,
+        parentLevel: _rawParentLevel,
+        limitedByChild: _rawLimitedByChild,
+        unrestrictedByChild: _rawUnrestrictedByChild,
+        resumePolicy: _rawResumePolicy,
+        roleDefinition: _callerRoleDefinition,
+        systemPrompt: _callerSystemPrompt,
+        accountSelection: _rawAccountSelection,
+        // Only the route reader can supply facts for a spawn.
+        routeFacts: _callerRouteFacts,
+        routingSource: _callerRoutingSource,
+        // Host-internal ledger key: a caller must not re-key its usage rows.
+        usageWorkspaceRoot: _rawUsageWorkspaceRoot,
+        // Never persist or forward pinReason or routingContext into process creation.
+        pinReason: _callerPinReason,
+        routingContext: _callerRoutingContext,
+        resume_session_id: _callerResumeSessionId,
+        force: _callerForce,
+        ...requestFields
+      } = request;
+
+      const enrichedRequest = {
+        ...requestFields,
+        task: deliveredTask,
+        ...(routeFacts && { routeFacts, routingSource: routeFacts.source }),
+        ...(accountSelection && { accountSelection }),
+        ...(workingDirectory && { workingDirectory }),
+        ...(activeSessionId && { parentSessionId: activeSessionId }),
+        ...(getAuthenticatedExternalOwner() && {
+          externalOwner: getAuthenticatedExternalOwner(),
+        }),
+        ...(parentLevel && { parentLevel }),
+        ...(limitedByChild && { limitedByChild: true }),
+        ...(unrestrictedByChild && { unrestrictedByChild: true }),
+        ...(roleDefinition && { roleDefinition }),
+        ...(projectGuidance && { projectGuidance }),
+        ...(pluginPaths && pluginPaths.length > 0 && { pluginPaths }),
+      };
+      if (timing)
+        timing.namespaceResolutionMs = Math.round(
+          performance.now() - resolutionStartedAt,
+        );
+      markDispatch();
+      return {
+        ...formatSpawnResult(
+          await (admission
+            ? force === undefined
+              ? agentProcessManager.executeSpawn(admission, enrichedRequest)
+              : agentProcessManager.executeSpawn(
+                  admission,
+                  enrichedRequest,
+                  force,
+                )
+            : force === undefined
+              ? agentProcessManager.spawn(enrichedRequest)
+              : agentProcessManager.spawn(enrichedRequest, force)),
+        ),
+        ...(resolvedSkills.length && { skillDelivery: 'inline' as const }),
+      };
+    } catch (error: unknown) {
+      if (admission) agentProcessManager.failSpawn(admission, error);
+      throw error;
+    } finally {
+      if (timing && timing.namespaceResolutionMs === null) {
+        timing.namespaceResolutionMs = Math.round(
+          performance.now() - resolutionStartedAt,
+        );
+      }
+    }
+  };
 
   const namespace: AgentNamespace = {
     resolveCallerParentId,
+    isLimitedChildCaller: (sessionId?: string) => {
+      const rawSessionId = isMcpRequestInFlight()
+        ? getCallerSessionId()?.trim() || undefined
+        : sessionId?.trim() || undefined;
+      return readCallerLimit(rawSessionId).limitedByChild;
+    },
     hasConfiguredSpawnLane: async (ptahCliId, signal) => {
       const registry = getPtahCliRegistry?.();
       if (!registry || signal.aborted) return undefined;
-      const configured = (await registry.listAgents()).find((agent) => agent.id === ptahCliId);
+      const configured = (await registry.listAgents()).find(
+        (agent) => agent.id === ptahCliId,
+      );
       if (signal.aborted) return undefined;
-      return configured ? (configured.enabled && configured.hasApiKey ? true : undefined) : false;
+      return configured
+        ? configured.enabled && configured.hasApiKey
+          ? true
+          : undefined
+        : false;
     },
     spawnLimitModel: (request) => {
       const cli = request.ptahCliId ? 'ptah-cli' : request.cli;
       return cli && resolveModel
-        ? resolveModel(cli, request.model, request.modelTier, trustedContextFacts(request))
+        ? resolveModel(
+            cli,
+            request.model,
+            request.modelTier,
+            trustedContextFacts(request),
+          )
         : request.model;
     },
     resumeRecord: async (sessionId: string, cli?: SpawnAgentRequest['cli']) =>
       agentProcessManager.resumeRecord(sessionId, cli),
-    spawn: (request, force?: boolean) => executeNamespaceSpawn(request, undefined, force),
+    spawn: (request, force?: boolean) =>
+      executeNamespaceSpawn(request, undefined, force),
     beginSpawn: (request) => {
+      AgentSpawnEnvironment.rejectPiAuthorityFields(request);
       const {
         accountSelection: _accountSelection,
         externalOwner: _rawExternalOwner,
@@ -967,16 +1456,34 @@ export function buildAgentNamespace(
       } = request;
       const rawSessionId = isMcpRequestInFlight()
         ? getCallerSessionId()?.trim() || undefined
-        : request.parentSessionId?.trim() || undefined;
+        : request.parentSessionId?.trim() ||
+          AgentSpawnEnvironment.piCall?.ownerId;
       return agentProcessManager.beginSpawn({
         ...safeRequest,
         cli: request.ptahCliId ? 'ptah-cli' : request.cli,
-        workingDirectory: request.workingDirectory ?? getWorkspaceRoot(),
-        parentSessionId: rawSessionId ? resolveCallerParentId(rawSessionId) : undefined,
-        ...(getAuthenticatedExternalOwner() && { externalOwner: getAuthenticatedExternalOwner() }),
+        workingDirectory:
+          request.workingDirectory ??
+          (request.resumeSessionId && AgentSpawnEnvironment.piCall
+            ? AgentSpawnEnvironment.piCall.card?.folder
+            : getWorkspaceRoot()),
+        parentSessionId: rawSessionId
+          ? resolveCallerParentId(rawSessionId)
+          : undefined,
+        ...(getAuthenticatedExternalOwner() && {
+          externalOwner: getAuthenticatedExternalOwner(),
+        }),
       });
     },
-    executeSpawn: (ticket, request, force?: boolean) => executeNamespaceSpawn(request, ticket, force),
+    executeSpawn: async (ticket, request, force?: boolean) => {
+      try {
+        return AgentSpawnEnvironment.withSpawnAdmission(ticket, () =>
+          executeNamespaceSpawn(request, ticket, force),
+        );
+      } catch (error) {
+        agentProcessManager.failSpawn(ticket, error);
+        throw error;
+      }
+    },
     markSpawnReplied: (ticket) => agentProcessManager.markSpawnReplied(ticket),
     failSpawn: (ticket, error) => agentProcessManager.failSpawn(ticket, error),
 
@@ -1003,6 +1510,16 @@ export function buildAgentNamespace(
     ) => {
       if (!AgentId.validate(agentId))
         throw new AgentMessageError('not_found', 'Agent not found.');
+      if (AgentSpawnEnvironment.piCall) {
+        // Durable envelope retries cannot carry the gate's per-instruction lease.
+        return agentProcessManager.sendToAgent(
+          agentId,
+          message,
+          delivery,
+          undefined,
+          allowPartialTurnLoss,
+        );
+      }
       const coordinator = deps.getMessageCoordinator?.();
       if (coordinator) {
         const caller = mcpMessageSender();
@@ -1045,6 +1562,10 @@ export function buildAgentNamespace(
     messageStatus: async (agentId, messageId) => {
       if (!AgentId.validate(agentId))
         throw new AgentMessageError('not_found', 'Agent not found.');
+      if (AgentSpawnEnvironment.piCall) {
+        agentProcessManager.getStatus(agentId);
+        return agentProcessManager.getAgentMessageStatus(agentId, messageId);
+      }
       const coordinator = deps.getMessageCoordinator?.();
       const viewer = mcpStatusViewer();
       if (viewer === null)
@@ -1065,6 +1586,20 @@ export function buildAgentNamespace(
     control: async (agentId, messageId, action, confirmDuplicateRisk) => {
       if (!AgentId.validate(agentId))
         throw new AgentMessageError('not_found', 'Agent not found.');
+      if (AgentSpawnEnvironment.piCall) {
+        // Pi messages have no envelope, so the coordinator does not know them.
+        // getStatus refuses a lane of another chat.
+        agentProcessManager.getStatus(agentId);
+        if (
+          action !== 'cancel' ||
+          !agentProcessManager.cancelPendingAgentMessage(agentId, messageId)
+        )
+          throw new AgentMessageError(
+            'not_found',
+            'The message is not pending, so it cannot be cancelled.',
+          );
+        return agentProcessManager.getAgentMessageStatus(agentId, messageId);
+      }
       const coordinator = deps.getMessageCoordinator?.();
       if (!coordinator) {
         throw new Error(
@@ -1187,11 +1722,8 @@ export function buildAgentNamespace(
       if (!getLaneLimits) return undefined;
       // The evidence keys are this namespace's own; the lookup never sees
       // them, so a call without them reaches it exactly as before.
-      const {
-        includeLocalEvidence,
-        recentWindowMs,
-        ...lookupOptions
-      } = options ?? {};
+      const { includeLocalEvidence, recentWindowMs, ...lookupOptions } =
+        options ?? {};
       const results = await lookupLaneLimits(
         getLaneLimits,
         rows,
@@ -1277,6 +1809,20 @@ export function buildAgentNamespace(
     // The `ptah_lane_usage` report as an object (TASK_2026_2405, U12): the
     // same parse, match, lookup and render as the MCP tool.
     usage: (args) => runLaneUsage(args, namespace),
+  };
+  commonSpawnMethods.add(namespace.spawn);
+  commonSpawnMethods.add(namespace.executeSpawn);
+  // A limited child sees, and so ranks and routes, only the lanes that it may start.
+  const listAllLanes = namespace.list;
+  namespace.list = async () => {
+    const rows = await listAllLanes();
+    const rawSessionId = isMcpRequestInFlight()
+      ? getCallerSessionId()?.trim() || undefined
+      : undefined;
+    if (!readCallerLimit(rawSessionId).limitedByChild) return rows;
+    return rows.filter(
+      (row) => limitedChildLaneRefusal(row.cli, true) === undefined,
+    );
   };
   return namespace;
 }

@@ -34,14 +34,22 @@ export const EXPECTED_ABSENT_CAPABILITIES = [
   // Secondary per-root git watchers (`git:watchRoots`) need the desktop
   // watcher pool and a renderer to lease them (TASK_2026_855).
   'gitRootWatch',
+  'piSettings',
   // Remote machines (`machines:*`) are driven from the desktop app, whose
   // main process owns the SSH transport and pairing tokens (TASK_2026_858).
   // Disabling this capability excludes the entire shared machine RPC group.
   'remoteMachines',
+  // desktop-only remote browser host
+  'remoteAccess',
   // Guided CLI install and sign-in (`agent:installCli`, `agent:openCliSignIn`,
   // TASK_2026_2421) open a terminal window and stream installer output to a
   // renderer; only the desktop app binds the runner and the launcher.
   'cliSetup',
+  // Real browser profiles (`browserProfile:*`) need the desktop settings
+  // screen to confirm rights and to answer approval prompts.
+  'browserProfiles',
+  // The GitHub setup (`github:*`) serves the Project step of the desktop app.
+  'githubSetup',
 ] as const;
 
 /**

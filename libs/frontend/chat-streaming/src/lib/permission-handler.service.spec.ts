@@ -34,20 +34,24 @@ interface TabManagerSignalsMock {
   activeTabMessages: ReturnType<typeof signal<unknown[]>>;
   activeTabStreamingState: ReturnType<typeof signal<StreamingState | null>>;
   tabs: ReturnType<
-    typeof signal<{
-      id: string;
-      claudeSessionId?: string | null;
-      messages?: { streamingState?: ExecutionNode }[];
-      streamingState?: StreamingState;
-    }[]>
+    typeof signal<
+      {
+        id: string;
+        claudeSessionId?: string | null;
+        messages?: { streamingState?: ExecutionNode }[];
+        streamingState?: StreamingState;
+      }[]
+    >
   >;
   backgroundTabs: ReturnType<
-    typeof signal<{
-      id: string;
-      claudeSessionId?: string | null;
-      messages?: { streamingState?: ExecutionNode }[];
-      streamingState?: StreamingState;
-    }[]>
+    typeof signal<
+      {
+        id: string;
+        claudeSessionId?: string | null;
+        messages?: { streamingState?: ExecutionNode }[];
+        streamingState?: StreamingState;
+      }[]
+    >
   >;
 }
 
@@ -109,20 +113,22 @@ describe('PermissionHandlerService', () => {
       activeTabId: signal<string | null>('tab-1'),
       activeTabMessages: signal<unknown[]>([]),
       activeTabStreamingState: signal<StreamingState | null>(null),
-      tabs: signal<{
-        id: string;
-        claudeSessionId?: string | null;
-        messages?: { streamingState?: ExecutionNode }[];
-        streamingState?: StreamingState;
-      }[]>([
-        { id: 'tab-1' },
-      ]),
-      backgroundTabs: signal<{
-        id: string;
-        claudeSessionId?: string | null;
-        messages?: { streamingState?: ExecutionNode }[];
-        streamingState?: StreamingState;
-      }[]>([]),
+      tabs: signal<
+        {
+          id: string;
+          claudeSessionId?: string | null;
+          messages?: { streamingState?: ExecutionNode }[];
+          streamingState?: StreamingState;
+        }[]
+      >([{ id: 'tab-1' }]),
+      backgroundTabs: signal<
+        {
+          id: string;
+          claudeSessionId?: string | null;
+          messages?: { streamingState?: ExecutionNode }[];
+          streamingState?: StreamingState;
+        }[]
+      >([]),
     };
     vscodePostMessage = jest.fn();
     emitTabClosed = () => undefined;
@@ -143,14 +149,20 @@ describe('PermissionHandlerService', () => {
       ) => {
         emitTabClosed = (tabId, kind = 'close', sessionId = null) =>
           listener({ tabId, sessionId, kind });
-        return () => { emitTabClosed = () => undefined; };
+        return () => {
+          emitTabClosed = () => undefined;
+        };
       },
       findTabsBySessionId: (sessionId: string) =>
         tabSignals.tabs().filter((t) => t.claudeSessionId === sessionId),
       findBackgroundTabsBySessionId: (sessionId: string) =>
-        tabSignals.backgroundTabs().filter((t) => t.claudeSessionId === sessionId),
+        tabSignals
+          .backgroundTabs()
+          .filter((t) => t.claudeSessionId === sessionId),
       findTabByIdAcrossWorkspaces: (id: string) => {
-        const tab = [...tabSignals.tabs(), ...tabSignals.backgroundTabs()].find((t) => t.id === id);
+        const tab = [...tabSignals.tabs(), ...tabSignals.backgroundTabs()].find(
+          (t) => t.id === id,
+        );
         return tab ? { tab, workspacePath: '/ws' } : null;
       },
     } as unknown as TabManagerService;
@@ -216,6 +228,19 @@ describe('PermissionHandlerService', () => {
   });
 
   describe('handlePermissionResponse', () => {
+    it('refuses a stored rule that the host does not offer', () => {
+      service.handlePermissionRequest(
+        makePermissionRequest({ id: 'no-rule', canAlwaysAllow: false }),
+      );
+      expect(
+        service.handlePermissionResponse({
+          id: 'no-rule',
+          decision: 'always_allow',
+        }),
+      ).toBe(false);
+      expect(service.permissionRequests()).toHaveLength(1);
+    });
+
     it('answers a parser-produced request with Claude decisions', () => {
       const wire = {
         id: '550e8400-e29b-41d4-a716-446655440000',
@@ -238,28 +263,49 @@ describe('PermissionHandlerService', () => {
         if (!request) throw new Error('parser rejected the permission payload');
         expect(request).not.toHaveProperty('allowedDecisions');
         service.handlePermissionRequest(request);
-        expect(service.handlePermissionResponse({ id: request.id, ...answer }, 'tab-1')).toBe(true);
+        expect(
+          service.handlePermissionResponse(
+            { id: request.id, ...answer },
+            'tab-1',
+          ),
+        ).toBe(true);
         posted.push({ id: request.id, ...answer });
       }
       expect(vscodePostMessage.mock.calls.map((call) => call[0])).toEqual(
-        posted.map((response) => ({ type: MESSAGE_TYPES.SDK_PERMISSION_RESPONSE, response })),
+        posted.map((response) => ({
+          type: MESSAGE_TYPES.SDK_PERMISSION_RESPONSE,
+          response,
+        })),
       );
       expect(service.permissionRequests()).toEqual([]);
-      expect(service.consumeHardDenyToolUseIds('tab-1').has(UNKNOWN_AGENT_TOOL_CALL_ID)).toBe(true);
+      expect(
+        service
+          .consumeHardDenyToolUseIds('tab-1')
+          .has(UNKNOWN_AGENT_TOOL_CALL_ID),
+      ).toBe(true);
     });
 
-    it.each(['allow', 'deny'] as const)('posts the same SDK response for a tab-less decision: %s', decision => {
-      service.handlePermissionRequest(makePermissionRequest({ tabId: undefined, sessionId: undefined }));
-      expect(service.handlePermissionResponse({ id: 'req-1', decision })).toBe(true);
-      expect(vscodePostMessage).toHaveBeenCalledWith({
-        type: MESSAGE_TYPES.SDK_PERMISSION_RESPONSE,
-        response: { id: 'req-1', decision },
-      });
-      expect(service.permissionRequests()).toEqual([]);
-    });
+    it.each(['allow', 'deny'] as const)(
+      'posts the same SDK response for a tab-less decision: %s',
+      (decision) => {
+        service.handlePermissionRequest(
+          makePermissionRequest({ tabId: undefined, sessionId: undefined }),
+        );
+        expect(
+          service.handlePermissionResponse({ id: 'req-1', decision }),
+        ).toBe(true);
+        expect(vscodePostMessage).toHaveBeenCalledWith({
+          type: MESSAGE_TYPES.SDK_PERMISSION_RESPONSE,
+          response: { id: 'req-1', decision },
+        });
+        expect(service.permissionRequests()).toEqual([]);
+      },
+    );
 
     it('returns false for a request that is no longer pending', () => {
-      expect(service.handlePermissionResponse({ id: 'missing', decision: 'allow' })).toBe(false);
+      expect(
+        service.handlePermissionResponse({ id: 'missing', decision: 'allow' }),
+      ).toBe(false);
       expect(vscodePostMessage).not.toHaveBeenCalled();
     });
     it('removes the request and posts SDK_PERMISSION_RESPONSE', () => {
@@ -600,11 +646,67 @@ describe('PermissionHandlerService', () => {
       expect(service.unmatchedPermissions()).toEqual([req]);
     });
 
+    it('shows the approval that starts an agent, which its tile does not show', () => {
+      const state = emptyStreamingState();
+      state.toolCallMap.set('agent-call', ['start']);
+      const start = { eventType: 'tool_start', isTaskTool: true };
+      state.events.set('start', start as never);
+      tabSignals.tabs.set([
+        { id: 'tab-1', claudeSessionId: 'sess-1', streamingState: state },
+      ]);
+      tabSignals.activeTabStreamingState.set(state);
+      const request = makePermissionRequest({
+        toolName: 'ordinary',
+        toolUseId: 'agent-call',
+      });
+      service.handlePermissionRequest(request);
+      service.attachPromptTargets(request.id, ['tab-1']);
+
+      expect(service.unmatchedPermissions()).toEqual([request]);
+      expect(service.unmatchedPermissionsForTab('tab-1')).toEqual([request]);
+    });
+
+    it('shows it when the streamed input turns a tool call into an agent', () => {
+      const state = emptyStreamingState();
+      for (const id of ['parent', 'child']) {
+        state.toolCallMap.set(id, [id]);
+        state.events.set(id, {
+          eventType: 'tool_start',
+          toolCallId: id,
+          toolName: 'mcp__custom__run',
+        } as never);
+      }
+      const show = (next: StreamingState) => {
+        tabSignals.tabs.set([
+          { id: 'tab-1', claudeSessionId: 'sess-1', streamingState: next },
+        ]);
+        tabSignals.activeTabStreamingState.set(next);
+      };
+      show(state);
+      const [parent] = ['parent', 'child'].map((toolUseId) => {
+        const request = makePermissionRequest({ id: toolUseId, toolUseId });
+        service.handlePermissionRequest(request);
+        service.attachPromptTargets(request.id, ['tab-1']);
+        return request;
+      });
+      expect(service.unmatchedPermissions()).toEqual([]);
+
+      state.toolInputAccumulators.set('parent-input', '{"subagent_type":"x"');
+      show({ ...state });
+      expect(service.unmatchedPermissions()).toEqual([parent]);
+      expect(service.unmatchedPermissionsForTab('tab-1')).toEqual([parent]);
+    });
+
     it('projects an inactive pane from its own tool tree and verified targets', () => {
       const paneState = emptyStreamingState();
       tabSignals.tabs.set([
         { id: 'tab-1', claudeSessionId: 'sess-active' },
-        { id: 'tab-2', claudeSessionId: 'sess-2', messages: [], streamingState: paneState },
+        {
+          id: 'tab-2',
+          claudeSessionId: 'sess-2',
+          messages: [],
+          streamingState: paneState,
+        },
       ]);
       const request = makePermissionRequest({
         id: 'pane-approval',
@@ -622,9 +724,11 @@ describe('PermissionHandlerService', () => {
 
       const withInlineTool = emptyStreamingState();
       withInlineTool.toolCallMap.set('pane-tool', []);
-      tabSignals.tabs.update((tabs) => tabs.map((tab) =>
-        tab.id === 'tab-2' ? { ...tab, streamingState: withInlineTool } : tab,
-      ));
+      tabSignals.tabs.update((tabs) =>
+        tabs.map((tab) =>
+          tab.id === 'tab-2' ? { ...tab, streamingState: withInlineTool } : tab,
+        ),
+      );
       expect(service.unmatchedPermissionsForTab('tab-2')).toEqual([request]);
       expect(service.getPermissionForTool('pane-tool')).toBeNull();
 
@@ -640,8 +744,15 @@ describe('PermissionHandlerService', () => {
       const messagesRead = jest.fn(() => []);
       const pane = { id: 'tab-2', claudeSessionId: 'sess-2' };
       Object.defineProperty(pane, 'messages', { get: messagesRead });
-      tabSignals.tabs.set([{ id: 'tab-1', claudeSessionId: 'sess-active' }, pane]);
-      const withTool = makePermissionRequest({ id: 'inactive', tabId: 'tab-2', toolUseId: 'tool-x' });
+      tabSignals.tabs.set([
+        { id: 'tab-1', claudeSessionId: 'sess-active' },
+        pane,
+      ]);
+      const withTool = makePermissionRequest({
+        id: 'inactive',
+        tabId: 'tab-2',
+        toolUseId: 'tool-x',
+      });
       service.handlePermissionRequest(withTool);
       service.attachPromptTargets(withTool.id, ['tab-2']);
 
@@ -651,7 +762,11 @@ describe('PermissionHandlerService', () => {
 
       // Active pane whose approvals carry no tool id: nothing to match.
       service.cancelPrompt(withTool.id, null);
-      const noToolId = makePermissionRequest({ id: 'connector', tabId: 'tab-2', toolUseId: undefined });
+      const noToolId = makePermissionRequest({
+        id: 'connector',
+        tabId: 'tab-2',
+        toolUseId: undefined,
+      });
       service.handlePermissionRequest(noToolId);
       service.attachPromptTargets(noToolId.id, ['tab-2']);
       tabSignals.activeTabId.set('tab-2');
@@ -660,7 +775,9 @@ describe('PermissionHandlerService', () => {
     });
 
     it('keeps a tab in another workspace eligible for fallback approval', () => {
-      tabSignals.backgroundTabs.set([{ id: 'tab-background', claudeSessionId: 'sess-background' }]);
+      tabSignals.backgroundTabs.set([
+        { id: 'tab-background', claudeSessionId: 'sess-background' },
+      ]);
       const request = makePermissionRequest({
         id: 'background-approval',
         tabId: 'tab-background',
@@ -671,7 +788,9 @@ describe('PermissionHandlerService', () => {
       service.attachPromptTargets(request.id, ['tab-background']);
 
       expect(service.hasSurfaceTargets(request.id)).toBe(false);
-      tabSignals.tabs.set([{ id: 'tab-background', claudeSessionId: 'sess-background' }]);
+      tabSignals.tabs.set([
+        { id: 'tab-background', claudeSessionId: 'sess-background' },
+      ]);
       tabSignals.activeTabId.set('tab-background');
       expect(service.unmatchedPermissions()).toEqual([request]);
     });
@@ -689,15 +808,24 @@ describe('PermissionHandlerService', () => {
     });
 
     it('keeps an ownerless prompt off an unrelated active tab', () => {
-      const req = makePermissionRequest({ sessionId: undefined, tabId: undefined, toolUseId: undefined });
+      const req = makePermissionRequest({
+        sessionId: undefined,
+        tabId: undefined,
+        toolUseId: undefined,
+      });
       service.handlePermissionRequest(req);
       expect(service.unmatchedPermissions()).toEqual([]);
       expect(service.getPermissionByToolId('tool-1')).toBeUndefined();
     });
 
     it('does not show a stale tab binding after its session changes', () => {
-      tabSignals.tabs.set([{ id: 'tab-1', claudeSessionId: 'session-current' }]);
-      const req = makePermissionRequest({ tabId: 'tab-1', sessionId: 'session-old' });
+      tabSignals.tabs.set([
+        { id: 'tab-1', claudeSessionId: 'session-current' },
+      ]);
+      const req = makePermissionRequest({
+        tabId: 'tab-1',
+        sessionId: 'session-old',
+      });
       service.handlePermissionRequest(req);
       expect(service.getPermissionByToolId('tool-1')).toBeUndefined();
     });
@@ -778,7 +906,10 @@ describe('PermissionHandlerService', () => {
           { id: 'tab-1', claudeSessionId: kind === 'reset' ? null : 'sess-1' },
           { id: 'tab-2', claudeSessionId: 'sess-1' },
         ]);
-        const request = makePermissionRequest({ id: 'same-session', tabId: 'tab-1' });
+        const request = makePermissionRequest({
+          id: 'same-session',
+          tabId: 'tab-1',
+        });
         service.handlePermissionRequest(request);
         service.attachPromptTargets(request.id, ['tab-1']);
 
@@ -792,8 +923,13 @@ describe('PermissionHandlerService', () => {
 
     it('retargets the prompt to a tab showing the session in a background workspace', () => {
       tabSignals.tabs.set([{ id: 'tab-1', claudeSessionId: 'sess-1' }]);
-      tabSignals.backgroundTabs.set([{ id: 'tab-bg', claudeSessionId: 'sess-1' }]);
-      const request = makePermissionRequest({ id: 'bg-session', tabId: 'tab-1' });
+      tabSignals.backgroundTabs.set([
+        { id: 'tab-bg', claudeSessionId: 'sess-1' },
+      ]);
+      const request = makePermissionRequest({
+        id: 'bg-session',
+        tabId: 'tab-1',
+      });
       service.handlePermissionRequest(request);
       service.attachPromptTargets(request.id, ['tab-1']);
 
@@ -820,15 +956,26 @@ describe('PermissionHandlerService', () => {
       // The closed tab is gone from the tab set by the time the survivor answers.
       tabSignals.tabs.set([{ id: 'tab-2', claudeSessionId: 'sess-1' }]);
 
-      expect(service.handlePermissionResponse({ id: request.id, decision: 'deny' }, 'tab-2')).toBe(true);
+      expect(
+        service.handlePermissionResponse(
+          { id: request.id, decision: 'deny' },
+          'tab-2',
+        ),
+      ).toBe(true);
 
       expect(service.consumeHardDenyToolUseIds('sess-1').size).toBe(1);
       expect(service.consumeHardDenyToolUseIds('tab-1').size).toBe(0);
     });
 
     it('closes the prompt on the backend when a force-close drops its only target', () => {
-      const request = makePermissionRequest({ id: 'transferred', tabId: 'tab-1' });
-      const shared = makePermissionRequest({ id: 'shared-transfer', tabId: 'tab-1' });
+      const request = makePermissionRequest({
+        id: 'transferred',
+        tabId: 'tab-1',
+      });
+      const shared = makePermissionRequest({
+        id: 'shared-transfer',
+        tabId: 'tab-1',
+      });
       service.handlePermissionRequest(request);
       service.handlePermissionRequest(shared);
       service.attachPromptTargets(request.id, ['tab-1']);
@@ -857,7 +1004,19 @@ describe('PermissionHandlerService', () => {
     it('handleQuestionResponse removes the request and posts ASK_USER_QUESTION_RESPONSE', () => {
       service.handleQuestionRequest(makeQuestionRequest({ id: 'q-1' }));
       const notifications = TestBed.inject(NotificationService);
-      notifications.upsert({ key: 'question:q-1', generation: 1, kind: 'question', source: 'host', workspacePath: '', workspaceName: '', severity: 'warning', title: 'Question', actions: [], actionable: true, soundEligible: false });
+      notifications.upsert({
+        key: 'question:q-1',
+        generation: 1,
+        kind: 'question',
+        source: 'host',
+        workspacePath: '',
+        workspaceName: '',
+        severity: 'warning',
+        title: 'Question',
+        actions: [],
+        actionable: true,
+        soundEligible: false,
+      });
       service.handleQuestionResponse({
         id: 'q-1',
         answers: { a: 'yes' },
@@ -963,7 +1122,11 @@ describe('PermissionHandlerService', () => {
   describe('TASK_2026_106 Phase 6a — fan-out target tracking', () => {
     describe('attachPromptTargets', () => {
       it('keeps a tab open for a pending approval before and after routing', () => {
-        const request = makePermissionRequest({ id: 'pending-popout', tabId: 'tab-1', sessionId: 'sess-1' });
+        const request = makePermissionRequest({
+          id: 'pending-popout',
+          tabId: 'tab-1',
+          sessionId: 'sess-1',
+        });
         service.handlePermissionRequest(request);
         expect(service.hasPendingPromptForTab('tab-1', 'sess-1')).toBe(true);
 
@@ -973,7 +1136,11 @@ describe('PermissionHandlerService', () => {
       });
 
       it('keeps a tab open for a pending question', () => {
-        const request = makeQuestionRequest({ id: 'pending-question', tabId: 'tab-1', sessionId: 'sess-1' });
+        const request = makeQuestionRequest({
+          id: 'pending-question',
+          tabId: 'tab-1',
+          sessionId: 'sess-1',
+        });
         service.handleQuestionRequest(request);
         service.attachQuestionTargets(request.id, ['tab-1']);
         expect(service.hasPendingPromptForTab('tab-1', 'sess-1')).toBe(true);
@@ -1212,7 +1379,19 @@ describe('PermissionHandlerService', () => {
     it('Q10: cancelQuestion removes the question from the queue AND drops its targets', () => {
       service.handleQuestionRequest(makeQuestionRequest({ id: 'q-cancel' }));
       const notifications = TestBed.inject(NotificationService);
-      notifications.upsert({ key: 'question:q-cancel', generation: 1, kind: 'question', source: 'host', workspacePath: '', workspaceName: '', severity: 'warning', title: 'Question', actions: [], actionable: true, soundEligible: false });
+      notifications.upsert({
+        key: 'question:q-cancel',
+        generation: 1,
+        kind: 'question',
+        source: 'host',
+        workspacePath: '',
+        workspaceName: '',
+        severity: 'warning',
+        title: 'Question',
+        actions: [],
+        actionable: true,
+        soundEligible: false,
+      });
       service.attachQuestionTargets('q-cancel', ['tab-A', 'tab-B']);
 
       service.cancelQuestion('q-cancel', 'tab-A');
@@ -1223,9 +1402,23 @@ describe('PermissionHandlerService', () => {
     });
 
     it('clears needsYou when cleaning up a question session', () => {
-      service.handleQuestionRequest(makeQuestionRequest({ id: 'q-cleanup', sessionId: 'session-cleanup' }));
+      service.handleQuestionRequest(
+        makeQuestionRequest({ id: 'q-cleanup', sessionId: 'session-cleanup' }),
+      );
       const notifications = TestBed.inject(NotificationService);
-      notifications.upsert({ key: 'question:q-cleanup', generation: 1, kind: 'question', source: 'host', workspacePath: '', workspaceName: '', severity: 'warning', title: 'Question', actions: [], actionable: true, soundEligible: false });
+      notifications.upsert({
+        key: 'question:q-cleanup',
+        generation: 1,
+        kind: 'question',
+        source: 'host',
+        workspacePath: '',
+        workspaceName: '',
+        severity: 'warning',
+        title: 'Question',
+        actions: [],
+        actionable: true,
+        soundEligible: false,
+      });
       service.cleanupSession('session-cleanup');
       expect(service.questionRequests()).toEqual([]);
       expect(notifications.needsYou()).toEqual([]);
@@ -1321,19 +1514,41 @@ describe('PermissionHandlerService', () => {
 
   describe('response delivery failure', () => {
     it('keeps a permission pending when the transport throws', () => {
-      service.handlePermissionRequest(makePermissionRequest({ id: 'retry-permission' }));
-      vscodePostMessage.mockImplementationOnce(() => { throw new Error('transport'); });
-      expect(() => service.handlePermissionResponse({ id: 'retry-permission', decision: 'allow' }, 'tab-1')).toThrow('transport');
-      expect(service.permissionRequests().map(request => request.id)).toContain('retry-permission');
-      service.handlePermissionResponse({ id: 'retry-permission', decision: 'allow' }, 'tab-1');
+      service.handlePermissionRequest(
+        makePermissionRequest({ id: 'retry-permission' }),
+      );
+      vscodePostMessage.mockImplementationOnce(() => {
+        throw new Error('transport');
+      });
+      expect(() =>
+        service.handlePermissionResponse(
+          { id: 'retry-permission', decision: 'allow' },
+          'tab-1',
+        ),
+      ).toThrow('transport');
+      expect(
+        service.permissionRequests().map((request) => request.id),
+      ).toContain('retry-permission');
+      service.handlePermissionResponse(
+        { id: 'retry-permission', decision: 'allow' },
+        'tab-1',
+      );
       expect(service.permissionRequests()).toHaveLength(0);
     });
 
     it('keeps a question pending when the transport throws', () => {
-      service.handleQuestionRequest(makeQuestionRequest({ id: 'retry-question' }));
-      vscodePostMessage.mockImplementationOnce(() => { throw new Error('transport'); });
-      expect(() => service.handleQuestionResponse({ id: 'retry-question', answers: {} })).toThrow('transport');
-      expect(service.questionRequests().map(request => request.id)).toContain('retry-question');
+      service.handleQuestionRequest(
+        makeQuestionRequest({ id: 'retry-question' }),
+      );
+      vscodePostMessage.mockImplementationOnce(() => {
+        throw new Error('transport');
+      });
+      expect(() =>
+        service.handleQuestionResponse({ id: 'retry-question', answers: {} }),
+      ).toThrow('transport');
+      expect(service.questionRequests().map((request) => request.id)).toContain(
+        'retry-question',
+      );
     });
   });
 });

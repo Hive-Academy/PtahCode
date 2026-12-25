@@ -1,3 +1,4 @@
+import { GITHUB_SETUP_TOKENS } from '../di/github-setup-composition';
 import type { DependencyContainer } from 'tsyringe';
 import type { BrowserWindow } from 'electron';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
@@ -14,7 +15,11 @@ import type {
   Logger,
 } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS, setPtahMcpPort } from '@ptah-extension/agent-sdk';
-import type { SessionLifecycleManager } from '@ptah-extension/agent-sdk';
+import type {
+  SdkAdapterEvents,
+  SessionLifecycleManager,
+} from '@ptah-extension/agent-sdk';
+import type { IAgentAdapter } from '@ptah-extension/shared';
 import {
   LANE_OUTCOME_TOKENS,
   type LaneOutcomesDisposer,
@@ -41,13 +46,23 @@ import type { DependencyGraphService } from '@ptah-extension/workspace-intellige
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
+  type AgentMessageEnvelopeStore,
   type ISessionSpawner,
 } from '@ptah-extension/cli-agent-runtime';
 
 import type { BootCoordinator, BootRefs } from './boot-coordinator';
+import {
+  REMOTE_ACCESS_SERVICE,
+  type RemoteAccessService,
+} from '@ptah-extension/remote-access';
 import { MachinesService } from '@ptah-extension/remote-machines';
 import { createHeavyServicesBooter } from './boot-heavy-services';
 import { bootStep } from './boot-trace';
+import {
+  RemoteUploadRetention,
+  type RetentionSources,
+} from '../remote-access/remote-upload-retention';
+import { issueBenchMcpCredentials } from './bench-mcp-credentials';
 
 /**
  * How much heap the embedder warmup may ADD to the Electron MAIN process.
@@ -390,9 +405,41 @@ export async function wireRuntimePreWindow(
   // Before the surface: `agent:installCli` must never start an installer that
   // the quit path cannot reach.
   captureCliInstallRunner(container, coordinator, rpcLogger);
+  captureGithubSetup(container, coordinator, rpcLogger);
   registerRpcSurface(
     container,
     createElectronRpcHostProfile(container, rpcLogger),
+  );
+  const remoteAccess = container.resolve<RemoteAccessService>(
+    REMOTE_ACCESS_SERVICE,
+  );
+  refs.remoteAccess = remoteAccess;
+  // Built here, not inside the REMOTE_ACCESS_SERVICE factory: at factory time
+  // (bootstrap's `wireRemoteAccess`) WEBVIEW_MANAGER is not registered yet and
+  // the native chat core has not finished, so resolving the broadcaster or the
+  // agent adapter there would throw / block later registration. By here both
+  // are ready.
+  const retentionSources: RetentionSources = {
+    broadcaster: container.resolve<RetentionSources['broadcaster']>(
+      CHAT_TOKENS.STREAM_BROADCASTER,
+    ),
+    adapter: container.resolve<IAgentAdapter>(TOKENS.AGENT_ADAPTER),
+    sdkAdapterEvents: container.resolve<SdkAdapterEvents>(
+      SDK_TOKENS.SDK_ADAPTER_EVENTS,
+    ),
+    envelopes: container.resolve<AgentMessageEnvelopeStore>(
+      CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_ENVELOPE_STORE,
+    ),
+    lanes: container.resolve<RetentionSources['lanes']>(
+      CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_COORDINATOR,
+    ),
+    ptahCliSessions: container.resolve<RetentionSources['ptahCliSessions']>(
+      CHAT_TOKENS.PTAH_CLI,
+    ),
+  };
+  refs.remoteUploadRetention = new RemoteUploadRetention(
+    retentionSources,
+    remoteAccess.uploadClaims,
   );
   void reconnectRemoteMachines(container, coordinator, rpcLogger);
   bootStep('RPC surface registered');
@@ -479,6 +526,11 @@ export async function wireRuntimePreWindow(
         setPtahMcpPort(port ?? 0);
       },
     });
+    // Bench-only, and a no-op in every normal run: the benchmark launches this
+    // app as a separate process and reads its log, so the caller tokens its
+    // client needs can only come from here. Guarded on an isolated temp home,
+    // see `bench-mcp-credentials.ts`.
+    await issueBenchMcpCredentials({ container, logger });
     bootStep('MCP server started');
   } catch (bringUpError: unknown) {
     console.warn(
@@ -578,6 +630,11 @@ export async function wireRuntimePreWindow(
   });
 
   const postWindow = async (): Promise<void> => {
+    if (!coordinator.abortSignal.aborted) {
+      void remoteAccess
+        .start()
+        .catch(() => rpcLogger.warn('[remote-access] startup failed'));
+    }
     // Started, NOT awaited, and beside the heavy boot rather than ahead of it.
     // It waits on `CliDetectionService`, which probes every installed CLI in
     // turn — 13 s measured on Windows `.CMD` shims — and awaiting it held the
@@ -652,7 +709,9 @@ export function captureShutdownHandles(
     coordinator.refs.sdkAdapter = container.isRegistered(
       SDK_TOKENS.SDK_AGENT_ADAPTER,
     )
-      ? container.resolve<NonNullable<BootRefs['sdkAdapter']>>(SDK_TOKENS.SDK_AGENT_ADAPTER)
+      ? container.resolve<NonNullable<BootRefs['sdkAdapter']>>(
+          SDK_TOKENS.SDK_AGENT_ADAPTER,
+        )
       : null;
   } catch (error: unknown) {
     // degradation-audit: reported - shutdown can continue without an adapter.
@@ -830,6 +889,22 @@ export function captureShutdownHandles(
     coordinator.refs.workspaceWatcher = null;
   }
 
+  // Phase 2 registers the compiler provider as a value. A stub may lack disposal.
+  try {
+    const token = PLATFORM_TOKENS.DIAGNOSTICS_PROVIDER;
+    const provider = container.isRegistered(token)
+      ? container.resolve<BootRefs['diagnosticsProvider']>(token)
+      : null;
+    coordinator.refs.diagnosticsProvider =
+      typeof provider?.dispose === 'function' ? provider : null;
+  } catch (error) {
+    logger.warn(
+      '[Ptah Electron] Diagnostics provider resolve failed (non-fatal)',
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    coordinator.refs.diagnosticsProvider = null;
+  }
+
   // Phase 2 already built the parser (its registration resolves it), so this
   // returns that singleton; `will-quit` then stops the tree-sitter worker it
   // owns without ever constructing a parser mid-teardown.
@@ -915,6 +990,27 @@ export async function runEmbedderWarmup(
     console.warn(
       '[Ptah Electron] Embedder warmup failed (non-fatal):',
       err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
+export function captureGithubSetup(
+  container: DependencyContainer,
+  coordinator: BootCoordinator,
+  logger: Pick<Logger, 'warn'>,
+): void {
+  try {
+    coordinator.refs.githubSetup = container.isRegistered(
+      GITHUB_SETUP_TOKENS.GITHUB_SETUP_SERVICE,
+    )
+      ? container.resolve<NonNullable<BootRefs['githubSetup']>>(
+          GITHUB_SETUP_TOKENS.GITHUB_SETUP_SERVICE,
+        )
+      : null;
+  } catch {
+    coordinator.refs.githubSetup = null;
+    logger.warn(
+      '[Ptah Electron] GitHub setup eager resolve failed (non-fatal)',
     );
   }
 }

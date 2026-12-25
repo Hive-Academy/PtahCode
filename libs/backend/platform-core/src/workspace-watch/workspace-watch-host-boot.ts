@@ -14,6 +14,7 @@
 import { readdir } from 'node:fs/promises';
 
 import { readEventStormBreakerOptionsFromEnv } from '../utils/event-storm-breaker';
+import type { WatchBudgetSnapshot } from '../utils/inotify-watch-budget';
 import type { WorkspaceWatchListDirectory } from './created-directory-reconciler';
 import {
   WorkspaceWatchHostCore,
@@ -81,6 +82,12 @@ export interface WorkspaceWatchHostBootOptions {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** Normally `workspaceWatchListDirectoryFor(process.platform)`. */
   readonly listDirectory?: WorkspaceWatchListDirectory;
+  /**
+   * Normally `readInotifyWatchBudget` (TASK_2026_2502 F4). Left out, the host
+   * posts no `watch-budget` notice: the probe reads `/proc`, so a test opts in
+   * rather than out.
+   */
+  readonly readWatchBudget?: () => WatchBudgetSnapshot | null;
 }
 
 /**
@@ -113,6 +120,7 @@ export function bootWorkspaceWatchHost(
     post: options.post,
     stormBreakerOptions: readEventStormBreakerOptionsFromEnv(options.env),
     listDirectory: options.listDirectory,
+    readWatchBudget: options.readWatchBudget,
   });
   core.start();
   return core;

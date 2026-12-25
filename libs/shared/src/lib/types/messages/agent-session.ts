@@ -6,7 +6,12 @@ import type { EffortLevel } from '../ai-provider.types';
  * the parent call, `model` is a valid answer of the decision model, `ranking`
  * is the deterministic rule, and `default` is the host default.
  */
-export const CHILD_SETTING_SOURCES = ['pin', 'model', 'ranking', 'default'] as const;
+export const CHILD_SETTING_SOURCES = [
+  'pin',
+  'model',
+  'ranking',
+  'default',
+] as const;
 export type ChildSettingSource = (typeof CHILD_SETTING_SOURCES)[number];
 
 /**
@@ -52,14 +57,19 @@ const startupIdentity = {
   childSessionId: z.string().uuid(),
   workspaceRoot: z.string().min(1),
 };
-const rollback = z.array(z.object({
-  step: z.string(),
-  ok: z.boolean(),
-  detail: z.string().optional(),
-  phase: z.string().optional(),
-  status: z.enum(['done', 'failed', 'skipped']).optional(),
-  resource: z.string().optional(),
-})).readonly().optional();
+const rollback = z
+  .array(
+    z.object({
+      step: z.string(),
+      ok: z.boolean(),
+      detail: z.string().optional(),
+      phase: z.string().optional(),
+      status: z.enum(['done', 'failed', 'skipped']).optional(),
+      resource: z.string().optional(),
+    }),
+  )
+  .readonly()
+  .optional();
 
 const startupRow = z.object({
   ...startupIdentity,
@@ -67,13 +77,31 @@ const startupRow = z.object({
   branch: z.string(),
   startedAt: z.string(),
   state: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('queued'), reason: z.enum(['memory', 'slot']), detail: z.string() }),
-    z.object({ kind: z.literal('provisioning'), stage: z.enum(['routing', 'checkout', 'provider']) }),
-    z.object({ kind: z.literal('failed'), detail: z.string(), refusal: z.string(), rollback }),
+    z.object({
+      kind: z.literal('queued'),
+      reason: z.enum(['memory', 'slot']),
+      detail: z.string(),
+    }),
+    z.object({
+      kind: z.literal('provisioning'),
+      stage: z.enum(['routing', 'checkout', 'provider']),
+    }),
+    z.object({
+      kind: z.literal('failed'),
+      detail: z.string(),
+      refusal: z.string(),
+      rollback,
+    }),
     z.object({
       kind: z.literal('reconciliation-required'),
       detail: z.string(),
-      worktree: z.object({ branch: z.string(), worktreePath: z.string(), baseSha: z.string() }).optional(),
+      worktree: z
+        .object({
+          branch: z.string(),
+          worktreePath: z.string(),
+          baseSha: z.string(),
+        })
+        .optional(),
       rollback,
     }),
   ]),
@@ -91,7 +119,9 @@ export const agentSessionStartupUpdateSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('removed'), ...startupIdentity }),
 ]);
 
-export type AgentSessionStartupUpdate = z.infer<typeof agentSessionStartupUpdateSchema>;
+export type AgentSessionStartupUpdate = z.infer<
+  typeof agentSessionStartupUpdateSchema
+>;
 
 /**
  * Why the renderer kept a finished child's tab open when asked to close it
@@ -110,18 +140,25 @@ export const CHILD_TAB_CLOSE_SKIP_REASONS = [
   'close-rejected',
   'close-error',
   'invalid-request',
+  'safe-to-close',
 ] as const;
 
 export type ChildTabCloseSkipReason =
   (typeof CHILD_TAB_CLOSE_SKIP_REASONS)[number];
 
 /** One tab of an `agentSession:closeTabs` request. */
-export interface AgentSessionCloseTabTarget {
-  /** The child's tab id (its child session id). */
-  readonly tabId: string;
-  /** The child's SDK session id, when known; a tab bound to another id is kept. */
-  readonly sessionId: string | null;
-}
+export type AgentSessionCloseTabTarget =
+  | {
+      /** Probe only. Older renderers reject this shape because sessionId is absent. */
+      readonly checkSessionId: string | null;
+      readonly tabId: string;
+    }
+  | {
+      /** The child's tab id (its child session id). */
+      readonly tabId: string;
+      /** The child's SDK session id, when known; a tab bound to another id is kept. */
+      readonly sessionId: string | null;
+    };
 
 /**
  * Backend → Frontend: close the renderer tabs of finished child sessions that

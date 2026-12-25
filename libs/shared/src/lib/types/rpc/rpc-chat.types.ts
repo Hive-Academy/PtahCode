@@ -11,6 +11,7 @@ import type {
   EffortLevel,
   McpToolProfile,
   ChatSessionRole,
+  ChatQuestionCards,
 } from '../ai-provider.types';
 import type { FlatStreamEventUnion } from '../execution';
 import type { AskUserQuestionRequest } from '../permission.types';
@@ -79,7 +80,14 @@ export interface InlineImageAttachment {
   mediaType: string;
 }
 
-export interface ChatStartParams {
+export interface ChatPromptProvenance {
+  /** Generated actions leave the session's last authored submission unchanged. */
+  readonly origin?: 'generated';
+  /** User input before formatting. Empty when the authored fragment is unavailable. */
+  readonly authoredText?: string;
+}
+
+export interface ChatStartParams extends ChatPromptProvenance {
   /** Initial prompt to send (optional) */
   prompt?: string;
   /**
@@ -95,6 +103,12 @@ export interface ChatStartParams {
   /** Ptah CLI agent instance ID (routes to Ptah CLI agent adapter) */
   ptahCliId?: string;
   /**
+   * UUID v4 of the start's first prompt. When present, the turn that consumes
+   * it reports the id as `consumedClientMessageId` on its terminal
+   * `turn_state`. Absent keeps today's behaviour.
+   */
+  readonly clientMessageId?: string;
+  /**
    * When `true`, this session drives an in-surface workflow (setup wizard /
    * harness builder) rather than the standard chat surface. Threaded through
    * streaming payloads so the consuming surface can route events to its own UI.
@@ -104,6 +118,12 @@ export interface ChatStartParams {
   mcpToolProfile?: McpToolProfile;
   /** Session role. Absent means an ordinary chat session. */
   sessionRole?: ChatSessionRole;
+  /**
+   * `page`: the project page shows this session's questions, so the host
+   * removes the `AskUserQuestion` tool. `cards`: keep the question cards, even
+   * if the session stored `page`. Absent uses the stored mode, else the cards.
+   */
+  questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
   /** Additional options */
@@ -175,9 +195,18 @@ export interface ChatStartResult {
    * tools, so the role is prompt-only and the UI must show a warning.
    */
   sessionRoleEnforced?: boolean;
+  /** The request finished without starting a turn (for example `/clear`). */
+  settled?: boolean;
+  /**
+   * `success: false` only: the turn was refused before the SDK session ever
+   * started, so no attachment this call carried was used. Read by the remote
+   * gateway (`dispatchOutcome`) to return claimed files/images to pending
+   * instead of the normal post-dispatch release (P2 round 7).
+   */
+  attachmentsNeverAdmitted?: true;
 }
 
-export interface ChatContinueParams {
+export interface ChatContinueParams extends ChatPromptProvenance {
   /** Opaque client id of the prompt bubble. */
   readonly clientMessageId?: string;
   /** Per-tab persona for an inactive SDK resume; ignored by an active turn. */
@@ -221,6 +250,8 @@ export interface ChatContinueParams {
    * that differs from the role of the live session restarts it (Hands-on).
    */
   sessionRole?: ChatSessionRole;
+  /** Same contract as `ChatStartParams.questionCards`; re-sent each turn so a resumed session keeps it. */
+  questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
   /** Account route for this turn; same contract as `ChatStartParams.accountSelection`. */
@@ -253,6 +284,11 @@ export interface ChatContinueResult {
   sessionId?: SessionId;
   /** The request finished before this RPC replied; do not re-arm the renderer. */
   settled?: boolean;
+  /**
+   * A retry of an already accepted follow-up: this call dispatched nothing,
+   * and the original admission keeps its own lifecycle.
+   */
+  readonly deduplicated?: true;
   error?: string;
   /** Structured error code for recoverable failures (e.g. 'AUTH_REQUIRED'). */
   errorCode?: RpcUserErrorCode;
@@ -275,6 +311,8 @@ export interface ChatContinueResult {
    * idle send. Absent otherwise.
    */
   readonly sessionRolePending?: boolean;
+  /** Same contract as `ChatStartResult.attachmentsNeverAdmitted`. */
+  attachmentsNeverAdmitted?: true;
 }
 
 /** Parameters for chat:queued-list RPC method (TASK_2026_884). */
@@ -455,6 +493,18 @@ export type ChatCancelQueuedStartResult =
   | { readonly kind: 'already-advanced' }
   | { readonly kind: 'unavailable' };
 
+/** Remove a failed child session start from the startup list. */
+export interface ChatDismissFailedStartParams {
+  workspaceRoot: string;
+  childSessionId: string;
+}
+
+export type ChatDismissFailedStartResult =
+  | { readonly kind: 'dismissed' }
+  /** The start is not failed, or a completion or succession still needs it. */
+  | { readonly kind: 'not-dismissable' }
+  | { readonly kind: 'unavailable' };
+
 /** Parameters for chat:pending-questions RPC method */
 export interface ChatPendingQuestionsParams {
   /** Session whose still-unanswered AskUserQuestion requests to list */
@@ -501,6 +551,8 @@ export interface ChatResumeParams {
   activate?: boolean;
   /** Session role for an activating resume; same contract as `ChatContinueParams.sessionRole`. Applies only with activate: true. */
   sessionRole?: ChatSessionRole;
+  /** Same contract as `ChatStartParams.questionCards`. Applies only with activate: true. */
+  questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
   /**

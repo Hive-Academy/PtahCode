@@ -37,7 +37,12 @@ function failureCause(
   outcome: LaneHealthOutcome,
   fastFailureMs: number,
 ): LaneHealthCause | undefined {
-  if (outcome.failureClass === 'crash') return 'crash';
+  if (
+    outcome.failureClass === 'crash' ||
+    outcome.failureClass === 'infrastructure'
+  ) {
+    return 'crash';
+  }
   if (outcome.failureClass === 'auth') return 'auth';
   if (outcome.failureClass !== null) return undefined;
   if (outcome.verdict !== 'failed' && outcome.verdict !== 'no-deliverable') {

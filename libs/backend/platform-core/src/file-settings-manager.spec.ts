@@ -154,6 +154,29 @@ describe('PtahFileSettingsManager', () => {
     expect(changed).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the Pi model selection whole after a reload', () => {
+    const selection = {
+      sourceId: 'unsloth-local',
+      connectionId: 'studio',
+      model: 'fixture',
+    };
+    writeSettingsFile(
+      JSON.stringify({ 'provider.ptah-pi.selection': selection }),
+    );
+    expect(
+      new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS).get(
+        'provider.ptah-pi.selection',
+      ),
+    ).toEqual(selection);
+
+    // The store writes settings.json in the nested form.
+    writeSettingsFile(
+      JSON.stringify({ provider: { 'ptah-pi': { selection } } }),
+    );
+    const nested = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+    expect(nested.get('provider.ptah-pi.selection')).toEqual(selection);
+  });
+
   it('counts a laneRotation write as a routing configuration change', async () => {
     const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
     expect(mgr.get('agentOrchestration.laneRotation')).toBe(true);
@@ -277,7 +300,10 @@ describe('PtahFileSettingsManager', () => {
     it('loads a file that still holds the removed laneRepeatCallStopAt key without rejecting it (TASK_2026_2423)', () => {
       writeSettingsFile(
         JSON.stringify({
-          agentOrchestration: { laneRepeatCallStopAt: 5, codexWebSearch: false },
+          agentOrchestration: {
+            laneRepeatCallStopAt: 5,
+            codexWebSearch: false,
+          },
         }),
       );
       const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
@@ -403,6 +429,52 @@ describe('PtahFileSettingsManager', () => {
       ]);
     });
 
+    it('invalidates routing and reloads benchmark sources as one registry', async () => {
+      const key = 'agentOrchestration.benchmarkSources';
+      const registry = {
+        version: 1,
+        sources: [
+          { id: 'ptah', kind: 'packaged', enabled: false, weight: 1 },
+          {
+            id: 'team',
+            kind: 'local',
+            enabled: true,
+            weight: 3,
+            document: {
+              schemaVersion: 1,
+              name: 'Team',
+              rows: [
+                {
+                  board: 'bench',
+                  revision: '1',
+                  reference: 'https://example.org/board',
+                  row: 'a',
+                  licenseId: 'MIT',
+                  asOf: '2024-01-01',
+                  fetchedAt: '2024-02-01',
+                  modelId: 'gpt-6.2-astra',
+                  effort: 'high',
+                  taskKind: 'implement',
+                  rank: 1,
+                  population: 2,
+                  tags: ['backend'],
+                },
+              ],
+            },
+          },
+        ],
+      };
+      const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      const generation = writer.getRoutingConfigurationGeneration();
+      await writer.set(key, registry);
+      expect(writer.getRoutingConfigurationGeneration()).toBe(generation + 1);
+
+      const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(reader.get(key)).toEqual(registry);
+      expect(reader.get(`${key}.version`)).toBeUndefined();
+      expect(reader.get(`${key}.sources`)).toBeUndefined();
+    });
+
     it('reloads saved CLI lane defaults as one map', async () => {
       const defaults = {
         codex: { permission: 'plan', network: 'deny' },
@@ -413,7 +485,9 @@ describe('PtahFileSettingsManager', () => {
       await writer.set('agentOrchestration.cliLaneDefaults', defaults);
 
       const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      expect(reader.get('agentOrchestration.cliLaneDefaults')).toEqual(defaults);
+      expect(reader.get('agentOrchestration.cliLaneDefaults')).toEqual(
+        defaults,
+      );
     });
 
     // TASK_2026_646_136a. The decision-model selection is an object. Without
@@ -472,22 +546,32 @@ describe('PtahFileSettingsManager', () => {
     });
 
     it('loads current settings alongside a retired Copilot permission toggle', () => {
-      writeSettingsFile(JSON.stringify({
-        agentOrchestration: { copilotAutoApprove: true, hostRouting: false },
-      }));
+      writeSettingsFile(
+        JSON.stringify({
+          agentOrchestration: { copilotAutoApprove: true, hostRouting: false },
+        }),
+      );
       const manager = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
       expect(manager.get('agentOrchestration.hostRouting')).toBe(false);
-      expect(Object.hasOwn(FILE_BASED_SETTINGS_DEFAULTS, 'agentOrchestration.copilotAutoApprove')).toBe(false);
+      expect(
+        Object.hasOwn(
+          FILE_BASED_SETTINGS_DEFAULTS,
+          'agentOrchestration.copilotAutoApprove',
+        ),
+      ).toBe(false);
     });
 
     it('persists spawn routing policy changes and advances the routing generation', async () => {
       const key = 'agentOrchestration.spawnRoutingPolicy';
       const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      for (const policy of ['off', 'enforce']) {
+      expect(writer.get(key)).toBe('enforce');
+      for (const policy of ['off', 'advise', 'enforce']) {
         const generation = writer.getRoutingConfigurationGeneration();
         await writer.set(key, policy);
         expect(writer.getRoutingConfigurationGeneration()).toBe(generation + 1);
-        const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+        const reader = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+        );
         expect(reader.get(key)).toBe(policy);
       }
     });
@@ -498,9 +582,7 @@ describe('PtahFileSettingsManager', () => {
       await writer.set('provider.openrouter.modelTier.opus', null);
 
       const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      expect(reader.get<boolean>('agentOrchestration.hostRouting')).toBe(
-        false,
-      );
+      expect(reader.get<boolean>('agentOrchestration.hostRouting')).toBe(false);
       expect(
         reader.get<string | null>('provider.openrouter.modelTier.opus'),
       ).toBeNull();
@@ -1306,7 +1388,9 @@ describe('PtahFileSettingsManager', () => {
       await expect(mgr.setMany(entries)).resolves.toEqual(entries);
 
       expect(mgr.getMany(Object.keys(entries))).toEqual(entries);
-      const restarted = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      const restarted = new PtahFileSettingsManager(
+        FILE_BASED_SETTINGS_DEFAULTS,
+      );
       expect(restarted.getMany(Object.keys(entries))).toEqual(entries);
       expect(providerWatcher).toHaveBeenCalledWith(entries['setup.provider']);
       expect(modelWatcher).toHaveBeenCalledWith(entries['setup.model']);
@@ -1593,15 +1677,17 @@ describe('PtahFileSettingsManager', () => {
 
       try {
         const batchWrite = mgr.setMany(pair);
-        const failedWrite = expect(mgr.set('authMethod', 'apiKey')).rejects.toThrow(
-          SettingsPersistError,
-        );
+        const failedWrite = expect(
+          mgr.set('authMethod', 'apiKey'),
+        ).rejects.toThrow(SettingsPersistError);
         expect(mgr.get('authMethod')).toBe('apiKey');
         await expect(batchWrite).resolves.toEqual(pair);
         await failedWrite;
         expect(mgr.get('authMethod')).toBe('claudeCli');
 
-        const restarted = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+        const restarted = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+        );
         expect(restarted.getMany(Object.keys(pair))).toEqual(pair);
         expect(restarted.get('authMethod')).toBe('claudeCli');
       } finally {
@@ -1617,7 +1703,9 @@ describe('PtahFileSettingsManager', () => {
 
         if (singleFails) {
           const realRename =
-            jest.requireActual<typeof import('fs/promises')>('fs/promises').rename;
+            jest.requireActual<typeof import('fs/promises')>(
+              'fs/promises',
+            ).rename;
           renameOverride = async (from, to) => {
             await realRename(from, to);
             renameOverride = async () => {
@@ -1637,10 +1725,14 @@ describe('PtahFileSettingsManager', () => {
 
         await expect(batchWrite).resolves.toEqual({ authMethod: 'thirdParty' });
         await singleSettles;
-        expect(observed).toEqual(singleFails ? ['apiKey'] : ['apiKey', 'apiKey']);
+        expect(observed).toEqual(
+          singleFails ? ['apiKey'] : ['apiKey', 'apiKey'],
+        );
         const expected = singleFails ? 'thirdParty' : 'apiKey';
         expect(mgr.get('authMethod')).toBe(expected);
-        expect(new PtahFileSettingsManager({}).get('authMethod')).toBe(expected);
+        expect(new PtahFileSettingsManager({}).get('authMethod')).toBe(
+          expected,
+        );
       },
     );
 
@@ -1662,7 +1754,9 @@ describe('PtahFileSettingsManager', () => {
         { published: 'apiKey', visible: 'claudeCli' },
         { published: 'claudeCli', visible: 'claudeCli' },
       ]);
-      expect(new PtahFileSettingsManager({}).get('authMethod')).toBe('claudeCli');
+      expect(new PtahFileSettingsManager({}).get('authMethod')).toBe(
+        'claudeCli',
+      );
     });
 
     it('ignores a self-write echo while a later optimistic set is queued', async () => {

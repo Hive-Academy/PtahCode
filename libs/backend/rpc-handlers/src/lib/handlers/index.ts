@@ -9,13 +9,23 @@
  * Tier 2 handlers: Refactored to use platform abstractions.
  */
 export { AgentRpcHandlers } from './agent-rpc.handlers';
-export { AgentMessageRpcHandlers } from './agent-message-rpc.handlers';
+export {
+  AgentMessageRpcHandlers,
+  isValidSendMessageParams,
+  SEND_MESSAGE_IDEMPOTENCY_KEY_MAX_CHARS,
+} from './agent-message-rpc.handlers';
 export { AgentOutcomeRpcHandlers } from './agent-outcome-rpc.handlers';
 export { CapabilityMatrixRpcHandlers } from './capability-matrix-rpc.handlers';
 export { RoutingEvidenceRpcHandlers } from './routing-evidence-rpc.handlers';
 export { DecisionModelCatalogRpcHandlers } from './decision-model-catalog-rpc.handlers';
 export { LanePlanLimitsRpcHandlers } from './lane-plan-limits-rpc.handlers';
 export { CliSetupRpcHandlers } from './cli-setup-rpc.handlers';
+export { BrowserProfileRpcHandlers } from './browser-profile-rpc.handlers';
+export { GithubSetupRpcHandlers } from './github-setup-rpc.handlers';
+export {
+  BROWSER_PROFILE_ADMIN_TOKEN,
+  type IBrowserProfileAdmin,
+} from './browser-profile-admin.port';
 export { BootRpcHandlers } from './boot-rpc.handlers';
 export { PeerSessionRpcHandlers } from './peer-session-rpc.handlers';
 export { SurfaceRpcHandlers } from './surface-rpc.handlers';
@@ -64,6 +74,10 @@ export { UsageRpcHandlers } from './usage-rpc.handlers';
 export { MemoryRpcHandlers } from './memory-rpc.handlers';
 export { MemRpcHandlers } from './mem-rpc.handlers';
 export { CorpusRpcHandlers } from './corpus-rpc.handlers';
+export {
+  KnowledgeRpcHandlers,
+  toWireInjectedPayload,
+} from './knowledge-rpc.handlers';
 export { IndexingRpcHandlers } from './indexing-rpc.handlers';
 export { SkillsSynthesisRpcHandlers } from './skills-synthesis-rpc.handlers';
 export { CronRpcHandlers } from './cron-rpc.handlers';

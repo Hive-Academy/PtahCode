@@ -61,6 +61,8 @@ function sources(savedProvider = ''): ConsumerSources {
       model: savedProvider ? pair.model : 'inherit',
       timeoutMs: 120_000,
     }),
+    intern: ready({}),
+    voiceRefiner: ready({}),
   };
 }
 
@@ -80,10 +82,12 @@ function eligibility(
       'setup-tools-off': withHost('setup-tools-off'),
       'memory-curator': withHost('memory-curator'),
       enhancement: withHost('enhancement'),
+      intern: withHost('intern'),
+      'voice-refiner': withHost('voice-refiner'),
     },
     facts: { [providerId]: facts },
     roleCells: BACKGROUND_ROLE_CELLS,
-    inherited: { setup: null, 'memory-curator': null, enhancement: null },
+    inherited: { setup: null, 'memory-curator': null, enhancement: null, intern: null, 'voice-refiner': null },
   };
 }
 
@@ -257,6 +261,8 @@ describe.each(roles)('%s admission agreement', role => {
         'setup-tools-off': { ...data.cells['setup-tools-off'], ...apiData.cells['setup-tools-off'] },
         'memory-curator': { ...data.cells['memory-curator'], ...apiData.cells['memory-curator'] },
         enhancement: { ...data.cells.enhancement, ...apiData.cells.enhancement },
+        intern: { ...data.cells.intern, ...apiData.cells.intern },
+        'voice-refiner': { ...data.cells['voice-refiner'], ...apiData.cells['voice-refiner'] },
       },
     };
 

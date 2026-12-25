@@ -32,6 +32,8 @@ import { SessionControl } from './session-control.service';
 import { NoActivityWatchdog, ProviderTurnEndError } from '../no-activity-watchdog';
 import { SdkAdapterEvents } from '../sdk-adapter-events.service';
 import { SessionRegistry } from './session-registry.service';
+import { UnattendedSessionPolicyRegistry } from '../../permission/unattended-session-policy.registry';
+import { isLimitedChildPolicy } from '../../permission/sdk-permission-mode';
 import { SdkQueryOptionsBuilder } from '../sdk-query-options-builder';
 import type { IModelResolver } from '../../auth-env.port';
 import type { SessionEndCallbackRegistry } from '../session-end-callback-registry';
@@ -608,8 +610,9 @@ describe('SessionControl.interruptCurrentTurn', () => {
       expect(registry.takeStopContext(rec)).toBe(formatExplicitUserStopContext());
 
       registry.markTurnStarted(rec);
-      jest.advanceTimersByTime(180_000);
-      expect(onTimeout).toHaveBeenCalledWith('provider-no-response');
+      // The quiet window and its one grace window (TASK_2026_2574).
+      jest.advanceTimersByTime(2 * 180_000);
+      expect(onTimeout).toHaveBeenCalledWith('provider-no-response', expect.any(Number));
     } finally {
       jest.useRealTimers();
     }
@@ -1723,5 +1726,95 @@ describe('SessionControl.setSessionEffort', () => {
       'down',
     );
     expect(rec.currentEffort).toBe('low');
+  });
+});
+
+describe('SessionControl.setSessionPermissionLevel and a limited child', () => {
+  function build(limitedTab: boolean) {
+    const h = makeHarness();
+    const policies = new UnattendedSessionPolicyRegistry();
+    if (limitedTab) {
+      policies.register(KEY, {
+        bashAllowlist: [],
+        writableRoot: '/tmp/test',
+        denyWindowMs: 0,
+        ownerLabel: 'parent',
+        parentRoutingId: 'parent-tab',
+        childLabel: 'child',
+      });
+    }
+    const control = new SessionControl(
+      h.logger,
+      h.registry,
+      { cleanupPendingPermissions: jest.fn(), getPermissionLevel: jest.fn(() => 'ask') } as unknown as ISdkPermissionHandler,
+      { beginSessionTeardown: jest.fn(), endSessionTeardown: jest.fn(), markAllInterrupted: jest.fn() } as unknown as SubagentRegistryService,
+      { resolve: (m: string) => m } as unknown as IModelResolver,
+      { notifyAll: jest.fn() } as unknown as SessionEndCallbackRegistry,
+      null,
+      null,
+      null,
+      h.events,
+      (tabId, sessionId) =>
+        isLimitedChildPolicy(policies.get(tabId)) ||
+        isLimitedChildPolicy(policies.get(sessionId)),
+    );
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    const setPermissionMode = jest.fn().mockResolvedValue(undefined);
+    rec.query = { setPermissionMode } as never;
+    return { control, rec, setPermissionMode };
+  }
+
+  it('keeps a limited child out of acceptEdits and records auto-edit', async () => {
+    const { control, rec, setPermissionMode } = build(true);
+    await control.setSessionPermissionLevel(KEY_ID, 'auto-edit');
+    expect(setPermissionMode).toHaveBeenCalledWith('default');
+    expect(rec.permissionLevel).toBe('auto-edit');
+  });
+
+  it('keeps a limited child out of acceptEdits for the SDK alias too', async () => {
+    const { control, rec, setPermissionMode } = build(true);
+    await control.setSessionPermissionLevel(KEY_ID, 'acceptEdits');
+    expect(setPermissionMode).toHaveBeenCalledWith('default');
+    expect(rec.permissionLevel).toBe('auto-edit');
+  });
+
+  it('leaves plan of a limited child as plan', async () => {
+    const { control, setPermissionMode } = build(true);
+    await control.setSessionPermissionLevel(KEY_ID, 'plan');
+    expect(setPermissionMode).toHaveBeenCalledWith('plan');
+  });
+
+  it('gives an ordinary session acceptEdits at auto-edit', async () => {
+    const { control, rec, setPermissionMode } = build(false);
+    await control.setSessionPermissionLevel(KEY_ID, 'auto-edit');
+    expect(setPermissionMode).toHaveBeenCalledWith('acceptEdits');
+    expect(rec.permissionLevel).toBe('auto-edit');
+  });
+
+  it.each([
+    ['a failed raise puts the old limit back', 'ask', 'yolo', 'ask'],
+    ['a failed lower keeps the stricter level', 'yolo', 'plan', 'plan'],
+  ] as const)('%s', async (_name, before, target, after) => {
+    const { control, rec, setPermissionMode } = build(true);
+    rec.permissionLevel = before;
+    setPermissionMode.mockRejectedValueOnce(new Error('sdk offline'));
+    await expect(
+      control.setSessionPermissionLevel(KEY_ID, target),
+    ).rejects.toThrow('sdk offline');
+    expect(rec.permissionLevel).toBe(after);
+  });
+
+  it('does not undo a newer change when an older raise fails', async () => {
+    const { control, rec, setPermissionMode } = build(true);
+    rec.permissionLevel = 'auto-edit';
+    let fail: (error: Error) => void = () => undefined;
+    setPermissionMode.mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => (fail = reject)),
+    );
+    const raise = control.setSessionPermissionLevel(KEY_ID, 'yolo');
+    await control.setSessionPermissionLevel(KEY_ID, 'plan');
+    fail(new Error('sdk offline'));
+    await expect(raise).rejects.toThrow('sdk offline');
+    expect(rec.permissionLevel).toBe('plan');
   });
 });

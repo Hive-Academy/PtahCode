@@ -166,6 +166,18 @@
                         data-testid="cancel-session-start"
                       >{{ cancelling ? 'Cancelling…' : 'Cancel' }}</button>
                     }
+                    @if (state.kind === 'failed' && !hasFailedRollback(state.rollback)) {
+                      @let dismissing = agentSessions.startupCancellations().has(row.childSessionId);
+                      <button
+                        type="button"
+                        ptahButton
+                        variant="ghost"
+                        [disabled]="dismissing"
+                        [attr.aria-label]="'Dismiss failed start for ' + row.label"
+                        (click)="onDismissStart(row)"
+                        data-testid="dismiss-session-start"
+                      >{{ dismissing ? 'Dismissing…' : 'Dismiss' }}</button>
+                    }
                   </div>
                 </li>
               }
@@ -185,6 +197,7 @@
           [organizationAvailable]="view.organizationAvailable()"
           [isCurrent]="isCurrent(row.session.id)"
           [isOpenInTab]="isOpenInTab(row.session.id)"
+          [voice]="voiceFor(row.session.id)"
           [workflow]="workflowFor(row.session.id)"
           [editing]="editingSessionId() === row.session.id"
           [editingName]="editingSessionName()"

@@ -9,13 +9,13 @@ import { DecisionCaller } from '../decision-model/decision-caller';
 import { DecisionGuard } from '../decision-model/decision-guard';
 import { DecisionModelConfig } from '../decision-model/decision-model.config';
 import { SystemOneClient, type SystemOneFetch } from '../decision-model/system-one.client';
-import { CAPABILITY_SEED_ASSET } from '../matrix/seed/capability-seed.asset';
+import { CAPABILITY_SEED } from '../matrix/seed/capability-seed.asset';
 import { matchSeedToCatalog } from '../matrix/seed-catalog-match';
-import { parseSeedDocument } from '../matrix/seed-document';
+import { packagedMeasurements } from '../matrix/seed-layer';
 import { recordMetric, SCORING_BASELINES } from './scoring.test-support';
 
 const now = Date.UTC(2026, 10, 29);
-const seed = parseSeedDocument(CAPABILITY_SEED_ASSET, 'packaged', now);
+const seed = packagedMeasurements(now);
 const codex = [
   'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.1-terra',
   'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-6-luna',
@@ -33,31 +33,34 @@ describe('lane routing scores', () => {
   });
 
   it('counts fresh installed families with cited seed profiles', () => {
-    const { freshMatchedFamilies } = matchSeedToCatalog(seed.matrix, catalog, now);
-    const pass = freshMatchedFamilies >= 2 && seed.gaps.some(gap => gap.family === 'kimi-code');
+    const { freshMatchedFamilies } = matchSeedToCatalog(seed, catalog, now);
+    const pass = freshMatchedFamilies >= 2 && CAPABILITY_SEED.gaps.catalog.some(gap => gap.family === 'kimi-code');
     recordMetric({ id: 6, ...SCORING_BASELINES[6], value: freshMatchedFamilies, pass });
     expect(pass).toBe(true);
   });
 
   it('traces compiled values to distinct cited source rows', () => {
-    const rows = CAPABILITY_SEED_ASSET.rows;
-    const distinct = new Set(rows.map(row => JSON.stringify([row.sourceRef, row.sourceRow, row.taskKind])));
+    const rows = CAPABILITY_SEED.priors;
+    const distinct = new Set(rows.map(row => JSON.stringify([row.board, row.revision, row.row])));
+    const traced = new Set<string>();
     let total = 0;
     let cited = 0;
-    for (const profile of seed.matrix.profiles) {
+    for (const profile of seed.profiles) {
       for (const [kind, cell] of Object.entries(profile.cells)) {
         if (cell.kind !== 'value') continue;
         total++;
         if (cell.source === 'seed' && cell.sourceId && cell.licenseId && cell.fetchedAt &&
           cell.asOf && cell.sourceRef && cell.sourceRow && rows.some(row =>
-            row.taskKind === kind && row.sourceRow === cell.sourceRow && row.sourceRef === cell.sourceRef &&
-            row.sourceId === cell.sourceId && row.licenseId === cell.licenseId &&
-            row.fetchedAt === cell.fetchedAt && row.asOf === cell.asOf)) cited++;
+            row.taskKind === kind && row.row === cell.sourceRow && row.reference === cell.sourceRef &&
+            row.board === cell.sourceId && row.licenseId === cell.licenseId &&
+            row.fetchedAt === cell.fetchedAt && row.asOf === cell.asOf)) {
+          cited++;
+          traced.add(cell.sourceRow);
+        }
       }
     }
     const value = total ? 100 * cited / total : 0;
-    const pass = value === 100 && distinct.size === rows.length && !seed.whollyInvalid &&
-      Object.values(seed.rejected).every(count => count === 0);
+    const pass = value === 100 && distinct.size === rows.length && traced.size === rows.length;
     recordMetric({ id: 7, ...SCORING_BASELINES[7], value: value + '%', pass });
     expect(pass).toBe(true);
   });

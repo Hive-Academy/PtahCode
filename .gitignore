@@ -120,6 +120,19 @@ ptah-settings-export.json
 # Session handoff notes are per-session working state, never history.
 .ptah/specs/**/HANDOFF.md
 /HANDOFF.md
+# Raw session transcripts stay local. A transcript carries whatever the session
+# touched: absolute home paths, the encoded project directory name under
+# ~/.claude/projects (-home-<user>-...), account identifiers and workspace
+# contents. It is working evidence, not history, and this repository is public.
+# Commit the summary that cites it, never the transcript itself.
+.ptah/specs/**/evidence/raw/
+.ptah/specs/**/*.jsonl
+.ptah/specs/**/transcript-*.txt
+# Default-deny above is deliberate: any JSONL under a task folder may be a
+# transcript, and guessing by filename is how the first sweep missed one.
+# Benchmark output is the one known exception - generated measurements, no
+# session content - so allow that folder back rather than narrowing the rule.
+!.ptah/specs/**/bench/*.jsonl
 # Screenshots stay local: they are large binary evidence, not history.
 .ptah/specs/**/*.png
 .ptah/specs/**/*.jpg
@@ -224,6 +237,9 @@ tmp-scratch-*
 tools/perf/out/
 
 .ptah/tmp/
+
+# Downloaded pinned Node runtime binaries (fetched pre-pack, never committed)
+apps/ptah-electron/resources/sandbox-runtime/
 
 # Local-only notes and external skill
 .ptah/specs/TASK_2026_AGENT_BUDGET/usage-burn-investigation.md

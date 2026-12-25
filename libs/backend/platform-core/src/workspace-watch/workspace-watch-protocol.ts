@@ -173,6 +173,19 @@ export const WORKSPACE_WATCH_NOTICE_CODES = [
    * can be reconciled or watched; at most one per root per minute.
    */
   'directory-unreadable',
+  /**
+   * What one root costs in inotify watches, and what the process holds of the
+   * kernel's ceiling. Posted after a native subscribe on Linux, when the entry
+   * wired a budget probe (TASK_2026_2502 F4).
+   */
+  'watch-budget',
+  /**
+   * The process passed `WATCH_BUDGET_WARN_FRACTION` of
+   * `fs.inotify.max_user_watches`. Logged at WARN by the adapter: the next
+   * watcher — Ptah's or another program's — may fail with `ENOSPC`. At most one
+   * per crossing.
+   */
+  'watch-budget-high',
 ] as const;
 export type WorkspaceWatchNoticeCode =
   (typeof WORKSPACE_WATCH_NOTICE_CODES)[number];

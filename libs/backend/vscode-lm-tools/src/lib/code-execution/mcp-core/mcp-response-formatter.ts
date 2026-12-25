@@ -1844,6 +1844,13 @@ export function formatAgentList(
   }
 }
 
+export function formatIgnoredPinWarning(result: Pick<SpawnAgentResult, 'routingWarnings'>): string {
+  const ignored = result.routingWarnings?.find((warning) => warning.code === 'pin-not-user-named');
+  return ignored
+    ? `\nIgnored pin for ${ignored.ignoredLane}. Started ${ignored.startedLane}. Only the user can name a lane in their latest message.`
+    : '';
+}
+
 /**
  * Format ptah_agent_spawn result.
  *
@@ -1896,7 +1903,8 @@ export function formatAgentSpawn(
         ].join('  \n'),
       },
     ]);
-    if (limits === undefined) return formatted;
+    const warning = formatIgnoredPinWarning(result);
+    if (limits === undefined) return formatted + warning;
     const block = formatSpawnLimitBlock(
       limits,
       { cli: result.cli, ptahCliId: result.ptahCliId },
@@ -1904,7 +1912,7 @@ export function formatAgentSpawn(
       undefined,
       { forced: options?.forced },
     );
-    return `${formatted}\n\n${block}`;
+    return `${formatted}${warning}\n\n${block}`;
   } catch {
     return fallbackJson(result);
   }
@@ -1995,7 +2003,7 @@ function formatLanePolicyLines(
       default: return 'Built-in default';
     }
   };
-  const native = lane.cli === 'codex'
+  const native = lane.cli === 'codex' || lane.cli === 'codex-api'
     ? policy.permission === 'plan' ? ' (Codex sandbox read-only, approvals never)'
       : policy.permission === 'auto-edit' ? ' (Codex sandbox workspace-write, approvals never)'
       : policy.permission === 'yolo' ? ' (Codex sandbox danger-full-access, approvals never)' : ''

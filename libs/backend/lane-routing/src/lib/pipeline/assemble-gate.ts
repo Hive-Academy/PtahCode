@@ -19,6 +19,7 @@ import type {
   UnavailableEntry,
 } from '../contracts/route-decide-result.schema';
 import { ModelTierSchema } from '../contracts/route-decide-result.schema';
+import { impliedSuffixEffort } from '../matrix/seed-catalog-match';
 import {
   candidateDisplayName,
   type LaneCandidate,
@@ -196,6 +197,7 @@ function chosenFactsOf(
     preferenceChangedChoice: flags.preference,
     ...(preferenceSource !== undefined ? { preferenceSource } : {}),
     reportedConfidence: resolution.reported,
+    confidenceIsProbability: resolution.reportedIsProbability === true,
     fallbackCause: resolution.cause,
     ...(resolution.proposal !== null
       ? { modelProposalOption: resolution.proposal.option }
@@ -427,7 +429,9 @@ function buildCandidateTrace(
       candidate: cand.id,
       displayName: candidateDisplayName(cand),
       total: selected === undefined ? null : effectiveTotal(selected),
-      ...(selected?.parts !== undefined ? { parts: selected.parts } : {}),
+      ...(selected?.parts !== undefined ? {
+        parts: plan.challenge ? { ...selected.parts, explore: true } : selected.parts,
+      } : {}),
       disposition: 'chosen',
       ...laneMetaOf(cand, gathered),
       ...(prefSource !== undefined ? { preferenceSource: prefSource } : {}),
@@ -636,7 +640,8 @@ export function effortCheckOf(
       : inList ? 'native-match' : 'not-in-native-list';
   } else if (
     efforts.provenance === 'ptah-fallback' && efforts.supported.length === 0 &&
-    (candidate.cli === 'cursor' || candidate.cli === 'opencode')
+    (candidate.cli === 'cursor' || candidate.cli === 'opencode' ||
+      (candidate.cli === 'antigravity' && impliedSuffixEffort(candidate.family, model) !== undefined))
   ) {
     expected = 'lane-takes-no-effort';
   } else {
@@ -652,6 +657,7 @@ export function fallbackEffortDisposition(
 ): EffortDisposition {
   switch (cli) {
     case 'codex':
+    case 'codex-api':
     case 'copilot':
     case 'grok':
       return effort === 'max' ? 'fallback-mapped' : 'fallback-allowlist';
@@ -735,6 +741,7 @@ function chosenEntry(
     status: 'chosen',
     executor: executorOf(draft.resolution.candidate),
     model: selected.model,
+    ...(selected.belowFloorModel && { belowFloorModel: selected.belowFloorModel }),
     tier,
     effort,
     ...(effortCheck !== undefined ? { effortCheck } : {}),
@@ -747,7 +754,9 @@ function chosenEntry(
     confidence,
     fallbackCause: draft.resolution.cause,
     modelProposal: draft.resolution.proposal,
-    reason: withPolicyReason(detail === undefined ? reason : `${reason}; ${detail}`, plan, tier),
+    reason: plan.challenge
+      ? `challenger ${plan.challenge.laneId}, n=${plan.challenge.sampleCount}, ${plan.challenge.reason}`
+      : withPolicyReason(detail === undefined ? reason : `${reason}; ${detail}`, plan, tier),
     candidates: buildCandidateTrace(draft, gathered),
     explanation,
   };

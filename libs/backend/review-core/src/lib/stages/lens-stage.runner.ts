@@ -35,7 +35,7 @@ const ResultSchema = z.discriminatedUnion('status', [
 /** Families of lenses that already ran or were reused (requirements 2.7, 3.2). */
 function usedFamilies(results: LensStageResult): string[] {
   return results.flatMap(({ result }) => {
-    const family = result.lane?.family ?? (result.status === 'completed' ? result.family : null);
+    const family = result.status === 'completed' ? result.family : null;
     return family ? [family] : [];
   });
 }
@@ -64,6 +64,7 @@ export class LensStageRunner {
       const request: ReviewLaneRequest = { repo: claim.repo, prKey: `${claim.repo.owner}/${claim.repo.name}#${claim.prNumber}`,
         attemptId: claim.attemptId, attemptRoot: context.attemptRoot, headSha: claim.headSha,
         kind: lens, prompt: builtPrompt, runDeadlineMs: deadline, signal, attempt,
+        usedLanes: results.flatMap(({ result }) => result.status === 'completed' && result.lane?.lane ? [result.lane.lane] : []),
         usedFamilies: usedFamilies(results), laterLenses: lenses.slice(index + 1).map(([later]) => later) };
       const firstTry = stages.find((row) => row.ordinal === 0 && row.outcome === 'partial');
       const recorded = firstTry ? ResultSchema.parse(await this.repository.getCheckpoint(claim.attemptId, name, 0)) : null;
@@ -75,6 +76,25 @@ export class LensStageRunner {
       if (signal?.aborted) break;
       results.push({ lens, result });
       await onCompleted?.(results.length, lenses.length);
+    }
+    return results;
+  }
+
+  /**
+   * Reads whichever lenses already have a saved checkpoint for this attempt, regardless of this
+   * call's own signal. `run` above resolves with its own partial progress on abort, but the retry
+   * wrapper that calls it discards that value once the outer signal is aborted too; this lets the
+   * caller recover the same checkpoints `run` would have reused on a resumed attempt, instead of
+   * reporting zero coverage for lenses that in fact already completed.
+   */
+  async readCheckpointedResults(attemptId: string): Promise<LensStageResult> {
+    const stages = await this.repository.getStages(attemptId);
+    const results: LensStageResult = [];
+    for (const [lens] of lenses) {
+      const name = `lens:${lens}`;
+      const prior = stages.filter((row) => row.stage === name).find((row) => row.state === 'completed' ||
+        (row.ordinal === MAX_LENS_FAILOVERS && row.outcome === 'partial'));
+      if (prior) results.push({ lens, result: ResultSchema.parse(await this.repository.getCheckpoint(attemptId, name, prior.ordinal)) });
     }
     return results;
   }

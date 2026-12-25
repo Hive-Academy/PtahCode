@@ -1,4 +1,5 @@
 import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
+import { DEPTHS, PHASE_SHAPES } from '@ptah-extension/lane-routing';
 /**
  * MCP Tool Description Builder
  *
@@ -512,7 +513,10 @@ export function buildSearchFilesTool(): MCPToolDefinition {
 export function buildReadSymbolTool(): MCPToolDefinition {
   return {
     name: READ_SYMBOL_TOOL_NAME,
-    description: withToolCue(READ_SYMBOL_TOOL_NAME, `Read code without reading the whole file. Two forms: \`name\` returns that declaration (function, method, class; \`Class.method\` works) with its doc comment and 1-based line numbers, or lists the matches when the name is ambiguous; \`startLine\`/\`endLine\` returns that range (any text file). At most \`maxLines\` lines (default ${READ_SYMBOL_DEFAULT_MAX_LINES}, max ${READ_SYMBOL_HARD_MAX_LINES}) and about ${READ_SYMBOL_MAX_CHARS} chars; values above 400 are clamped to 400. A cut result says where to continue. Native Read keys are accepted.`),
+    description: withToolCue(
+      READ_SYMBOL_TOOL_NAME,
+      `Read code without reading the whole file. Two forms: \`name\` returns that declaration (function, method, class; \`Class.method\` works) with its doc comment and 1-based line numbers, or lists the matches when the name is ambiguous; \`startLine\`/\`endLine\` returns that range (any text file). At most \`maxLines\` lines (default ${READ_SYMBOL_DEFAULT_MAX_LINES}, max ${READ_SYMBOL_HARD_MAX_LINES}) and about ${READ_SYMBOL_MAX_CHARS} chars; values above 400 are clamped to 400. A cut result says where to continue. Native Read keys are accepted.`,
+    ),
     inputSchema: {
       type: 'object',
       properties: {
@@ -569,7 +573,10 @@ export function buildReadSymbolTool(): MCPToolDefinition {
 export function buildGrepTool(): MCPToolDefinition {
   return {
     name: GREP_TOOL_NAME,
-    description: withToolCue(GREP_TOOL_NAME, `Search file contents for a text or regex (strings, constants, comments, any usage). Matches are grouped by file and show the line number, the enclosing function/class in [brackets] and the trimmed line. Literal unless the pattern has clear regex syntax (see \`regex\`); smart case. Default ${GREP_DEFAULT_MAX_MATCHES} matches (max ${GREP_HARD_MAX_MATCHES}), ${GREP_MAX_FILES} files; a cut result says what was left out. Skips ignored paths, binary files and files over 1 MB; set \`includeIgnored\` with a scoped \`path\` (e.g. "node_modules/zod") to search them. A small result (≤3 matches in ≤2 declarations) inlines each enclosing body, so no follow-up read is needed. Use ptah_code_search_symbols to find a declaration by name. Native Grep keys are accepted.`),
+    description: withToolCue(
+      GREP_TOOL_NAME,
+      `Search file contents for a text or regex (strings, constants, comments, any usage). Matches are grouped by file and show the line number, the enclosing function/class in [brackets] and the trimmed line. Literal unless the pattern has clear regex syntax (see \`regex\`); smart case. Default ${GREP_DEFAULT_MAX_MATCHES} matches (max ${GREP_HARD_MAX_MATCHES}), ${GREP_MAX_FILES} files; a cut result says what was left out. Skips ignored paths, binary files and files over 1 MB; set \`includeIgnored\` with a scoped \`path\` (e.g. "node_modules/zod") to search them. A small result (≤3 matches in ≤2 declarations) inlines each enclosing body, so no follow-up read is needed. Use ptah_code_search_symbols to find a declaration by name. Native Grep keys are accepted.`,
+    ),
     inputSchema: {
       type: 'object',
       properties: {
@@ -636,25 +643,55 @@ export function buildGrepTool(): MCPToolDefinition {
 export function buildInspectTool(): MCPToolDefinition {
   return {
     name: INSPECT_TOOL_NAME,
-    description: 'Batch up to 8 read-only read/grep/list/git inspections against one root; use instead of chained shell reads or read-only git.',
+    description:
+      'Batch up to 8 read-only read/grep/list/git inspections against one root; use instead of chained shell reads or read-only git.',
     inputSchema: {
       type: 'object',
       properties: {
-        workspaceRoot: { type: 'string', description: 'Optional absolute workspace root.' },
+        workspaceRoot: {
+          type: 'string',
+          description: 'Optional absolute workspace root.',
+        },
         ops: {
-          type: 'array', minItems: 1, maxItems: 8,
-          description: 'Ordered read, grep, list, or fixed read-only git operations.',
+          type: 'array',
+          minItems: 1,
+          maxItems: 8,
+          description:
+            'Ordered read, grep, list, or fixed read-only git operations.',
           items: {
             type: 'object',
             properties: {
               op: { type: 'string', enum: ['read', 'grep', 'list', 'git'] },
-              file: { type: 'string' }, name: { type: 'string' }, startLine: { type: 'integer', minimum: 1 }, endLine: { type: 'integer', minimum: 1 }, maxLines: { type: 'integer', minimum: 1 },
-              pattern: { type: 'string' }, path: { type: 'string' }, glob: { type: 'string' }, maxMatches: { type: 'integer', minimum: 1 }, includeIgnored: { type: 'boolean' }, regex: { type: 'boolean' }, caseSensitive: { type: 'boolean' }, context: { type: 'integer', minimum: 0, maximum: 5 }, limit: { type: 'integer', minimum: 1 },
-              action: { type: 'string', enum: ['status', 'diff_stat', 'log', 'branch'] }, base: { type: 'string', pattern: INSPECT_GIT_BASE_PATTERN_SOURCE },
-            }, required: ['op'], additionalProperties: true,
+              file: { type: 'string' },
+              name: { type: 'string' },
+              startLine: { type: 'integer', minimum: 1 },
+              endLine: { type: 'integer', minimum: 1 },
+              maxLines: { type: 'integer', minimum: 1 },
+              pattern: { type: 'string' },
+              path: { type: 'string' },
+              glob: { type: 'string' },
+              maxMatches: { type: 'integer', minimum: 1 },
+              includeIgnored: { type: 'boolean' },
+              regex: { type: 'boolean' },
+              caseSensitive: { type: 'boolean' },
+              context: { type: 'integer', minimum: 0, maximum: 5 },
+              limit: { type: 'integer', minimum: 1 },
+              action: {
+                type: 'string',
+                enum: ['status', 'diff_stat', 'log', 'branch'],
+              },
+              base: {
+                type: 'string',
+                pattern: INSPECT_GIT_BASE_PATTERN_SOURCE,
+              },
+            },
+            required: ['op'],
+            additionalProperties: true,
           },
         },
-      }, required: ['ops'], additionalProperties: false,
+      },
+      required: ['ops'],
+      additionalProperties: false,
     },
     annotations: { readOnlyHint: true },
   };
@@ -814,10 +851,10 @@ export function buildAgentSpawnTool({
   return {
     name: 'ptah_agent_spawn',
     description:
-      `Spawn an independent headless lane for a task. Call ${transport === 'stdio' ? 'agent_list' : 'ptah_agent_list'} first: the cli enum lists supported adapters, not installed agents; choose a listed system CLI or ptahCliId. ` +
-      'Declare every required file in deliverables so completion verifies it was written. Spawn is asynchronous: continue work, then use the completion signal or ' +
-      `re-check ${transport === 'stdio' ? 'agent_status' : 'ptah_agent_status'} at most 5 times, each at least 60 s apart; read finished output with ${transport === 'stdio' ? 'agent_read' : 'ptah_agent_read'}. ` +
-      'Resume with resume_session_id. modelTier selects capability tier; model is a CLI-specific model ID. Follow the agent-lanes skill for the full lane contract.',
+      `Spawn an async lane. Call ${transport === 'stdio' ? 'agent_list' : 'ptah_agent_list'} first: cli enum lists supported adapters, not installed agents. ` +
+      'List required files in deliverables for completion verification. Use the completion signal or ' +
+      `re-check ${transport === 'stdio' ? 'agent_status' : 'ptah_agent_status'} at most 5 times, each at least 60 s apart; read output with ${transport === 'stdio' ? 'agent_read' : 'ptah_agent_read'}. ` +
+      'Resume via resume_session_id; modelTier sets tier, model sets ID. See agent-lanes skill.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -828,7 +865,8 @@ export function buildAgentSpawnTool({
         cli: {
           type: 'string',
           enum: [...SYSTEM_CLI_TYPES],
-          description: 'Installed system CLI from ptah_agent_list; omit for the configured default.',
+          description:
+            'Installed system CLI from ptah_agent_list; omit to auto-route. Pins require pinReason.',
         },
         ptahCliId: {
           type: 'string',
@@ -841,11 +879,13 @@ export function buildAgentSpawnTool({
         },
         workingDirectory: {
           type: 'string',
-          description: 'Workspace directory for the lane; defaults to workspace root.',
+          description:
+            'Workspace directory for the lane; defaults to workspace root.',
         },
         timeout: {
           type: 'number',
-          description: 'Inactivity timeout in milliseconds; 0 disables it (default 3600000).',
+          description:
+            'Inactivity timeout in milliseconds; 0 disables it (default 3600000).',
         },
         files: {
           type: 'array',
@@ -854,21 +894,25 @@ export function buildAgentSpawnTool({
         },
         taskFolder: {
           type: 'string',
-          description: 'Shared task-spec folder; relative deliverables resolve here.',
+          description:
+            'Shared task-spec folder; relative deliverables resolve here.',
         },
         deliverables: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Files the lane must write; completion verifies each exists and is non-empty.',
+          description:
+            'Files the lane must write; completion verifies each exists and is non-empty.',
         },
         model: {
           type: 'string',
-          description: 'CLI-specific model ID; omit for the configured default.',
+          description:
+            'CLI-specific model ID; omit for the configured default.',
         },
         modelTier: {
           type: 'string',
           enum: ['opus', 'sonnet', 'haiku'],
-          description: 'Capability tier for Ptah CLI and Claude CLI; other system CLIs ignore it.',
+          description:
+            'Capability tier for Ptah CLI and Claude CLI; other system CLIs ignore it.',
         },
         resume_session_id: {
           type: 'string',
@@ -876,7 +920,8 @@ export function buildAgentSpawnTool({
         },
         accountSelection: {
           type: 'object',
-          description: 'Claude CLI only: omitted uses stored/login; ambient uses login; named profile is fresh-lane only.',
+          description:
+            'Claude CLI only: omitted uses stored/login; ambient uses login; named profile is fresh-lane only.',
           properties: {
             kind: { type: 'string', enum: ['omitted', 'ambient', 'named'] },
             profileId: { type: 'string' },
@@ -913,7 +958,8 @@ export function buildAgentSpawnTool({
         },
         effort: {
           type: 'string',
-          description: 'Effort: minimal, low, medium, high, xhigh, max; overrides CLI setting.',
+          description:
+            'Effort: minimal, low, medium, high, xhigh, max; overrides CLI setting.',
         },
         taskKind: {
           type: 'string',
@@ -923,11 +969,13 @@ export function buildAgentSpawnTool({
         routingSource: {
           type: 'string',
           enum: ['model', 'ranking', 'pin'],
-          description: 'Accepted for compatibility and ignored. Routing attribution comes only from host-verified routes.',
+          description:
+            'Accepted for compatibility and ignored. Routing attribution comes only from host-verified routes.',
         },
         route: {
           type: 'object',
-          description: 'Route identity: copy `do.args.route` from a ptah_route_decide card.',
+          description:
+            'Route identity: copy `do.args.route` from a ptah_route_decide card.',
           properties: {
             routeId: {
               type: 'string',
@@ -945,21 +993,33 @@ export function buildAgentSpawnTool({
           required: ['routeId', 'phaseId'],
           additionalProperties: false,
         },
+        routingContext: {
+          type: 'object',
+          description: 'Phase hints for unpinned auto-routing.',
+          properties: {
+            taskType: { type: 'string', enum: [...TASK_TYPES] },
+            depth: { type: 'string', enum: [...DEPTHS] },
+            phaseId: { type: 'string', minLength: 1, maxLength: 64 },
+            shape: { type: 'string', enum: [...PHASE_SHAPES] },
+          },
+          additionalProperties: false,
+        },
         force: {
           type: 'boolean',
-          description: 'Override a reported limit only when known to be wrong; always starts a new lane.',
+          description:
+            'Override a reported limit only when known to be wrong; always starts a new lane.',
         },
         pinReason: {
           type: 'string',
-          minLength: 1,
-          maxLength: 500,
-          description: 'For a named lane without a route, `pinReason` explains the deliberate pin (1–500 characters after trimming). `off` preserves legacy routing. `advise` (default) starts the pin and reports the ranking and any alternative. `enforce` requires a route from `ptah_route_decide` or a `pinReason` for a deliberate pin. Route-only and resume calls do not require a reason.',
+          description:
+            'Under enforce, give a reason (1–500 chars) for a pin or override. Only the user can name a lane in their latest message. Matching route or resume needs no reason.',
         },
         idempotencyKey: {
           type: 'string',
           minLength: 1,
           maxLength: 128,
-          description: 'Key to make an identical retry replay its in-flight spawn.',
+          description:
+            'Key to make an identical retry replay its in-flight spawn.',
         },
       },
       required: ['task'],
@@ -975,12 +1035,10 @@ export function buildAgentStatusTool(): MCPToolDefinition {
   return {
     name: 'ptah_agent_status',
     description:
-      'Check the status of a specific agent or all agents. ' +
+      'Check status of one or all agents. ' +
       'Returns agentId, status (starting/running/completed/failed/timeout/stopped), ' +
-      'cli, task, startedAt, and when available duration, exitCode, and — when the adapter reports ' +
-      'one — the CLI Session ID. That session id is what ptah_agent_spawn takes ' +
-      'as resume_session_id, so its presence here is the signal to resume a ' +
-      'timed-out agent rather than respawn it and lose its context.',
+      'cli, task, startedAt, duration, exitCode, and CLI Session ID when reported. ' +
+      'Pass CLI Session ID to ptah_agent_spawn as resume_session_id to resume instead of respawning.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1002,14 +1060,11 @@ export function buildAgentReadTool(): MCPToolDefinition {
   return {
     name: 'ptah_agent_read',
     description:
-      'Read the stdout/stderr output from an agent. ' +
-      'For starting or running agents, returns output captured so far, or no output yet. ' +
-      'By default returns the last 200 lines of each stream, fewer when they ' +
-      'would exceed the result size limit (the newest lines are kept; a line ' +
-      'too long to fit is shown in part, and the full window is then saved to ' +
-      'a file the result names). Each ' +
-      'stream states the exact lines shown and how many were left out. Pass tail ' +
-      'for a different window size, and offset to read forward starting at a given line.',
+      'Read agent stdout/stderr. ' +
+      'For starting or running agents, returns output captured so far. ' +
+      'Defaults to last 200 lines per stream, fewer when size-capped ' +
+      '(the newest lines are kept; oversized lines truncate and the full window is saved to a file the result names), ' +
+      'reporting shown/omitted counts. Use tail for window size and offset to read forward.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1550,8 +1605,8 @@ export function buildBrowserScreenshotTool(): MCPToolDefinition {
         saveTo: {
           type: 'string',
           description:
-            'Save screenshot to disk. Use a filename (e.g. "homepage.png") to save under .ptah/screenshots/ in the workspace, ' +
-            'or an absolute path. The file extension determines the format if not specified. ' +
+            'Save screenshot to disk. Use a filename (e.g. "homepage.png"); files are kept inside .ptah/screenshots/ in the workspace ' +
+            'and any other location is refused. The file extension determines the format if not specified. ' +
             'Omit to return base64 data only without saving.',
         },
       },
@@ -1938,8 +1993,7 @@ export function buildHarnessSearchMcpRegistryTool(): MCPToolDefinition {
         },
         limit: {
           type: 'number',
-          description:
-            'Maximum number of results (default: 10)',
+          description: 'Maximum number of results (default: 10)',
         },
       },
       required: ['query'],
@@ -2341,6 +2395,42 @@ export function buildMemorySearchTool(): MCPToolDefinition {
           type: 'boolean',
           description:
             'Search across all workspaces instead of just the active one (default: false)',
+        },
+      },
+      required: ['query'],
+    },
+    annotations: { readOnlyHint: true },
+  };
+}
+
+/**
+ * Build the ptah_knowledge_search tool definition
+ *
+ * The agent's own read path into a prepared knowledge base (U9 path 2). The
+ * description states the two things an agent cannot discover by calling it:
+ * that the decision record still filters the results, and that a base has to
+ * be turned on for the project first.
+ */
+export function buildKnowledgeSearchTool(): MCPToolDefinition {
+  return {
+    name: 'ptah_knowledge_search',
+    description:
+      'Search the knowledge base the user prepared for this project — their own documents and repositories, not the web. Every result carries the document or code location it came from, so cite it. The user\'s recorded technology decisions filter what comes back: while a choice is still open you get neutral guidance and comparisons ("compares X and Y") but not vendor-specific instructions, and the answer reports which branch applied. Returns a named error, not an empty result, when no base is enabled for this project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'What to look up, in natural language',
+        },
+        capability: {
+          type: 'string',
+          description:
+            'Optional decision area to narrow the search, e.g. "authentication" or "tenancy-model"',
+        },
+        limit: {
+          type: 'number',
+          description: 'Maximum concept cards to return (default: 5, max: 20)',
         },
       },
       required: ['query'],

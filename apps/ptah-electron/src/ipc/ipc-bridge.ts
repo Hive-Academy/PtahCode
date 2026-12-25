@@ -18,15 +18,20 @@
  * This matches the VS Code WebviewMessageHandlerService pattern exactly.
  */
 
-import { ipcMain, type IpcMainEvent } from 'electron';
-import { z } from 'zod';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { getHeapStatistics, writeHeapSnapshot } from 'node:v8';
+import { app, ipcMain, webContents, type IpcMainEvent } from 'electron';
 import type { DependencyContainer } from 'tsyringe';
-import type {
-  CodexChatHostPorts,
-  ProviderSessionChatHostPorts,
+import {
+  runWithRpcSource,
+  clientIdReference,
 } from '@ptah-extension/rpc-handlers';
-import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
-import type { PermissionPromptService } from '@ptah-extension/vscode-lm-tools';
+import type { RemotePushSink } from '@ptah-extension/remote-access';
+import {
+  RendererMessageDispatcher,
+  type PromptAnswerLog,
+} from './renderer-message-dispatcher';
 import type { RpcHandler } from '@ptah-extension/vscode-core';
 import {
   TOKENS,
@@ -34,18 +39,13 @@ import {
 } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { IStateStorage } from '@ptah-extension/platform-core';
-import {
-  formatPermissionHostClosure,
-  MESSAGE_TYPES,
-  type ISdkPermissionHandler,
-  type PermissionDecisionOrigin,
-  type PermissionResponse,
-} from '@ptah-extension/shared';
-import { PermissionClosureRequestSchema, PermissionResponseSchema } from '@ptah-extension/shared/schemas';
+import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import { isTrustedIpcSender } from './ipc-sender-policy';
 import { ChildWindowRegistry, type ChildViewKind } from '../windows/child-window-registry';
 import {
   createReplayRecorderIfEnabled,
+  isReplayExcludedRpc,
+  filterReplayPush,
   tapReplayRecorder,
   type ReplayRecorder,
 } from '../replay/replay-recorder';
@@ -53,25 +53,6 @@ import {
   takeStreamEventBatch,
   type QueuedStreamEvent,
 } from './stream-event-batch';
-
-/**
- * Renderer permission answers cross a process boundary, so they are parsed,
- * not cast. Unknown fields are stripped; a missing or empty id, an unknown
- * decision or a malformed `reason`/`modifiedInput` is refused before any
- * Codex, MCP or SDK resolver sees it.
- */
-const RendererPermissionResponseSchema = PermissionResponseSchema.extend({
-  id: PermissionResponseSchema.shape.id.min(1),
-});
-const RendererQuestionResponseSchema = z.object({
-  id: z.string().min(1),
-  answers: z.record(z.string(), z.string()),
-});
-const RendererAgentPermissionResponseSchema = z.object({
-  requestId: z.string().min(1),
-  decision: z.enum(['allow', 'deny']),
-  reason: z.string().optional(),
-});
 
 const STREAM_FLUSH_INTERVAL_MS = 16;
 const AGENT_OUTPUT_FLUSH_INTERVAL_MS = 64;
@@ -104,6 +85,14 @@ const BATCHABLE_STREAM_TYPES: ReadonlySet<string> = new Set<string>([
   MESSAGE_TYPES.SETUP_WIZARD_ANALYSIS_STREAM,
   MESSAGE_TYPES.SETUP_WIZARD_SCAN_PROGRESS,
   MESSAGE_TYPES.INDEXING_PROGRESS,
+  // Knowledge preparation ticks once per document and a folder can hold
+  // hundreds, so these arrive at the same rate as indexing ticks and are
+  // batched for the same reason. This set only decides BATCHING: a type absent
+  // from it is still delivered, so it is not an allow-list and adding a
+  // channel here authorizes nothing. `knowledge:injected` is deliberately
+  // absent: it fires at most once per turn and the "Knowledge used" strip
+  // should appear without waiting for a batch window.
+  MESSAGE_TYPES.KNOWLEDGE_PROGRESS,
   MESSAGE_TYPES.AGENT_MONITOR_OUTPUT,
 ]);
 
@@ -187,7 +176,15 @@ export const DISPLAY_WINDOW_ALLOWED_METHODS: ReadonlySet<string> = new Set([
  * - Provide sendToRenderer() for pushing events from main to renderer
  */
 export class IpcBridge {
-  private readonly rpcHandler: RpcHandler;
+  private static snapshotRunning = false;
+  readonly dispatcher: RendererMessageDispatcher;
+  private remoteSink: RemotePushSink | null = null;
+
+  private readonly documentSenders = new WeakMap<
+    Electron.WebContents,
+    (message: unknown) => boolean
+  >();
+
   private readonly stateStorage: IStateStorage;
   // Synchronous get-state must see a route received before the worker-backed
   // storage update commits, including when the renderer reloads immediately.
@@ -225,9 +222,15 @@ export class IpcBridge {
     private readonly getWindow: GetWindowFn,
     private readonly trustedDocumentPaths: readonly string[],
     recorder?: ReplayRecorder | null,
+    logger?: PromptAnswerLog,
   ) {
     this.childWindows.registerView('display', { singleton: true, allowedMethods: DISPLAY_WINDOW_ALLOWED_METHODS });
-    this.rpcHandler = container.resolve<RpcHandler>(TOKENS.RPC_HANDLER);
+    this.dispatcher = new RendererMessageDispatcher(
+      container,
+      container.resolve<RpcHandler>(TOKENS.RPC_HANDLER),
+      (message) => this.sendToRenderer(message),
+      logger,
+    );
     this.stateStorage = container.resolve<IStateStorage>(
       PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE,
     );
@@ -237,6 +240,58 @@ export class IpcBridge {
         : __PTAH_REPLAY_RECORDER__
           ? createReplayRecorderIfEnabled()
           : null;
+  }
+
+  mainWindowId(): number | null {
+    const contents = this.getWindow()?.webContents;
+    return contents && !contents.isDestroyed?.() ? contents.id : null;
+  }
+
+  private ownerContents(windowId: number): Electron.WebContents | null {
+    if (windowId !== this.mainWindowId()) return null;
+    const contents = webContents.fromId(windowId);
+    return contents && !contents.isDestroyed() ? contents : null;
+  }
+
+  /** Subscribe while the owner is current, even if its replacement appears first. */
+  onWindowDestroyed(windowId: number, callback: () => void): boolean {
+    const contents = this.ownerContents(windowId);
+    if (!contents) return false;
+    contents.once('destroyed', callback);
+    return true;
+  }
+
+  /** Capture before queuing work. A reload requires a new document sender. */
+  captureWindowSender(windowId: number): ((message: unknown) => boolean) | null {
+    const contents = this.ownerContents(windowId);
+    if (!contents) return null;
+    const existing = this.documentSenders.get(contents);
+    if (existing) return existing;
+
+    const send = (message: unknown): boolean => {
+      if (
+        this.documentSenders.get(contents) !== send ||
+        this.mainWindowId() !== windowId ||
+        contents.isDestroyed()
+      ) {
+        return false;
+      }
+      contents.send('to-renderer', message);
+      return true;
+    };
+    this.documentSenders.set(contents, send);
+    contents.once('did-navigate', () => this.documentSenders.delete(contents));
+    return send;
+  }
+
+  setRemotePushSink(sink: RemotePushSink | null): void {
+    this.remoteSink = sink;
+  }
+
+  flushPendingPushes(): void {
+    do {
+      this.flushStreamQueue();
+    } while (this.streamQueue.length > 0);
   }
 
   /**
@@ -280,6 +335,7 @@ export class IpcBridge {
   }
 
   private sendDirectMessage(message: unknown): boolean {
+    this.remoteSink?.deliver(message);
     const win = this.resolveWindow(messageTypeOf(message));
     if (!win) {
       return false;
@@ -289,7 +345,10 @@ export class IpcBridge {
     }
     win.webContents.send('to-renderer', message);
     if (__PTAH_REPLAY_RECORDER__ && this.recorder) {
-      tapReplayRecorder(this.recorder, (r) => r.recordPush(message));
+      tapReplayRecorder(this.recorder, (r) => {
+        const filtered = filterReplayPush(message);
+        if (filtered !== null) r.recordPush(filtered);
+      });
     }
     return true;
   }
@@ -406,40 +465,37 @@ export class IpcBridge {
     }
   }
 
+  private takeStreamMessage() {
+    const events = takeStreamEventBatch(this.streamQueue);
+    return events.length === 1
+      ? { type: events[0].type, payload: events[0].payload }
+      : { type: MESSAGE_TYPES.BATCH, payload: { events } };
+  }
+
   private flushStreamQueue(): void {
     this.clearStreamQueueSchedule();
     if (this.streamQueue.length === 0) {
       this.flushDeferredMessages();
       return;
     }
-    const events = takeStreamEventBatch(this.streamQueue);
-    const win = this.resolveWindow(
-      events.length === 1 ? events[0].type : MESSAGE_TYPES.BATCH,
-    );
+    const outbound = this.takeStreamMessage();
+    this.remoteSink?.deliver(outbound);
+    const win = this.resolveWindow(outbound.type);
     if (!win || win.webContents.isDestroyed?.() === true) {
+      while (this.streamQueue.length && this.remoteSink?.hasLiveClients()) {
+        this.remoteSink.deliver(this.takeStreamMessage());
+      }
       this.streamQueue.length = 0;
       this.flushDeferredMessages();
       return;
     }
     try {
-      if (events.length === 1) {
-        const singleMessage = {
-          type: events[0].type,
-          payload: events[0].payload,
-        };
-        win.webContents.send('to-renderer', singleMessage);
-        if (__PTAH_REPLAY_RECORDER__ && this.recorder) {
-          tapReplayRecorder(this.recorder, (r) => r.recordPush(singleMessage));
-        }
-      } else {
-        const batchMessage = {
-          type: MESSAGE_TYPES.BATCH,
-          payload: { events },
-        };
-        win.webContents.send('to-renderer', batchMessage);
-        if (__PTAH_REPLAY_RECORDER__ && this.recorder) {
-          tapReplayRecorder(this.recorder, (r) => r.recordPush(batchMessage));
-        }
+      win.webContents.send('to-renderer', outbound);
+      if (__PTAH_REPLAY_RECORDER__ && this.recorder) {
+        tapReplayRecorder(this.recorder, (r) => {
+          const filtered = filterReplayPush(outbound);
+          if (filtered !== null) r.recordPush(filtered);
+        });
       }
     } catch (error: unknown) {
       // degradation-audit: reported - the failed batch is discarded; the queue continues.
@@ -557,6 +613,7 @@ export class IpcBridge {
           return;
         }
 
+        const source = { kind: 'desktop', windowId: event.sender.id } as const;
         const msg = message as Record<string, unknown>;
         const rpcData = (msg['payload'] || msg) as Record<string, unknown>;
 
@@ -577,7 +634,9 @@ export class IpcBridge {
           const messageType = msg['type'] as string | undefined;
           if (messageType) {
             // The IPC listener must not wait for fire-and-forget work.
-            void this.handleFireAndForgetMessage(messageType, msg).catch((error: unknown) => {
+            void runWithRpcSource(source, () =>
+              this.handleFireAndForgetMessage(messageType, msg),
+            ).catch((error: unknown) => {
               console.error('[IpcBridge] Fire-and-forget message failed', {
                 type: messageType,
                 error: error instanceof Error ? error.message : String(error),
@@ -594,23 +653,28 @@ export class IpcBridge {
               type: MESSAGE_TYPES.RPC_RESPONSE,
               correlationId,
               success: false,
-              error: refusal === 'scope'
-                ? `Method '${method}' is outside the scope of the ${role === 'display' ? 'Display' : 'Git'} window`
-                : `Method '${method}' is not available in the ${role === 'display' ? 'Display' : 'Git'} window`,
+              error:
+                refusal === 'scope'
+                  ? `Method '${method}' is outside the scope of the ${role === 'display' ? 'Display' : 'Git'} window`
+                  : `Method '${method}' is not available in the ${role === 'display' ? 'Display' : 'Git'} window`,
             });
           }
           return;
         }
-        if (__PTAH_REPLAY_RECORDER__ && this.recorder) {
+        const replayExcluded =
+          __PTAH_REPLAY_RECORDER__ && isReplayExcludedRpc(method);
+        const reference = correlationId ? clientIdReference(correlationId) : '';
+        if (__PTAH_REPLAY_RECORDER__ && this.recorder && !replayExcluded) {
           tapReplayRecorder(this.recorder, (r) =>
-            r.recordRpcCall(method, params, correlationId),
+            r.recordRpcCall(method, params, reference),
           );
         }
-        const response = await this.rpcHandler.handleMessage({
-          method,
-          params,
-          correlationId,
-        });
+        const response = await runWithRpcSource(source, () =>
+          this.dispatcher.dispatchRpc(
+            { method, params, correlationId: reference },
+            { source, diagnostics: 'default' },
+          ),
+        );
         if (role !== 'main') {
           // A failed call is observed too (with no data): it is the end of its operation.
           const data: unknown = response.success ? response.data : undefined;
@@ -633,9 +697,9 @@ export class IpcBridge {
           ...(response.cause !== undefined ? { cause: response.cause } : {}),
           ...(response.blockingCell !== undefined ? { blockingCell: response.blockingCell } : {}),
         });
-        if (__PTAH_REPLAY_RECORDER__ && this.recorder) {
+        if (__PTAH_REPLAY_RECORDER__ && this.recorder && !replayExcluded) {
           tapReplayRecorder(this.recorder, (r) =>
-            r.recordRpcResult(correlationId, response),
+            r.recordRpcResult(reference, response),
           );
         }
       } catch (error) {
@@ -689,207 +753,28 @@ export class IpcBridge {
     type: string,
     msg: Record<string, unknown>,
   ): Promise<void> {
-    const SDK_PERMISSION_HANDLER = Symbol.for('SdkPermissionHandler');
-
-    switch (type) {
-      case MESSAGE_TYPES.SDK_PERMISSION_CLOSE:
-      case MESSAGE_TYPES.SDK_PERMISSION_RESPONSE: {
-        const closing = type === MESSAGE_TYPES.SDK_PERMISSION_CLOSE;
-        const raw = closing ? msg['payload'] : msg['response'] ?? msg['payload'];
-        if (!closing && raw == null) {
-          console.warn('[IpcBridge] SDK permission response missing payload');
-          return;
-        }
-        const parsed = closing
-          ? PermissionClosureRequestSchema.safeParse(raw)
-          : RendererPermissionResponseSchema.safeParse(raw);
-        if (!parsed.success) {
-          console.warn(
-            closing
-              ? '[IpcBridge] SDK permission closure failed validation'
-              : '[IpcBridge] SDK permission response failed validation',
-            { issues: parsed.error.issues.map((issue) => issue.path.join('.') || '(root)') },
-          );
-          return;
-        }
-        const data = parsed.data;
-        let response: PermissionResponse;
-        let origin: PermissionDecisionOrigin | undefined;
-        if ('kind' in data) {
-          origin = data.kind === 'expired' ? 'host-timeout' : 'host-delivery-failed';
-          const closure = {
-            id: data.id,
-            decision: 'deny' as const,
-            reason: formatPermissionHostClosure(origin),
-            origin,
-          };
-          response = closure;
-        } else {
-          response = data;
-        }
-        const dismissClosedPrompt = () => {
-          if (origin) {
-            this.sendToRenderer({
-              type: MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED,
-              payload: { id: response.id },
-            });
-          }
-        };
-        try {
-          // Codex host ports first (null when native Codex is not bound).
-          const codexPorts = this.container.isRegistered(
-            SDK_TOKENS.CODEX_CHAT_ADAPTER_PORTS,
-            true,
-          )
-            ? this.container.resolve<
-                Pick<CodexChatHostPorts, 'handlePermissionResponse'> | null
-              >(
-                SDK_TOKENS.CODEX_CHAT_ADAPTER_PORTS,
-              )
-            : null;
-          if (
-            codexPorts?.handlePermissionResponse(response) === true
-          ) {
-            dismissClosedPrompt();
-            return;
-          }
-          // Then provider-session host ports (null when none are bound).
-          const providerSessionPorts = this.container.isRegistered(
-            SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS,
-            true,
-          )
-            ? this.container.resolve<
-                Pick<ProviderSessionChatHostPorts, 'handlePermissionResponse'> | null
-              >(SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS)
-            : null;
-          if (
-            providerSessionPorts?.handlePermissionResponse(response) === true
-          ) {
-            dismissClosedPrompt();
-            return;
-          }
-          if (this.container.isRegistered(TOKENS.PERMISSION_PROMPT_SERVICE, true)) {
-            const promptService = this.container.resolve<PermissionPromptService>(
-              TOKENS.PERMISSION_PROMPT_SERVICE,
-            );
-            if (promptService.resolveRequest(response)) {
-              dismissClosedPrompt();
-              return;
-            }
-          }
-          if (this.container.isRegistered(SDK_PERMISSION_HANDLER)) {
-            const handler = this.container.resolve<ISdkPermissionHandler>(
-              SDK_PERMISSION_HANDLER,
-            );
-            if (origin) {
-              handler.cancelRequest?.(response.id, origin);
-            } else if (!handler.handleResponse(response.id, response)) {
-              return;
-            }
-            console.log('[IpcBridge] SDK permission response processed', {
-              id: response.id,
-              ...(origin ? { origin } : { decision: response.decision }),
-            });
-          }
-        } catch (error) {
-          console.error(
-            '[IpcBridge] Failed to process SDK permission response',
-            error instanceof Error ? error : new Error(String(error)),
-          );
-        }
-        break;
-      }
-
-      case MESSAGE_TYPES.ASK_USER_QUESTION_RESPONSE: {
-        const parsed = RendererQuestionResponseSchema.safeParse(msg['payload']);
-        if (!parsed.success) {
-          console.warn('[IpcBridge] AskUserQuestion response failed validation');
-          return;
-        }
-        const payload = parsed.data;
-        try {
-          if (this.container.isRegistered(SDK_PERMISSION_HANDLER)) {
-            const handler = this.container.resolve<ISdkPermissionHandler>(
-              SDK_PERMISSION_HANDLER,
-            );
-            handler.handleQuestionResponse({
-              id: payload.id,
-              answers: payload.answers,
-            });
-            console.log('[IpcBridge] AskUserQuestion response processed', {
-              id: payload.id,
-            });
-          }
-        } catch (error) {
-          console.error(
-            '[IpcBridge] Failed to process AskUserQuestion response',
-            error instanceof Error ? error.message : String(error),
-          );
-        }
-        break;
-      }
-
-      case MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_RESPONSE: {
-        // CLI-agent lanes (Ptah CLI, Copilot) answer through the same RPC the
-        // VS Code host forwards this message to; without this case the answer
-        // was dropped while the renderer cleared the prompt locally.
-        const parsed = RendererAgentPermissionResponseSchema.safeParse(msg['payload']);
-        if (!parsed.success) {
-          console.warn(
-            '[IpcBridge] Agent permission response failed validation',
-          );
-          return;
-        }
-        const payload = parsed.data;
-        try {
-          const response = await this.rpcHandler.handleMessage({
-            method: 'agent:permissionResponse',
-            params: payload,
-            correlationId: payload.requestId,
-          });
-          if (!response.success) {
-            console.warn('[IpcBridge] Agent permission response failed', {
-              requestId: payload.requestId,
-              error: response.error,
-            });
-          }
-        } catch (error) {
-          console.error(
-            '[IpcBridge] Failed to process agent permission response',
-            error instanceof Error ? error.message : String(error),
-          );
-        }
-        break;
-      }
-
-      case MESSAGE_TYPES.SETUP_WIZARD_COMPLETE: {
-        console.log(
-          '[IpcBridge] Setup wizard complete — switching to chat and reloading',
-        );
-        try {
-          this.sendToRenderer({
-            type: MESSAGE_TYPES.SWITCH_VIEW,
-            payload: { view: 'orchestra-canvas' },
-          });
-          const platformCommands = this.container.resolve<{
-            reloadWindow(): Promise<void>;
-          }>(TOKENS.PLATFORM_COMMANDS);
-          setTimeout(() => platformCommands.reloadWindow(), 500);
-        } catch (error) {
-          console.error(
-            '[IpcBridge] Failed to handle wizard complete',
-            error instanceof Error ? error.message : String(error),
-          );
-        }
-        break;
-      }
-
-      default:
-        console.debug('[IpcBridge] Unhandled message type from renderer', {
-          type,
+    if (type === MESSAGE_TYPES.SETUP_WIZARD_COMPLETE) {
+      console.log(
+        '[IpcBridge] Setup wizard complete — switching to chat and reloading',
+      );
+      try {
+        this.sendToRenderer({
+          type: MESSAGE_TYPES.SWITCH_VIEW,
+          payload: { view: 'orchestra-canvas' },
         });
-        break;
+        const platformCommands = this.container.resolve<{
+          reloadWindow(): Promise<void>;
+        }>(TOKENS.PLATFORM_COMMANDS);
+        setTimeout(() => platformCommands.reloadWindow(), 500);
+      } catch (error) {
+        console.error(
+          '[IpcBridge] Failed to handle wizard complete',
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+      return;
     }
+    await this.dispatcher.dispatchFireAndForget(type, msg, { kind: 'desktop' });
   }
 
   /**
@@ -999,6 +884,37 @@ export class IpcBridge {
         return await capture.captureFor(clampCpuProfileDuration(durationMs));
       },
     );
+    ipcMain.handle('diag:heap-snapshot', async (event) => {
+      const role = this.senderRole(event, 'diag:heap-snapshot');
+      if (role !== 'main') {
+        if (role !== null) this.refuseChildWindow('diag:heap-snapshot', role);
+        throw new Error('diag:heap-snapshot refused: main window only');
+      }
+      if (IpcBridge.snapshotRunning) {
+        throw new Error('Main heap snapshot already in progress');
+      }
+      IpcBridge.snapshotRunning = true;
+      try {
+        // Heap dumps can contain secrets. Give each a private directory.
+        const logs = app.getPath('logs');
+        await mkdir(logs, { recursive: true });
+        const dir = await mkdtemp(join(logs, 'main-heap-'));
+        try {
+          const memoryUsage = process.memoryUsage();
+          const heapStatistics = getHeapStatistics();
+          const path = writeHeapSnapshot(join(dir, 'main.heapsnapshot'));
+          return { path, memoryUsage, heapStatistics };
+        } catch (error) {
+          // Preserve the capture error even if removing a partial dump fails.
+          await rm(dir, { recursive: true, force: true }).catch((cleanupError: unknown) => {
+            console.warn('[IpcBridge] Failed to remove partial heap snapshot directory', cleanupError);
+          });
+          throw error;
+        }
+      } finally {
+        IpcBridge.snapshotRunning = false;
+      }
+    });
     console.log('[IpcBridge] Diagnostics IPC handlers initialized');
   }
 
@@ -1021,12 +937,7 @@ export class IpcBridge {
     ipcMain.removeAllListeners('set-state');
     // `handle` channels need removeHandler, not removeAllListeners.
     ipcMain.removeHandler('diag:cpu-profile');
+    ipcMain.removeHandler('diag:heap-snapshot');
     console.log('[IpcBridge] IPC listeners disposed');
   }
 }
-
-
-
-
-
-

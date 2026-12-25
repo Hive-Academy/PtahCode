@@ -8,11 +8,14 @@ export interface ConfirmationDialogCheckbox {
 
 export interface ConfirmationDialogOptions {
   title: string;
+  signal?: AbortSignal;
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
   confirmStyle?: 'primary' | 'error' | 'warning';
   checkboxes?: ConfirmationDialogCheckbox[];
+  /** A way out beside Cancel, for example to a settings page. It cancels first. */
+  link?: { readonly label: string; readonly open: () => void };
 }
 
 export type ConfirmationDialogResult =
@@ -31,8 +34,12 @@ export class ConfirmationDialogService {
 
   private resolveBoolean: BooleanResolver | null = null;
   private resolveResult: ResultResolver | null = null;
+  private abortCleanup: (() => void) | null = null;
 
   confirm(options: ConfirmationDialogOptions): Promise<boolean> {
+    // A caller that a newer dialog replaces must not wait forever.
+    if (options.signal?.aborted) return Promise.resolve(false);
+    if (this._isOpen()) this.handleCancel();
     return new Promise((resolve) => {
       this.resolveBoolean = resolve;
       this.resolveResult = null;
@@ -43,12 +50,15 @@ export class ConfirmationDialogService {
         ...options,
       });
       this._isOpen.set(true);
+      this.watchAbort(options.signal);
     });
   }
 
   confirmWithCheckboxes(
     options: ConfirmationDialogOptions,
   ): Promise<ConfirmationDialogResult> {
+    if (options.signal?.aborted) return Promise.resolve({ confirmed: false });
+    if (this._isOpen()) this.handleCancel();
     return new Promise((resolve) => {
       this.resolveResult = resolve;
       this.resolveBoolean = null;
@@ -59,10 +69,25 @@ export class ConfirmationDialogService {
         ...options,
       });
       this._isOpen.set(true);
+      this.watchAbort(options.signal);
     });
   }
 
+  private watchAbort(signal?: AbortSignal): void {
+    if (!signal) return;
+    const current = this.resolveBoolean ?? this.resolveResult;
+    const onAbort = () => {
+      if (this.resolveBoolean === current || this.resolveResult === current)
+        this.handleCancel();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    this.abortCleanup = () => signal.removeEventListener('abort', onAbort);
+    if (signal.aborted) onAbort();
+  }
+
   handleConfirm(): void {
+    this.abortCleanup?.();
+    this.abortCleanup = null;
     this._isOpen.set(false);
     this._options.set(null);
     if (this.resolveBoolean) {
@@ -76,6 +101,8 @@ export class ConfirmationDialogService {
   }
 
   handleConfirmWithState(checkboxes: Record<string, boolean>): void {
+    this.abortCleanup?.();
+    this.abortCleanup = null;
     this._isOpen.set(false);
     this._options.set(null);
     if (this.resolveResult) {
@@ -89,6 +116,8 @@ export class ConfirmationDialogService {
   }
 
   handleCancel(): void {
+    this.abortCleanup?.();
+    this.abortCleanup = null;
     this._isOpen.set(false);
     this._options.set(null);
     if (this.resolveBoolean) {

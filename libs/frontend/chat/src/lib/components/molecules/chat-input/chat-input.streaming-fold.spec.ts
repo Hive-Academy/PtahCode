@@ -37,14 +37,12 @@ import { ComposerCompactStore } from '../../../services/composer-compact.store';
 import { ComposerAttachmentsService } from '../../../services/composer-attachments.service';
 import { COMPOSER_TRIGGER_CACHE_ENABLED } from '../../../services/composer-trigger-scheduler';
 import { FilePickerService } from '../../../services/file-picker.service';
-import { VoiceInputService } from '../../../services/voice-input.service';
 import { ComposerInputController } from '../../../services/composer-input.controller';
 import { ComposerActivityDirective } from '../../../directives/composer-activity.directive';
 import { ComposerCompactBarComponent } from '@ptah-extension/chat-ui';
 import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directive';
 import { UnifiedSuggestionsDropdownComponent } from '../../file-suggestions/unified-suggestions-dropdown.component';
 import { ComposerAttachMenuComponent } from '../composer-controls/composer-attach-menu.component';
-import { ComposerVoiceButtonComponent } from '../composer-controls/composer-voice-button.component';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -91,19 +89,8 @@ describe('ChatInputComponent streaming fold', () => {
     remoteResults: signal([]),
     fetchError: signal(null),
   };
-  const voiceInputStub = {
-    state: signal('idle'),
-    elapsedSeconds: signal(0),
-    error: signal(null),
-    isRecording: signal(false),
-    isTranscribing: signal(false),
-    isBusy: signal(false),
-    startRecording: jest.fn().mockResolvedValue(undefined),
-    stopRecording: jest.fn().mockResolvedValue(null),
-    cancelRecording: jest.fn(),
-  };
   const appStateStub = { setCurrentView: jest.fn() };
-  /** The voice button reads `isElectron` when it is created. */
+  /** Read when the composer is created. */
   const vscodeStub = {
     isElectron: false,
     config: () => ({ workspaceRoot: '' }),
@@ -187,7 +174,6 @@ describe('ChatInputComponent streaming fold', () => {
           provide: VSCodeService,
           useValue: vscodeStub,
         },
-        { provide: VoiceInputService, useValue: voiceInputStub },
         {
           provide: AuthStateService,
           useValue: {
@@ -222,7 +208,6 @@ describe('ChatInputComponent streaming fold', () => {
             // Real toolbar controls: the glass guard and the output wiring
             // below need their rendered markup.
             ComposerAttachMenuComponent,
-            ComposerVoiceButtonComponent,
           ],
           providers: [ComposerAttachmentsService, ComposerInputController],
           schemas: [CUSTOM_ELEMENTS_SCHEMA],
@@ -565,30 +550,11 @@ describe('ChatInputComponent streaming fold', () => {
 
     afterEach(() => {
       vscodeStub.isElectron = false;
-      voiceInputStub.isRecording.set(false);
-      voiceInputStub.startRecording.mockClear();
-      voiceInputStub.stopRecording.mockReset().mockResolvedValue(null);
     });
 
-    it('puts the Dictate transcript into the draft', async () => {
+    it('has no dictate button in the main composer', async () => {
       await settle();
-      button('chat-voice-btn').click();
-      await settle();
-      expect(voiceInputStub.startRecording).toHaveBeenCalledTimes(1);
-
-      voiceInputStub.isRecording.set(true);
-      voiceInputStub.stopRecording.mockResolvedValue({
-        ok: true,
-        transcript: ' hello from voice ',
-      });
-      await settle();
-      button('chat-voice-btn').click();
-      await settle();
-
-      expect(voiceInputStub.stopRecording).toHaveBeenCalledTimes(1);
-      expect(fixture.componentInstance.currentMessage()).toBe(
-        'hello from voice',
-      );
+      expect(root().querySelector('[data-testid="chat-voice-btn"]')).toBeNull();
     });
 
     it('opens the file and the image picker from the attach menu', async () => {

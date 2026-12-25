@@ -31,6 +31,30 @@ export type {
   CodeSymbolListEntry,
 } from './lib/code-symbol.store';
 export { MemorySearchService } from './lib/memory-search.service';
+/**
+ * The hybrid ranking pipeline, shared by session-memory and knowledge search
+ * (decision D15). Exported so the knowledge store reuses this implementation
+ * instead of duplicating BM25, fusion and rerank orchestration.
+ */
+export {
+  HYBRID_TABLES,
+  RRF_K_DEFAULT,
+  computeHybridWeights,
+  countQueryTokens,
+  hydrateVectorRows,
+  rrfFuseRows,
+  runFtsQueryPlan,
+  runHybridRanking,
+} from './lib/hybrid-ranking';
+export type {
+  FusedEntry,
+  HybridRankingInput,
+  HybridRankingResult,
+  HybridTableSpec,
+  RankableRow,
+  RerankStatus,
+  VectorSearchOutcome,
+} from './lib/hybrid-ranking';
 export type {
   MemSearchIndexFilter,
   MemSearchIndexResponse,
@@ -126,6 +150,7 @@ export type {
   CuratorWindow,
   CuratorWindowPlan,
 } from './lib/curator-llm/transcript-windows';
+export { embedderThreadBudget } from './lib/embedder/inference-budget';
 export { EmbedderWorkerClient } from './lib/embedder/embedder-worker-client';
 export { SearchWorkerClient } from './lib/search-worker.client';
 export type { SearchWorkerClientOptions } from './lib/search-worker.client';
@@ -145,6 +170,7 @@ export type {
   IEmbedderWorkerProcessFactory,
 } from './lib/embedder/worker-process.port';
 export type { EmbedderWorkerInitMessage } from './lib/embedder/embedder-worker-protocol';
+export { ReembedCoordinator } from './lib/reembed-coordinator';
 export { EmbedderStatusService } from './lib/embedder/embedder-status.service';
 export type {
   EmbedderStatusSnapshot,
@@ -264,3 +290,15 @@ export type {
   ResolvedMemoryGraphParams,
   BuildMemoryGraphOptions,
 } from './lib/memory-graph';
+export { EmbeddingProviderRouter } from './lib/providers/embedding-provider-router';
+export {
+  embeddingDirectory,
+  selectedRoute as selectedEmbeddingRoute,
+  configure as configureEmbeddingWorkspace,
+  readSelection as readEmbeddingSelection,
+  keySlot as embeddingKeySlot,
+} from './lib/providers/workspace-embedding-settings';
+export {
+  workspaceProgress,
+  selections as embeddingSelections,
+} from './lib/providers/workspace-vector-targets';

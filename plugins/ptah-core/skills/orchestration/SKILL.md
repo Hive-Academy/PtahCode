@@ -1,13 +1,13 @@
 ---
 name: orchestration
-description: "Default workflow for Ptah engineering tasks. Use for feature, bugfix, refactor, docs, research, DevOps, or SaaS work."
+description: 'Default workflow for Ptah engineering tasks. Use for feature, bugfix, refactor, docs, research, DevOps, or SaaS work.'
 ---
 
 # Orchestration
 
-**You are the orchestrator.** You classify the work, run every user gate, spawn the agents that do
-it, and verify what comes back. Delegate implementation, except the bounded post-cap code
-correction in agent-lanes §6; any code you change is independently reviewed before acceptance.
+**You are the orchestrator.** Classify, run every gate, delegate implementation and verify.
+Coordinators and children route fixes to lanes unless one bounded edit is allowed.
+Keep agent-lanes §6 revision limits and independent review of your edits.
 
 ## Pre-flight (run first)
 
@@ -28,20 +28,27 @@ correction in agent-lanes §6; any code you change is independently reviewed bef
    reviewer). Two types equally plausible, or none fits → pick the broader flow, log it in
    `decisions.md` and announce it; the user can redirect.
 
-   | Depth   | When to use                                  | Flow                                                      |
-   | ------- | -------------------------------------------- | --------------------------------------------------------- |
-   | Full    | New features, unclear scope, 5+ files        | Analyze > Plan > Validate with user > Implement > Verify  |
-   | Partial | Known requirements, refactoring, 2-4 files   | Plan > Implement > Verify                                 |
-   | Minimal | Simple fixes, single file, clear scope       | Implement directly > Verify                               |
+   | Depth   | When to use                                | Flow                                                     |
+   | ------- | ------------------------------------------ | -------------------------------------------------------- |
+   | Full    | New features, unclear scope, 5+ files      | Analyze > Plan > Validate with user > Implement > Verify |
+   | Partial | Known requirements, refactoring, 2-4 files | Plan > Implement > Verify                                |
+   | Minimal | Simple fixes, single file, clear scope     | Implement > Verify                                       |
 
    The host may already have run pre-flight routing. When a `Routing:` system reminder
-   is present, use its taskType and depth suggestions unless the user says otherwise;
-   do not call stage `pre-flight` again. Otherwise, if `ptah_route_decide` is listed,
-   call it once with `{stage:'pre-flight', request}`. Use non-null `taskType.value` and
-   `depth.value`; for null values, use the rules above. An explicit user choice wins.
-   Record the choice and any user override in `decisions.md`, along with each answer's
-   `source`, `confidence`, `fallbackCause` and the decoded `modelProposal.value` with its
-   threshold, plus `reasons` and `usage`. If the tool is not listed, use the rules above.
+   is present, reuse its `taskType`, `depth`, and any matching current phase route
+   (`route: { routeId, phaseId }`) unless the user says otherwise; do not call stage
+   `pre-flight` again. When the reminder shows only labels, select the task pack and
+   establish its real planned phases first. Once planned phases exist, call
+   `ptah_route_decide` with those phases (`stage: 'gate-0.1'`) to route the plan.
+   For one-off ad hoc work, omit lane selectors and pass
+   phase context (`phase`/`taskKind` and optional `routingContext`) so the router auto-ranks;
+   supply `pinReason` for any intentional pin, including an explicit user request. Otherwise,
+   call `ptah_route_decide` once with `{stage:'pre-flight', request}` and use non-null
+   `taskType.value` and `depth.value` (falling back to the rules above only for null values
+   or when routing is unavailable in this host). An explicit user choice wins. Record the
+   choice and any user override in `decisions.md`, along with each answer's `source`,
+   `confidence`, `fallbackCause` and the decoded `modelProposal.value` with its threshold,
+   plus `reasons` and `usage`.
 
 3. **Announce** type, depth and the planned phase-kind sequence. Then proceed.
 
@@ -50,11 +57,11 @@ correction in agent-lanes §6; any code you change is independently reviewed bef
 Select and read the pack for the classified task type before routing its individual phases.
 Read its skeleton mapping and task-type flow. Packs are not phase kinds:
 
-| Task type | Pack |
-| --- | --- |
-| FEATURE, BUGFIX, REFACTORING | [software](packs/software.md) |
-| RESEARCH | [research](packs/research.md) |
-| DOCUMENTATION | [content](packs/content.md) |
+| Task type                              | Pack                              |
+| -------------------------------------- | --------------------------------- |
+| FEATURE, BUGFIX, REFACTORING           | [software](packs/software.md)     |
+| RESEARCH                               | [research](packs/research.md)     |
+| DOCUMENTATION                          | [content](packs/content.md)       |
 | DEVOPS (including OPERATIONS requests) | [operations](packs/operations.md) |
 
 Use the selected pack's phase flow for these task types.
@@ -67,10 +74,10 @@ For a built-in subagent executor, resolve the phase kind through the
 orchestrator performs that phase itself. The orchestrator performs every phase's acceptance
 step, including batch verification and commits; an executor never accepts its own work.
 
-| Type | Phase-kind flow |
-| --- | --- |
+| Type      | Phase-kind flow                                                                                                                                  |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | SAAS_INIT | discovery -> `plan` -> `document-review` -> `architecture` -> `document-review` -> `batch` -> `implement` -> `review` -> `tests` -> `completion` |
-| CREATIVE | [`design` -> `document-review` -> Gate 1.7] -> `docs` -> `implement` -> `review` -> `visual-review` -> `completion` |
+| CREATIVE  | [`design` -> `document-review` -> Gate 1.7] -> `docs` -> `implement` -> `review` -> `visual-review` -> `completion`                              |
 
 Any flow adding or redesigning a UI surface inserts `design` -> prototype -> cross-side
 `document-review` -> Gate 1.7 before its next phase. Complete any required inventory first
@@ -85,8 +92,11 @@ batch / fix) during `visual-review`.
   contents ([task-tracking.md § Continuation](references/task-tracking.md#continuation)).
 - `/orchestrate TASK_A TASK_B ...` or an explicit fleet request → validate every task ID before
   spawning, then load [fleet.md](references/fleet.md). One ID keeps ordinary continuation.
-- Anything else → **new task**: 1. Create the worktree from `main` (`ptah_git_worktree_add`). 2. Create the task folder inside it (`ptah_task_create { worktreePath }`), then write `context.md`. Never create task files in the main checkout. Create `task.md` first inside the worktree
-  ([task-tracking.md § New task](references/task-tracking.md#new-task)).
+- Anything else → **new task**: 1. Create the worktree from `main` (`ptah_git_worktree_add`). 2. Create the task folder inside it (`ptah_task_create { worktreePath }`), then write `context.md`. Never create task files in the main checkout.
+  See [task tracking](references/task-tracking.md#new-task).
+  Use only `ptah_task_create` to create task folders. If it fails, report the failure and stop.
+  Never run `mkdir` or hand-write `task.md`. `ptah_session_start` with `taskFolder` or `taskId`
+  and `orchestration.setState` refuse missing or invalid `task.md`.
 - `parity-inventory.md` is **REQUIRED** when replacing, consolidating, rebuilding or redesigning
   an existing surface. The `plan` phase writes it from the **OLD code before design starts**. In flows without
   a `plan` phase (including BUGFIX and REFACTORING), the orchestrator first runs `architecture` in
@@ -96,7 +106,11 @@ batch / fix) during `visual-review`.
 - Status changes: `Edit` exactly the `status:` line of `task.md`. Never rewrite the carrier.
 - After the task PR opens, set `task.md` to `in_review`. After review and a confirmed merge,
   the host sets it to `done` and starts journaled close-out in the background (task memory
-  curation, learning, and cleanup evaluation). See [task tracking](references/task-tracking.md#taskmd--the-carrier).
+  curation, learning, linked child session close when `ptah.agentSessions.autoClearFinished` is
+  enabled, and cleanup evaluation). See [task tracking](references/task-tracking.md#taskmd--the-carrier).
+- Close child sessions with `ptah_session_close` after the PR merges and close-out runs (not on
+  initial PR delivery). `ptah_session_stop` ends the running child and keeps its finished
+  record and tab. Resume from the tab to continue.
 - Skill-trajectory harvest no longer runs automatically on Stop. It runs as the close-out
   learning step (`ptah_task_close_out`), or explicitly through `skillSynthesis:harvestSpecs`.
 
@@ -118,16 +132,16 @@ and the completion summary list them so the user can audit and overturn any of t
 
 ## Gates (all yours — subagents and lanes cannot reach the user)
 
-| Gate           | When                                                                                                                                                                                            | How                                                                                |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| 0.1 CLI lanes  | Start; search execution preference with `ptah_memory_search`, then read request, settings and `ptah_agent_list`                                                                                 | Notice, no wait (no-preference default `enabled` when a capable lane is spawnable) |
-| 0 Scope        | Before `plan`, if the request is ambiguous                                                                                                                                                          | Decision ladder; ask only for scope intent                                         |
-| 1 Requirements | After `task-description.md`                                                                                                                                                                     | Per approval mode (below)                                                          |
-| 1.5 Technical  | Before `architecture`, if several valid approaches                                                                                                                                                   | Decision ladder; ask only if user-reserved                                         |
-| 1.7 Design     | After `design-spec.md` and `prototype/`, before the next phase of the flow (`architecture`, `batch`, or `docs`); mandatory whenever `design` ran or any UI surface is added/redesigned | Per approval mode (below)                                                          |
-| 2 Architecture | After `implementation-plan.md`                                                                                                                                                                  | Per approval mode (below)                                                          |
-| 3 QA phase selection | After the last batch is `COMPLETE`, before `review` and `tests`                                                                                                                                                                  | Notice, agents chosen by rule                                                      |
-| SR Questions   | An agent messaged a question or returned `## Clarifications Needed`                                                                                                                             | Decision ladder, answer back via messaging                                         |
+| Gate                 | When                                                                                                                                                                                   | How                                                                                |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| 0.1 CLI lanes        | Start; search execution preference with `ptah_memory_search`, then read request, settings and `ptah_agent_list`                                                                        | Notice, no wait (no-preference default `enabled` when a capable lane is spawnable) |
+| 0 Scope              | Before `plan`, if the request is ambiguous                                                                                                                                             | Decision ladder; ask only for scope intent                                         |
+| 1 Requirements       | After `task-description.md`                                                                                                                                                            | Per approval mode (below)                                                          |
+| 1.5 Technical        | Before `architecture`, if several valid approaches                                                                                                                                     | Decision ladder; ask only if user-reserved                                         |
+| 1.7 Design           | After `design-spec.md` and `prototype/`, before the next phase of the flow (`architecture`, `batch`, or `docs`); mandatory whenever `design` ran or any UI surface is added/redesigned | Per approval mode (below)                                                          |
+| 2 Architecture       | After `implementation-plan.md`                                                                                                                                                         | Per approval mode (below)                                                          |
+| 3 QA phase selection | After the last batch is `COMPLETE`, before `review` and `tests`                                                                                                                        | Notice, agents chosen by rule                                                      |
+| SR Questions         | An agent messaged a question or returned `## Clarifications Needed`                                                                                                                    | Decision ladder, answer back via messaging                                         |
 
 At Gate 0.1, a current explicit instruction wins. For conflicting or stale memory, use the most
 recent unambiguous preference; if still unresolved, ask. With no preference and a spawnable capable
@@ -182,6 +196,15 @@ Templates, skip conditions and rejection handling: [checkpoints.md](references/c
   How to run a lane: the [agent-lanes skill](../agent-lanes/SKILL.md).
 - **Subagent handoffs**: when you re-spawn an agent that Ptah stopped, put the pending handoff
   record path (from the Ptah pointer line or the `subagent-handoff-*.md` stub) in its prompt.
+- **Review, document-review and visual-review briefs**: put `Reviewed-Run: <runId>` in the prompt
+  as a given fact, where `<runId>` is the kept identifier of the run under review, never the
+  reviewer's own — the Ptah `ptah-run: runId=...` tag's `{runId}` kept from the reviewed run's own
+  Agent result, or that reviewed run's `agentId` when no tag was kept. Never construct or guess
+  this value, and never substitute the reviewer's own id. Tell the reviewer to copy it verbatim
+  into its deliverable and reply per the phase file's Return value contract. When no identifier was
+  kept for the reviewed run, say so in the prompt and omit the fact; the host's review capture
+  then refuses and counts the run as `no-target` instead of recording a guessed or self-reviewed
+  one.
 - **Subagent outcomes**: if `ptah_outcome_report` is listed, call it once after each Agent run with
   `{kind:'deliverables', target, paths, taskKind, taskId, routingSource}`. Take `target` from that
   run's Agent result: the Ptah `ptah-run: runId=...` tag gives `{runId}`; otherwise use the
@@ -256,16 +279,16 @@ Every tool call in any agent or lane resends its whole thread, so cost is reques
 
 ## References — load on demand, never all at once
 
-| Reference                                               | Load when                                                                         |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| [strategies.md](references/strategies.md)               | Running a strategy's phases                                                       |
-| [checkpoints.md](references/checkpoints.md)             | Presenting any gate                                                               |
-| [agent-catalog.md](references/agent-catalog.md)         | Choosing or invoking an agent                                                     |
-| [phase-mode-compatibility.md](references/phase-mode-compatibility.md) | Invoking a batch executor or acting on its return                                      |
-| [task-tracking.md](references/task-tracking.md)         | Creating or continuing a task folder                                              |
-| [lane-assignment.md](references/lane-assignment.md)     | Whenever `ptah_route_decide` is listed (any lane mode), or the user pinned a phase to a lane                      |
-| [fleet.md](references/fleet.md)                         | `/orchestrate TASK_A TASK_B ...` or an explicit fleet request; validate IDs first |
-| [git-standards.md](references/git-standards.md)         | Writing a commit or handling a hook failure                                       |
+| Reference                                                             | Load when                                                                                    |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [strategies.md](references/strategies.md)                             | Running a strategy's phases                                                                  |
+| [checkpoints.md](references/checkpoints.md)                           | Presenting any gate                                                                          |
+| [agent-catalog.md](references/agent-catalog.md)                       | Choosing or invoking an agent                                                                |
+| [phase-mode-compatibility.md](references/phase-mode-compatibility.md) | Invoking a batch executor or acting on its return                                            |
+| [task-tracking.md](references/task-tracking.md)                       | Creating or continuing a task folder                                                         |
+| [lane-assignment.md](references/lane-assignment.md)                   | Whenever `ptah_route_decide` is listed (any lane mode), or the user pinned a phase to a lane |
+| [fleet.md](references/fleet.md)                                       | `/orchestrate TASK_A TASK_B ...` or an explicit fleet request; validate IDs first            |
+| [git-standards.md](references/git-standards.md)                       | Writing a commit or handling a hook failure                                                  |
 
 ## Requires
 

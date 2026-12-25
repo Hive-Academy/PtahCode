@@ -7,6 +7,7 @@ export * from './lib/services/codex-commands';
 export * from './lib/services/codex-sign-in.service';
 export * from './lib/services/connection-credential-labels';
 export * from './lib/services/cli-setup.service';
+export * from './lib/services/github-setup.service';
 export {
   SURFACE_FOCUS_ROUTER,
   focusRouterKindFor,
@@ -71,6 +72,7 @@ export {
 export {
   AGENT_FEEDBACK_SENDER,
   type AgentFeedbackSendResult,
+  type AgentFeedbackProvenance,
   type AgentFeedbackTarget,
   type IAgentFeedbackSender,
 } from './lib/tokens/agent-feedback-sender.token';
@@ -86,6 +88,7 @@ export {
 export { ORCHESTRA_CANVAS_COMPONENT } from './lib/tokens/lazy-view-components.token';
 
 export * from './lib/routing';
+export * from './lib/layout';
 export {
   UnavailableGitRootsStore,
   UNAVAILABLE_GIT_ROOT_MS,

@@ -21,6 +21,9 @@
  */
 
 import 'reflect-metadata';
+import type { FirstCallMetrics } from '@ptah-extension/platform-core';
+import { emptySections } from './first-call-metrics';
+
 
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
@@ -174,6 +177,7 @@ function makeHarness(
   globalPermissionLevel: PermissionLevel,
   activeAuth: AuthEnv | (() => Readonly<AuthEnv> | null) = {} as AuthEnv,
   compaction: {
+    recordFirstCall?: (sample: FirstCallMetrics) => Promise<void>;
     coordinator?: CompactionCoordinatorSink;
     port?: IContextUsagePort;
     subagentMonitor?: SubagentBudgetSink;
@@ -223,6 +227,7 @@ function makeHarness(
           settingSources: ['project', 'local'],
           env: { ...authEnv, ...input.authEnvOverride },
         },
+        firstCallSections: emptySections(),
         prompt: emptyAsyncIterable<SDKUserMessage>(),
         ...(compaction.subagentCacheTtl
           ? { subagentPromptCacheTtl: compaction.subagentCacheTtl }
@@ -265,6 +270,10 @@ function makeHarness(
     compaction.port ?? null,
     compaction.subagentMonitor ?? null,
     compaction.idle ?? null,
+    null,
+    null,
+    undefined,
+    compaction.recordFirstCall ? { recordFirstCall: compaction.recordFirstCall } : null,
   );
 
   return {
@@ -499,7 +508,7 @@ describe('hosted Claude runtime cancellation', () => {
       hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: toolUseId,
       tool_input: { command: 'private-hook-input' }, session_id, transcript_path: '', cwd: '',
     }, toolUseId, { signal: run.abortController.signal })).resolves.toBe(denial);
-    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
+    expect(logger.debug).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
       sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
       toolUseIds: [toolUseId], operationId: expect.any(String), disposition: 'policy-deny', origin: 'pre-tool-use',
       callback: 'pre-tool-use', elapsedMs: expect.any(Number),
@@ -619,7 +628,7 @@ describe('hosted Claude runtime cancellation', () => {
             behavior: scenario === 'permission signal aborted' ? 'allow' : 'deny',
           });
         }
-        expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
+        expect(logger.debug).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
           sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
           toolUseIds: [toolUseId], operationId: 'test', disposition: permissionDisposition, origin: permissionOrigin,
           callback: 'can-use-tool', elapsedMs: expect.any(Number),
@@ -752,6 +761,29 @@ function makeConfig(
   };
 }
 
+it('captures one live response per cold or resumed query and ignores released taps', async () => {
+  const recordFirstCall = jest.fn().mockResolvedValue(undefined);
+  const { executor } = makeHarness('ask', {}, { recordFirstCall });
+  const [cold, resumed, ended, aborted] = await Promise.all([
+    executor.executeQuery(makeConfig('cold')),
+    executor.executeQuery(makeConfig('resumed', { resumeSessionId: 'resumed' })),
+    executor.executeQuery(makeConfig('ended')),
+    executor.executeQuery(makeConfig('aborted')),
+  ]);
+  const response = (tokens: number) => ({
+    type: 'assistant', parent_tool_use_id: null,
+    message: { content: [], usage: { input_tokens: tokens } },
+  }) as unknown as SDKMessage;
+  ended.onStreamEnd?.();
+  aborted.abortController.abort();
+  await ended.onMessage?.(response(10));
+  await aborted.onMessage?.(response(11));
+  await resumed.onMessage?.(response(2));
+  await cold.onMessage?.(response(1));
+  await cold.onMessage?.(response(3));
+  expect(recordFirstCall.mock.calls.map(([sample]) => sample.input_tokens)).toEqual([2, 1]);
+});
+
 it('forwards the resolved phase and skills to the SDK options builder', async () => {
   const { executor, buildSpy } = makeHarness('ask');
   const toolProfile = { disallowedTools: [], permission: 'allow' as const };
@@ -824,7 +856,8 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
         expect(input.authEnvOverride).toBeUndefined();
         return {
           options: { model: 'test-model', cwd: '/tmp/test' },
-          prompt: emptyAsyncIterable<SDKUserMessage>(),
+          firstCallSections: emptySections(),
+        prompt: emptyAsyncIterable<SDKUserMessage>(),
         };
       },
     );
@@ -1087,7 +1120,8 @@ describe('SessionQueryExecutor — no-activity watchdog policy (TASK_2026_190)',
     jest.useFakeTimers();
     try {
       result.activityWatchdog.start();
-      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
+      // The quiet window and its one grace window (TASK_2026_2574).
+      jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS);
     } finally {
       jest.useRealTimers();
     }
@@ -1103,6 +1137,51 @@ describe('SessionQueryExecutor — no-activity watchdog policy (TASK_2026_190)',
     expect(reason.message).toBe(result.activityWatchdog.failure?.message);
     expect(reason.message).toContain('Ptah watchdog');
     expect(reason.message).not.toMatch(/private-provider|private-model|abort|cancel/i);
+    // The true total silence reaches the person, not one window (TASK_2026_2574).
+    expect(reason.message).toContain(
+      `for ${(2 * NO_ACTIVITY_TIMEOUT_MS) / 1000} seconds`,
+    );
+  });
+
+  it('logs the grace start and the stop with counts only, naming neither prompt nor tool', async () => {
+    const logger = makeLogger();
+    const { executor, registry } = makeHarness('ask', {}, { logger });
+
+    const result = await executor.executeQuery(makeConfig('tab-silence'));
+    startFirstTurn(registry, 'tab-silence');
+
+    jest.useFakeTimers();
+    try {
+      result.activityWatchdog.start();
+      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
+      const granted = jest.mocked(logger.info).mock.calls.find(([message]) =>
+        String(message).includes('granting the guard grace window'),
+      );
+      expect(granted).toBeDefined();
+      expect(granted?.[1]).toEqual(
+        expect.objectContaining({
+          silentMs: NO_ACTIVITY_TIMEOUT_MS,
+          windowMs: NO_ACTIVITY_TIMEOUT_MS,
+          openTools: 0,
+          retryAnnounced: false,
+          graceUsed: true,
+        }),
+      );
+      // Metadata only: no prompt, message or tool content in the payload.
+      expect(JSON.stringify(granted?.[1])).not.toMatch(/prompt|content|tool_use/i);
+      // A grace starts on turns that then recover, so the configured base URL,
+      // which can carry a token, stays out of it.
+      expect(granted?.[1]).not.toHaveProperty('providerBaseUrl');
+
+      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
+      const stopped = jest.mocked(logger.warn).mock.calls.find(([message]) =>
+        String(message).includes('stayed silent through the guard grace window'),
+      );
+      expect(stopped).toBeDefined();
+      expect(stopped?.[1]).not.toHaveProperty('providerBaseUrl');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('does not fire the watchdog (no cleanup, no abort) when it is kicked within the window', async () => {
@@ -1199,7 +1278,8 @@ describe('real watchdog query ownership regressions', () => {
       makeConfig('startup', { initialPrompt: { content: 'hello' } }),
     );
     result.activityWatchdog.start();
-    jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
+    // The quiet window and its one grace window (TASK_2026_2574).
+    jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS);
     expect(result.abortController.signal.aborted).toBe(true);
   });
 
@@ -1284,7 +1364,8 @@ describe('real watchdog query ownership regressions', () => {
       );
       b.activityWatchdog.start();
       await oldHook(input, 'old', opts);
-      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
+      // The quiet window and its one grace window (TASK_2026_2574).
+      jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS);
       expect(b.abortController.signal.aborted).toBe(true);
     },
   );
@@ -1922,7 +2003,8 @@ describe('SessionQueryExecutor — compaction coordinator wiring (TASK_2026_597 
       expect(run.activityWatchdog.failure).toBeUndefined();
 
       feed(run, boundary());
-      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS - 1);
+      // The quiet window and its one grace window (TASK_2026_2574).
+      jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS - 1);
       expect(run.abortController.signal.aborted).toBe(false);
       jest.advanceTimersByTime(1);
       expect(run.activityWatchdog.failure?.endCause).toBe('provider-no-response');

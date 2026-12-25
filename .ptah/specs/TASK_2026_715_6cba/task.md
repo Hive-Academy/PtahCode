@@ -3,7 +3,7 @@ id: TASK_2026_715_6cba
 status: backlog
 type: FEATURE
 title: Codex multi-account on the App Server route
-depends_on: [TASK_2026_712_5d7c, TASK_2026_714_c8a2]
+depends_on: []
 created: "2026-10-22T18:42:55.000Z"
 updated: "2026-11-07T00:00:00.000Z"
 description: >-

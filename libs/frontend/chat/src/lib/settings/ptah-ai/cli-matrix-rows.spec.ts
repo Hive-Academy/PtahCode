@@ -20,6 +20,7 @@ import {
 describe('systemCliDisplayName', () => {
   it('uses the existing system labels and leaves unknown IDs unresolved', () => {
     expect(systemCliDisplayName('codex')).toBe('Codex');
+    expect(systemCliDisplayName('codex-api')).toBe('Codex (API)');
     expect(systemCliDisplayName('opencode')).toBe('OpenCode');
     expect(systemCliDisplayName('missing')).toBeNull();
   });
@@ -120,6 +121,66 @@ const PROTOTYPE: CliMatrixSources = {
 describe('cliMatrixRows', () => {
   it('is empty while nothing has loaded', () => {
     expect(cliMatrixRows(EMPTY)).toEqual({ installed: [], uninstalled: [], missing: [] });
+  });
+
+  it.each([
+    ['needs-key', 'needs-key', true],
+    ['unsupported', 'not-installed', false],
+    [undefined, 'not-installed', false],
+  ] as const)('maps Codex API detection reason %s', (codexReason, kind, credentialAction) => {
+    const rows = cliMatrixRows({
+      ...EMPTY,
+      orchestration: orchestration({
+        detectedClis: [detected('codex-api', false, { codexReason })],
+      }),
+    });
+    expect(rows.uninstalled[0]).toMatchObject({ status: { kind }, credentialAction });
+  });
+
+  it.each([
+    ['v0.160.0', 'update-codex', false],
+    ['codex-cli 0.177.2', 'update-codex', false],
+    ['0.177.3', 'needs-key', true],
+    ['1.0.0', 'needs-key', true],
+  ] as const)('prioritizes the Codex version gate at %s', (version, kind, credentialAction) => {
+    const result = cliMatrixRows({ ...EMPTY, orchestration: orchestration({
+      detectedClis: [detected('codex-api', false, { codexReason: 'needs-key' }), detected('codex', true, { version })],
+    }) });
+    expect(result.uninstalled[0]).toMatchObject({ status: { kind }, credentialAction });
+  });
+
+  it('shares the missing executable between both Codex lanes', () => {
+    const result = cliMatrixRows({ ...EMPTY, orchestration: orchestration({
+      detectedClis: [detected('codex-api', false), detected('codex', false)],
+    }) });
+    expect(ids(result.uninstalled)).toEqual(['codex']);
+  });
+
+  it('groups detected Codex lanes with shared settings and independent enablement', () => {
+    const rows = cliMatrixRows({
+      ...EMPTY,
+      orchestration: orchestration({
+        detectedClis: [
+          detected('codex', true),
+          detected('pi', true),
+          detected('codex-api', true, { version: '0.177.3', codexSource: 'installed' }),
+        ],
+        disabledClis: ['codex'],
+        codexModel: 'gpt-5.5-codex',
+        codexReasoningEffort: 'medium',
+      }),
+    });
+    expect(ids(rows.installed)).toEqual(['codex', 'codex-api', 'pi']);
+    expect(rows.installed[1]).toMatchObject({
+      name: 'Codex (API)',
+      status: { kind: 'ready' },
+      credentialAction: false,
+      provider: 'Codex (API)',
+      enabled: true,
+      codexStatusLine: 'Installed Codex 0.177.3',
+      model: { key: 'codexModel', value: 'gpt-5.5-codex' },
+      effort: { key: 'codexReasoningEffort', value: 'medium' },
+    });
   });
 
   it('shows the selected Codex executable and safe bundled reason', () => {

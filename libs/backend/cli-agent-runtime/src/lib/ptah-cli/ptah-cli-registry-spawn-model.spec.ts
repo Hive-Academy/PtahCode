@@ -100,6 +100,7 @@ function verifiedPolicyContainer(): DependencyContainer {
 
 interface SpawnHarness {
   registry: PtahCliRegistry;
+  assembleSpawnOptions: jest.Mock;
   logger: ReturnType<typeof createMockLogger>;
   getQueryFunction: jest.Mock;
   getCapturedModel: () => string | undefined;
@@ -157,16 +158,14 @@ function buildHarness(
     ensureMigrated: jest.fn().mockResolvedValue(undefined),
   } as unknown as never;
 
-  const spawnOptionsService = {
-    assembleSpawnOptions: jest.fn().mockResolvedValue({
-      builtinPolicy: { disallowedTools: [], deniedSkillNames: [] },
-      mcpServers: {},
-      hooks: undefined,
-      autoCompact: {},
-      systemPromptMode: 'append',
-      systemPromptContent: undefined,
-    }),
-  } as unknown as never;
+  const assembleSpawnOptions = jest.fn().mockResolvedValue({
+    builtinPolicy: { disallowedTools: [], deniedSkillNames: [] },
+    mcpServers: {},
+    hooks: undefined,
+    autoCompact: {},
+    systemPromptMode: 'append',
+    systemPromptContent: undefined,
+  });
 
   const registry = new PtahCliRegistry(
     logger as unknown as Logger,
@@ -179,7 +178,7 @@ function buildHarness(
     null as never, // compactionConfigProvider
     providerModels,
     configPersistence,
-    spawnOptionsService,
+    { assembleSpawnOptions } as never,
     null as never, // modelResolver
     { get: jest.fn(() => undefined) } as unknown as never, // configManager
     createFakeSdkProcessSpawner(), // processSpawner
@@ -189,6 +188,7 @@ function buildHarness(
 
   return {
     registry,
+    assembleSpawnOptions,
     logger,
     getQueryFunction,
     getCapturedModel: () => capturedOptions?.model as string | undefined,
@@ -296,6 +296,13 @@ describe('PtahCliRegistry.spawnAgent — model override resolution', () => {
       permission: 'plan', network: 'allow',
     });
     expect(harness.getCapturedOptions()).toMatchObject({ permissionMode: 'plan' });
+  });
+
+  it('forwards per-spawn MCP suppression to the options assembler', async () => {
+    const harness = buildHarness(BASE_CONFIG);
+    const result = await harness.registry.spawnAgent(BASE_CONFIG.id, 'do work', { attachMcp: false });
+    expect('status' in result).toBe(false);
+    expect(harness.assembleSpawnOptions.mock.calls[0][3]).toMatchObject({ attachMcp: false });
   });
 
   it('uses the raw model override over selectedModel AND tier', async () => {

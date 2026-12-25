@@ -92,11 +92,11 @@ function harness(options: {
                       choice: 'o1',
                       confidence: 0.8,
                     },
-                    relation: { type: 'choice', choice: 'o2', confidence: 0.7 },
+                    relation: { type: 'choice', choice: 'o2', confidence: 0.85 },
                     material_change: {
                       type: 'choice',
                       choice: 'o2',
-                      confidence: 0.6,
+                      confidence: 0.75,
                     },
                   },
                 },
@@ -147,8 +147,8 @@ describe('ScopeCheckService', () => {
       kind: 'answered',
       engineering: { value: 'yes', confidence: 0.9 },
       settled: { value: 'yes', confidence: 0.8 },
-      relation: { value: 'continuation', confidence: 0.7 },
-      materialChange: { value: 'no', confidence: 0.6 },
+      relation: { value: 'continuation', confidence: 0.85 },
+      materialChange: { value: 'no', confidence: 0.75 },
       usage: {
         requests: 1,
         inputTokens: null,
@@ -174,7 +174,7 @@ describe('ScopeCheckService', () => {
         result: {
           model: 'nimble',
           answers: {
-            engineering: { type: 'choice', choice: 'o1', confidence: 0.49 },
+            engineering: { type: 'choice', choice: 'o1', confidence: 0.4 },
             scope_settled: { type: 'choice', choice: 'o99', confidence: 0.9 },
           },
         },

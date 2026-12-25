@@ -26,6 +26,7 @@
  */
 
 import 'reflect-metadata';
+import { expectDirectSteerToPreservePin } from '../../test-utils/user-lane-pin-fixture';
 
 import type {
   Logger,
@@ -1218,6 +1219,15 @@ describe('SubagentRpcHandlers', () => {
         sessionId: 'sess-abc', parentToolUseId: 'toolu_xyz', text: 'steer',
       })).resolves.toEqual({ ok: true });
       expect(h.dispatcher.sendToSubagent).toHaveBeenCalledWith('sess-abc', 'toolu_xyz', 'steer');
+    });
+
+    it('leaves the parent pin unchanged on direct subagent steering', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      await expectDirectSteerToPreservePin('sess-abc', () =>
+        expect(call(h, 'subagent:send-message', {
+          sessionId: 'sess-abc', parentToolUseId: 'toolu_xyz', text: 'use Codex',
+        })).resolves.toEqual({ ok: true }));
     });
 
     it('delegates to dispatcher.sendToSubagent and returns { ok: true }', async () => {

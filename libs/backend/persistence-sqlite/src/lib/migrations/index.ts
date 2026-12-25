@@ -124,6 +124,13 @@ import { run as run0094TaskEndRetiredReason } from './0094_task_end_retired_reas
 import { sql as sql0095SessionOrganizationOrigin } from './0095_session_organization_origin';
 import { sql as sql0096CommandCenterOriginRepair } from './0096_command_center_origin_repair';
 import { sql as sql0097ProviderAccountCodex } from './0097_provider_account_codex';
+import { sql as sql0098EmbeddingIndexMeta } from './0098_embedding_index_meta';
+import { sql as sql0099EmbeddingWorkspace } from './0099_embedding_workspace';
+import { sql as sql0100EmbeddingWorkspaceConsentMarker } from './0100_embedding_workspace_consent_marker';
+import { sql as sql0101TaskCloseOutSessionSnapshot } from './0101_task_close_out_session_snapshot';
+import { sql as sql0102ReviewMentions } from './0102_review_mentions';
+import { sql as sql0103LaneOutcomeRunFacts } from './0103_lane_outcome_run_facts';
+import { sql as sql0104KnowledgeStore } from './0104_knowledge_store';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -563,7 +570,11 @@ export const MIGRATIONS: readonly Migration[] = [
     name: '0082_cron_job_budget',
     sql: sql0082CronJobBudget,
   },
-  { version: 83, name: '0083_review_queue_resteer', sql: sql0083ReviewQueueResteer },
+  {
+    version: 83,
+    name: '0083_review_queue_resteer',
+    sql: sql0083ReviewQueueResteer,
+  },
   { version: 84, name: '0084_bots', sql: sql0084Bots },
   {
     version: 85,
@@ -624,5 +635,40 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 97,
     name: '0097_provider_account_codex',
     sql: sql0097ProviderAccountCodex,
+  },
+  {
+    version: 98,
+    name: '0098_embedding_index_meta',
+    sql: sql0098EmbeddingIndexMeta,
+  },
+  {
+    version: 99,
+    name: '0099_embedding_workspace',
+    sql: sql0099EmbeddingWorkspace,
+  },
+  {
+    version: 100,
+    name: '0100_embedding_workspace_consent_marker',
+    sql: sql0100EmbeddingWorkspaceConsentMarker,
+  },
+  {
+    version: 101,
+    name: '0101_task_close_out_session_snapshot',
+    sql: sql0101TaskCloseOutSessionSnapshot,
+  },
+  {
+    version: 102,
+    name: '0102_review_mentions',
+    sql: sql0102ReviewMentions,
+  },
+  {
+    version: 103,
+    name: '0103_lane_outcome_run_facts',
+    sql: sql0103LaneOutcomeRunFacts,
+  },
+  {
+    version: 104,
+    name: '0104_knowledge_store',
+    sql: sql0104KnowledgeStore,
   },
 ];

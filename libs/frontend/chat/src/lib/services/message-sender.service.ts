@@ -18,25 +18,30 @@
  * Extracted from ChatStore refactoring.
  */
 
-import { DestroyRef, Injectable, inject } from '@angular/core';
+import { DestroyRef, Injectable, effect, inject, signal } from '@angular/core';
 import {
   ClaudeRpcService,
+  RpcResult,
   VSCodeService,
   ModelStateService,
   EffortStateService,
   PtahCliStateService,
   AuthStateService,
 } from '@ptah-extension/core';
-import type { AuthRequiredBannerOrigin, RpcResult } from '@ptah-extension/core';
+import type { AuthRequiredBannerOrigin } from '@ptah-extension/core';
 import {
   createExecutionChatMessage,
   SessionId,
   EffortLevel,
   normalizeWorkspaceRoot,
+  rpcUserErrorCodeSchema,
   CHAT_ADMISSION_RPC_MARGIN_MS,
   sameStoredProvider,
 } from '@ptah-extension/shared';
-import type { ChatContinueResult } from '@ptah-extension/shared';
+import type {
+  ChatContinueResult,
+  ChatPromptProvenance,
+} from '@ptah-extension/shared';
 import {
   ABORT_REASON_SUPERSEDED,
   ABORT_REASON_TAB_RESET,
@@ -57,7 +62,13 @@ import {
   StreamingHandlerService,
 } from '@ptah-extension/chat-streaming';
 import { MessageValidationService } from './message-validation.service';
+import { PromptDeliveryStore } from './prompt-delivery.store';
 import { UltracodeStateService } from './ultracode-state.service';
+import {
+  PROJECT_PAGE_HOST_AVAILABLE,
+  questionCardsFor,
+} from './project-question-cards';
+import { VoiceNarrationService } from './chat-voice/voice-narration.service';
 import type {
   SendMessageOptions,
   SessionStatus,
@@ -77,6 +88,71 @@ import { ProviderSessionResumeNoticeService } from './provider-session-resume-no
  */
 export const CARRY_OVER_CHECK_FAILED_TEXT =
   "Couldn't check this conversation. Try /compact again.";
+
+/** Backend RPC error code when a session's saved working folder is missing or unauthorized. */
+export const SESSION_FOLDER_UNAVAILABLE_CODE =
+  rpcUserErrorCodeSchema.enum.SESSION_FOLDER_UNAVAILABLE;
+
+/** User-facing fallback copy matching `resolveSessionFolder` in `session-folder.ts`. */
+export const SESSION_FOLDER_UNAVAILABLE_TEXT =
+  "This session's folder is not available. Open its project folder and try again.";
+
+/** Shared by the sender and composer without injecting the RPC graph into the input. */
+@Injectable({ providedIn: 'root' })
+export class SessionFolderUnavailableStore {
+  private readonly tabs = inject(TabManagerService);
+  private readonly host = inject(VSCodeService);
+  private readonly failures = signal(
+    new Map<string, { key: string; message: string }>(),
+  );
+
+  constructor() {
+    // Drop stale entries even if the user switches back before sending again.
+    effect(() => {
+      for (const tabId of this.failures().keys()) {
+        if (!this.forTab(tabId)) this.clear(tabId);
+      }
+    });
+  }
+
+  /** Capture the owning workspace and worktree before dispatch, including parked tabs. */
+  key(tabId: string): string | null {
+    const owner = this.tabs.findTabByIdAcrossWorkspaces(tabId);
+    if (!owner) return null;
+    return JSON.stringify([
+      owner.tab.claudeSessionId ?? null,
+      normalizeWorkspaceRoot(
+        owner.workspacePath || this.host.config().workspaceRoot,
+      ),
+      normalizeWorkspaceRoot(owner.tab.agentOrigin?.worktreePath ?? undefined),
+    ]);
+  }
+
+  forTab(tabId: string | null): string | null {
+    if (!tabId) return null;
+    const issue = this.failures().get(tabId);
+    return issue && issue.key === this.key(tabId) ? issue.message : null;
+  }
+
+  mark(tabId: string, key: string | null, message: string): boolean {
+    if (!key || key !== this.key(tabId)) return false;
+    if (!this.forTab(tabId)) {
+      this.failures.update((current) =>
+        new Map(current).set(tabId, { key, message }),
+      );
+      console.warn('[MessageSender] Session folder unavailable', message);
+    }
+    return true;
+  }
+
+  clear(tabId: string, key?: string | null): void {
+    const issue = this.failures().get(tabId);
+    if (!issue || (key !== undefined && issue.key !== key)) return;
+    const next = new Map(this.failures());
+    next.delete(tabId);
+    this.failures.set(next);
+  }
+}
 
 /**
  * Whether `content` is the `/compact` slash command, parsed as the host does
@@ -108,7 +184,7 @@ export interface SendOutcome {
   error?: string;
   /** Stop ended the operation; callers must not show delivery failure UI. */
   cancelled?: boolean;
-  /** The backend already broadcast CHAT_ERROR; preserve its terminal state. */
+  /** CHAT_ERROR or the inline composer notice already reports the failure. */
   errorAlreadyShown?: boolean;
   /** The dispatcher already put the content back in the composer; a caller must not restore it again. */
   draftAlreadyRestored?: boolean;
@@ -163,7 +239,11 @@ export function mapChatSendFailureText(
       return 'The provider could not reopen this conversation. Start a new session to continue.';
     case 'PROVIDER_SESSION_UNSUPPORTED_OPTION':
       // The host names the option in fixed copy; it carries no runtime cause.
-      return error ?? 'This chat provider does not support the requested option.';
+      return (
+        error ?? 'This chat provider does not support the requested option.'
+      );
+    case SESSION_FOLDER_UNAVAILABLE_CODE:
+      return error ?? SESSION_FOLDER_UNAVAILABLE_TEXT;
     default:
       return error ?? fallback;
   }
@@ -178,7 +258,10 @@ export function mapChatSendFailureText(
 @Injectable({ providedIn: 'root' })
 export class MessageSenderService {
   /** A timed-out renderer call may still be running on the host. */
-  private readonly startingTabs = new Map<string, number>();
+  private readonly startingTabs = new Map<
+    string,
+    { readonly until: number; readonly messageId: string }
+  >();
   private readonly claudeRpcService = inject(ClaudeRpcService);
   private readonly vscodeService = inject(VSCodeService);
   private readonly tabManager = inject(TabManagerService);
@@ -192,9 +275,13 @@ export class MessageSenderService {
   private readonly tabSessionBinding = inject(TabSessionBinding);
   private readonly authState = inject(AuthStateService);
   private readonly ultracode = inject(UltracodeStateService);
+  private readonly narration = inject(VoiceNarrationService);
+  private readonly delivery = inject(PromptDeliveryStore);
   private readonly sendLock = inject(CommandCenterSendLockService);
   private readonly carryOver = inject(ProviderCarryOverService);
   private readonly resumeNotice = inject(ProviderSessionResumeNoticeService);
+  private readonly folderUnavailable = inject(SessionFolderUnavailableStore);
+  private readonly pageHostAvailable = inject(PROJECT_PAGE_HOST_AVAILABLE);
 
   /** Grace-window expiry timers for timed-out starts, by tab. */
   private readonly startGraceTimers = new Map<
@@ -205,15 +292,29 @@ export class MessageSenderService {
 
   constructor() {
     const destroyRef = inject(DestroyRef);
-    const unsubscribe = this.tabManager.onTabClosed?.(({ tabId }) =>
-      this.clearStartPending(tabId),
-    );
+    const unsubscribe = this.tabManager.onTabClosed?.(({ tabId }) => {
+      this.clearStartPending(tabId);
+      this.folderUnavailable.clear(tabId);
+    });
     if (unsubscribe) destroyRef.onDestroy(unsubscribe);
     destroyRef.onDestroy(() => {
       for (const timer of this.startGraceTimers.values()) clearTimeout(timer);
       this.startGraceTimers.clear();
       this.startAbandonedListeners.clear();
     });
+  }
+
+  private folderFailure(
+    tabId: string,
+    key: string | null,
+    message: string,
+  ): SendOutcome {
+    return {
+      success: false,
+      errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
+      error: message,
+      errorAlreadyShown: this.folderUnavailable.mark(tabId, key, message),
+    };
   }
 
   /**
@@ -233,15 +334,26 @@ export class MessageSenderService {
     this.startGraceTimers.delete(tabId);
   }
 
-  private holdTimedOutStart(tabId: string, preamble: string | null): void {
+  private holdTimedOutStart(
+    tabId: string,
+    preamble: string | null,
+    messageId: string,
+  ): void {
     this.clearStartPending(tabId);
-    this.startingTabs.set(tabId, Date.now() + CHAT_ADMISSION_RPC_MARGIN_MS);
+    this.startingTabs.set(tabId, {
+      until: Date.now() + CHAT_ADMISSION_RPC_MARGIN_MS,
+      messageId,
+    });
     this.startGraceTimers.set(
       tabId,
       setTimeout(() => {
         this.clearStartPending(tabId);
         const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
-        if (!tab || tab.claudeSessionId) return; // closed, or admitted late
+        if (!tab) return; // closed
+        if (tab.claudeSessionId) {
+          this.delivery.markAccepted(messageId); // admitted late
+          return;
+        }
         // The host never admitted the turn: undo the optimistic streaming
         // state as the failure path does, so the tab can send again.
         if (preamble) this.tabManager.setFirstMessagePreamble(tabId, preamble);
@@ -259,13 +371,16 @@ export class MessageSenderService {
   }
 
   isStartPending(tabId: string): boolean {
-    const until = this.startingTabs.get(tabId);
-    if (until === undefined) return false;
-    if (this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId) {
+    const pending = this.startingTabs.get(tabId);
+    if (pending === undefined) return false;
+    if (
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId
+    ) {
       this.clearStartPending(tabId); // admitted late: no recovery needed
+      this.delivery.markAccepted(pending.messageId);
       return false;
     }
-    if (Date.now() < until) return true;
+    if (Date.now() < pending.until) return true;
     this.startingTabs.delete(tabId);
     return false;
   }
@@ -337,6 +452,7 @@ export class MessageSenderService {
       // degradation-audit: reported — `warn` logs a failed offer check; the banner stays without a button.
       this.carryOver.offerFor(generation).catch(warn);
     } catch (error) {
+      // degradation-audit: reported — warn logs a failed offer check; the banner remains available.
       warn(error);
     }
   }
@@ -361,6 +477,7 @@ export class MessageSenderService {
         ...(tab?.name ? { name: tab.name } : {}),
       });
     } catch (error) {
+      // degradation-audit: reported — log the failure and return a refused carry-over result.
       console.warn('[MessageSender] /compact carry-over check threw', {
         tabId,
         sessionId,
@@ -572,6 +689,7 @@ export class MessageSenderService {
                 : 'tab-close',
           })
           .catch((error) => {
+            // degradation-audit: reported — log dispatch failure after the tab has already closed.
             console.warn(
               '[MessageSender] chat:abort dispatch failed on tab close',
               { tabId, sessionId, error },
@@ -633,6 +751,7 @@ export class MessageSenderService {
       );
       return { exists: false };
     } catch (error) {
+      // degradation-audit: reported — log validation failure and refuse to resume an unvalidated session.
       console.error('[MessageSender] Session validation error', error);
       return { exists: false };
     }
@@ -684,6 +803,15 @@ export class MessageSenderService {
     const sendingTabId = targetTabId ?? this.tabManager.activeTabId();
     if (sendingTabId && this.isStartPending(sendingTabId)) {
       return { success: false, error: 'Chat is still starting' };
+    }
+    const folderUnavailable = this.folderUnavailable.forTab(sendingTabId);
+    if (folderUnavailable) {
+      return {
+        success: false,
+        errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
+        error: folderUnavailable,
+        errorAlreadyShown: true,
+      };
     }
     // Across workspaces, not `tabs()`: an explicit tabId can name a canvas tile
     // or a tab parked in a background workspace, and the active-workspace
@@ -745,7 +873,10 @@ export class MessageSenderService {
         return { success: false, error: 'Services not available' };
       }
       const workspacePath =
-        options?.workspacePath ?? this.vscodeService.config().workspaceRoot;
+        options?.workspacePath ??
+        // The user can leave the workspace before a voice send of this tab runs.
+        this.backgroundWorkspaceOf(activeTabId) ??
+        this.vscodeService.config().workspaceRoot;
       if (!activeTabId) {
         activeTabId = this.tabManager.createTab();
         this.tabManager.switchTab(activeTabId);
@@ -790,6 +921,7 @@ export class MessageSenderService {
         files,
         ...(images && images.length > 0 ? { imageCount: images.length } : {}),
       });
+      this.delivery.markSending(userMessage.id);
       this.tabManager.appendUserMessageAndResetStreaming(activeTabId, [
         ...(activeTab?.messages ?? []),
         userMessage,
@@ -802,16 +934,25 @@ export class MessageSenderService {
         ? commandCenterPersonaFor(activeTab)
         : undefined;
       const abortSignal = this.wireAbortDispatch(activeTabId);
+      const folderKey = this.folderUnavailable.key(activeTabId);
+      const narration = this.narration.stamp(
+        activeTabId,
+        content,
+        options?.origin,
+      );
       const result = await this.claudeRpcService.call(
         'chat:start',
         {
           ...(sessionRole ? { sessionRole } : {}),
-          prompt: this.withCommandCenterStatus(
-            backendPrompt,
+          ...this.questionCardsField(activeTab),
+          ...this.promptFields(
+            content,
+            narration.apply(backendPrompt),
             activeTab,
-            options?.commandCenterStatusContext,
+            options,
           ),
           tabId: activeTabId, // Frontend correlation ID
+          clientMessageId: userMessage.id,
           name: autoName, // Send message-derived name to backend (not stale activeTab reference)
           ...(workspacePath ? { workspacePath } : {}),
           ptahCliId, // Route to Ptah CLI agent adapter
@@ -829,13 +970,19 @@ export class MessageSenderService {
         { signal: abortSignal },
       );
       this.recordRoleEnforcement(activeTabId, result.data?.sessionRoleEnforced);
-      if (result.success && result.data?.success && activeTab?.commandCenterOrigin) {
+      if (result.success && result.data?.success)
+        narration.accepted(userMessage.id);
+      if (
+        result.success &&
+        result.data?.success &&
+        activeTab?.commandCenterOrigin
+      ) {
         this.tabManager.setCommandCenterRolePending(activeTabId, false);
       }
 
       if (result.error === 'RPC timeout: chat:start') {
         if (this.tabManager.findTabByIdAcrossWorkspaces(activeTabId))
-          this.holdTimedOutStart(activeTabId, consumedPreamble);
+          this.holdTimedOutStart(activeTabId, consumedPreamble, userMessage.id);
         return { success: false, error: 'Chat is still starting' };
       }
 
@@ -863,10 +1010,6 @@ export class MessageSenderService {
             consumedPreamble,
           );
         }
-        console.error(
-          '[MessageSender] Failed to start chat:',
-          result.data?.error ?? result.error,
-        );
         this.tabManager.markLoaded(activeTabId);
         // `markLoaded` writes `status` alone; the spinner/send-vs-queue set is a
         // separate store that only `markTabIdle` or a backend `turn_state`
@@ -878,9 +1021,30 @@ export class MessageSenderService {
         this.sessionManager.setStatus('loaded');
         this.sessionManager.failSession();
         if (
+          (result.data?.errorCode ?? result.errorCode) ===
+          SESSION_FOLDER_UNAVAILABLE_CODE
+        ) {
+          this.withdrawRefusedPrompt(
+            activeTabId,
+            userMessage.id,
+            activeTab?.status ?? null,
+          );
+          return this.folderFailure(
+            activeTabId,
+            folderKey,
+            this.sendFailureMessage(result, SESSION_FOLDER_UNAVAILABLE_TEXT),
+          );
+        }
+        console.error(
+          '[MessageSender] Failed to start chat:',
+          result.data?.error ?? result.error,
+        );
+        if (
           result.errorCode === 'SESSION_ENDED' ||
           result.data?.errorCode === 'SESSION_ENDED' ||
-          this.isNativeRuntimeFailure(result.errorCode ?? result.data?.errorCode)
+          this.isNativeRuntimeFailure(
+            result.errorCode ?? result.data?.errorCode,
+          )
         ) {
           this.tabManager.setLastTerminalReason(activeTabId, 'api_error');
         }
@@ -892,8 +1056,11 @@ export class MessageSenderService {
           error: this.sendFailureMessage(result, 'Failed to start chat'),
         };
       }
+      this.delivery.markAccepted(userMessage.id);
+      this.folderUnavailable.clear(activeTabId, folderKey);
       return { success: true };
     } catch (error) {
+      // degradation-audit: reported — log the failed start, restore tab state and return a failed send.
       console.error('[MessageSender] Failed to start new conversation:', error);
 
       if (activeTabId) {
@@ -972,18 +1139,31 @@ export class MessageSenderService {
   }): Promise<RpcResult<ChatContinueResult>> {
     const { content, sessionId, tabId, clientMessageId, options } = input;
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    const issue = this.folderUnavailable.forTab(tabId);
+    if (issue && tab?.claudeSessionId === sessionId) {
+      return new RpcResult<ChatContinueResult>(
+        false,
+        undefined,
+        issue,
+        SESSION_FOLDER_UNAVAILABLE_CODE,
+      );
+    }
+    const folderKey = this.folderUnavailable.key(tabId);
     const effectiveModel = this.modelForTab(tab);
     const effectiveEffort = this.resolveEffort(options?.effort, tab);
     const systemPrompt = tab && commandCenterPersonaFor(tab);
     const sessionRole = tab && commandCenterSessionRoleFor(tab);
     const images = options?.images;
+    const narration = this.narration.stampQueued(
+      clientMessageId,
+      tabId,
+      content,
+      options?.origin,
+    );
     const result = await this.claudeRpcService.call('chat:continue', {
       ...(sessionRole ? { sessionRole } : {}),
-      prompt: this.withCommandCenterStatus(
-        content,
-        tab,
-        options?.commandCenterStatusContext,
-      ),
+      ...this.questionCardsField(tab),
+      ...this.promptFields(content, narration.apply(content), tab, options),
       sessionId,
       tabId,
       clientMessageId,
@@ -997,6 +1177,22 @@ export class MessageSenderService {
       ...(effectiveEffort ? { effort: effectiveEffort } : {}),
     });
     this.recordContinueRole(tabId, result, content);
+    if (result.success && result.data?.success)
+      narration.accepted(clientMessageId);
+    if (tab?.claudeSessionId === sessionId) {
+      if (
+        (result.data?.errorCode ?? result.errorCode) ===
+        SESSION_FOLDER_UNAVAILABLE_CODE
+      ) {
+        this.folderUnavailable.mark(
+          tabId,
+          folderKey,
+          this.sendFailureMessage(result, SESSION_FOLDER_UNAVAILABLE_TEXT),
+        );
+      } else if (result.success && result.data?.success) {
+        this.folderUnavailable.clear(tabId, folderKey);
+      }
+    }
     return result;
   }
 
@@ -1010,7 +1206,10 @@ export class MessageSenderService {
     const pending = result.data.sessionRolePending === true;
     // A slash command can succeed without replacing the live query.
     if (!pending && prompt.trimStart().startsWith('/')) return;
-    if (this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab?.commandCenterOrigin) {
+    if (
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab
+        ?.commandCenterOrigin
+    ) {
       this.tabManager.setCommandCenterRolePending(tabId, pending);
     }
   }
@@ -1019,6 +1218,36 @@ export class MessageSenderService {
     if (typeof enforced === 'boolean') {
       this.tabManager.setCommandCenterRoleUnenforced(tabId, !enforced);
     }
+  }
+
+  /**
+   * `questionCards` for a New Project wizard tab: `'page'` on a host with the
+   * project page, `'cards'` on a host without it. Sent on the start and on every continue, because the flag
+   * lives in the in-memory session config that a resume rebuilds.
+   */
+  private questionCardsField(
+    tab: Pick<TabState, 'workflow'> | null | undefined,
+  ): { questionCards?: 'page' | 'cards' } {
+    const questionCards = questionCardsFor(tab, this.pageHostAvailable());
+    return questionCards ? { questionCards } : {};
+  }
+
+  private promptFields(
+    content: string,
+    backendPrompt: string,
+    tab: Parameters<typeof commandCenterPersonaFor>[0] | null | undefined,
+    options?: SendMessageOptions & {
+      readonly commandCenterStatusContext?: string;
+    },
+  ): ChatPromptProvenance & { prompt: string } {
+    const prompt = this.withCommandCenterStatus(
+      backendPrompt,
+      tab,
+      options?.commandCenterStatusContext,
+    );
+    if (options?.origin) return { prompt, origin: options.origin };
+    const authoredText = options?.authoredText ?? content;
+    return authoredText === prompt ? { prompt } : { prompt, authoredText };
   }
 
   /**
@@ -1050,7 +1279,7 @@ export class MessageSenderService {
     return this.runContinueConversation(
       this.validator.sanitize(content),
       sessionId,
-      { tabId, idleOnly: true, checkBudgetAdvisory },
+      { tabId, idleOnly: true, checkBudgetAdvisory, origin: 'generated' },
       undefined,
     );
   }
@@ -1077,6 +1306,12 @@ export class MessageSenderService {
     const images = options?.images;
     const effort = options?.effort;
     const activeTabId = options?.tabId ?? this.tabManager.activeTabId();
+    if (
+      options?.checkBudgetAdvisory &&
+      this.folderUnavailable.forTab(activeTabId)
+    ) {
+      return { success: false, advisoryDeferred: true };
+    }
     /** Set once the bubble + boundary are written, so every failure exit after it rolls back. */
     let sentPromptId: string | null = null;
     try {
@@ -1114,6 +1349,7 @@ export class MessageSenderService {
               info.data.activeFolder ?? info.data.folders[0] ?? '';
           }
         } catch (error) {
+          // degradation-audit: reported — log workspace lookup failure; admission still validates the recovered path.
           console.warn(
             '[MessageSender] workspace:getInfo failed during continueConversation race recovery',
             error,
@@ -1128,7 +1364,8 @@ export class MessageSenderService {
         );
 
         if (!validationResult.exists) {
-          if (options?.checkBudgetAdvisory) return { success: false, advisoryDeferred: true };
+          if (options?.checkBudgetAdvisory)
+            return { success: false, advisoryDeferred: true };
           console.warn(
             `[MessageSender] Session ${sessionId} file not found on disk - starting new session instead`,
             { sessionId },
@@ -1143,7 +1380,8 @@ export class MessageSenderService {
       }
 
       if (!activeTabId) {
-        if (options?.checkBudgetAdvisory) return { success: false, advisoryDeferred: true };
+        if (options?.checkBudgetAdvisory)
+          return { success: false, advisoryDeferred: true };
         console.warn(
           '[MessageSender] No active tab for continuing conversation — starting new',
         );
@@ -1154,9 +1392,13 @@ export class MessageSenderService {
       // transcript. Recheck ownership and work before writing the bubble or
       // replacing the tab's abort controller.
       if (options?.checkBudgetAdvisory) {
-        if (!(await options.checkBudgetAdvisory()) ||
-            this.carryOver.isPending(activeTabId) || this.isHeld(options) ||
-            this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab.claudeSessionId !== sessionId) {
+        if (
+          !(await options.checkBudgetAdvisory()) ||
+          this.carryOver.isPending(activeTabId) ||
+          this.isHeld(options) ||
+          this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab
+            .claudeSessionId !== sessionId
+        ) {
           return { success: false, advisoryDeferred: true };
         }
         abortSignal = this.wireAbortDispatch(activeTabId);
@@ -1188,6 +1430,7 @@ export class MessageSenderService {
         if (this.isHeld(options))
           return { success: false, error: 'Message held by Command Center' };
       }
+      const folderKey = this.folderUnavailable.key(activeTabId);
       const previousTabStatus = activeTab?.status ?? null;
       this.sessionManager.setStatus('resuming');
       this.tabManager.markResuming(activeTabId);
@@ -1199,6 +1442,7 @@ export class MessageSenderService {
         ...(images && images.length > 0 ? { imageCount: images.length } : {}),
         sessionId,
       });
+      this.delivery.markSending(userMessage.id);
       this.tabManager.setMessages(activeTabId, [
         ...(activeTab?.messages ?? []),
         userMessage,
@@ -1211,14 +1455,21 @@ export class MessageSenderService {
       const systemPrompt = activeTab
         ? commandCenterPersonaFor(activeTab)
         : undefined;
+      const narration = this.narration.stamp(
+        activeTabId,
+        content,
+        options?.origin,
+      );
       const result = await this.claudeRpcService.call(
         'chat:continue',
         {
           ...(sessionRole ? { sessionRole } : {}),
-          prompt: this.withCommandCenterStatus(
+          ...this.questionCardsField(activeTab),
+          ...this.promptFields(
             content,
+            narration.apply(content),
             activeTab,
-            options?.commandCenterStatusContext,
+            options,
           ),
           sessionId,
           tabId: activeTabId, // For event routing
@@ -1243,26 +1494,38 @@ export class MessageSenderService {
         { signal: abortSignal },
       );
       this.recordContinueRole(activeTabId, result, content);
+      if (result.success && result.data?.success)
+        narration.accepted(userMessage.id);
 
       // The tab was wiped to a fresh chat while this continue was in flight:
       // `/clear` resets it on its CHAT_COMPLETE before the RPC answers, which
       // aborts the call with `tab-reset`. The transcript this send wrote to no
       // longer exists, so nothing of the tab is touched and no delivery
       // failure is shown on the fresh chat. Any other abort still fails below.
-      if (abortSignal?.aborted && abortSignal.reason === ABORT_REASON_TAB_RESET) {
+      if (
+        abortSignal?.aborted &&
+        abortSignal.reason === ABORT_REASON_TAB_RESET
+      ) {
         this.sessionManager.setStatus('loaded');
         return { success: true, settled: true };
       }
 
       const errorCode = result.data?.errorCode ?? result.errorCode;
-      if (errorCode === 'TURN_IN_FLIGHT' || errorCode === 'HANDOFF_WORK_RUNNING') {
+      if (
+        errorCode === 'TURN_IN_FLIGHT' ||
+        errorCode === 'HANDOFF_WORK_RUNNING'
+      ) {
         this.withdrawRefusedPrompt(
           activeTabId,
           userMessage.id,
           previousTabStatus,
         );
         if (errorCode === 'HANDOFF_WORK_RUNNING') {
-          return { success: false, errorCode, error: this.sendFailureMessage(result, 'Failed to continue chat') };
+          return {
+            success: false,
+            errorCode,
+            error: this.sendFailureMessage(result, 'Failed to continue chat'),
+          };
         }
         return { success: false, turnInFlight: true };
       }
@@ -1298,6 +1561,19 @@ export class MessageSenderService {
             }
           : undefined,
       );
+      if (errorCode === SESSION_FOLDER_UNAVAILABLE_CODE) {
+        const message = this.sendFailureMessage(
+          result,
+          SESSION_FOLDER_UNAVAILABLE_TEXT,
+        );
+        this.withdrawRefusedPrompt(
+          activeTabId,
+          userMessage.id,
+          previousTabStatus,
+        );
+        this.tabManager.markTabIdle(activeTabId);
+        return this.folderFailure(activeTabId, folderKey, message);
+      }
       if (!result.success || authFailed || result.data?.success === false) {
         console.error(
           '[MessageSender] Failed to continue chat:',
@@ -1317,6 +1593,8 @@ export class MessageSenderService {
           error: this.sendFailureMessage(result, 'Failed to continue chat'),
         };
       }
+      this.delivery.markAccepted(userMessage.id);
+      this.folderUnavailable.clear(activeTabId, folderKey);
       if (result.data?.settled === true) {
         this.streamingHandler.removeUserPromptBoundary(
           activeTabId,
@@ -1338,6 +1616,7 @@ export class MessageSenderService {
       this.tabManager.markTabStreaming(activeTabId);
       return { success: true };
     } catch (error) {
+      // degradation-audit: reported — log the failed continuation and restore the unsent prompt.
       console.error('[MessageSender] Failed to continue conversation:', error);
       if (activeTabId) {
         if (sentPromptId) {

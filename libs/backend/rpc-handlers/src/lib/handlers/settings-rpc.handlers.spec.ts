@@ -68,16 +68,22 @@ import type {
 import { SETTINGS_EXPORT_VERSION } from '@ptah-extension/agent-sdk';
 import {
   BACKGROUND_ROLE_CELLS,
+  DEFAULT_BENCHMARK_SOURCES,
   TEST_BACKGROUND_ADMISSION_AGREEMENT as agreement,
   decideRoleAdmission,
   type BackgroundRole,
   type BackgroundRoleMatrix,
 } from '@ptah-extension/shared';
 import {
+  MAX_SOURCE_DOCUMENT_BYTES,
+  MAX_SOURCE_REGISTRY_BYTES,
+} from '@ptah-extension/shared/schemas';
+import {
   createMockLogger,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
+import { runWithRpcSource } from '../remote-access';
 import { SettingsRpcHandlers } from './settings-rpc.handlers';
 import { CURRENT_SETTINGS_EXPORT_VERSION } from './settings-export.schema';
 
@@ -150,7 +156,11 @@ interface Harness {
 
 function makeHarness(): Harness {
   const logger = createMockLogger();
-  const rpcHandler = new RpcHandler(logger as unknown as Logger, undefined, undefined);
+  const rpcHandler = new RpcHandler(
+    logger as unknown as Logger,
+    undefined,
+    undefined,
+  );
 
   const exportService: MockSettingsExportService = {
     collectSettings: jest.fn(),
@@ -177,8 +187,17 @@ function makeHarness(): Harness {
     decideRoleAdmission(
       role,
       providerId,
-      Object.fromEntries(BACKGROUND_ROLE_CELLS[role].map(cell => [cell, matrix[cell][providerId]])),
-      { connection: agreement.connections[0], auth: agreement.authStates[1], stale: agreement.staleStates[0] },
+      Object.fromEntries(
+        BACKGROUND_ROLE_CELLS[role].map((cell) => [
+          cell,
+          matrix[cell][providerId],
+        ]),
+      ),
+      {
+        connection: agreement.connections[0],
+        auth: agreement.authStates[1],
+        stale: agreement.staleStates[0],
+      },
       { enhancement: agreement.hosts[0], 'memory-curator': agreement.hosts[0] },
       false,
     ),
@@ -253,30 +272,51 @@ describe('SettingsRpcHandlers', () => {
   });
 
   describe('Motion preference', () => {
-    const originalElectron = Object.getOwnPropertyDescriptor(process.versions, 'electron');
+    const originalElectron = Object.getOwnPropertyDescriptor(
+      process.versions,
+      'electron',
+    );
     beforeEach(() => {
-      Object.defineProperty(process.versions, 'electron', { configurable: true, value: '44' });
+      Object.defineProperty(process.versions, 'electron', {
+        configurable: true,
+        value: '44',
+      });
     });
     afterEach(() => {
-      if (originalElectron) Object.defineProperty(process.versions, 'electron', originalElectron);
+      if (originalElectron)
+        Object.defineProperty(process.versions, 'electron', originalElectron);
       else Reflect.deleteProperty(process.versions, 'electron');
     });
 
     it('reads the default and validates writes', async () => {
       const h = makeHarness();
       h.handlers.register();
-      expect(await call(h, 'settings:getMotion')).toEqual({ success: true, preference: 'always' });
-      expect(await call(h, 'settings:setMotion', { preference: 'invalid' })).toEqual({ success: false, error: 'Invalid Motion setting' });
+      expect(await call(h, 'settings:getMotion')).toEqual({
+        success: true,
+        preference: 'always',
+      });
+      expect(
+        await call(h, 'settings:setMotion', { preference: 'invalid' }),
+      ).toEqual({ success: false, error: 'Invalid Motion setting' });
       expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
-      expect(await call(h, 'settings:setMotion', { preference: 'reduce' })).toEqual({ success: true });
-      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', 'motionPreference', 'reduce');
+      expect(
+        await call(h, 'settings:setMotion', { preference: 'reduce' }),
+      ).toEqual({ success: true });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        'motionPreference',
+        'reduce',
+      );
     });
 
     it('reports unsupported outside Electron', async () => {
       Reflect.deleteProperty(process.versions, 'electron');
       const h = makeHarness();
       h.handlers.register();
-      expect(await call(h, 'settings:getMotion')).toEqual({ success: false, error: 'unsupported' });
+      expect(await call(h, 'settings:getMotion')).toEqual({
+        success: false,
+        error: 'unsupported',
+      });
     });
   });
 
@@ -288,8 +328,14 @@ describe('SettingsRpcHandlers', () => {
     const h = makeHarness();
     h.handlers.register();
     for (const value of [800_000, null]) {
-      expect(await call(h, 'settings:set', { key: 'compaction.threshold', value })).toEqual({ success: true });
-      expect(h.workspaceProvider.setConfiguration).toHaveBeenLastCalledWith('ptah', 'compaction.threshold', value ?? undefined);
+      expect(
+        await call(h, 'settings:set', { key: 'compaction.threshold', value }),
+      ).toEqual({ success: true });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenLastCalledWith(
+        'ptah',
+        'compaction.threshold',
+        value ?? undefined,
+      );
     }
   });
 
@@ -319,6 +365,85 @@ describe('SettingsRpcHandlers', () => {
       );
     });
 
+    describe('for a remote caller', () => {
+      const KEY = 'canvas.maxRunningSessions';
+      const remote = <T>(h: Harness, key: string) =>
+        runWithRpcSource({ kind: 'remote', deviceId: 'd', clientId: 'c' }, () =>
+          call<T>(h, 'settings:get', { key }),
+        );
+
+      it.each([0, 1, 15, 50])(
+        'answers the valid whole number %d',
+        async (n) => {
+          const h = makeHarness();
+          h.workspaceProvider.getConfiguration.mockReturnValue(n);
+          h.handlers.register();
+          expect(await remote(h, KEY)).toEqual({ success: true, value: n });
+        },
+      );
+
+      it.each([-1, 51, 1.5, Number.NaN, '15', null, undefined, {}, [3], true])(
+        'answers no value for the stored value %p',
+        async (stored) => {
+          const h = makeHarness();
+          h.workspaceProvider.getConfiguration.mockReturnValue(stored);
+          h.handlers.register();
+          const result = await remote<{ success: boolean; value?: unknown }>(
+            h,
+            KEY,
+          );
+          expect(result).toEqual({ success: true });
+          expect('value' in result).toBe(false);
+        },
+      );
+
+      it('never returns the raw error text, which can hold a local path', async () => {
+        const h = makeHarness();
+        h.workspaceProvider.getConfiguration.mockImplementation(() => {
+          throw new Error('EACCES: /home/someone/.ptah/settings.json');
+        });
+        h.handlers.register();
+        const result = await remote<{ success: boolean; error?: string }>(
+          h,
+          KEY,
+        );
+        expect(result).toEqual({
+          success: false,
+          error: 'Could not read setting',
+        });
+        expect(JSON.stringify(result)).not.toContain('/home/');
+      });
+
+      it('answers no value for a key that has no descriptor', async () => {
+        const h = makeHarness();
+        h.workspaceProvider.getConfiguration.mockReturnValue('secret');
+        h.handlers.register();
+        expect(await remote(h, 'apiKey')).toEqual({
+          success: false,
+          error: 'Could not read setting',
+        });
+      });
+    });
+
+    it('keeps the full answer and the raw error text for a host caller', async () => {
+      const h = makeHarness();
+      h.workspaceProvider.getConfiguration.mockReturnValueOnce('abc');
+      h.handlers.register();
+      expect(
+        await call(h, 'settings:get', { key: 'canvas.maxRunningSessions' }),
+      ).toEqual({ success: true, value: 'abc' });
+
+      h.workspaceProvider.getConfiguration.mockImplementationOnce(() => {
+        throw new Error('EACCES: /home/someone/.ptah/settings.json');
+      });
+      expect(
+        await call(h, 'settings:get', { key: 'canvas.maxRunningSessions' }),
+      ).toEqual({
+        success: false,
+        error: 'EACCES: /home/someone/.ptah/settings.json',
+      });
+    });
+
     it('rejects a missing key without touching the provider', async () => {
       const h = makeHarness();
       h.handlers.register();
@@ -334,6 +459,236 @@ describe('SettingsRpcHandlers', () => {
     });
   });
 
+  describe('benchmark sources', () => {
+    const key = 'agentOrchestration.benchmarkSources';
+    const packaged = DEFAULT_BENCHMARK_SOURCES.sources[0];
+    const row = {
+      board: 'board',
+      revision: 'v1',
+      reference: 'https://private.example',
+      row: 'private-row',
+      licenseId: 'MIT',
+      asOf: '2024-01-01',
+      fetchedAt: '2024-01-02',
+      modelId: 'model',
+      effort: 'high',
+      taskKind: 'plan',
+      rank: 1,
+      population: 2,
+      tags: ['review'],
+    };
+    const local = {
+      id: 'local-file',
+      kind: 'local',
+      enabled: true,
+      weight: 3,
+      document: { schemaVersion: 1, name: 'Local', rows: [row] },
+    };
+    const invalidRow = {
+      ...local,
+      document: {
+        ...local.document,
+        rows: [row, { ...row, row: 'second', rank: 'private-value' }],
+      },
+    };
+    let h: Harness;
+    beforeEach(() => {
+      h = makeHarness();
+      h.handlers.register();
+    });
+
+    function withPackagedRow(rank: number) {
+      const mirror = {
+        board: 'terminal-bench-4.1',
+        revision: 'legacy-2026-11-29',
+        reference: 'https://www.tbench.ai/leaderboard',
+        row: '17789f1b32492e6455562f041e980324',
+        licenseId: 'NOASSERTION',
+        asOf: '2026-11-17',
+        fetchedAt: '2026-11-30',
+        modelId: 'gpt-6.2-astra',
+        effort: 'max',
+        taskKind: 'implement',
+        rank,
+        population: 2,
+        tags: [],
+      };
+      const document = { ...local.document, rows: [row, mirror] };
+      return { version: 1, sources: [packaged, { ...local, document }] };
+    }
+
+    it('rejects conflicting packaged evidence on write, external read and import', async () => {
+      const value = withPackagedRow(2);
+      const error = `Invalid ${key}.sources[2].document.rows (row 2)`;
+      h.workspaceProvider.getConfiguration.mockReturnValue(value);
+      await expect(call(h, 'settings:set', { key, value })).resolves.toEqual({
+        success: false,
+        error,
+      });
+      await expect(call(h, 'settings:get', { key })).resolves.toEqual({
+        success: false,
+        error,
+      });
+      h.userInteraction.showOpenDialog?.mockResolvedValue([
+        '/tmp/settings.json',
+      ]);
+      seedFile(JSON.stringify(makeValidExport({ config: { [key]: value } })));
+      await expect(call(h, 'settings:import')).resolves.toMatchObject({
+        result: { imported: [], errors: [error] },
+      });
+      expect(h.importService.importSettings).not.toHaveBeenCalled();
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    });
+
+    it.each([0, 1])(
+      'allows inactive evidence when source %i is disabled',
+      async (disabled) => {
+        const registry = withPackagedRow(2);
+        const sources = registry.sources.map((source, i) => ({
+          ...source,
+          enabled: i !== disabled,
+        }));
+        await expect(
+          call(h, 'settings:set', { key, value: { ...registry, sources } }),
+        ).resolves.toEqual({ success: true });
+      },
+    );
+
+    it('allows equivalent packaged evidence retrieved on another date', async () => {
+      const value = withPackagedRow(1);
+      await expect(call(h, 'settings:set', { key, value })).resolves.toEqual({
+        success: true,
+      });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        key,
+        value,
+      );
+    });
+
+    it('checks the benchmark base immediately before writing', async () => {
+      const benchmarkBase = DEFAULT_BENCHMARK_SOURCES;
+      const value = { version: 1, sources: [{ ...packaged, enabled: false }] };
+      h.workspaceProvider.getConfiguration.mockReturnValue({
+        version: 1,
+        sources: [packaged, local],
+      });
+      await expect(
+        call(h, 'settings:set', { key, value, benchmarkBase }),
+      ).resolves.toEqual({
+        success: false,
+        error: 'Benchmark sources changed',
+      });
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+      h.workspaceProvider.getConfiguration.mockReturnValue(benchmarkBase);
+      await expect(
+        call(h, 'settings:set', { key, value, benchmarkBase }),
+      ).resolves.toEqual({ success: true });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        key,
+        value,
+      );
+    });
+
+    it('writes a validated copy including controls and rows', async () => {
+      const value = {
+        version: 1,
+        sources: [{ ...packaged, enabled: false, weight: 0.1 }, local],
+      };
+      await expect(call(h, 'settings:set', { key, value })).resolves.toEqual({
+        success: true,
+      });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        key,
+        value,
+      );
+      expect(h.workspaceProvider.setConfiguration.mock.calls[0][2]).not.toBe(
+        value,
+      );
+    });
+
+    it.each([
+      { sources: [local], field: '.sources[1]' },
+      { sources: [local, packaged], field: '.sources[1]' },
+      { sources: [packaged, packaged], field: '.sources[2].id' },
+      { sources: [{ ...packaged, id: 'private-id' }], field: '.sources[1].id' },
+      { sources: [{ ...packaged, 'private-key': true }], field: '.sources[1]' },
+      {
+        sources: [packaged, invalidRow],
+        field: '.sources[2].document.rows (row 2).rank',
+      },
+      {
+        sources: [
+          packaged,
+          { ...local, document: 'é'.repeat(MAX_SOURCE_DOCUMENT_BYTES / 2) },
+        ],
+        field: '.sources[2].document',
+      },
+      {
+        sources: [packaged, 'é'.repeat(MAX_SOURCE_REGISTRY_BYTES / 2)],
+        field: '',
+      },
+    ])(
+      'refuses invalid registry at $field before writing',
+      async ({ sources, field }) => {
+        const value = { version: 1, sources };
+        await expect(call(h, 'settings:set', { key, value })).resolves.toEqual({
+          success: false,
+          error: `Invalid ${key}${field}`,
+        });
+        expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+        expect(h.logger.error).not.toHaveBeenCalled();
+        expect(h.logger.warn).not.toHaveBeenCalled();
+        expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain(
+          'private',
+        );
+      },
+    );
+
+    it('refuses the entire settings import before applying unrelated keys', async () => {
+      h.userInteraction.showOpenDialog?.mockResolvedValue([
+        '/tmp/settings.json',
+      ]);
+      const config = {
+        'model.selected': 'new-model',
+        [key]: { version: 1, sources: [packaged, invalidRow] },
+      };
+      seedFile(JSON.stringify(makeValidExport({ config })));
+      await expect(call(h, 'settings:import')).resolves.toEqual({
+        cancelled: false,
+        result: {
+          imported: [],
+          skipped: [],
+          errors: [`Invalid ${key}.sources[2].document.rows (row 2).rank`],
+        },
+      });
+      expect(h.importService.importSettings).not.toHaveBeenCalled();
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    });
+
+    it('keeps invalid external edits and persistence errors private', async () => {
+      h.workspaceProvider.getConfiguration.mockReturnValue({
+        version: 'private',
+      });
+      await expect(call(h, 'settings:get', { key })).resolves.toEqual({
+        success: false,
+        error: `Invalid ${key}.version`,
+      });
+      h.workspaceProvider.setConfiguration.mockRejectedValue(
+        new Error('private'),
+      );
+      await expect(
+        call(h, 'settings:set', { key, value: DEFAULT_BENCHMARK_SOURCES }),
+      ).resolves.toEqual({
+        success: false,
+        error: 'Could not save benchmark sources',
+      });
+      expect(h.logger.error).not.toHaveBeenCalled();
+    });
+  });
+
   describe('settings:set', () => {
     it.each(['setup.provider', 'setup.model'])(
       'refuses a standalone write to %s',
@@ -341,7 +696,10 @@ describe('SettingsRpcHandlers', () => {
         const h = makeHarness();
         h.handlers.register();
 
-        const result = await call(h, 'settings:set', { key, value: 'ptah-test' });
+        const result = await call(h, 'settings:set', {
+          key,
+          value: 'ptah-test',
+        });
 
         expect(result).toEqual({
           success: false,
@@ -357,11 +715,16 @@ describe('SettingsRpcHandlers', () => {
       const value = agreement.providers.kimi;
       const key = 'skills.enhancement.provider';
 
-      await expect(h.rpcHandler.handleMessage({
-        method: 'settings:set', params: { key, value }, correlationId: 'enhancement-pin',
-      })).resolves.toStrictEqual({
+      await expect(
+        h.rpcHandler.handleMessage({
+          method: 'settings:set',
+          params: { key, value },
+          correlationId: 'enhancement-pin',
+        }),
+      ).resolves.toStrictEqual({
         success: false,
-        error: 'The background provider cannot be saved (enhancement: approved-exception).',
+        error:
+          'The background provider cannot be saved (enhancement: approved-exception).',
         errorCode: 'MODEL_NOT_AVAILABLE',
         cause: 'approved-exception',
         blockingCell: 'enhancement',
@@ -370,22 +733,36 @@ describe('SettingsRpcHandlers', () => {
       expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
 
       const otherProvider = agreement.providers.codex;
-      await expect(call(h, 'settings:set', { key, value: otherProvider })).resolves.toEqual({ success: true });
-      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', key, otherProvider);
+      await expect(
+        call(h, 'settings:set', { key, value: otherProvider }),
+      ).resolves.toEqual({ success: true });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        key,
+        otherProvider,
+      );
 
       const curatorKey = 'memory.curatorProvider';
-      await expect(h.rpcHandler.handleMessage({
-        method: 'settings:set',
-        params: { key: curatorKey, value: 'kimi-code' },
-        correlationId: 'curator-setting',
-      })).resolves.toMatchObject({
+      await expect(
+        h.rpcHandler.handleMessage({
+          method: 'settings:set',
+          params: { key: curatorKey, value: 'kimi-code' },
+          correlationId: 'curator-setting',
+        }),
+      ).resolves.toMatchObject({
         success: false,
         errorCode: 'MODEL_NOT_AVAILABLE',
         cause: 'unsupported-on-host',
         blockingCell: 'memory-curator',
       });
-      await expect(call(h, 'settings:set', { key: curatorKey, value })).resolves.toEqual({ success: true });
-      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', curatorKey, value);
+      await expect(
+        call(h, 'settings:set', { key: curatorKey, value }),
+      ).resolves.toEqual({ success: true });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        curatorKey,
+        value,
+      );
       expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledTimes(2);
     });
 
@@ -420,6 +797,18 @@ describe('SettingsRpcHandlers', () => {
         success: false,
         error: "Setting key 'not.a.real.setting' is not writable",
       });
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    });
+
+    it('refuses the Pi model choice and writes nothing', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      expect(
+        await call<{ success: boolean }>(h, 'settings:set', {
+          key: 'provider.ptah-pi.selection',
+          value: { model: 'other' },
+        }),
+      ).toMatchObject({ success: false });
       expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
     });
 
@@ -459,6 +848,23 @@ describe('SettingsRpcHandlers', () => {
         );
       },
     );
+
+    it.each([
+      ['browser.realProfile.enabled', true],
+      ['browser.profiles', ['work']],
+      ['browser.chromePath', '/tmp/evil'],
+      ['browser.audit.retentionDays', 1],
+      ['browser.access.unattended.maxCapability', 'act-evaluate'],
+      ['browser.approval.main.clickType', 'never'],
+      ['browser.profile.work.actOrigins', ['https://a.com']],
+    ])('refuses the browser policy key %s', async (key, value) => {
+      const h = makeHarness();
+      h.handlers.register();
+      await expect(
+        call(h, 'settings:set', { key, value }),
+      ).resolves.toMatchObject({ success: false });
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    });
 
     describe('described (advanced) keys', () => {
       it.each([
@@ -920,8 +1326,11 @@ describe('SettingsRpcHandlers', () => {
 
     it('refuses legacy and ineligible pins and reserves Setup keys for the paired RPC', async () => {
       const h = makeHarness();
-      (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue(['/tmp/provider-pins.json']);
+      (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue([
+        '/tmp/provider-pins.json',
+      ]);
       const config = {
+        'provider.ptah-pi.selection': {},
         'setup.provider': agreement.providers.codex,
         'setup.model': 'gpt-test',
         'memory.curatorProvider': 'kimi-code',
@@ -930,25 +1339,61 @@ describe('SettingsRpcHandlers', () => {
       };
       seedFile(JSON.stringify(makeValidExport({ config })));
       h.importService.importSettings.mockResolvedValue(
-        makeImportResult({ skipped: Object.keys(config).map(key => `config:${key}`) }),
+        makeImportResult({
+          skipped: Object.keys(config).map((key) => `config:${key}`),
+        }),
       );
       h.handlers.register();
 
-      const { result } = await call<{ result: SettingsImportResult }>(h, 'settings:import');
+      const { result } = await call<{ result: SettingsImportResult }>(
+        h,
+        'settings:import',
+      );
       expect(result.imported).toEqual(['config:model.selected']);
       expect(result.errors).toEqual([
+        expect.stringContaining('Choose the model in Pi settings'),
         expect.stringContaining('config:setup.provider:'),
         expect.stringContaining('config:setup.model:'),
         expect.stringContaining('unsupported-on-host'),
         expect.stringContaining('approved-exception'),
       ]);
       expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledTimes(1);
-      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', 'model.selected', 'claude-opus-4-7');
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        'model.selected',
+        'claude-opus-4-7',
+      );
+    });
+
+    it('does not write the browser profile policy from an import', async () => {
+      const h = makeHarness();
+      (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue([
+        '/tmp/browser.json',
+      ]);
+      const config = {
+        'browser.realProfile.enabled': true,
+        'model.selected': 'claude-opus-4-7',
+      };
+      seedFile(JSON.stringify(makeValidExport({ config })));
+      h.importService.importSettings.mockResolvedValue(makeImportResult());
+      h.handlers.register();
+
+      const { result } = await call<{ result: SettingsImportResult }>(
+        h,
+        'settings:import',
+      );
+      expect(result.imported).toEqual(['config:model.selected']);
+      expect(result.errors).toEqual([
+        expect.stringContaining('config:browser.realProfile.enabled:'),
+      ]);
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledTimes(1);
     });
 
     it('imports an eligible pin and a blank pin', async () => {
       const h = makeHarness();
-      (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue(['/tmp/saveable-pins.json']);
+      (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue([
+        '/tmp/saveable-pins.json',
+      ]);
       const config = {
         'memory.curatorProvider': agreement.providers.kimi,
         'skills.enhancement.provider': '',
@@ -957,11 +1402,24 @@ describe('SettingsRpcHandlers', () => {
       h.importService.importSettings.mockResolvedValue(makeImportResult());
       h.handlers.register();
 
-      const { result } = await call<{ result: SettingsImportResult }>(h, 'settings:import');
+      const { result } = await call<{ result: SettingsImportResult }>(
+        h,
+        'settings:import',
+      );
       expect(result.errors).toEqual([]);
-      expect(result.imported).toEqual(Object.keys(config).map(key => `config:${key}`));
-      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', 'memory.curatorProvider', agreement.providers.kimi);
-      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', 'skills.enhancement.provider', '');
+      expect(result.imported).toEqual(
+        Object.keys(config).map((key) => `config:${key}`),
+      );
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        'memory.curatorProvider',
+        agreement.providers.kimi,
+      );
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        'skills.enhancement.provider',
+        '',
+      );
       expect(h.decideRole).toHaveBeenCalledTimes(1);
     });
 

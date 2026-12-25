@@ -115,9 +115,15 @@ export function createAcpProviderSessionRuntime(
 
 async function openAcpProviderSession(
   deps: AcpProviderSessionRuntimeDeps,
-  request: ProviderSessionOpenRequest & Pick<AcpSessionOptions, 'credentialKind'>,
+  request: ProviderSessionOpenRequest &
+    Pick<AcpSessionOptions, 'credentialKind'>,
   signal?: AbortSignal,
 ): Promise<ProviderSession> {
+  if (request.profile === 'pi')
+    throw new AcpProviderSessionError(
+      'protocol-unsupported',
+      'Pi cannot open an ACP transport',
+    );
   const profile = deps.profiles.find(
     (candidate) => candidate.vendor === request.profile,
   );
@@ -180,7 +186,10 @@ async function openAcpProviderSession(
     approvals: request.approvals,
     ...(onPromptError && {
       onPromptError: (error: AcpPromptError) =>
-        onPromptError({ profile: request.profile, runId: request.runId }, error),
+        onPromptError(
+          { profile: request.profile, runId: request.runId },
+          error,
+        ),
     }),
     onEvent: (event) => {
       if (!opened && event.type === 'error') setupError ??= event.error;

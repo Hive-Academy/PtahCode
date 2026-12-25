@@ -1,3 +1,4 @@
+import { policyEffortForModel } from '../pipeline/tier-effort-policy';
 /**
  * Typed card and route warnings (R6). Every `detail` is built from ids, enums
  * and numbers only (R6.9) and capped at `WARNING_DETAIL_MAX`.
@@ -14,7 +15,7 @@ import { reviewFamilyOf } from '../ranking/review-family';
 import { WARNING_DETAIL_MAX } from '../routing-constants';
 import type { BriefInput, BriefOption, BriefPhaseFacts } from './brief.types';
 
-export function warning(code: WarningCode, lane?: string, detail?: string): BriefWarning {
+export function warning(code: Exclude<WarningCode, 'pin-not-user-named'>, lane?: string, detail?: string): BriefWarning {
   return {
     code,
     ...(lane === undefined ? {} : { lane: lane.slice(0, 64) }),
@@ -32,9 +33,10 @@ const effortRank = (effort: string): number => MODEL_EFFORTS.findIndex((entry) =
 
 function effortBelowPolicy(facts: BriefPhaseFacts, chosen: BriefOption): BriefWarning | null {
   if (!facts.effortFloor) return null;
-  const floor = effortRank(facts.policyEffort);
+  const policyEffort = policyEffortForModel(chosen.model, facts.policyEffort);
+  const floor = effortRank(policyEffort);
   if (effortRank(chosen.effort) < floor) {
-    return warning('effort-below-policy', undefined, `policy ${facts.policyEffort}, chosen ${chosen.effort}`);
+    return warning('effort-below-policy', undefined, `policy ${policyEffort}, chosen ${chosen.effort}`);
   }
   // R14.4: the lane takes no native effort at or above the floor.
   const supported = facts.row.status === 'chosen' ? facts.row.effortCheck?.supported : undefined;
@@ -43,7 +45,7 @@ function effortBelowPolicy(facts: BriefPhaseFacts, chosen: BriefOption): BriefWa
     const highest = Math.max(-1, ...ranked);
     if (highest < floor) {
       const label = highest < 0 ? 'none' : (MODEL_EFFORTS[highest] as ModelEffort);
-      return warning('effort-below-policy', undefined, `policy ${facts.policyEffort}, highest supported ${label}`);
+      return warning('effort-below-policy', undefined, `policy ${policyEffort}, highest supported ${label}`);
     }
   }
   return null;

@@ -59,13 +59,23 @@ import type {
   IWorkspaceLifecycleProvider,
   IUserInteraction,
 } from '@ptah-extension/platform-core';
-import { WorkspaceListRecentParamsSchema } from '@ptah-extension/shared';
+import {
+  ActivationKeySchema,
+  WorkspaceActivationRequestSchema,
+  WorkspaceListRecentParamsSchema,
+} from '@ptah-extension/shared';
 import type {
+  ActivationKey,
   RpcMethodName,
   WorkspaceListRecentParams,
   WorkspaceListRecentResult,
 } from '@ptah-extension/shared';
 import { RecentWorkspacesService } from '../services/recent-workspaces.service';
+import {
+  WORKSPACE_ACTIVATION_WINDOW_HOST,
+  WorkspaceActivationCoordinator,
+  type WorkspaceActivationWindowHost,
+} from './workspace-activation';
 
 @injectable()
 export class WorkspaceRpcHandlers {
@@ -118,6 +128,8 @@ export class WorkspaceRpcHandlers {
    * finishes (rapid re-switches during a slow scan).
    */
   private readonly importsInFlight = new Set<string>();
+  private readonly activation: WorkspaceActivationCoordinator;
+  private externalObserversRegistered = false;
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -138,15 +150,57 @@ export class WorkspaceRpcHandlers {
     private readonly container: DependencyContainer,
     @inject(RecentWorkspacesService)
     private readonly recentWorkspaces: RecentWorkspacesService,
-  ) {}
+  ) {
+    this.activation = new WorkspaceActivationCoordinator({
+      workspaceProvider: this.workspaceProvider,
+      workspaceLifecycle: this.workspaceLifecycle,
+      workspaceContextManager: this.workspaceContextManager,
+      logger: this.logger,
+      resolveWindowHost: () => this.resolveWindowHost(),
+      onCommitted: (committedPath) =>
+        this.schedulePostSwitchWork(committedPath),
+    });
+  }
 
   register(): void {
+    this.registerExternalObservers();
     this.registerGetInfo();
     this.registerAddFolder();
     this.registerRegisterFolder();
     this.registerRemoveFolder();
     this.registerSwitch();
     this.registerListRecent();
+  }
+
+  private resolveWindowHost(): WorkspaceActivationWindowHost | undefined {
+    if (
+      typeof this.container?.isRegistered === 'function' &&
+      this.container.isRegistered(WORKSPACE_ACTIVATION_WINDOW_HOST, true)
+    ) {
+      return this.container.resolve<WorkspaceActivationWindowHost>(
+        WORKSPACE_ACTIVATION_WINDOW_HOST,
+      );
+    }
+    return undefined;
+  }
+
+  private registerExternalObservers(): void {
+    if (this.externalObserversRegistered) {
+      return;
+    }
+    this.externalObserversRegistered = true;
+    if (
+      typeof this.workspaceProvider.onDidChangeWorkspaceFolders === 'function'
+    ) {
+      this.workspaceProvider.onDidChangeWorkspaceFolders(() => {
+        this.activation.supersedeExternal();
+      });
+    }
+    if (typeof this.workspaceContextManager.onDidChangeState === 'function') {
+      this.workspaceContextManager.onDidChangeState(() => {
+        this.activation.supersedeExternal();
+      });
+    }
   }
 
   private registerListRecent(): void {
@@ -174,9 +228,12 @@ export class WorkspaceRpcHandlers {
    */
   private recordRecent(workspacePath: string): void {
     void this.recentWorkspaces.record(workspacePath).catch((error: unknown) =>
-      this.logger.warn('[RPC] workspace:switch could not record a recent workspace', {
-        error: error instanceof Error ? error.message : String(error),
-      }),
+      this.logger.warn(
+        '[RPC] workspace:switch could not record a recent workspace',
+        {
+          error: error instanceof Error ? error.message : String(error),
+        },
+      ),
     );
   }
 
@@ -207,66 +264,150 @@ export class WorkspaceRpcHandlers {
   }
 
   private registerAddFolder(): void {
-    this.rpcHandler.registerMethod('workspace:addFolder', async (
-      params: { mode?: 'open' | 'create' } | undefined,
-    ) => {
-      try {
-        if (params?.mode !== undefined && params.mode !== 'open' && params.mode !== 'create') {
-          return { path: null, name: null, error: 'Invalid folder picker mode.' };
-        }
-        if (!this.userInteraction.showOpenDialog) {
-          return {
-            path: null,
-            name: null,
-            error:
-              'No native folder picker is available on this host. Use workspace:registerFolder with an explicit path.',
-          };
-        }
-
-        const filePaths = await this.userInteraction.showOpenDialog({
-          properties: params?.mode === 'open'
-            ? ['openDirectory']
-            : ['openDirectory', 'createDirectory'],
-          title: params?.mode === 'create'
-            ? 'Create or choose an empty folder'
-            : params?.mode === 'open'
-              ? 'Open Folder'
-              : 'Add Workspace Folder',
-        });
-
-        if (filePaths.length === 0) {
-          return { path: null, name: null };
+    this.rpcHandler.registerMethod(
+      'workspace:addFolder',
+      async (rawParams: unknown) => {
+        const rawObj =
+          rawParams !== null &&
+          typeof rawParams === 'object' &&
+          !Array.isArray(rawParams)
+            ? (rawParams as Record<string, unknown>)
+            : undefined;
+        const hasActivation =
+          rawObj !== undefined &&
+          'activation' in rawObj &&
+          rawObj['activation'] !== undefined;
+        if (hasActivation) {
+          this.activation.assertDesktopMainCaller();
         }
 
-        const folderPath = filePaths[0];
-        const folderName = folderPath.split(/[/\\]/).pop() ?? folderPath;
-        await rememberOpenedTaskWorktree(folderPath);
-        const createResult =
-          await this.workspaceContextManager.createWorkspace(folderPath);
-        if ('error' in createResult) {
-          this.logger.error(
-            '[RPC] workspace:addFolder - failed to create workspace context',
-            { folderPath, error: createResult.error },
+        const pickOnlyRaw = rawObj?.['pickOnly'];
+        if (pickOnlyRaw !== undefined && typeof pickOnlyRaw !== 'boolean') {
+          throw new RpcUserError(
+            'workspace:addFolder: invalid pickOnly flag',
+            'INVALID_PARAMS',
           );
-          return {
-            path: null,
-            name: null,
-            error: `Failed to create workspace context: ${createResult.error}`,
-          };
+        }
+        const pickOnly = pickOnlyRaw === true;
+
+        let activationKey: ActivationKey | undefined;
+        if (hasActivation) {
+          if (!pickOnly) {
+            throw new RpcUserError(
+              'workspace:addFolder: activation requires pickOnly: true',
+              'INVALID_PARAMS',
+            );
+          }
+          const parsedKey = ActivationKeySchema.safeParse(rawObj['activation']);
+          if (!parsedKey.success) {
+            throw new RpcUserError(
+              'workspace:addFolder: invalid activation key',
+              'INVALID_PARAMS',
+            );
+          }
+          activationKey = parsedKey.data;
+          const preCheck =
+            this.activation.verifyPendingForPicker(activationKey);
+          if (!preCheck.ok) {
+            return {
+              path: null,
+              name: null,
+              error: preCheck.error,
+              ...(preCheck.activation
+                ? { activation: preCheck.activation }
+                : {}),
+            };
+          }
         }
 
-        this.workspaceLifecycle.addFolder(folderPath);
+        const mode = rawObj?.['mode'];
 
-        this.logger.info('[RPC] workspace:addFolder', { folderPath });
-        return { path: folderPath, name: folderName };
-      } catch (error) {
-        this.logger.error(
-          '[RPC] workspace:addFolder failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-        return { path: null, name: null, error: String(error) };
-      }
-    });
+        try {
+          if (mode !== undefined && mode !== 'open' && mode !== 'create') {
+            return {
+              path: null,
+              name: null,
+              error: 'Invalid folder picker mode.',
+            };
+          }
+          if (!this.userInteraction.showOpenDialog) {
+            return {
+              path: null,
+              name: null,
+              error:
+                'No native folder picker is available on this host. Use workspace:registerFolder with an explicit path.',
+            };
+          }
+
+          const filePaths = await this.userInteraction.showOpenDialog({
+            properties:
+              mode === 'open'
+                ? ['openDirectory']
+                : ['openDirectory', 'createDirectory'],
+            title:
+              mode === 'create'
+                ? 'Create or choose an empty folder'
+                : mode === 'open'
+                  ? 'Open Folder'
+                  : 'Add Workspace Folder',
+          });
+
+          if (filePaths.length === 0) {
+            return { path: null, name: null };
+          }
+
+          const folderPath = filePaths[0];
+          const folderName = folderPath.split(/[/\\]/).pop() ?? folderPath;
+          if (activationKey) {
+            const postCheck =
+              this.activation.verifyPendingForPicker(activationKey);
+            if (!postCheck.ok) {
+              return {
+                path: null,
+                name: null,
+                error: postCheck.error,
+                ...(postCheck.activation
+                  ? { activation: postCheck.activation }
+                  : {}),
+              };
+            }
+          }
+          if (pickOnly) {
+            return { path: folderPath, name: folderName };
+          }
+
+          await rememberOpenedTaskWorktree(folderPath);
+          const createResult =
+            await this.workspaceContextManager.createWorkspace(folderPath);
+          if ('error' in createResult) {
+            this.logger.error(
+              '[RPC] workspace:addFolder - failed to create workspace context',
+              { folderPath, error: createResult.error },
+            );
+            return {
+              path: null,
+              name: null,
+              error: `Failed to create workspace context: ${createResult.error}`,
+            };
+          }
+
+          this.workspaceLifecycle.addFolder(folderPath);
+          this.activation.supersedeExternal();
+
+          this.logger.info('[RPC] workspace:addFolder', { folderPath });
+          return { path: folderPath, name: folderName };
+        } catch (error) {
+          if (error instanceof RpcUserError) {
+            throw error;
+          }
+          this.logger.error(
+            '[RPC] workspace:addFolder failed',
+            error instanceof Error ? error : new Error(String(error)),
+          );
+          return { path: null, name: null, error: String(error) };
+        }
+      },
+    );
   }
 
   private registerRegisterFolder(): void {
@@ -299,6 +440,7 @@ export class WorkspaceRpcHandlers {
           }
 
           this.workspaceLifecycle.addFolder(folderPath);
+          this.activation.supersedeExternal();
 
           this.logger.info('[RPC] workspace:registerFolder', { folderPath });
           return { success: true, path: folderPath, name: folderName };
@@ -329,6 +471,7 @@ export class WorkspaceRpcHandlers {
         try {
           this.workspaceContextManager.removeWorkspace(params.path);
           this.workspaceLifecycle.removeFolder(params.path);
+          this.activation.supersedeExternal();
 
           // Phase 3: tear down any per-workspace isolated provider proxies so a
           // removed/closed workspace does not leak its translation/OAuth proxy
@@ -369,15 +512,107 @@ export class WorkspaceRpcHandlers {
     );
   }
 
+  private schedulePostSwitchWork(workspacePath: string): void {
+    this.recordRecent(workspacePath);
+
+    // Session import is intentionally OFF the switch critical path: the
+    // RPC responds immediately and the scan runs fire-and-forget. When
+    // the import saves/prunes anything the SessionMetadataStore emits
+    // `metadataChanged`, which is pushed to the webview as
+    // SESSION_METADATA_CHANGED and refreshes the session list — so a
+    // list fetched before the import finished self-heals without the
+    // switch ever blocking on file I/O + SQLite.
+    //
+    // Defensive isolation: deferSessionImport is fire-and-forget and
+    // must never turn a successful switch into `success:false`.
+    // `scanAndImport` is async so a synchronous throw is not possible
+    // today, but a future refactor could introduce one — wrap the call
+    // so any synchronous throw stays non-fatal to the switch response,
+    // matching the async failure path's non-fatal contract.
+    try {
+      this.deferSessionImport(workspacePath);
+    } catch (importErr: unknown) {
+      this.logger.warn(
+        '[RPC] workspace:switch deferSessionImport threw synchronously (non-fatal)',
+        {
+          error:
+            importErr instanceof Error ? importErr.message : String(importErr),
+        },
+      );
+    }
+
+    // Same deferral contract as the session import above: the `@` file
+    // picker's backing index is pinned to whichever root it last built
+    // for, so without this the picker keeps serving the PREVIOUS
+    // workspace's files for the rest of the process lifetime
+    // (TASK_2026_200). Indexing a large repo is seconds of file I/O, so
+    // it must stay off the switch critical path and must never turn a
+    // successful switch into `success:false`.
+    try {
+      this.deferFileIndexRebuild(workspacePath);
+    } catch (indexErr: unknown) {
+      this.logger.warn(
+        '[RPC] workspace:switch deferFileIndexRebuild threw synchronously (non-fatal)',
+        {
+          error:
+            indexErr instanceof Error ? indexErr.message : String(indexErr),
+        },
+      );
+    }
+  }
+
   private registerSwitch(): void {
     this.rpcHandler.registerMethod(
       'workspace:switch',
-      async (params: { path: string; origin?: string } | undefined) => {
+      async (rawParams: unknown) => {
+        const rawObj =
+          rawParams !== null &&
+          typeof rawParams === 'object' &&
+          !Array.isArray(rawParams)
+            ? (rawParams as Record<string, unknown>)
+            : undefined;
+        if (
+          rawObj &&
+          'activation' in rawObj &&
+          rawObj['activation'] !== undefined
+        ) {
+          this.activation.assertDesktopMainCaller();
+          const parsedActivation = WorkspaceActivationRequestSchema.safeParse(
+            rawObj['activation'],
+          );
+          if (!parsedActivation.success) {
+            throw new RpcUserError(
+              'workspace:switch: invalid activation params',
+              'INVALID_PARAMS',
+            );
+          }
+          const origin = rawObj['origin'];
+          if (origin !== undefined && typeof origin !== 'string') {
+            throw new RpcUserError(
+              'workspace:switch: invalid origin',
+              'INVALID_PARAMS',
+            );
+          }
+          return this.activation.handle(parsedActivation.data, {
+            path: rawObj['path'],
+            origin,
+          });
+        }
+
+        if (this.activation.isCommittingSync()) {
+          return {
+            success: false,
+            error: 'Workspace activation commit in progress',
+          };
+        }
+
+        const params = rawObj as { path?: string; origin?: string } | undefined;
         if (!params?.path) {
           return { success: false, error: 'path is required' };
         }
 
         try {
+          this.activation.supersedeExternal();
           this.workspaceLifecycle.setPendingOrigin?.(params.origin ?? null);
           const encodedPath =
             await this.workspaceContextManager.switchWorkspace(params.path);
@@ -390,56 +625,8 @@ export class WorkspaceRpcHandlers {
           }
 
           this.workspaceLifecycle.setActiveFolder(params.path);
-          this.recordRecent(params.path);
-
-          // Session import is intentionally OFF the switch critical path: the
-          // RPC responds immediately and the scan runs fire-and-forget. When
-          // the import saves/prunes anything the SessionMetadataStore emits
-          // `metadataChanged`, which is pushed to the webview as
-          // SESSION_METADATA_CHANGED and refreshes the session list — so a
-          // list fetched before the import finished self-heals without the
-          // switch ever blocking on file I/O + SQLite.
-          //
-          // Defensive isolation: deferSessionImport is fire-and-forget and
-          // must never turn a successful switch into `success:false`.
-          // `scanAndImport` is async so a synchronous throw is not possible
-          // today, but a future refactor could introduce one — wrap the call
-          // so any synchronous throw stays non-fatal to the switch response,
-          // matching the async failure path's non-fatal contract.
-          try {
-            this.deferSessionImport(params.path);
-          } catch (importErr: unknown) {
-            this.logger.warn(
-              '[RPC] workspace:switch deferSessionImport threw synchronously (non-fatal)',
-              {
-                error:
-                  importErr instanceof Error
-                    ? importErr.message
-                    : String(importErr),
-              },
-            );
-          }
-
-          // Same deferral contract as the session import above: the `@` file
-          // picker's backing index is pinned to whichever root it last built
-          // for, so without this the picker keeps serving the PREVIOUS
-          // workspace's files for the rest of the process lifetime
-          // (TASK_2026_200). Indexing a large repo is seconds of file I/O, so
-          // it must stay off the switch critical path and must never turn a
-          // successful switch into `success:false`.
-          try {
-            this.deferFileIndexRebuild(params.path);
-          } catch (indexErr: unknown) {
-            this.logger.warn(
-              '[RPC] workspace:switch deferFileIndexRebuild threw synchronously (non-fatal)',
-              {
-                error:
-                  indexErr instanceof Error
-                    ? indexErr.message
-                    : String(indexErr),
-              },
-            );
-          }
+          this.activation.supersedeExternal();
+          this.schedulePostSwitchWork(params.path);
 
           const folderName = params.path.split(/[/\\]/).pop() ?? 'Workspace';
 

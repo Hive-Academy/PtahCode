@@ -48,6 +48,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
   let statusCall: jest.Mock;
   let compacting: WritableSignal<boolean>;
   let info: jest.Mock;
+  let debug: jest.Mock;
   let now: number;
   let probeGate: Promise<void> | null;
   let nextId: number;
@@ -94,6 +95,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     nextId = 0;
     probeGate = null;
     info = jest.fn();
+    debug = jest.fn();
     jest.spyOn(Date, 'now').mockImplementation(() => now);
     probe = jest.fn(async (): Promise<HandoffSkillProbe> => {
       if (probeGate) await probeGate;
@@ -134,7 +136,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
       { provide: FollowUpQueueService, useValue: {
         enqueueBudgetAdvisory: send, withdrawBudgetAdvisory: withdraw,
       } },
-      { provide: LoggingService, useValue: { info, warn: jest.fn() } },
+      { provide: LoggingService, useValue: { debug, info, warn: jest.fn() } },
       { provide: ClaudeRpcService, useValue: { call: statusCall } },
       { provide: ChatStore, useValue: { isCompactingForTab: () => compacting() } },
     ] });
@@ -154,6 +156,12 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     startAfterTurn([makeTab(TAB)]);
     await run();
     expect(handoff.entry(SESSION)).toMatchObject({ state: 'pending', queued: ref });
+    const message = 'automatic hand-off skipped: already claimed';
+    expect(debug).toHaveBeenCalledWith('[SessionAutoHandoff]', message, {
+      sessionId: SESSION,
+      tabId: TAB,
+    });
+    expect(info).not.toHaveBeenCalledWith('[SessionAutoHandoff]', message, expect.anything());
     expect(send).not.toHaveBeenCalled();
     callbacks?.onSettled('stopped');
     expect(handoff.entry(SESSION)?.state).toBe('cancelled');

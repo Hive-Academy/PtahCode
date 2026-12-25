@@ -1,3 +1,16 @@
+---
+id: TASK_2026_MCP_AUTH_REJECT
+status: done
+type: BUGFIX
+title: "Ptah MCP rejects a running session"
+depends_on: []
+created: "2026-11-09T02:35:56+02:00"
+updated: "2026-11-09T06:28:55+02:00"
+description: "Fix MCP authentication failures for running sessions when session tokens are revoked."
+---
+
+<!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->
+
 # TASK_2026_MCP_AUTH_REJECT — Ptah MCP rejects a running session
 
 status: in-review

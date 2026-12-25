@@ -121,13 +121,16 @@ export interface CodexHomeSnapshot {
 }
 
 export type CodexActivationConfirmation = 'A' | 'F' | 'H';
+/** @deprecated Legacy client contract. Activation and consent are unavailable. */
 export type CodexKeyIntent = 'store-only' | 'store-and-activate';
 
+/** @deprecated Legacy client contract. Activation and consent are unavailable. */
 export interface AuthActivateSavedCodexKeyParams {
   readonly expectedRevision: number;
   readonly confirmation: CodexActivationConfirmation;
 }
 
+/** @deprecated Legacy client contract. Activation and consent are unavailable. */
 export type AuthSetCodexActiveAccountConsentParams = {
   readonly expectedRevision: number;
 } & (
@@ -135,7 +138,7 @@ export type AuthSetCodexActiveAccountConsentParams = {
   | { readonly use: false; readonly confirmation?: never }
 );
 
-/** For a key mutation, success describes storage even if login or logout fails. */
+/** @deprecated Retained for the refusal returned to legacy activation and consent clients. */
 export interface CodexCommandResult {
   readonly success: boolean;
   readonly codexHome: CodexHomeSnapshot;
@@ -342,7 +345,10 @@ export interface AuthGetAuthStatusResponse {
     Record<ProviderSessionProfileId, ProviderSessionAuthStatus>
   >;
   /** Per connection, independent of the CLI profile's sign-in state. */
-  nativeApiKeyStatus?: Partial<Record<NativeApiProviderId, NativeApiKeyStatus>>;
+  nativeApiKeyStatus?: Partial<Record<NativeApiProviderId, NativeApiKeyStatus>> & {
+    /** The Ptah key revision is unrelated to codexHome.revision. */
+    'codex-api'?: NativeApiKeyStatus & { readonly revision?: number };
+  };
 }
 
 /** Install and sign-in state of one provider-session profile. */
@@ -642,6 +648,10 @@ export const SCOPED_SETTING_KEYS: Record<
     appScopable: false,
     supportedTargets: ['global'],
   },
+  'training.intern.provider': { appScopable: false, supportedTargets: ['global'] },
+  'training.intern.model': { appScopable: false, supportedTargets: ['global'] },
+  'voice.refiner.provider': { appScopable: false, supportedTargets: ['global'] },
+  'voice.refiner.model': { appScopable: false, supportedTargets: ['global'] },
 };
 
 /**
@@ -744,26 +754,23 @@ export interface AuthCancelDraftVerificationResult {
   cancelled: boolean;
 }
 
-/** Only the physical codex slot interprets consent fields. */
 export interface AuthSetApiKeyParams {
   provider: string;
   apiKey: string;
-  intent?: CodexKeyIntent;
-  expectedRevision?: number;
-  confirmation?: CodexActivationConfirmation;
+  /** Required for provider 'codex'. */
+  expectedKeyRevision?: number;
 }
 
-export interface AuthSetApiKeyResult extends Partial<CodexCommandResult> {
+export interface AuthSetApiKeyResult {
   success: boolean;
   error?: string;
+  reason?: 'stale-revision' | 'storage-failed';
 }
 
-/** Codex deletion requires C, D or I and never activates a key. */
 export interface AuthDeleteStoredKeyParams {
   providerId: string;
-  intent?: CodexKeyIntent;
-  expectedRevision?: number;
-  confirmation?: 'C' | 'D' | 'I';
+  /** Required for providerId 'codex'. */
+  expectedKeyRevision?: number;
 }
 
 /** One provider row of auth:getApiKeyStatus. */
@@ -797,7 +804,4 @@ export interface AuthGetApiKeyStatusResult {
 }
 
 /** Response from auth:deleteStoredKey RPC method */
-export interface AuthDeleteStoredKeyResult extends Partial<CodexCommandResult> {
-  success: boolean;
-  error?: string;
-}
+export type AuthDeleteStoredKeyResult = AuthSetApiKeyResult;

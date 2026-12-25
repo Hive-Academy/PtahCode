@@ -1141,14 +1141,17 @@ describe('advertised tool schemas are RE2-portable', () => {
   });
 });
 
-it('advertises identical pinReason guidance on HTTP and stdio', () => {
-  const property = (transport: 'http' | 'stdio') =>
-    buildAgentSpawnTool({ transport }).inputSchema.properties?.['pinReason'];
-  expect(property('http')).toEqual({
+it('advertises identical pinReason and routingContext guidance on HTTP and stdio', () => {
+  const property = (transport: 'http' | 'stdio', field: string) =>
+    buildAgentSpawnTool({ transport }).inputSchema.properties?.[field];
+  expect(property('http', 'pinReason')).toEqual({
     type: 'string',
-    minLength: 1,
-    maxLength: 500,
-    description: 'For a named lane without a route, `pinReason` explains the deliberate pin (1–500 characters after trimming). `off` preserves legacy routing. `advise` (default) starts the pin and reports the ranking and any alternative. `enforce` requires a route from `ptah_route_decide` or a `pinReason` for a deliberate pin. Route-only and resume calls do not require a reason.',
+    description: 'Under enforce, give a reason (1–500 chars) for a pin or override. Only the user can name a lane in their latest message. Matching route or resume needs no reason.',
   });
-  expect(property('stdio')).toEqual(property('http'));
+  expect(property('stdio', 'pinReason')).toEqual(property('http', 'pinReason'));
+  expect(property('http', 'routingContext')).toMatchObject({
+    type: 'object',
+    additionalProperties: false,
+  });
+  expect(property('stdio', 'routingContext')).toEqual(property('http', 'routingContext'));
 });

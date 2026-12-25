@@ -163,6 +163,29 @@ describe('WorkspaceAwareStateStorage readiness routing', () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
+  it('clears only the active workspace path without removing or disposing registered contexts', () => {
+    const dispose = jest.fn();
+    const proxy = new WorkspaceAwareStateStorage('/default', (storagePath) => {
+      const storage = new ControlledStorage(true, {
+        source: storagePath,
+      }) as ControlledStorage & { dispose?: () => void };
+      if (storagePath === '/storage-a') {
+        storage.dispose = dispose;
+      }
+      return storage;
+    });
+    proxy.addWorkspace('/workspace-a', '/storage-a');
+    proxy.setActiveWorkspace('/workspace-a');
+    expect(proxy.get('source')).toBe('/storage-a');
+
+    proxy.clearActiveWorkspace();
+
+    expect(proxy.getActiveWorkspacePath()).toBeNull();
+    expect(proxy.get('source')).toBe('/default');
+    expect(proxy.getAllWorkspacePaths()).toEqual(['/workspace-a']);
+    expect(dispose).not.toHaveBeenCalled();
+  });
+
   it('forwards splitArrayValue to the active workspace delegate when maintenance is supported', async () => {
     const mockReceipt: StateStorageMigrationReceipt = {
       sourceKey: 'records',

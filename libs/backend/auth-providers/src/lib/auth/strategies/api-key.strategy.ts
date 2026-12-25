@@ -34,7 +34,10 @@ import type {
   AuthConfigureContext,
 } from '../auth-strategy.types';
 import { AUTH_PROVIDERS_TOKENS } from '../../di/tokens';
-import { unavailableProviderMessage } from '../provider-auth.error';
+import {
+  missingProviderKeyMessage,
+  unavailableProviderMessage,
+} from '../provider-auth.error';
 import { nativeRuntimeOwnedDetail } from '../codex-native-runtime-refusal';
 import { API_KEY_RECOVERY_HINT } from '../auth-method.utils';
 import type { ProviderModelsService } from '../../provider-models.service';
@@ -46,8 +49,10 @@ import {
   getAnthropicProvider,
   getProviderBaseUrl,
   getProviderAuthEnvVar,
+  stripAnthropicApiVersionSuffix,
   ANTHROPIC_DIRECT_PROVIDER_ID,
   CLAUDE_CLI_PROVIDER_ID,
+  UNSLOTH_PROVIDER_ENTRY,
 } from '@ptah-extension/shared';
 import type { ITranslationProxy } from '../../translation';
 import {
@@ -113,7 +118,11 @@ export class ApiKeyStrategy implements IAuthStrategy {
       return { configured: false, details: [nativeRuntimeOwnedDetail(id)] };
     }
     if (providerId === CLAUDE_CLI_PROVIDER_ID) {
-      return { configured: false, details: [], errorMessage: 'Claude CLI login does not use an API key.' };
+      return {
+        configured: false,
+        details: [],
+        errorMessage: 'Claude CLI login does not use an API key.',
+      };
     }
     if (
       providerId === ANTHROPIC_DIRECT_PROVIDER_ID ||
@@ -482,9 +491,9 @@ export class ApiKeyStrategy implements IAuthStrategy {
    * Configure direct Anthropic API key authentication.
    * Reads from SecretStorage (primary) or process.env snapshot (fallback).
    */
-  private async configureDirectApiKey(
-    envSnapshot?: { ANTHROPIC_API_KEY?: string },
-  ): Promise<AuthConfigureResult> {
+  private async configureDirectApiKey(envSnapshot?: {
+    ANTHROPIC_API_KEY?: string;
+  }): Promise<AuthConfigureResult> {
     const envApiKey = envSnapshot?.ANTHROPIC_API_KEY;
 
     const apiKey = await this.authSecrets.getCredential('apiKey');
@@ -588,19 +597,48 @@ export class ApiKeyStrategy implements IAuthStrategy {
       };
     }
     const providerName = provider.name;
-    const baseUrl = this.resolveProviderBaseUrl(providerId);
+    // The key before the address: the secrets service checks a bound key
+    // against the address at the end of this read.
+    const providerKey = await this.authSecrets.getProviderKey(providerId);
+    // The Claude Agent SDK always appends `/v1/messages` to ANTHROPIC_BASE_URL
+    // itself. Only a user-defined entry's base URL is free text the user may
+    // have typed WITH a trailing `/v1` (copied from a local server's
+    // OpenAI-style docs); a built-in provider's registry base URL never
+    // carries one, so this must not run for Z.AI, Requesty, and the like.
+    const baseUrl = isCustomProviderId(providerId)
+      ? stripAnthropicApiVersionSuffix(this.resolveProviderBaseUrl(providerId))
+      : this.resolveProviderBaseUrl(providerId);
     const authEnvVar = getProviderAuthEnvVar(providerId);
 
-    const providerKey = await this.authSecrets.getProviderKey(providerId);
+    if (
+      !providerKey?.trim() &&
+      (await this.authSecrets.providerKeyNeedsReentry?.(providerId))
+    ) {
+      return {
+        configured: false,
+        details: [],
+        errorMessage: await missingProviderKeyMessage(
+          this.authSecrets,
+          providerId,
+          `No API key configured for ${providerName}.`,
+        ),
+      };
+    }
 
-    if (!providerKey?.trim() && authEnvVar === 'ANTHROPIC_API_KEY') {
+    if (
+      !providerKey?.trim() &&
+      (authEnvVar === 'ANTHROPIC_API_KEY' ||
+        providerId === UNSLOTH_PROVIDER_ENTRY.id)
+    ) {
       // No env fallback for a provider whose key lives in ANTHROPIC_API_KEY.
       // That variable is the direct-Anthropic credential every
       // developer shell already carries, so a value found there cannot be
       // attributed to this provider, and taking it would send an Anthropic
       // key to a third-party host. Only a stored key configures it.
+      // Unsloth Studio issues its own key, so a shell ANTHROPIC_AUTH_TOKEN
+      // always belongs to another service and must not go to that server.
       this.logger.debug(
-        `[${this.name}] No provider key in SecretStorage for ${providerId}; environment fallback is disabled for providers keyed by ANTHROPIC_API_KEY`,
+        `[${this.name}] No provider key in SecretStorage for ${providerId}; environment fallback is disabled for this provider`,
       );
       return {
         configured: false,

@@ -58,6 +58,7 @@ import { WorkspaceRoutingOverridesReader } from '../scope/workspace-routing-over
 import { PreflightReuseCache } from '../scope/preflight-reuse-cache';
 import { ScopeCheckService } from '../scope/scope-check.service';
 import { DecisionModelTaskKindClassifier } from '../task-kind/decision-model-task-kind-classifier';
+import { UserLanePinRegistry } from '../route/user-lane-pin.registry';
 import { LANE_ROUTING_TOKENS } from './tokens';
 import { ChildSettingRouterService } from '../child-session/child-setting-router.service';
 
@@ -82,6 +83,7 @@ export function registerLaneRoutingServices(
   container: DependencyContainer,
   logger: LaneRoutingLogger,
 ): void {
+  container.registerInstance(LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY, new UserLanePinRegistry());
   container.registerInstance(LANE_ROUTING_TOKENS.LOGGER, logger);
   // Shared per container: one overlay reader cache and one RoutingRulesSetting
   // serve RouteDecideService, ChildSettingRouterService and RoutingRulesModelCap.
@@ -212,6 +214,7 @@ export function registerLaneRoutingServices(
         fileSystem: c.resolve<IFileSystemProvider>(
           PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER,
         ),
+        workspace: optional<IWorkspaceProvider>(c, PLATFORM_TOKENS.WORKSPACE_PROVIDER),
         ptahHomeDir: ptahHomeDir(),
         ...(outcomeReader !== undefined ? { outcomeReader } : {}),
         logger: c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),

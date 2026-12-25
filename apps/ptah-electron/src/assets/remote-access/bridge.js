@@ -1,0 +1,1145 @@
+/*
+ * Ptah remote access browser bridge (TASK_2026_2458 P1, implementation plan 4.13.2).
+ *
+ * The host injects this classic script into the browser variant of the renderer
+ * index.html only (`http/renderer-html.ts`), as the first script, with the
+ * Angular module list in `data-ptah-modules`. The Electron renderer never loads
+ * it: the desktop window keeps `preload.ts`.
+ *
+ * It gives the renderer the preload API shape over one WebSocket:
+ * - `window.vscode.postMessage/getState/setState`, `window.ptahClipboard` and
+ *   `window.ptahUpload.upload(file, kind, signal?)` (RT-06 `POST /api/upload`),
+ *   defined synchronously, before any other script.
+ * - `{ type: 'auth', v: 1, token }` as the first frame. `auth:ok` carries the
+ *   startup config, which becomes `window.ptahConfig` before Angular loads.
+ * - Host pushes become `message` events with an empty origin, like
+ *   `preload.ts`. Pushes before the main module load are queued.
+ * - Close handling follows the close-code table (plan 4.3.3, design 6.2).
+ *   An explicit close code always wins. Only an ambiguous failure runs the
+ *   session check (`GET /api/session`).
+ * - The U4 connection overlay (design 6.1). DOM writes use textContent and
+ *   attributes only.
+ *
+ * The bridge is the only reader and deleter of the device token. `pair.js` is
+ * the only writer. The token goes only into the auth frame and the
+ * Authorization header of the session check and of the upload request: never a
+ * URL, cookie, log, error message, return value or the webview state.
+ *
+ * The constants below repeat `libs/backend/remote-access/src/lib/remote-access.constants.ts`
+ * and `ws/frames.ts`. `remote-access/browser/asset-parity.spec.ts` keeps them equal.
+ * `UPLOAD_EXTENSION_PATTERN` repeats `store/remote-upload-store.ts`;
+ * `remote-access/browser/bridge.spec.ts` keeps it equal.
+ */
+(function () {
+  'use strict';
+
+  const REMOTE_CLOSE = {
+    PROTOCOL: 4400,
+    UNAUTHORIZED: 4401,
+    SLOW_CLIENT: 4408,
+    DISABLED: 4410,
+    TOO_MANY: 4429,
+    OPENED_ELSEWHERE: 4411,
+    MESSAGE_TOO_BIG: 1009,
+  };
+  const UNAUTHORIZED_REASONS = [
+    'expired',
+    'revoked',
+    'invalid',
+    'auth-required',
+    'auth-timeout',
+  ];
+  const MAX_PAYLOAD_BYTES = 33554432;
+  const STORAGE_KEYS = {
+    token: 'ptah.remote.deviceToken.v1',
+    state: 'ptah.remote.webviewState.v1',
+  };
+  const PROTOCOL_VERSION = 1;
+  const FRAME_TYPES = {
+    auth: 'auth',
+    authOk: 'auth:ok',
+    rpcCall: 'rpc:call',
+    rpcResponse: 'rpc:response',
+  };
+  const PANEL_ID = 'ptah.panel.remote';
+  const UPLOAD_EXTENSION_PATTERN = /^[a-z0-9]{1,10}$/;
+  const UPLOAD_KINDS = ['image', 'file'];
+
+  /** Per-tab flags (sessionStorage) for the "reload once" rows of the close table. */
+  const RELOAD_FLAGS = {
+    protocol: 'ptah.remote.reloadOnce.protocol.v1',
+    tooBig: 'ptah.remote.reloadOnce.tooBig.v1',
+  };
+  const BACKOFF_START_MS = 1000;
+  const BACKOFF_MAX_MS = 30000;
+  const MAX_FAILED_UPGRADES_WITH_SESSION = 5;
+  const OUTAGE_LIMIT_MS = 10 * 60 * 1000;
+  const SESSION_TIMEOUT_MS = 10000;
+  const TOO_BIG_RELOAD_DELAY_MS = 2000;
+  const CONNECTION_LOST = 'Remote connection lost';
+  const MESSAGE_TOO_LARGE =
+    'Message too large for a remote connection. Send fewer images.';
+
+  const PAIR_AGAIN_BODY = 'Pair this device again to keep using Ptah.';
+  const RETRY = 'Retry';
+  const RELOAD = 'Reload';
+  const PAIR_AGAIN = 'Pair again';
+
+  /** U4 states (design 6.1). `action`: 'retry' | 'reload' | 'pair' | null. */
+  const STATES = {
+    connecting: {
+      title: 'Connecting to Ptah',
+      body: 'Opening a secure connection to your computer.',
+      action: null,
+      busy: true,
+    },
+    reconnecting: {
+      title: 'Reconnecting',
+      body: 'The connection dropped. Ptah tries again automatically. Actions that were in progress may have failed.',
+      action: null,
+      busy: true,
+    },
+    'cannot-open-live': {
+      title: 'Cannot open the live connection to Ptah',
+      body: 'Ptah answers, but the live connection was refused. Check that you opened the same address you paired with.',
+      action: 'retry',
+    },
+    'cannot-reach': {
+      title: 'Cannot reach Ptah on the desktop',
+      body: 'Ptah did not answer for 10 minutes. Check that your computer is on, Ptah is open, and Tailscale is connected on both devices.',
+      action: 'retry',
+    },
+    disabled: {
+      title: 'Remote access is off on the desktop',
+      body: 'Turn it on again in Ptah on your computer, then retry.',
+      action: 'retry',
+    },
+    'too-many-tabs': {
+      title: 'Too many open Ptah tabs for this device',
+      body: 'Close other Ptah tabs on this device, then retry.',
+      action: 'retry',
+    },
+    'opened-elsewhere': {
+      title: 'Opened on another tab or device',
+      body: 'This session continued somewhere else. Select Retry to use Ptah in this tab again.',
+      action: 'retry',
+    },
+    'address-not-allowed': {
+      title: 'This address is not allowed by the desktop',
+      body: 'Open Ptah with the address shown in Settings on your computer.',
+      action: 'reload',
+    },
+    'message-too-large': {
+      title: 'Message too large',
+      body: 'That message was too large to send. Shorten it or attach less.',
+      action: 'reload',
+    },
+    'protocol-error': {
+      title: 'Something went wrong',
+      body: 'Ptah and this browser disagree on the connection. Reload the page. If it keeps happening, update Ptah on the desktop.',
+      action: 'reload',
+    },
+    revoked: {
+      title: 'Signed out from the desktop',
+      body: PAIR_AGAIN_BODY,
+      action: 'pair',
+    },
+    expired: {
+      title: 'Session expired',
+      body: PAIR_AGAIN_BODY,
+      action: 'pair',
+    },
+    'not-paired': {
+      title: 'This device is not paired',
+      body: PAIR_AGAIN_BODY,
+      action: 'pair',
+    },
+    connected: {
+      title: 'Connected',
+      body: 'Loading the latest state from your computer.',
+      action: null,
+      busy: true,
+    },
+  };
+
+  // ---------------------------------------------------------------- storage
+
+  function readStorage(key) {
+    try {
+      return { ok: true, value: window.localStorage.getItem(key) };
+    } catch {
+      return { ok: false, value: null };
+    }
+  }
+
+  function readToken() {
+    const result = readStorage(STORAGE_KEYS.token);
+    return result.ok && typeof result.value === 'string' && result.value
+      ? result.value
+      : null;
+  }
+
+  function deleteToken() {
+    try {
+      window.localStorage.removeItem(STORAGE_KEYS.token);
+    } catch {
+      // Storage became unavailable: nothing to delete.
+    }
+  }
+
+  function readTabFlag(key) {
+    try {
+      return window.sessionStorage.getItem(key) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function setTabFlag(key) {
+    try {
+      window.sessionStorage.setItem(key, '1');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // ------------------------------------------------- globals (R-P1-10, R-P1-13)
+
+  function getState() {
+    const result = readStorage(STORAGE_KEYS.state);
+    if (!result.ok || typeof result.value !== 'string') return {};
+    try {
+      const parsed = JSON.parse(result.value);
+      return parsed === null || parsed === undefined ? {} : parsed;
+    } catch {
+      return {};
+    }
+  }
+
+  function setState(state) {
+    let serialized;
+    try {
+      serialized = JSON.stringify(state === undefined ? {} : state);
+    } catch {
+      return;
+    }
+    if (typeof serialized !== 'string') return;
+    const token = readToken();
+    // The state key never holds the token (R-P1-13).
+    if (token && serialized.indexOf(token) !== -1) return;
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.state, serialized);
+    } catch {
+      // Quota or blocked storage: the state is best effort, like the preload.
+    }
+  }
+
+  function clipboard() {
+    return typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+  }
+
+  // ----------------------------------------------------------- upload (RT-06)
+
+  /** Lowercase extension of `name` when RT-06 accepts it; otherwise null (header omitted). */
+  function uploadExtension(name) {
+    if (typeof name !== 'string') return null;
+    const dot = name.lastIndexOf('.');
+    // No dot, a leading dot (hidden file name) or a trailing dot: no extension.
+    if (dot <= 0 || dot === name.length - 1) return null;
+    const ext = name.slice(dot + 1).toLowerCase();
+    return UPLOAD_EXTENSION_PATTERN.test(ext) ? ext : null;
+  }
+
+  /** The RT-06 success body, rebuilt from validated fields only. */
+  function uploadResult(body, kind) {
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      typeof body.uploadId !== 'string' ||
+      !body.uploadId ||
+      body.kind !== kind ||
+      !Number.isSafeInteger(body.size) ||
+      body.size < 0 ||
+      (body.mediaType !== undefined && typeof body.mediaType !== 'string')
+    ) {
+      return null;
+    }
+    const result = { uploadId: body.uploadId, kind: body.kind, size: body.size };
+    if (body.mediaType !== undefined) result.mediaType = body.mediaType;
+    return Object.freeze(result);
+  }
+
+  /**
+   * Sends `file` as the raw body of `POST /api/upload` with the device token.
+   * Resolves `{ uploadId, kind, size, mediaType? }`. Every failure rejects with
+   * a fixed message that carries at most the HTTP status, never the reply body.
+   * No timeout: a 25 MiB body over a slow phone link has no safe upper bound,
+   * and a dropped connection rejects the fetch. An optional `signal` (an
+   * AbortSignal) is passed to the fetch, so aborting it rejects the upload.
+   */
+  function upload(file, kind, signal) {
+    if (UPLOAD_KINDS.indexOf(kind) === -1) {
+      return Promise.reject(new Error('Upload kind must be image or file'));
+    }
+    if (!file || typeof file !== 'object' || typeof file.size !== 'number') {
+      return Promise.reject(new Error('Nothing to upload'));
+    }
+    const token = readToken();
+    if (!token) {
+      return Promise.reject(new Error('This device is not paired'));
+    }
+    const headers = {
+      Authorization: 'Bearer ' + token,
+      'X-Ptah-Upload-Kind': kind,
+    };
+    const ext = uploadExtension(file.name);
+    if (ext) headers['X-Ptah-Upload-Ext'] = ext;
+    let request;
+    try {
+      request = window.fetch('/api/upload', {
+        method: 'POST',
+        headers: headers,
+        body: file,
+        credentials: 'omit',
+        cache: 'no-store',
+        signal: signal,
+      });
+    } catch {
+      return Promise.reject(new Error('Upload failed: network error'));
+    }
+    return Promise.resolve(request).then(
+      function (response) {
+        const status = response && response.status;
+        if (status !== 200) {
+          throw new Error(
+            'Upload failed (HTTP ' +
+              (Number.isInteger(status) ? status : 'error') +
+              ')',
+          );
+        }
+        return Promise.resolve()
+          .then(function () {
+            return response.json();
+          })
+          .then(
+            function (body) {
+              const result = uploadResult(body, kind);
+              if (!result) throw new Error('Upload failed: invalid reply');
+              return result;
+            },
+            function () {
+              throw new Error('Upload failed: invalid reply');
+            },
+          );
+      },
+      function () {
+        throw new Error('Upload failed: network error');
+      },
+    );
+  }
+
+  window.vscode = Object.freeze({
+    postMessage: postMessage,
+    getState: getState,
+    setState: setState,
+  });
+  window.ptahClipboard = Object.freeze({
+    readText: function () {
+      const api = clipboard();
+      return api && typeof api.readText === 'function'
+        ? api.readText()
+        : Promise.reject(new Error('Clipboard is not available'));
+    },
+    writeText: function (text) {
+      const api = clipboard();
+      if (!api || typeof api.writeText !== 'function') return;
+      Promise.resolve(api.writeText(String(text))).catch(function () {
+        // Same contract as the preload: fire and forget.
+      });
+    },
+  });
+  // Remote-only: the preload has no counterpart, so its presence marks a remote client.
+  window.ptahUpload = Object.freeze({ upload: upload });
+
+  // ------------------------------------------------------------------ state
+
+  const scriptEl =
+    document.currentScript ||
+    document.querySelector('script[data-ptah-modules]');
+  const moduleList = readModuleList(scriptEl);
+
+  let socket = null;
+  let authed = false;
+  let modulesStarted = false;
+  let mainLoaded = false;
+  let stopped = false;
+  let attempt = 0;
+  let failedUpgradesWithSession = 0;
+  let outageStartedAt = null;
+  let retryTimer = null;
+  let countdownTimer = null;
+  /** The ten-minute outage deadline across attempts (design 6.2, O4). */
+  let outageTimer = null;
+  /** The abort controller of the session check in flight, if any. */
+  let sessionController = null;
+  const pendingCalls = new Set();
+  const pushQueue = [];
+
+  function readModuleList(el) {
+    if (!el) return [];
+    const raw = el.getAttribute('data-ptah-modules');
+    if (!raw) return [];
+    try {
+      const list = JSON.parse(raw);
+      return Array.isArray(list)
+        ? list.filter(function (src) {
+            return typeof src === 'string' && src.length > 0;
+          })
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function goToPair(reason) {
+    stopped = true;
+    clearTimers();
+    clearOutageTimer();
+    const target = reason
+      ? '/pair?reason=' + encodeURIComponent(reason)
+      : '/pair';
+    window.location.replace(target);
+  }
+
+  function reloadPage() {
+    stopped = true;
+    clearTimers();
+    clearOutageTimer();
+    window.location.reload();
+  }
+
+  function clearTimers() {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (countdownTimer !== null) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+  }
+
+  // --------------------------------------------------------------- outbound
+
+  function dispatchToRenderer(data) {
+    window.dispatchEvent(new MessageEvent('message', { data: data }));
+  }
+
+  function failCall(correlationId, error) {
+    pendingCalls.delete(correlationId);
+    dispatchToRenderer({
+      type: FRAME_TYPES.rpcResponse,
+      correlationId: correlationId,
+      success: false,
+      error: error,
+    });
+  }
+
+  function rpcCorrelationId(message) {
+    if (
+      message &&
+      typeof message === 'object' &&
+      message.type === FRAME_TYPES.rpcCall &&
+      message.payload &&
+      typeof message.payload.correlationId === 'string'
+    ) {
+      return message.payload.correlationId;
+    }
+    return null;
+  }
+
+  function byteLength(text) {
+    // UTF-8 uses at most 3 bytes per UTF-16 code unit.
+    if (text.length * 3 <= MAX_PAYLOAD_BYTES) return text.length;
+    return new TextEncoder().encode(text).length;
+  }
+
+  function postMessage(message) {
+    const correlationId = rpcCorrelationId(message);
+    let serialized;
+    try {
+      serialized = JSON.stringify(message);
+    } catch {
+      if (correlationId) failCall(correlationId, CONNECTION_LOST);
+      return;
+    }
+    if (typeof serialized !== 'string') return;
+    if (byteLength(serialized) > MAX_PAYLOAD_BYTES) {
+      // Fail the call locally so the host never closes the socket with 1009.
+      if (correlationId) failCall(correlationId, MESSAGE_TOO_LARGE);
+      return;
+    }
+    if (!socket || !authed || socket.readyState !== 1) {
+      if (correlationId) failCall(correlationId, CONNECTION_LOST);
+      return;
+    }
+    if (correlationId) pendingCalls.add(correlationId);
+    try {
+      socket.send(serialized);
+    } catch {
+      if (correlationId) failCall(correlationId, CONNECTION_LOST);
+    }
+  }
+
+  function failPendingCalls() {
+    const ids = Array.from(pendingCalls);
+    pendingCalls.clear();
+    ids.forEach(function (id) {
+      failCall(id, CONNECTION_LOST);
+    });
+  }
+
+  // ---------------------------------------------------------------- inbound
+
+  function deliverPush(data) {
+    if (!mainLoaded) {
+      pushQueue.push(data);
+      return;
+    }
+    dispatchToRenderer(data);
+  }
+
+  function flushPushQueue() {
+    mainLoaded = true;
+    const queued = pushQueue.splice(0, pushQueue.length);
+    queued.forEach(dispatchToRenderer);
+  }
+
+  function onSocketMessage(event) {
+    if (typeof event.data !== 'string') return;
+    let frame;
+    try {
+      frame = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (!frame || typeof frame !== 'object') return;
+    if (!authed) {
+      if (frame.type === FRAME_TYPES.authOk && frame.v === PROTOCOL_VERSION) {
+        onAuthOk(frame);
+      }
+      return;
+    }
+    if (
+      frame.type === FRAME_TYPES.rpcResponse &&
+      typeof frame.correlationId === 'string'
+    ) {
+      pendingCalls.delete(frame.correlationId);
+      dispatchToRenderer(frame);
+      return;
+    }
+    deliverPush(frame);
+  }
+
+  function validateCapabilities(capabilities) {
+    if (
+      capabilities !== null &&
+      typeof capabilities === 'object' &&
+      !Array.isArray(capabilities) &&
+      capabilities.v === 1 &&
+      capabilities.permissionCeiling === 'auto-edit' &&
+      capabilities.alwaysAllow === false &&
+      Array.isArray(capabilities.unavailable) &&
+      capabilities.unavailable.every(function (entry) {
+        return (
+          entry !== null &&
+          typeof entry === 'object' &&
+          !Array.isArray(entry) &&
+          typeof entry.method === 'string'
+        );
+      })
+    ) {
+      // Deep-freeze: any script with execution in this page must not be able
+      // to mutate `unavailable` in place and make a blocked method appear available.
+      for (const entry of capabilities.unavailable) Object.freeze(entry);
+      Object.freeze(capabilities.unavailable);
+      return Object.freeze(capabilities);
+    }
+    // An empty unavailable list would imply that every method is available.
+    return Object.freeze({ incomplete: true, permissionCeiling: 'auto-edit', alwaysAllow: false });
+  }
+
+  function buildConfig(config, capabilities) {
+    const c = config && typeof config === 'object' ? config : {};
+    return Object.freeze({
+      isVSCode: false,
+      isElectron: true,
+      isRemoteClient: true,
+      remoteCapabilities: validateCapabilities(capabilities),
+      theme: 'dark',
+      workspaceRoot: typeof c.workspaceRoot === 'string' ? c.workspaceRoot : '',
+      workspaceName: typeof c.workspaceName === 'string' ? c.workspaceName : '',
+      extensionUri: '',
+      baseUri: '',
+      iconUri: './images/ptah-icon.webp',
+      userIconUri: './images/user-icon.png',
+      panelId: PANEL_ID,
+      platform: typeof c.platform === 'string' ? c.platform : '',
+      gpuCompositing: 'hardware',
+      initialView:
+        typeof c.initialView === 'string' && c.initialView
+          ? c.initialView
+          : 'chat',
+      zoneChangeDetectionFallback: c.zoneChangeDetectionFallback === true,
+      isDevInstance: c.isDevInstance === true,
+    });
+  }
+
+  function onAuthOk(frame) {
+    authed = true;
+    if (modulesStarted) {
+      // First successful reconnect: reload to get the latest state (P1).
+      showOverlay('connected');
+      reloadPage();
+      return;
+    }
+    resetRetryState();
+    hideOverlay();
+    window.ptahConfig = buildConfig(frame.config, frame.capabilities);
+    startModules();
+  }
+
+  function startModules() {
+    modulesStarted = true;
+    let index = 0;
+    const next = function () {
+      if (index >= moduleList.length) {
+        flushPushQueue();
+        return;
+      }
+      const el = document.createElement('script');
+      el.type = 'module';
+      el.src = moduleList[index];
+      index += 1;
+      el.addEventListener('load', next, { once: true });
+      el.addEventListener(
+        'error',
+        function () {
+          flushPushQueue();
+          showOverlay('protocol-error');
+        },
+        { once: true },
+      );
+      document.head.appendChild(el);
+    };
+    next();
+  }
+
+  // ------------------------------------------------------------ connection
+
+  function connect() {
+    if (stopped) return;
+    const token = readToken();
+    if (!token) {
+      goToPair(null);
+      return;
+    }
+    const scheme = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+    let ws;
+    try {
+      ws = new WebSocket(scheme + window.location.host + '/ws');
+    } catch {
+      onClose(1006, '', token, false);
+      return;
+    }
+    socket = ws;
+    authed = false;
+    ws.addEventListener('open', function () {
+      if (socket !== ws) return;
+      ws.send(
+        JSON.stringify({
+          type: FRAME_TYPES.auth,
+          v: PROTOCOL_VERSION,
+          token: token,
+        }),
+      );
+    });
+    ws.addEventListener('message', function (event) {
+      if (socket === ws) onSocketMessage(event);
+    });
+    ws.addEventListener('close', function (event) {
+      if (socket !== ws) return;
+      socket = null;
+      // Capture the phase before onClose clears it: a working connection is no failed upgrade.
+      const wasAuthed = authed;
+      onClose(
+        event.code,
+        typeof event.reason === 'string' ? event.reason : '',
+        token,
+        wasAuthed,
+      );
+    });
+  }
+
+  /**
+   * A 4401 close or a session 401 for `attemptedToken`. When another tab paired in the
+   * meantime, the stored token differs: keep it and connect again with it (SEC-08).
+   */
+  function onUnauthorized(reason, attemptedToken) {
+    const current = readToken();
+    if (current && current !== attemptedToken) {
+      retryNow();
+      return;
+    }
+    const known = UNAUTHORIZED_REASONS.indexOf(reason) !== -1;
+    const exact = known ? reason : 'invalid';
+    if (exact === 'auth-timeout') {
+      // Token validity is unknown: keep it (design F16).
+      goToPair(exact);
+      return;
+    }
+    if (current === attemptedToken) deleteToken();
+    showOverlay(
+      exact === 'revoked'
+        ? 'revoked'
+        : exact === 'expired'
+          ? 'expired'
+          : 'not-paired',
+      exact,
+    );
+    goToPair(exact);
+  }
+
+  function onClose(code, reason, token, wasAuthed) {
+    authed = false;
+    failPendingCalls();
+    if (stopped) return;
+    // An intervening successful upgrade ends a run of failed upgrades.
+    if (wasAuthed) failedUpgradesWithSession = 0;
+    switch (code) {
+      case REMOTE_CLOSE.UNAUTHORIZED:
+        onUnauthorized(reason, token);
+        return;
+      case REMOTE_CLOSE.PROTOCOL:
+        if (!readTabFlag(RELOAD_FLAGS.protocol) && setTabFlag(RELOAD_FLAGS.protocol)) {
+          reloadPage();
+        } else {
+          stop('protocol-error');
+        }
+        return;
+      case REMOTE_CLOSE.MESSAGE_TOO_BIG:
+        if (!readTabFlag(RELOAD_FLAGS.tooBig) && setTabFlag(RELOAD_FLAGS.tooBig)) {
+          stopped = true;
+          showOverlay('message-too-large', null, 'Reloading...', true);
+          retryTimer = setTimeout(reloadPage, TOO_BIG_RELOAD_DELAY_MS);
+        } else {
+          stop('message-too-large');
+        }
+        return;
+      case REMOTE_CLOSE.SLOW_CLIENT:
+        scheduleReconnect();
+        return;
+      case REMOTE_CLOSE.DISABLED:
+        stop('disabled');
+        return;
+      case REMOTE_CLOSE.TOO_MANY:
+        stop('too-many-tabs');
+        return;
+      case REMOTE_CLOSE.OPENED_ELSEWHERE:
+        stop('opened-elsewhere');
+        return;
+      default:
+        if (isAmbiguous(code, wasAuthed)) {
+          checkSession(wasAuthed);
+        } else {
+          // An authenticated close with another code (for example 1000): reconnect
+          // with backoff, no session check (R-P1-24).
+          scheduleReconnect();
+        }
+    }
+  }
+
+  /**
+   * R-P1-24: 1001, 1005, 1006, an upgrade that fails with no code, or a close before
+   * auth:ok without a table code.
+   */
+  function isAmbiguous(code, wasAuthed) {
+    return code === 1001 || code === 1005 || code === 1006 || !wasAuthed;
+  }
+
+  function stop(stateId) {
+    stopped = true;
+    clearTimers();
+    clearOutageTimer();
+    showOverlay(stateId);
+  }
+
+  function noteOutage() {
+    if (outageStartedAt === null) {
+      outageStartedAt = Date.now();
+      // A separate deadline: a silent socket or a stalled reply fires no other event.
+      outageTimer = setTimeout(onOutageExpired, OUTAGE_LIMIT_MS);
+    }
+    return Date.now() - outageStartedAt >= OUTAGE_LIMIT_MS;
+  }
+
+  function clearOutageTimer() {
+    if (outageTimer !== null) {
+      clearTimeout(outageTimer);
+      outageTimer = null;
+    }
+  }
+
+  /** Ten minutes without a reconnect: abandon the attempt in flight and show O4. */
+  function onOutageExpired() {
+    outageTimer = null;
+    if (stopped) return;
+    if (sessionController) sessionController.abort();
+    sessionController = null;
+    const ws = socket;
+    socket = null;
+    authed = false;
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // Already closed.
+      }
+    }
+    failPendingCalls();
+    stop('cannot-reach');
+  }
+
+  function resetRetryState() {
+    attempt = 0;
+    failedUpgradesWithSession = 0;
+    outageStartedAt = null;
+    clearOutageTimer();
+  }
+
+  function checkSession(wasAuthed) {
+    if (noteOutage()) {
+      stop('cannot-reach');
+      return;
+    }
+    const token = readToken();
+    if (!token) {
+      goToPair(null);
+      return;
+    }
+    showOverlay('reconnecting');
+    const controller =
+      typeof AbortController === 'function' ? new AbortController() : null;
+    sessionController = controller;
+    let settled = false;
+    // True once per check: the first of reply, failure or timeout wins.
+    const settle = function () {
+      if (settled || stopped) return false;
+      settled = true;
+      clearTimeout(timer);
+      if (sessionController === controller) sessionController = null;
+      return true;
+    };
+    const timer = setTimeout(function () {
+      if (!settle()) return;
+      if (controller) controller.abort();
+      onSessionUnreachable();
+    }, SESSION_TIMEOUT_MS);
+    const request = {
+      method: 'GET',
+      headers: { Authorization: 'Bearer ' + token },
+      credentials: 'omit',
+      cache: 'no-store',
+    };
+    if (controller) request.signal = controller.signal;
+    window
+      .fetch('/api/session', request)
+      .then(
+        function (response) {
+          return onSessionReply(response, token, wasAuthed, settle);
+        },
+        function () {
+          if (settle()) onSessionUnreachable();
+        },
+      )
+      .catch(function () {
+        if (settle()) onSessionUnreachable();
+      });
+  }
+
+  function onSessionUnreachable() {
+    if (stopped) return;
+    failedUpgradesWithSession = 0;
+    scheduleReconnect();
+  }
+
+  function onSessionReply(response, token, wasAuthed, settle) {
+    if (stopped) return undefined;
+    const status = response.status;
+    if (status === 401) {
+      // The timeout stays armed while the body is read.
+      return response.json().then(
+        function (body) {
+          if (!settle()) return;
+          onUnauthorized(
+            body && typeof body.reason === 'string' ? body.reason : '',
+            token,
+          );
+        },
+        function () {
+          if (settle()) onUnauthorized('', token);
+        },
+      );
+    }
+    if (!settle()) return undefined;
+    if (status === 200) {
+      // Only consecutive failed upgrades count; a dropped working connection does not.
+      if (!wasAuthed) failedUpgradesWithSession += 1;
+      if (failedUpgradesWithSession >= MAX_FAILED_UPGRADES_WITH_SESSION) {
+        stop('cannot-open-live');
+        return undefined;
+      }
+      scheduleReconnect();
+      return undefined;
+    }
+    if (status === 403) {
+      stop('address-not-allowed');
+      return undefined;
+    }
+    // 502, 503, 504 and any other reply: the desktop may come back.
+    onSessionUnreachable();
+    return undefined;
+  }
+
+  function scheduleReconnect() {
+    if (stopped) return;
+    if (noteOutage()) {
+      stop('cannot-reach');
+      return;
+    }
+    const base = Math.min(BACKOFF_MAX_MS, BACKOFF_START_MS * Math.pow(2, attempt));
+    const delay = Math.min(
+      BACKOFF_MAX_MS,
+      Math.round(base * (0.75 + Math.random() * 0.5)),
+    );
+    attempt += 1;
+    clearTimers();
+    const fireAt = Date.now() + delay;
+    showOverlay('reconnecting', null, nextTryText(fireAt));
+    countdownTimer = setInterval(function () {
+      setMeta(nextTryText(fireAt));
+    }, 1000);
+    retryTimer = setTimeout(function () {
+      retryTimer = null;
+      if (countdownTimer !== null) {
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+      if (noteOutage()) {
+        stop('cannot-reach');
+        return;
+      }
+      connect();
+    }, delay);
+  }
+
+  function nextTryText(fireAt) {
+    const seconds = Math.max(1, Math.ceil((fireAt - Date.now()) / 1000));
+    return 'Next try in ' + seconds + ' s';
+  }
+
+  function retryNow() {
+    stopped = false;
+    clearTimers();
+    resetRetryState();
+    showOverlay('reconnecting');
+    connect();
+  }
+
+  // ---------------------------------------------------------- overlay (U4)
+
+  let overlay = null;
+  let currentState = null;
+  let restoreFocusTo = null;
+
+  function appRoot() {
+    return document.querySelector('ptah-root');
+  }
+
+  function buildOverlay() {
+    const root = document.createElement('div');
+    root.id = 'ptah-remote-overlay';
+    root.className = 'ptah-ro';
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-modal', 'true');
+    root.setAttribute('aria-labelledby', 'ptah-ro-title');
+    root.setAttribute('aria-describedby', 'ptah-ro-body');
+    root.hidden = true;
+
+    const sheet = document.createElement('div');
+    sheet.className = 'ptah-ro-sheet';
+
+    const head = document.createElement('div');
+    head.className = 'ptah-ro-head';
+    const spinner = document.createElement('span');
+    spinner.className = 'ptah-ro-spin';
+    spinner.setAttribute('aria-hidden', 'true');
+    const title = document.createElement('h2');
+    title.id = 'ptah-ro-title';
+    title.className = 'ptah-ro-title';
+    title.tabIndex = -1;
+    head.appendChild(spinner);
+    head.appendChild(title);
+
+    const body = document.createElement('p');
+    body.id = 'ptah-ro-body';
+    body.className = 'ptah-ro-body';
+
+    const meta = document.createElement('p');
+    meta.className = 'ptah-ro-meta';
+    meta.setAttribute('aria-hidden', 'true');
+
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ptah-ro-btn';
+    button.addEventListener('click', function () {
+      if (!currentState) return;
+      const action = STATES[currentState.id].action;
+      if (action === 'retry') retryNow();
+      else if (action === 'reload') reloadPage();
+    });
+
+    const link = document.createElement('a');
+    link.className = 'ptah-ro-btn';
+
+    const live = document.createElement('p');
+    live.className = 'ptah-ro-live';
+    live.setAttribute('role', 'status');
+    live.setAttribute('aria-live', 'polite');
+
+    sheet.appendChild(head);
+    sheet.appendChild(body);
+    sheet.appendChild(meta);
+    sheet.appendChild(button);
+    sheet.appendChild(link);
+    sheet.appendChild(live);
+    root.appendChild(sheet);
+    document.body.appendChild(root);
+    return {
+      root: root,
+      spinner: spinner,
+      title: title,
+      body: body,
+      meta: meta,
+      button: button,
+      link: link,
+      live: live,
+    };
+  }
+
+  function setMeta(text) {
+    if (!overlay) return;
+    overlay.meta.textContent = text || '';
+    overlay.meta.hidden = !text;
+  }
+
+  /**
+   * @param stateId key of STATES
+   * @param reason unauthorized reason for the "Pair again" link
+   * @param meta optional meta line (aria-hidden, outside the live region)
+   * @param noAction hide the action (O8 while the automatic reload runs)
+   */
+  function showOverlay(stateId, reason, meta, noAction) {
+    const def = STATES[stateId];
+    if (!def || !document.body) return;
+    if (!overlay) overlay = buildOverlay();
+    const wasOpen = !overlay.root.hidden;
+    const changed =
+      !currentState ||
+      currentState.id !== stateId ||
+      currentState.noAction !== !!noAction;
+    currentState = { id: stateId, noAction: !!noAction };
+
+    overlay.title.textContent = def.title;
+    overlay.body.textContent = def.body;
+    overlay.spinner.hidden = !def.busy && !noAction;
+    setMeta(meta);
+
+    const action = noAction ? null : def.action;
+    overlay.button.hidden = action !== 'retry' && action !== 'reload';
+    overlay.button.textContent =
+      action === 'retry' ? RETRY : action === 'reload' ? RELOAD : '';
+    overlay.link.hidden = action !== 'pair';
+    overlay.link.textContent = action === 'pair' ? PAIR_AGAIN : '';
+    if (action === 'pair') {
+      overlay.link.setAttribute(
+        'href',
+        '/pair?reason=' + encodeURIComponent(reason || 'invalid'),
+      );
+    } else {
+      overlay.link.removeAttribute('href');
+    }
+
+    if (!wasOpen) {
+      const active = document.activeElement;
+      restoreFocusTo =
+        active && active !== document.body && !overlay.root.contains(active)
+          ? active
+          : null;
+      const root = appRoot();
+      if (root) {
+        root.setAttribute('inert', '');
+        root.setAttribute('aria-hidden', 'true');
+      }
+      overlay.live.textContent = '';
+      overlay.root.hidden = false;
+    } else if (changed) {
+      // One announcement per state change after the first open (design 6.1).
+      overlay.live.textContent = def.title + '. ' + def.body;
+    }
+
+    if (!wasOpen || changed) {
+      if (action === 'retry' || action === 'reload') overlay.button.focus();
+      else if (action === 'pair') overlay.link.focus();
+      else overlay.title.focus();
+    }
+  }
+
+  function hideOverlay() {
+    if (!overlay || overlay.root.hidden) return;
+    overlay.root.hidden = true;
+    overlay.live.textContent = '';
+    currentState = null;
+    const root = appRoot();
+    if (root) {
+      root.removeAttribute('inert');
+      root.removeAttribute('aria-hidden');
+    }
+    const target =
+      restoreFocusTo && document.contains(restoreFocusTo)
+        ? restoreFocusTo
+        : document.querySelector('main');
+    restoreFocusTo = null;
+    if (target && typeof target.focus === 'function') target.focus();
+  }
+
+  // ------------------------------------------------------------------ start
+
+  function start() {
+    const token = readStorage(STORAGE_KEYS.token);
+    if (!token.ok || !token.value) {
+      // No token, or storage blocked: the pairing page explains both.
+      goToPair(null);
+      return;
+    }
+    showOverlay('connecting');
+    connect();
+  }
+
+  if (document.body) {
+    start();
+  } else {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  }
+})();

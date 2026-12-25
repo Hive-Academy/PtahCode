@@ -145,7 +145,8 @@ export type TaskEndExpandableStep = Extract<
 >;
 
 export type CloseOutStep = 'memory' | 'learning' | 'worktree' | 'branch';
-export type CloseOutStepState = 'pending' | 'running' | 'ok' | 'failed' | 'refused' | 'skipped';
+export type CloseOutStepState =
+  'pending' | 'running' | 'ok' | 'failed' | 'refused' | 'skipped';
 
 export interface CloseOutIdentity {
   readonly repoId: string;
@@ -186,10 +187,22 @@ export interface CloseOutIdentityConflict {
   readonly observedAt: number;
 }
 
+export interface CloseOutSessionOutcome {
+  readonly state: 'succeeded' | 'skipped' | 'failed';
+  readonly reason: string | null;
+  readonly closed: readonly string[];
+  readonly deferred: readonly string[];
+  readonly skipped: readonly {
+    readonly sessionId: string;
+    readonly reason: string;
+  }[];
+}
+
 export interface CloseOutRunRecord extends CloseOutIdentity {
   readonly runId: string;
   readonly identityConflict: CloseOutIdentityConflict | null;
   readonly steps: readonly CloseOutStepRecord[];
+  readonly sessions?: CloseOutSessionOutcome;
 }
 
 export type CloseOutLookup =
@@ -208,7 +221,15 @@ export interface ITaskCloseOutStore {
   clearIdentityConflict(runId: string): boolean;
   listIncompleteRuns(repoId: string): readonly CloseOutRunRecord[];
   getCloseOut(runId: string): CloseOutRunRecord | null;
-  getCloseOutForTask(repoId: string, taskId: string, prNumber?: number): CloseOutRunRecord | null;
+  getOrCreateCloseOutSessionSnapshot(
+    runId: string,
+    match: () => readonly string[],
+  ): readonly string[];
+  getCloseOutForTask(
+    repoId: string,
+    taskId: string,
+    prNumber?: number,
+  ): CloseOutRunRecord | null;
   /** A step is checkpointed before its side effect. */
   startCloseOutStep(runId: string, step: CloseOutStep): void;
   deferCloseOutStep(
@@ -216,6 +237,16 @@ export interface ITaskCloseOutStore {
     step: CloseOutStep,
     reason: string,
     detail?: string | null,
+  ): void;
+  /**
+   * Replaces the detail of a step that is running, with no state change. The
+   * memory step saves its finished sessions here after each session, so a
+   * crash does not send them to the curator again.
+   */
+  recordCloseOutStepProgress(
+    runId: string,
+    step: CloseOutStep,
+    detail: string,
   ): void;
   finishCloseOutStep(
     runId: string,

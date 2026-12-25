@@ -23,6 +23,7 @@
 
 import {
   MACHINES_RPC_METHOD_NAMES,
+  REMOTE_ACCESS_RPC_METHOD_NAMES,
   type RpcMethodName,
 } from '@ptah-extension/shared';
 
@@ -51,12 +52,15 @@ import {
   ContextRpcHandlers,
   CorpusRpcHandlers,
   CronRpcHandlers,
+  KnowledgeRpcHandlers,
   ReviewRpcHandlers,
   EmbedderRpcHandlers,
   EditorRpcHandlers,
   EnhancedPromptsRpcHandlers,
   LanePlanLimitsRpcHandlers,
   CliSetupRpcHandlers,
+  BrowserProfileRpcHandlers,
+  GithubSetupRpcHandlers,
   FilePickerRpcHandlers,
   FileSystemRpcHandlers,
   FileViewRpcHandlers,
@@ -502,6 +506,15 @@ export const RPC_HANDLER_MANIFEST = [
     handler: CorpusRpcHandlers,
   },
   {
+    key: 'knowledge',
+    methods: KnowledgeRpcHandlers.METHODS,
+    // Both: knowledge keeps its own tables and vector namespace registry (D15,
+    // D16-REVISED) but reuses the memory subsystem's embedder and vector stack,
+    // so a host serving `knowledge:*` without `memory` could not embed.
+    requires: ['memory', 'knowledge'],
+    handler: KnowledgeRpcHandlers,
+  },
+  {
     key: 'embedder',
     methods: EmbedderRpcHandlers.METHODS,
     requires: ['memory'],
@@ -632,8 +645,29 @@ export const RPC_HANDLER_MANIFEST = [
     requires: ['cliSetup'],
     handler: CliSetupRpcHandlers,
   },
+  {
+    // Policy of the real browser profiles. Electron-only: it is the only host
+    // that binds `BROWSER_PROFILE_ADMIN_TOKEN`.
+    key: 'browserProfiles',
+    methods: BrowserProfileRpcHandlers.METHODS,
+    requires: ['browserProfiles'],
+    handler: BrowserProfileRpcHandlers,
+  },
+  {
+    // GitHub setup of the Project step. Electron-only: it is the only host that
+    // binds the setup service and its main window.
+    key: 'githubSetup',
+    methods: GithubSetupRpcHandlers.METHODS,
+    requires: ['githubSetup'],
+    handler: GithubSetupRpcHandlers,
+  },
 
   // --- host-owned (unification pending) -------------------------------------
+  {
+    key: 'host.piSettings',
+    methods: ['provider:piSettings'],
+    requires: ['piSettings'],
+  },
   { key: 'host.fileOpen', methods: ['file:open'], requires: ['fileOpen'] },
   {
     // Remote machines (`machines:*`, TASK_2026_858). Host-owned on purpose:
@@ -643,6 +677,11 @@ export const RPC_HANDLER_MANIFEST = [
     key: 'host.remoteMachines',
     methods: MACHINES_RPC_METHOD_NAMES,
     requires: ['remoteMachines'],
+  },
+  {
+    key: 'host.remoteAccess',
+    methods: REMOTE_ACCESS_RPC_METHOD_NAMES,
+    requires: ['remoteAccess'],
   },
 ] as const satisfies readonly RpcHandlerManifestEntry[];
 

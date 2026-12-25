@@ -77,6 +77,8 @@ export class SdkBackgroundRunner {
           maxTurns: request.maxTurns,
           abortController,
           ...(request.role === 'memory-curator' || request.lane !== undefined ? { lane: request.lane } : {}),
+          ...(request.role === 'memory-curator' && request.governorAdmitted === true
+            ? { governorAdmitted: true } : {}),
           ...(request.role === 'memory-curator' || request.role === 'enhancement' || target.auth
             ? { auth: target.auth ?? undefined } : {}),
           ...(request.role === 'memory-curator' || request.dispatch !== undefined ? { dispatch: request.dispatch } : {}),

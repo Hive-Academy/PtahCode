@@ -25,6 +25,7 @@ import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { ITracer } from '@ptah-extension/platform-core';
 import {
   BACKGROUND_PIN_SAVE_REFUSAL,
+  REMOTE_ACCESS_RPC_PREFIX,
   parseBackgroundAdmissionCause,
   parseBackgroundRoleCell,
   type BackgroundPinSaveRefusal,
@@ -92,6 +93,7 @@ export const ALLOWED_METHOD_PREFIXES = [
   'memory:', // Memory curator (list, search, get, pin, unpin, forget, rebuildIndex, stats)
   'mem:', // Progressive disclosure memory search (searchIndex, timeline, getObservations)
   'corpus:', // Knowledge corpus (list, get, build, prime, query, reprime, rebuild, delete)
+  'knowledge:', // Ingested knowledge bases (bases, sources, prepare, review, binding, search)
   'skillSynthesis:', // Skills Library (listClones, getClone, saveCloneBody, invocationStats, scorecards, models, telemetry)
   'db:', // DB health + reset — maintenance commands
   'embedder:', // Embedder status + retry (lazy ONNX download recovery)
@@ -104,11 +106,37 @@ export const ALLOWED_METHOD_PREFIXES = [
   'surface:', // TASK_2026_538 surface state RPC
   'diagnostics:', // Per-workspace `go vet` consent (go-vet-consent-get, go-vet-consent-set)
   'machines:', // Remote Ptah workers over SSH (list, pair, readiness, session.*) — TASK_2026_858
+  'browserProfile:', // Real browser profile policy (desktop only)
+  'github:', // GitHub setup of the Project step (desktop main window only)
+  REMOTE_ACCESS_RPC_PREFIX,
 ] as const;
 
-function isBackgroundPinSaveRefusal(error: RpcUserError): error is RpcUserError & BackgroundPinSaveRefusal {
-  return (error.errorCode === 'AUTH_REQUIRED' || error.errorCode === 'MODEL_NOT_AVAILABLE') &&
-    BACKGROUND_PIN_SAVE_REFUSAL in error && error[BACKGROUND_PIN_SAVE_REFUSAL] === true;
+/** Keep the call site without forwarding the message, cause or custom fields. */
+function remoteHandlerError(error: Error, method: string): Error {
+  const safe = new Error(`Remote RPC handler failed: ${method}`);
+  safe.name = error.name;
+  // A multiline message can itself contain lines that look like V8 frames.
+  const stack = error.stack ?? '';
+  const header = error.toString();
+  const frames = stack.startsWith(header)
+    ? stack
+        .slice(header.length)
+        .split('\n')
+        .filter((line) => /^\s+at /.test(line))
+    : [];
+  safe.stack = [safe.toString(), ...frames].join('\n');
+  return safe;
+}
+
+function isBackgroundPinSaveRefusal(
+  error: RpcUserError,
+): error is RpcUserError & BackgroundPinSaveRefusal {
+  return (
+    (error.errorCode === 'AUTH_REQUIRED' ||
+      error.errorCode === 'MODEL_NOT_AVAILABLE') &&
+    BACKGROUND_PIN_SAVE_REFUSAL in error &&
+    error[BACKGROUND_PIN_SAVE_REFUSAL] === true
+  );
 }
 
 export const RPC_SLOW_WARN_MS_ENV = 'PTAH_RPC_SLOW_WARN_MS';
@@ -219,7 +247,11 @@ export class RpcHandler {
    *   console.error('Error:', response.error);
    * }
    */
-  async handleMessage(message: RpcMessage): Promise<RpcResponse> {
+  async handleMessage(
+    message: RpcMessage,
+    options?: { diagnostics?: 'default' | 'redacted' },
+  ): Promise<RpcResponse> {
+    const redacted = options?.diagnostics === 'redacted';
     const { method, params, correlationId } = message;
 
     this.logger.debug(`RpcHandler: Handling method "${method}"`, {
@@ -230,7 +262,9 @@ export class RpcHandler {
     if (!handler) {
       const suppressed = this.repeatedWarnings.admit(`not-found|${method}`);
       const message = `RpcHandler: Method not found: "${method}"`;
-      if (suppressed !== null && suppressed > 0) {
+      if (redacted && suppressed !== null) {
+        this.logger.warn(message, { correlationId });
+      } else if (suppressed !== null && suppressed > 0) {
         this.logger.warn(message, { suppressedRepeats: suppressed });
       } else if (suppressed !== null) {
         this.logger.warn(message);
@@ -264,9 +298,18 @@ export class RpcHandler {
         // made, let alone why it was refused (TASK_2026_331). An identical
         // refusal repeated within a minute is counted instead of re-written.
         const suppressed = this.repeatedWarnings.admit(
-          `user-error|${method}|${error.errorCode}|${error.message}`,
+          redacted
+            ? `remote-user-error|${method}`
+            : `user-error|${method}|${error.errorCode}|${error.message}`,
         );
-        if (suppressed !== null) {
+        if (redacted && suppressed !== null) {
+          this.logger.warn(
+            `RpcHandler: Method "${method}" returned user error`,
+            {
+              correlationId,
+            },
+          );
+        } else if (suppressed !== null) {
           this.logger.warn(
             `RpcHandler: Method "${method}" returned user error (${error.errorCode}): ${error.message}`,
             suppressed > 0
@@ -279,16 +322,22 @@ export class RpcHandler {
         const blockingCell = parseBackgroundRoleCell(refusal?.blockingCell);
         return {
           success: false,
-          error: error.message,
+          error: redacted ? 'Remote RPC refused' : error.message,
           errorCode: error.errorCode,
           ...(cause !== undefined ? { cause } : {}),
           ...(blockingCell !== undefined ? { blockingCell } : {}),
           correlationId,
         };
       }
-      const errorObj =
+      const original =
         error instanceof Error ? error : new Error(String(error));
-      this.logger.error(`RpcHandler: Method "${method}" failed`, errorObj);
+      const errorObj = redacted
+        ? remoteHandlerError(original, method)
+        : original;
+      this.logger.error(
+        `RpcHandler: Method "${method}" failed`,
+        redacted ? { correlationId } : errorObj,
+      );
       this.reportToSentry(errorObj, {
         errorSource: 'rpc-handler',
         extra: { method, correlationId },
@@ -300,7 +349,12 @@ export class RpcHandler {
       };
     } finally {
       hangBreadcrumbs.end(breadcrumb);
-      this.warnIfSlow(method, performance.now() - startedAt, correlationId);
+      this.warnIfSlow(
+        method,
+        performance.now() - startedAt,
+        correlationId,
+        redacted,
+      );
     }
   }
 
@@ -314,6 +368,7 @@ export class RpcHandler {
     method: string,
     elapsedMs: number,
     correlationId: string | undefined,
+    redacted: boolean,
   ): void {
     if (elapsedMs < this.slowWarnMs) return;
     const durationMs = roundMs(elapsedMs);
@@ -328,9 +383,12 @@ export class RpcHandler {
         correlationId,
       });
     } catch (error: unknown) {
-      this.logger.debug('[RPC] slow-handler breadcrumb failed', {
-        reason: error instanceof Error ? error.message : String(error),
-      });
+      this.logger.debug(
+        '[RPC] slow-handler breadcrumb failed',
+        redacted
+          ? { method, correlationId }
+          : { reason: error instanceof Error ? error.message : String(error) },
+      );
     }
   }
 

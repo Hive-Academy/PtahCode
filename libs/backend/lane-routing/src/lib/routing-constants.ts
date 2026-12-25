@@ -22,6 +22,8 @@ export const NEUTRAL_SCORE = 50;
 
 /** Maximum magnitude of the learned adjustment before exploration. */
 export const LEARNED_DELTA_CAP = 15;
+export const DELIVERY_DELTA_CAP = 8;
+export const FALLBACK_DELTA_CAP = 4;
 
 /** Extra points for a cell with too few local runs. */
 export const EXPLORATION_BONUS = 5;
@@ -52,13 +54,17 @@ export const BURN_ADJUST = {
   high: -12,
 } as const;
 
-/** End-to-end routing budget in milliseconds for each stage. */
-export const ROUTE_DEADLINE_MS = { 'gate-0.1': 8000, 'pre-flight': 4000 } as const;
+/**
+ * End-to-end routing budget in milliseconds for each stage. The gate budget
+ * holds {@link GATHER_BUDGET_MS}, then 6 s for the decision model and the
+ * {@link ROUTE_RETURN_RESERVE_MS}.
+ */
+export const ROUTE_DEADLINE_MS = { 'gate-0.1': 11_000, 'pre-flight': 4000 } as const;
 
 /** Milliseconds reserved for assembling and returning the routing result. */
 export const ROUTE_RETURN_RESERVE_MS = 250;
 
-/** Maximum number of questions sent in a single decision-model call. */
+/** Maximum lane questions per call. Fixed criteria do not consume lane slots. */
 export const DECISION_QUESTIONS_PER_CALL = 2;
 
 /** Seed label map. Gaps are 15 and 30, both larger than `CLOSENESS_BAND`. */
@@ -140,6 +146,7 @@ export const LANE_MODEL_ALTERNATES_CAP = 2;
 export const PROVIDER_OPTION_LIMIT = {
   ollama: 26,
   jev: 255,
+  'gemini-decision': 255,
   structuredOutput: 8,
 } as const;
 
@@ -189,11 +196,16 @@ export const CATALOG_STORAGE_KEY = 'laneRouting.catalog.v1';
 
 /** One routed run in this many explores an under-sampled pair. */
 export const EXPLORATION_PERIOD = 5;
+export const CHALLENGE_DUE = 9;
 /** Number of recent route records retained for spawn lookup. */
 export const ROUTE_RECORD_CAP = 200;
 
-/** Gather budget inside the overall call budget. Separate from listing. */
-export const GATHER_BUDGET_MS = 2000;
+/**
+ * Gather budget inside the overall call budget. Separate from listing. A
+ * provider usage command (`agy -p /usage`) answers in 3-4 s, so 2 s cut it off
+ * on every cold read.
+ */
+export const GATHER_BUDGET_MS = 5000;
 /** Give limit adapters time to settle before the outer gather cutoff. */
 export const LIMIT_SETTLEMENT_MARGIN_MS = 25;
 
@@ -212,7 +224,10 @@ export const OVERALL_CALL_BUDGET_MS =
     (Math.max(DECISION_REQUEST_TIMEOUT_MS, DECISION_REQUEST_TIMEOUT_REMOTE_MS) +
       DECISION_RETURN_MARGIN_MS);
 
-/** Falls back when `confidence < CONFIDENCE_THRESHOLD`. */
+export const PROBABILITY_SHIFT_WEIGHT = CLOSENESS_BAND / 2;
+
+/** Require half the lift from uniform to certainty (75% for two, 62.5% for four).
+ * A conservative starting point pending labelled routing outcomes. */
 export const CONFIDENCE_THRESHOLD = 0.5;
 
 /** Request body cap for every decision-model kind. */

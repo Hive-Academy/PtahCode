@@ -8,11 +8,17 @@ import { barWidthPercent, formatCompactTokens, formatCostCell, formatShare } fro
   standalone: true,
   imports: [ProviderMarkComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  // The rows share the free height of the card, up to a limit, so the list
+  // never falls apart into distant rows.
+  styles: [`
+    :host { display: flex; min-width: 0; flex-direction: column; }
+    .usage-cost-row { flex: 1 1 auto; max-height: 5rem; }
+  `],
   template: `
-    <div class="min-w-0" data-testid="usage-cost-summary">
-      <ul class="flex flex-col gap-ptah-heading" aria-label="By provider">
+    <div class="flex min-w-0 flex-1 flex-col" data-testid="usage-cost-summary">
+      <ul class="flex flex-1 flex-col gap-ptah-heading" aria-label="By provider">
         @for (row of providers(); track row.providerId) {
-          <li class="min-w-0" data-testid="usage-provider-row" [attr.data-provider]="row.providerId">
+          <li class="usage-cost-row min-w-0" data-testid="usage-provider-row" [attr.data-provider]="row.providerId">
             <div class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
               <ptah-provider-mark [providerId]="row.providerId" size="sm" class="h-4 w-4 shrink-0" />
               <span class="truncate text-xs" [attr.title]="row.displayName">{{ row.displayName }}</span>

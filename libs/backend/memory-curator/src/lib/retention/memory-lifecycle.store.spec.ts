@@ -303,6 +303,15 @@ describe('MemoryLifecycleStore', () => {
       reason: 'vec-unavailable',
     });
     t.raw.exec('DROP TRIGGER memory_chunks_vec_ad');
+    t.raw
+      .exec(`CREATE TRIGGER memory_chunks_vec_42_g2_ad AFTER DELETE ON memory_chunks BEGIN
+      DELETE FROM memory_chunks_vec_42_g2 WHERE rowid=old.rowid;
+    END`);
+    expect(store.canDelete()).toEqual({
+      allowed: false,
+      reason: 'vec-unavailable',
+    });
+    t.raw.exec('DROP TRIGGER memory_chunks_vec_42_g2_ad');
     expect(store.canDelete()).toEqual({ allowed: true });
   });
 

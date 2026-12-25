@@ -6,6 +6,7 @@
  * detail. Every state comes from the shared engine.
  */
 import { formatNumber } from '@angular/common';
+import { readApiSpend } from '@ptah-extension/core';
 import {
   activeWindowExhaustion,
   applicableLimits,
@@ -17,6 +18,7 @@ import {
   formatSourceChips,
   formatUsed,
   isActiveLimitEvidence,
+  MISSING_API_KEY_LABEL,
   normalizeModelPoolWindow,
   NO_OPEN_SESSION_LABEL,
   ownerDisplayLabel,
@@ -257,6 +259,37 @@ function localUsageTile(
   };
 }
 
+// Status tiles reach both session and lane rows. Keep spend distinct from
+// a quota window so it never produces a percentage or an exhaustion state.
+export const SPEND_TILE_PREFIX = 'plan-status:spend:';
+
+function spendTiles(
+  snapshot: PlanLimitOwnerSnapshot,
+  caption: TileCaption,
+  ctx: Ctx,
+): PlanLimitTileModel[] {
+  const { apiKeyUsage, owner, windows } = snapshot;
+  if (!apiKeyUsage || windows.length || owner.providerId === 'antigravity' || owner.providerId === 'antigravity-cli') return [];
+  const usage = readApiSpend(apiKeyUsage, ctx.now, ctx.time, true);
+  if (usage.state !== 'spend') return [];
+  const rows = usage.rows.map(row => ({
+    ...row, value: row.lowerBound ? `≥ ${row.cost}` : row.cost,
+  }));
+  const today = rows[0];
+  return [{
+    id: SPEND_TILE_PREFIX + owner.key,
+    kind: 'status',
+    label: 'Spend',
+    ...caption,
+    caption: `${caption.caption} · Today · ${today.costTitle}`,
+    value: today.value,
+    resetLine: 'API key spend today',
+    tone: 'neutral',
+    sourceChips: [],
+    detailLines: rows.map(row => `${row.label}: ${row.value} · ${row.requests}`),
+  }];
+}
+
 function statusTiles(
   snapshot: PlanLimitOwnerSnapshot,
   windowCount: number,
@@ -264,6 +297,10 @@ function statusTiles(
   ctx: Ctx,
 ): PlanLimitTileModel[] {
   const id = `plan-status:${snapshot.owner.key}`;
+  if (snapshot.unknownReason === 'missing-api-key') {
+    return [{ ...unavailableTile(id, 'Usage', MISSING_API_KEY_LABEL, []), ...caption }];
+  }
+  if (snapshot.status === 'available') return spendTiles(snapshot, caption, ctx);
   if (snapshot.status === 'no-usage-source') {
     const label = planLimitReasonLabel(snapshot.statusReason, snapshot.owner.providerId) ?? 'No usage source';
     return [
@@ -285,7 +322,7 @@ function statusTiles(
   }
   const reason = planLimitReasonLabel(
     snapshot.statusReason ?? snapshot.unavailableReason, snapshot.owner.providerId,
-  ) ?? (snapshot.unknownReason === 'missing-api-key' ? 'Missing API key' : null);
+  );
   if (snapshot.status === 'stale') {
     const since =
       snapshot.staleSince === undefined
@@ -314,7 +351,7 @@ function statusTiles(
       },
     ];
   }
-  if (snapshot.status === 'available' || (windowCount > 0 && !reason)) return [];
+  if (windowCount > 0 && !reason) return [];
   if (!snapshot.statusReason && snapshot.unavailableReason === 'no-open-session') {
     if (windowCount > 0) return [];
     return [
@@ -704,4 +741,11 @@ export function activeCooldown(
 
 export function cooldownLine(cooldown: PlanLimitCooldown, ctx: Ctx): string {
   return `Cooldown · retrying after ${withRelative(cooldown.until, ctx)} · a retry delay, not a plan reset`;
+}
+
+/** Some providers already include the model family in the window label. */
+export function plainWindowLabel(label: string, group?: string | null): string {
+  if (!group || !label.startsWith(group)) return label;
+  const suffix = label.slice(group.length).trimStart();
+  return suffix.startsWith('·') ? suffix.slice(1).trimStart() : label;
 }

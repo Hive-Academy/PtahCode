@@ -534,6 +534,50 @@ describe('SessionLifecycleManager', () => {
   });
 
   // -------------------------------------------------------------------------
+  // executeSlashCommandQuery: permission level of a limited child
+  // -------------------------------------------------------------------------
+
+  describe('executeSlashCommandQuery permission level', () => {
+    function spyExecute() {
+      const executeQuery = jest
+        .spyOn(
+          (harness.manager as unknown as {
+            _queryExecutor: { executeQuery: (c: unknown) => Promise<unknown> };
+          })._queryExecutor,
+          'executeQuery',
+        )
+        .mockResolvedValue({} as never);
+      return executeQuery;
+    }
+
+    it.each(['ask', 'auto-edit', 'plan'] as const)(
+      'forwards permissionLevel %s to executeQuery',
+      async (level) => {
+        const executeQuery = spyExecute();
+        await harness.manager.executeSlashCommandQuery(
+          'tab_slash_1' as SessionId,
+          '/compact',
+          { permissionLevel: level },
+        );
+        expect(executeQuery).toHaveBeenCalledWith(
+          expect.objectContaining({ permissionLevel: level }),
+        );
+      },
+    );
+
+    it('passes no permissionLevel key when none is set', async () => {
+      const executeQuery = spyExecute();
+      await harness.manager.executeSlashCommandQuery(
+        'tab_slash_2' as SessionId,
+        '/compact',
+        {},
+      );
+      const arg = executeQuery.mock.calls[0][0] as object;
+      expect('permissionLevel' in arg).toBe(false);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Concurrent sessions
   // -------------------------------------------------------------------------
 
@@ -1646,5 +1690,144 @@ describe('SessionLifecycleManager cached context usage', () => {
       tabId: 'tab-1', realSessionId: cachedId === 'new-id' ? 'new-id' : 'old-id',
     } as ReturnType<SessionLifecycleManager['find']>);
     expect(manager.getLastContextUsage('new-id')).toBe(reading);
+  });
+});
+
+describe('SessionLifecycleManager.hasLiveClientMessage', () => {
+  async function started(tab: SessionId) {
+    const h = makeHarness();
+    await h.manager.executeQuery({
+      sessionId: tab,
+      sessionConfig: createSessionConfig(),
+    });
+    const rec = h.manager.find(tab);
+    if (!rec) throw new Error('Missing registration');
+    return { manager: h.manager, rec };
+  }
+
+  it('answers true while the id waits in the message queue', async () => {
+    const tab = 'live-queued' as SessionId;
+    const { manager, rec } = await started(tab);
+    rec.messageQueue.push({
+      message: { uuid: 'q' },
+      clientMessageId: 'Q',
+    } as never);
+    expect(manager.hasLiveClientMessage(tab, 'Q')).toBe(true);
+  });
+
+  it('answers true while the id names the turn in flight', async () => {
+    const tab = 'live-current' as SessionId;
+    const { manager, rec } = await started(tab);
+    rec.currentTurnClientMessageId = 'C';
+    expect(manager.hasLiveClientMessage(tab, 'C')).toBe(true);
+  });
+
+  it('answers true while the turn awaits its echo', async () => {
+    const tab = 'live-echo' as SessionId;
+    const { manager, rec } = await started(tab);
+    rec.awaitingEcho = {
+      message: { uuid: 'e' },
+      clientMessageId: 'E',
+    } as never;
+    expect(manager.hasLiveClientMessage(tab, 'E')).toBe(true);
+  });
+
+  it('answers true while a displaced retirement is pending', async () => {
+    const tab = 'live-displaced' as SessionId;
+    const { manager, rec } = await started(tab);
+    rec.displacedRetirements = ['D'];
+    expect(manager.hasLiveClientMessage(tab, 'D')).toBe(true);
+    expect(manager.takeDisplacedRetirement(tab)).toBe('D');
+    expect(manager.hasLiveClientMessage(tab, 'D')).toBe(false);
+  });
+
+  it('answers true while an interrupt retirement is pending', async () => {
+    const tab = 'live-interrupt' as SessionId;
+    const { manager, rec } = await started(tab);
+    rec.interruptRetirement = 'I';
+    expect(manager.hasLiveClientMessage(tab, 'I')).toBe(true);
+    expect(manager.takeInterruptRetirement(tab)).toBe('I');
+    expect(manager.hasLiveClientMessage(tab, 'I')).toBe(false);
+  });
+
+  it('answers false when no field holds the id, or the session is unknown', async () => {
+    const tab = 'live-none' as SessionId;
+    const { manager, rec } = await started(tab);
+    rec.currentTurnClientMessageId = 'OTHER';
+    expect(manager.hasLiveClientMessage(tab, 'MISSING')).toBe(false);
+    expect(
+      manager.hasLiveClientMessage('unknown-session' as SessionId, 'OTHER'),
+    ).toBe(false);
+  });
+
+  it('answers true for a pending admission before any record slot holds it (recheck B)', async () => {
+    const tab = 'live-pending' as SessionId;
+    const { manager, rec } = await started(tab);
+    // Another turn of the session is in flight; P is still being built.
+    rec.currentTurnClientMessageId = 'A';
+    manager.holdPendingAdmission(tab, 'P');
+    // A failure of A asks the probe about P: it must not read as gone.
+    expect(manager.hasLiveClientMessage(tab, 'P')).toBe(true);
+    // The send resolves: P reaches the queue, then the hold is released.
+    rec.messageQueue.push({
+      message: { uuid: 'p' },
+      clientMessageId: 'P',
+    } as never);
+    manager.releasePendingAdmission(tab, 'P');
+    expect(manager.hasLiveClientMessage(tab, 'P')).toBe(true);
+    rec.messageQueue.length = 0;
+    expect(manager.hasLiveClientMessage(tab, 'P')).toBe(false);
+  });
+
+  it('holds a pending admission for a session that has no record yet', () => {
+    const { manager } = makeHarness();
+    const cold = 'cold-session' as SessionId;
+    manager.holdPendingAdmission(cold, 'P');
+    expect(manager.hasLiveClientMessage(cold, 'P')).toBe(true);
+    expect(manager.hasLiveClientMessage(cold, 'OTHER')).toBe(false);
+    // A failed admission clears at once; nothing lingers.
+    manager.releasePendingAdmission(cold, 'P');
+    expect(manager.hasLiveClientMessage(cold, 'P')).toBe(false);
+  });
+
+  it('counts concurrent holds of one id, scoped to their session', () => {
+    const { manager } = makeHarness();
+    const session = 'pending-count' as SessionId;
+    manager.holdPendingAdmission(session, 'P');
+    manager.holdPendingAdmission(session, 'P');
+    expect(manager.hasLiveClientMessage('other' as SessionId, 'P')).toBe(false);
+    manager.releasePendingAdmission(session, 'P');
+    expect(manager.hasLiveClientMessage(session, 'P')).toBe(true);
+    manager.releasePendingAdmission(session, 'P');
+    expect(manager.hasLiveClientMessage(session, 'P')).toBe(false);
+    // A release without a hold changes nothing.
+    manager.releasePendingAdmission(session, 'P');
+    expect(manager.hasLiveClientMessage(session, 'P')).toBe(false);
+  });
+
+  it('drops pending admissions on dispose', () => {
+    const { manager } = makeHarness();
+    const session = 'pending-dispose' as SessionId;
+    manager.holdPendingAdmission(session, 'P');
+    manager.dispose();
+    expect(manager.hasLiveClientMessage(session, 'P')).toBe(false);
+  });
+
+  it('holds the start id of the initial prompt from executeQuery', async () => {
+    const h = makeHarness();
+    const tab = 'live-initial' as SessionId;
+    await h.manager.executeQuery({
+      sessionId: tab,
+      sessionConfig: createSessionConfig(),
+      initialPrompt: { content: 'hello', clientMessageId: 'START' },
+    });
+    const rec = h.manager.find(tab);
+    if (!rec) throw new Error('Missing registration');
+    expect(h.manager.hasLiveClientMessage(tab, 'START')).toBe(true);
+    // Whether the pump already yielded it or not, the turn carries the id.
+    const held =
+      rec.messageQueue.find((turn) => turn.clientMessageId === 'START') ??
+      (rec.awaitingEcho?.clientMessageId === 'START' ? rec.awaitingEcho : null);
+    expect(held?.clientMessageId).toBe('START');
   });
 });

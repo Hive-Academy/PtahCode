@@ -31,6 +31,8 @@ const sources = (): ConsumerSources => ({
   setup: ready({ state: { kind: 'unset', effective: workspacePair }, committed: null, commitSeq: 0 }),
   memory: ready({ curatorProvider: '', curatorModel: '' }),
   enhancement: ready({ provider: 'z-ai', model: 'inherit', timeoutMs: 120000 }),
+  intern: ready({}),
+  voiceRefiner: ready({}),
 });
 
 
@@ -59,10 +61,18 @@ function eligibility(
       'setup-tools-off': withHost('setup-tools-off'),
       'memory-curator': withHost('memory-curator'),
       enhancement: withHost('enhancement'),
+      intern: withHost('intern'),
+      'voice-refiner': withHost('voice-refiner'),
     },
     roleCells: BACKGROUND_ROLE_CELLS,
     facts,
-    inherited: { setup: null, 'memory-curator': null, enhancement: null },
+    inherited: {
+      setup: null,
+      'memory-curator': null,
+      enhancement: null,
+      intern: null,
+      'voice-refiner': null,
+    },
   };
 }
 
@@ -93,6 +103,8 @@ describe('provider consumer rows', () => {
         setup: ready({ state: { kind: 'set', pair }, committed: pair, commitSeq: 1 }),
         memory: ready({ curatorProvider: pin, curatorModel: pair.model }),
         enhancement: ready({ provider: '', model: 'inherit', timeoutMs: 120000 }),
+        intern: ready({}),
+        voiceRefiner: ready({}),
       }, { driverProviderId }, () => null, available);
       const usage = connectionUsage({
         mainProviderId: driverProviderId,
@@ -130,8 +142,12 @@ describe('provider consumer rows', () => {
   });
 
   it('shows Setup first, followed by Memory curator, Enhancement and the separate Decision model', () => {
-    expect(PROVIDER_CONSUMER_IDS).toEqual(['setup', 'memory-curator', 'enhancement']);
-    expect(BACKGROUND_ROLE_IDS).toEqual(['setup', 'memory-curator', 'enhancement', 'decision']);
+    expect(PROVIDER_CONSUMER_IDS).toEqual([
+      'setup', 'memory-curator', 'enhancement', 'intern', 'voice-refiner',
+    ]);
+    expect(BACKGROUND_ROLE_IDS).toEqual([
+      'setup', 'memory-curator', 'enhancement', 'intern', 'voice-refiner', 'decision',
+    ]);
     const [setup, memory, enhancement] = buildConsumerRows(sources(), route, () => null, available);
     expect(setup).toMatchObject({
       name: 'Setup',
@@ -163,6 +179,8 @@ describe('provider consumer rows', () => {
     expect(keys).toEqual([
       'memory.curatorProvider', 'memory.curatorModel',
       'skills.enhancement.provider', 'skills.enhancement.model',
+      'training.intern.provider', 'training.intern.model',
+      'voice.refiner.provider', 'voice.refiner.model',
     ]);
     expect(row.modelScope).toBe('workspace');
     expect(row.scopeShown).toBe(true);
@@ -189,6 +207,36 @@ describe('provider consumer rows', () => {
     expect(consumerPatch('memory-curator', 'z-ai', 'kimi')).toEqual({
       memory: { curatorProvider: 'z-ai', curatorModel: 'kimi' },
     });
+  });
+
+  it('builds Intern and Voice refiner rows from their own keys and patches', () => {
+    const rows = buildConsumerRows({
+      ...sources(),
+      intern: ready({ provider: 'ollama', model: 'qwen3:8b' }),
+      voiceRefiner: ready({}),
+    }, route, () => null, available);
+    const intern = rows.find((row) => row.id === 'intern');
+    const voice = rows.find((row) => row.id === 'voice-refiner');
+    expect(rows.map((row) => row.id)).toEqual([...PROVIDER_CONSUMER_IDS]);
+    expect(intern).toMatchObject({
+      name: 'Intern', retryKey: 'intern', provider: 'ollama', model: 'qwen3:8b', loaded: true,
+    });
+    expect(voice).toMatchObject({
+      name: 'Voice refiner', retryKey: 'voiceRefiner', provider: '', model: '', followsMain: true,
+    });
+    expect(consumerPatch('intern', 'ollama', '')).toEqual({ intern: { provider: 'ollama', model: '' } });
+    expect(consumerPatch('voice-refiner', 'z-ai', 'kimi')).toEqual({
+      voiceRefiner: { provider: 'z-ai', model: 'kimi' },
+    });
+  });
+
+  it('does not throw when the eligibility payload has no cell for a newer role', () => {
+    const data = eligibility();
+    const { intern: _intern, 'voice-refiner': _voice, ...cells } = data.cells;
+    const legacy = { ...data, cells } as BackgroundEligibilityResult;
+    const rows = buildConsumerRows(sources(), route, () => null, { ...available, data: legacy });
+    expect(rows.map((row) => row.id)).toContain('intern');
+    expect(decideConsumerAdmission('intern', 'anthropic', legacy).dispatchable).toBe(false);
   });
 
   it('describes inherited and direct routes', () => {

@@ -8,6 +8,7 @@
  * root registrar.
  */
 import 'reflect-metadata';
+import { AgentSpawnEnvironment } from '../cli-agents/agent-spawn-environment.service';
 import { ampleFreeMemory } from '../__fixtures__/memory-probe';
 // One factory for every spec that imports this file. `realpath` stays an
 // identity so attach checks do not depend on a real worktree. `access` stays
@@ -19,24 +20,46 @@ jest.mock('node:fs/promises', () => {
   const accessHolder = jest.requireActual<
     typeof import('./__fixtures__/session-spawner-fs-access')
   >('./__fixtures__/session-spawner-fs-access');
+  const carrierKind = (path: Parameters<typeof actual.stat>[0]) =>
+    accessHolder.sessionSpawnerFsKind.current?.(path) ??
+    (/[\\/]specs[\\/]TASK_2026_(584|001)[\\/]task\.md$/.test(String(path))
+      ? 'file'
+      : undefined);
   return {
     ...actual,
     readFile: jest.fn(actual.readFile),
+    lstat: (path: string) => {
+      const kind = carrierKind(join(String(path), 'task.md'));
+      if (kind && kind !== 'missing')
+        return Promise.resolve({ isDirectory: () => true });
+      return actual.lstat(path);
+    },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const kind = carrierKind(args[0]);
+      if (kind === 'missing') throw new Error('ENOENT');
+      if (!kind) return actual.open(...args);
+      return {
+        stat: async () => ({ isFile: () => kind === 'file' }),
+        readFile: async () =>
+          '---\ntitle: Existing task\nstatus: backlog\n---\n',
+        close: async (): Promise<void> => undefined,
+      };
+    },
     realpath: jest.fn(async (path: string) => path),
     access: (path: Parameters<typeof actual.access>[0]) => {
       const override = accessHolder.sessionSpawnerFsAccess.current;
       if (override) return override(path);
       return actual.access(path);
     },
-    stat: async (...args: Parameters<typeof actual.stat>) => {
-      const kind = accessHolder.sessionSpawnerFsKind.current?.(args[0]);
-      if (kind === 'missing') throw new Error('ENOENT');
-      if (kind) return { isFile: () => kind === 'file' };
-      return actual.stat(...args);
-    },
   };
 });
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import {
   sessionSpawnerFsAccess,
@@ -48,6 +71,9 @@ import { join, resolve } from 'path';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
 import {
   SDK_TOKENS,
+  CodexChatAdapter,
+  SessionLifecycleManager,
+  SessionTurnStateRegistry,
   SessionToolDispositionRegistry,
   SdkAdapterEvents,
   SessionAdmissionRefusedError,
@@ -79,6 +105,7 @@ import type {
   SessionChildCompletionSubject,
   SessionChildSettle,
   SessionChildStartRequest,
+  SessionChildStartupUpdate,
 } from './session-spawner.port';
 import { buildSessionChildCompletionEnvelope } from '../cli-agents/lane-completion-notifier.service';
 import type {
@@ -133,6 +160,13 @@ export function makeHarness(
     memoryProbe?: () => number;
     globalStoragePath?: string;
     wasStoppedSince?: IChildChatSessionHost['wasStoppedSince'];
+    /** Keeps the child limit; absent builds a stub, `null` builds none. */
+    metadataStore?: {
+      setChildLimit: jest.Mock;
+      get: jest.Mock;
+      setChildUserLevel?: jest.Mock;
+      narrowChildLevel?: jest.Mock;
+    } | null;
   } = {},
 ) {
   const logger = createMockLogger() as unknown as Logger;
@@ -152,6 +186,7 @@ export function makeHarness(
   const active = new Set<string>([PARENT]);
   const nativeIds = new Set<string>();
   const adapter = {
+    queuedInputCount: jest.fn((_sessionId: string) => 0),
     isSessionActive: jest.fn((id: string) => active.has(id)),
     resolveLiveSessionId: jest.fn((id: string) =>
       nativeIds.has(id) ? id : undefined,
@@ -203,19 +238,28 @@ export function makeHarness(
     isNamedAccountParent: jest.fn(async () => false),
   };
   const provisioner = {
-    create: jest.fn(async (root: string, branch: string, _base?: string, _signal?: AbortSignal, onLeaseAcquired?: () => void, _childStartId?: string) => {
-      onLeaseAcquired?.();
-      jest.setSystemTime(PROVISIONED_AT);
-      return {
-        ok: true as const,
-        worktree: {
-          root,
-          branch,
-          worktreePath: resolveWorktreePath(root, branch),
-          baseSha: SHA,
-        },
-      };
-    }),
+    create: jest.fn(
+      async (
+        root: string,
+        branch: string,
+        _base?: string,
+        _signal?: AbortSignal,
+        onLeaseAcquired?: () => void,
+        _childStartId?: string,
+      ) => {
+        onLeaseAcquired?.();
+        jest.setSystemTime(PROVISIONED_AT);
+        return {
+          ok: true as const,
+          worktree: {
+            root,
+            branch,
+            worktreePath: resolveWorktreePath(root, branch),
+            baseSha: SHA,
+          },
+        };
+      },
+    ),
     attach: jest.fn(
       async (root: string, branch: string, worktreePath: string) => ({
         ok: true as const,
@@ -249,6 +293,7 @@ export function makeHarness(
   };
   const lanes: AgentProcessInfo[] = [];
   const agents = {
+    stop: jest.fn().mockResolvedValue(undefined),
     listTrackedAgents: jest.fn(() => lanes),
     adoptLanes: jest.fn(
       (_fromIds: readonly string[], _toSessionId: string) => [] as string[],
@@ -259,41 +304,63 @@ export function makeHarness(
   /** The parent record's live level; what the autopilot toggle rewrites. */
   const parentLevel: { value: PermissionLevel } = { value: 'yolo' };
   const readLiveWork = jest.fn<readonly string[] | undefined, []>(() => []);
-  const queryRecords = new Map<string, {
-    tabId: string;
-    token: string;
-    nativeTurnActive: boolean;
-    abortController: AbortController;
-    query: object;
-    activityHold: { readLiveWork: typeof readLiveWork };
-  }>();
+  const queryRecords = new Map<
+    string,
+    {
+      tabId: string;
+      token: string;
+      nativeTurnActive: boolean;
+      abortController: AbortController;
+      query: object;
+      activityHold: { readLiveWork: typeof readLiveWork };
+    }
+  >();
   const lifecycle = {
     find: jest.fn((id: string) => {
-      if (!lifecycleIds.has(id) && !(active.has(id) && registry.isChild(id)) && !queryRecords.has(id))
+      if (
+        !lifecycleIds.has(id) &&
+        !(active.has(id) && registry.isChild(id)) &&
+        !queryRecords.has(id)
+      )
         return undefined;
       const record = queryRecords.get(id) ?? {
-        tabId: id, token: id, nativeTurnActive: false, abortController: new AbortController(),
-        query: {}, activityHold: { readLiveWork },
+        tabId: id,
+        token: id,
+        nativeTurnActive: false,
+        abortController: new AbortController(),
+        query: {},
+        activityHold: { readLiveWork },
       };
       queryRecords.set(id, record);
       return Object.assign(record, {
-        realSessionId: lifecycleIds.get(id) ?? registry.get(id)?.sdkSessionId ?? null,
+        realSessionId:
+          lifecycleIds.get(id) ?? registry.get(id)?.sdkSessionId ?? null,
         permissionLevel: parentLevel.value,
       });
     }),
-    endSessionIfTokenMatches: jest.fn(async (id: string, _token: string, cause: string) => {
-      await adapter.interruptSession(id, cause);
-      return true;
-    }),
+    endSessionIfTokenMatches: jest.fn(
+      async (id: string, _token: string, cause: string) => {
+        await adapter.interruptSession(id, cause);
+        return true;
+      },
+    ),
   };
   const phases = new Map<string, SessionTurnPhase>();
   /** Turn-state revision per session; the spawner's settle dedupe key. */
   const revisions = new Map<string, number>();
+  /** Live background tasks per session, as `background_tasks_changed` sets them. */
+  const liveBackgroundTasks = new Map<string, { taskId: string }[]>();
   const generatingListeners = new Set<() => void>();
   const turnState = {
     get: jest.fn((id: string) => {
       const phase = phases.get(id);
-      return phase ? { phase, revision: revisions.get(id) } : undefined;
+      const backgroundTasks = liveBackgroundTasks.get(id);
+      if (!phase && !backgroundTasks) return undefined;
+      return {
+        phase,
+        revision: revisions.get(id),
+        backgroundTasks: backgroundTasks ?? [],
+      };
     }),
     onGeneratingChange: jest.fn((listener: () => void) => {
       generatingListeners.add(listener);
@@ -380,7 +447,17 @@ export function makeHarness(
       logger,
       ('router' in overrides ? overrides.router : null) as never,
       options.memoryProbe ?? ampleFreeMemory,
-      options.globalStoragePath ? { globalStoragePath: options.globalStoragePath } : null,
+      options.globalStoragePath
+        ? { globalStoragePath: options.globalStoragePath }
+        : null,
+      (options.metadataStore === undefined
+        ? {
+            get: jest.fn().mockResolvedValue(null),
+            setChildUserLevel: jest.fn().mockResolvedValue('written'),
+            narrowChildLevel: jest.fn().mockResolvedValue('written'),
+            setChildLimit: jest.fn().mockResolvedValue('written'),
+          }
+        : options.metadataStore) as never,
     );
   const scope = containerWith(host);
   const spawner = build({ container: scope });
@@ -457,6 +534,7 @@ export function makeHarness(
     parentLevel,
     phases,
     revisions,
+    liveBackgroundTasks,
     startGenerating,
     transcripts,
     workspace,
@@ -564,7 +642,9 @@ describe('registered same-task attach', () => {
     const h = makeHarness({ root: directory });
     try {
       writeFileSync(join(directory, 'SKILL.md'), 'Run focused checks.');
-      const request = h.request({ skills: [{ name: 'coding', path: 'SKILL.md' }] });
+      const request = h.request({
+        skills: [{ name: 'coding', path: 'SKILL.md' }],
+      });
       const [result, joined] = await Promise.all([
         h.spawner.start(request),
         h.spawner.start(request),
@@ -584,25 +664,62 @@ describe('registered same-task attach', () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+  it('joins a task retry after its skill file was removed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ptah-skill-retry-'));
+    const h = makeHarness({ root });
+    const skill = join(root, 'SKILL.md');
+    try {
+      writeFileSync(skill, 'Run focused checks.');
+      const request = h.request({
+        taskId: 'TASK_2026_001',
+        skills: [{ name: 'coding', path: 'SKILL.md' }],
+      });
+      const first = await h.spawner.start(request);
+      if (!first.ok) throw new Error(first.detail);
+      rmSync(skill);
+      await expect(h.spawner.start(request)).resolves.toMatchObject({
+        ok: true,
+        alreadyExists: true,
+        child: { childSessionId: first.child.childSessionId },
+      });
+      expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
+    } finally {
+      h.spawner.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   it('refuses admission when the parent ends during a skill read', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'ptah-ended-skill-parent-'));
     const h = makeHarness({ root: directory });
     try {
       writeFileSync(join(directory, 'SKILL.md'), 'Run focused checks.');
       let finishRead!: (text: string) => void;
-      const reading = new Promise<string>(resolve => { finishRead = resolve; });
+      const reading = new Promise<string>((resolve) => {
+        finishRead = resolve;
+      });
       let enteredRead!: () => void;
-      const entered = new Promise<void>(resolve => { enteredRead = resolve; });
+      const entered = new Promise<void>((resolve) => {
+        enteredRead = resolve;
+      });
       jest.mocked(readFile).mockImplementationOnce(() => {
         enteredRead();
         return reading;
       });
-      const start = h.spawner.start(h.request({ skills: [{ name: 'coding', path: 'SKILL.md' }] }));
+      const start = h.spawner.start(
+        h.request({ skills: [{ name: 'coding', path: 'SKILL.md' }] }),
+      );
       await entered;
       h.active.delete(PARENT);
-      h.sessionEnd.notifyAll({ sessionId: PARENT, workspaceRoot: directory, cause: 'user-stop' });
+      h.sessionEnd.notifyAll({
+        sessionId: PARENT,
+        workspaceRoot: directory,
+        cause: 'user-stop',
+      });
       finishRead('Run focused checks.');
-      await expect(start).resolves.toMatchObject({ ok: false, refusal: 'unattributed-caller' });
+      await expect(start).resolves.toMatchObject({
+        ok: false,
+        refusal: 'unattributed-caller',
+      });
       expect(h.provisioner.create).not.toHaveBeenCalled();
       expect(h.host.startChildSession).not.toHaveBeenCalled();
     } finally {
@@ -625,6 +742,128 @@ describe('registered same-task attach', () => {
     expect(h.host.startChildSession).not.toHaveBeenCalled();
     expect(h.provisioner.create).not.toHaveBeenCalled();
     h.spawner.dispose();
+  });
+  it.each([
+    { taskId: 'TASK_SOURCE' },
+    { taskFolder: '.ptah/specs/TASK_SOURCE' },
+  ])(
+    'requires a valid task in the source and fresh checkout for %o',
+    async (reference) => {
+      const root = mkdtempSync(join(tmpdir(), 'ptah-task-source-'));
+      const folder = join(root, '.ptah', 'specs', 'TASK_SOURCE');
+      const carrier = join(folder, 'task.md');
+      const h = makeHarness({ root });
+      const start = () => h.spawner.start(h.request(reference));
+      const refusal = {
+        ok: false,
+        refusal: 'invalid-arguments',
+        detail: expect.stringMatching(/task\.md.*repair/),
+      };
+      try {
+        await expect(start()).resolves.toMatchObject({
+          ...refusal,
+          detail: expect.stringMatching(/task\.md.*ptah_task_create/),
+        });
+        expect(existsSync(folder)).toBe(false);
+        const sibling = join(root, '.ptah', 'specs', 'SIBLING');
+        mkdirSync(sibling, { recursive: true });
+        writeFileSync(
+          join(sibling, 'task.md'),
+          '---\ntitle: Sibling\nstatus: backlog\n---\n',
+        );
+        jest
+          .mocked(realpath)
+          .mockImplementation(async (path) =>
+            String(path) === folder ? sibling : String(path),
+          );
+        await expect(start()).resolves.toMatchObject(refusal);
+        jest.mocked(realpath).mockImplementation(async (path) => String(path));
+        mkdirSync(carrier, { recursive: true });
+        await expect(start()).resolves.toMatchObject(refusal);
+        rmSync(carrier, { recursive: true });
+        writeFileSync(
+          carrier,
+          '---\ntitle: Incomplete\nstatus: nonsense\n---\n',
+        );
+        await expect(start()).resolves.toMatchObject(refusal);
+        expect(h.provisioner.create).not.toHaveBeenCalled();
+        writeFileSync(
+          carrier,
+          '---\ntitle: Existing task\nstatus: backlog\n---\n',
+        );
+        await expect(start()).resolves.toMatchObject({
+          ok: false,
+          refusal: 'session-start-failed',
+          detail: expect.stringContaining('no valid task.md for TASK_SOURCE'),
+        });
+        expect(h.provisioner.rollback).toHaveBeenCalledWith(
+          expect.objectContaining({
+            worktreePath: resolveWorktreePath(root, BRANCH),
+          }),
+        );
+        expect(h.host.startChildSession).not.toHaveBeenCalled();
+
+        const target = join(
+          resolveWorktreePath(root, BRANCH),
+          '.ptah',
+          'specs',
+          'TASK_SOURCE',
+          'task.md',
+        );
+        sessionSpawnerFsKind.current = (path) =>
+          String(path) === target ? 'file' : undefined;
+        await expect(start()).resolves.toMatchObject({ ok: true });
+        expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
+        rmSync(carrier);
+        await expect(start()).resolves.toMatchObject({
+          ...refusal,
+          detail: expect.stringMatching(/task\.md.*ptah_task_create/),
+        });
+        expect(h.provisioner.create).toHaveBeenCalledTimes(2);
+      } finally {
+        sessionSpawnerFsKind.current = null;
+        jest.mocked(realpath).mockImplementation(async (path) => String(path));
+        h.spawner.dispose();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+  it('refuses conflicting task references before provisioning', async () => {
+    const h = makeHarness();
+    const result = await h.spawner.start(
+      h.request({
+        taskId: 'TASK_2026_001',
+        taskFolder: '.ptah/specs/TASK_2026_584',
+      }),
+    );
+    expect(result).toMatchObject({ ok: false, refusal: 'invalid-arguments' });
+    expect(h.provisioner.create).not.toHaveBeenCalled();
+    h.spawner.dispose();
+  });
+  it('checks the canonical carrier even for a recorded task id', async () => {
+    const h = makeHarness();
+    const taskId = 'TASK_2026_584';
+    const first = await h.startChild({ taskId });
+    jest
+      .mocked(realpath)
+      .mockImplementation(async (path) =>
+        String(path).endsWith(join('specs', taskId))
+          ? join(WORKTREE, '.ptah', 'specs', 'OTHER')
+          : String(path),
+      );
+    try {
+      const result = await h.spawner.start(
+        h.request({ taskId, attachToSessionId: first.childSessionId }),
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        detail: expect.stringContaining('repair'),
+      });
+      expect(h.provisioner.attach).not.toHaveBeenCalled();
+    } finally {
+      jest.mocked(realpath).mockImplementation(async (path) => String(path));
+      h.spawner.dispose();
+    }
   });
   it('starts two separate sessions on one branch and worktree', async () => {
     const h = makeHarness();
@@ -938,7 +1177,7 @@ describe('registered same-task attach', () => {
         expect(result).toMatchObject({
           ok: false,
           refusal: 'branch-exists',
-          detail: expect.stringContaining('outside the worktree'),
+          detail: expect.stringContaining('repair'),
         });
         expect(h.provisioner.attach).not.toHaveBeenCalled();
       } finally {
@@ -1222,6 +1461,97 @@ describe('SessionSpawnerService.start — guards in order', () => {
     );
     expect(result).toMatchObject({ ok: false, refusal: 'unattributed-caller' });
   });
+  it('tells a child caller from a top-level caller', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    expect(h.spawner.isChildSession(child.childSessionId)).toBe(true);
+    expect(h.spawner.isChildSession(PARENT)).toBe(false);
+    expect(h.spawner.isChildSession(undefined)).toBe(false);
+    expect(h.spawner.isChildSession('  ')).toBe(false);
+  });
+  it('counts a resumed limited child as a child after a restart', () => {
+    const h = makeHarness();
+    // The registry is empty after a restart. Only the stored policy is left.
+    expect(h.spawner.isChildSession('restored-tab')).toBe(false);
+    h.policies.register('restored-tab', {
+      bashAllowlist: [],
+      writableRoot: '/work',
+      denyWindowMs: 0,
+      ownerLabel: 'child',
+      childLabel: 'child session',
+      limitedByChild: true,
+    });
+    expect(h.spawner.isChildSession('restored-tab')).toBe(true);
+    // A policy without the limit mark does not make a child.
+    h.policies.register('other-tab', {
+      bashAllowlist: [],
+      writableRoot: '/work',
+      denyWindowMs: 0,
+      ownerLabel: 'owner',
+      childLabel: 'x',
+    });
+    expect(h.spawner.isChildSession('other-tab')).toBe(false);
+  });
+  it('tells a resumed limited child why it cannot hand off, and keeps the refusal code', async () => {
+    const h = makeHarness();
+    const RESTORED_TAB = '77777777-7777-4777-8777-777777777777';
+    h.policies.register(RESTORED_TAB, {
+      bashAllowlist: [],
+      writableRoot: '/work',
+      denyWindowMs: 0,
+      ownerLabel: 'child',
+      childLabel: 'child session',
+      limitedByChild: true,
+    });
+    const refused = await h.spawner.succeed({
+      callerSessionId: RESTORED_TAB,
+      handoffPath: '/work/HANDOFF.md',
+    } as never);
+    expect(refused).toMatchObject({ ok: false, refusal: 'not-a-live-child' });
+    expect((refused as { detail: string }).detail).toMatch(
+      /resumed after an app restart/,
+    );
+    const unknown = await h.spawner.succeed({
+      callerSessionId: '88888888-8888-4888-8888-888888888888',
+      handoffPath: '/work/HANDOFF.md',
+    } as never);
+    expect(unknown).toMatchObject({
+      ok: false,
+      detail: 'caller is not a live child',
+    });
+  });
+  it('finds a resumed limited child by its SDK id and keeps depth 1 after a restart', () => {
+    const h = makeHarness();
+    const RESTORED_TAB = '77777777-7777-4777-8777-777777777777';
+    const RESTORED_SDK = '66666666-6666-4666-8666-666666666666';
+    h.lifecycleIds.set(RESTORED_TAB, RESTORED_SDK);
+    h.active.add(RESTORED_TAB);
+    h.active.add(RESTORED_SDK);
+    const original = h.lifecycle.find.getMockImplementation();
+    h.lifecycle.find.mockImplementation((id: string) => {
+      if (id === RESTORED_TAB || id === RESTORED_SDK)
+        return { tabId: RESTORED_TAB, realSessionId: RESTORED_SDK } as never;
+      return original?.(id);
+    });
+    h.policies.register(RESTORED_TAB, {
+      bashAllowlist: [],
+      writableRoot: '/work',
+      denyWindowMs: 0,
+      ownerLabel: 'child',
+      childLabel: 'child session',
+      limitedByChild: true,
+    });
+    expect(h.spawner.isChildSession(RESTORED_TAB)).toBe(true);
+    expect(h.spawner.isChildSession(RESTORED_SDK)).toBe(true);
+    expect(h.spawner.canStart(RESTORED_TAB)).toMatchObject({
+      ok: false,
+      code: 'depth-exceeded',
+    });
+    expect(h.spawner.canStart(RESTORED_SDK)).toMatchObject({
+      ok: false,
+      code: 'depth-exceeded',
+    });
+  });
   it('refuses a child calling start as depth-exceeded', async () => {
     const h = makeHarness();
     const child = await h.startChild();
@@ -1255,7 +1585,10 @@ describe('SessionSpawnerService.start — guards in order', () => {
       h.spawner.start(h.request({ branch: 'feat/child-2' })),
     ]);
     expect(first.ok).toBe(true);
-    expect(second).toMatchObject({ ok: true, child: { status: 'queued', startup: { reason: 'slot' } } });
+    expect(second).toMatchObject({
+      ok: true,
+      child: { status: 'queued', startup: { reason: 'slot' } },
+    });
     h.spawner.dispose();
     expect(h.provisioner.create).toHaveBeenCalledTimes(1);
   });
@@ -1282,27 +1615,43 @@ describe('SessionSpawnerService.start — guards in order', () => {
     const child = await h.startChild();
     const second = await h.spawner.start(h.request({ branch: 'feat/second' }));
     const third = await h.spawner.start(h.request({ branch: 'feat/third' }));
-    expect(second).toMatchObject({ ok: true, child: { startup: { kind: 'queued', reason: 'slot' } } });
-    expect(third).toMatchObject({ ok: true, child: { startup: { kind: 'queued', reason: 'slot' } } });
-    if (!second.ok || !third.ok) throw new Error('expected two queued children');
+    expect(second).toMatchObject({
+      ok: true,
+      child: { startup: { kind: 'queued', reason: 'slot' } },
+    });
+    expect(third).toMatchObject({
+      ok: true,
+      child: { startup: { kind: 'queued', reason: 'slot' } },
+    });
+    if (!second.ok || !third.ok)
+      throw new Error('expected two queued children');
     const started = jest.fn();
     h.spawner.onQueuedStart(second.child.childSessionId, started);
     h.registry.markEnded(child.childSessionId, 'ended', 'done');
-    for (let microtask = 0; microtask < 50; microtask++) await Promise.resolve();
-    expect(started).toHaveBeenCalledWith(expect.objectContaining({ childSessionId: second.child.childSessionId }));
+    for (let microtask = 0; microtask < 50; microtask++)
+      await Promise.resolve();
+    expect(started).toHaveBeenCalledWith(
+      expect.objectContaining({ childSessionId: second.child.childSessionId }),
+    );
     expect(h.provisioner.create).toHaveBeenCalledTimes(2);
-    expect(await h.spawner.cancelQueuedStart(ROOT, third.child.childSessionId)).toEqual({ kind: 'cancelled' });
+    expect(
+      await h.spawner.cancelQueuedStart(ROOT, third.child.childSessionId),
+    ).toEqual({ kind: 'cancelled' });
     h.spawner.dispose();
   });
 
   it('refuses checkout when configured startup storage cannot be written', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'ptah-unwritable-start-history-'));
+    const directory = mkdtempSync(
+      join(tmpdir(), 'ptah-unwritable-start-history-'),
+    );
     const blocked = join(directory, 'file-in-place-of-store-directory');
     writeFileSync(blocked, '');
     const h = makeHarness({ globalStoragePath: blocked });
     try {
       await expect(h.spawner.start(h.request())).resolves.toMatchObject({
-        ok: false, refusal: 'session-start-failed', detail: expect.stringContaining('persist'),
+        ok: false,
+        refusal: 'session-start-failed',
+        detail: expect.stringContaining('persist'),
       });
       expect(h.provisioner.create).not.toHaveBeenCalled();
       expect(h.host.startChildSession).not.toHaveBeenCalled();
@@ -1316,31 +1665,135 @@ describe('SessionSpawnerService.start — guards in order', () => {
     const directory = mkdtempSync(join(tmpdir(), 'ptah-child-history-'));
     try {
       const first = makeHarness({ globalStoragePath: directory });
-      const rollback = [{ step: 'remove-worktree', ok: false, phase: 'index-lock', status: 'failed', resource: 'index.lock' }];
+      const rollback = [
+        {
+          step: 'remove-worktree',
+          ok: false,
+          phase: 'index-lock',
+          status: 'failed',
+          resource: 'index.lock',
+        },
+      ];
       first.provisioner.create.mockResolvedValueOnce({
-        ok: false, refusal: 'worktree-failed', detail: 'disk full', rollback,
+        ok: false,
+        refusal: 'worktree-failed',
+        detail: 'disk full',
+        rollback,
       } as never);
       const result = await first.spawner.start(first.request());
-      if (result.ok || !result.childSessionId) throw new Error('expected retained start failure');
+      if (result.ok || !result.childSessionId)
+        throw new Error('expected retained start failure');
       first.spawner.dispose();
 
       const second = makeHarness({ globalStoragePath: directory });
-      expect(second.spawner.status({ callerSessionId: PARENT, childSessionId: result.childSessionId })).toMatchObject({
-        ok: true, children: [{
-          status: 'failed', endReason: 'disk full', startup: { kind: 'failed', rollback },
-        }],
+      expect(
+        second.spawner.status({
+          callerSessionId: PARENT,
+          childSessionId: result.childSessionId,
+        }),
+      ).toMatchObject({
+        ok: true,
+        children: [
+          {
+            status: 'failed',
+            endReason: 'disk full',
+            startup: { kind: 'failed', rollback },
+          },
+        ],
       });
-      expect(second.spawner.status({ callerSessionId: result.childSessionId, childSessionId: result.childSessionId }))
-        .toMatchObject({ ok: false, reason: 'not-a-child-of-caller' });
+      expect(
+        second.spawner.status({
+          callerSessionId: result.childSessionId,
+          childSessionId: result.childSessionId,
+        }),
+      ).toMatchObject({ ok: false, reason: 'not-a-child-of-caller' });
       expect(second.provisioner.create).not.toHaveBeenCalled();
-      expect(second.spawner.clearFinished({ callerSessionId: PARENT, childSessionIds: [result.childSessionId] }))
-        .toMatchObject({ ok: true, cleared: [result.childSessionId] });
+      expect(
+        second.spawner.clearFinished({
+          callerSessionId: PARENT,
+          childSessionIds: [result.childSessionId],
+        }),
+      ).toMatchObject({ ok: true, cleared: [result.childSessionId] });
       second.spawner.dispose();
       const third = makeHarness({ globalStoragePath: directory });
-      expect(third.spawner.status({ callerSessionId: PARENT })).toEqual({ ok: true, children: [] });
+      expect(third.spawner.status({ callerSessionId: PARENT })).toEqual({
+        ok: true,
+        children: [],
+      });
       third.spawner.dispose();
     } finally {
       rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('dismisses a failed start from the startup list, durably, at the user request', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ptah-child-history-'));
+    try {
+      const first = makeHarness({ globalStoragePath: directory });
+      first.provisioner.create.mockResolvedValueOnce({
+        ok: false,
+        refusal: 'worktree-failed',
+        detail: 'disk full',
+      } as never);
+      const result = await first.spawner.start(first.request());
+      if (result.ok || !result.childSessionId)
+        throw new Error('expected retained start failure');
+      const id = result.childSessionId;
+      expect(first.spawner.listStartup(ROOT).rows).toMatchObject([
+        { childSessionId: id, state: { kind: 'failed' } },
+      ]);
+      const updates: SessionChildStartupUpdate[] = [];
+      first.spawner.onStartupChanged((update) => updates.push(update));
+
+      expect(await first.spawner.dismissFailedStart('/elsewhere', id)).toEqual({
+        kind: 'unavailable',
+      });
+      expect(await first.spawner.dismissFailedStart(ROOT, id)).toEqual({
+        kind: 'dismissed',
+      });
+      expect(first.spawner.listStartup(ROOT).rows).toEqual([]);
+      expect(updates).toMatchObject([{ kind: 'removed', childSessionId: id }]);
+      expect(await first.spawner.dismissFailedStart(ROOT, id)).toEqual({
+        kind: 'unavailable',
+      });
+      first.spawner.dispose();
+
+      const second = makeHarness({ globalStoragePath: directory });
+      expect(second.spawner.listStartup(ROOT).rows).toEqual([]);
+      second.spawner.dispose();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a failed start whose rollback left a failed step', async () => {
+    const h = makeHarness();
+    try {
+      const rollback = [
+        {
+          step: 'remove-worktree',
+          ok: false,
+          phase: 'index-lock',
+          status: 'failed',
+          resource: 'index.lock',
+        },
+      ];
+      h.provisioner.create.mockResolvedValueOnce({
+        ok: false,
+        refusal: 'worktree-failed',
+        detail: 'disk full',
+        rollback,
+      } as never);
+      const result = await h.spawner.start(h.request());
+      if (result.ok || !result.childSessionId)
+        throw new Error('expected retained start failure');
+
+      expect(
+        await h.spawner.dismissFailedStart(ROOT, result.childSessionId),
+      ).toEqual({ kind: 'not-dismissable' });
+      expect(h.spawner.listStartup(ROOT).rows).toHaveLength(1);
+    } finally {
+      h.spawner.dispose();
     }
   });
 
@@ -1350,20 +1803,35 @@ describe('SessionSpawnerService.start — guards in order', () => {
       const first = makeHarness({ globalStoragePath: directory });
       const worktree = { branch: BRANCH, worktreePath: WORKTREE, baseSha: SHA };
       first.provisioner.create.mockResolvedValueOnce({
-        ok: false, refusal: 'worktree-failed', detail: 'Checkout outcome unproven',
+        ok: false,
+        refusal: 'worktree-failed',
+        detail: 'Checkout outcome unproven',
         reconciliationRequired: worktree,
       } as never);
       const result = await first.spawner.start(first.request());
-      if (result.ok || !result.childSessionId) throw new Error('expected an unresolved start');
+      if (result.ok || !result.childSessionId)
+        throw new Error('expected an unresolved start');
       first.spawner.dispose();
 
       const restarted = makeHarness({ globalStoragePath: directory });
-      expect(restarted.spawner.status({ callerSessionId: PARENT, childSessionId: result.childSessionId }))
-        .toMatchObject({ ok: true, children: [{
-          status: 'reconciliation-required', startup: { kind: 'reconciliation-required', worktree },
-        }] });
+      expect(
+        restarted.spawner.status({
+          callerSessionId: PARENT,
+          childSessionId: result.childSessionId,
+        }),
+      ).toMatchObject({
+        ok: true,
+        children: [
+          {
+            status: 'reconciliation-required',
+            startup: { kind: 'reconciliation-required', worktree },
+          },
+        ],
+      });
       expect(await restarted.spawner.start(restarted.request())).toMatchObject({
-        ok: false, childSessionId: result.childSessionId, reconciliationRequired: worktree,
+        ok: false,
+        childSessionId: result.childSessionId,
+        reconciliationRequired: worktree,
       });
       expect(restarted.provisioner.create).not.toHaveBeenCalled();
       restarted.spawner.dispose();
@@ -1372,73 +1840,110 @@ describe('SessionSpawnerService.start — guards in order', () => {
     }
   });
 
-  it.each(['timeout', 'disposal'])('cancels recovery lease waiting on %s without finalizing the interrupted start', async (reason) => {
-    const h = makeHarness({ config: { 'agentOrchestration.spawnQueueTimeoutMs': 60_000 } });
-    try {
-      h.provisioner.create.mockResolvedValueOnce({
-        ok: false, refusal: 'worktree-failed', detail: 'Checkout outcome unproven',
-        reconciliationRequired: { branch: BRANCH, worktreePath: WORKTREE, baseSha: SHA },
-      } as never);
-      const first = await h.spawner.start(h.request());
-      if (first.ok || !first.childSessionId) throw new Error('expected an unresolved start');
-      let enteredRecovery!: () => void;
-      const entered = new Promise<void>(resolve => { enteredRecovery = resolve; });
-      h.provisioner.reconcile.mockImplementationOnce((_root, _branch, _id, signal: AbortSignal) =>
-        new Promise((_resolve, reject) => {
-          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-          enteredRecovery();
-        }));
-      const retry = h.spawner.start(h.request());
-      await entered;
-      if (reason === 'disposal') h.spawner.dispose();
-      else jest.advanceTimersByTime(60_000);
-      await expect(retry).resolves.toMatchObject({
-        ok: false, detail: expect.stringContaining(reason === 'timeout' ? 'timed out' : 'shutting down'),
+  it.each(['timeout', 'disposal'])(
+    'cancels recovery lease waiting on %s without finalizing the interrupted start',
+    async (reason) => {
+      const h = makeHarness({
+        config: { 'agentOrchestration.spawnQueueTimeoutMs': 60_000 },
       });
-      expect(h.provisioner.create).toHaveBeenCalledTimes(1);
-      expect(h.provisioner.rollback).not.toHaveBeenCalled();
-      if (reason === 'timeout') {
-        h.provisioner.reconcile.mockResolvedValueOnce({ kind: 'complete' });
-        await expect(h.spawner.start(h.request())).resolves.toMatchObject({
-          ok: true, child: { childSessionId: first.childSessionId },
+      try {
+        h.provisioner.create.mockResolvedValueOnce({
+          ok: false,
+          refusal: 'worktree-failed',
+          detail: 'Checkout outcome unproven',
+          reconciliationRequired: {
+            branch: BRANCH,
+            worktreePath: WORKTREE,
+            baseSha: SHA,
+          },
+        } as never);
+        const first = await h.spawner.start(h.request());
+        if (first.ok || !first.childSessionId)
+          throw new Error('expected an unresolved start');
+        let enteredRecovery!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          enteredRecovery = resolve;
         });
+        h.provisioner.reconcile.mockImplementationOnce(
+          (_root, _branch, _id, signal: AbortSignal) =>
+            new Promise((_resolve, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), {
+                once: true,
+              });
+              enteredRecovery();
+            }),
+        );
+        const retry = h.spawner.start(h.request());
+        await entered;
+        if (reason === 'disposal') h.spawner.dispose();
+        else jest.advanceTimersByTime(60_000);
+        await expect(retry).resolves.toMatchObject({
+          ok: false,
+          detail: expect.stringContaining(
+            reason === 'timeout' ? 'timed out' : 'shutting down',
+          ),
+        });
+        expect(h.provisioner.create).toHaveBeenCalledTimes(1);
+        expect(h.provisioner.rollback).not.toHaveBeenCalled();
+        if (reason === 'timeout') {
+          h.provisioner.reconcile.mockResolvedValueOnce({ kind: 'complete' });
+          await expect(h.spawner.start(h.request())).resolves.toMatchObject({
+            ok: true,
+            child: { childSessionId: first.childSessionId },
+          });
+        }
+      } finally {
+        h.spawner.dispose();
       }
-    } finally {
-      h.spawner.dispose();
-    }
-  });
+    },
+  );
 
   it.each([
     { kind: 'complete' },
     { kind: 'absent' },
     { kind: 'incomplete', cleaned: true, rollback: [] },
     { kind: 'incomplete', cleaned: false, rollback: [] },
-  ])('retries a previous checkout with reconciliation outcome $kind', async (outcome) => {
-    const h = makeHarness();
-    try {
-      const worktree = { branch: BRANCH, worktreePath: WORKTREE, baseSha: SHA };
-      h.provisioner.create.mockResolvedValueOnce({
-        ok: false, refusal: 'worktree-failed', detail: 'Checkout outcome unproven',
-        reconciliationRequired: worktree,
-      } as never);
-      const first = await h.spawner.start(h.request());
-      if (first.ok || !first.childSessionId) throw new Error('expected an unresolved start');
-      h.provisioner.reconcile.mockResolvedValueOnce(outcome);
-      const retry = await h.spawner.start(h.request());
-      if (outcome.kind === 'incomplete' && !outcome.cleaned) {
-        expect(retry).toMatchObject({ ok: false, childSessionId: first.childSessionId });
-        expect(h.provisioner.create).toHaveBeenCalledTimes(1);
-      } else {
-        expect(retry.ok).toBe(true);
-        if (retry.ok) {
-          if (outcome.kind === 'complete') expect(retry.child.childSessionId).toBe(first.childSessionId);
-          else expect(retry.child.childSessionId).not.toBe(first.childSessionId);
+  ])(
+    'retries a previous checkout with reconciliation outcome $kind',
+    async (outcome) => {
+      const h = makeHarness();
+      try {
+        const worktree = {
+          branch: BRANCH,
+          worktreePath: WORKTREE,
+          baseSha: SHA,
+        };
+        h.provisioner.create.mockResolvedValueOnce({
+          ok: false,
+          refusal: 'worktree-failed',
+          detail: 'Checkout outcome unproven',
+          reconciliationRequired: worktree,
+        } as never);
+        const first = await h.spawner.start(h.request());
+        if (first.ok || !first.childSessionId)
+          throw new Error('expected an unresolved start');
+        h.provisioner.reconcile.mockResolvedValueOnce(outcome);
+        const retry = await h.spawner.start(h.request());
+        if (outcome.kind === 'incomplete' && !outcome.cleaned) {
+          expect(retry).toMatchObject({
+            ok: false,
+            childSessionId: first.childSessionId,
+          });
+          expect(h.provisioner.create).toHaveBeenCalledTimes(1);
+        } else {
+          expect(retry.ok).toBe(true);
+          if (retry.ok) {
+            if (outcome.kind === 'complete')
+              expect(retry.child.childSessionId).toBe(first.childSessionId);
+            else
+              expect(retry.child.childSessionId).not.toBe(first.childSessionId);
+          }
         }
+      } finally {
+        h.spawner.dispose();
       }
-    } finally {
-      h.spawner.dispose();
-    }
-  });
+    },
+  );
   it.each([
     ['no root', () => undefined],
     [
@@ -1495,6 +2000,684 @@ describe('SessionSpawnerService.start — guards in order', () => {
 });
 
 describe('SessionSpawnerService.start — success', () => {
+  it.each(['pump', 'codex'])(
+    'checks approved sends on the real %s path',
+    async (kind) => {
+      const h = makeHarness();
+      const { childSessionId } = await h.startChild();
+      const route = { target: kind, network: 'allow', permission: 'yolo' };
+      Object.assign(h.host, { piChildRoute: () => route });
+      const request = {
+        callerSessionId: PARENT,
+        childSessionId,
+        mode: 'if-idle' as const,
+        message: 'test',
+      };
+      const send = async () => {
+        const card = await h.spawner.previewPiChild(request);
+        return AgentSpawnEnvironment.withPiCall(
+          { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+          () => h.spawner.send(request),
+        );
+      };
+      const logger = createMockLogger() as unknown as Logger;
+      let change = false;
+      const prepare = async () => {
+        await Promise.resolve();
+        if (change) route.network = 'deny';
+      };
+      if (kind === 'pump') {
+        const manager = new SessionLifecycleManager(
+          logger,
+          {} as never,
+          {} as never,
+          {} as never,
+          {
+            createUserMessage: async ({ content }: { content: string }) => {
+              await prepare();
+              return {
+                type: 'user',
+                uuid: randomUUID(),
+                message: { role: 'user', content },
+              };
+            },
+          } as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+        );
+        try {
+          const record = manager['_registry'].register(
+            childSessionId,
+            {},
+            new AbortController(),
+          );
+          h.adapter.sendMessageToSession.mockImplementation(
+            (target, message, options) =>
+              manager.sendMessage(
+                target,
+                message,
+                undefined,
+                undefined,
+                options,
+              ),
+          );
+          change = true;
+          expect(await send()).toMatchObject({ delivered: false });
+          expect(record.messageQueue).toHaveLength(0);
+          change = false;
+          expect(await send()).toMatchObject({ delivered: true });
+          expect(record.messageQueue).toHaveLength(1);
+        } finally {
+          manager.dispose();
+          h.spawner.dispose();
+        }
+        return;
+      }
+
+      const identity = {
+        threadId: childSessionId,
+        contextId: 'context',
+        processGeneration: 1,
+        providerId: 'openai-codex',
+        normalizedHome: ROOT,
+        workspaceId: ROOT,
+        profileFingerprint: 'fixture',
+      };
+      const startTurn = jest.fn(async () => ({
+        threadId: childSessionId,
+        turnId: 'turn',
+        revision: 1,
+      }));
+      const context = {
+        identity,
+        startTurn,
+        close: jest.fn(),
+        steer: jest.fn(),
+        compact: jest.fn(),
+        interrupt: jest.fn(),
+        listModels: jest.fn(),
+        updateNextTurn: jest.fn(),
+        events: async function* () {
+          yield {
+            ...identity,
+            turnId: 'turn',
+            sequence: 1,
+            type: 'terminal',
+            status: 'completed',
+          };
+        },
+      };
+      const adapter = new CodexChatAdapter(
+        {
+          logger,
+          driver: { admit: async () => ({ release: jest.fn() }) },
+          checkOptions: jest.fn(),
+          approvals: { register: jest.fn(), unregister: jest.fn() },
+          resolveBilling: async () => {
+            await prepare();
+            return { billingMode: 'subscription' };
+          },
+          profile: async () => ({
+            profile: {
+              ...identity,
+              consumer: 'chat',
+              cwd: WORKTREE,
+              model: 'fixture',
+              permissionLevel: 'yolo',
+              attachments: [],
+              mcpServers: [],
+              instructionSources: [],
+            },
+          }),
+          createScope: () => ({ container: rootContainer, dispose: jest.fn() }),
+          resolveRuntime: () => ({ open: async () => context }),
+          metadata: { save: jest.fn(), completedTurn: jest.fn() },
+          callbacks: () => ({
+            result: jest.fn(),
+            live: jest.fn(),
+            content: jest.fn(),
+            error: jest.fn(),
+          }),
+          publish: async (_id: string, stream: AsyncIterable<unknown>) => {
+            for await (const event of stream) void event;
+          },
+        } as never,
+        new SessionTurnStateRegistry(),
+      );
+      try {
+        const first = await adapter.startChatSession({ tabId: childSessionId });
+        for await (const event of first) void event;
+        startTurn.mockClear();
+        h.adapter.sendMessageToSession.mockImplementation(
+          adapter.sendMessageToSession.bind(adapter),
+        );
+        change = true;
+        expect(await send()).toMatchObject({ delivered: false });
+        expect(startTurn).not.toHaveBeenCalled();
+        expect(adapter.resolveLiveSessionId(childSessionId)).toBe(
+          childSessionId,
+        );
+        change = false;
+        expect(await send()).toMatchObject({ delivered: true });
+        expect(startTurn).toHaveBeenCalledTimes(1);
+      } finally {
+        await adapter.dispose();
+        h.spawner.dispose();
+      }
+    },
+  );
+
+  it.each(['stop', 'close', 'send'] as const)(
+    'keeps Pi %s approval across updates and rejects a new child with the same ID',
+    async (action) => {
+      const h = makeHarness();
+      if (action === 'close') registerTabCloser(h);
+      Object.assign(h.host, {
+        piChildRoute: () => ({
+          target: 'copilot',
+          network: 'allow',
+          permission: 'yolo',
+        }),
+      });
+      try {
+        const { childSessionId } = await h.startChild();
+        const query = { callerSessionId: PARENT, childSessionId };
+        const send = { ...query, message: 'next', mode: 'if-idle' as const };
+        const preview = () =>
+          h.spawner.previewPiChild(
+            action === 'send' ? send : { ...query, action },
+          );
+        const execute = (card: Awaited<ReturnType<typeof preview>>) =>
+          AgentSpawnEnvironment.withPiCall(
+            { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+            async () =>
+              action === 'send'
+                ? h.spawner.send(send)
+                : h.spawner[action](query),
+          );
+        const stale = await preview();
+        const record = h.registry.get(childSessionId);
+        if (!record) throw new Error('Missing child');
+        h.registry.remove(childSessionId);
+        const slot = h.registry.reserveSlot(1);
+        if (!slot) throw new Error('Missing reservation');
+        h.registry.add(record, slot);
+        await expect(execute(stale)).rejects.toThrow(/changed/);
+        expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+        expect(h.adapter.sendMessageToSession).not.toHaveBeenCalled();
+
+        const card = await preview();
+        h.registry.update(childSessionId, { turnsSettled: 1 });
+        await expect(execute(card)).resolves.toMatchObject(
+          action === 'send' ? { delivered: true } : { ok: true },
+        );
+      } finally {
+        h.spawner.dispose();
+      }
+    },
+  );
+
+  it('keeps a pending Pi stop valid when the child goes live', async () => {
+    const h = makeHarness();
+    try {
+      const { childSessionId } = await h.startChild();
+      const record = h.registry.get(childSessionId);
+      if (!record) throw new Error('Missing child');
+      h.registry.returnToPending(record);
+      const query = { callerSessionId: PARENT, childSessionId };
+      const card = await h.spawner.previewPiChild({ ...query, action: 'stop' });
+      const slot = h.registry.reserveSlot(1);
+      if (!slot) throw new Error('Missing reservation');
+      h.registry.add(record, slot);
+      await expect(
+        AgentSpawnEnvironment.withPiCall(
+          { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+          () => h.spawner.stop(query),
+        ),
+      ).resolves.toMatchObject({ ok: true });
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it('refuses a Pi start before checkout if approval is revoked while waiting for the repository lease', async () => {
+    const h = makeHarness();
+    const route = {
+      target: 'copilot',
+      model: 'resolved',
+      network: 'allow',
+      permission: 'yolo',
+    };
+    const check = jest.fn();
+    let releaseLease!: () => void;
+    const leaseHeld = new Promise<void>((resolve) => {
+      releaseLease = resolve;
+    });
+    let ranCheckout = false;
+    const startApprovedChild = jest.fn();
+    Object.assign(h.host, {
+      piChildRoute: () => route,
+      prepareChild: async () => route,
+      startApprovedChild,
+    });
+    (h.provisioner.create as jest.Mock).mockImplementationOnce(
+      async (
+        root: string,
+        branch: string,
+        _base?: string,
+        _signal?: AbortSignal,
+        onLeaseAcquired?: () => void,
+        _childStartId?: string,
+        guard?: () => void,
+      ) => {
+        await leaseHeld;
+        onLeaseAcquired?.();
+        try {
+          guard?.();
+        } catch (error: unknown) {
+          return {
+            ok: false as const,
+            refusal: 'worktree-failed' as const,
+            detail: error instanceof Error ? error.message : String(error),
+          };
+        }
+        ranCheckout = true;
+        return {
+          ok: true as const,
+          worktree: {
+            root,
+            branch,
+            worktreePath: resolveWorktreePath(root, branch),
+            baseSha: SHA,
+          },
+        };
+      },
+    );
+    try {
+      const card = await h.spawner.previewPiChild(h.request());
+      const startPromise = AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: PARENT,
+          chatMode: 'yolo',
+          check,
+          card,
+        },
+        () => h.spawner.start(h.request()),
+      );
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      h.parentLevel.value = 'plan';
+      check.mockImplementation(() => {
+        throw new Error('Pi approval revoked on mode change');
+      });
+      releaseLease();
+      const result = await startPromise;
+      expect(result).toMatchObject({
+        ok: false,
+        refusal: 'worktree-failed',
+      });
+      expect(ranCheckout).toBe(false);
+      expect(startApprovedChild).not.toHaveBeenCalled();
+      expect(h.registry.pendingOf([PARENT])).toHaveLength(0);
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it('clears pause and tool disposition on an accepted Pi send to a paused child and restores them on refusal', async () => {
+    const h = makeHarness({ config: { 'agentSessions.maxSuccessions': 0 } });
+    const child = await h.startChild();
+    h.markRan(child.childSessionId);
+    const sdkSessionId = h.registry.get(child.childSessionId)?.sdkSessionId;
+    expect(sdkSessionId).toBeDefined();
+    await expect(
+      h.spawner.succeed({
+        callerSessionId: child.childSessionId,
+        handoffPath: `${child.worktreePath}/HANDOFF.md`,
+        prompt: 'Continue at the next milestone',
+      }),
+    ).resolves.toMatchObject({ refusal: 'max-successions-reached' });
+    await flush();
+    expect(h.spawner.status({ callerSessionId: PARENT })).toMatchObject({
+      children: [{ childSessionId: child.childSessionId, status: 'paused' }],
+    });
+    expect(h.dispositions.lookup({ tabId: child.childSessionId })?.phase).toBe(
+      'paused',
+    );
+    expect(h.dispositions.lookup({ sdkSessionId })?.phase).toBe('paused');
+
+    const route = {
+      target: 'copilot',
+      model: child.model,
+      network: 'allow',
+      permission: 'yolo',
+    };
+    Object.assign(h.host, {
+      piChildRoute: () => route,
+    });
+    const sendReq = {
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+      mode: 'if-idle' as const,
+      message: 'resume work',
+    };
+    const idEventsBefore = jest.fn();
+    const unregisterIdEvent = h.idResolved.register(idEventsBefore);
+    try {
+      const card = await h.spawner.previewPiChild(sendReq);
+      h.adapter.sendMessageToSession.mockClear();
+      // 1) Approval check fails before resuming: child stays paused and adapter is not called.
+      const revokedCheck = jest
+        .fn()
+        .mockImplementationOnce(() => undefined)
+        .mockImplementation(() => {
+          throw new Error('Pi approval revoked');
+        });
+      await expect(
+        AgentSpawnEnvironment.withPiCall(
+          { ownerId: PARENT, chatMode: 'yolo', card, check: revokedCheck },
+          () => h.spawner.send(sendReq),
+        ),
+      ).rejects.toThrow('Pi approval revoked');
+      expect(h.adapter.sendMessageToSession).not.toHaveBeenCalled();
+      expect(h.registry.get(child.childSessionId)?.paused).toBe(true);
+      expect(
+        h.dispositions.lookup({ tabId: child.childSessionId })?.phase,
+      ).toBe('paused');
+      expect(h.dispositions.lookup({ sdkSessionId })?.phase).toBe('paused');
+
+      // 2) Send refused at dispatch (e.g. busy child): pause, tool disposition, and timers are restored.
+      const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+      h.adapter.sendMessageToSession.mockRejectedValueOnce(
+        new Error('session is busy'),
+      );
+      const refused = await AgentSpawnEnvironment.withPiCall(
+        { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+        () => h.spawner.send(sendReq),
+      );
+      expect(refused).toMatchObject({ delivered: false });
+      // 2 timers cleared when resuming + 2 newly armed timers cleared when restoring the pause,
+      // and 1 read timeout of the stored child level.
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(5);
+      clearTimeoutSpy.mockRestore();
+      expect(h.spawner.status({ callerSessionId: PARENT })).toMatchObject({
+        children: [{ childSessionId: child.childSessionId, status: 'paused' }],
+      });
+      expect(
+        h.dispositions.lookup({ tabId: child.childSessionId })?.phase,
+      ).toBe('paused');
+      expect(h.dispositions.lookup({ sdkSessionId })?.phase).toBe('paused');
+
+      // 2b) Late checkBeforeDispatch failure inside sendMessageToSession also restores pause, tool disposition, and timers.
+      const checkForDrift = jest.fn();
+      const cardForDrift = await h.spawner.previewPiChild(sendReq);
+      h.adapter.sendMessageToSession.mockImplementationOnce(
+        async (_target, _msg, options) => {
+          checkForDrift.mockImplementation(() => {
+            throw new Error('Pi approval drifted before dispatch');
+          });
+          options.checkBeforeDispatch();
+        },
+      );
+      const drifted = await AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: PARENT,
+          chatMode: 'yolo',
+          card: cardForDrift,
+          check: checkForDrift,
+        },
+        () => h.spawner.send(sendReq),
+      );
+      expect(drifted).toMatchObject({ delivered: false });
+      expect(h.spawner.status({ callerSessionId: PARENT })).toMatchObject({
+        children: [{ childSessionId: child.childSessionId, status: 'paused' }],
+      });
+      expect(
+        h.dispositions.lookup({ tabId: child.childSessionId })?.phase,
+      ).toBe('paused');
+      expect(h.dispositions.lookup({ sdkSessionId })?.phase).toBe('paused');
+
+      // 3) Accepted send: clears pause and tool disposition without a new ID event.
+      h.adapter.sendMessageToSession.mockImplementationOnce(
+        async (_target, _msg, options) => {
+          options.checkBeforeDispatch();
+        },
+      );
+      const accepted = await AgentSpawnEnvironment.withPiCall(
+        { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+        () => h.spawner.send(sendReq),
+      );
+      expect(accepted).toEqual({
+        delivered: true,
+        effect: 'started-turn',
+      });
+      expect(h.registry.get(child.childSessionId)?.paused).toBeUndefined();
+      expect(h.spawner.status({ callerSessionId: PARENT })).toMatchObject({
+        children: [
+          {
+            childSessionId: child.childSessionId,
+            status: expect.not.stringMatching(/^paused$/),
+          },
+        ],
+      });
+      expect(
+        h.dispositions.lookup({ tabId: child.childSessionId }),
+      ).toBeUndefined();
+      expect(h.dispositions.lookup({ sdkSessionId })).toBeUndefined();
+      unregisterIdEvent();
+      expect(idEventsBefore).not.toHaveBeenCalled();
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it('rechecks an idle-only Pi child send at dispatch', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    let deliver: (() => void) | undefined;
+    const effect = jest.fn();
+    const route = { target: 'copilot', network: 'allow', permission: 'yolo' };
+    Object.assign(h.host, {
+      piChildRoute: () => route,
+    });
+    h.adapter.sendMessageToSession.mockImplementationOnce(
+      (_target, _message, options) => {
+        expect(options.admission).toBe('require-idle');
+        deliver = () => {
+          options.checkBeforeDispatch();
+          effect();
+        };
+      },
+    );
+    try {
+      const request = {
+        callerSessionId: PARENT,
+        childSessionId: child.childSessionId,
+        mode: 'if-idle' as const,
+        message: 'next',
+      };
+      const card = await h.spawner.previewPiChild(request);
+      for (const mode of ['queue', 'steer'] as const) {
+        await expect(
+          h.spawner.previewPiChild({ ...request, mode }),
+        ).rejects.toThrow('if-idle');
+        await expect(
+          AgentSpawnEnvironment.withPiCall(
+            { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+            () => h.spawner.send({ ...request, mode }),
+          ),
+        ).rejects.toThrow('if-idle');
+      }
+      await AgentSpawnEnvironment.withPiCall(
+        { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+        () => h.spawner.send(request),
+      );
+      route.network = 'deny';
+      expect(deliver).toBeDefined();
+      expect(() => deliver?.()).toThrow();
+      expect(effect).not.toHaveBeenCalled();
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it('rolls back checkout and releases the only slot on a late receipt failure', async () => {
+    const h = makeHarness({ config: { 'agentSessions.maxConcurrent': 1 } });
+    const store = await import('./session-child-start.store');
+    const original = store.piChildStartReceipt;
+    const reserve = jest.spyOn(h.registry, 'reserveSlot');
+    const release = jest.spyOn(h.registry, 'release');
+    const receipt = jest
+      .spyOn(store, 'piChildStartReceipt')
+      .mockImplementationOnce(original)
+      .mockImplementationOnce(() => {
+        throw new Error('invalid receipt');
+      });
+    Object.assign(h.host, {
+      piChildRoute: () => undefined,
+      prepareChild: async () => ({
+        target: 'claude-cli',
+        model: 'resolved',
+        network: 'allow',
+        permission: 'yolo',
+      }),
+      startApprovedChild: jest.fn(),
+    });
+    try {
+      const card = await h.spawner.previewPiChild(h.request());
+      const result = await AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: PARENT,
+          chatMode: 'yolo',
+          check: jest.fn(),
+          card,
+        },
+        () => h.spawner.start(h.request()),
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        detail: expect.stringContaining('receipt'),
+      });
+      expect(h.provisioner.rollback).toHaveBeenCalledTimes(1);
+      expect(reserve).toHaveBeenCalledTimes(1);
+      const reservation = reserve.mock.results[0].value;
+      expect(reservation).toBeTruthy();
+      expect(release).toHaveBeenCalledWith(reservation);
+      expect(h.registry.pendingOf([PARENT])).toHaveLength(0);
+      const available = h.registry.reserveSlot(1);
+      expect(available).not.toBeNull();
+      if (available) h.registry.release(available);
+    } finally {
+      receipt.mockRestore();
+      h.spawner.dispose();
+    }
+  });
+
+  it.each(['target', 'model', 'permission', 'network', 'childConsent'])(
+    'rolls back late Pi child %s drift',
+    async (field) => {
+      const h = makeHarness();
+      const route = {
+        target: 'claude-cli',
+        model: 'resolved',
+        network: 'allow',
+        permission: 'yolo',
+      };
+      const launch = jest.fn();
+      Object.assign(h.host, {
+        piChildRoute: () => undefined,
+        prepareChild: async () => route,
+        startApprovedChild: async (
+          _input: unknown,
+          check: (actual: typeof route) => void,
+        ) => {
+          check({ ...route, [field]: 'changed' });
+          launch();
+        },
+      });
+      try {
+        const card = await h.spawner.previewPiChild(h.request());
+        expect(h.host.startChildSession).not.toHaveBeenCalled();
+        const result = await AgentSpawnEnvironment.withPiCall(
+          {
+            ownerId: PARENT,
+            chatMode: 'yolo',
+            check: jest.fn(),
+            card,
+          },
+          () => h.spawner.start(h.request()),
+        );
+        expect(result).toMatchObject({
+          ok: false,
+          refusal: 'session-start-failed',
+        });
+        expect(h.provisioner.rollback).toHaveBeenCalledTimes(1);
+        expect(launch).not.toHaveBeenCalled();
+      } finally {
+        h.spawner.dispose();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    'rechecks a queued Pi start after dispatch returns (drift %s)',
+    async (drift) => {
+      const h = makeHarness({ config: { 'agentSessions.maxConcurrent': 1 } });
+      const occupying = await h.startChild({ branch: 'feat/occupying' });
+      const route = {
+        target: 'copilot',
+        model: 'resolved',
+        network: 'allow',
+        permission: 'yolo',
+      };
+      const launch = jest.fn();
+      Object.assign(h.host, {
+        piChildRoute: () => route,
+        prepareChild: async () => route,
+        startApprovedChild: async (
+          _input: unknown,
+          check: (actual: typeof route) => void,
+        ) => {
+          check(route);
+          launch();
+          return { started: true, uiAnnounced: true };
+        },
+      });
+      try {
+        const card = await h.spawner.previewPiChild(h.request());
+        expect(card).toMatchObject({
+          target: route.target,
+          folder: WORKTREE,
+          options: { model: route.model },
+        });
+        const result = await AgentSpawnEnvironment.withPiCall(
+          {
+            ownerId: PARENT,
+            chatMode: 'yolo',
+            check: jest.fn(),
+            card,
+          },
+          () => h.spawner.start(h.request()),
+        );
+        expect(result).toMatchObject({
+          ok: true,
+          child: { startup: { kind: 'queued' } },
+        });
+        expect(AgentSpawnEnvironment.piCall).toBeUndefined();
+        expect(launch).not.toHaveBeenCalled();
+        if (drift) route.target = 'another adapter';
+        h.registry.markEnded(occupying.childSessionId, 'ended', 'done');
+        for (let microtask = 0; microtask < 100; microtask++)
+          await Promise.resolve();
+        expect(launch).toHaveBeenCalledTimes(drift ? 0 : 1);
+        expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
+      } finally {
+        h.spawner.dispose();
+      }
+    },
+  );
   it('uses the routed model and effort and stores their sources on the snapshot', async () => {
     const h = makeHarness();
     const router = {
@@ -1776,6 +2959,8 @@ describe('SessionSpawnerService.start — success', () => {
         'agentSessions.permissionDenyWindowMs': 30_000,
       },
     });
+    // A limit exists only below yolo; a yolo parent gives an unlimited child.
+    h.parentLevel.value = 'ask';
 
     const child = await h.startChild({
       taskFolder: '.ptah/specs/TASK_2026_001',
@@ -1818,6 +3003,7 @@ describe('SessionSpawnerService.start — success', () => {
       ownerLabel: 'child session parser fix',
       parentRoutingId: PARENT,
       childLabel: `parser fix (${BRANCH})`,
+      limitedByChild: true,
     });
     expect(h.registrar.retainRoot).toHaveBeenCalledWith(WORKTREE);
 
@@ -1830,6 +3016,7 @@ describe('SessionSpawnerService.start — success', () => {
       model: 'claude-x',
     });
     expect(input.prompt).toMatch(/^<ptah-session-contract>/);
+    expect(input.prompt).toContain('For initial and later parent fixes');
     expect(input.prompt).toMatch(/Fix the parser$/);
     expect(input.descriptor).toEqual({
       tabId: child.childSessionId,
@@ -1872,9 +3059,13 @@ describe('SessionSpawnerService.start — success', () => {
     const h = makeHarness();
     try {
       let finishRetain!: (retention: { registered: boolean }) => void;
-      const retention = new Promise<{ registered: boolean }>(resolve => { finishRetain = resolve; });
+      const retention = new Promise<{ registered: boolean }>((resolve) => {
+        finishRetain = resolve;
+      });
       let enteredRetain!: () => void;
-      const entered = new Promise<void>(resolve => { enteredRetain = resolve; });
+      const entered = new Promise<void>((resolve) => {
+        enteredRetain = resolve;
+      });
       h.registrar.retainRoot.mockImplementationOnce(() => {
         enteredRetain();
         return retention;
@@ -1883,10 +3074,17 @@ describe('SessionSpawnerService.start — success', () => {
       await entered;
       const [child] = h.registry.live();
       if (!child) throw new Error('expected a child in provider setup');
-      await expect(h.spawner.stop({ callerSessionId: PARENT, childSessionId: child.childSessionId }))
-        .resolves.toMatchObject({ ok: true, child: { status: 'stopped' } });
+      await expect(
+        h.spawner.stop({
+          callerSessionId: PARENT,
+          childSessionId: child.childSessionId,
+        }),
+      ).resolves.toMatchObject({ ok: true, child: { status: 'stopped' } });
       finishRetain({ registered: true });
-      await expect(starting).resolves.toMatchObject({ ok: false, refusal: 'session-start-failed' });
+      await expect(starting).resolves.toMatchObject({
+        ok: false,
+        refusal: 'session-start-failed',
+      });
       expect(h.host.startChildSession).not.toHaveBeenCalled();
       expect(h.registrar.releaseRoot).toHaveBeenCalledTimes(1);
       expect(h.registrar.releaseRoot).toHaveBeenCalledWith(WORKTREE);
@@ -1898,25 +3096,47 @@ describe('SessionSpawnerService.start — success', () => {
   it('keeps failed provider rollback retryable under the checkout owner', async () => {
     const h = makeHarness();
     try {
-      h.provisioner.create.mockImplementationOnce(async (_root, _branch, _base, _signal, onLeaseAcquired, childStartId) => {
-        onLeaseAcquired?.();
-        return {
-          ok: true,
-          worktree: {
-            root: ROOT, branch: BRANCH, worktreePath: WORKTREE, baseSha: SHA,
-            childStartId,
-          },
-        };
-      });
-      h.host.startChildSession.mockRejectedValueOnce(new Error('provider setup failed'));
-      h.provisioner.rollback.mockResolvedValueOnce([{ step: 'remove-worktree', ok: false }]);
+      h.provisioner.create.mockImplementationOnce(
+        async (
+          _root,
+          _branch,
+          _base,
+          _signal,
+          onLeaseAcquired,
+          childStartId,
+        ) => {
+          onLeaseAcquired?.();
+          return {
+            ok: true,
+            worktree: {
+              root: ROOT,
+              branch: BRANCH,
+              worktreePath: WORKTREE,
+              baseSha: SHA,
+              childStartId,
+            },
+          };
+        },
+      );
+      h.host.startChildSession.mockRejectedValueOnce(
+        new Error('provider setup failed'),
+      );
+      h.provisioner.rollback.mockResolvedValueOnce([
+        { step: 'remove-worktree', ok: false },
+      ]);
       const first = await h.spawner.start(h.request());
-      if (first.ok || !first.childSessionId) throw new Error('expected a failed start');
-      expect(first.reconciliationRequired).toEqual({ branch: BRANCH, worktreePath: WORKTREE, baseSha: SHA });
+      if (first.ok || !first.childSessionId)
+        throw new Error('expected a failed start');
+      expect(first.reconciliationRequired).toEqual({
+        branch: BRANCH,
+        worktreePath: WORKTREE,
+        baseSha: SHA,
+      });
       expect(h.provisioner.commitCheckout).not.toHaveBeenCalled();
       h.provisioner.reconcile.mockResolvedValueOnce({ kind: 'complete' });
       await expect(h.spawner.start(h.request())).resolves.toMatchObject({
-        ok: true, child: { childSessionId: first.childSessionId },
+        ok: true,
+        child: { childSessionId: first.childSessionId },
       });
     } finally {
       h.spawner.dispose();
@@ -1938,6 +3158,8 @@ describe('SessionSpawnerService.start — host failure rollback', () => {
     ],
   ])('rolls back in reverse when the host %s', async (_label, impl) => {
     const h = makeHarness({ config: { 'agentSessions.maxConcurrent': 1 } });
+    // A yolo parent gives a child with no policy; the policy step needs a limit.
+    h.parentLevel.value = 'ask';
     h.host.startChildSession.mockImplementationOnce(impl as never);
 
     const result = await h.spawner.start(h.request());
@@ -1961,7 +3183,10 @@ describe('SessionSpawnerService.start — host failure rollback', () => {
       h.registrar.retainRoot.mock.calls[0][0],
     );
     expect(h.policies.get(tabId)).toBeUndefined();
-    expect(h.registry.get(tabId)).toMatchObject({ terminalStatus: 'failed', endReason: 'sdk down' });
+    expect(h.registry.get(tabId)).toMatchObject({
+      terminalStatus: 'failed',
+      endReason: 'sdk down',
+    });
     expect(h.provisioner.rollback).toHaveBeenCalledWith(
       expect.objectContaining({ worktreePath: WORKTREE, branch: BRANCH }),
     );
@@ -2046,6 +3271,176 @@ describe('SessionSpawnerService — settle and completion push', () => {
     });
   });
 
+  it('signals only the last turn when queued input drains', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    h.turnEnded(childSessionId, { timestamp: 7, turnRevision: 7 });
+    await flush();
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+
+    h.adapter.queuedInputCount.mockReturnValue(0);
+    h.turnEnded(childSessionId, { timestamp: 8, turnRevision: 8 });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+  });
+
+  it('signals both revisions when the queue stays empty', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.adapter.queuedInputCount.mockReturnValue(0);
+    h.turnEnded(childSessionId, { timestamp: 7, turnRevision: 7 });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    h.turnEnded(childSessionId, { timestamp: 8, turnRevision: 8 });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(2);
+  });
+
+  it('settles a queued turn after 30 seconds without another turn end', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    h.turnEnded(childSessionId);
+    await jest.advanceTimersByTimeAsync(29_999);
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits through generation and signals only the drained turn', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    h.turnEnded(childSessionId, { turnRevision: 1 });
+    h.phases.set(childSessionId, 'generating');
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+
+    h.phases.set(childSessionId, 'idle');
+    h.adapter.queuedInputCount.mockReturnValue(0);
+    h.turnEnded(childSessionId, { turnRevision: 2 });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['generation', 'a live lane', 'a background task'])(
+    'rechecks %s at the deadline and settles once after it clears',
+    async (busy) => {
+      const h = makeHarness();
+      const { childSessionId } = await h.startChild();
+      h.adapter.queuedInputCount.mockReturnValue(1);
+      h.turnEnded(childSessionId);
+      if (busy === 'generation') h.phases.set(childSessionId, 'generating');
+      if (busy === 'a live lane') {
+        h.lanes.push({
+          agentId: 'lane',
+          parentSessionId: childSessionId,
+          status: 'running',
+        } as AgentProcessInfo);
+      }
+      if (busy === 'a background task') {
+        h.liveBackgroundTasks.set(childSessionId, [{ taskId: 'task' }]);
+      }
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+
+      h.phases.set(childSessionId, 'idle');
+      h.lanes.length = 0;
+      h.liveBackgroundTasks.delete(childSessionId);
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('reads live background tasks, not the turn-end snapshot, at the queued-input deadline', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    // The turn ends with an empty background-task snapshot, so the fallback arms.
+    h.turnEnded(childSessionId, { backgroundTasks: [] });
+    // A later `background_tasks_changed` updates live turn state only; no new
+    // turn-ended event refreshes the snapshot the fallback holds.
+    h.liveBackgroundTasks.set(childSessionId, [{ taskId: 'late-task' }]);
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+
+    h.liveBackgroundTasks.set(childSessionId, []);
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles the latest queued turn at the first 30 second deadline', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    for (const turnRevision of [1, 2, 3]) {
+      if (turnRevision > 1) await jest.advanceTimersByTimeAsync(10_000);
+      h.turnEnded(childSessionId, {
+        turnRevision,
+        lastAssistantMessage: 'turn ' + turnRevision,
+      });
+    }
+    await jest.advanceTimersByTimeAsync(9_999);
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    expect(h.notifier.signalSessionChild.mock.calls[0][0]).toMatchObject({
+      lastRecap: 'turn 3',
+    });
+  });
+
+  it('keeps the deferred settle after a still-active refusal', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    h.turnEnded(childSessionId);
+    h.lifecycle.find.mockReturnValue(undefined);
+    h.phases.set(childSessionId, 'idle');
+    h.adapter.interruptSession.mockImplementation(async () => undefined);
+    h.adapter.endSession.mockImplementation(() => undefined);
+    await expect(
+      h.spawner.stop({ callerSessionId: PARENT, childSessionId }),
+    ).resolves.toMatchObject({ ok: false, reason: 'still-active' });
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the current stop state from a previously signalled subject', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.turnEnded(childSessionId);
+    await flush();
+    const subject = h.notifier.signalSessionChild.mock
+      .calls[0][0] as SessionChildCompletionSubject;
+    expect(subject.endState?.()).toBeUndefined();
+    await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+    expect(subject.endState?.()).toEqual({
+      status: 'stopped',
+      endedAt: h.registry.get(childSessionId)?.endedAt,
+      reason: 'stopped-by-parent',
+    });
+  });
+
+  it('cancels the deferred settle when the child stops', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    h.turnEnded(childSessionId);
+    await flush();
+    await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+  });
+
   it('does not push while a CLI lane the child spawned is running', async () => {
     const h = makeHarness();
     const child = await h.startChild();
@@ -2105,15 +3500,16 @@ describe('SessionSpawnerService — settle and completion push', () => {
     const h = makeHarness();
     const child = await h.startChild();
     h.notifier.signalSessionChild.mockImplementationOnce(
-      async (subject: unknown, settle: { turn: number }) => ({
-        delivered: true,
-        parentSessionId: PARENT,
-        envelope: buildSessionChildCompletionEnvelope(
-          subject as SessionChildCompletionSubject,
-          settle as SessionChildSettle,
-          [],
-        ),
-      }) as SessionChildCompletionDelivery,
+      async (subject: unknown, settle: { turn: number }) =>
+        ({
+          delivered: true,
+          parentSessionId: PARENT,
+          envelope: buildSessionChildCompletionEnvelope(
+            subject as SessionChildCompletionSubject,
+            settle as SessionChildSettle,
+            [],
+          ),
+        }) as SessionChildCompletionDelivery,
     );
     h.adapterEvents.emitTurnFailed({
       sessionId: child.childSessionId,
@@ -2131,9 +3527,12 @@ describe('SessionSpawnerService — settle and completion push', () => {
       status: 'failed',
       cause: 'max-turns',
     });
-    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
-      { turn: 1, verdict: 'failed', delivered: true, cause: 'max-turns' },
-    );
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject({
+      turn: 1,
+      verdict: 'failed',
+      delivered: true,
+      cause: 'max-turns',
+    });
   });
 
   it('settles a turn once when the hook and the result subtype both end it', async () => {
@@ -2187,9 +3586,10 @@ describe('SessionSpawnerService — settle and completion push', () => {
     });
     await flush();
     expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
-    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
-      { turn: 1, cause: 'max-turns' },
-    );
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject({
+      turn: 1,
+      cause: 'max-turns',
+    });
   });
 
   it('corrects an already-settled StopFailure cause once the max_turns result arrives', async () => {
@@ -2208,9 +3608,9 @@ describe('SessionSpawnerService — settle and completion push', () => {
     });
     await flush();
     expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
-    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
-      { cause: 'provider-error' },
-    );
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject({
+      cause: 'provider-error',
+    });
 
     // The result arrives moments later, carrying the same turn's revision
     // and the SDK's actual `error_max_turns` subtype.
@@ -2229,9 +3629,10 @@ describe('SessionSpawnerService — settle and completion push', () => {
     // Same status ('failed'): the cause is corrected in place, with no
     // second notification to the parent.
     expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
-    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
-      { turn: 1, cause: 'max-turns' },
-    );
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject({
+      turn: 1,
+      cause: 'max-turns',
+    });
   });
 
   it('settles a turn deferred by a Stop with background tasks once the max_turns result arrives', async () => {
@@ -2258,9 +3659,47 @@ describe('SessionSpawnerService — settle and completion push', () => {
     });
     await flush();
     expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
-    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
-      { turn: 1, cause: 'max-turns' },
-    );
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject({
+      turn: 1,
+      cause: 'max-turns',
+    });
+  });
+
+  it('keeps a deferred settle when a stale duplicate turn-failed event arrives', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.turnEnded(childSessionId, { timestamp: 5, turnRevision: 1 });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    h.turnEnded(childSessionId, {
+      timestamp: 6,
+      turnRevision: 2,
+      lastAssistantMessage: 'turn 2',
+    });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+
+    // A duplicate, no-revision turn-failed event for the already-settled
+    // turn 1 must not wipe the unrelated deferred settle for turn 2.
+    h.adapterEvents.emitTurnFailed({
+      sessionId: childSessionId,
+      cwd: WORKTREE,
+      lastAssistantMessage: null,
+      error: 'unknown' as never,
+      errorDetails: null,
+      terminalReason: null,
+      timestamp: 5,
+    });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(2);
+    expect(h.notifier.signalSessionChild.mock.calls[1][0]).toMatchObject({
+      lastRecap: 'turn 2',
+    });
   });
 
   describe('Stop/result turn correlation (TASK_2026_2378 D9/D10)', () => {
@@ -2312,9 +3751,9 @@ describe('SessionSpawnerService — settle and completion push', () => {
         turn: 1,
         status: 'completed',
       });
-      expect(
-        h.notifier.signalSessionChild.mock.calls[0][1],
-      ).not.toHaveProperty('correction');
+      expect(h.notifier.signalSessionChild.mock.calls[0][1]).not.toHaveProperty(
+        'correction',
+      );
       expect(h.notifier.signalSessionChild.mock.calls[1][1]).toMatchObject({
         turn: 1,
         status: 'failed',
@@ -2417,7 +3856,9 @@ describe('SessionSpawnerService — settle and completion push', () => {
         cause: 'max-turns',
         correction: true,
       });
-      expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject({
+      expect(
+        h.registry.get(child.childSessionId)?.lastCompletion,
+      ).toMatchObject({
         turn: 1,
         verdict: 'failed',
         cause: 'max-turns',
@@ -2442,14 +3883,16 @@ describe('SessionSpawnerService — settle and completion push', () => {
           parentSessionId: PARENT,
           envelope: envelope(settle.turn, settle.cause),
         });
-      h.notifier.signalSessionChild.mockImplementation(async (subject, settle) => {
-        calls += 1;
-        if (calls === 1) await firstGate;
-        return defaultImpl(
-          subject,
-          settle as { turn: number; cause?: SessionEndCause },
-        );
-      });
+      h.notifier.signalSessionChild.mockImplementation(
+        async (subject, settle) => {
+          calls += 1;
+          if (calls === 1) await firstGate;
+          return defaultImpl(
+            subject,
+            settle as { turn: number; cause?: SessionEndCause },
+          );
+        },
+      );
 
       // Turn 1 fails via hook (provider-error); its delivery is suspended.
       h.adapterEvents.emitTurnFailed({
@@ -2475,9 +3918,9 @@ describe('SessionSpawnerService — settle and completion push', () => {
       h.turnEnded(child.childSessionId, { timestamp: 2, turnRevision: 2 });
       await flush();
       await flush();
-      expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
-        { turn: 2 },
-      );
+      expect(
+        h.registry.get(child.childSessionId)?.lastCompletion,
+      ).toMatchObject({ turn: 2 });
 
       // Turn 1's suspended delivery finally resolves. The monotonic guard
       // in `recordDelivery` must drop it rather than clobber turn 2's
@@ -2486,19 +3929,16 @@ describe('SessionSpawnerService — settle and completion push', () => {
       await flush();
       await flush();
 
-      expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
-        { turn: 2 },
-      );
+      expect(
+        h.registry.get(child.childSessionId)?.lastCompletion,
+      ).toMatchObject({ turn: 2 });
     });
 
     it('[review-codex-3.md finding 4] a held completion correction updates the rendered text, not just the cause field', async () => {
       const h = makeHarness();
       const child = await h.startChild();
       h.notifier.signalSessionChild.mockImplementation(
-        async (
-          subject: unknown,
-          settle: { turn: number },
-        ) =>
+        async (subject: unknown, settle: { turn: number }) =>
           ({
             delivered: false,
             reason: 'parent-session-not-active',
@@ -2545,7 +3985,10 @@ describe('SessionSpawnerService — settle and completion push', () => {
       const gates: Array<() => void> = [];
       let calls = 0;
       h.notifier.signalSessionChild.mockImplementation(
-        async (subject: unknown, settle: { turn: number; cause?: SessionEndCause }) => {
+        async (
+          subject: unknown,
+          settle: { turn: number; cause?: SessionEndCause },
+        ) => {
           const index = calls;
           calls += 1;
           await new Promise<void>((resolve) => {
@@ -2601,9 +4044,9 @@ describe('SessionSpawnerService — settle and completion push', () => {
       await flush();
       await flush();
 
-      expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
-        { turn: 1, cause: 'max-turns' },
-      );
+      expect(
+        h.registry.get(child.childSessionId)?.lastCompletion,
+      ).toMatchObject({ turn: 1, cause: 'max-turns' });
 
       gates[1]();
       gates[2]();
@@ -2800,9 +4243,11 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
     expect(h.notifier.signalSessionChild.mock.calls[0][1]).toMatchObject({
       cause: 'max-turns',
     });
-    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
-      { turn: 1, delivered: false, cause: 'max-turns' },
-    );
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject({
+      turn: 1,
+      delivered: false,
+      cause: 'max-turns',
+    });
 
     expect(h.spawner.takeHeldCompletions(PARENT)).toEqual([held]);
     expect(h.registry.get(child.childSessionId)?.lastCompletion).toEqual({
@@ -2811,6 +4256,98 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
       delivered: true,
       cause: 'max-turns',
     });
+  });
+
+  it('marks a held completion stale when the child has since stopped', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    h.notifier.signalSessionChild.mockImplementationOnce(
+      async (subject: unknown, settle: { turn: number }) =>
+        ({
+          delivered: false,
+          reason: 'parent-session-not-active',
+          envelope: buildSessionChildCompletionEnvelope(
+            subject as SessionChildCompletionSubject,
+            settle as SessionChildSettle,
+            [],
+          ),
+        }) as SessionChildCompletionDelivery,
+    );
+    h.turnEnded(child.childSessionId, { timestamp: 5 });
+    await flush();
+    expect(h.registry.get(child.childSessionId)?.heldCompletion).toBeDefined();
+
+    await h.spawner.stop({
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+    });
+
+    const [held] = h.spawner.takeHeldCompletions(PARENT);
+    expect(held.text).toContain(
+      'This signal is from before the child session was stopped at',
+    );
+    expect(held.text).toContain('Stop reason:');
+    expect(held.completion?.parentSignal).toContain(
+      'This signal is from before the child session was stopped at',
+    );
+  });
+
+  it('inserts the stale note literally when the stop reason contains a $ replacement token', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    h.notifier.signalSessionChild.mockImplementationOnce(
+      async (subject: unknown, settle: { turn: number }) =>
+        ({
+          delivered: false,
+          reason: 'parent-session-not-active',
+          envelope: buildSessionChildCompletionEnvelope(
+            subject as SessionChildCompletionSubject,
+            settle as SessionChildSettle,
+            [],
+          ),
+        }) as SessionChildCompletionDelivery,
+    );
+    h.turnEnded(child.childSessionId, { timestamp: 5 });
+    await flush();
+
+    h.lifecycle.find.mockReturnValue(undefined);
+    h.phases.set(child.childSessionId, 'idle');
+    h.adapter.interruptSession.mockRejectedValueOnce(
+      new Error("boom $& $' $1 $$ here"),
+    );
+    await h.spawner.stop({
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+    });
+
+    const [held] = h.spawner.takeHeldCompletions(PARENT);
+    expect(held.text).toContain("boom $& $' $1 $$ here");
+    expect(held.text).toContain(
+      'This signal is from before the child session was stopped at',
+    );
+    expect(held.completion?.parentSignal).toContain("boom $& $' $1 $$ here");
+  });
+
+  it('does not mark a held completion stale while the child is still live', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    h.notifier.signalSessionChild.mockImplementationOnce(
+      async (subject: unknown, settle: { turn: number }) =>
+        ({
+          delivered: false,
+          reason: 'parent-session-not-active',
+          envelope: buildSessionChildCompletionEnvelope(
+            subject as SessionChildCompletionSubject,
+            settle as SessionChildSettle,
+            [],
+          ),
+        }) as SessionChildCompletionDelivery,
+    );
+    h.turnEnded(child.childSessionId, { timestamp: 5 });
+    await flush();
+
+    const [held] = h.spawner.takeHeldCompletions(PARENT);
+    expect(held.text).not.toContain('before the child session was stopped');
   });
 
   it('lets a parent resumed under a new tab id own, read and collect from its children', async () => {
@@ -3090,6 +4627,7 @@ describe('SessionSpawnerService.send', () => {
         mode: 'queue',
       }),
     ).resolves.toEqual({ delivered: true, effect: 'held-until-turn-end' });
+    expect(h.adapter.sendMessageToSession.mock.calls[0][1]).toBe('m');
   });
 
   it('if-idle passes require-idle and maps SessionAdmissionRefusedError(busy)', async () => {
@@ -3115,12 +4653,14 @@ describe('SessionSpawnerService.send', () => {
     const { h, child } = await started();
     h.phases.set(child.childSessionId, 'generating');
 
-    await expect(h.spawner.send({
-      callerSessionId: PARENT,
-      childSessionId: child.childSessionId,
-      message: 'redirect',
-      mode: 'steer',
-    })).resolves.toEqual({ delivered: true, effect: 'held-until-turn-end' });
+    await expect(
+      h.spawner.send({
+        callerSessionId: PARENT,
+        childSessionId: child.childSessionId,
+        message: 'redirect',
+        mode: 'steer',
+      }),
+    ).resolves.toEqual({ delivered: true, effect: 'held-until-turn-end' });
     expect(h.adapter.interruptCurrentTurn).not.toHaveBeenCalled();
     expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
     expect(h.adapter.sendMessageToSession.mock.calls[0][2]).toMatchObject({
@@ -3162,37 +4702,51 @@ describe('SessionSpawnerService.send', () => {
 });
 
 describe('SessionSpawnerService.stop', () => {
-  it.each([false, true])('waits for native work and rechecks ownership (replacement: %s)', async (replace) => {
-    const h = makeHarness();
-    const child = await h.startChild();
-    const id = child.childSessionId;
-    const record = {
-      tabId: id,
-      token: 'query-token',
-      nativeTurnActive: true,
-      abortController: new AbortController(),
-      query: {},
-      activityHold: { readLiveWork: h.readLiveWork },
-    };
-    h.queryRecords.set(id, record);
-    const pending = h.spawner.stop({ callerSessionId: PARENT, childSessionId: id });
-    expect(h.lifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
-    expect(h.adapter.interruptCurrentTurn).not.toHaveBeenCalled();
-
-    if (replace) h.queryRecords.set(id, { ...record, token: 'replacement' });
-    record.nativeTurnActive = false;
-    // A boundary releases whenRootQuiet's waiter without retiring this record.
-    record.abortController.signal.dispatchEvent(new Event('abort'));
-
-    if (replace) {
-      await expect(pending).resolves.toMatchObject({ ok: false, reason: 'still-active' });
+  it.each([false, true])(
+    'waits for native work and rechecks ownership (replacement: %s)',
+    async (replace) => {
+      const h = makeHarness();
+      const child = await h.startChild();
+      const id = child.childSessionId;
+      const record = {
+        tabId: id,
+        token: 'query-token',
+        nativeTurnActive: true,
+        abortController: new AbortController(),
+        query: {},
+        activityHold: { readLiveWork: h.readLiveWork },
+      };
+      h.queryRecords.set(id, record);
+      const pending = h.spawner.stop({
+        callerSessionId: PARENT,
+        childSessionId: id,
+      });
       expect(h.lifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
-    } else {
-      await expect(pending).resolves.toMatchObject({ ok: true });
-      expect(h.lifecycle.endSessionIfTokenMatches).toHaveBeenCalledWith(id, 'query-token', 'parent-stop', true);
-    }
-    expect(h.adapter.interruptCurrentTurn).not.toHaveBeenCalled();
-  });
+      expect(h.adapter.interruptCurrentTurn).not.toHaveBeenCalled();
+
+      if (replace) h.queryRecords.set(id, { ...record, token: 'replacement' });
+      record.nativeTurnActive = false;
+      // A boundary releases whenRootQuiet's waiter without retiring this record.
+      record.abortController.signal.dispatchEvent(new Event('abort'));
+
+      if (replace) {
+        await expect(pending).resolves.toMatchObject({
+          ok: false,
+          reason: 'still-active',
+        });
+        expect(h.lifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
+      } else {
+        await expect(pending).resolves.toMatchObject({ ok: true });
+        expect(h.lifecycle.endSessionIfTokenMatches).toHaveBeenCalledWith(
+          id,
+          'query-token',
+          'parent-stop',
+          true,
+        );
+      }
+      expect(h.adapter.interruptCurrentTurn).not.toHaveBeenCalled();
+    },
+  );
 
   it('interrupts, ends as stopped, releases policy and MCP root, keeps the worktree, no push', async () => {
     const h = makeHarness();
@@ -3262,6 +4816,9 @@ describe('SessionSpawnerService.stop', () => {
       prompt: 'step 2',
     });
     if (!s1.ok) throw new Error('expected s1');
+    expect(h.host.startChildSession.mock.calls[1][0].prompt).toContain(
+      'For initial and later parent fixes',
+    );
     const childB = s1.successor;
     const s2 = await h.spawner.succeed({
       callerSessionId: childB.childSessionId,
@@ -3327,6 +4884,101 @@ describe('SessionSpawnerService.stop', () => {
         status: 'stopped',
       },
     });
+  });
+
+  it('stops only live child lanes across both ids even if one stop rejects', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.idResolved.notifyAll({
+      tabId: childSessionId,
+      realSessionId: CHILD_SDK,
+      timestamp: 1,
+    });
+    h.lanes.push(
+      {
+        agentId: 'tab',
+        parentSessionId: childSessionId,
+        status: 'running',
+      } as AgentProcessInfo,
+      {
+        agentId: 'sdk',
+        parentSessionId: CHILD_SDK,
+        status: 'starting',
+      } as AgentProcessInfo,
+      {
+        agentId: 'other',
+        parentSessionId: PARENT,
+        status: 'running',
+      } as AgentProcessInfo,
+      {
+        agentId: 'done',
+        parentSessionId: childSessionId,
+        status: 'completed',
+      } as AgentProcessInfo,
+    );
+    h.agents.stop.mockRejectedValueOnce(new Error('lane stop failed'));
+
+    await expect(
+      h.spawner.stop({ callerSessionId: PARENT, childSessionId }),
+    ).resolves.toMatchObject({ ok: true, child: { status: 'stopped' } });
+    expect(h.registry.get(childSessionId)?.terminalStatus).toBe('stopped');
+    expect(h.agents.stop).toHaveBeenCalledTimes(2);
+    expect(h.agents.stop).toHaveBeenCalledWith('tab');
+    expect(h.agents.stop).toHaveBeenCalledWith('sdk');
+  });
+
+  it('releases the budget before waiting up to 10 seconds for lane stops', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.lanes.push({
+      agentId: 'pending',
+      parentSessionId: childSessionId,
+      status: 'running',
+    } as AgentProcessInfo);
+    h.agents.stop.mockImplementationOnce(
+      () =>
+        new Promise<never>(() => {
+          // Simulate a lane that never acknowledges the stop.
+        }),
+    );
+    const result = h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(h.agents.stop).toHaveBeenCalledWith('pending');
+    expect(h.sessionBudget.release).toHaveBeenCalledWith(childSessionId);
+    await jest.advanceTimersByTimeAsync(10_000);
+    await expect(result).resolves.toMatchObject({ ok: true });
+  });
+
+  it('ends the child even when listing tracked lanes throws', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.agents.listTrackedAgents.mockImplementationOnce(() => {
+      throw new Error('listing failed');
+    });
+    await expect(
+      h.spawner.stop({ callerSessionId: PARENT, childSessionId }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(h.registry.get(childSessionId)?.terminalStatus).toBe('stopped');
+    expect(h.sessionBudget.release).toHaveBeenCalledWith(childSessionId);
+  });
+
+  it('retries live lanes on a second stop of a stopped child', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.lanes.push({
+      agentId: 'live',
+      parentSessionId: childSessionId,
+      status: 'running',
+    } as AgentProcessInfo);
+    const request = { callerSessionId: PARENT, childSessionId };
+    await h.spawner.stop(request);
+    expect(h.agents.stop).toHaveBeenCalledTimes(1);
+    await expect(h.spawner.stop(request)).resolves.toMatchObject({
+      ok: true,
+      alreadyEnded: true,
+    });
+    expect(h.agents.stop).toHaveBeenCalledTimes(2);
+    expect(h.agents.stop).toHaveBeenLastCalledWith('live');
   });
 
   it('reports alreadyEnded false for a live stop and true for a terminal child without a successor (Defect B)', async () => {
@@ -3507,6 +5159,91 @@ describe('SessionSpawnerService.stop - hard stop verification (D13)', () => {
   });
 });
 describe('SessionSpawnerService — child session end grace', () => {
+  async function startApprovedChild() {
+    const h = makeHarness({ config: { 'agentSessions.maxSuccessions': 1 } });
+    const route = {
+      target: 'copilot',
+      model: 'resolved',
+      network: 'allow',
+      permission: 'yolo',
+    };
+    const launch = jest.fn(
+      async (_input: unknown, check: (actual: typeof route) => void) => {
+        check(route);
+        return { started: true, uiAnnounced: true };
+      },
+    );
+    Object.assign(h.host, {
+      prepareChild: async () => route,
+      piChildRoute: () => route,
+      startApprovedChild: launch,
+    });
+    const card = await h.spawner.previewPiChild(h.request());
+    const child = await AgentSpawnEnvironment.withPiCall(
+      { ownerId: PARENT, chatMode: 'yolo', check: jest.fn(), card },
+      () => h.startChild(),
+    );
+    expect(launch).toHaveBeenCalledTimes(1);
+    return { h, id: child.childSessionId, route, launch };
+  }
+
+  it('requires new approval before succeeding an active Pi child after provider drift', async () => {
+    const { h, id, route, launch } = await startApprovedChild();
+    try {
+      h.markRan(id);
+      h.phases.set(id, 'generating');
+      route.target = 'claude-cli';
+      h.active.delete(id);
+      h.sessionEnd.notifyAll({
+        sessionId: id,
+        workspaceRoot: WORKTREE,
+        cause: 'unknown',
+      });
+      jest.advanceTimersByTime(SESSION_CHILD_GRACE_MS);
+      await flush();
+      expect(h.host.startChildSession).not.toHaveBeenCalled();
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(h.registry.get(id)).toMatchObject({
+        terminalStatus: 'ended',
+        endReason: expect.stringContaining('requires new approval'),
+      });
+      expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it.each([true, false])(
+    'refuses watchdog replay for a Pi child with SDK id bound = %s',
+    async (bound) => {
+      const { h, id, launch } = await startApprovedChild();
+      try {
+        const sdkId = randomUUID();
+        if (bound)
+          h.idResolved.notifyAll({
+            tabId: id,
+            realSessionId: sdkId,
+            timestamp: 1,
+          });
+        h.active.delete(id);
+        h.sessionEnd.notifyAll({
+          sessionId: bound ? sdkId : id,
+          workspaceRoot: WORKTREE,
+          cause: 'provider-no-response',
+          zeroOutwardEvents: true,
+        });
+        jest.advanceTimersByTime(SESSION_CHILD_GRACE_MS);
+        await flush();
+        expect(h.host.recoverAfterWatchdogStop).not.toHaveBeenCalled();
+        expect(h.host.startChildSession).not.toHaveBeenCalled();
+        expect(launch).toHaveBeenCalledTimes(1);
+        expect(h.registry.get(id)?.terminalStatus).toBe('failed');
+      } finally {
+        h.spawner.dispose();
+      }
+    },
+  );
+
   it.each(['user-stop', 'stream-exit', 'no-activity-timeout'] as const)(
     'signals one failed completion when a generating child ends with %s',
     async (cause) => {
@@ -3778,11 +5515,13 @@ describe('SessionSpawnerService — runtime cap', () => {
     const child = await h.startChild();
     h.markRan(child.childSessionId);
     const sdkSessionId = h.registry.get(child.childSessionId)?.sdkSessionId;
-    await expect(h.spawner.succeed({
-      callerSessionId: child.childSessionId,
-      handoffPath: `${child.worktreePath}/HANDOFF.md`,
-      prompt: 'Continue at the next milestone',
-    })).resolves.toMatchObject({ refusal: 'max-successions-reached' });
+    await expect(
+      h.spawner.succeed({
+        callerSessionId: child.childSessionId,
+        handoffPath: `${child.worktreePath}/HANDOFF.md`,
+        prompt: 'Continue at the next milestone',
+      }),
+    ).resolves.toMatchObject({ refusal: 'max-successions-reached' });
     await flush();
     expect(h.sessionBudget.release).not.toHaveBeenCalled();
     expect(h.dispositions.lookup({ tabId: child.childSessionId })?.phase).toBe(
@@ -4029,7 +5768,11 @@ describe('SessionSpawnerService — after ptah_session_handoff', () => {
       } as never,
       { getWorkspaceFolders: () => [dir] } as never,
       { appendLine: jest.fn() } as never,
-      { listTrackedAgents: () => [], adoptLanes: () => [], settleLaneAdoption: jest.fn() } as never,
+      {
+        listTrackedAgents: () => [],
+        adoptLanes: () => [],
+        settleLaneAdoption: jest.fn(),
+      } as never,
       h.adapter as never,
       h.containerWith(handoffHost),
       h.mcpStatus as never,
@@ -4038,6 +5781,30 @@ describe('SessionSpawnerService — after ptah_session_handoff', () => {
       null,
       null,
       new SessionHandoffAckStore(memoryAckStorage()),
+    );
+
+    const closingChild = await h.startChild({
+      branch: 'feat/closing-during-handoff',
+    });
+    registerTabCloser(h);
+    let finishStop!: () => void;
+    h.adapter.interruptSession.mockImplementationOnce(
+      (id) =>
+        new Promise<void>((resolve) => {
+          finishStop = () => {
+            h.active.delete(id);
+            resolve();
+          };
+        }),
+    );
+    const closing = h.spawner.close({
+      callerSessionId: PARENT,
+      childSessionId: closingChild.childSessionId,
+    });
+    await flush();
+    expect(h.adapter.interruptSession).toHaveBeenCalledWith(
+      closingChild.childSessionId,
+      'parent-stop',
     );
 
     const result = await handoff.handoff({
@@ -4050,6 +5817,11 @@ describe('SessionSpawnerService — after ptah_session_handoff', () => {
       ok: true,
       adoptedChildSessions: [child.childSessionId],
     });
+    expect(h.registry.get(closingChild.childSessionId)?.parentSessionId).toBe(
+      PARENT,
+    );
+    finishStop();
+    await expect(closing).resolves.toMatchObject({ ok: true, cleared: true });
     expect(successor).not.toBe('');
     expect(h.lifecycleIds.has(successor)).toBe(false);
     // The caller no longer owns the child or its held completion.
@@ -4201,50 +5973,77 @@ describe('SessionSpawnerService.clearFinished (Defect D)', () => {
     });
   });
 
-  it.each([undefined, false])('preserves the clear result without tab closure (%s)', async closeTabs => {
-    const h = makeHarness();
-    const closer = { closeTabs: jest.fn() };
-    h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, { useValue: closer });
-    const { childSessionId } = await h.startChild();
-    await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
-    await expect(h.spawner.clearFinishedAndCloseTabs({
-      callerSessionId: PARENT, ...(closeTabs === undefined ? {} : { closeTabs }),
-    })).resolves.toStrictEqual({ ok: true, cleared: [childSessionId], skipped: [] });
-    expect(closer.closeTabs).not.toHaveBeenCalled();
-  });
+  it.each([undefined, false])(
+    'preserves the clear result without tab closure (%s)',
+    async (closeTabs) => {
+      const h = makeHarness();
+      const closer = { closeTabs: jest.fn() };
+      h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
+        useValue: closer,
+      });
+      const { childSessionId } = await h.startChild();
+      await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+      await expect(
+        h.spawner.clearFinishedAndCloseTabs({
+          callerSessionId: PARENT,
+          ...(closeTabs === undefined ? {} : { closeTabs }),
+        }),
+      ).resolves.toStrictEqual({
+        ok: true,
+        cleared: [childSessionId],
+        skipped: [],
+      });
+      expect(closer.closeTabs).not.toHaveBeenCalled();
+    },
+  );
 
   it('closes only cleared tabs with their original SDK identity and maps replies by id', async () => {
     const h = makeHarness();
-    const { childSessionId: held } = await h.startChild({ branch: 'feat/held' });
+    const { childSessionId: held } = await h.startChild({
+      branch: 'feat/held',
+    });
     h.notifier.signalSessionChild.mockResolvedValueOnce({
-      delivered: false, reason: 'parent-session-not-active', envelope: envelope(1),
+      delivered: false,
+      reason: 'parent-session-not-active',
+      envelope: envelope(1),
     });
     h.turnEnded(held);
     await flush();
     await h.spawner.stop({ callerSessionId: PARENT, childSessionId: held });
-    const { childSessionId: live } = await h.startChild({ branch: 'feat/live' });
-    const { childSessionId: first } = await h.startChild({ branch: 'feat/first' });
+    const { childSessionId: live } = await h.startChild({
+      branch: 'feat/live',
+    });
+    const { childSessionId: first } = await h.startChild({
+      branch: 'feat/first',
+    });
     h.markRan(first);
-    const { childSessionId: second } = await h.startChild({ branch: 'feat/second' });
+    const { childSessionId: second } = await h.startChild({
+      branch: 'feat/second',
+    });
     for (const childSessionId of [first, second]) {
       await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
     }
-    const targets = [first, second].map(tabId => ({
-      tabId, sessionId: h.registry.get(tabId)?.sdkSessionId ?? null,
+    const targets = [first, second].map((tabId) => ({
+      tabId,
+      sessionId: h.registry.get(tabId)?.sdkSessionId ?? null,
     }));
     expect(targets[0].sessionId).toBeTruthy();
     const closeTabs = jest.fn().mockResolvedValue([
       { tabId: second, outcome: 'skipped', reason: 'unsent-input' },
       { tabId: first, outcome: 'closed' },
     ]);
-    h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, { useValue: { closeTabs } });
+    h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
+      useValue: { closeTabs },
+    });
     const result = await h.spawner.clearFinishedAndCloseTabs({
-      callerSessionId: PARENT, closeTabs: true,
+      callerSessionId: PARENT,
+      closeTabs: true,
     });
     expect(closeTabs).toHaveBeenCalledTimes(1);
     expect(closeTabs).toHaveBeenCalledWith(targets);
     expect(result).toEqual({
-      ok: true, cleared: [first, second],
+      ok: true,
+      cleared: [first, second],
       skipped: [
         { childSessionId: held, reason: 'held-completion' },
         { childSessionId: live, reason: 'live' },
@@ -4258,17 +6057,30 @@ describe('SessionSpawnerService.clearFinished (Defect D)', () => {
 
   it('fills missing tab replies in cleared order and preserves a confirmed not-open', async () => {
     const h = makeHarness();
-    const { childSessionId: first } = await h.startChild({ branch: 'feat/first' });
-    const { childSessionId: second } = await h.startChild({ branch: 'feat/second' });
+    const { childSessionId: first } = await h.startChild({
+      branch: 'feat/first',
+    });
+    const { childSessionId: second } = await h.startChild({
+      branch: 'feat/second',
+    });
     for (const childSessionId of [first, second]) {
       await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
     }
-    const closeTabs = jest.fn().mockResolvedValue([{ tabId: second, outcome: 'not-open' }]);
-    h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, { useValue: { closeTabs } });
-    await expect(h.spawner.clearFinishedAndCloseTabs({
-      callerSessionId: PARENT, closeTabs: true,
-    })).resolves.toEqual({
-      ok: true, cleared: [first, second], skipped: [],
+    const closeTabs = jest
+      .fn()
+      .mockResolvedValue([{ tabId: second, outcome: 'not-open' }]);
+    h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
+      useValue: { closeTabs },
+    });
+    await expect(
+      h.spawner.clearFinishedAndCloseTabs({
+        callerSessionId: PARENT,
+        closeTabs: true,
+      }),
+    ).resolves.toEqual({
+      ok: true,
+      cleared: [first, second],
+      skipped: [],
       tabs: [
         { childSessionId: first, outcome: 'unavailable' },
         { childSessionId: second, outcome: 'not-open' },
@@ -4276,22 +6088,32 @@ describe('SessionSpawnerService.clearFinished (Defect D)', () => {
     });
   });
 
-  it.each(['absent', 'throwing'])('reports unavailable when the closer is %s', async mode => {
-    const h = makeHarness();
-    if (mode === 'throwing') {
-      h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
-        useValue: { closeTabs: jest.fn().mockRejectedValue(new Error('offline')) },
+  it.each(['absent', 'throwing'])(
+    'reports unavailable when the closer is %s',
+    async (mode) => {
+      const h = makeHarness();
+      if (mode === 'throwing') {
+        h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
+          useValue: {
+            closeTabs: jest.fn().mockRejectedValue(new Error('offline')),
+          },
+        });
+      }
+      const { childSessionId } = await h.startChild();
+      await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+      await expect(
+        h.spawner.clearFinishedAndCloseTabs({
+          callerSessionId: PARENT,
+          closeTabs: true,
+        }),
+      ).resolves.toEqual({
+        ok: true,
+        cleared: [childSessionId],
+        skipped: [],
+        tabs: [{ childSessionId, outcome: 'unavailable' }],
       });
-    }
-    const { childSessionId } = await h.startChild();
-    await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
-    await expect(h.spawner.clearFinishedAndCloseTabs({
-      callerSessionId: PARENT, closeTabs: true,
-    })).resolves.toEqual({
-      ok: true, cleared: [childSessionId], skipped: [],
-      tabs: [{ childSessionId, outcome: 'unavailable' }],
-    });
-  });
+    },
+  );
 
   it('clears all terminal children of the caller in start order, skips live ones, and never touches worktrees or foreign children', async () => {
     const h = makeHarness();
@@ -4415,5 +6237,448 @@ describe('SessionSpawnerService.clearFinished (Defect D)', () => {
       cleared: [child.childSessionId],
       skipped: [],
     });
+  });
+});
+
+function registerTabCloser(h: ReturnType<typeof makeHarness>) {
+  h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
+    useValue: {
+      closeTabs: async (
+        targets: readonly { tabId: string; checkSessionId?: string | null }[],
+      ) =>
+        targets.map(({ tabId, ...target }) =>
+          'checkSessionId' in target
+            ? { tabId, outcome: 'skipped', reason: 'safe-to-close' }
+            : { tabId, outcome: 'closed' },
+        ),
+    },
+  });
+}
+
+describe('SessionSpawnerService — child limit record', () => {
+  const REAL_ID = 'aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb';
+  const makeStore = (outcome: 'written' | 'kept' | 'missing' = 'written') => ({
+    get: jest.fn().mockResolvedValue(null),
+    setChildUserLevel: jest.fn().mockResolvedValue('written'),
+    narrowChildLevel: jest.fn().mockResolvedValue('written'),
+    setChildLimit: jest.fn().mockResolvedValue(outcome),
+  });
+  const resolve = (h: ReturnType<typeof makeHarness>, tabId: string) =>
+    h.idResolved.notifyAll({ tabId, realSessionId: REAL_ID, timestamp: 1 });
+  const interrupted = (h: ReturnType<typeof makeHarness>, tabId: string) =>
+    h.adapter.interruptSession.mock.calls.some(([id]) => id === tabId) ||
+    h.lifecycle.endSessionIfTokenMatches.mock.calls.some(
+      ([id]) => id === tabId,
+    );
+
+  describe.each([['plan'], ['ask'], ['auto-edit']] as const)(
+    'registered policy at %s',
+    (level) => {
+      it('marks a started child and its successor as limited', async () => {
+        const h = makeHarness({ metadataStore: makeStore() });
+        h.parentLevel.value = level;
+        const child = await h.startChild();
+        expect(h.policies.get(child.childSessionId)).toMatchObject({
+          writableRoot: WORKTREE,
+          parentRoutingId: PARENT,
+          limitedByChild: true,
+        });
+        const next = await h.spawner.succeed({
+          callerSessionId: child.childSessionId,
+          handoffPath: `${child.worktreePath}/HANDOFF.md`,
+          prompt: 'step 2',
+        });
+        if (!next.ok) throw new Error('expected a successor');
+        expect(h.policies.get(next.successor.childSessionId)).toMatchObject({
+          parentRoutingId: PARENT,
+          limitedByChild: true,
+        });
+      });
+    },
+  );
+
+  it('does not mark a yolo child or its successor as limited', async () => {
+    const h = makeHarness({ metadataStore: makeStore() });
+    h.parentLevel.value = 'yolo';
+    const child = await h.startChild();
+    expect(h.policies.get(child.childSessionId)).toBeUndefined();
+    const next = await h.spawner.succeed({
+      callerSessionId: child.childSessionId,
+      handoffPath: `${child.worktreePath}/HANDOFF.md`,
+      prompt: 'step 2',
+    });
+    if (!next.ok) throw new Error('expected a successor');
+    expect(h.policies.get(next.successor.childSessionId)).toBeUndefined();
+  });
+
+  it('writes the full limit of a limited child when its id resolves', async () => {
+    const metadataStore = makeStore();
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'auto-edit';
+    const child = await h.startChild();
+    const policy = h.policies.get(child.childSessionId);
+
+    resolve(h, child.childSessionId);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(1);
+    const [sessionId, limit] = metadataStore.setChildLimit.mock.calls[0];
+    expect(sessionId).toBe(REAL_ID);
+    expect(limit).toEqual({
+      version: 1,
+      level: 'auto-edit',
+      writableRoot: WORKTREE,
+      parentRoutingId: policy?.parentRoutingId,
+      childLabel: policy?.childLabel,
+      bashAllowlist: policy?.bashAllowlist,
+      denyWindowMs: policy?.denyWindowMs,
+    });
+    expect(limit.parentRoutingId).toBe(PARENT);
+    expect(limit.childLabel).toContain('parser fix');
+    expect(interrupted(h, child.childSessionId)).toBe(false);
+  });
+
+  it('writes the level ask for a limited child at ask', async () => {
+    const metadataStore = makeStore();
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await flush();
+
+    expect(metadataStore.setChildLimit.mock.calls[0][1].level).toBe('ask');
+  });
+
+  it('writes unlimited for a yolo child', async () => {
+    const metadataStore = makeStore();
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'yolo';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(1);
+    expect(metadataStore.setChildLimit.mock.calls[0][1].level).toBe(
+      'unlimited',
+    );
+  });
+
+  it('passes the data to create the record, and makes one call on the normal path', async () => {
+    const metadataStore = makeStore();
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(1);
+    const create = metadataStore.setChildLimit.mock.calls[0][2];
+    expect(create).toEqual({
+      workspaceId: ROOT,
+      name: metadataStore.setChildLimit.mock.calls[0][1].childLabel,
+      workingDirectory: WORKTREE,
+    });
+  });
+
+  it('writes nothing when the app ends before the real id resolves', async () => {
+    const metadataStore = makeStore();
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    await h.startChild();
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(metadataStore.setChildLimit).not.toHaveBeenCalled();
+  });
+
+  it('interrupts a limited child and refuses a later message when the write is missing', async () => {
+    const metadataStore = makeStore('missing');
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(1);
+    expect(interrupted(h, child.childSessionId)).toBe(true);
+    const sent = await h.spawner.send({
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+      message: 'continue',
+    } as never);
+    expect(sent.delivered).toBe(false);
+  });
+
+  it('logs and interrupts a limited child when the write keeps throwing', async () => {
+    const metadataStore = makeStore();
+    metadataStore.setChildLimit.mockRejectedValue(new Error('disk full'));
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'plan';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(3);
+    expect(interrupted(h, child.childSessionId)).toBe(true);
+    expect(h.lines.join('\n')).toContain('was not saved: disk full');
+  });
+
+  it('stops a busy limited child at once when its limit cannot be saved', async () => {
+    const metadataStore = makeStore('missing');
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+    // A child that is generating: an automatic stop would wait for it to be quiet.
+    const record = {
+      tabId: child.childSessionId,
+      realSessionId: REAL_ID,
+      token: 'busy-token',
+      turnInFlight: true,
+      retired: false,
+      abortController: new AbortController(),
+    };
+    h.lifecycle.find.mockReturnValue(record as never);
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(h.adapter.interruptSession).toHaveBeenCalledWith(
+      child.childSessionId,
+      'parent-stop',
+    );
+    expect(h.lifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
+    const sent = await h.spawner.send({
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+      message: 'continue',
+    } as never);
+    expect(sent.delivered).toBe(false);
+  });
+
+  it('releases both budget ids after successfully stopping a child whose limit was lost', async () => {
+    const h = makeHarness({ metadataStore: makeStore('missing') });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+    expect(h.sessionBudget.release).toHaveBeenCalledWith(child.childSessionId);
+    expect(h.sessionBudget.release).toHaveBeenCalledWith(REAL_ID);
+  });
+
+  it('keeps the budget slot of a child whose stop failed after its limit was lost', async () => {
+    const metadataStore = makeStore('missing');
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+    // The adapter session stays alive: the hard stop fails.
+    h.adapter.isSessionActive.mockReturnValue(true);
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(h.adapter.interruptSession).toHaveBeenCalled();
+    expect(h.lines.join('\n')).toContain(
+      'could not be stopped after its limit was not saved',
+    );
+    expect(h.sessionBudget.release).not.toHaveBeenCalled();
+  });
+
+  it('retries a thrown error, then stops after one write', async () => {
+    const metadataStore = makeStore();
+    metadataStore.setChildLimit
+      .mockRejectedValueOnce(new Error('busy'))
+      .mockResolvedValue('written');
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 2);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(2);
+    expect(interrupted(h, child.childSessionId)).toBe(false);
+  });
+
+  it('does not interrupt an unlimited child whose write fails', async () => {
+    const metadataStore = makeStore('missing');
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'yolo';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(1);
+    expect(interrupted(h, child.childSessionId)).toBe(false);
+  });
+
+  it('refuses to start a limited child when the host has no metadata store', async () => {
+    const h = makeHarness({ metadataStore: null });
+    h.parentLevel.value = 'ask';
+
+    const result = await h.spawner.start(h.request());
+
+    expect(result).toMatchObject({
+      ok: false,
+      refusal: 'session-start-failed',
+    });
+    expect(h.provisioner.create).not.toHaveBeenCalled();
+    expect(h.host.startChildSession).not.toHaveBeenCalled();
+  });
+
+  it('starts a yolo child unchanged without a metadata store', async () => {
+    const h = makeHarness({ metadataStore: null });
+    h.parentLevel.value = 'yolo';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(interrupted(h, child.childSessionId)).toBe(false);
+  });
+});
+
+describe('SessionSpawnerService — level of a successor', () => {
+  const NEXT_SDK = 'aaaaaaaa-1111-4222-8333-cccccccccccc';
+  const record = (
+    level: PermissionLevel,
+    userLevel?: PermissionLevel,
+  ): Record<string, unknown> => ({
+    childLimit: {
+      version: 1,
+      level: level === 'yolo' ? 'unlimited' : level,
+      ...(userLevel ? { userLevel } : {}),
+      parentRoutingId: PARENT,
+      writableRoot: WORKTREE,
+      childLabel: 'child',
+      bashAllowlist: [],
+      denyWindowMs: 0,
+    },
+  });
+  const storeWith = (get: jest.Mock) => ({
+    get,
+    setChildLimit: jest.fn().mockResolvedValue('written'),
+    setChildUserLevel: jest.fn().mockResolvedValue('written'),
+    narrowChildLevel: jest.fn().mockResolvedValue('written'),
+  });
+  const handOff = async (
+    metadataStore: ReturnType<typeof storeWith>,
+    start: PermissionLevel,
+    parent: PermissionLevel | undefined,
+  ) => {
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = start;
+    const child = await h.startChild();
+    h.registry.bindSdkSessionId(child.childSessionId, CHILD_SDK);
+    if (parent) h.parentLevel.value = parent;
+    else {
+      // Only the parent becomes unreadable; the child record stays known.
+      const find = h.lifecycle.find.getMockImplementation();
+      h.lifecycle.find.mockImplementation((id: string) =>
+        id === PARENT ? undefined : find?.(id),
+      );
+    }
+    const next = await h.spawner.succeed({
+      callerSessionId: child.childSessionId,
+      handoffPath: `${child.worktreePath}/HANDOFF.md`,
+      prompt: 'next',
+    });
+    if (!next.ok) throw new Error('succession refused');
+    return { h, successorId: next.successor.childSessionId };
+  };
+  const resolveNext = async (
+    h: ReturnType<typeof makeHarness>,
+    tabId: string,
+  ) => {
+    h.idResolved.notifyAll({ tabId, realSessionId: NEXT_SDK, timestamp: 1 });
+    await flush();
+  };
+
+  it('resolves a live parent and leaves an unknown parent undefined', () => {
+    const h = makeHarness();
+    h.parentLevel.value = 'plan';
+    expect(h.policies.parentLevelOf(PARENT)).toBe('plan');
+    expect(h.policies.parentLevelOf('unknown')).toBeUndefined();
+  });
+
+  it.each([
+    ['user lowered', 'yolo', 'plan', 'yolo', 'plan'],
+    ['user raised', 'ask', 'yolo', 'ask', 'yolo'],
+    ['parent raised', 'ask', undefined, 'yolo', 'yolo'],
+    ['parent lowered', 'yolo', undefined, 'plan', 'plan'],
+    ['parent unavailable', 'auto-edit', undefined, undefined, 'auto-edit'],
+  ] as const)('%s', async (_name, start, userLevel, parent, expected) => {
+    const metadataStore = storeWith(
+      jest.fn().mockResolvedValue(record(start, userLevel)),
+    );
+    const { h, successorId } = await handOff(metadataStore, start, parent);
+    expect(h.host.startChildSession.mock.lastCall?.[0]).toMatchObject({
+      permissionLevel: expected,
+    });
+    expect(h.policies.get(successorId)?.limitedByChild).toBe(
+      expected === 'yolo' ? undefined : true,
+    );
+    await resolveNext(h, successorId);
+    expect(metadataStore.setChildLimit.mock.lastCall?.[1].userLevel).toBe(
+      userLevel,
+    );
+  });
+
+  it.each([
+    ['damaged', jest.fn().mockResolvedValue({ childLimit: { version: 99 } })],
+    ['unreadable', jest.fn().mockRejectedValue(new Error('store offline'))],
+  ])('limits the successor at ask when the record is %s', async (_n, get) => {
+    const { h, successorId } = await handOff(storeWith(get), 'yolo', 'yolo');
+    expect(h.host.startChildSession.mock.lastCall?.[0]).toMatchObject({
+      permissionLevel: 'ask',
+    });
+    expect(h.policies.get(successorId)?.limitedByChild).toBe(true);
+  });
+
+  it.each([
+    [undefined, 1],
+    ['ask', 0],
+  ] as const)(
+    'adds the user level to a record the runtime wrote first (it has %s)',
+    async (written, calls) => {
+      const metadataStore = storeWith(
+        jest.fn(async (id: string) =>
+          id === NEXT_SDK ? record('plan', written) : record('yolo', 'plan'),
+        ),
+      );
+      const { h, successorId } = await handOff(metadataStore, 'yolo', 'yolo');
+      metadataStore.setChildLimit.mockResolvedValue('kept');
+      await resolveNext(h, successorId);
+      expect(metadataStore.setChildUserLevel).toHaveBeenCalledTimes(calls);
+      if (calls)
+        expect(metadataStore.setChildUserLevel).toHaveBeenCalledWith(
+          NEXT_SDK,
+          'plan',
+        );
+    },
+  );
+
+  it('drops the policy of the start when the child resumes at yolo', async () => {
+    const h = makeHarness();
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+    await resolveNext(h, child.childSessionId);
+    expect(h.policies.get(child.childSessionId)?.limitedByChild).toBe(true);
+    h.parentLevel.value = 'yolo';
+    await resolveNext(h, child.childSessionId);
+    expect(h.policies.get(child.childSessionId)).toBeUndefined();
   });
 });

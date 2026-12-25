@@ -21,6 +21,7 @@ import {
   CodexChatAdapter,
   isCodexChatAdapterError,
   SDK_TOKENS,
+  sessionQuestionCards,
   SlashCommandInterceptor,
   type ManualCompactAdmission,
   type SdkAgentAdapter,
@@ -85,25 +86,50 @@ export interface MainSessionAccountSelection {
 
 /** Keep account refusals out of AUTH_REQUIRED's recovery/fallback UI. */
 export function mainSessionAccountFailure(error: unknown):
-  { success: false; error: string; accountRefusal: ProviderAccountPortRefusal } | undefined {
+  | {
+      success: false;
+      error: string;
+      accountRefusal: ProviderAccountPortRefusal;
+    }
+  | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return;
   const code = error.code;
-  const normalized = code === 'binding-conflict' ? 'conflict'
-    : code === 'linkage-incomplete' ? 'invalid-bound' : code;
-  const known = PROVIDER_ACCOUNT_RESULT_CODES.find(value => value !== 'ok' && value === normalized);
+  const normalized =
+    code === 'binding-conflict'
+      ? 'conflict'
+      : code === 'linkage-incomplete'
+        ? 'invalid-bound'
+        : code;
+  const known = PROVIDER_ACCOUNT_RESULT_CODES.find(
+    (value) => value !== 'ok' && value === normalized,
+  );
   if (!known || known === 'ok') return;
-  const summary = 'summary' in error && typeof error.summary === 'string' &&
+  const summary =
+    'summary' in error &&
+    typeof error.summary === 'string' &&
     isSafeProviderAccountSummary(error.summary)
-    ? error.summary : 'The session account could not be verified. The conversation was preserved.';
-  return { success: false, error: summary, accountRefusal: { code: known, summary } };
+      ? error.summary
+      : 'The session account could not be verified. The conversation was preserved.';
+  return {
+    success: false,
+    error: summary,
+    accountRefusal: { code: known, summary },
+  };
 }
 
 function refuseAccount(code: ProviderAccountPortRefusal['code']): never {
-  throw { code, summary: 'The session account could not be verified. The conversation was preserved.' } satisfies ProviderAccountPortRefusal;
+  throw {
+    code,
+    summary:
+      'The session account could not be verified. The conversation was preserved.',
+  } satisfies ProviderAccountPortRefusal;
 }
 
 /** The only selection the gate forwards: a named profile the SDK run admits. */
-export type ResolvedMainAccountSelection = Extract<ProviderAccountSelection, { kind: 'named' }>;
+export type ResolvedMainAccountSelection = Extract<
+  ProviderAccountSelection,
+  { kind: 'named' }
+>;
 
 /**
  * Pre-context gate shared by fresh, resume/rewind and slash entry points.
@@ -119,9 +145,15 @@ export async function gateMainSessionAccount(
   dependencies: {
     accounts?: Pick<ProviderAccountService, 'selection' | 'lookupBySdkSession'>;
     activeProvider?: Pick<ActiveProviderResolver, 'resolveActiveAuthForPath'>;
-    metadata: Pick<SessionMetadataStore, 'get' | 'resolveAccountBinding' | 'getAccountBound'>;
+    metadata: Pick<
+      SessionMetadataStore,
+      'get' | 'resolveAccountBinding' | 'getAccountBound'
+    >;
   },
-  input: MainSessionAccountSelection & { workspacePath?: string; sessionId?: string },
+  input: MainSessionAccountSelection & {
+    workspacePath?: string;
+    sessionId?: string;
+  },
 ): Promise<ResolvedMainAccountSelection | undefined> {
   const { accounts, activeProvider, metadata } = dependencies;
   let selection = input.accountSelection;
@@ -133,21 +165,29 @@ export async function gateMainSessionAccount(
   if (input.sessionId) {
     if (!accounts) {
       const local = await metadata.get(input.sessionId);
-      if (local?.accountBinding || selection?.kind === 'named') refuseAccount('unavailable-storage');
+      if (local?.accountBinding || selection?.kind === 'named')
+        refuseAccount('unavailable-storage');
       return;
     }
-    const binding = await metadata.resolveAccountBinding(input.sessionId,
-      sdkSessionId => accounts.lookupBySdkSession({ provider: 'claude', sdkSessionId }));
+    const binding = await metadata.resolveAccountBinding(
+      input.sessionId,
+      (sdkSessionId) =>
+        accounts.lookupBySdkSession({ provider: 'claude', sdkSessionId }),
+    );
     if (!binding) {
       // A new default must never bind a legacy conversation retroactively.
       if (selection?.kind === 'named') refuseAccount('invalid-bound');
       return;
     }
-    if (!await metadata.getAccountBound(input.sessionId, binding)) refuseAccount('invalid-bound');
+    if (!(await metadata.getAccountBound(input.sessionId, binding)))
+      refuseAccount('invalid-bound');
     if (binding.provider !== 'claude') refuseAccount('wrong-provider');
     if (binding.identity.kind !== 'known') refuseAccount('identity-unproved');
-    if (selection?.kind === 'ambient' ||
-        (selection?.kind === 'named' && selection.profileId !== binding.profileId)) refuseAccount('conflict');
+    if (
+      selection?.kind === 'ambient' ||
+      (selection?.kind === 'named' && selection.profileId !== binding.profileId)
+    )
+      refuseAccount('conflict');
     // The run resumes with this stored binding (same runId, no second binding).
     return { kind: 'named', profileId: binding.profileId };
   } else {
@@ -158,7 +198,11 @@ export async function gateMainSessionAccount(
       return;
     }
     // This config-only read must precede model/profile/proxy resolution.
-    if (activeProvider.resolveActiveAuthForPath(input.workspacePath ?? '').authMethod !== 'claudeCli') return;
+    if (
+      activeProvider.resolveActiveAuthForPath(input.workspacePath ?? '')
+        .authMethod !== 'claudeCli'
+    )
+      return;
     if (!selection || selection.kind === 'omitted') {
       const selected = accounts.selection(input.workspacePath ?? '', 'main');
       if (!selected.profileId) return;
@@ -191,7 +235,9 @@ export class ChatSlashCommandRouterService {
     private readonly manualCompactAdmission?: ManualCompactAdmission,
     @inject(ProviderAccountService, { isOptional: true })
     private readonly accounts?: ProviderAccountService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER, { isOptional: true })
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER, {
+      isOptional: true,
+    })
     private readonly activeProvider?: ActiveProviderResolver,
     @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { isOptional: true })
     private readonly metadata?: SessionMetadataStore,
@@ -204,7 +250,8 @@ export class ChatSlashCommandRouterService {
     @inject(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER, { isOptional: true })
     private readonly providerSessionAdapter: ClosableNativeChatAdapter | null = null,
     @inject(SessionChildRegistry, { isOptional: true })
-    private readonly sessionChildren: SessionChildRegistry | undefined = undefined,
+    private readonly sessionChildren:
+      SessionChildRegistry | undefined = undefined,
     @inject(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { isOptional: true })
     private readonly outputStyleActivation?: OutputStyleSessionActivationService,
   ) {}
@@ -224,10 +271,11 @@ export class ChatSlashCommandRouterService {
     sessionId: SessionId,
     tabId: string,
     workspacePath: string | undefined,
-    params: ChatContinueParams & MainSessionAccountSelection & {
-      pluginConfigAncestorRoots?: readonly string[];
-      readHandoffBlocker?: () => string | undefined;
-    },
+    params: ChatContinueParams &
+      MainSessionAccountSelection & {
+        pluginConfigAncestorRoots?: readonly string[];
+        readHandoffBlocker?: () => string | undefined;
+      },
   ): Promise<(ChatContinueResult & { startedQuery?: true }) | null> {
     const interceptResult = this.slashCommandInterceptor.intercept(prompt);
 
@@ -239,15 +287,26 @@ export class ChatSlashCommandRouterService {
     try {
       if (this.metadata) {
         accountSelection = await gateMainSessionAccount(
-          { accounts: this.accounts, activeProvider: this.activeProvider, metadata: this.metadata },
-          { sessionId, workspacePath, accountSelection: params.accountSelection });
+          {
+            accounts: this.accounts,
+            activeProvider: this.activeProvider,
+            metadata: this.metadata,
+          },
+          {
+            sessionId,
+            workspacePath,
+            accountSelection: params.accountSelection,
+          },
+        );
       } else if (this.accounts || params.accountSelection?.kind === 'named') {
         refuseAccount('unavailable-storage');
       }
     } catch (error: unknown) {
       const refusal = mainSessionAccountFailure(error);
       if (!refusal) throw error;
-      this.logger.warn('[RPC] slash account admission refused', { code: refusal.accountRefusal.code });
+      this.logger.warn('[RPC] slash account admission refused', {
+        code: refusal.accountRefusal.code,
+      });
       return { ...refusal, sessionId };
     }
 
@@ -334,12 +393,12 @@ export class ChatSlashCommandRouterService {
       let reservationId: string | undefined;
       try {
         const metadata = await this.metadata?.get(sessionId);
+        // The stored mode survives a tab that sends no flag (restart, recovery).
+        // An explicit `cards` wins: that client cannot show the project page.
+        const questionCards =
+          params.questionCards ?? sessionQuestionCards(metadata);
         const identity = this.runtimeProfile
-          ? storedChatRuntimeIdentity(
-              sessionId,
-              metadata,
-              workspacePath ?? '',
-            )
+          ? storedChatRuntimeIdentity(sessionId, metadata, workspacePath ?? '')
           : undefined;
         // Read after the last await before prepare(), so the model and the
         // provider profile see the same provider.
@@ -353,6 +412,7 @@ export class ChatSlashCommandRouterService {
           enhancedPromptsContent,
           tabId,
           ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
+          ...(questionCards ? { questionCards } : {}),
           ...(params.mcpToolProfile
             ? { mcpToolProfile: params.mcpToolProfile }
             : {}),
@@ -371,6 +431,7 @@ export class ChatSlashCommandRouterService {
             );
         if (
           execution.runtime === 'provider-session' &&
+          execution.seed.profile !== 'pi' &&
           interceptResult.commandName === 'compact'
         ) {
           // Refused before any compaction reservation or adapter call.
@@ -409,7 +470,35 @@ export class ChatSlashCommandRouterService {
             );
           }
         }
-        if (execution.runtime === 'codex-app-server') {
+        if (
+          execution.runtime === 'provider-session' &&
+          execution.seed.profile === 'pi' &&
+          interceptResult.commandName !== 'compact'
+        ) {
+          const userCommand = {
+            ...config,
+            prompt,
+            userTypedSlash: true as const,
+            files: params.files,
+            images: params.images,
+            clientMessageId: params.clientMessageId,
+          };
+          const stream = await this.sdkAdapter.resumeSession(
+            sessionId,
+            userCommand,
+          );
+          this.streamBroadcaster.streamEventsToWebview(
+            sessionId,
+            stream,
+            tabId,
+          );
+          return { success: true, sessionId, startedQuery: true };
+        }
+        if (
+          execution.runtime === 'codex-app-server' ||
+          (execution.runtime === 'provider-session' &&
+            interceptResult.commandName === 'compact')
+        ) {
           if (interceptResult.commandName !== 'compact') {
             if (
               this.nativeAdapter &&
@@ -430,10 +519,16 @@ export class ChatSlashCommandRouterService {
                   files: params.files,
                   images: params.images,
                 },
-                () => applyLiveTurnSettings(this.sdkAdapter, this.logger, sessionId, {
-                  model: active ? params.model : execution.seed.model,
-                  effort: params.effort,
-                }),
+                () =>
+                  applyLiveTurnSettings(
+                    this.sdkAdapter,
+                    this.logger,
+                    sessionId,
+                    {
+                      model: active ? params.model : execution.seed.model,
+                      effort: params.effort,
+                    },
+                  ),
               );
               if (invoked) {
                 return { success: true, sessionId };
@@ -460,11 +555,16 @@ export class ChatSlashCommandRouterService {
           return { success: true, sessionId, settled: true };
         }
         const knownSessionChild =
-          !!this.sessionChildren?.get(sessionId) || metadata?.isChildSession === true;
-        const mainChat = !knownSessionChild && !params.surfaceMode &&
+          !!this.sessionChildren?.get(sessionId) ||
+          metadata?.isChildSession === true;
+        const mainChat =
+          !knownSessionChild &&
+          !params.surfaceMode &&
           params.mcpToolProfile !== 'apps';
         const useEnhancedPreset =
-          execution.runtime === 'claude-sdk' && mainChat && !!enhancedPromptsContent?.trim();
+          execution.runtime === 'claude-sdk' &&
+          mainChat &&
+          !!enhancedPromptsContent?.trim();
         const outputStyle = useEnhancedPreset
           ? await this.outputStyleActivation?.resolveSessionFields({
               workspaceRoot: workspacePath,
@@ -486,9 +586,14 @@ export class ChatSlashCommandRouterService {
                 ? { preset: 'enhanced' as const, ...outputStyle }
                 : {}),
               ...(params.pluginConfigAncestorRoots !== undefined
-                ? { pluginConfigAncestorRoots: params.pluginConfigAncestorRoots }
+                ? {
+                    pluginConfigAncestorRoots: params.pluginConfigAncestorRoots,
+                  }
                 : {}),
-              ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
+              ...(params.sessionRole
+                ? { sessionRole: params.sessionRole }
+                : {}),
+              ...(questionCards ? { questionCards } : {}),
               ...(params.mcpToolProfile
                 ? { mcpToolProfile: params.mcpToolProfile }
                 : {}),
@@ -503,7 +608,8 @@ export class ChatSlashCommandRouterService {
             enhancedPromptsContent,
             tabId,
             ...(knownSessionChild ? { knownSessionChild: true } : {}),
-            ...(interceptResult.commandName === 'session-handoff' && params.readHandoffBlocker
+            ...(interceptResult.commandName === 'session-handoff' &&
+            params.readHandoffBlocker
               ? { readQueryReplacementBlocker: params.readHandoffBlocker }
               : {}),
             ...(execution.runtime === 'claude-sdk'
@@ -513,7 +619,9 @@ export class ChatSlashCommandRouterService {
                   ...(accountSelection ? { accountSelection } : {}),
                   // Desktop main chat on the ambient account keeps continuation
                   // redelivery across the relaunch, as its start/resume did.
-                  ...(mainChat && !accountSelection ? { continuationRedelivery: true } : {}),
+                  ...(mainChat && !accountSelection
+                    ? { continuationRedelivery: true }
+                    : {}),
                 }
               : {}),
           } satisfies Parameters<SdkAgentAdapter['executeSlashCommand']>[2],
@@ -524,15 +632,25 @@ export class ChatSlashCommandRouterService {
           success: true,
           sessionId,
           startedQuery: true,
-          ...(params.sessionRole ? { sessionRoleEnforced: execution.runtime === 'claude-sdk' } : {}),
+          ...(params.sessionRole
+            ? { sessionRoleEnforced: execution.runtime === 'claude-sdk' }
+            : {}),
         };
       } catch (slashError) {
         if (isCodexChatAdapterError(slashError)) {
-          if (command === '/compact' && slashError.operation === 'compact' &&
-              slashError.code === 'runtime-failed') {
+          if (
+            command === '/compact' &&
+            slashError.operation === 'compact' &&
+            slashError.code === 'runtime-failed'
+          ) {
             // The adapter already broadcast CHAT_ERROR. Let the client settle
             // without rendering the same failure from the RPC response again.
-            return { success: false, sessionId, settled: true, errorCode: 'CODEX_RUNTIME_FAILED' };
+            return {
+              success: false,
+              sessionId,
+              settled: true,
+              errorCode: 'CODEX_RUNTIME_FAILED',
+            };
           }
           // Busy/unavailable admission failures have not broadcast an error.
           throw slashError;
@@ -542,7 +660,9 @@ export class ChatSlashCommandRouterService {
         // A named relaunch's refusal keeps its typed code, not AUTH_REQUIRED.
         const refusal = mainSessionAccountFailure(slashError);
         if (refusal) {
-          this.logger.warn('[RPC] slash account admission refused', { code: refusal.accountRefusal.code });
+          this.logger.warn('[RPC] slash account admission refused', {
+            code: refusal.accountRefusal.code,
+          });
           return { ...refusal, sessionId };
         }
         // Any other typed refusal keeps its code: continueSession maps an

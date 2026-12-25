@@ -241,4 +241,61 @@ describe('CodexChatPeerQueue', () => {
     queue.onIdle(session);
     expect(queue.hasPending(session)).toBe(false);
   });
+
+  it('reports no pending input for an empty queue', () => {
+    const { queue, session } = setup();
+    expect(queue.pendingCount(session)).toBe(0);
+  });
+
+  it('counts waiting follow-ups and peers until the queue drains', async () => {
+    const { queue, session } = setup();
+    session.busy = true;
+    const run = async () => {
+      session.busy = true;
+    };
+    const followUp = queue.enqueueFollowUp(
+      session,
+      'thread',
+      { clientMessageId: 'one', content: 'one' },
+      run,
+      () => undefined,
+    );
+    const peer = queue.send(session, run);
+    expect(queue.pendingCount(session)).toBe(2);
+
+    session.busy = false;
+    queue.onIdle(session);
+    await followUp.admitted;
+    expect(queue.pendingCount(session)).toBe(1);
+
+    session.busy = false;
+    queue.onIdle(session);
+    await peer;
+    expect(queue.pendingCount(session)).toBe(0);
+
+    session.busy = false;
+    queue.onIdle(session);
+    expect(queue.pendingCount(session)).toBe(0);
+    expect(queue.hasPending(session)).toBe(false);
+  });
+
+  it('counts a started entry only until its turn is admitted', async () => {
+    const { queue, session } = setup();
+    let admit!: () => void;
+    const send = queue.send(session, () => {
+      session.busy = true;
+      return new Promise<void>((resolve) => {
+        admit = resolve;
+      });
+    });
+    await Promise.resolve();
+    expect(session.busy).toBe(true);
+    expect(queue.pendingCount(session)).toBe(1);
+
+    admit();
+    await send;
+    // The admitted entry is still active: it is the running turn.
+    expect(queue.hasPending(session)).toBe(true);
+    expect(queue.pendingCount(session)).toBe(0);
+  });
 });

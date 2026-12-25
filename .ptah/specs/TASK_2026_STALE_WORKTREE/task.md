@@ -1,3 +1,16 @@
+---
+id: TASK_2026_STALE_WORKTREE
+status: done
+type: BUGFIX
+title: "Stale session worktree and worktree-first workflow"
+depends_on: []
+created: "2026-11-08T23:40:35+02:00"
+updated: "2026-11-08T23:40:35+02:00"
+description: "Clear stale session worktree paths and support a worktree-first workflow."
+---
+
+<!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->
+
 # TASK_2026_STALE_WORKTREE — stale session worktree + worktree-first workflow
 
 Worktree: `D:\projects\ptah-extension\.claude-worktrees\stale-session-worktree`

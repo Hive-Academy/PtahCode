@@ -10,8 +10,6 @@ description: >-
   Add a --related inner loop to scripts/verify.mjs and document the two-level
   check and the one coordinator per worktree rule in CLAUDE.md
 estimate: S
-relates_to:
-  - TASK_2026_977_0876
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

@@ -10,8 +10,9 @@
  * callers may list or call it, and `isGatewayCallerPermitted`
  * (`@ptah-extension/platform-core`) narrows that further by credential kind.
  *
- * `MCP_LEGACY_UNTOKENED_READ_ONLY` is the grace-period switch. The release
- * after this one sets it to false; missing tokens then fail closed.
+ * `MCP_LEGACY_UNTOKENED_READ_ONLY` is false: the grace period for callers from
+ * a Ptah version that wrote token-free config files is over. A request with no
+ * token fails closed at the gate, before any tool name is read.
  */
 
 import type {
@@ -19,8 +20,16 @@ import type {
   McpCallerCapability,
 } from '@ptah-extension/platform-core';
 
-/** Accept a POST with no token as read-only for one release. */
-export const MCP_LEGACY_UNTOKENED_READ_ONLY = true;
+/**
+ * Every HTTP caller must present a token. Kept as a named constant because
+ * two gates read it: `McpCallerTokenRegistry.authorize` and
+ * `authenticateWithoutRegistry`.
+ *
+ * Nothing that Ptah starts is affected. Each session and lane path either
+ * attaches the `ptah` server with its credential or omits the server
+ * completely; no path attaches a token-free Ptah server (TASK_2026_2498).
+ */
+export const MCP_LEGACY_UNTOKENED_READ_ONLY = false;
 
 export type McpToolClass =
   | 'read'
@@ -38,6 +47,8 @@ export type McpToolClass =
  * Where a tool name comes from: Ptah's own definitions (`host`) or the
  * gateway (`gateway`, any name that is not a host tool name).
  */
+export const MCP_REQUEST_BYTE_LIMIT = 1024 * 1024;
+
 export type McpToolOrigin = 'host' | 'gateway';
 
 /**
@@ -59,12 +70,12 @@ const READ_TOOLS: ReadonlySet<string> = new Set([
   'ptah_get_symbol_index',
   'ptah_code_search_symbols',
   'ptah_memory_search',
+  'ptah_knowledge_search',
   'ptah_relevance_rank_files',
   'ptah_project_detect_monorepo',
   'ptah_lsp_references',
   'ptah_lsp_definitions',
   'ptah_get_dirty_files',
-  'ptah_json_validate',
   'ptah_task_get',
   'ptah_task_list',
   'ptah_task_check',
@@ -76,14 +87,36 @@ const READ_TOOLS: ReadonlySet<string> = new Set([
   'ptah_agent_message_status',
   'ptah_session_status',
   'ptah_session_read',
-  'ptah_harness_search_skills',
-  'ptah_harness_search_mcp_registry',
   'ptah_harness_list_installed_mcp',
   'ptah_surface_get_state',
   'ptah_cron_list',
   'ptah_cron_get',
   'ptah_cron_runs',
   'ptah_cron_next_fire',
+]);
+
+/**
+ * Tools that write a file. `ptah_json_validate` reads like a check, but its
+ * handler repairs the JSON and writes the file back
+ * (`json-namespace.builder.ts`, `fileOverwritten: true`), so it belongs here
+ * and not in `READ_TOOLS` (TASK_2026_2498).
+ */
+const FILE_MUTATION_TOOLS: ReadonlySet<string> = new Set([
+  'ptah_json_validate',
+  // Writes `.ptah/project-state.json` in the caller session's own workspace.
+  'ptah_project_state_update',
+]);
+
+/**
+ * Tools that make the host send an outbound request carrying a string the
+ * caller chose. `ptah_harness_search_skills` reaches the skills API and
+ * `ptah_harness_search_mcp_registry` reaches the MCP registry, the same reach
+ * that already put `ptah_web_search` in this class (TASK_2026_2498).
+ */
+const NETWORK_TOOLS: ReadonlySet<string> = new Set([
+  'ptah_web_search',
+  'ptah_harness_search_skills',
+  'ptah_harness_search_mcp_registry',
 ]);
 
 const AGENT_CONTROL_TOOLS: ReadonlySet<string> = new Set([
@@ -96,6 +129,7 @@ const AGENT_CONTROL_TOOLS: ReadonlySet<string> = new Set([
   'ptah_session_start',
   'ptah_session_send',
   'ptah_session_stop',
+  'ptah_session_close',
   'ptah_session_clear_finished',
   'ptah_session_handoff',
   'ptah_route_decide',
@@ -175,7 +209,8 @@ export function toolClass(
   if (name.startsWith('ptah_browser_')) return 'browser-control';
   if (name === 'execute_code') return 'execute-code';
   if (name === 'approval_prompt') return 'approval';
-  if (name === 'ptah_web_search') return 'network';
+  if (NETWORK_TOOLS.has(name)) return 'network';
+  if (FILE_MUTATION_TOOLS.has(name)) return 'file-mutation';
   if (READ_TOOLS.has(name)) return 'read';
   if (AGENT_CONTROL_TOOLS.has(name)) return 'agent-control';
   if (TASK_GIT_TOOLS.has(name)) return 'task-git-mutation';
@@ -210,4 +245,46 @@ export function isToolPermitted(
   if (cls === 'gateway') return false;
   if (cls === 'read') return true;
   return capability === 'lane-report' && LANE_REPORT_TOOLS.has(name);
+}
+
+const PI_CHILD_SESSION_WRITES: ReadonlySet<string> = new Set([
+  'ptah_session_start',
+  'ptah_session_send',
+  'ptah_session_stop',
+  'ptah_session_close',
+]);
+
+// Browser methods can start a session, and screenshots can also write files.
+// Keep the whole family behind the effect gate, including future methods.
+export function piChatTool(name: string) {
+  return name === 'execute_code' || name.startsWith('ptah_browser_');
+}
+
+/** Explicit Pi classification. Unknown host names have no native executor. */
+export function nativeToolKind(name: string) {
+  if (name === 'execute_code') return 'shell';
+  if (name.startsWith('ptah_browser_')) return 'ordinary';
+  if (PI_CHILD_SESSION_WRITES.has(name)) return 'session';
+  if (name.startsWith('ptah_session_') && !READ_TOOLS.has(name))
+    return undefined;
+  if (READ_TOOLS.has(name) || name === 'ptah_skill_read') return 'read';
+  if (name === 'ptah_agent_spawn' || name === 'ptah_agent_message')
+    return 'lane';
+  if (FILE_MUTATION_TOOLS.has(name)) return 'file';
+  if (
+    NETWORK_TOOLS.has(name) ||
+    (TASK_GIT_TOOLS.has(name) && name !== 'ptah_task_close_out') ||
+    (HARNESS_TOOLS.has(name) && name !== 'ptah_harness_install_mcp_server') ||
+    [
+      'ptah_agent_stop',
+      'ptah_route_decide',
+      'ptah_agent_message_control',
+      'ptah_outcome_report',
+      'ptah_run_check',
+      'ptah_run_check_wait',
+      'ptah_lane_usage',
+    ].includes(name)
+  )
+    return 'ordinary';
+  return undefined;
 }

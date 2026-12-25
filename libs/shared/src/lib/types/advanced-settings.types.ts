@@ -34,7 +34,8 @@ export type AdvancedSettingGroupId =
   | 'scheduled-jobs'
   | 'workspace-harness'
   | 'notifications'
-  | 'display';
+  | 'display'
+  | 'canvas';
 
 /**
  * When a saved value takes effect.
@@ -131,6 +132,11 @@ export const ADVANCED_SETTING_GROUPS: readonly AdvancedSettingGroup[] = [
     id: 'display',
     title: 'Display',
     description: 'How the Display panel shows what the agent publishes.',
+  },
+  {
+    id: 'canvas',
+    title: 'Canvas sessions',
+    description: 'How many sessions the Orchestra Canvas runs at the same time.',
   },
 ];
 
@@ -440,6 +446,20 @@ export const ADVANCED_SETTINGS: readonly AdvancedSetting[] = [
     label: 'Open artifacts when published',
     help: 'Opens the Display panel on a newly published artifact.',
     default: true,
+    apply: 'live',
+  },
+  // Canvas. Read by the canvas each time it opens or comes back into view.
+  {
+    key: 'canvas.maxRunningSessions',
+    group: 'canvas',
+    kind: 'number',
+    label: 'Running sessions on the canvas',
+    help: 'The most sessions the canvas lets run at the same time. 0 means no limit. This is separate from the child session limit.',
+    unit: 'sessions',
+    min: 0,
+    max: 50,
+    integer: true,
+    default: 15,
     apply: 'live',
   },
 ];

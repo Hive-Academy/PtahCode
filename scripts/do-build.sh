@@ -20,3 +20,8 @@ npm install @rollup/rollup-linux-x64-gnu --no-save --force
 
 # Build landing page with production config
 npx nx build ptah-landing-page --configuration=production --skip-nx-cache
+
+# Ship the newest releases as /releases.json so the download page shows its
+# release card without waiting on (or being rate limited by) the GitHub API.
+# Never fails the build; without it the page uses the API as before.
+node scripts/landing/write-release-snapshot.mjs dist/ptah-landing-page/browser || true

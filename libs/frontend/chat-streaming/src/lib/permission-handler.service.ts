@@ -16,7 +16,14 @@
  * to permission requests but expects answers instead of approve/deny.
  */
 
-import { Injectable, signal, computed, inject, effect, DestroyRef } from '@angular/core';
+import {
+  Injectable,
+  signal,
+  computed,
+  inject,
+  effect,
+  DestroyRef,
+} from '@angular/core';
 import {
   PermissionRequest,
   PermissionResponse,
@@ -29,7 +36,9 @@ import {
   type AskUserQuestionRequest,
   type AskUserQuestionResponse,
 } from '@ptah-extension/shared';
+import { isAgentDispatchStart } from '@ptah-extension/chat-execution-tree';
 import { TabManagerService } from '@ptah-extension/chat-state';
+import type { StreamingState } from '@ptah-extension/chat-types';
 import { NotificationService, VSCodeService } from '@ptah-extension/core';
 import { attentionRequestKey } from '@ptah-extension/shared';
 
@@ -139,60 +148,68 @@ export class PermissionHandlerService {
    * Constructor - sets up cleanup effect for expired requests
    */
   constructor() {
-    const stopTabCleanup = this.tabManager.onTabClosed(({ tabId, sessionId }) => {
-      const stalePromptIds = new Set<string>();
-      let targetsChanged = false;
-      for (const request of this._permissionRequests()) {
-        const targets = this._promptTargetTabs.get(request.id);
-        let lostLastTarget = false;
-        if (targets?.includes(tabId)) {
-          const remaining = targets.filter((id) => id !== tabId);
-          if (remaining.length === 0) {
+    const stopTabCleanup = this.tabManager.onTabClosed(
+      ({ tabId, sessionId }) => {
+        const stalePromptIds = new Set<string>();
+        let targetsChanged = false;
+        for (const request of this._permissionRequests()) {
+          const targets = this._promptTargetTabs.get(request.id);
+          let lostLastTarget = false;
+          if (targets?.includes(tabId)) {
+            const remaining = targets.filter((id) => id !== tabId);
+            if (remaining.length === 0) {
+              lostLastTarget = true;
+            } else {
+              this._promptTargetTabs.set(request.id, remaining);
+              targetsChanged = true;
+            }
+          } else if (
+            !targets?.length &&
+            (request.tabId === tabId || request.sessionId === tabId)
+          ) {
             lostLastTarget = true;
-          } else {
-            this._promptTargetTabs.set(request.id, remaining);
-            targetsChanged = true;
           }
-        } else if (!targets?.length && (request.tabId === tabId || request.sessionId === tabId)) {
-          lostLastTarget = true;
+          if (!lostLastTarget) continue;
+          // Webview-routed approvals have no deadline (`timeoutAt: 0`), so a
+          // prompt that loses its last tab must stay answerable or be closed.
+          // Another open tab that still shows the session keeps it answerable
+          // (a `close` then leaves the session alive, and a `reset` never ends
+          // it).
+          const survivor = this.otherTabShowingSession(
+            request.sessionId ?? sessionId,
+            tabId,
+          );
+          if (survivor) {
+            this._promptTargetTabs.set(request.id, [survivor]);
+            targetsChanged = true;
+          } else {
+            stalePromptIds.add(request.id);
+          }
         }
-        if (!lostLastTarget) continue;
-        // Webview-routed approvals have no deadline (`timeoutAt: 0`), so a
-        // prompt that loses its last tab must stay answerable or be closed.
-        // Another open tab that still shows the session keeps it answerable
-        // (a `close` then leaves the session alive, and a `reset` never ends
-        // it).
-        const survivor = this.otherTabShowingSession(request.sessionId ?? sessionId, tabId);
-        if (survivor) {
-          this._promptTargetTabs.set(request.id, [survivor]);
+        if (stalePromptIds.size > 0) {
+          // No surface can answer these approvals any more. `reset` and
+          // `forceClose` keep the session running, and a `close` that orphans
+          // the session relies on `chat:abort` from another listener. Close each
+          // prompt explicitly so the backend stops waiting in every case; the
+          // host ignores a close for a request that has already settled.
+          for (const id of stalePromptIds) {
+            this.vscodeService.postMessage({
+              type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+              payload: { id, kind: 'unroutable' },
+            });
+          }
+          this._permissionRequests.update((requests) =>
+            requests.filter((request) => !stalePromptIds.has(request.id)),
+          );
+          for (const id of stalePromptIds) {
+            this._promptTargetTabs.delete(id);
+            this._surfaceOnlyPrompts.delete(id);
+          }
           targetsChanged = true;
-        } else {
-          stalePromptIds.add(request.id);
         }
-      }
-      if (stalePromptIds.size > 0) {
-        // No surface can answer these approvals any more. `reset` and
-        // `forceClose` keep the session running, and a `close` that orphans
-        // the session relies on `chat:abort` from another listener. Close each
-        // prompt explicitly so the backend stops waiting in every case; the
-        // host ignores a close for a request that has already settled.
-        for (const id of stalePromptIds) {
-          this.vscodeService.postMessage({
-            type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
-            payload: { id, kind: 'unroutable' },
-          });
-        }
-        this._permissionRequests.update((requests) =>
-          requests.filter((request) => !stalePromptIds.has(request.id)),
-        );
-        for (const id of stalePromptIds) {
-          this._promptTargetTabs.delete(id);
-          this._surfaceOnlyPrompts.delete(id);
-        }
-        targetsChanged = true;
-      }
-      if (targetsChanged) this.bumpRoutingTargetRevision();
-    });
+        if (targetsChanged) this.bumpRoutingTargetRevision();
+      },
+    );
     inject(DestroyRef).onDestroy(stopTabCleanup);
     effect(() => {
       const requests = this._questionRequests();
@@ -220,18 +237,38 @@ export class PermissionHandlerService {
    * Helper to extract tool IDs from execution tree (finalized messages)
    */
   private extractToolIds(node: ExecutionNode, set: Set<string>): void {
-    if (node.toolCallId) {
+    if (node.toolCallId && node.type !== 'agent') {
       set.add(node.toolCallId);
     }
     node.children?.forEach((child) => this.extractToolIds(child, set));
   }
 
   /**
+   * Live tool calls whose own card shows an approval. An agent tile or bubble
+   * shows only the approvals of its child tools, so the approval that starts
+   * the agent needs the fallback card.
+   */
+  private liveToolIds(state: StreamingState | null | undefined): string[] {
+    if (!state) return [];
+    return [...state.toolCallMap].flatMap(([toolCallId, eventIds]) =>
+      eventIds.some((id) => {
+        const event = state.events.get(id);
+        return (
+          event?.eventType === 'tool_start' &&
+          isAgentDispatchStart(event, state)
+        );
+      })
+        ? []
+        : [toolCallId],
+    );
+  }
+
+  /**
    * Cache keys for toolIdsInExecutionTree memoization.
    * The computed re-evaluates on every activeTab() change (frequent during streaming).
-   * We track message count and a fingerprint of toolCallMap keys to skip the full
-   * traversal when nothing relevant has changed. Using a key fingerprint (sorted+joined)
-   * instead of just `.size` avoids stale cache when keys change but size stays the same.
+   * We track message count and a fingerprint of the live tool IDs to skip the full
+   * traversal when nothing relevant has changed. The fingerprint (sorted+joined) also
+   * changes when a streamed input turns a tool call into an agent.
    */
   private _lastToolIdsTabId: string | null = null;
   private _lastToolIdsMsgCount = -1;
@@ -257,16 +294,26 @@ export class PermissionHandlerService {
    * A prompt is answerable only on its verified target tab. Before the real
    * SDK session ID is known, the tab ID itself is the routing session ID.
    */
-  private isRequestForActiveSession(req: { id: string; sessionId?: string; tabId?: string }): boolean {
+  private isRequestForActiveSession(req: {
+    id: string;
+    sessionId?: string;
+    tabId?: string;
+  }): boolean {
     this._routingTargetRevision();
     const activeId = this.tabManager.activeTabId();
     if (!activeId) return false;
-    const targets = this._promptTargetTabs.get(req.id) ?? this._questionTargetTabs.get(req.id);
+    const targets =
+      this._promptTargetTabs.get(req.id) ??
+      this._questionTargetTabs.get(req.id);
     if (targets?.length) return targets.includes(activeId);
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(activeId)?.tab;
     if (!tab) return false;
     if (req.tabId === activeId) {
-      return !req.sessionId || req.sessionId === activeId || req.sessionId === tab.claudeSessionId;
+      return (
+        !req.sessionId ||
+        req.sessionId === activeId ||
+        req.sessionId === tab.claudeSessionId
+      );
     }
     return req.sessionId !== undefined && req.sessionId === tab.claudeSessionId;
   }
@@ -308,10 +355,8 @@ export class PermissionHandlerService {
     const streamingState = this.tabManager.activeTabStreamingState();
 
     const msgCount = messages.length;
-    const toolCallMap = streamingState?.toolCallMap;
-    const keyFingerprint = toolCallMap
-      ? Array.from(toolCallMap.keys()).sort().join(',')
-      : '';
+    const liveToolIds = this.liveToolIds(streamingState);
+    const keyFingerprint = [...liveToolIds].sort().join(',');
     if (
       tabId === this._lastToolIdsTabId &&
       msgCount === this._lastToolIdsMsgCount &&
@@ -326,11 +371,7 @@ export class PermissionHandlerService {
         this.extractToolIds(msg.streamingState, toolIds);
       }
     });
-    if (streamingState?.toolCallMap) {
-      for (const toolCallId of streamingState.toolCallMap.keys()) {
-        toolIds.add(toolCallId);
-      }
-    }
+    for (const id of liveToolIds) toolIds.add(id);
     this._lastToolIdsTabId = tabId;
     this._lastToolIdsMsgCount = msgCount;
     this._lastToolIdsKeyFingerprint = keyFingerprint;
@@ -369,10 +410,11 @@ export class PermissionHandlerService {
       if (this._surfaceOnlyPrompts.has(req.id)) return false;
       // Routed to other tabs (e.g. a child session): those tabs show the card
       // inline, so the active tab must not raise a duplicate fallback.
-      const targets = this._promptTargetTabs.get(req.id)?.filter((id) =>
-        liveTabIds.has(id),
-      );
-      if (!targets?.length || !targets.includes(activeTabId ?? '')) return false;
+      const targets = this._promptTargetTabs
+        .get(req.id)
+        ?.filter((id) => liveTabIds.has(id));
+      if (!targets?.length || !targets.includes(activeTabId ?? ''))
+        return false;
       if (!req.toolUseId) return true;
       return !toolIdsInTree.has(req.toolUseId);
     });
@@ -385,28 +427,31 @@ export class PermissionHandlerService {
     this._routingTargetRevision();
     if (!tab || requests.length === 0) return [];
 
-    const targetRequests = requests.filter((request) =>
-      !this._surfaceOnlyPrompts.has(request.id) &&
-      this._promptTargetTabs.get(request.id)?.includes(tabId),
+    const targetRequests = requests.filter(
+      (request) =>
+        !this._surfaceOnlyPrompts.has(request.id) &&
+        this._promptTargetTabs.get(request.id)?.includes(tabId),
     );
     if (targetRequests.length === 0) return [];
 
     // Inline tool cards use the active-session lookup. An inactive pane with
     // the matching tool still needs its own fallback approval card.
     const canShowInline = this.tabManager.activeTabId() === tabId;
-    if (!canShowInline || !targetRequests.some((request) => request.toolUseId)) {
+    if (
+      !canShowInline ||
+      !targetRequests.some((request) => request.toolUseId)
+    ) {
       return targetRequests;
     }
 
     const toolIds = new Set<string>();
     for (const message of tab.messages ?? []) {
-      if (message.streamingState) this.extractToolIds(message.streamingState, toolIds);
+      if (message.streamingState)
+        this.extractToolIds(message.streamingState, toolIds);
     }
-    for (const toolId of tab.streamingState?.toolCallMap?.keys() ?? []) {
-      toolIds.add(toolId);
-    }
-    return targetRequests.filter((request) =>
-      !request.toolUseId || !toolIds.has(request.toolUseId),
+    for (const id of this.liveToolIds(tab.streamingState)) toolIds.add(id);
+    return targetRequests.filter(
+      (request) => !request.toolUseId || !toolIds.has(request.toolUseId),
     );
   }
 
@@ -471,7 +516,9 @@ export class PermissionHandlerService {
   attachPromptTargets(promptId: string, tabIds: readonly string[]): void {
     if (!tabIds || tabIds.length === 0) return;
     this._promptTargetTabs.set(promptId, [...tabIds]);
-    if (tabIds.every((id) => !this.tabManager.findTabByIdAcrossWorkspaces(id))) {
+    if (
+      tabIds.every((id) => !this.tabManager.findTabByIdAcrossWorkspaces(id))
+    ) {
       this._surfaceOnlyPrompts.add(promptId);
     } else {
       this._surfaceOnlyPrompts.delete(promptId);
@@ -497,13 +544,18 @@ export class PermissionHandlerService {
     ): boolean => {
       const resolved = targets.get(request.id);
       if (resolved?.length) return resolved.includes(tabId);
-      return request.tabId === tabId ||
-        (sessionId !== undefined && request.sessionId === sessionId);
+      return (
+        request.tabId === tabId ||
+        (sessionId !== undefined && request.sessionId === sessionId)
+      );
     };
-    return this._permissionRequests().some((request) =>
-      belongsToTab(request, this._promptTargetTabs),
-    ) || this._questionRequests().some((request) =>
-      belongsToTab(request, this._questionTargetTabs),
+    return (
+      this._permissionRequests().some((request) =>
+        belongsToTab(request, this._promptTargetTabs),
+      ) ||
+      this._questionRequests().some((request) =>
+        belongsToTab(request, this._questionTargetTabs),
+      )
     );
   }
 
@@ -560,9 +612,20 @@ export class PermissionHandlerService {
    *
    * Extracted from chat.store.ts:1344-1364
    */
-  handlePermissionResponse(response: PermissionResponse, tabId?: string): boolean {
-    const pending = this._permissionRequests().find(request => request.id === response.id);
+  handlePermissionResponse(
+    response: PermissionResponse,
+    tabId?: string,
+  ): boolean {
+    const pending = this._permissionRequests().find(
+      (request) => request.id === response.id,
+    );
     if (!pending) return false;
+    // The host offers no stored rule for this request, so no surface can send one.
+    if (
+      response.decision === 'always_allow' &&
+      pending.canAlwaysAllow === false
+    )
+      return false;
     this.vscodeService.postMessage({
       type: MESSAGE_TYPES.SDK_PERMISSION_RESPONSE,
       response,
@@ -621,7 +684,8 @@ export class PermissionHandlerService {
       survivor &&
       !this.tabManager.findTabByIdAcrossWorkspaces(request.tabId)
     ) {
-      const survivorTab = this.tabManager.findTabByIdAcrossWorkspaces(survivor)?.tab;
+      const survivorTab =
+        this.tabManager.findTabByIdAcrossWorkspaces(survivor)?.tab;
       if (survivorTab) return survivorTab.claudeSessionId ?? survivor;
     }
     const tabId =
@@ -711,7 +775,8 @@ export class PermissionHandlerService {
    * @param response The user's answers to the questions
    */
   handleQuestionResponse(response: AskUserQuestionResponse): void {
-    if (!this._questionRequests().some(request => request.id === response.id)) return;
+    if (!this._questionRequests().some((request) => request.id === response.id))
+      return;
     this.vscodeService.postMessage({
       type: MESSAGE_TYPES.ASK_USER_QUESTION_RESPONSE,
       payload: response,

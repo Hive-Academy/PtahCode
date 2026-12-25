@@ -8,6 +8,8 @@ export {
   ChatStreamBroadcaster,
   DEBUG_LOG_EVERY_N_EVENTS,
   type WebviewManager,
+  type TurnStateObservation,
+  type TurnStateListener,
 } from './chat-stream-broadcaster.service';
 export {
   StreamBatchBuffer,

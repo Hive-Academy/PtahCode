@@ -18,6 +18,7 @@ import {
   NativeDrawerComponent,
   PtahAlertComponent,
   PtahButtonDirective,
+  PtahCheckboxDirective,
   PtahFieldComponent,
   PtahIconButtonDirective,
   PtahInputDirective,
@@ -55,6 +56,7 @@ import { ReviewLanesSectionComponent } from './review-lanes/review-lanes-section
     NativeDrawerComponent,
     PtahAlertComponent,
     PtahButtonDirective,
+    PtahCheckboxDirective,
     PtahFieldComponent,
     PtahIconButtonDirective,
     PtahInputDirective,
@@ -190,6 +192,11 @@ export class ReviewSettingsDrawerComponent {
     if (!(event.target instanceof HTMLInputElement)) return;
     this.updateRepository(repo, { publicationPaused: event.target.checked });
     void this.store.setPublicationPause(event.target.checked, true, repo);
+  }
+  protected setMentionReviews(event: Event): void {
+    if (event.target instanceof HTMLInputElement) {
+      this.changed.emit({ mentionReviewsEnabled: event.target.checked });
+    }
   }
   setGlobalPause(event: Event): void {
     if (!(event.target instanceof HTMLInputElement)) return;

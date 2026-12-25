@@ -100,6 +100,22 @@ function createHarness(
 }
 
 describe('list-only CLI fallback and no-source CLIs', () => {
+  it('returns spend owners without probing or reading plan windows for either API representation', async () => {
+    const h = createHarness(async target => snapshot(target.ownerRef));
+    const api = owner('codex-api', 'unknown', 'abcd');
+    h.rules.resolveOwnerForLane.mockResolvedValue(api);
+    const rows = await h.service.lookup([
+      { cli: 'codex-api' },
+      { cli: 'codex-api', quotaOwner: CODEX },
+      { cli: 'codex-api', quotaOwner: api },
+      { cli: 'codex', providerId: 'codex-api', nativeConnectionId: 'openai-codex' },
+    ]);
+    expect(rows.map(row => row.owner)).toEqual([api, api, api, api]);
+    expect(rows.every(row => row.snapshot === undefined)).toBe(true);
+    expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
+    expect(h.ledger.snapshotFor).not.toHaveBeenCalled();
+  });
+
   it('keeps a recorded API home isolated when the connection is absent or conflicts', async () => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     const api = owner('codex-api', 'unknown', 'abcd');
@@ -267,6 +283,15 @@ describe('LaneLimitLookupService', () => {
           refresh: true,
         });
       }
+    });
+
+    it('forwards background to the snapshot read', async () => {
+      const h = createHarness(async (target) => snapshot(target.ownerRef));
+      await h.service.lookup([{ cli: 'codex' }], { background: true });
+      expect(h.snapshots.getOwnerSnapshot).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ background: true }),
+      );
     });
 
     it('forwards an explicit refresh:false and omits the key when not set', async () => {

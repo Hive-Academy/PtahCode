@@ -12,6 +12,7 @@ import {
   CuratorWindowRunner,
 } from './curator-window-runner';
 import { CURATOR_MAX_WINDOWS, type CuratorWindow } from './transcript-windows';
+import { CuratorQueueClosedError } from './curator-job-queue';
 import {
   QueueSlotRetryBudget,
   QUEUE_SLOT_TIMEOUT_ERROR_NAME,
@@ -249,6 +250,29 @@ describe('CuratorWindowRunner.extractAcrossWindows — queue-slot timeouts', () 
     expect(result).toMatchObject({ status: 'failed' });
     expect(extract).toHaveBeenCalledTimes(1);
   });
+
+  it('does not re-queue a window after the queue was closed by stop()', async () => {
+    let open = true;
+    const extract = jest.fn().mockImplementation(() => {
+      open = false;
+      return Promise.reject(queueTimeout());
+    });
+    const runner = makeRunner(extract);
+
+    await expect(
+      runner.extractAcrossWindows(
+        windows(2),
+        undefined,
+        undefined,
+        {},
+        undefined,
+        () => {
+          if (!open) throw new CuratorQueueClosedError();
+        },
+      ),
+    ).rejects.toBeInstanceOf(CuratorQueueClosedError);
+    expect(extract).toHaveBeenCalledTimes(1);
+  });
 });
 
 /**
@@ -309,5 +333,191 @@ describe('CuratorWindowRunner.extractAcrossWindows — a window that produced no
       toolNames: ['Read'],
     });
     expect(extract).toHaveBeenCalledTimes(2);
+  });
+});
+
+/**
+ * TASK_2026_2584: the checkpoint the service uses to hand its queue slot to a
+ * waiting pass, or to park outside the slot, between windows.
+ */
+describe('CuratorWindowRunner.extractAcrossWindows — checkpoint between windows', () => {
+  function windows(count: number): readonly CuratorWindow[] {
+    return Array.from({ length: count }, (_, i) => ({
+      text: `window ${i}`,
+      recordIndices: [i],
+      windowIndex: i,
+      windowCount: count,
+    }));
+  }
+
+  function makeRunner(extract: jest.Mock): CuratorWindowRunner {
+    const logger = {
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+    };
+    return new CuratorWindowRunner(
+      logger as unknown as Logger,
+      {
+        extract,
+        resolve: jest.fn(),
+      } as unknown as ICuratorLLM,
+    );
+  }
+
+  const extracted = { status: 'extracted', drafts: [] };
+
+  it('is awaited before every window, the first included, and not after the last', async () => {
+    const order: string[] = [];
+    const extract = jest.fn(async () => {
+      order.push('extract');
+      return extracted;
+    });
+    const checkpoint = jest.fn(async () => {
+      order.push('checkpoint');
+    });
+
+    const result = await makeRunner(extract).extractAcrossWindows(
+      windows(3),
+      undefined,
+      undefined,
+      undefined,
+      checkpoint,
+    );
+
+    expect(result).toEqual({ status: 'extracted', drafts: [] });
+    expect(order).toEqual([
+      'checkpoint',
+      'extract',
+      'checkpoint',
+      'extract',
+      'checkpoint',
+      'extract',
+    ]);
+  });
+
+  it('resumes with the drafts it already holds, without running a window twice', async () => {
+    const extract = jest
+      .fn()
+      .mockResolvedValueOnce({
+        status: 'extracted',
+        drafts: [
+          { kind: 'fact', subject: 'a', content: 'one', salienceHint: 0.5 },
+        ],
+      })
+      .mockResolvedValueOnce({
+        status: 'extracted',
+        drafts: [
+          { kind: 'fact', subject: 'b', content: 'two', salienceHint: 0.5 },
+        ],
+      });
+    // A pending checkpoint stands for a pass that waited outside the slot; the
+    // test settles it by hand, so no real timer is involved.
+    let settle!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const checkpoint = jest
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(waiting);
+
+    const pending = makeRunner(extract).extractAcrossWindows(
+      windows(2),
+      undefined,
+      undefined,
+      undefined,
+      checkpoint,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(extract).toHaveBeenCalledTimes(1);
+    settle();
+    const result = await pending;
+
+    expect(extract).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ status: 'extracted' });
+    expect(result.status === 'extracted' ? result.drafts : []).toHaveLength(2);
+  });
+
+  it('lets a rejection leave the run, and no later window runs', async () => {
+    const extract = jest.fn().mockResolvedValue(extracted);
+    const failure = new Error('the queue was cancelled');
+    const checkpoint = jest
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(failure);
+
+    await expect(
+      makeRunner(extract).extractAcrossWindows(
+        windows(4),
+        undefined,
+        undefined,
+        undefined,
+        checkpoint,
+      ),
+    ).rejects.toBe(failure);
+
+    expect(extract).toHaveBeenCalledTimes(1);
+    expect(checkpoint).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks the abort signal before the checkpoint', async () => {
+    const extract = jest.fn().mockResolvedValue(extracted);
+    const checkpoint = jest.fn(async () => undefined);
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await makeRunner(extract).extractAcrossWindows(
+      windows(2),
+      controller.signal,
+      undefined,
+      undefined,
+      checkpoint,
+    );
+
+    expect(result).toEqual({ status: 'aborted', completedWindows: 0 });
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(extract).not.toHaveBeenCalled();
+  });
+
+  it('ends the pass as aborted when the abort fires while the checkpoint waits', async () => {
+    const extract = jest.fn().mockResolvedValue(extracted);
+    const controller = new AbortController();
+    let settle!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const checkpoint = jest
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(waiting);
+
+    const pending = makeRunner(extract).extractAcrossWindows(
+      windows(3),
+      controller.signal,
+      undefined,
+      undefined,
+      checkpoint,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(extract).toHaveBeenCalledTimes(1);
+    controller.abort();
+    settle();
+
+    await expect(pending).resolves.toEqual({
+      status: 'aborted',
+      completedWindows: 1,
+    });
+    expect(extract).toHaveBeenCalledTimes(1);
+  });
+
+  it('behaves as before when no checkpoint is given', async () => {
+    const extract = jest.fn().mockResolvedValue(extracted);
+
+    const result = await makeRunner(extract).extractAcrossWindows(windows(3));
+
+    expect(result).toEqual({ status: 'extracted', drafts: [] });
+    expect(extract).toHaveBeenCalledTimes(3);
   });
 });

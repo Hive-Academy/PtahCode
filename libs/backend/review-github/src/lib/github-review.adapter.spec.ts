@@ -20,6 +20,130 @@ function setup(fetcher: typeof fetch) {
   return { adapter, get, logger };
 }
 
+describe('GitHub mention capability', () => {
+  const signal = new AbortController().signal;
+  const since = '2026-10-01T10:00:00.000Z';
+  const comment = {
+    id: 17, body: '@bot review', user: { login: 'alice' },
+    created_at: since, updated_at: '2026-10-01T10:05:00Z',
+  };
+
+  it('resolves the current token login without caching it between scans', async () => {
+    const fetcher = jest.fn().mockResolvedValueOnce(response({ login: 'first' }))
+      .mockResolvedValueOnce(response({ login: 'next' })).mockResolvedValueOnce(response({}));
+    const { adapter } = setup(fetcher);
+    await expect(adapter.mentions.getBotLogin(signal)).resolves.toBe('first');
+    await expect(adapter.mentions.getBotLogin(signal)).resolves.toBe('next');
+    await expect(adapter.mentions.getBotLogin(signal)).rejects.toMatchObject({ code: 'malformed-response' });
+    expect(fetcher).toHaveBeenCalledWith('https://api.github.com/user', expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer sensitive-token' }),
+    }));
+  });
+
+  it('pages all conversation authors and preserves creation and edit times', async () => {
+    const fetcher = jest.fn().mockResolvedValueOnce(response([comment], 200, {
+      link: '<https://api.github.com/comments?page=3>; rel="next"',
+    })).mockResolvedValueOnce(response([{ ...comment, id: 18, user: null }]));
+    const { adapter } = setup(fetcher);
+    const first = await adapter.mentions.listIssueCommentsSince(repo, 4, since, 2, signal);
+    expect(fetcher.mock.calls[0][0]).toBe(
+      'https://api.github.com/repos/Hive-Academy/PtahCode/issues/4/comments?since=2026-10-01T10%3A00%3A00.000Z&per_page=100&page=2',
+    );
+    expect(first.nextPage).toBe(3);
+    expect(first.items).toEqual([{
+      id: 17, body: comment.body, authorLogin: 'alice', createdAt: since, updatedAt: comment.updated_at,
+    }]);
+    const last = await adapter.mentions.listIssueCommentsSince(repo, 4, since, 3, signal);
+    expect(last.nextPage).toBeNull();
+    expect(last.items[0].authorLogin).toBeNull();
+  });
+
+  it.each([
+    { id: 0 }, { id: Number.MAX_SAFE_INTEGER + 1 }, { user: { login: '' } },
+    { body: null }, { created_at: 'invalid' }, { updated_at: null },
+  ])('rejects malformed comment data %j', async (patch) => {
+    const { adapter } = setup(jest.fn().mockResolvedValue(response([{ ...comment, ...patch }])));
+    await expect(adapter.mentions.listIssueCommentsSince(repo, 4, since, 1, signal))
+      .rejects.toMatchObject({ code: 'malformed-response' });
+  });
+
+  it.each([
+    ['write', 'allowed'], ['admin', 'allowed'], ['maintain', 'allowed'],
+    ['none', 'denied'], ['read', 'denied'], ['custom', 'denied'],
+  ])('decides from effective permission %s alone', async (permission, decision) => {
+    const fetcher = jest.fn().mockResolvedValue(response({ permission, role_name: 'admin' }));
+    const { adapter } = setup(fetcher);
+    await expect(adapter.mentions.getCollaboratorPermission(repo, 'app[bot]', signal)).resolves.toBe(decision);
+    expect(fetcher.mock.calls[0][0]).toBe(
+      'https://api.github.com/repos/Hive-Academy/PtahCode/collaborators/app%5Bbot%5D/permission',
+    );
+  });
+
+  it('denies a real login on permission 404 only', async () => {
+    const fetcher = jest.fn().mockImplementation(() => response({}, 404));
+    const { adapter } = setup(fetcher);
+    await expect(adapter.mentions.getCollaboratorPermission(repo, '../', signal))
+      .rejects.toMatchObject({ code: 'malformed-response' });
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(adapter.mentions.getCollaboratorPermission(repo, 'alice', signal)).resolves.toBe('denied');
+    await expect(adapter.mentions.getBotLogin(signal)).rejects.toMatchObject({ code: 'http', status: 404 });
+  });
+
+  it.each([{}, { permission: null }, { permission: ' ' }, { permission: 1 }])(
+    'leaves malformed permissions unresolved %j', async (body) => {
+      const { adapter } = setup(jest.fn().mockResolvedValue(response(body)));
+      await expect(adapter.mentions.getCollaboratorPermission(repo, 'alice', signal))
+        .rejects.toMatchObject({ code: 'malformed-response' });
+    },
+  );
+
+  it.each<{ status: number; headers: Record<string, string>; code: string }>([
+    { status: 403, headers: {}, code: 'permission' },
+    { status: 403, headers: { 'x-ratelimit-remaining': '0' }, code: 'rate-limit' },
+    { status: 403, headers: { 'retry-after': '15' }, code: 'rate-limit' },
+    { status: 429, headers: {}, code: 'rate-limit' },
+    { status: 503, headers: {}, code: 'http' },
+  ])('leaves $status $code unresolved', async ({ status, headers, code }) => {
+    const fetcher = jest.fn().mockImplementation(() => response({}, status, headers));
+    const { adapter } = setup(fetcher);
+    await expect(adapter.mentions.getCollaboratorPermission(repo, 'alice', signal))
+      .rejects.toMatchObject({ status, code, ...(code === 'rate-limit' ? { retryAt: expect.any(Date) } : {}) });
+  });
+
+  it('keeps missing credentials, cancellation and network failure unresolved', async () => {
+    const fetcher = jest.fn().mockRejectedValue(new Error('offline'));
+    const { adapter, get } = setup(fetcher);
+    get.mockResolvedValueOnce(undefined);
+    await expect(adapter.mentions.getCollaboratorPermission(repo, 'alice', signal))
+      .rejects.toMatchObject({ code: 'missing-token' });
+    await expect(adapter.mentions.getCollaboratorPermission(repo, 'alice', AbortSignal.abort()))
+      .rejects.toMatchObject({ transport: 'aborted' });
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(adapter.mentions.getCollaboratorPermission(repo, 'alice', signal))
+      .rejects.toMatchObject({ code: 'http', transport: 'network' });
+  });
+
+  it.each([200, 201])('accepts reaction status %i', async (status) => {
+    const fetcher = jest.fn().mockResolvedValue(response({}, status));
+    const { adapter } = setup(fetcher);
+    await adapter.mentions.addEyesReaction(repo, 17, signal);
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://api.github.com/repos/Hive-Academy/PtahCode/issues/comments/17/reactions',
+      expect.objectContaining({
+        method: 'POST', body: JSON.stringify({ content: 'eyes' }),
+        headers: expect.objectContaining({ 'Content-Type': 'application/json', Authorization: 'Bearer sensitive-token' }),
+      }),
+    );
+  });
+
+  it.each([0, 202, 503])('never retries a failed reaction (%i)', async (status) => {
+    const fetcher = status ? jest.fn().mockResolvedValue(response({}, status)) : jest.fn().mockRejectedValue(new Error('offline'));
+    const { adapter } = setup(fetcher);
+    await expect(adapter.mentions.addEyesReaction(repo, 17, signal)).rejects.toBeInstanceOf(GitHubReviewError);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('GithubReviewAdapter', () => {
   it('reads resolved review threads from GraphQL and matches REST comment IDs', async () => {
     const review = { id: 9, body: 'review', submitted_at: '2026-01-01T00:00:00Z', user: { login: 'bot' } };

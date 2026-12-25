@@ -15,8 +15,11 @@ import {
   type CommandWorkNode,
 } from '../model/command-center.store';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
-import type { DraftSource } from '../model/narration-draft';
-import type { CommandVoiceLoop, SubmitDraftResult } from '../voice/command-voice-loop';
+import type {
+  DraftSource,
+  SubmitDraftResult,
+  VoiceSessionLoop,
+} from '@ptah-extension/live-voice';
 import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
 import {
   shownSessionStatus,
@@ -33,6 +36,8 @@ export class CommandCenterPageController {
   private readonly service = inject(CommandCenterVoiceService);
   public readonly voice = this.service.voice;
   public readonly turnAbortable = this.service.turnAbortable;
+  /** Wide Stop-work scope (streaming or pending speech); only Stop reads this. */
+  public readonly stopAvailable = this.service.stopAvailable;
   public readonly ordinaryQuestion = this.service.ordinaryQuestion;
   public readonly ordinaryChoices = this.service.ordinaryChoices;
   public readonly permissionRequest = this.service.permissionRequest;
@@ -195,7 +200,7 @@ export class CommandCenterPageController {
   public sendCommand(content: string): Promise<boolean> {
     return this.service.sendCommand(content);
   }
-  public getLatencyMarks(): ReturnType<CommandVoiceLoop['getLatencyMarks']> {
+  public getLatencyMarks(): ReturnType<VoiceSessionLoop['getLatencyMarks']> {
     return this.service.getLatencyMarks();
   }
 }

@@ -9,9 +9,28 @@
  * is an out-of-band stream, not keyed by `id`.
  */
 
+// Compile-time policy shared by the host and worker. The init message only
+// supplies the cache location, never a user-controlled repository ID.
+export const LOCAL_INFERENCE = {
+  embedder: {
+    modelId: 'Alibaba-NLP/gte-modernbert-base',
+    dim: 768,
+    dtype: 'q8',
+    pooling: 'cls',
+    normalize: true,
+  },
+  reranker: {
+    modelId: 'Alibaba-NLP/gte-reranker-modernbert-base',
+    dtype: 'q8',
+    maxLength: 512,
+  },
+} as const;
+
 /** Config delivered once, immediately after spawn, before any request. */
 export interface EmbedderWorkerInitMessage {
   readonly type: 'init';
+  readonly intraOpThreads: number;
+  readonly lowerProcessPriority: boolean;
   /**
    * Writable `@huggingface/transformers` model cache dir (null → library
    * default). Must live outside `app.asar` when packaged — the library's
@@ -24,6 +43,8 @@ export interface EmbedderWorkerInitMessage {
 export interface EmbedRequest {
   readonly id: number;
   readonly type: 'embed';
+  readonly interactive: boolean;
+  readonly expiresAtMs?: number;
   readonly texts: readonly string[];
 }
 
@@ -35,6 +56,7 @@ export interface DisposeRequest {
 export interface RerankRequest {
   readonly id: number;
   readonly type: 'rerank';
+  readonly expiresAtMs?: number;
   readonly query: string;
   readonly candidates: ReadonlyArray<{ id: string; text: string }>;
   readonly topK: number;
@@ -53,6 +75,7 @@ export type EmbedderWorkerRequest =
 
 export type EmbedderWorkerInbound =
   | EmbedderWorkerInitMessage
+  | { readonly type: 'cancel'; readonly id: number }
   | EmbedderWorkerRequest;
 
 export interface EmbedResponse {
@@ -79,7 +102,14 @@ export type EmbedderWorkerResponse =
   | ErrorResponse;
 
 export interface PipelineProgressInfo {
-  readonly status: 'initiate' | 'download' | 'progress' | 'done' | 'ready';
+  readonly target?: keyof typeof LOCAL_INFERENCE;
+  readonly status:
+    | 'initiate'
+    | 'download'
+    | 'progress'
+    | 'done'
+    | 'ready'
+    | 'failed';
   readonly name?: string;
   readonly file?: string;
   readonly progress?: number;

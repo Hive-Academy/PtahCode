@@ -48,6 +48,7 @@ import type { DashboardNamespace } from './namespace-builders/dashboard-namespac
 import type { SurfaceNamespace } from './namespace-builders/surface-namespace.builder';
 import type { SessionNamespace } from './namespace-builders/session-namespace.builder';
 import type { SkillNamespace } from './namespace-builders/skill-namespace.builder';
+import type { KnowledgeNamespace } from './namespace-builders/knowledge-namespace.builder';
 import type { MemoryNamespace } from './namespace-builders/memory-namespace.builder';
 import type { CorpusNamespace } from './namespace-builders/corpus-namespace.builder';
 import type { CodeNamespace } from './namespace-builders/code-namespace.builder';
@@ -170,6 +171,12 @@ export interface PtahAPI {
    */
   session: SessionNamespace;
   memory?: MemoryNamespace;
+  /**
+   * Ingested knowledge bases (TASK_2026_2577). Optional: present only on a
+   * host that bound the knowledge ports, and the namespace itself still
+   * answers "not available" rather than throwing when they are missing.
+   */
+  knowledge?: KnowledgeNamespace;
   corpus?: CorpusNamespace;
   code?: CodeNamespace;
 
@@ -329,6 +336,7 @@ export interface FilesNamespace {
 
 export interface ResumeLaneRecord {
   readonly cli: NonNullable<SpawnAgentRequest['cli']>;
+  readonly model?: string;
   readonly ptahCliId?: string;
   readonly routeFacts: import('@ptah-extension/shared').RouteSpawnFacts | null;
 }
@@ -341,6 +349,8 @@ export interface ResumeLaneRecord {
 export interface AgentNamespace {
   /** Resolve a transport caller ID to the parent ID stored on spawned lanes. */
   resolveCallerParentId?: (rawCallerId: string) => string;
+  /** True when the in-flight caller is a limited child session or a lane it started. */
+  isLimitedChildCaller?: (sessionId?: string) => boolean;
 
   /**
    * Spawn a CLI agent with a task
@@ -353,9 +363,17 @@ export interface AgentNamespace {
     force?: boolean,
   ) => Promise<SpawnAgentResult>;
   /** Check a configured provider selector against the registry used for spawn. */
-  hasConfiguredSpawnLane?: (ptahCliId: string, signal: AbortSignal) => Promise<boolean | undefined>;
+  hasConfiguredSpawnLane?: (
+    ptahCliId: string,
+    signal: AbortSignal,
+  ) => Promise<boolean | undefined>;
   /** Preview the effective limit model under the same trusted context as execution. */
-  spawnLimitModel?: (request: Pick<SpawnAgentRequest, 'route' | 'cli' | 'ptahCliId' | 'model' | 'modelTier'>) => string | undefined;
+  spawnLimitModel?: (
+    request: Pick<
+      SpawnAgentRequest,
+      'route' | 'cli' | 'ptahCliId' | 'model' | 'modelTier'
+    >,
+  ) => string | undefined;
   beginSpawn: (request: SpawnAgentRequest) => SpawnAdmission;
   executeSpawn: (
     ticket: SpawnAdmission,
@@ -451,7 +469,12 @@ export interface AgentNamespace {
     action: 'retry' | 'cancel',
     confirmDuplicateRisk?: boolean,
   ) => Promise<
-    AgentMessageOutcome | import('@ptah-extension/shared').AgentDeliveryReceipt
+    | AgentMessageOutcome
+    | import('@ptah-extension/shared').AgentDeliveryReceipt
+    | {
+        status: 'pending' | 'delivered' | 'failed' | 'unknown';
+        reason?: string;
+      }
   >;
   /**
    * Acknowledge a message delivered to the calling lane. The lane is the one
@@ -743,6 +766,10 @@ export interface BrowserNetworkResult {
  * Browser session status result
  */
 export interface BrowserStatusResult {
+  /** Id of the real Chrome profile of this caller. Absent for the sandbox. */
+  profile?: string;
+  /** What this caller may do at most in `profile`. */
+  access?: 'read' | 'act' | 'act-evaluate';
   /** Whether browser session is connected */
   connected: boolean;
   /** Current page URL (if connected) */
@@ -2163,7 +2190,7 @@ export interface OrchestrationNamespace {
   getState: (taskId: string) => Promise<OrchestrationState | null>;
 
   /**
-   * Update the orchestration state for a task
+   * Update state for an existing task with a valid task.md. Run ptah_task_create first.
    * @param taskId - Task identifier
    * @param state - Partial state to merge with existing state
    */

@@ -16,6 +16,7 @@ export { ANTHROPIC_API_LANE_ENTRY } from './entries/anthropic-api-lane-entry';
 export * from './provider-base-url';
 export * from './provider-env-vars';
 export * from './redact-resolved-env';
+export * from './redact-secrets';
 export * from './proxy-token-placeholders';
 export { isCloudTag, toCloudId } from './ollama-cloud-model-id';
 export {
@@ -41,6 +42,7 @@ export {
   SAKANA_DEFAULT_TIERS,
 } from './entries/sakana-provider-entry';
 export { REQUESTY_PROVIDER_ENTRY } from './entries/requesty-provider-entry';
+export { UNSLOTH_PROVIDER_ENTRY } from './entries/unsloth-provider-entry';
 export {
   OPENCODE_ZEN_PROVIDER_ENTRY,
   OPENCODE_GO_PROVIDER_ENTRY,

@@ -11,32 +11,35 @@ A child session is not a [CLI agent](/agents/cli-agents/). A CLI agent is a vend
 
 You own the outcome. The worktree and the branch remain after a child ends, and nothing is merged, pushed or removed for you.
 
-## The six tools
+## The seven tools
 
 The parent's agent calls these. Each child is addressed by the `sessionId` that `ptah_session_start` returns.
 
-| Tool                          | What it does                                                                   |
-| ----------------------------- | ------------------------------------------------------------------------------ |
-| `ptah_session_start`          | Creates a worktree and branch, opens the child tab, runs the task              |
-| `ptah_session_send`           | Sends the child a message (the main way to steer it)                           |
-| `ptah_session_status`         | Reports the state of one child, or all children of the caller                  |
-| `ptah_session_read`           | Returns the tail of a child's transcript                                       |
-| `ptah_session_stop`           | Stops a child (or its successor when `followHandoff: true`)                    |
-| `ptah_session_clear_finished` | Removes finished (terminal) child sessions of the caller from the session list |
+| Tool                          | What it does                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------------ |
+| `ptah_session_start`          | Creates a worktree and branch, opens the child tab, runs the task                    |
+| `ptah_session_send`           | Sends the child a message (the main way to steer it)                                 |
+| `ptah_session_status`         | Reports the state of one child, or all children of the caller                        |
+| `ptah_session_read`           | Returns the tail of a child's transcript                                             |
+| `ptah_session_stop`           | Ends a running child or cancels a queued start. Keeps the finished record and tab.   |
+| `ptah_session_close`          | Ends a quiet child, removes it from the session list, and closes its tab in one step |
+| `ptah_session_clear_finished` | Removes finished (terminal) child sessions of the caller from the session list       |
 
 ### `ptah_session_start`
 
-| Argument       | Required | Description                                                                                           |
-| -------------- | -------- | ----------------------------------------------------------------------------------------------------- |
-| `task`         | Yes      | What the child should do. Up to 100 KiB.                                                              |
-| `branch`       | Yes      | The **new** branch to create (up to 200 characters). An existing branch is refused (`branch-exists`). |
-| `baseRef`      | No       | The ref to branch from.                                                                               |
-| `label`        | No       | A short tab label, up to 60 characters.                                                               |
-| `taskId`       | No       | A task id such as `TASK_2026_584` or `TASK_2026_584_5e7a`.                                            |
-| `taskFolder`   | No       | A path relative to the worktree, without `..`.                                                        |
-| `deliverables` | No       | Up to 20 paths the child must write. They are checked when the child settles.                         |
+`taskId` and `taskFolder` must agree when both are supplied and require a valid existing `task.md` in the caller’s workspace for fresh starts or in the target checkout for attach.
+
+| Argument       | Required | Description                                                                                                                                                                                                                |
+| -------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `task`         | Yes      | What the child should do. Up to 100 KiB.                                                                                                                                                                                   |
+| `branch`       | Yes      | The **new** branch to create (up to 200 characters). An existing branch is refused (`branch-exists`).                                                                                                                      |
+| `baseRef`      | No       | The ref to branch from.                                                                                                                                                                                                    |
+| `label`        | No       | A short tab label, up to 60 characters.                                                                                                                                                                                    |
+| `taskId`       | No       | A task id such as `TASK_2026_584` or `TASK_2026_584_5e7a`.                                                                                                                                                                 |
+| `taskFolder`   | No       | A path relative to the worktree, without `..`.                                                                                                                                                                             |
+| `deliverables` | No       | Up to 20 paths the child must write. They are checked when the child settles.                                                                                                                                              |
 | `model`        | No       | A model for the child: a model ID of the runtime catalog, or `opus` / `sonnet` / `haiku` where the provider maps them. An unknown value is refused (`invalid-model`) with the accepted IDs. Omit it for the default model. |
-| `effort`       | No       | Reasoning effort for the child: `low`, `medium`, `high`, `xhigh` or `max`. Any other value is refused (`invalid-effort`). Omit it for the default effort. |
+| `effort`       | No       | Reasoning effort for the child: `low`, `medium`, `high`, `xhigh` or `max`. Any other value is refused (`invalid-effort`). Omit it for the default effort.                                                                  |
 
 If `ptah_session_start` returns `queued`, the child is waiting for memory and has no worktree or tab yet. It holds a concurrency slot. Use `ptah_session_status` to watch it or `ptah_session_stop` to cancel it. A memory wait timeout or provisioning failure is recorded as a terminal outcome and signalled to the parent. If the start call itself times out, the host can still be starting the child. Call `ptah_session_status` first: a `starting` child on your branch is your start, so do not start again.
 
@@ -67,19 +70,31 @@ If the transcript is longer, the tail is shown and the head says earlier turns a
 
 ### `ptah_session_stop`
 
-| Argument        | Required | Description                                                                                                          |
-| --------------- | -------- | -------------------------------------------------------------------------------------------------------------------- |
-| `sessionId`     | Yes      | The child to stop.                                                                                                   |
+| Argument        | Required | Description                                                                                                                                    |
+| --------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionId`     | Yes      | The child to stop.                                                                                                                             |
 | `followHandoff` | No       | When `true`, follows a handoff chain and stops the latest successor; otherwise a handed-off id is refused (`handed-off`) naming the successor. |
 
-The reply names the session that was stopped (or notes that it had already ended). The child's tab, transcript, worktree and branch remain.
+Use `ptah_session_stop` to end a running child or cancel a queued start. Resume a stopped child from its tab before sending more work. To clear the finished record and close its tab, use `ptah_session_close` after the PR merges and task close-out runs. The reply names the session that was stopped (or notes that it had already ended). The child's tab, transcript, worktree and branch remain.
+
+### `ptah_session_close`
+
+| Argument    | Required | Description         |
+| ----------- | -------- | ------------------- |
+| `sessionId` | Yes      | The child to close. |
+
+Closes a child session in one lifecycle step once its work is done (after its PR is reviewed, merged, and task close-out runs): ends the child if it is quiet, removes it from the parent's child registry, and closes its renderer tab.
+
+Refuses with a structured code (`live-turn`, `queued-messages`, `unsent-input`, `pending-permission`, `pending-handoff`, `held-completion`, `starting`, `still-active`, `unknown-child`, `not-a-child-of-caller`, `unattributed-caller`) when a child has active work, queued messages, unsent input in its tab, a pending permission request, or an in-flight handoff. If an already-finished child's tab cannot close right away because its turn is still finishing, `ptah_session_close` schedules the tab close and retries it when that turn ends.
+
+Transcripts stay in **Previous sessions**. Closing never deletes worktrees or branches.
 
 ### `ptah_session_clear_finished`
 
-| Argument     | Required | Description                                                                                             |
-| ------------ | -------- | ------------------------------------------------------------------------------------------------------- |
+| Argument     | Required | Description                                                                                               |
+| ------------ | -------- | --------------------------------------------------------------------------------------------------------- |
 | `sessionIds` | No       | Up to 50 child session ids to clear. Omit to clear every finished (terminal) child session of the caller. |
-| `closeTabs`  | No       | Set to `true` to also close the renderer tabs of cleared children when safe. Defaults to `false`. |
+| `closeTabs`  | No       | Set to `true` to also close the renderer tabs of cleared children when safe. Defaults to `false`.         |
 
 The reply lists the number and ids of finished children removed from the session list. Each skipped id has a reason (`live`, `held-completion`, `unknown-child` or `not-a-child-of-caller`). If a completion is still pending, the reply delivers it. Call again to clear that child.
 
@@ -95,28 +110,32 @@ Transcripts stay in **Previous sessions**. Clearing never deletes worktrees or b
 
 ## Permissions
 
-A child starts at the parent session's autopilot level, read when `ptah_session_start` runs. Change the level before the start and the child gets the new one.
+A child copies the parent's permission level when it starts. A live child follows a later change of the parent's level, unless you set a level in the tab of that child. A child that is not live takes the level of its parent when it resumes. A level you set in the tab of a child always wins. The parent's stored Always Allow rules do not pass to the child.
 
+- **Plan.** The child is read-only. The unattended policy denies writes immediately. The handoff tools stay available because the successor keeps plan. A plan child cannot write `HANDOFF.md`, so it needs an existing absolute `handoffPath`.
+- **Ask and auto-edit.** Worktree edits and allowlisted Bash commands can run without approval. For Ptah tools, only a fixed list of reads, reports, lane and task tools can run without approval. A free lane or task tool needs approval when its `workingDirectory`, `taskFolder` or `worktreePath` resolves outside the child's worktree. An omitted `workingDirectory` or `worktreePath` also needs approval, because those tools default to the main checkout, not the child worktree. Lane control tools (`ptah_agent_message`, `ptah_agent_stop`, `ptah_agent_message_control`) take any lane of the workspace, so they wait for approval. A child gives its lane a complete brief at the start, reads the result, and starts a new lane or asks for approval when it must steer. `ptah_agent_message_ack` and the status tools stay free. Other Ptah tools, including `execute_code`, browser, harness and worktree tools, wait for approval in the child's tab. Unanswered requests are denied when the deny window expires.
 - **Full autopilot (YOLO).** The child runs without permission prompts.
-- **Any other level.** The child runs without a permission prompt for two things only: file edits inside its own worktree, and Bash commands that start with an entry of the allowlist below. Any other action waits in the child's tab for you to answer, and is **denied** when the wait window ends.
 
-`AskUserQuestion` and plan mode are not available to a child at any level. A parent in plan mode starts its child at Ask.
+A lane that a child below YOLO starts gets no more Ptah tools than that child. A Claude lane at auto-edit follows the same free and prompted tool table as the child. Lanes that a YOLO child starts, and lanes that a top-level session starts, do not change. Only a Claude lane enforces the permission level of a child. A child below YOLO cannot start or resume a lane of any other CLI, in any permission level. The start fails with the code `limited-child-lane-refused`. Use a Claude lane, or run the parent session in YOLO. A lane keeps the limit of its child after an app restart. A child session also keeps its own limit after an app restart, and a branch of a limited child keeps it too. If a limited child resumes, its refusal text says that the child session is limited. To lift the limit, change the permission mode in that tab. A session from an older version has no stored limit and keeps your own mode. A limited child stops if Ptah cannot save its limit. A limited child must give `workingDirectory` when it starts a lane. A child session below YOLO and its lanes load only your user settings. They do not load project or local settings: project skills, commands, agents, hooks and MCP servers are not available. The host reads the project `CLAUDE.md` as plain text, up to 20,000 characters, and adds it to the prompt. It gives no permission. They cannot write `.claude`, `.mcp.json`, git settings or the settings files of other providers, and they cannot use a named account route. To change those files, run the parent session in YOLO. Allowlisted project commands, such as `npm run` and `npx nx`, run project code, and that code can write files. The limited level is not a sandbox: a child can write project code and then run it with an allowed command. The child contract says the same.
+
+At ask and auto-edit, the child can still edit files inside its worktree and run allowlisted shell commands without approval. Allowlisted commands such as `npm test`, `npm run` and `npx nx` run code from the project, so the worktree boundary does not limit what that code does. A command with an option that writes to a named file always waits for approval. The worktree is the boundary, so a parent that needs stricter control should start the child at plan.
 
 A child cannot start sessions of its own (depth is limited to 1).
 
 ## Settings
 
-Seven settings bound child sessions. They are read each time a session is started, so a change applies to the next `ptah_session_start`. All seven live under `ptah.agentSessions.`.
+Eight settings under `ptah.agentSessions.` control child sessions. The host reads the limits when you start a child and checks `autoClearFinished` during task close-out after the task's PR merges.
 
-| Setting                                     | Default   | Range           | Meaning                                                                                                                                   |
-| ------------------------------------------- | --------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `ptah.agentSessions.maxConcurrent`          | `0`       | 0 to 50         | Live children across the whole host. `0` means no limit. An idle child still counts until it is stopped. A start beyond a positive limit is refused (`cap-reached`). Heavy checks are already bounded by the machine-wide verify lock, so this setting bounds only the number of live sessions. |
-| `ptah.agentSessions.maxRuntimeMinutes`      | `120`     | 5 to 720        | Wall-clock reminder period per child, in minutes. Advisory only: nothing is paused, interrupted or handed off by the host.             |
-| `ptah.agentSessions.runtimeWarnLeadMinutes` | `10`      | 1 to 60         | Minutes before the end of each period to send the reminder; always below the period.                                                    |
-| `ptah.agentSessions.handoffGraceMinutes`    | `15`      | 1 to 120        | No longer used by the runtime reminder. The key is kept for compatibility.                                                               |
-| `ptah.agentSessions.maxSuccessions`         | `8`       | 0 to 50         | Maximum successors for one child (handoffs the child asks for, and recovery after an unexpected end).                                    |
-| `ptah.agentSessions.permissionDenyWindowMs` | `60000`   | 0 to 600000     | How long a prompt outside the policy waits in the child's tab before it is denied. `0` denies at once.                                    |
-| `ptah.agentSessions.bashAllowlist`          | see below | list of strings | Bash command prefixes a child may run without asking.                                                                                     |
+| Setting                                     | Default   | Range           | Meaning                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------- | --------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ptah.agentSessions.maxConcurrent`          | `0`       | 0 to 50         | Live children across the whole host. `0` means no limit. An idle child still counts until it is stopped. A start beyond a positive limit is refused (`cap-reached`). Heavy checks are already bounded by the machine-wide verify lock, so this setting bounds only the number of live sessions.                        |
+| `ptah.agentSessions.maxRuntimeMinutes`      | `120`     | 5 to 720        | Wall-clock reminder period per child, in minutes. Advisory only: nothing is paused, interrupted or handed off by the host.                                                                                                                                                                                             |
+| `ptah.agentSessions.runtimeWarnLeadMinutes` | `10`      | 1 to 60         | Minutes before the end of each period to send the reminder; always below the period.                                                                                                                                                                                                                                   |
+| `ptah.agentSessions.handoffGraceMinutes`    | `15`      | 1 to 120        | No longer used by the runtime reminder. The key is kept for compatibility.                                                                                                                                                                                                                                             |
+| `ptah.agentSessions.maxSuccessions`         | `8`       | 0 to 50         | Maximum successors for one child (handoffs the child asks for, and recovery after an unexpected end).                                                                                                                                                                                                                  |
+| `ptah.agentSessions.autoClearFinished`      | `false`   | boolean         | Automatically close linked child sessions (via `ptah_session_close`) when task close-out runs for a merged PR, instead of leaving them open. Does not run on result delivery before PR review and merge; busy children or tabs with unsent input are skipped and reported in close-out status until the host restarts. |
+| `ptah.agentSessions.permissionDenyWindowMs` | `60000`   | 0 to 600000     | How long a prompt outside the policy waits in the child's tab before it is denied. `0` denies at once.                                                                                                                                                                                                                 |
+| `ptah.agentSessions.bashAllowlist`          | see below | list of strings | Bash command prefixes a child may run without asking.                                                                                                                                                                                                                                                                  |
 
 A number outside its range is clamped, and a value of the wrong type falls back to the default. For the allowlist, any entry that is not a string makes the whole list fall back to the default; blank entries are dropped, and an explicit empty list means every Bash command needs approval.
 

@@ -8,6 +8,10 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import type { ITracer } from '@ptah-extension/platform-core';
 import { EmbedderWorkerClient } from './embedder-worker-client';
 import type {
+  EmbedderWorkerInbound,
+  PipelineProgressInfo,
+} from './embedder-worker-protocol';
+import type {
   IEmbedderWorkerProcess,
   IEmbedderWorkerProcessFactory,
 } from './worker-process.port';
@@ -54,8 +58,10 @@ class FakeEmbedderWorkerProcess implements IEmbedderWorkerProcess {
 
   on(event: 'message', cb: (msg: unknown) => void): void;
   on(event: 'exit', cb: (code: number | null) => void): void;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- overload implementation signature must accept both narrower callback shapes
-  on(event: 'message' | 'exit', cb: (arg: any) => void): void {
+  on(
+    event: 'message' | 'exit',
+    cb: ((msg: unknown) => void) | ((code: number | null) => void),
+  ): void {
     if (event === 'message') {
       this.messageListeners.push(cb as (msg: unknown) => void);
     } else {
@@ -129,6 +135,16 @@ function buildClient(
 }
 
 describe('EmbedderWorkerClient', () => {
+  it('uses one local ModernBERT space for query and document inputs', () => {
+    const { client } = buildClient();
+    expect(client.dim).toBe(768);
+    expect(client.modelId).toBe('Alibaba-NLP/gte-modernbert-base');
+    expect(client.space).toMatchObject({
+      dim: client.dim,
+      modelId: client.modelId,
+    });
+  });
+
   describe('available', () => {
     it('is false when no worker factory is registered (VS Code/CLI degrade)', () => {
       const { client } = buildClient({ factory: null });
@@ -149,6 +165,7 @@ describe('EmbedderWorkerClient', () => {
       const worker = workers[0];
       const sent = worker.lastSent();
       expect(sent.type).toBe('embed');
+      expect(sent['interactive']).toBe(false);
       expect(sent.texts).toEqual(['hello']);
 
       worker.emitMessage({ id: sent.id, ok: true, vectors: [[0.1, 0.2, 0.3]] });
@@ -345,6 +362,98 @@ describe('EmbedderWorkerClient', () => {
       jest.useRealTimers();
     });
 
+    it('reuses through 29 minutes and waits 30 minutes after the last reply', async () => {
+      jest.useFakeTimers();
+      const { client, workers } = buildClient();
+      const first = client.warmup();
+      const worker = workers[0];
+      worker.emitMessage({ id: worker.lastSent().id, ok: true, ranked: [] });
+      await first;
+      jest.advanceTimersByTime(29 * 60_000);
+      const second = client.warmup();
+      const third = client.rerank('q', [{ id: 'id', text: 'doc' }], 1);
+      expect(workers).toHaveLength(1);
+      worker.emitMessage({ id: worker.lastSent().id, ok: true, ranked: [] });
+      await third;
+      jest.advanceTimersByTime(31 * 60_000);
+      expect(worker.killed).toBe(false);
+      worker.emitMessage({ id: worker.sent[1].id, ok: true, ranked: [] });
+      await second;
+      jest.advanceTimersByTime(1_799_999);
+      expect(worker.killed).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(worker.killed).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('bounds each request independently and releases deadline and abort handlers', async () => {
+      jest.useFakeTimers();
+      const { client, workers } = buildClient();
+      await expect(client.embed(['q'], performance.now())).rejects.toThrow(
+        /deadline/,
+      );
+      expect(workers).toHaveLength(0);
+      const controller = new AbortController();
+      const remove = jest.spyOn(controller.signal, 'removeEventListener');
+      const embedding = client.embed(['q'], {
+        inputType: 'query',
+        deadlineMs: performance.now() + 500,
+        signal: controller.signal,
+      });
+      const ranking = client.rerank('q', [], 1, performance.now() + 100);
+      expect(workers[0].sent[0]).toMatchObject({
+        interactive: true,
+        expiresAtMs: Date.now() + 500,
+      });
+      jest.advanceTimersByTime(100);
+      await expect(ranking).rejects.toThrow(/deadline/);
+      expect(workers[0].lastSent()).toEqual({ type: 'cancel', id: 2 });
+      controller.abort();
+      await expect(embedding).rejects.toThrow(/aborted/);
+      expect(workers[0].lastSent()).toEqual({ type: 'cancel', id: 1 });
+      expect(remove).toHaveBeenCalled();
+      expect(workers[0].killed).toBe(false);
+      await client.dispose();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('ignores a cancelled query reply while a document is pending', async () => {
+      const { client, workers } = buildClient();
+      const controller = new AbortController();
+      const query = client.embed(['same'], {
+        inputType: 'query',
+        signal: controller.signal,
+      });
+      const document = client.embed(['same'], { inputType: 'document' });
+      const worker = workers[0];
+      expect(worker.sent[1]['interactive']).toBe(false);
+      controller.abort();
+      await expect(query).rejects.toThrow(/aborted/);
+      worker.emitMessage({ id: 1, ok: true, vectors: [[1]] });
+      worker.emitMessage({ id: 2, ok: true, vectors: [[2]] });
+      await expect(document).resolves.toEqual([new Float32Array([2])]);
+      await client.dispose();
+    });
+
+    it('ignores a late exit from an intentionally retired worker', async () => {
+      jest.useFakeTimers();
+      const { client, workers } = buildClient({ idleMs: 100 });
+      const warmup = client.warmup();
+      workers[0].emitMessage({ id: 1, ok: true, ranked: [] });
+      await warmup;
+      jest.advanceTimersByTime(100);
+      const next = client.embed(['q'], performance.now() + 500);
+      workers[0].emitExit(0);
+      workers[1].emitMessage({
+        id: workers[1].lastSent().id,
+        ok: true,
+        vectors: [[0.1]],
+      });
+      await expect(next).resolves.toHaveLength(1);
+      await client.dispose();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
     it('tears down the worker after the idle timeout once in-flight requests settle', async () => {
       jest.useFakeTimers();
       const { client, workers } = buildClient({ idleMs: 1000 });
@@ -435,5 +544,203 @@ describe('EmbedderWorkerClient', () => {
         /no worker process factory registered/,
       );
     });
+  });
+});
+
+describe('local inference worker', () => {
+  let send: (message: EmbedderWorkerInbound) => void;
+  const postMessage = jest.fn();
+  const pipeline = jest.fn();
+  const embed = {
+    id: 1,
+    type: 'embed',
+    texts: ['one'],
+    interactive: false,
+  } as const;
+  const rank = {
+    id: 2,
+    type: 'rerank',
+    query: 'q',
+    candidates: [
+      { id: 'a', text: 'one' },
+      { id: 'b', text: 'two' },
+    ],
+    topK: 1,
+  } as const;
+  const extractor = async () => ({
+    data: new Float32Array(768),
+    dims: [1, 768],
+  });
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    postMessage.mockReset();
+    pipeline.mockReset();
+    jest.doMock('node:worker_threads', () => ({
+      parentPort: {
+        on: (_event: string, listener: typeof send) => {
+          send = listener;
+        },
+        postMessage,
+      },
+    }));
+    jest.doMock('@huggingface/transformers', () => ({ pipeline }));
+    jest.isolateModules(() => {
+      jest.requireActual('./embedder-worker');
+    });
+  });
+
+  afterEach(() => {
+    jest.dontMock('node:worker_threads');
+    jest.dontMock('@huggingface/transformers');
+    jest.useRealTimers();
+  });
+
+  it('shares loads, tags both targets and scores bounded pairs in input order', async () => {
+    const tokenizer = jest.fn();
+    const model = jest.fn().mockResolvedValue({ logits: { data: [-2, 2] } });
+    pipeline.mockResolvedValueOnce(extractor).mockResolvedValueOnce({
+      tokenizer,
+      model,
+    });
+    send(embed);
+    send({ ...embed, id: 3 });
+    send(rank);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(pipeline).toHaveBeenCalledTimes(2);
+    expect(pipeline).toHaveBeenNthCalledWith(
+      1,
+      'feature-extraction',
+      'Alibaba-NLP/gte-modernbert-base',
+      expect.objectContaining({ dtype: 'q8' }),
+    );
+    expect(pipeline).toHaveBeenNthCalledWith(
+      2,
+      'text-classification',
+      'Alibaba-NLP/gte-reranker-modernbert-base',
+      expect.objectContaining({ dtype: 'q8' }),
+    );
+    for (const target of ['embedder', 'reranker']) {
+      expect(postMessage).toHaveBeenCalledWith({
+        type: 'pipeline-progress',
+        info: expect.objectContaining({ target, status: 'ready' }),
+      });
+    }
+    expect(tokenizer).toHaveBeenCalledWith(['q', 'q'], {
+      text_pair: ['one', 'two'],
+      padding: true,
+      truncation: true,
+      max_length: 512,
+    });
+    expect(postMessage).toHaveBeenCalledWith({
+      id: rank.id,
+      ok: true,
+      ranked: [{ id: 'b', score: 1 / (1 + Math.exp(-2)) }],
+    });
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('keeps embeddings warm if the reranker fails and retries only that load', async () => {
+    pipeline
+      .mockResolvedValueOnce(extractor)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        tokenizer: jest.fn(),
+        model: async () => ({ logits: { data: [1, 0] } }),
+      });
+    send({ type: 'warmup', id: 3 });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(postMessage).toHaveBeenCalledWith({ id: 3, ok: true, ranked: [] });
+    send(embed);
+    send(rank);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(pipeline).toHaveBeenCalledTimes(3);
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ id: rank.id, ok: true }),
+    );
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('resets inactivity on progress, drops stale events and retries after a stall', async () => {
+    let progress!: (info: PipelineProgressInfo) => void;
+    let finish!: (value: { dispose: () => Promise<void> }) => void;
+    pipeline.mockImplementationOnce((_task, _model, options) => {
+      progress = options.progress_callback;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    });
+    send(embed);
+    await jest.advanceTimersByTimeAsync(110_000);
+    progress({ status: 'progress', progress: 30 });
+    await jest.advanceTimersByTimeAsync(119_999);
+    expect(postMessage).toHaveBeenLastCalledWith({
+      type: 'pipeline-progress',
+      info: expect.objectContaining({ target: 'embedder', progress: 30 }),
+    });
+    await jest.advanceTimersByTimeAsync(1);
+    expect(postMessage).toHaveBeenLastCalledWith({
+      id: 1,
+      ok: false,
+      error: 'embedder load stalled',
+    });
+    expect(jest.getTimerCount()).toBe(0);
+    pipeline.mockResolvedValueOnce(extractor);
+    send({ ...embed, id: 4 });
+    await jest.advanceTimersByTimeAsync(0);
+    const dispose = jest.fn();
+    progress({ status: 'progress', progress: 80 });
+    finish({ dispose });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(dispose).toHaveBeenCalled();
+    expect(postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 4, ok: true }),
+    );
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('cancels loader timers on disposal', async () => {
+    pipeline.mockImplementation(() => new Promise(() => undefined));
+    send(embed);
+    send(rank);
+    await jest.advanceTimersByTimeAsync(0);
+    send({ type: 'dispose', id: 3 });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(postMessage).toHaveBeenCalledWith({ id: 3, ok: true, vectors: [] });
+  });
+
+  it('rejects stale 384-dimensional output', async () => {
+    pipeline.mockResolvedValueOnce(async () => ({
+      data: new Float32Array(384),
+      dims: [1, 384],
+    }));
+    send(embed);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(postMessage).toHaveBeenLastCalledWith({
+      id: 1,
+      ok: false,
+      error: 'Invalid ModernBERT embedding',
+    });
+  });
+
+  it('caps an active download at ten minutes', async () => {
+    let progress!: (info: PipelineProgressInfo) => void;
+    pipeline.mockImplementationOnce((_task, _model, options) => {
+      progress = options.progress_callback;
+      return new Promise(() => undefined);
+    });
+    send(rank);
+    for (let step = 1; step <= 5; step++) {
+      await jest.advanceTimersByTimeAsync(100_000);
+      progress({ status: 'progress', progress: step });
+    }
+    await jest.advanceTimersByTimeAsync(100_000);
+    expect(postMessage).toHaveBeenLastCalledWith({
+      id: 2,
+      ok: false,
+      error: 'reranker load timeout',
+    });
+    expect(jest.getTimerCount()).toBe(0);
   });
 });

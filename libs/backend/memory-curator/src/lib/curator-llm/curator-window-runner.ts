@@ -22,6 +22,10 @@ import {
   CURATOR_WINDOW_MAX_CHARS,
   type CuratorWindow,
 } from './transcript-windows';
+import {
+  CuratorPassAbortedError,
+  CuratorQueueClosedError,
+} from './curator-job-queue';
 import { isQueueSlotTimeout, QueueSlotRetryBudget } from './queue-slot-timeout';
 
 /**
@@ -167,6 +171,14 @@ export class CuratorWindowRunner {
    *    caller recorded `extracted: 0` and marked the input consumed. When the
    *    budget runs out the run returns `deferred` rather than `failed`, which
    *    is how the caller learns to leave its input alone.
+   *  - the optional `checkpoint` is awaited at the top of EVERY window, the
+   *    first one included, after the abort check (TASK_2026_2584). The abort
+   *    is checked again once it resolves, because it can wait minutes. The
+   *    caller uses it to hand the queue slot to a waiting pass or to park
+   *    outside the slot while the background-work governor is busy. Nothing is recomputed
+   *    when it resumes: the loop simply continues with the same drafts, so no
+   *    window runs twice. A rejection is NOT caught here; it leaves the run so
+   *    the caller can map it (a queue shutdown, a withdrawn capture owner).
    *
    * Duplicate `(subject, content)` pairs are dropped. Adjacent windows describe
    * one session, so the same durable fact is expected to surface more than
@@ -178,6 +190,8 @@ export class CuratorWindowRunner {
     signal?: AbortSignal,
     budget: QueueSlotRetryBudget = new QueueSlotRetryBudget(),
     options: CuratorCallOptions = {},
+    checkpoint?: () => Promise<void>,
+    ensureOpen?: () => void,
   ): Promise<WindowedExtraction> {
     const drafts: ExtractedMemoryDraft[] = [];
     const seen = new Set<string>();
@@ -185,6 +199,21 @@ export class CuratorWindowRunner {
 
     for (const chunk of windows) {
       if (signal?.aborted) return { status: 'aborted', completedWindows };
+      if (checkpoint) {
+        try {
+          await checkpoint();
+        } catch (error: unknown) {
+          // The caller withdrew while the pass waited outside the slot: the
+          // same end as an abort seen between two windows.
+          if (error instanceof CuratorPassAbortedError) {
+            return { status: 'aborted', completedWindows };
+          }
+          throw error;
+        }
+        // The checkpoint can wait minutes (parked or yielded); a caller that
+        // withdrew in that time must not cost one more provider call.
+        if (signal?.aborted) return { status: 'aborted', completedWindows };
+      }
       let extraction: CuratorExtraction;
       try {
         extraction = await this.extractOneWindow(
@@ -192,8 +221,12 @@ export class CuratorWindowRunner {
           budget,
           signal,
           options,
+          ensureOpen,
         );
       } catch (error: unknown) {
+        // A stop() before a re-submission ends the pass as a shutdown, not as
+        // a failed window.
+        if (error instanceof CuratorQueueClosedError) throw error;
         // An aborted pass keeps its existing `failed` reporting. `deferred`
         // promises the caller that the pass is worth retrying, and a caller
         // that has withdrawn is not asking for that promise.
@@ -256,6 +289,7 @@ export class CuratorWindowRunner {
     budget: QueueSlotRetryBudget,
     signal: AbortSignal | undefined,
     options: CuratorCallOptions,
+    ensureOpen?: () => void,
   ): Promise<CuratorExtraction> {
     for (;;) {
       try {
@@ -263,6 +297,8 @@ export class CuratorWindowRunner {
       } catch (error: unknown) {
         if (!isQueueSlotTimeout(error)) throw error;
         if (signal?.aborted) throw error;
+        // stop() does not abort the signal: do not spend a call after it.
+        ensureOpen?.();
         if (!budget.tryConsume()) throw error;
         this.logger.info(
           '[memory-curator] curation window lost its concurrency slot; re-queuing it',

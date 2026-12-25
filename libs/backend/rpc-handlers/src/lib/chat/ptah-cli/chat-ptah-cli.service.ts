@@ -1,6 +1,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
+import { UserLaneSubmissionRecorder } from '../session/user-lane-submission-recorder';
 import { endCauseForAbortSource } from '../session/abort-end-cause';
 import { injectable, inject } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
@@ -80,6 +81,8 @@ export class ChatPtahCliService {
     private readonly agentAdapter: SdkAgentAdapter,
     @inject(CHAT_TOKENS.SDK_CONTEXT)
     private readonly sdkContext: ChatSdkContextService,
+    @inject(UserLaneSubmissionRecorder, { isOptional: true })
+    private readonly userLanePins?: UserLaneSubmissionRecorder,
   ) {}
 
   async handleStart(params: ChatStartParams): Promise<{
@@ -129,6 +132,7 @@ export class ChatPtahCliService {
     // `releaseLeaseAfterFailedStart` and strand the proxy lease taken by
     // `getProfile` above — the exact leak TASK_2026_326 closed.
     let sessionName: string;
+    let pin: { undo(): void } | undefined;
     try {
       sessionName = name?.trim()
         ? name
@@ -164,6 +168,7 @@ export class ChatPtahCliService {
       const enhancedPromptsContent =
         await this.sdkContext.resolveEnhancedPromptsContent(workspacePath);
 
+      pin = this.userLanePins?.noteChat(params);
       stream = (await this.agentAdapter.startChatSession({
         tabId,
         workspaceId: workspacePath,
@@ -178,6 +183,7 @@ export class ChatPtahCliService {
         providerProfile: profile,
       })) as AsyncIterable<unknown>;
     } catch (error: unknown) {
+      pin?.undo();
       await this.releaseLeaseAfterFailedStart(leaseKey, error);
       throw error;
     }
@@ -235,12 +241,26 @@ export class ChatPtahCliService {
     params: ChatContinueParams,
   ): Promise<ChatContinueResult> {
     const { prompt, sessionId, tabId } = params;
-    const entry =
-      this.ptahCliSessions.get(sessionId as string) ||
-      this.ptahCliSessions.get(tabId);
+    const bySession = this.ptahCliSessions.get(sessionId as string);
+    const entry = bySession ?? this.ptahCliSessions.get(tabId);
 
     if (!entry) {
       return { success: false, error: '__NOT_PTAH_CLI__' };
+    }
+
+    // A tab fallback dispatches to `sessionId`, so that session must be this
+    // tab's own resolved one. Otherwise the files would land in a session the
+    // liveness probe cannot attribute to this Ptah CLI tab (recheck C).
+    if (!bySession && this.ptahCliSdkSessionIds.get(tabId) !== sessionId) {
+      this.logger.warn('[RPC] Ptah CLI tab does not own the continued session', {
+        sessionId,
+        tabId,
+        ptahCliAgentId: entry.agentId,
+      });
+      return {
+        success: false,
+        error: `Ptah CLI session does not belong to this tab: ${entry.agentId}`,
+      };
     }
 
     this.logger.info('[RPC] chat:continue - Ptah CLI dispatch', {
@@ -275,7 +295,13 @@ export class ChatPtahCliService {
     }
 
     const files = params.files ?? [];
-    await this.agentAdapter.sendMessageToSession(sessionId, prompt, { files });
+    const pin = this.userLanePins?.noteChat({ ...params, tabId: entry.leaseKey });
+    try {
+      await this.agentAdapter.sendMessageToSession(sessionId, prompt, { files });
+    } catch (error) {
+      pin?.undo();
+      throw error;
+    }
 
     return { success: true, sessionId };
   }
@@ -324,6 +350,20 @@ export class ChatPtahCliService {
     return this.ptahCliSessions.has(key);
   }
 
+  /**
+   * Whether `sessionId` is a Ptah CLI session: keyed (resumed, or keyed by its
+   * tab before the SDK id resolved) or the resolved SDK session of a Ptah CLI tab.
+   * The remote upload liveness probe asks this, because a Ptah CLI send reaches
+   * the SDK adapter without a client message id.
+   */
+  isPtahCliSession(sessionId: string): boolean {
+    if (this.ptahCliSessions.has(sessionId)) return true;
+    for (const resolved of this.ptahCliSdkSessionIds.values()) {
+      if (resolved === sessionId) return true;
+    }
+    return false;
+  }
+
   getAgentId(key: string): string | undefined {
     return this.ptahCliSessions.get(key)?.agentId;
   }
@@ -338,6 +378,7 @@ export class ChatPtahCliService {
 
   setSdkSessionId(key: string, sdkSessionId: string): void {
     this.ptahCliSdkSessionIds.set(key, sdkSessionId);
+    if (this.ptahCliSessions.has(key)) this.userLanePins?.bind(key, sdkSessionId);
   }
 
   deleteSession(key: string): void {

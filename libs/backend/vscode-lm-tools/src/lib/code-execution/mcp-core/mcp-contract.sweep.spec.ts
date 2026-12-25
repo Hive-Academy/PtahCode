@@ -855,6 +855,12 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
       api.memory = { search: async () => bigJsonBlob(marker) };
     },
   },
+  ptah_knowledge_search: {
+    args: { query: 'anything' },
+    mock: (api, marker) => {
+      api.knowledge = { search: async () => bigJsonBlob(marker) };
+    },
+  },
   ptah_relevance_rank_files: {
     args: { query: 'anything' },
     mock: (api, marker) => {
@@ -1121,6 +1127,21 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
           requestedSessionId: 'c-1',
           followed: false,
           alreadyEnded: false,
+        }),
+      });
+    },
+  },
+  ptah_session_close: {
+    args: { sessionId: 'c-1' },
+    mock: (api, marker) => {
+      api.session = sessionStub({
+        close: async () => ({
+          ok: true,
+          childSessionId: 'c-1',
+          label: `${marker}-${filler(280000, 'k')}`,
+          alreadyFinished: false,
+          cleared: true,
+          tab: { outcome: 'closed' },
         }),
       });
     },
@@ -1522,6 +1543,8 @@ const BELOW_OUTLINE_CAP_DRIVERS: Readonly<Record<string, ToolDriver>> = {
  * these, so a new tool can never be skipped silently).
  */
 const CONTROL_TOOL_EXCEPTIONS: Readonly<Record<string, string>> = {
+  ptah_project_state_update:
+    'writes .ptah/project-state.json in the caller session workspace through the host file system port; project-state-tool.spec.ts and project-state-io.spec.ts cover replies, the file write and the full-read budget, which the generic oversized reply fixture cannot fake',
   ptah_artifact_publish:
     'bounded metadata acknowledgement after an optional host persistence call; focused artifact tool specs cover the response and failures',
   ptah_route_decide:
@@ -1678,6 +1701,9 @@ const PINNED_BUDGET_OVERRIDES: Readonly<
   ptah_read_symbol: { chars: 16_000, tokens: 6_000 },
   ptah_grep: { chars: 16_000, tokens: 6_000 },
   ptah_inspect: { chars: 24_000, tokens: 9_000 },
+  // TASK_2026_2581: a full read is at most the 96,000-char state cap plus a
+  // short header; tokens at 2.4 chars/token like ptah_route_decide.
+  ptah_project_state_update: { chars: 98_000, tokens: 41_000 },
 };
 
 function pinnedBudget(budgetName: string): { chars: number; tokens: number } {
@@ -1694,6 +1720,7 @@ const PINNED_PREFORMATTED_TOOLS: ReadonlySet<string> = new Set([
   'ptah_read_symbol',
   'ptah_grep',
   'ptah_inspect',
+  'ptah_project_state_update',
   'ptah_get_symbol_index',
   'ptah_agent_spawn',
   'ptah_agent_status',
@@ -1710,6 +1737,7 @@ const PINNED_PREFORMATTED_TOOLS: ReadonlySet<string> = new Set([
   'ptah_session_status',
   'ptah_session_read',
   'ptah_session_stop',
+  'ptah_session_close',
   'ptah_session_clear_finished',
   'ptah_session_handoff',
   'ptah_session_handoff_ack',
@@ -2085,7 +2113,7 @@ describe('independently pinned budgets (TASK_2026_559 Batch 21 r1, defect 3)', (
 // ---------------------------------------------------------------------------
 
 describe('coverage matrix — served tools across host, caller and transport (defect 1)', () => {
-  it('HTTP coding with IDE capabilities serves 81 identically-named tools across every caller kind', async () => {
+  it('HTTP coding with IDE capabilities serves 83 identically-named tools across every caller kind', async () => {
     const deps = buildDeps({}, { hasIDECapabilities: true });
     const callers: Array<Partial<MCPRequest>> = [
       {},
@@ -2116,11 +2144,14 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // +1: ptah_session_clear_finished (TASK_2026_932). +4: the ptah_cron_* read
     // tools (issue #1400 Part 1); the 5 write tools need `cronWriteApproval`.
     // +2: ptah_read_symbol and ptah_grep (TASK_2026_2299).
-    expect(namesPerCaller[0]).toHaveLength(81);
+    // +1: ptah_session_close (TASK_2026_2529_f5c5, P6).
+    // +1: ptah_knowledge_search (TASK_2026_2577).
+    // +1: ptah_project_state_update (TASK_2026_2581).
+    expect(namesPerCaller[0]).toHaveLength(84);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
   });
 
-  it('HTTP coding without IDE capabilities serves 78 tools, identically across caller kinds, minus exactly the 3 IDE-gated tools', async () => {
+  it('HTTP coding without IDE capabilities serves 80 tools, identically across caller kinds, minus exactly the 3 IDE-gated tools', async () => {
     const deps = buildDeps({}, { hasIDECapabilities: false });
     const callers: Array<Partial<MCPRequest>> = [
       {},
@@ -2145,8 +2176,10 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // (TASK_2026_655: +1, ptah_session_handoff; P1-E: +1,
     // ptah_agent_message_control; P2-G: +1, ptah_agent_message_ack;
     // TASK_2026_932: +1, ptah_session_clear_finished; TASK_2026_2299: +2,
-    // ptah_read_symbol and ptah_grep).
-    expect(namesPerCaller[0]).toHaveLength(78);
+    // ptah_read_symbol and ptah_grep; TASK_2026_2529_f5c5: +1, ptah_session_close;
+    // TASK_2026_2577: +1, ptah_knowledge_search;
+    // TASK_2026_2581: +1, ptah_project_state_update.
+    expect(namesPerCaller[0]).toHaveLength(81);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
     for (const ideOnly of [
       'ptah_lsp_references',
@@ -2190,7 +2223,10 @@ describe('coverage matrix — served tools across host, caller and transport (de
         // TASK_2026_932: +1, ptah_session_clear_finished.
         // Issue #1400 Part 1: +4, the ptah_cron_* read tools. The 5 write tools
         // are hidden from a caller without `cronWriteApproval`.
-        expect(apps).toHaveLength(hasIDECapabilities ? 84 : 81);
+        // TASK_2026_2529_f5c5: +1, ptah_session_close.
+        // TASK_2026_2577: +1, ptah_knowledge_search (listed for apps too: a
+        // prepared base is the user's own content, not a coding capability).
+        expect(apps).toHaveLength(hasIDECapabilities ? 87 : 84);
         expect(apps.filter((name) => !APPS_ONLY_TOOL_NAMES.has(name))).toEqual(
           coding,
         );
@@ -2443,7 +2479,7 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
   );
 
   it(
-    'HTTP, NO IDE capabilities, anonymous caller: every one of the 52 non-IDE-gated, non-control tools ' +
+    'HTTP, NO IDE capabilities, anonymous caller: every one of the 53 non-IDE-gated, non-control tools ' +
       'passes the same full contract (r2 Blocking 1 — the host variant was previously only ' +
       'counted, never executed)',
     async () => {
@@ -2581,6 +2617,9 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
     // default that would hide its own growth.
     const DESCRIPTION_BUDGETS: Readonly<Record<string, number>> = {
       ptah_artifact_publish: 420,
+      // TASK_2026_2581: the description is kept within 700 characters because
+      // the tool is eager and is sent with every turn.
+      ptah_project_state_update: 700,
       ptah_surface_update: 4956,
       // TASK_2026_2394, measured 2026-12-03: 2075 chars after the Smithery
       // source was retired; ceil(2075 * 1.1) + 10.
@@ -2642,6 +2681,10 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_task_create: 498,
       ptah_agent_status: 445,
       ptah_memory_search: 438,
+      // TASK_2026_2577: names the decision filter and the "no base enabled"
+      // answer, because neither is discoverable by calling the tool.
+      // Measured 515 chars; ceil(515 * 1.1) + 10.
+      ptah_knowledge_search: 577,
       ptah_json_validate: 395,
       // TASK_2026_711: workspace file:// sentence. Measured 390 chars;
       // ceil(390 * 1.1) + 10.
@@ -2682,6 +2725,8 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_session_status: 643,
       ptah_session_read: 312,
       ptah_session_stop: 438,
+      // TASK_2026_2529_f5c5 (P6): unified child session close action (~484 chars; ceil(484 * 1.1) + 10).
+      ptah_session_close: 543,
       // Guarded tab closure and retained transcripts (499 characters).
       ptah_session_clear_finished: 559,
       // TASK_2026_655, measured 2026-10-14: 685 chars; ceil(685 * 1.1) + 10.
@@ -2735,8 +2780,7 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       makeRequest({ id: 'sweep-agent-wait', method: 'tools/list' }),
       buildDeps({}),
     );
-    const tools =
-      (res.result as { tools: unknown[] } | undefined)?.tools ?? [];
+    const tools = (res.result as { tools: unknown[] } | undefined)?.tools ?? [];
     expect(tools.length).toBeGreaterThan(0);
     // 'agent_wait' also catches 'ptah_agent_wait' as a substring, so this
     // one check covers both transports' removed names at once.

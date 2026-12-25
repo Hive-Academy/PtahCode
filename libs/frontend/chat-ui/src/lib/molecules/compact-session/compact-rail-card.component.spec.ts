@@ -131,9 +131,11 @@ describe(CompactRailCardComponent.name, () => {
     });
     f.detectChanges();
     const badges = () =>
-      [...(f.nativeElement as HTMLElement).querySelectorAll('[data-ptah-badge]')].map(
-        (b) => b.textContent?.trim(),
-      );
+      [
+        ...(f.nativeElement as HTMLElement).querySelectorAll(
+          '[data-ptah-badge]',
+        ),
+      ].map((b) => b.textContent?.trim());
     expect(badges()).toEqual(['2 agents', '1 CLI', '35% ctx']);
     expect(f.nativeElement.textContent).toContain('+35');
     expect(f.nativeElement.textContent).not.toContain('42 tokens');
@@ -432,6 +434,20 @@ describe(CompactRailCardComponent.name, () => {
     );
   });
 
+  it('has no Allow for a request that needs its full card', () => {
+    const f = render();
+    f.componentRef.setInput('callout', {
+      ...permission('p1'),
+      needsFullCard: true,
+    });
+    f.detectChanges();
+    const labels = Array.from(
+      (f.nativeElement as HTMLElement).querySelectorAll('.rc-callout button'),
+      (button) => button.textContent?.trim(),
+    );
+    expect(labels).toEqual(['Deny', 'Open']);
+  });
+
   it('emits the shown permission object', () => {
     const f = render();
     const p = permission('p1');
@@ -681,17 +697,27 @@ describe('CompactRailCardComponent parent and child marker', () => {
         childRunning: 99,
       });
       const slot = host.querySelector('[data-testid="rail-relation"]');
-      expect(slot?.parentElement).toBe(host.querySelector('.rc-body')?.children[1]);
+      expect(slot?.parentElement).toBe(
+        host.querySelector('.rc-body')?.children[1],
+      );
       expect(slot?.querySelector('b')?.textContent).toBe('4');
       expect(slot?.textContent).toContain('1 need input');
       expect(slot?.textContent).toContain('2 running');
       expect(slot?.textContent).toContain('+2 off board');
-      expect(slot?.getAttribute('title')).toBe('4 · 1 need input · 2 running · 1 done · +2 off board');
-      expect(host.querySelector('[data-testid="rail-child-glyph"]')?.getAttribute('title')).toBe('Child of Release prep');
+      expect(slot?.getAttribute('title')).toBe(
+        '4 · 1 need input · 2 running · 1 done · +2 off board',
+      );
+      expect(
+        host
+          .querySelector('[data-testid="rail-child-glyph"]')
+          ?.getAttribute('title'),
+      ).toBe('Child of Release prep');
       const pill = host.querySelector('[data-testid="rail-child-count"]');
       expect(pill?.textContent).toBe('⑂ 6');
       expect(pill?.getAttribute('title')).toBe('6 child sessions (3 running)');
-      expect(host.querySelector('#worker-name[hidden]')?.textContent).toContain(', parent: Release prep');
+      expect(host.querySelector('#worker-name[hidden]')?.textContent).toContain(
+        ', parent: Release prep',
+      );
       expect(host.querySelector('.rc-select, [aria-current]')).toBeNull();
       expect(host.textContent).not.toContain('Legacy');
       expect(host.style.height).toBe(`${COMPACT_RAIL_CARD_HEIGHT[density]}px`);
@@ -699,58 +725,138 @@ describe('CompactRailCardComponent parent and child marker', () => {
   );
 
   it('keeps the total and running tooltip once all children are off board', () => {
-    const host = mount({ relation: { ...treeParent, board: null }, nameId: 'worker-name' });
+    const host = mount({
+      relation: { ...treeParent, board: null },
+      nameId: 'worker-name',
+    });
     const pill = host.querySelector('[data-testid="rail-child-count"]');
     expect(pill?.textContent).toBe('⑂ 6');
     expect(pill?.getAttribute('title')).toBe('6 child sessions (3 running)');
     expect(host.querySelector('[data-testid="rail-relation"]')).toBeNull();
-    expect(host.querySelector('#worker-name')?.textContent).toContain('6 child sessions (3 running)');
+    expect(host.querySelector('#worker-name')?.textContent).toContain(
+      '6 child sessions (3 running)',
+    );
   });
 
   it('keeps the child badge and omits the orphan glyph for an in-tree child', () => {
     const host = mount({
       relation: {
-        level: 2, total: 0, totalRunning: 0, board: null,
-        missingParentLabel: null, parentTitle: 'Coordinator',
+        level: 2,
+        total: 0,
+        totalRunning: 0,
+        board: null,
+        missingParentLabel: null,
+        parentTitle: 'Coordinator',
       } satisfies CompactRailRelation,
       nameId: 'worker-name',
       state: 'needs',
     });
-    expect(host.querySelector('.rc-title .rc-pill')?.textContent).toBe('Needs input');
+    expect(host.querySelector('.rc-title .rc-pill')?.textContent).toBe(
+      'Needs input',
+    );
     expect(host.getAttribute('data-state')).toBe('needs');
-    expect(host.querySelector('[data-testid="rail-child-glyph"], [data-testid="rail-child-count"]')).toBeNull();
+    expect(
+      host.querySelector(
+        '[data-testid="rail-child-glyph"], [data-testid="rail-child-count"]',
+      ),
+    ).toBeNull();
   });
 
   it('uses compact relation text in a dense callout and preserves the action controls', () => {
     const host = mount({
-      relation: treeParent, nameId: 'worker-name', density: 'dense',
-      callout: permission('p1'), innerTabbable: true,
+      relation: treeParent,
+      nameId: 'worker-name',
+      density: 'dense',
+      callout: permission('p1'),
+      innerTabbable: true,
     });
     const callout = host.querySelector('.rc-callout');
     const slot = callout?.querySelector('.rc-relation-compact');
-    expect(slot?.textContent?.replace(/\s+/g, ' ').trim()).toBe('4 · ●1 need +3');
-    expect(slot?.getAttribute('title')).toBe('4 · 1 need input · 2 running · 1 done · +2 off board');
-    expect(callout?.querySelector('.rc-callout-message')?.textContent?.trim()).toBe('Run command');
-    expect([...callout?.querySelectorAll('button') ?? []].map((control) => [
-      control.textContent?.trim(), control.tabIndex,
-    ])).toEqual([['Allow', 0], ['Deny', 0], ['Open', 0]]);
-    expect(cssRules().find(({ selector }) => selector === '.rc-relation-compact')?.declarations)
-      .toContainEqual(['max-width', '88px']);
-    expect(cssRules().find(({ selector }) => selector.endsWith(' .rc-callout-message'))?.declarations)
-      .toContainEqual(['flex', '1 1 0']);
+    expect(slot?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      '4 · ●1 need +3',
+    );
+    expect(slot?.getAttribute('title')).toBe(
+      '4 · 1 need input · 2 running · 1 done · +2 off board',
+    );
+    expect(
+      callout?.querySelector('.rc-callout-message')?.textContent?.trim(),
+    ).toBe('Run command');
+    expect(
+      [...(callout?.querySelectorAll('button') ?? [])].map((control) => [
+        control.textContent?.trim(),
+        control.tabIndex,
+      ]),
+    ).toEqual([
+      ['Allow', 0],
+      ['Deny', 0],
+      ['Open', 0],
+    ]);
+    expect(
+      cssRules().find(({ selector }) => selector === '.rc-relation-compact')
+        ?.declarations,
+    ).toContainEqual(['max-width', '88px']);
+    expect(
+      cssRules().find(({ selector }) =>
+        selector.endsWith(' .rc-callout-message'),
+      )?.declarations,
+    ).toContainEqual(['flex', '1 1 0']);
   });
 
   it('shows the orphan hint on line two and uses base-content for active small text', () => {
     const host = mount({
-      relation: { ...treeParent, total: 0, totalRunning: 0, board: null, missingParentLabel: 'Release prep' },
-      nameId: 'worker-name', density: 'dense', focused: true,
+      relation: {
+        ...treeParent,
+        total: 0,
+        totalRunning: 0,
+        board: null,
+        missingParentLabel: 'Release prep',
+      },
+      nameId: 'worker-name',
+      density: 'dense',
+      focused: true,
     });
     const slot = host.querySelector('[data-testid="rail-relation"]');
     expect(slot?.textContent?.trim()).toBe('↳ parent: Release prep');
     expect(slot?.getAttribute('title')).toBe('Child of Release prep');
     expect(host.classList).toContain('rc-focused');
-    const activeText = cssRules().find(({ selector }) => selector.includes('.rc-tree.rc-focused) .rc-meta-muted'));
-    expect(activeText?.selector).toContain('.rc-tree.rc-focused) .rc-child-glyph');
-    expect(activeText?.declarations).toContainEqual(['color', 'oklch(var(--bc))']);
+    const activeText = cssRules().find(({ selector }) =>
+      selector.includes('.rc-tree.rc-focused) .rc-meta-muted'),
+    );
+    expect(activeText?.selector).toContain(
+      '.rc-tree.rc-focused) .rc-child-glyph',
+    );
+    expect(activeText?.declarations).toContainEqual([
+      'color',
+      'oklch(var(--bc))',
+    ]);
+  });
+
+  it('shows the voice mark beside the running state and names it', () => {
+    const fixture = TestBed.createComponent(CompactRailCardComponent);
+    const host = fixture.nativeElement as HTMLElement;
+    const mark = () => host.querySelector('.rc-title ptah-session-voice-mark');
+    fixture.componentRef.setInput('title', 'Session');
+    fixture.componentRef.setInput('summary', summary());
+    fixture.componentRef.setInput('state', 'running');
+    fixture.detectChanges();
+    expect(mark()).toBeNull();
+
+    for (const voice of ['speaking', 'listening'] as const) {
+      fixture.componentRef.setInput('voice', voice);
+      fixture.detectChanges();
+      expect(mark()?.getAttribute('role')).toBe('img');
+      expect(mark()?.getAttribute('aria-label')).toBe(`Live voice — ${voice}`);
+      expect(mark()?.classList.contains('speaking')).toBe(voice === 'speaking');
+      expect(host.querySelector('.rc-title .rounded-full')).not.toBeNull();
+      expect(
+        host.querySelector('.rc-select')?.getAttribute('aria-label'),
+      ).toContain(`Live voice — ${voice}`);
+    }
+    fixture.componentRef.setInput('relation', treeParent);
+    fixture.componentRef.setInput('nameId', 'row-name');
+    fixture.detectChanges();
+    expect(host.querySelector('#row-name')?.textContent).toContain(
+      'Live voice — listening',
+    );
   });
 });

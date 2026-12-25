@@ -18,6 +18,7 @@ import {
 import { constants as fsConstants, type Dirent } from 'node:fs';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
+import { withGitHostOptions } from '@ptah-extension/platform-core';
 import { isCodeIndexExcluded } from '@ptah-extension/workspace-intelligence';
 import { canonicalPathInsideRoot } from '../../namespace-builders/browser-file-url';
 import { toPosixRelative } from './nav-workspace-path';
@@ -30,6 +31,7 @@ import {
   GREP_MAX_FILES_VISITED,
   GREP_TIMEOUT_MS,
 } from './grep.limits';
+import { SAFE_GIT, safeGitEnv } from './safe-git';
 
 export type GrepEngineName = 'rg' | 'git' | 'node';
 
@@ -486,8 +488,18 @@ export function isGitWorkTree(
     probe = new Promise<boolean>((resolve) => {
       execFile(
         gitBinary,
-        ['-C', rootReal, 'rev-parse', '--is-inside-work-tree'],
-        { timeout: GIT_PROBE_TIMEOUT_MS, windowsHide: true },
+        withGitHostOptions([
+          ...SAFE_GIT,
+          '-C',
+          rootReal,
+          'rev-parse',
+          '--is-inside-work-tree',
+        ]),
+        {
+          env: safeGitEnv(),
+          timeout: GIT_PROBE_TIMEOUT_MS,
+          windowsHide: true,
+        },
         // A failed probe (not a
         // repository, git broken) means "not a work tree": the Node walk runs.
         (error, stdout) => {
@@ -522,8 +534,20 @@ export function canGitGrepSearchRoot(
   return new Promise<boolean>((resolve) => {
     execFile(
       gitBinary,
-      ['-C', rootReal, 'check-ignore', '-q', '--', '.'],
-      { timeout: GIT_PROBE_TIMEOUT_MS, windowsHide: true },
+      withGitHostOptions([
+        ...SAFE_GIT,
+        '-C',
+        rootReal,
+        'check-ignore',
+        '-q',
+        '--',
+        '.',
+      ]),
+      {
+        env: safeGitEnv(),
+        timeout: GIT_PROBE_TIMEOUT_MS,
+        windowsHide: true,
+      },
       (error) => {
         const exitCode =
           error && typeof (error as { code?: unknown }).code === 'number'
@@ -613,6 +637,7 @@ function runProcessSearch(spec: ProcessSearch): Promise<GrepEngineResult> {
     try {
       child = spawn(spec.binary, [...spec.args], {
         cwd: spec.cwd,
+        env: safeGitEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
@@ -812,6 +837,7 @@ export function buildGitGrepArgs(
   relativeTarget: string,
 ): string[] {
   const args = [
+    ...SAFE_GIT,
     '-C',
     request.rootReal,
     '-c',
@@ -910,7 +936,7 @@ export function runGitGrep(
   return runProcessSearch({
     engine: 'git',
     binary,
-    args: buildGitGrepArgs(request, relativeTarget),
+    args: withGitHostOptions(buildGitGrepArgs(request, relativeTarget)),
     cwd: request.rootReal,
     parse: (record) => {
       // `--null -n` record: path NUL line NUL text.

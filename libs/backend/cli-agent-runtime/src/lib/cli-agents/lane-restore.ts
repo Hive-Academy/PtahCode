@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  LANE_DEFAULT_MODEL,
   normalizeWorkspaceRoot,
   type AgentProcessInfo,
   type CliOutputSegment,
@@ -78,6 +79,15 @@ export function restoreLaneLifecycle(
   };
 }
 
+// Only restore the exclusion. Persisted data must not select a routed model or pin.
+const floorExclusionSchema = z.object({
+  routeId: z.string().min(1),
+  phaseId: z.string().min(1),
+  source: z.enum(['model', 'ranking', 'pin']),
+  effort: z.string(),
+  belowFloorModel: z.string().trim().min(1).max(256),
+});
+
 /** Identity restored beside, never instead of, the lifecycle projection. */
 export function restoreLaneIdentity(
   ref: CliSessionReference,
@@ -85,13 +95,26 @@ export function restoreLaneIdentity(
 ): Pick<
   AgentProcessInfo,
   | 'model'
+  | 'routeFacts'
   | 'parentSessionId'
   | 'potentialCapabilities'
   | 'ptahCliId'
   | 'ptahCliName'
   | 'workspaceKey'
+  | 'limitedByChild'
+  | 'unrestrictedByChild'
 > {
+  const exclusion = ref.floorExclusion && floorExclusionSchema.safeParse(ref.floorExclusion);
   return {
+    ...(exclusion?.success && {
+      routeFacts: {
+        ...exclusion.data,
+        laneId: ref.ptahCliId ?? ref.cli,
+        model: LANE_DEFAULT_MODEL,
+        decisionModel: null,
+        proposalConfidence: null,
+      },
+    }),
     ...(parentSessionId ? { parentSessionId } : {}),
     ...(ref.potentialCapabilities !== undefined
       ? { potentialCapabilities: ref.potentialCapabilities }
@@ -102,6 +125,12 @@ export function restoreLaneIdentity(
       ? { ptahCliName: ref.ptahCliName }
       : {}),
     ...(ref.workspaceKey ? { workspaceKey: ref.workspaceKey } : {}),
+    // Persisted data: only a literal true restores the limit.
+    ...(ref.limitedByChild === true ? { limitedByChild: true } : {}),
+    // A limit and an unrestricted mark together are unreadable: the limit wins.
+    ...(ref.unrestrictedByChild === true && ref.limitedByChild !== true
+      ? { unrestrictedByChild: true }
+      : {}),
     // The lane's model, so a cold resume starts on it and the composer names
     // it instead of "<CLI> default" (D8). Persisted data: a bounded,
     // non-blank string only.

@@ -32,7 +32,6 @@ import {
   HostRoutingSetting,
   PreflightResultSchema,
   PreflightReuseCache,
-  REMINDER_PHASES,
   type LaneRoutingLogger,
   type RouteCandidateSource,
   type RouteDecideOutput,
@@ -169,12 +168,12 @@ function harness() {
     { assess },
     {
       decide,
-      rankReminderRoster: jest.fn(async () => ({
-        routeId: 'rt_test',
-        phases: REMINDER_PHASES.map(([phaseId, kind]) => ({ phaseId, kind, laneLabel: 'codex' })),
+      rankReminderRoster: jest.fn(async (input) => ({
+        routeId: 'rt_test', publish: jest.fn(),
+        phases: input.phases.map(({ id: phaseId, kind }) => ({ phaseId, kind, laneLabel: 'codex' })),
         lanes: ['codex'],
       })),
-      clearRouteRecords: jest.fn(),
+      clearRouteRecords: jest.fn(), clearSessionPhaseContext: jest.fn(),
     },
     config,
     queue,
@@ -261,13 +260,11 @@ describe('host routing multi-turn acceptance', () => {
     expect(request).toContain(PROPOSAL);
     expect(request.length).toBeLessThanOrEqual(8000);
 
-    // Turn 3's prompt hook receives exactly one routing reminder.
+    // Turn 3's prompt hook receives labels and real-phase routing guidance (never synthetic p1..p6).
     const reminder = h.queue.take(SDK);
     expect(reminder).toBe(
       'Routing: taskType=FEATURE (model, 0.86); depth=Partial (model, 0.74). ' +
-        'Use this roster directly: pass route {routeId:"rt_test", phaseId} to ptah_agent_spawn. ' +
-        'Roster: p1 plan=codex; p2 implement=codex; p3 review=codex; p4 research=codex; ' +
-        'p5 tests=codex; p6 docs=codex. Lanes: codex.',
+        'Call ptah_route_decide with real phases before spawning lanes.',
     );
     expect(h.queue.take(SDK)).toBeNull();
 

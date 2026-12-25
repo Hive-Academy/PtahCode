@@ -1,3 +1,5 @@
+import { deriveChoiceEvidence } from './matrix/choice-evidence';
+import { RotationStore, CHALLENGE_CLOCK_KEY } from './ranking/rotation.store';
 import { container } from 'tsyringe';
 import { DecisionBriefSchema } from './contracts/decision-brief.schema';
 import { decideTrace } from './brief/trace-gate.test-support';
@@ -61,6 +63,7 @@ import {
   DECISION_REQUEST_TIMEOUT_MS,
   GATHER_BUDGET_MS,
   DECISION_QUESTIONS_PER_CALL,
+  ROUTE_DEADLINE_MS,
   ROUTE_RETURN_RESERVE_MS,
 } from './routing-constants';
 
@@ -229,7 +232,7 @@ function harness(options: {
     payload: DecisionPayload,
     index: number,
   ) => SystemOneCallResult;
-  readonly rotation?: ReturnType<typeof memoryRotation>;
+  readonly rotation?: RouteDecideDependencies['rotation'];
   readonly rotate?: boolean;
   readonly matrix?: RouteMatrix;
   readonly catalog?: RouteDecideDependencies['catalog'];
@@ -347,8 +350,10 @@ describe('Decision Brief wire (R1, R20.3)', () => {
         facts: run.service.spawnFacts(decided.routeId, phaseId),
         context: run.service.spawnContext(decided.routeId, phaseId),
       }));
-      // Route ids are random per call; compare everything else.
-      const normalise = <T>(value: T): T => JSON.parse(JSON.stringify(value).split(decided.routeId).join('ROUTE'));
+      // Each decision has its own id and timestamp.
+      const normalise = <T>(value: T): T => JSON.parse(
+        JSON.stringify(value, (key, item) => key === 'decidedAt' ? 0 : item).split(decided.routeId).join('ROUTE'),
+      );
       return { brief: normalise(decided), records: normalise(records) };
     };
     const plain = await decideOnce();
@@ -385,6 +390,168 @@ it.each([0, 1] as const)('host Gate 0.1 shares budget %i across both passes and 
   expect(run.service.spawnFacts(gate.routeId, 'build')).not.toBeNull();
   run.service.clearRouteRecords(sessionKey);
   expect(run.service.spawnFacts(gate.routeId, 'build')).toBeNull();
+});
+
+it('batches pre-flight with lane choices and falls back independently on weak depth', async () => {
+  const logger = testLogger();
+  const run = harness({
+    logger,
+    reply: (payload) => answersFor(payload, (key) => ({
+      choice: 'o1', confidence: key === 'depth' ? 0.25 : 0.9,
+    })),
+  });
+  const gate = await run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
+  expect(run.calls).toHaveLength(1);
+  expect(Object.keys(run.calls[0].questions)).toEqual(['build', 'task_type', 'depth']);
+  expect(gate.result.usage).toMatchObject({ requests: 1, inputTokens: 10, outputTokens: 4 });
+  expect(gate.preflight?.usage.requests).toBe(0);
+  expect(logger.info).toHaveBeenCalledTimes(1);
+  expect(logger.info).toHaveBeenCalledWith('[lane-routing] route decided', expect.objectContaining({
+    stage: 'gate-0.1',
+  }));
+  expect(gate.result.roster[0].source).toBe('model');
+  expect(gate.preflight).toMatchObject({
+    taskType: { source: 'model', value: 'FEATURE' },
+    depth: { source: 'skill-table', fallbackCause: 'low-confidence', modelProposal: { confidence: 0.25 } },
+  });
+  const sessionKey = 'batched';
+  gate.publish(sessionKey);
+  expect(run.service.spawnFacts(gate.routeId, 'build')?.calibration).toMatchObject({
+    proposalDepth: 'o1', proposalConfidence: 0.25,
+  });
+});
+
+it('logs only the gate summary with an unset caller', async () => {
+  const logger = testLogger();
+  const run = harness({ selection: { kind: 'unset' }, logger });
+  await run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
+  expect(logger.info).toHaveBeenCalledTimes(1);
+  expect(run.calls).toHaveLength(0);
+});
+
+it('preserves payload-too-large on both pre-flight answers without dispatch', async () => {
+  const run = harness({ seams: { maxRequestBytes: 1 } });
+  const gate = await run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
+  expect(run.calls).toHaveLength(0);
+  expect(gate.preflight).toMatchObject({
+    taskType: { fallbackCause: 'payload-too-large' }, depth: { fallbackCause: 'payload-too-large' },
+    usage: { requests: 0 },
+  });
+});
+
+it('preserves the outer deadline on batched pre-flight without retrying', async () => {
+  jest.useFakeTimers();
+  try {
+    const decide = jest.fn(() => new Promise<SystemOneCallResult>(() => undefined));
+    const run = harness({ seams: { systemOne: () => ({ decide }) } });
+    const pending = run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
+    await jest.advanceTimersByTimeAsync(ROUTE_DEADLINE_MS['gate-0.1']);
+    const gate = await pending;
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(gate.result.usage.requests).toBe(1);
+    expect(gate.preflight).toMatchObject({
+      taskType: { fallbackCause: 'deadline' }, depth: { fallbackCause: 'deadline' },
+      usage: { requests: 0 },
+    });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+function sessionHarness(maxRequestBytes?: number) {
+  const config = configFor(OLLAMA, warmResidency);
+  const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
+    config: { 'ptah.agentOrchestration.hostRouting': true },
+  }), config));
+  reuse.confirmRevision('session', 1);
+  return { config, reuse, ...harness({ config, reuse, seams: { maxRequestBytes } }) };
+}
+
+it('splits oversized batches only when a second request is available', async () => {
+  const probe = harness({});
+  await probe.service.decideHostGate(implement(), probe.source, { modelBudget: 1 });
+  // The combined payload alone exceeds this budget even before envelope overhead.
+  const maxRequestBytes = new TextEncoder().encode(JSON.stringify(probe.calls[0])).length - 1;
+  const host = harness({ seams: { maxRequestBytes } });
+  const gate = await host.service.decideHostGate(implement(), host.source, { modelBudget: 1 });
+  expect(host.calls.map((call) => Object.keys(call.questions))).toEqual([['build']]);
+  expect(gate.preflight?.depth.source).toBe('skill-table');
+  const session = sessionHarness(maxRequestBytes);
+  const result = await decideTrace(session.service, implement(), session.source, { sessionKey: 'session' });
+  expect(session.calls.map((call) => Object.keys(call.questions))).toEqual([['build'], ['task_type', 'depth']]);
+  expect(result.usage.requests).toBe(2);
+});
+
+it('does not cache answers from a caller opened under a different selection', async () => {
+  const run = sessionHarness();
+  const original = run.config.getSelection();
+  const capture = run.reuse.captureMiss.bind(run.reuse);
+  jest.spyOn(run.reuse, 'captureMiss').mockImplementation((key, fingerprint) => {
+    const save = capture(key, fingerprint);
+    jest.spyOn(run.config, 'getSelection').mockReturnValueOnce({ ...OLLAMA, model: 'other' });
+    return save;
+  });
+  await run.service.decide(implement(), run.source, { sessionKey: 'session' });
+  expect(run.calls).toHaveLength(1);
+  expect(run.reuse.get('session', JSON.stringify(original))).toBeNull();
+});
+
+it('discards an in-flight classification when the selection changes before save', async () => {
+  const { config, reuse } = sessionHarness();
+  const original = config.getSelection();
+  const run = harness({
+    config, reuse,
+    reply: (payload) => {
+      jest.spyOn(config, 'getSelection').mockReturnValue({ ...OLLAMA, model: 'other' });
+      return answersFor(payload, () => ({ choice: 'o1', confidence: 0.9 }));
+    },
+  });
+  await run.service.decide(implement(), run.source, { sessionKey: 'session' });
+  expect(run.calls).toHaveLength(1);
+  expect(reuse.get('session', JSON.stringify(original))).toBeNull();
+});
+
+it('uses the standalone host pre-flight when every phase is pinned', async () => {
+  const run = harness({ rows: SIX_LANES });
+  const gate = await run.service.decideHostGate({
+    ...implement(), pins: [{ phaseId: 'build', executor: 'codex' }],
+  }, run.source, { modelBudget: 1 });
+  expect(run.calls).toHaveLength(1);
+  expect(Object.keys(run.calls[0].questions)).toEqual(['task_type', 'depth']);
+  expect(gate.result.roster[0].source).toBe('pin');
+  expect(gate.preflight?.depth.source).toBe('model');
+});
+
+it('reuses a batched session classification without charging a second request', async () => {
+  const config = configFor(OLLAMA, warmResidency);
+  const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
+    config: { 'ptah.agentOrchestration.hostRouting': true },
+  }), config));
+  const sessionKey = 'same-turn';
+  reuse.confirmRevision(sessionKey, 1);
+  const run = harness({ config, reuse });
+  await run.service.decide(implement(), run.source, { sessionKey });
+  const result = await run.service.decide({
+    stage: 'pre-flight', request: implement().request,
+  }, run.source, { sessionKey });
+  expect(result).toMatchObject({
+    stage: 'pre-flight', usage: { requests: 0 },
+    taskType: { source: 'model' }, depth: { source: 'model' },
+  });
+  expect(run.calls).toHaveLength(1);
+  expect(Object.keys(run.calls[0].questions)).toEqual(['build', 'task_type', 'depth']);
+});
+
+it('separates a colliding phase id from the pre-flight questions within the session budget', async () => {
+  const config = configFor(OLLAMA, warmResidency);
+  const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
+    config: { 'ptah.agentOrchestration.hostRouting': true },
+  }), config));
+  reuse.confirmRevision('collision', 1);
+  const run = harness({ config, reuse });
+  const gate = await decideTrace(run.service, implement('depth'), run.source, { sessionKey: 'collision' });
+  expect(run.calls.map((call) => Object.keys(call.questions))).toEqual([['depth'], ['task_type', 'depth']]);
+  expect(gate.usage.requests).toBe(2);
 });
 
 it('spends the host dispatch on a timeout and ranks the review pass without retrying', async () => {
@@ -560,8 +727,8 @@ it('pins the nine-phase FEATURE golden for strict caps, independent document rev
 });
 
 it.each([
-  [0.3, 0.2, 0.2], [0.2, 0.3, 0.2], [0.9, 0.3, 0.3],
-  [0.2, 0.9, 0.2], [0.9, 0.9, null],
+  [0.3, 0.4, 0.3], [0.2125, 0.45, 0.2125], [0.9, 0.4, 0.4],
+  [0.2125, 0.9, 0.2125], [0.9, 0.9, null],
 ] as const)('records session proposal confidence for task %s and depth %s', async (task, depth, expected) => {
   const config = configFor(OLLAMA, warmResidency);
   const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
@@ -579,7 +746,7 @@ it.each([
   if (gate.stage !== 'gate-0.1' || gate.routeId === undefined) throw new Error('expected stored gate');
   expect(service.spawnFacts(gate.routeId, 'build')?.calibration).toEqual({
     taskType: 'FEATURE', depth: 'Full', proposalTaskType: task < 0.5 ? 'o1' : null,
-    proposalDepth: depth < 0.5 ? 'o2' : null, proposalConfidence: expected,
+    proposalDepth: depth < 0.5 ? 'o2' : null, proposalConfidence: expected === null ? null : expect.closeTo(expected),
   });
 });
 
@@ -1564,6 +1731,38 @@ describe('route decide gate', () => {
     });
   });
 
+  it.each([
+    ['confidence', false, 'model confidence 0.8'],
+    ['probability', true, 'model probability 0.8'],
+  ] as const)('labels a model %s by its source', async (_kind, withMap, label) => {
+    const { service, source } = harness({
+      reply: (payload) => {
+        const question = payload.questions['build'];
+        if (question?.type !== 'choice') throw new Error('expected a choice');
+        const labels = Object.keys(question.criteria);
+        const probabilities = Object.fromEntries(labels.map((option) =>
+          [option, option === 'o2' ? 0.8 : 0.2 / (labels.length - 1)]));
+        return {
+          ok: true,
+          result: {
+            model: 'nimble',
+            answers: {
+              build: {
+                type: 'choice', choice: 'o2', confidence: 0.8,
+                ...(withMap ? { probabilities } : {}),
+              },
+            },
+          },
+        };
+      },
+    });
+    const result = await decideTrace(service, implement(), source);
+    const entry = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
+    expect(entry).toMatchObject({ status: 'chosen', source: 'model', confidence: 0.8 });
+    expect(entry?.reason).toContain(label);
+    expect(entry?.reason.match(/model (?:confidence|probability)/g)).toHaveLength(1);
+  });
+
   it('accepts only an offered option', async () => {
     const { service, source } = harness({
       reply: (payload) =>
@@ -1839,7 +2038,7 @@ describe('route decide gate', () => {
       reply: (payload) =>
         answersFor(payload, (_key, index) => ({
           choice: 'o1',
-          confidence: index === 0 ? 0.9 : 0.6,
+          confidence: index === 0 ? 0.9 : 0.7,
         })),
     });
     const paired = await decideTrace(both.service, 
@@ -1853,7 +2052,7 @@ describe('route decide gate', () => {
       both.source,
     );
     expect(paired).toMatchObject({
-      overallConfidence: 0.6,
+      overallConfidence: 0.7,
       overallSource: 'model',
     });
 
@@ -2454,8 +2653,8 @@ describe('performance-backed gate routing', () => {
       model: 'gpt-5.4',
       effort: 'high',
       provenance: 'reported',
-      // R15.1: the row score is the candidate total (cell 90 plus its other parts).
-      score: 85,
+      // The raw cell is 90. Delivery adds eight to 50, unknown usage subtracts five.
+      score: 53,
       effortCheck: {
         requested: 'high',
         provenance: 'native',
@@ -2505,6 +2704,11 @@ describe('performance-backed gate routing', () => {
     expect(missing?.status).toBe('unavailable');
 
     expect(service.spawnFacts('route-facts-1', 'build')).toEqual({
+      decisionSnapshot: {
+        decidedAt: expect.any(Number),
+        chosenIndex: build.candidates?.findIndex(row => row.disposition === 'chosen'),
+        candidates: build.candidates?.map(row => expect.objectContaining({ lane: row.candidate })),
+      },
       routeId: 'route-facts-1',
       phaseId: 'build',
       laneId: build.executor.id,
@@ -2516,6 +2720,11 @@ describe('performance-backed gate routing', () => {
       calibration: { taskType: 'FEATURE', depth: 'Full', proposalTaskType: null, proposalDepth: null, proposalConfidence: null },
     });
     expect(service.spawnFacts('route-facts-1', 'pinned')).toEqual({
+      decisionSnapshot: {
+        decidedAt: expect.any(Number),
+        chosenIndex: pinned.candidates?.findIndex(row => row.disposition === 'chosen'),
+        candidates: pinned.candidates?.map(row => expect.objectContaining({ lane: row.candidate })),
+      },
       routeId: 'route-facts-1',
       phaseId: 'pinned',
       laneId: 'codex',
@@ -2528,6 +2737,13 @@ describe('performance-backed gate routing', () => {
     });
     expect(service.spawnFacts('route-facts-1', 'missing')).toBeNull();
     expect(service.spawnFacts('route-unknown', 'build')).toBeNull();
+  });
+
+  it('does not invent a trace for a synthetic spawn pin', async () => {
+    const run = harness({ rows: SIX_LANES, rotate: false });
+    const result = await run.service.rankForSpawn({ task: 'Implement feature', pin: 'codex' }, run.source);
+    if (result.kind === 'unavailable') throw new Error(result.reason);
+    expect(result.facts.decisionSnapshot).toBeNull();
   });
 
   it('reads performanceRouting.isEnabled once per decide call', async () => {
@@ -2581,4 +2797,99 @@ describe('performance-backed gate routing', () => {
     expect(catalog.get).toHaveBeenCalledTimes(catalogReadsAfterOn);
     expect(list).toHaveBeenCalledTimes(THREE.length);
   });
+});
+
+describe('challenge publication', () => {
+  function fixture(count = 9, alternateScore = 50) {
+    const storage = createMockStateStorage();
+    const rotation = new RotationStore(storage, testLogger());
+    const ready = rotation.saveChallengeClock({ version: 1, sinceLastChallenge: { implement: count } });
+    const ctx = harness({
+      rotation, performanceRouting: { isEnabled: () => true },
+      rows: [lane('codex'), lane('grok')],
+      limits: new Map([['codex', 'confirmed-room'], ['grok', 'confirmed-room']]),
+      matrix: { load: async () => ({
+        reasons: [], evidence: deriveChoiceEvidence([], 0, []), outcomeFigures: EMPTY_OUTCOME_FIGURES,
+        resolve: (family, model, taskKind) => {
+          const score = family === 'codex' ? 80 : alternateScore;
+          return { family, model, taskKind, score, profileModel: model, noProfile: false,
+            cell: { kind: 'value', score, source: 'seed', asOf: '2026-10-04', stale: false } };
+        },
+      }) },
+    });
+    const preview = (size = 1, modelBudget: 0 | 1 = 0) => ctx.service.decideHostGate({
+      ...implement(), depth: 'Partial',
+      phases: Array.from({ length: size }, (_, i) => ({ id: 'p' + i, kind: 'implement', shape: 'mechanical' })),
+    }, ctx.source, { modelBudget });
+    return { ...ctx, preview, ready, rotation, storage };
+  }
+
+  it('skips refinement only for the due pick inside the ordinary band', async () => {
+    const due = fixture(9, 78);
+    const ordinary = fixture(0, 78);
+    await Promise.all([due.ready, ordinary.ready]);
+    await ordinary.preview(1, 1);
+    expect(ordinary.calls).toHaveLength(1);
+    expect(Object.keys(ordinary.calls[0].questions)).toEqual(['p0', 'task_type', 'depth']);
+    const gate = await due.preview(1, 1);
+    // No lane refinement for the due pick; the host budget still classifies the task.
+    expect(due.calls.map((call) => Object.keys(call.questions))).toEqual([['task_type', 'depth']]);
+    expect(gate.result.roster[0]).toMatchObject({
+      executor: { id: 'grok' }, reason: 'challenger grok, n=0, cold-lane',
+    });
+  });
+
+  it('rechecks concurrent previews, publishes once and stores the final ordinary fallback', async () => {
+    const { ready, preview, rotation, service, storage } = fixture();
+    await ready;
+    expect(storage.get(CHALLENGE_CLOCK_KEY)).toBeDefined();
+    const [a, b] = await Promise.all([preview(), preview()]);
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge.implement).toBe(9);
+    for (const gate of [a, b]) {
+      expect(gate.result.roster[0]).toMatchObject({
+        executor: { id: 'grok' }, reason: 'challenger grok, n=0, cold-lane',
+        candidates: expect.arrayContaining([expect.objectContaining({
+          candidate: 'grok', disposition: 'chosen', parts: expect.objectContaining({ explore: true }),
+        })]),
+      });
+    }
+    a.publish(a.routeId);
+    a.publish(a.routeId);
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge.implement).toBe(0);
+    b.publish(b.routeId);
+    expect(b.result.roster[0]).toMatchObject({ executor: { id: 'codex' } });
+    expect(service.spawnFacts(b.routeId, 'p0')?.laneId).toBe('codex');
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge.implement).toBe(1);
+  });
+
+  it('projects a gate in order and reserves at most one slot even when due twice', async () => {
+    const { ready, preview, rotation } = fixture(8);
+    await ready;
+    const gate = await preview(12);
+    gate.publish(gate.routeId);
+    expect(gate.result.roster.filter(row => row.reason.includes('challenger')).map(row => row.phaseId)).toEqual(['p1']);
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge.implement).toBe(9);
+  });
+});
+
+it('unlocks only the validated card fallback after dispatch of the owning lane primary', async () => {
+  const { service, source } = harness({});
+  const brief = await service.decide(implement(), source, { sessionKey: 'owner' });
+  if (brief.stage !== 'gate-0.1') throw new Error('expected gate');
+  const [card] = brief.phases;
+  const fallback = card.fallbacks.find((entry) => entry.do.tool === 'ptah_agent_spawn')?.do;
+  if (fallback?.tool !== 'ptah_agent_spawn') throw new Error('expected lane fallback');
+  const route = brief.routeId;
+  const primary = service.spawnContext(route, card.phase, 'owner')?.executor;
+  if (primary?.kind !== 'lane') throw new Error('expected primary');
+  const executor = primary.selector;
+  expect(service.markPrimaryDispatched(route, card.phase, 'other', executor)).toBe(false);
+  expect(service.markPrimaryDispatched(route, card.phase, 'owner', { cli: 'wrong' })).toBe(false);
+  expect(service.fallbackAllowed(route, card.phase, 'owner', fallback.args)).toBe(false);
+  expect(service.markPrimaryDispatched(route, card.phase, 'owner', executor)).toBe(true);
+  expect(service.fallbackAllowed(route, card.phase, 'owner', fallback.args)).toBe(true);
+  expect(service.fallbackAllowed(route, card.phase, 'other', fallback.args)).toBe(false);
+  for (const change of [{ model: 'different' }, { effort: 'different' }, { ptahCliId: 'different' }]) {
+    expect(service.fallbackAllowed(route, card.phase, 'owner', { ...fallback.args, ...change })).toBe(false);
+  }
 });

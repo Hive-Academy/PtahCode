@@ -1,7 +1,7 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
-import { AppStateManager, VSCodeService } from '@ptah-extension/core';
+import { AppStateManager, GithubSetupService, VSCodeService } from '@ptah-extension/core';
 import { OnboardingFlagService } from './first-run/onboarding-flag.service';
 import { ONBOARDING_ROUTES } from './onboarding.routes';
 
@@ -20,6 +20,9 @@ jest.mock('./home/onboarding-home.component', () => ({
 }));
 jest.mock('./ready/ready-connection-step.page', () => ({
   ReadyConnectionStepPage: stubPage('ptah-ready-connection-step'),
+}));
+jest.mock('./project/ready-project-step.page', () => ({
+  ReadyProjectStepPage: stubPage('ptah-ready-project-step'),
 }));
 jest.mock('./ready/ready-settings-step.page', () => ({
   READY_SETTINGS_PROVIDERS: [],
@@ -43,6 +46,15 @@ jest.mock('./analyze/analyze-done.page', () => ({
 jest.mock('./proposal/new-project-intake.page', () => ({
   NewProjectIntakePage: stubPage('ptah-new-project-intake-page'),
 }));
+jest.mock('./proposal/blueprint-registry.component', () => ({
+  BlueprintRegistryComponent: stubPage('ptah-blueprint-registry'),
+}));
+jest.mock('./proposal/blueprint-flow.page', () => ({
+  BlueprintFlowPage: stubPage('ptah-blueprint-flow-page'),
+}));
+jest.mock('./proposal/project-start.page', () => ({
+  ProjectStartPage: stubPage('ptah-project-start-page'),
+}));
 jest.mock('./proposal/team-builder-start.page', () => ({
   TeamBuilderStartPage: stubPage('ptah-team-builder-start-page'),
 }));
@@ -57,6 +69,7 @@ describe('ONBOARDING_ROUTES', () => {
           provide: OnboardingFlagService,
           useValue: { markDismissed: jest.fn() },
         },
+        { provide: GithubSetupService, useValue: { state: signal(null) } },
         { provide: AppStateManager, useValue: { setCurrentView: jest.fn() } },
       ],
     });
@@ -91,5 +104,50 @@ describe('ONBOARDING_ROUTES', () => {
     let page = router.routerState.snapshot.root;
     while (page.firstChild) page = page.firstChild;
     expect(page.data['layout']).toBe('full');
+  });
+  function deepest(router: Router) {
+    let page = router.routerState.snapshot.root;
+    while (page.firstChild) page = page.firstChild;
+    return page;
+  }
+  it('opens the start screen at the New project route', async () => {
+    const router = configure();
+    await router.navigateByUrl('/onboarding/new-project');
+    expect(router.url).toBe('/onboarding/new-project');
+    expect(
+      router.routerState.snapshot.root.firstChild?.firstChild?.firstChild
+        ?.routeConfig?.path,
+    ).toBe('new-project');
+    expect(deepest(router).routeConfig?.path).toBe('');
+  });
+  it('keeps the classic form reachable under the same entry path', async () => {
+    const router = configure();
+    await router.navigateByUrl('/onboarding/new-project/classic');
+    expect(router.url).toBe('/onboarding/new-project/classic');
+    expect(deepest(router).routeConfig?.path).toBe('classic');
+    expect(
+      router.routerState.snapshot.root.firstChild?.firstChild?.firstChild?.data[
+        'crumb'
+      ],
+    ).toBe('New project');
+  });
+  it('opens the blueprint list under the New project entry path', async () => {
+    const router = configure();
+    await router.navigateByUrl('/onboarding/new-project/blueprints');
+    expect(router.url).toBe('/onboarding/new-project/blueprints');
+    expect(deepest(router).routeConfig?.path).toBe('');
+    expect(
+      router.routerState.snapshot.root.firstChild?.firstChild?.firstChild?.data[
+        'crumb'
+      ],
+    ).toBe('New project');
+  });
+  it('opens one blueprint with its id, preview and gaps being steps of the same page', async () => {
+    const router = configure();
+    await router.navigateByUrl(
+      '/onboarding/new-project/blueprints/paid-community',
+    );
+    expect(deepest(router).routeConfig?.path).toBe(':id');
+    expect(deepest(router).paramMap.get('id')).toBe('paid-community');
   });
 });

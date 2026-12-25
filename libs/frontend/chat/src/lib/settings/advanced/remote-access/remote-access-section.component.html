@@ -1,0 +1,597 @@
+<!-- U1 remote access (design-spec.md section 3). Order: switch, addresses, notices, manual steps,
+     address actions, Devices row, U2 panel (design 3.1, 3.7). -->
+<ptah-form-section
+  heading="Remote access"
+  description="Open Ptah in a browser on another device over your Tailscale network. Only devices you pair can connect."
+  [level]="3"
+  wide
+  divider
+  flushInGlass
+>
+  <span aside ptahBadge tone="neutral" data-testid="remote-access-preview-badge"
+    ><span class="ra-glyph ra-glyph-info" data-ink="info" aria-hidden="true"></span> Preview</span
+  >
+
+  <!-- Reusable command card: a scrolling command and its Copy button. -->
+  <ng-template #command let-key="key" let-text="text" let-name="name">
+    <div class="ra-copy-row">
+      <code class="ra-scroll" [attr.data-testid]="'remote-access-command-' + key">{{ text }}</code>
+      <button
+        type="button"
+        ptahButton
+        variant="secondary"
+        (click)="copy(key, text)"
+        [attr.data-testid]="'remote-access-copy-' + key"
+      >
+        {{ copyLabel(key) }}<span class="sr-only"> {{ name }}</span>
+      </button>
+    </div>
+  </ng-template>
+
+  <div class="flex min-w-0 flex-col gap-[var(--ptah-gap-field)] text-sm">
+    <!-- Switch row: status in the [status] slot (setting-row line 46), not in the plain-text hint. -->
+    <div class="flex flex-col">
+      <ptah-setting-row
+        label="Allow remote access"
+        controlId="remote-access-switch"
+        controlAlign="end"
+        edgePadding="trim"
+        data-testid="remote-access-switch-row"
+      >
+        <span
+          status
+          id="remote-access-status"
+          role="status"
+          class="flex min-w-0 flex-wrap items-center gap-[var(--ptah-gap-controls)] font-normal"
+          [attr.aria-busy]="presentation().busy ? 'true' : null"
+          data-testid="remote-access-status"
+        >
+          @if (presentation().badge; as badge) {
+            <span ptahBadge tone="neutral" data-testid="remote-access-status-badge"
+              ><span class="ra-glyph" [attr.data-ink]="badge.ink" aria-hidden="true">{{
+                badge.glyph === 'dot' ? '●' : '!'
+              }}</span>
+              {{ badge.label }}</span
+            >
+          }
+          @if (presentation().busy) {
+            <span class="ra-spinner loading loading-spinner loading-xs" aria-hidden="true"></span>
+          }
+          <span class="text-base-content-muted" data-testid="remote-access-status-line">{{
+            presentation().line
+          }}</span>
+        </span>
+        <input
+          #switchInput
+          type="checkbox"
+          ptahToggle
+          id="remote-access-switch"
+          [checked]="switchOn()"
+          [disabled]="switchDisabled()"
+          [attr.aria-describedby]="switchDescribedBy()"
+          (change)="onSwitchChange($event)"
+          data-focus-key="switch"
+          data-testid="remote-access-switch"
+        />
+      </ptah-setting-row>
+    </div>
+
+    @if (confirm() === 'off') {
+      <!-- S13: always confirms, also with zero devices (R-P1-02, D-06, D-42). -->
+      <div id="remote-access-off-confirm">
+        <ptah-inline-confirm
+          message="Turning off remote access signs out all paired devices."
+          detail="Quitting keeps tailnet devices paired. Browsers paired through ‘This computer only’ must pair again."
+          confirmLabel="Turn off and sign out"
+          tone="danger"
+          buttonSize="sm"
+          [busy]="busy() === 'disable'"
+          confirmTestId="remote-access-off-confirm-button"
+          cancelTestId="remote-access-off-cancel-button"
+          (confirm)="confirmOff()"
+          (cancelled)="cancelConfirm()"
+          data-testid="remote-access-off-confirm"
+        />
+      </div>
+    }
+
+    @if (state() === 'S11') {
+      <div class="flex flex-col gap-[var(--ptah-gap-label)]" data-testid="remote-access-port-in-use">
+        <p role="alert">Port {{ portInUse() }} is in use. Remote access did not start.</p>
+        <p class="text-base-content-muted">
+          Close the program that uses port {{ portInUse() }}, then turn remote access on again.
+        </p>
+      </div>
+    }
+
+    <!-- Address block (only when an address exists). -->
+    @if (tailnetUrl(); as url) {
+      <div class="flex flex-col gap-[var(--ptah-gap-label)]" data-testid="remote-access-tailnet-block">
+        <p class="font-medium">Open this address on your other device</p>
+        <div class="ra-copy-row">
+          <code class="ra-scroll" data-testid="remote-access-tailnet-url">{{ url }}</code>
+          <button
+            type="button"
+            ptahButton
+            variant="secondary"
+            (click)="copy('tailnet-url', url)"
+            data-testid="remote-access-copy-tailnet-url"
+          >
+            {{ copyLabel('tailnet-url') }}<span class="sr-only"> the tailnet address</span>
+          </button>
+        </div>
+        @if (state() === 'S10') {
+          <p class="text-base-content-muted">New connections are paused.</p>
+        }
+      </div>
+    }
+    @if (loopbackUrl(); as url) {
+      <div class="flex flex-col gap-[var(--ptah-gap-label)]" data-testid="remote-access-loopback-block">
+        <p class="font-medium">This computer only</p>
+        <div class="ra-copy-row">
+          <code class="ra-scroll" data-testid="remote-access-loopback-url">{{ url }}</code>
+          <button
+            type="button"
+            ptahButton
+            variant="ghost"
+            (click)="copy('loopback-url', url)"
+            data-testid="remote-access-copy-loopback-url"
+          >
+            {{ copyLabel('loopback-url') }}<span class="sr-only"> the address for this computer</span>
+          </button>
+        </div>
+      </div>
+    }
+
+    <!-- Notices, in precedence order (design 3.1). -->
+    @if (state() === 'L1') {
+      <ptah-alert tone="error" live="polite" title="Could not read the remote access status." data-testid="remote-access-load-error">
+        <button alertAction type="button" ptahButton variant="secondary" (click)="retryLoad()" data-testid="remote-access-retry">Try again</button>
+      </ptah-alert>
+    }
+
+    @switch (state()) {
+      @case ('S15A') {
+        <ptah-alert tone="error" live="assertive" title="Paired device data cannot be read" data-testid="remote-access-s15a">
+          @if (storePath(); as path) {
+            <p class="ra-path my-[var(--ptah-space-1)]" data-testid="remote-access-store-path">{{ path }}</p>
+          }
+          <p>Remote access is blocked, and every device is refused. The file stays unchanged until you replace it.</p>
+        </ptah-alert>
+        @if (confirm() === 'replace-store') {
+          <ptah-inline-confirm
+            message="Replace the unreadable device file with an empty one? Its contents are lost, and all devices are signed out."
+            confirmLabel="Replace and sign out"
+            tone="danger"
+            buttonSize="sm"
+            [busy]="busy() === 'sign-out'"
+            confirmTestId="remote-access-replace-confirm-button"
+            (confirm)="confirmSignOut(true)"
+            (cancelled)="cancelConfirm()"
+            data-testid="remote-access-replace-confirm"
+          />
+        } @else {
+          <div>
+            <button type="button" ptahButton variant="secondary" (click)="openConfirm('replace-store')" data-focus-key="replace-store" data-testid="remote-access-replace-store">Sign out all devices</button>
+          </div>
+        }
+      }
+      @case ('S15B') {
+        <ptah-alert tone="error" live="assertive" title="Sign-out was not saved" data-testid="remote-access-s15b">
+          <p>Remote access is off, and all devices are refused. Ptah repeats the sign-out the next time remote access starts.</p>
+        </ptah-alert>
+      }
+      @case ('S15C') {
+        <ptah-alert tone="error" live="assertive" title="Sign-out and settings could not be saved" data-testid="remote-access-s15c">
+          @if (bothSavesFailed(); as error) {
+            <p class="ra-path my-[var(--ptah-space-1)]">{{ error.devicesPath }}</p>
+            <p class="ra-path my-[var(--ptah-space-1)]">{{ error.settingsPath }}</p>
+          }
+          <p>All devices are refused until Ptah quits. After a restart, devices can work again, because Ptah could not save the sign-out. Fix the permissions of the file above before you restart Ptah.</p>
+        </ptah-alert>
+      }
+      @case ('S15S') {
+        <ptah-alert tone="error" live="assertive" title="Remote access settings cannot be read" data-testid="remote-access-s15s">
+          @if (storePath(); as path) {
+            <p class="ra-path my-[var(--ptah-space-1)]">{{ path }}</p>
+          }
+          <p>Remote access stays off. Fix the file or its permissions, then turn remote access on again.</p>
+        </ptah-alert>
+      }
+      @case ('S15U') {
+        <ptah-alert tone="error" live="assertive" title="Remote access uploads could not be cleared" data-testid="remote-access-s15u">
+          @if (storePath(); as path) {
+            <p class="ra-path my-[var(--ptah-space-1)]">{{ path }}</p>
+          }
+          <p>Remote access stays off. Clean the folder above or fix its permissions, then turn remote access on again.</p>
+        </ptah-alert>
+      }
+      @case ('S9A') {
+        <ptah-alert tone="error" live="assertive" [title]="'Tailscale Funnel is on for port ' + tailnetPort()" data-testid="remote-access-s9a">
+          <p>Funnel makes this port reachable from the public internet. Ptah does not run while Funnel is on.</p>
+          <ol class="mt-[var(--ptah-gap-controls)] flex list-decimal flex-col gap-[var(--ptah-gap-label)] pl-[calc(var(--ptah-space-4)+var(--ptah-space-1))]">
+            <li><ng-container *ngTemplateOutlet="command; context: { key: 'serve-status', text: serveStatusCommand, name: 'the status command' }" /></li>
+            <li>Turn Funnel off for port {{ tailnetPort() }} in Tailscale. Then turn remote access on again.</li>
+          </ol>
+        </ptah-alert>
+      }
+      @case ('S9B') {
+        <ptah-alert tone="error" live="assertive" title="Tailscale Funnel forwards to Ptah" data-testid="remote-access-s9b">
+          <p>A Funnel on port {{ funnelPort() }} forwards to Ptah's local port {{ localPort() }}. That makes Ptah reachable from the public internet.</p>
+          <ol class="mt-[var(--ptah-gap-controls)] flex list-decimal flex-col gap-[var(--ptah-gap-label)] pl-[calc(var(--ptah-space-4)+var(--ptah-space-1))]">
+            <li><ng-container *ngTemplateOutlet="command; context: { key: 'serve-status', text: serveStatusCommand, name: 'the status command' }" /></li>
+            <li>Turn off the Funnel that forwards to {{ localTarget() }}. Then turn remote access on again.</li>
+          </ol>
+        </ptah-alert>
+      }
+      @case ('S9AB') {
+        <ptah-alert tone="error" live="assertive" title="Tailscale Funnel exposes Ptah" data-testid="remote-access-s9ab">
+          <p>A Funnel makes Ptah reachable from the public internet. Ptah does not run while Funnel is on.</p>
+          <ol class="mt-[var(--ptah-gap-controls)] flex list-decimal flex-col gap-[var(--ptah-gap-label)] pl-[calc(var(--ptah-space-4)+var(--ptah-space-1))]">
+            <li><ng-container *ngTemplateOutlet="command; context: { key: 'serve-status', text: serveStatusCommand, name: 'the status command' }" /></li>
+            <li>Turn off every Funnel on port {{ tailnetPort() }} or that forwards to {{ localTarget() }}. Then turn remote access on again.</li>
+          </ol>
+        </ptah-alert>
+      }
+      @case ('S9C') {
+        <ptah-alert tone="error" live="assertive" title="Remote access cannot start as root" data-testid="remote-access-s9c">
+          <p>Remote access cannot start as root. Run Ptah as a regular user.</p>
+        </ptah-alert>
+      }
+      @case ('S10C') {
+        <ptah-alert tone="error" live="assertive" [title]="'Something else is serving on port ' + (status()?.conflict?.port ?? tailnetPort())" data-testid="remote-access-s10c">
+          <p>Ptah signed out all devices and stopped tailnet access, because another handler can read their sign-in. Remove it in Tailscale. Ptah checks again every minute.</p>
+          <div class="mt-[var(--ptah-gap-controls)]"><ng-container *ngTemplateOutlet="command; context: { key: 'serve-status', text: serveStatusCommand, name: 'the status command' }" /></div>
+        </ptah-alert>
+      }
+      @case ('S8') {
+        <ng-container *ngTemplateOutlet="exposure; context: { off: false }" />
+      }
+      @case ('S8-off') {
+        <ng-container *ngTemplateOutlet="exposure; context: { off: true }" />
+      }
+      @case ('S2F') {
+        <ptah-alert tone="warning" live="polite" title="Ptah could not set up the tailnet address" data-testid="remote-access-s2f">
+          <p>Ptah ran its Tailscale command but could not confirm the result. Remote devices cannot connect. This computer still can.</p>
+        </ptah-alert>
+      }
+      @case ('S4') {
+        <ptah-alert tone="info" live="polite" title="Set up Tailscale by hand" data-testid="remote-access-s4">
+          <p>Ptah cannot control Tailscale here. Do the steps below, then confirm the address.</p>
+        </ptah-alert>
+      }
+      @case ('S6') {
+        <ptah-alert tone="info" live="polite" title="Set up Tailscale by hand" data-testid="remote-access-s4">
+          <p>Ptah cannot control Tailscale here. Do the steps below, then confirm the address.</p>
+        </ptah-alert>
+      }
+      @case ('S4M') {
+        <ptah-alert tone="info" live="polite" [title]="'Port ' + discoveredPort() + ' already forwards to this computer'" data-testid="remote-access-s4m">
+          <p>You or another tool added this mapping. Ptah does not own it and will never remove it. To use it, confirm the address below.</p>
+        </ptah-alert>
+      }
+      @case ('S10') {
+        <ptah-alert tone="warning" live="polite" [title]="'Ptah could not check port ' + tailnetPort() + ' recently'" data-testid="remote-access-s10">
+          <p>New devices and new tabs cannot connect until a check passes. Ptah checks again every minute. Paired devices stay signed in.</p>
+        </ptah-alert>
+      }
+    }
+
+    @if (switchOn() && status()?.hostRewritten) {
+      <ptah-alert tone="warning" live="polite" title="Tailnet path unavailable: Tailscale changes the Host header" data-testid="remote-access-host-rewritten">
+        <p>Remote devices cannot connect. This computer still can.</p>
+      </ptah-alert>
+    }
+
+    @if (signedOutNotice(); as reason) {
+      <ptah-alert tone="warning" live="polite" [title]="'Devices were signed out: ' + reason" data-testid="remote-access-signed-out">
+        <p>Every device must pair again.</p>
+        <button alertAction type="button" ptahButton variant="ghost" (click)="dismissSignedOutNotice()" data-testid="remote-access-signed-out-dismiss">Dismiss</button>
+      </ptah-alert>
+    }
+
+    @if (removal(); as result) {
+      <ptah-alert tone="warning" live="polite" [title]="result.kind === 'removal-failed' ? (result.reason === 'command-failed' ? 'Removal failed: the command failed' : 'Removal failed: port ' + tailnetPort() + ' still has a handler') : (result.reason === 'mapping-changed' ? 'Removal skipped: mapping changed' : 'Removal skipped: status unknown')" data-testid="remote-access-removal">
+        @switch (result.reason) {
+          @case ('command-failed') {
+            <p>Ptah ran the command to remove its tailnet address, and the command failed. Check port {{ tailnetPort() }} with {{ serveStatusCommand }}.</p>
+          }
+          @case ('handler-remains') {
+            <p>Ptah ran the command, and port {{ tailnetPort() }} still forwards somewhere. Check it with {{ serveStatusCommand }}.</p>
+          }
+          @case ('mapping-changed') {
+            <p>Ptah did not remove port {{ tailnetPort() }}, because it no longer matches what Ptah created.</p>
+          }
+          @case ('status-unknown') {
+            <p>Ptah did not remove port {{ tailnetPort() }}, because it could not read Tailscale's status.</p>
+          }
+        }
+      </ptah-alert>
+    }
+
+    @if (shownOffer(); as current) {
+      @switch (current.result) {
+        @case ('match') {
+          <ptah-alert tone="info" live="polite" title="Check before removing" data-testid="remote-access-recheck-match">
+            <p>Ptah read your Tailscale settings: port {{ current.port }} forwards only to {{ current.target }}. You can run this command yourself:</p>
+            @if (current.offCommand; as off) {
+              <div class="mt-[var(--ptah-gap-controls)]"><ng-container *ngTemplateOutlet="command; context: { key: 'off', text: off, name: 'the removal command' }" /></div>
+            }
+          </ptah-alert>
+        }
+        @case ('unreadable') {
+          <ptah-alert tone="warning" live="polite" title="Ptah cannot read Tailscale's status" data-testid="remote-access-recheck-unreadable">
+            <p>Check the mapping yourself first.</p>
+            <ol class="mt-[var(--ptah-gap-controls)] flex list-decimal flex-col gap-[var(--ptah-gap-label)] pl-[calc(var(--ptah-space-4)+var(--ptah-space-1))]">
+              <li><ng-container *ngTemplateOutlet="command; context: { key: 'recheck-status', text: current.inspectCommand, name: 'the status command' }" /></li>
+              <li>
+                <label class="flex items-start gap-[var(--ptah-gap-controls)]">
+                  <input
+                    type="checkbox"
+                    ptahCheckbox
+                    [checked]="r2Checked()"
+                    [disabled]="busy() === 'r2'"
+                    (change)="onR2Change($event)"
+                    data-testid="remote-access-recheck-confirm"
+                  />
+                  <span>I checked: port {{ current.port }} forwards only to {{ current.target }}.</span>
+                </label>
+              </li>
+            </ol>
+            @if (r2Checked() && current.offCommand; as off) {
+              <div class="mt-[var(--ptah-gap-controls)]"><ng-container *ngTemplateOutlet="command; context: { key: 'off', text: off, name: 'the removal command' }" /></div>
+            }
+          </ptah-alert>
+        }
+        @case ('changed') {
+          <ptah-alert tone="warning" live="polite" title="The mapping changed. Check it in Tailscale." data-testid="remote-access-recheck-changed">
+            <p>Port {{ current.port }} no longer forwards only to {{ localTarget() }}. Ptah shows no removal command.</p>
+            <div class="mt-[var(--ptah-gap-controls)]"><ng-container *ngTemplateOutlet="command; context: { key: 'recheck-status', text: current.inspectCommand, name: 'the status command' }" /></div>
+          </ptah-alert>
+        }
+      }
+    }
+
+    @if (signOutDone()) {
+      <ptah-alert tone="success" live="polite" title="All devices were signed out." data-testid="remote-access-signed-out-done" />
+    }
+    @if (panelCanceled()) {
+      <ptah-alert tone="info" live="polite" title="The code was canceled" data-testid="remote-access-code-canceled">
+        <p>Tailnet access stopped, so Ptah canceled the code.</p>
+      </ptah-alert>
+    }
+
+    <!-- Manual setup (design 3.4): the same three steps for every reason; only step 1 changes. -->
+    @if (showManualSteps()) {
+      <div class="ra-steps flex flex-col gap-[var(--ptah-gap-controls)] rounded-[var(--ptah-radius-control)]" tabindex="-1" data-focus-key="manual-steps" data-testid="remote-access-manual-steps">
+        <ol class="flex list-decimal flex-col gap-[var(--ptah-gap-heading)] pl-[calc(var(--ptah-space-4)+var(--ptah-space-1))]" aria-label="Manual setup steps">
+          @if (!onlyAddressStep()) {
+            <li data-testid="remote-access-step-fix">
+              @if (isPermissionDenied()) {
+                @if (isLinux()) {
+                  <p>{{ fixStep['permission-denied'] }}</p>
+                  <div class="mt-[var(--ptah-gap-label)]"><ng-container *ngTemplateOutlet="command; context: { key: 'operator', text: linuxPermissionCommand, name: 'the permission command' }" /></div>
+                } @else {
+                  <p>{{ otherPermissionStep }}</p>
+                }
+              } @else {
+                <p>{{ fixStep[tailscaleState()] }}</p>
+              }
+              @if (needsDownloadLink(tailscaleState())) {
+                <a
+                  ptahButton
+                  variant="link"
+                  [href]="downloadUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="remote-access-download-link"
+                  >Download Tailscale<span class="sr-only"> Opens tailscale.com in your browser</span></a
+                >
+              }
+              <p class="mt-[var(--ptah-gap-label)] text-base-content-muted">
+                After you fix this, quit and reopen Ptah, and Ptah sets up the address itself. Quitting keeps tailnet devices paired. Browsers paired through ‘This computer only’ must pair again.
+              </p>
+            </li>
+            <li data-testid="remote-access-step-command">
+              <p>Run this command in a terminal:</p>
+              <div class="mt-[var(--ptah-gap-label)]"><ng-container *ngTemplateOutlet="command; context: { key: 'serve', text: serveCommand(), name: 'the setup command' }" /></div>
+            </li>
+          }
+          <li data-testid="remote-access-step-address">
+            <p class="font-medium">Confirm the tailnet address</p>
+            <div class="mt-[var(--ptah-gap-label)] flex flex-col gap-[var(--ptah-gap-controls)]">
+              <ptah-field
+                label="Tailnet address"
+                appearance="stacked"
+                hint="Use https, the Tailscale name of this computer, and the port. No path or IP address."
+                [error]="addressError()"
+                errorRole="alert"
+                errorTestId="remote-access-address-error"
+              >
+                <input
+                  ptahInput
+                  type="text"
+                  inputmode="url"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="https://my-laptop.tail1234.ts.net:8443"
+                  [value]="addressValue()"
+                  (input)="onAddressInput($event)"
+                  (blur)="onAddressBlur()"
+                  data-focus-key="address-input"
+                  data-testid="remote-access-address-input"
+                />
+              </ptah-field>
+              @if (canonicalOrigin(); as origin) {
+                <p class="text-base-content-muted" data-testid="remote-access-canonical">Ptah will use: {{ origin }}</p>
+              }
+              <label class="flex items-start gap-[var(--ptah-gap-controls)]">
+                <input
+                  type="checkbox"
+                  ptahCheckbox
+                  [checked]="exclusiveChecked()"
+                  [disabled]="canonicalOrigin() === null"
+                  (change)="onExclusiveChange($event)"
+                  data-testid="remote-access-exclusive"
+                />
+                <span data-testid="remote-access-exclusive-text">{{ exclusiveText() }}</span>
+              </label>
+              <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
+                <button
+                  type="button"
+                  ptahButton
+                  variant="primary"
+                  [disabled]="!canConfirmAddress()"
+                  [busy]="busy() === 'address'"
+                  (click)="confirmAddress()"
+                  data-testid="remote-access-confirm-address"
+                >
+                  Confirm address
+                </button>
+                @if (editingAddress()) {
+                  <button type="button" ptahButton variant="ghost" (click)="cancelEditAddress()" data-testid="remote-access-cancel-edit">Cancel</button>
+                }
+              </div>
+              <p role="status" class="text-base-content-muted">Enter the tailnet address to allow remote browsers.</p>
+              @if (manualError(); as message) {
+                <ptah-alert tone="error" live="assertive" data-testid="remote-access-manual-error"><p>{{ message }}</p></ptah-alert>
+              }
+            </div>
+          </li>
+        </ol>
+      </div>
+    }
+
+    <!-- S5 address actions and the removal recheck (design S5, S5C, 3.5). -->
+    @if (state() === 'S5' && !editingAddress()) {
+      <div class="flex flex-col gap-[var(--ptah-gap-controls)]" data-testid="remote-access-address-actions">
+        @switch (confirm()) {
+          @case ('change') {
+            <ptah-inline-confirm
+              message="Changing the address signs out all paired devices."
+              confirmLabel="Change and sign out"
+              tone="danger"
+              buttonSize="sm"
+              confirmTestId="remote-access-change-confirm-button"
+              (confirm)="confirmChange()"
+              (cancelled)="cancelConfirm()"
+            />
+          }
+          @case ('withdraw') {
+            <ptah-inline-confirm
+              message="Withdrawing this confirmation signs out all paired devices and stops tailnet access."
+              confirmLabel="Withdraw and sign out"
+              tone="danger"
+              buttonSize="sm"
+              [busy]="busy() === 'withdraw'"
+              confirmTestId="remote-access-withdraw-confirm-button"
+              (confirm)="confirmWithdraw(false)"
+              (cancelled)="cancelConfirm()"
+            />
+          }
+          @case ('clear') {
+            <ptah-inline-confirm
+              message="Clearing the address signs out all paired devices and stops tailnet access."
+              confirmLabel="Clear and sign out"
+              tone="danger"
+              buttonSize="sm"
+              [busy]="busy() === 'clear'"
+              confirmTestId="remote-access-clear-confirm-button"
+              (confirm)="confirmWithdraw(true)"
+              (cancelled)="cancelConfirm()"
+            />
+          }
+          @default {
+            <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
+              <button type="button" ptahButton variant="ghost" (click)="openConfirm('change')" data-focus-key="change-address" data-testid="remote-access-change-address">Change address</button>
+              <button type="button" ptahButton variant="ghost" (click)="openConfirm('withdraw')" data-focus-key="withdraw" data-testid="remote-access-withdraw">Withdraw confirmation</button>
+              <button type="button" ptahButton variant="ghost" (click)="openConfirm('clear')" data-focus-key="clear-address" data-testid="remote-access-clear-address">Clear address</button>
+            </div>
+          }
+        }
+        <div class="flex flex-col gap-[var(--ptah-gap-label)]">
+          <div>
+            <button type="button" ptahButton variant="ghost" [busy]="busy() === 'recheck'" (click)="recheck()" data-testid="remote-access-recheck">Remove the mapping you added</button>
+          </div>
+          <p class="text-base-content-muted">To remove the mapping you added, check it first. Ptah never removes a mapping you made yourself.</p>
+        </div>
+      </div>
+    }
+
+    <!-- Devices row: every on state (design 3.1 item 6); stays after U2 closes. -->
+    @if (showDevices()) {
+      <div class="flex flex-col" data-testid="remote-access-devices">
+        <ptah-setting-row label="Devices" controlAlign="end" edgePadding="trim">
+          <span status class="font-normal text-base-content-muted" data-testid="remote-access-device-counts">{{ countsText() }}</span>
+          <div class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]">
+            @if (panel() === null) {
+              <button
+                type="button"
+                ptahButton
+                [variant]="manualPending() ? 'secondary' : 'primary'"
+                (click)="openPanel()"
+                data-focus-key="pair-device"
+                data-testid="remote-access-pair-device"
+              >
+                Pair a device
+              </button>
+            }
+            <!-- One Resume action: while U2 is open, the panel owns it (P6). -->
+            @if (pauseText() && panel() === null) {
+              <button type="button" ptahButton variant="secondary" [busy]="busy() === 'resume'" (click)="resumePairing()" data-testid="remote-access-resume-pairing">Resume pairing</button>
+            }
+            @if (confirm() === 'sign-out') {
+              <ptah-inline-confirm
+                message="Sign out all devices?"
+                detail="Each device shows the pairing page and needs a new code. A pairing code that is still active stays valid."
+                confirmLabel="Sign out all devices"
+                tone="danger"
+                buttonSize="sm"
+                [busy]="busy() === 'sign-out'"
+                confirmTestId="remote-access-sign-out-confirm-button"
+                (confirm)="confirmSignOut(false)"
+                (cancelled)="cancelConfirm()"
+                data-testid="remote-access-sign-out-confirm"
+              />
+            } @else {
+              <button type="button" ptahButton variant="secondary" (click)="openConfirm('sign-out')" data-focus-key="sign-out" data-testid="remote-access-sign-out">Sign out all devices</button>
+            }
+          </div>
+        </ptah-setting-row>
+        @if (pauseText(); as text) {
+          <p class="text-base-content-muted" data-testid="remote-access-pause-line">{{ text }}</p>
+        }
+      </div>
+      @if (panel(); as mode) {
+        <ptah-remote-access-pairing-panel
+          [mode]="mode"
+          (closed)="onPanelClosed()"
+          (canceledByPtah)="onPanelCanceled()"
+          (showSetupSteps)="focusManualSteps()"
+        />
+      }
+    }
+  </div>
+
+  <!-- S8 / S8-off: inspection only. No removal command and no copy action for one (R-P1-07, D-46). -->
+  <ng-template #exposure let-off="off">
+    <ptah-alert
+      tone="warning"
+      live="assertive"
+      [title]="(off ? 'Remote access is off. ' : '') + 'Unresolved exposure: tailnet port ' + (status()?.exposure?.tailnetPort ?? tailnetPort()) + ' may still forward to this computer'"
+      data-testid="remote-access-s8"
+    >
+      <p>Ptah did not change it, because it could not confirm that the mapping is still its own.</p>
+      <ol class="mt-[var(--ptah-gap-controls)] flex list-decimal flex-col gap-[var(--ptah-gap-label)] pl-[calc(var(--ptah-space-4)+var(--ptah-space-1))]">
+        <li>
+          <p>Look at what port {{ status()?.exposure?.tailnetPort ?? tailnetPort() }} does now.</p>
+          <div class="mt-[var(--ptah-gap-label)]"><ng-container *ngTemplateOutlet="command; context: { key: 'serve-status', text: serveStatusCommand, name: 'the status command' }" /></div>
+        </li>
+        <li>
+          Port {{ status()?.exposure?.tailnetPort ?? tailnetPort() }} should forward only to http://127.0.0.1:{{ status()?.exposure?.localPort ?? localPort() }}. If it forwards somewhere else or has other paths, leave it or fix it in Tailscale yourself.
+        </li>
+      </ol>
+      <p class="mt-[var(--ptah-gap-controls)] text-base-content-muted">Ptah shows no removal command here, because it cannot be sure the mapping is the one it made.</p>
+    </ptah-alert>
+  </ng-template>
+</ptah-form-section>

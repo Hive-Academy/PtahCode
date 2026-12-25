@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en" data-theme-mode="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Inspector concept V3 — Ticker</title>
+<style>
+/*
+ * Real Ptah theme token values, copied for the static prototypes.
+ *
+ * Source of truth:
+ *   apps/ptah-extension-webview/tailwind.config.js   (anubis, anubis-light)
+ *   apps/ptah-extension-webview/src/styles.css       (semantic surfaces)
+ *   libs/frontend/ui/src/lib/tokens/ptah-tokens.css  (space, type, motion)
+ *
+ * Light theme is the default. Add `data-theme-mode="dark"` to <html> for dark.
+ * Do not invent colours. Use only the variables below.
+ */
+
+:root {
+  /* --- anubis-light base palette --- */
+  --b1: 97.788% 0.004 56.375;
+  --b2: 93.982% 0.007 61.449;
+  --b3: 91.586% 0.006 53.44;
+  --bc: 23.574% 0.066 313.189;
+  --bcm: 48.955188% 0.044796 348.478612;
+
+  --base-100: oklch(var(--b1));
+  --base-200: oklch(var(--b2));
+  --base-300: oklch(var(--b3));
+  --base-content: oklch(var(--bc));
+  /* Muted text tier. Never use base-content at an alpha: no single alpha
+     passes contrast on every theme (TASK_2026_186). */
+  --base-content-muted: oklch(var(--bcm));
+
+  --neutral: oklch(27% 0.006 286.033);
+  --neutral-content: oklch(92% 0.004 286.32);
+  --primary: oklch(85% 0.138 181.071);
+  --primary-content: oklch(36% 0.078 188.216);
+
+  /* --- state inks (light) --- */
+  --state-ink-run: #2a56c6;
+  --state-ink-need: #8f5200;
+  --state-ink-err: #b4232a;
+  --state-ink-done: #13713a;
+  --state-ink-idle: #6b6570;
+
+  /* --- semantic surfaces + elevation --- */
+  --surface-0: var(--base-100);
+  --surface-1: color-mix(in oklch, var(--base-200) 88%, var(--base-100));
+  --surface-2: var(--base-200);
+  --surface-3: color-mix(in oklch, var(--base-300) 86%, var(--base-200));
+  --surface-border: color-mix(in oklch, var(--base-content) 14%, transparent);
+  --surface-border-strong: color-mix(in oklch, var(--base-content) 22%, transparent);
+  --surface-highlight: color-mix(in oklch, var(--base-content) 10%, transparent);
+  --surface-block-fill: color-mix(in oklch, var(--base-content) 3.5%, transparent);
+  --surface-block-fill-hover: color-mix(in oklch, var(--base-content) 7%, transparent);
+  --elev-shadow: 0 1px 2px oklch(var(--bc) / 0.1);
+  --elev-shadow-raised: 0 8px 24px oklch(var(--bc) / 0.18);
+  --elev-block-ink: color-mix(in oklch, var(--base-content) 50%, var(--base-100));
+  --elev-block-ink-strong: color-mix(in oklch, var(--base-content) 70%, var(--base-100));
+  --elev-block-shadow-sm: 3px 3px 0 0 var(--elev-block-ink);
+  --elev-block-shadow: 4px 4px 0 0 var(--elev-block-ink);
+  --elev-block-shadow-strong-sm: 3px 3px 0 0 var(--elev-block-ink-strong);
+
+  /* --- radius --- */
+  --rounded-box: 1rem;
+  --rounded-btn: 0.375rem;
+  --rounded-badge: 1rem;
+  --ptah-card-radius-inset: 0.5rem;
+  --ptah-border-width: 1px;
+
+  /* --- spacing --- */
+  --ptah-space-1: 0.25rem;
+  --ptah-space-2: 0.5rem;
+  --ptah-space-3: 0.75rem;
+  --ptah-space-4: 1rem;
+  --ptah-space-6: 1.5rem;
+
+  /* --- type --- */
+  --ptah-text-label-size: 0.75rem;
+  --ptah-text-hint-size: 0.75rem;
+  --ptah-text-caption-size: 0.6875rem;
+
+  /* --- motion --- */
+  --ptah-duration-fast: 120ms;
+  --ptah-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* --- prototype harness --- */
+  --inspector-width: 336px;
+}
+[data-theme-mode='dark'] {
+  /* --- anubis base palette --- */
+  --b1: 0% 0 0; /* unused: anubis gives literal hex bases */
+  --base-100: #131317;
+  --base-200: #1a1a20;
+  --base-300: #242430;
+  --base-content: #e8e6e1;
+  --bc: 92.3% 0.008 84; /* measured oklch of #e8e6e1, for color-mix and alpha */
+  --bcm: 66.509856% 0.007403 31.090978;
+  --base-content-muted: oklch(var(--bcm));
+
+  --neutral: #1e1e26;
+  --neutral-content: #d1d5db;
+  --primary: #2563eb;
+  --primary-content: #f8f7f4;
+
+  /* --- state inks (dark) --- */
+  --state-ink-run: #3b82f6;
+  --state-ink-need: #f97316;
+  --state-ink-err: #ef4444;
+  --state-ink-done: #16a34a;
+  --state-ink-idle: #9ca3af;
+
+  /* --- dark surface overrides --- */
+  --surface-0: var(--base-100);
+  --surface-1: color-mix(in oklch, var(--base-200) 88%, var(--base-100));
+  --surface-2: var(--base-200);
+  --surface-3: color-mix(in oklch, var(--base-300) 86%, var(--base-200));
+  --surface-highlight: color-mix(in oklch, var(--base-content) 13%, transparent);
+  --surface-block-fill: color-mix(in oklch, var(--base-content) 2%, transparent);
+  --surface-block-fill-hover: color-mix(in oklch, var(--base-content) 3.5%, transparent);
+  --elev-shadow: 0 1px 1px oklch(0% 0 0 / 0.28);
+  --elev-shadow-raised: 0 12px 30px oklch(0% 0 0 / 0.42);
+  --elev-block-ink: color-mix(in oklch, var(--base-content) 55%, var(--base-100));
+  --elev-block-shadow-sm: 3px 3px 0 0 var(--elev-block-ink);
+  --elev-block-shadow: 4px 4px 0 0 var(--elev-block-ink);
+
+  /* --- radius --- */
+  --rounded-box: 0.75rem;
+  --rounded-badge: 0.25rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { color-scheme: light; }
+html[data-theme-mode='dark'] { color-scheme: dark; }
+body {
+  margin: 0;
+  background: var(--surface-2);
+  color: var(--base-content);
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: var(--ptah-text-label-size);
+  line-height: 1.45;
+}
+.harness-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--ptah-space-3);
+  padding: var(--ptah-space-3) var(--ptah-space-4);
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--surface-1);
+}
+.harness-title { margin: 0; font-size: 0.8125rem; font-weight: 600; }
+.harness-button {
+  padding: var(--ptah-space-1) var(--ptah-space-3);
+  border: 1px solid var(--surface-border-strong);
+  border-radius: var(--rounded-btn);
+  background: var(--surface-0);
+  color: var(--base-content);
+  font: inherit;
+  cursor: pointer;
+}
+.harness-button:focus-visible {
+  outline: 2px solid var(--base-content);
+  outline-offset: 2px;
+}
+.harness-stage { padding: var(--ptah-space-6); }
+.inspector {
+  width: var(--inspector-width);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--rounded-box);
+  background: var(--surface-0);
+  overflow: hidden;
+}
+/* Provider mark. Always 14 px, always currentColor. */
+.mark { width: 14px; height: 14px; display: block; flex: 0 0 auto; }
+.monogram {
+  width: 14px; height: 14px; display: grid; place-items: center; flex: 0 0 auto;
+  border: 1px solid currentColor; border-radius: 3px;
+  font-size: 7px; font-weight: 700; line-height: 1; letter-spacing: -0.02em;
+}
+/* Tooltip panel. Mirrors ptah-tooltip-panel: neutral fill, hint-size text. */
+.tooltip {
+  position: fixed; z-index: 50; max-width: 272px;
+  padding: var(--ptah-space-2) var(--ptah-space-3);
+  border-radius: var(--rounded-btn);
+  background: var(--neutral);
+  color: var(--neutral-content);
+  font-size: var(--ptah-text-hint-size);
+  line-height: 1.4;
+  box-shadow: var(--elev-shadow-raised);
+  pointer-events: auto;
+}
+.tooltip[hidden] { display: none; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* --- Concept C: Ticker. Both sections collapse to compact strips. --- */
+.sec { border-top: var(--ptah-border-width) solid var(--surface-border); }
+.sec-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ptah-space-2); height: 24px; padding: 0 var(--ptah-space-3); }
+.sec-label { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--base-content-muted); font-weight: 600; }
+.sec-count { display: inline-flex; align-items: center; gap: var(--ptah-space-1); font-size: 11px; color: var(--base-content-muted); }
+.info-glyph { width: 14px; height: 14px; padding: 0; border: var(--ptah-border-width) solid var(--surface-border-strong); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--surface-block-fill); color: var(--base-content-muted); font-size: 9px; line-height: 1; cursor: pointer; }
+.info-glyph:focus-visible { outline: 2px solid var(--base-content); outline-offset: 2px; }
+.strip { display: flex; flex-wrap: wrap; gap: var(--ptah-space-1); padding: 0 var(--ptah-space-3) var(--ptah-space-2); }
+/*CONCEPT_CSS-2*/
+</style>
+</head>
+<body>
+<!--SPRITE-->
+
+<header class="harness-bar">
+  <h1 class="harness-title">V3 — Concept C: Ticker</h1>
+  <div style="display:flex;gap:var(--ptah-space-2)">
+    <button type="button" id="theme-toggle" class="harness-button" aria-pressed="false">Dark theme</button>
+    <button type="button" id="tooltip-toggle" class="harness-button" aria-pressed="false">Tooltips off</button>
+  </div>
+</header>
+
+<main class="harness-stage">
+  <aside class="inspector" aria-label="Session inspector">
+<!--SEC_LIMITS-->
+<!--SEC_TASKS-->
+  </aside>
+</main>
+
+<div id="tooltip" role="tooltip" class="tooltip" hidden></div>
+
+<script>
+/*SCRIPT*/
+</script>
+</body>
+</html>

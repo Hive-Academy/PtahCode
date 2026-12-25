@@ -20,7 +20,13 @@ afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
 function harness(refusal?: ProviderAccountPortRefusal) {
   const registry = new SessionChildRegistry();
   const releasePolicy = jest.fn();
-  const policies = { register: jest.fn().mockReturnValue(releasePolicy) };
+  const policies = {
+    register: jest.fn().mockReturnValue(releasePolicy),
+    get: jest.fn(),
+    setParentLevelResolver: jest.fn(),
+    setLevelChangeListener: jest.fn(),
+    parentLevelOf: jest.fn(),
+  };
   const provisioner = {
     create: jest.fn().mockResolvedValue({ ok: true, worktree: {
       root: ROOT, branch: 'feat/child', worktreePath: resolve(ROOT, '.worktrees/child'), baseSha: 'a'.repeat(40),
@@ -54,6 +60,7 @@ function harness(refusal?: ProviderAccountPortRefusal) {
     { appendLine: jest.fn() } as unknown as Args[14], adapter as unknown as Args[15], scope,
     { getPort: () => 4321 }, registrar, null, budget,
     undefined, undefined, ampleFreeMemory,
+    null, { get: jest.fn().mockResolvedValue(null), setChildUserLevel: jest.fn().mockResolvedValue('written'), narrowChildLevel: jest.fn().mockResolvedValue('written'), setChildLimit: jest.fn().mockResolvedValue('written') },
   );
   return { service, host, registry, provisioner, releasePolicy, registrar, adapter, budget };
 }

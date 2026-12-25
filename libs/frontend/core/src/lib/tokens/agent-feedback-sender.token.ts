@@ -6,6 +6,14 @@ import { InjectionToken } from '@angular/core';
  */
 export type AgentFeedbackTarget = { readonly sessionId: string } | 'active';
 
+/**
+ * What the user typed in a message. Required: a name in this text lets the agent
+ * use that lane, so generated text and quoted code must never count as typed.
+ */
+export type AgentFeedbackProvenance =
+  | { readonly origin: 'generated' }
+  | { readonly authoredText: string };
+
 /** Outcome of a send. `error` is a user-facing message when `sent` is false. */
 export interface AgentFeedbackSendResult {
   readonly sent: boolean;
@@ -28,6 +36,7 @@ export interface IAgentFeedbackSender {
   send(
     target: AgentFeedbackTarget,
     text: string,
+    provenance: AgentFeedbackProvenance,
   ): Promise<AgentFeedbackSendResult>;
 }
 

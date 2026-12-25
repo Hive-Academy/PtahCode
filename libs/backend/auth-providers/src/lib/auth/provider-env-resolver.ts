@@ -69,7 +69,10 @@ import type { ProviderModelsService } from '../provider-models.service';
 import type { ApiKeyProxyBinding } from './auth-strategy.types';
 import { CuratorProxyManager } from './curator-proxy-manager';
 import { assertGenericAuthProvider } from './provider-auth-resolver';
-import { ProviderAuthError } from './provider-auth.error';
+import {
+  missingProviderKeyMessage,
+  ProviderAuthError,
+} from './provider-auth.error';
 import { ProviderQuotaError } from './provider-quota.error';
 import type { ProviderQuotaStore } from './provider-quota.store';
 import type { IOpenRouterAuthService } from '../providers/openrouter/openrouter-provider.types';
@@ -219,8 +222,10 @@ export class ProviderEnvResolver
     if (!provider) return false;
     const strategy = resolveStrategy('thirdParty', provider);
     // Codex shares the OAuth refusal strategy without a translation proxy.
-    return strategy === 'local-proxy' ||
-      (strategy === 'oauth-proxy' && provider.requiresProxy === true);
+    return (
+      strategy === 'local-proxy' ||
+      (strategy === 'oauth-proxy' && provider.requiresProxy === true)
+    );
   }
 
   /**
@@ -230,7 +235,9 @@ export class ProviderEnvResolver
    * it (`auth-strategy.types.ts` — "AuthManager never touches proxies
    * directly"); this only reads whichever binding it already started.
    */
-  private apiKeyProxyBindingFor(providerId: string): ApiKeyProxyBinding | undefined {
+  private apiKeyProxyBindingFor(
+    providerId: string,
+  ): ApiKeyProxyBinding | undefined {
     return this.apiKeyProxyBindings.find((b) => b.providerId === providerId);
   }
 
@@ -366,7 +373,11 @@ export class ProviderEnvResolver
     if (!providerKey?.trim()) {
       throw new ProviderAuthError(
         providerId,
-        `API key is not configured for provider: ${providerId}`,
+        await missingProviderKeyMessage(
+          this.authSecrets,
+          providerId,
+          `API key is not configured for provider: ${providerId}`,
+        ),
       );
     }
     const authEnvVar = getProviderAuthEnvVar(providerId);

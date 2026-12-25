@@ -1118,7 +1118,7 @@ export class TeamBuilderRunCoordinator {
       const launched = await this.launcher.launchTeamBuilder(
         visibleMessage,
         request.attachmentSnapshot,
-        { signal: execution.controller.signal },
+        { signal: execution.controller.signal, authoredText: request.intent.trim() },
       );
 
       if (!this.isStillActive(request.recordId, execution)) {
@@ -1316,6 +1316,8 @@ export class TeamBuilderRunCoordinator {
     try {
       const outcome = await chatStore.sendOrQueueMessage(trimmed, {
         ...request.attachmentSnapshot.options,
+        // The brief also quotes project guidance, which the user did not type.
+        authoredText: request.intent.trim(),
         tabId,
         workspacePath: request.workspacePath,
       });

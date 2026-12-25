@@ -26,6 +26,7 @@ import {
   limitRowId,
   limitRowLabel,
   limitsHeadline,
+  MISSING_API_KEY_LABEL,
   NEAR_LIMIT_PERCENT,
   newestObservedAt,
   normalizeModelPoolWindow,
@@ -336,7 +337,7 @@ const COST_UNAVAILABLE_CAPTION = 'Cost unavailable';
  */
 interface UsageOnlyBody {
   readonly usageOnly: PlanLimitUsageOnlyVm;
-  readonly primary: PlanLimitPrimaryVm;
+  readonly primary: PlanLimitPrimaryVm | null;
   /** What the promoted row took out of the body, for the Details popover. */
   readonly details?: readonly PtahDescriptionItem[];
 }
@@ -409,6 +410,7 @@ function spendRow(row: ApiSpendPeriodRow): PlanLimitSpendRow {
     inputTokens: COMPACT.format(period.inputTokens),
     outputTokens: COMPACT.format(period.outputTokens),
     cacheReadTokens: COMPACT.format(period.cacheReadTokens),
+    cacheTokens: COMPACT.format(period.cacheReadTokens + period.cacheCreationTokens),
     cacheWriteTokens: COMPACT.format(period.cacheCreationTokens),
   };
 }
@@ -445,6 +447,7 @@ function apiKeyUsageOnly(
           ? reason
           : `${reason} Ptah records the requests of chats that use this API key.`,
         cells: [],
+        emptyState: 'no-usage',
         summary: 'API key · no spend recorded',
       },
       primary: primaryOf(PRIMARY_NO_VALUE, [NO_USAGE_CAPTION], true),
@@ -464,6 +467,7 @@ function apiKeyUsageOnly(
       // only the longer periods. Without this the card states the same figure
       // twice, once as the headline and once as its first row.
       spendRows: longerPeriods,
+      promotedSpendRow: today,
       // Today counts here even though its row moved to the metric: the metric
       // shows the same `≥` marker, so the sentence that explains it belongs
       // on the card whenever any period carries one.
@@ -568,6 +572,15 @@ export function isUsageOnlyOwner(owner: PlanLimitOwnerSnapshot): boolean {
   );
 }
 
+function addKeyAction(providerId: string): PlanTileActionView {
+  return { kind: 'add-key', label: 'Settings', providerId };
+}
+
+const missingKeyBody: UsageOnlyBody = {
+  usageOnly: { reason: MISSING_API_KEY_LABEL, summary: MISSING_API_KEY_LABEL, cells: [] },
+  primary: null,
+};
+
 function apiSpendCard(
   owner: PlanLimitOwnerSnapshot,
   providerId: 'gemini-api' | 'codex-api',
@@ -575,20 +588,18 @@ function apiSpendCard(
 ): ProviderLimitCard {
   const tile = apiAccountTile(owner, providerId);
   const spend = owner.apiKeyUsage;
-  const body = apiKeyUsageOnly(spend, now, time, providerId);
-  const unavailable = !spend?.periods || spend.availability === 'unavailable';
+  const missingKey = owner.unknownReason === 'missing-api-key';
+  const body = missingKey ? missingKeyBody : apiKeyUsageOnly(spend, now, time, providerId);
+  const retry = !missingKey && (!spend?.periods || spend.availability === 'unavailable');
   const inactive = !selected && (owner.status === 'stale' || owner.staleSince !== undefined);
-  const notice = [
-    inactive ? 'Not active' : null,
-    providerId === 'codex-api' ? 'Codex home total, all keys. Not split by key.' : null,
-  ].filter(Boolean).join(' · ');
+  const notice = providerId === 'codex-api' ? 'Codex home total, all keys. Not split by key.' : null;
   const vm: PlanLimitCardVm = {
     id: tile.key,
     providerId,
     title: providerId === 'codex-api'
       ? `${tile.titleName} · API key · pay-as-you-go`
       : tile.titleName,
-    accountLine: null,
+    accountLine: inactive ? 'Not active' : null,
     accountChip: null,
     selected,
     status: null,
@@ -599,7 +610,7 @@ function apiSpendCard(
     },
     pools: [],
     usageOnly: body.usageOnly,
-    notice: notice || null,
+    notice,
     updatedText: formatUpdatedAgo(spend?.asOf ?? null, now),
     updatedTitle: formatInstantTitle(spend?.asOf, time) ?? null,
     details: [
@@ -608,7 +619,7 @@ function apiSpendCard(
       { key: 'rates', term: 'Pricing', value: 'USD, from model rates per million tokens when each turn completed.' },
       ...(body.details ?? []),
     ],
-    action: unavailable ? { kind: 'retry', label: 'Retry', providerId } : tile.action,
+    action: retry ? { kind: 'retry', label: 'Retry', providerId } : tile.action,
   };
   return { vm, rank: 5, label: tile.label };
 }
@@ -624,8 +635,9 @@ export function buildProviderLimitCard(
   const { titleText, accountLine } = titleParts(owner);
   const providerId = owner.owner.providerId;
   const windows = owner.windows;
+  const missingKey = owner.unknownReason === 'missing-api-key';
   const pools =
-    windows.length === 0
+    missingKey || windows.length === 0
       ? []
       : buildLimitPools({
           providerId,
@@ -637,11 +649,13 @@ export function buildProviderLimitCard(
           density: 'comfortable',
         });
   // An API-key spend record is more specific than generic local usage.
-  const body: UsageOnlyBody | null = !isUsageOnlyOwner(owner)
-    ? null
-    : hasLegacyApiSpend(owner)
-      ? apiKeyUsageOnly(owner.apiKeyUsage, now, time, null)
-      : promoteUsageCell(usageOnly(owner, titleText));
+  const body: UsageOnlyBody | null = missingKey
+    ? missingKeyBody
+    : !isUsageOnlyOwner(owner)
+      ? null
+      : hasLegacyApiSpend(owner)
+        ? apiKeyUsageOnly(owner.apiKeyUsage, now, time, null)
+        : promoteUsageCell(usageOnly(owner, titleText));
   const usage = body?.usageOnly ?? null;
   // No current reading (not available, no source, no read time): the windows
   // are recorded evidence, so the headline says "Last known" and is neutral.
@@ -714,7 +728,7 @@ export function buildProviderLimitCard(
     // The promoted row's own figures ride along, so a body that gave up its
     // first row still states what that row held.
     details: [...detailItems(owner, tile, now, time), ...(body?.details ?? [])],
-    action: tile.action,
+    action: missingKey ? addKeyAction(providerId) : tile.action,
   };
   return { vm, rank, label: tile.label };
 }
@@ -725,11 +739,12 @@ export function buildProviderLimitCompact(
   time: LocalTimeOptions,
 ): ProviderLimitCompactVm {
   const tile = buildPlanTile(owner, now, time);
+  const missingKey = owner.unknownReason === 'missing-api-key';
   return {
     key: accountId(owner),
     providerId: tile.providerId,
     label: tile.label,
-    reason: tile.statusPill?.text ?? tile.statusNotice ?? 'No usage reading',
-    action: tile.action,
+    reason: missingKey ? MISSING_API_KEY_LABEL : tile.statusPill?.text ?? tile.statusNotice ?? 'No usage reading',
+    action: missingKey ? addKeyAction(tile.providerId) : tile.action,
   };
 }

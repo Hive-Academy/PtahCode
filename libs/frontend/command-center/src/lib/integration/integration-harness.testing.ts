@@ -1,6 +1,7 @@
 import { Component, computed, input, output, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { jest } from '@jest/globals';
+import type { PermissionRequest } from '@ptah-extension/shared';
 import { ChatStore, MessageSenderService } from '@ptah-extension/chat';
 import {
   CommandCenterRecordsService,
@@ -9,7 +10,13 @@ import {
   TabSessionBinding,
   TabManagerService,
 } from '@ptah-extension/chat-state';
-import { ClaudeRpcService, ModelStateService, EffortStateService, PtahCliStateService, AuthStateService } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  ModelStateService,
+  EffortStateService,
+  PtahCliStateService,
+  AuthStateService,
+} from '@ptah-extension/core';
 import {
   SessionManager,
   StreamingHandlerService,
@@ -58,6 +65,20 @@ export class SceneStubComponent {
   });
 }
 
+/** The host's answer to the provider check: both engines are local and ready. */
+export const LOCAL_PROVIDER_CONFIG_ANSWER = {
+  success: true,
+  data: {
+    ok: true,
+    config: {
+      sttProvider: 'local',
+      ttsProvider: 'local',
+      local: { sttDownloaded: true, ttsDownloaded: true },
+      elevenlabs: { apiKeyConfigured: false },
+    },
+  },
+};
+
 export function createHarness(
   options: { realProjectionSource?: boolean; realSender?: boolean } = {},
 ) {
@@ -89,7 +110,11 @@ export function createHarness(
     visibleTabIds,
     isTabStreaming: () => false,
     setCommandCenterHandsOn: (id: string, enabled: boolean) =>
-      tabs.update(items => items.map(tab => tab.id === id ? { ...tab, commandCenterHandsOn: enabled } : tab)),
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === id ? { ...tab, commandCenterHandsOn: enabled } : tab,
+        ),
+      ),
     createAbortController: () => new AbortController().signal,
     getAbortSignal: () => undefined,
     applyNewConversationStreaming: jest.fn(),
@@ -129,10 +154,15 @@ export function createHarness(
   const subagents = signal(new Map());
   const monitor = { agents, subagents };
   const rpc = {
-    call: jest.fn(async (_method: string, _params: unknown): Promise<{
-      success: boolean;
-      data: unknown;
-    }> => ({ success: true, data: null })),
+    call: jest.fn(
+      async (
+        _method: string,
+        _params: unknown,
+      ): Promise<{
+        success: boolean;
+        data: unknown;
+      }> => ({ success: true, data: null }),
+    ),
   };
   const sender = {
     send: jest.fn(async (_content: string, _options?: object) => ({
@@ -141,7 +171,7 @@ export function createHarness(
   };
   const chat = {
     questionRequests: questions,
-    permissionRequests: signal([]),
+    permissionRequests: signal<readonly PermissionRequest[]>([]),
     sessions: signal([]),
     switchSession: jest.fn(async () => undefined),
     handleQuestionResponse: jest.fn(),
@@ -158,24 +188,55 @@ export function createHarness(
     imports: [CommandCenterPageComponent],
     providers: [
       CommandCenterSendLockService,
-      ...(options.realProjectionSource ? [] : [{
-        provide: CommandCenterProjectionSource,
-        useValue: { input: jest.fn(() => projectionInput()) },
-      }]),
+      ...(options.realProjectionSource
+        ? []
+        : [
+            {
+              provide: CommandCenterProjectionSource,
+              useValue: { input: jest.fn(() => projectionInput()) },
+            },
+          ]),
       { provide: TabManagerService, useValue: tabService },
       { provide: CommandCenterRecordsService, useValue: records },
       { provide: ClaudeRpcService, useValue: rpc },
-      ...(options.realSender ? [
-        MessageSenderService,
-        { provide: SessionManager, useValue: { clearNodeMaps: jest.fn(), setSessionId: jest.fn(), setStatus: jest.fn() } },
-        { provide: StreamingHandlerService, useValue: { recordUserPromptBoundary: jest.fn() } },
-        { provide: ModelStateService, useValue: { currentModel: () => 'model', availableModels: () => [] } },
-        { provide: EffortStateService, useValue: { currentEffort: () => undefined } },
-        { provide: PtahCliStateService, useValue: { selectedAgentId: () => null } },
-        { provide: ConversationRegistry, useValue: {} },
-        { provide: TabSessionBinding, useValue: { conversationFor: () => null } },
-        { provide: AuthStateService, useValue: {} },
-      ] : [{ provide: MessageSenderService, useValue: sender }]),
+      ...(options.realSender
+        ? [
+            MessageSenderService,
+            {
+              provide: SessionManager,
+              useValue: {
+                clearNodeMaps: jest.fn(),
+                setSessionId: jest.fn(),
+                setStatus: jest.fn(),
+              },
+            },
+            {
+              provide: StreamingHandlerService,
+              useValue: { recordUserPromptBoundary: jest.fn() },
+            },
+            {
+              provide: ModelStateService,
+              useValue: {
+                currentModel: () => 'model',
+                availableModels: () => [],
+              },
+            },
+            {
+              provide: EffortStateService,
+              useValue: { currentEffort: () => undefined },
+            },
+            {
+              provide: PtahCliStateService,
+              useValue: { selectedAgentId: () => null },
+            },
+            { provide: ConversationRegistry, useValue: {} },
+            {
+              provide: TabSessionBinding,
+              useValue: { conversationFor: () => null },
+            },
+            { provide: AuthStateService, useValue: {} },
+          ]
+        : [{ provide: MessageSenderService, useValue: sender }]),
       { provide: ChatStore, useValue: chat },
       { provide: AgentMonitorStore, useValue: monitor },
       ...railStubProviders(),

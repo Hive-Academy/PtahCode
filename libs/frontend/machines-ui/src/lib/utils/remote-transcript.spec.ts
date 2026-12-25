@@ -6,7 +6,10 @@ import {
   HISTORY_MESSAGE,
   LIVE_MESSAGE,
 } from '../services/testing/machines-fixtures';
-import { buildRemoteTranscript } from './remote-transcript';
+import {
+  buildRemoteTranscript,
+  remoteTranscriptRows,
+} from './remote-transcript';
 
 const TOOL_TURN: readonly FlatStreamEventUnion[] = [
   {
@@ -87,6 +90,23 @@ describe('buildRemoteTranscript (plan A7 fallback)', () => {
     expect(
       item.node.children.find((child) => child.type === 'text')?.content,
     ).toBe('Listing files.');
+  });
+
+  it('hides what the host added to a user message for the model', () => {
+    const events = TOOL_TURN.slice(0, 2).map((event) =>
+      event.eventType === 'text_delta'
+        ? {
+            ...event,
+            delta:
+              'List the files.\n\n<system-reminder>\nLive voice is off.\n</system-reminder>',
+          }
+        : event.eventType === 'message_start'
+          ? { ...event, role: 'user' as const }
+          : event,
+    );
+    const [item] = buildRemoteTranscript(toTranscriptEvents(events), stats);
+    expect(item.role).toBe('user');
+    expect(item.node.children[0].content).toBe('List the files.');
   });
 
   it('a tool call carries its parsed input and its result', () => {
@@ -179,5 +199,13 @@ describe('buildRemoteTranscript (plan A7 fallback)', () => {
 
   it('an empty list gives no items', () => {
     expect(buildRemoteTranscript([], stats)).toEqual([]);
+  });
+});
+
+describe('remoteTranscriptRows', () => {
+  it('gives history and complete events the same row identities and text', () => {
+    expect(remoteTranscriptRows(toTranscriptEvents(LIVE_MESSAGE))).toEqual(
+      remoteTranscriptRows(toTranscriptEvents(HISTORY_MESSAGE)),
+    );
   });
 });

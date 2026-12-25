@@ -130,7 +130,7 @@ describe('registerCodeExecutionMcpForSubagents', () => {
     });
 
     expect(logger.warn).toHaveBeenCalledWith(
-      '[SubsystemBringUp] MCP started but .mcp.json entry was not written',
+      '[SubsystemBringUp] MCP started but the subagent MCP config entries were not written',
       { reason: 'lock-timeout' },
     );
   });

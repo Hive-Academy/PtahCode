@@ -76,10 +76,12 @@ function makeEligibility(
       'setup-tools-off': withHost('setup-tools-off'),
       'memory-curator': withHost('memory-curator'),
       enhancement: withHost('enhancement'),
+      intern: withHost('intern'),
+      'voice-refiner': withHost('voice-refiner'),
     },
     roleCells: BACKGROUND_ROLE_CELLS,
     facts,
-    inherited: { setup: null, 'memory-curator': null, enhancement: null },
+    inherited: { setup: null, 'memory-curator': null, enhancement: null, intern: null, 'voice-refiner': null },
   };
 }
 
@@ -222,6 +224,14 @@ class MockProvidersSettingsStateService {
     error: null,
   });
 
+  readonly internStore = signal<
+    ProvidersSettingsSection<{ provider?: string; model?: string }>
+  >({ status: 'ready', data: {}, error: null });
+
+  readonly voiceRefinerStore = signal<
+    ProvidersSettingsSection<{ provider?: string; model?: string }>
+  >({ status: 'ready', data: {}, error: null });
+
   readonly scopesStore = signal<
     ProvidersSettingsSection<ConfigGetScopesResult>
   >({
@@ -273,6 +283,8 @@ class MockProvidersSettingsStateService {
   readonly route = this.routeStore.asReadonly();
   readonly memory = this.memoryStore.asReadonly();
   readonly enhancement = this.enhancementStore.asReadonly();
+  readonly intern = this.internStore.asReadonly();
+  readonly voiceRefiner = this.voiceRefinerStore.asReadonly();
   readonly scopes = this.scopesStore.asReadonly();
   readonly commit = this.commitState.asReadonly();
 
@@ -310,6 +322,8 @@ class MockProvidersSettingsStateService {
     .fn<Promise<void>, []>()
     .mockResolvedValue(undefined);
   readonly refreshEnhancement = jest.fn<Promise<void>, []>().mockResolvedValue(undefined);
+  readonly refreshIntern = jest.fn<Promise<void>, []>().mockResolvedValue(undefined);
+  readonly refreshVoiceRefiner = jest.fn<Promise<void>, []>().mockResolvedValue(undefined);
 
   readonly saveSettings = jest
     .fn<Promise<boolean>, [ProvidersSettingsPatch, ProvidersEditContext]>()
@@ -603,6 +617,29 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(query(fixture, 'consumer-row-judge')).toBeNull();
     expect(query(fixture, 'enhancement-timeout-section')).toBeTruthy();
     expect(fixture.nativeElement.querySelector('ptah-decision-model-row')).toBeTruthy();
+  });
+
+  it('shows the local runtime of Intern and Voice refiner as static text only', async () => {
+    await settle();
+    expect(query(fixture, 'consumer-runtime-adapter-intern')?.textContent?.trim()).toBe('Base model (no adapter yet)');
+    expect(query(fixture, 'consumer-runtime-device-intern')?.textContent?.trim()).toBe('GPU · exclusive (planned)');
+    expect(query(fixture, 'consumer-runtime-interlock-intern')?.textContent?.trim()).toBe('Block (planned)');
+    expect(query(fixture, 'consumer-runtime-device-voice-refiner')?.textContent?.trim()).toBe('CPU (planned)');
+    expect(query(fixture, 'consumer-runtime-interlock-voice-refiner')?.textContent?.trim()).toBe('Yield (planned)');
+    const block = query(fixture, 'consumer-runtime-intern');
+    expect(block?.querySelectorAll('button, input, select')).toHaveLength(0);
+    expect(query(fixture, 'consumer-runtime-enhancement')).toBeNull();
+  });
+
+  it('retries the Intern and Voice refiner sections through their own reads', async () => {
+    mockState.internStore.set({ status: 'error', data: null, error: 'Could not load this section. Retry.' });
+    mockState.voiceRefinerStore.set({ status: 'error', data: null, error: 'Could not load this section. Retry.' });
+    await settle();
+    button(fixture, 'consumer-retry-intern')?.click();
+    button(fixture, 'consumer-retry-voice-refiner')?.click();
+    expect(mockState.refreshIntern).toHaveBeenCalled();
+    expect(mockState.refreshVoiceRefiner).toHaveBeenCalled();
+    expect(mockState.refreshEnhancement).not.toHaveBeenCalled();
   });
 
   it('opens and focuses the Setup editor when the deep link arrives before the row loads', async () => {

@@ -87,18 +87,22 @@ export class ArtifactStore {
   }
 
   /**
-   * Rebuilds a record from a `ptah_artifact_publish` tool result found in the
-   * transcript, so a card and the panel still resolve it after an app restart
-   * or in a tab whose session is not live (`artifacts:list` then returns none).
-   * The result is validated with `ArtifactPublishResultSchema`; `savedPath`
-   * stays out of the store. Returns the record, or `null` when the result is
-   * invalid.
+   * Full transcript results and published notifications can restore a record
+   * directly. The public MCP reply omits session and creation metadata, so
+   * resolve it by id from the host notification or list, never the active tab.
    */
   async adoptPublishResult(result: unknown): Promise<ArtifactRecord | null> {
     try {
-      const { ArtifactPublishResultSchema } = await import('@ptah-extension/shared/mcp-apps-contracts');
-      const parsed = ArtifactPublishResultSchema.safeParse(result);
+      const { ArtifactPublishResultSchema, ArtifactRecordSchema } = await import(
+        '@ptah-extension/shared/mcp-apps-contracts'
+      );
+      const parsed = ArtifactRecordSchema.or(ArtifactPublishResultSchema).safeParse(result);
       if (!parsed.success) {
+        const { z } = await import('zod');
+        const reply = ArtifactRecordSchema.pick({
+          id: true, title: true, revision: true, viewerUrl: true,
+        }).extend({ note: z.string(), hint: z.string() }).safeParse(result);
+        if (reply.success) return this.recordById(reply.data.id);
         console.warn('[ArtifactStore] invalid artifact publish result');
         return null;
       }

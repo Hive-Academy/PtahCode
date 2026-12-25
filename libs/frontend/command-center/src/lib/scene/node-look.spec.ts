@@ -43,6 +43,17 @@ describe('AC-S1 node looks', () => {
       );
     }
   });
+  it('blends the final 1.5 seconds of failed flicker into the static glow', () => {
+    const look = STATE_LOOK.failed;
+    const sample = (age: number) => motionOf(look, 3200, 0.15, false, 1, age).f;
+    const flicker = sample(0);
+    expect(sample(8500)).toBe(flicker);
+    expect(sample(9250)).toBeCloseTo((look.reduced + flicker) / 2, 10);
+    expect(sample(9999)).toBeCloseTo(look.reduced, 6);
+    expect(sample(10000)).toBe(look.reduced);
+    expect(sample(60000)).toBe(look.reduced);
+  });
+
   it('adds hover and selection once and caps dark emission', () => {
     const ctx = {
       save: jest.fn(),

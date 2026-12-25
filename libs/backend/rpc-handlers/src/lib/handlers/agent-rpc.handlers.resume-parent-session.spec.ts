@@ -81,6 +81,7 @@ import { DecisionModelKeys } from '@ptah-extension/lane-routing';
 import type {
   CliDetectionService,
   AgentProcessManager,
+  SpawnAdmission,
   PtahCliRegistry,
 } from '@ptah-extension/cli-agent-runtime';
 import type { SessionMetadataStore } from '@ptah-extension/agent-sdk';
@@ -92,11 +93,16 @@ import { AgentRpcHandlers } from './agent-rpc.handlers';
 // The real Ptah CLI resumer that the runtime registers behind AGENT_LANE_RESUME.
 // The runtime barrel is mocked above, so the class is loaded by path.
 interface PtahCliResumer {
-  resumePtahCli(params: object, workspaceRoot: string): Promise<{ agentId: string }>;
+  resumePtahCli(
+    params: object,
+    workspaceRoot: string,
+  ): Promise<{ agentId: string }>;
 }
 const { PtahCliLaneResumer } = jest.requireActual<{
   PtahCliLaneResumer: new (...deps: unknown[]) => PtahCliResumer;
-}>('../../../../cli-agent-runtime/src/lib/cli-agents/messaging/lane-resumers/ptah-cli-lane-resumer');
+}>(
+  '../../../../cli-agent-runtime/src/lib/cli-agents/messaging/lane-resumers/ptah-cli-lane-resumer',
+);
 
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'ptah-policy-fixture-'));
 afterAll(() => rmSync(TEST_ROOT, { recursive: true, force: true }));
@@ -130,7 +136,11 @@ interface Harness {
   processManager: {
     spawnFromSdkHandle: jest.Mock;
     spawn: jest.Mock;
-    reserveAgentId: jest.Mock;
+    beginSpawn: jest.MockedFunction<AgentProcessManager['beginSpawn']>;
+    assertSpawnActive: jest.MockedFunction<
+      AgentProcessManager['assertSpawnActive']
+    >;
+    failSpawn: jest.MockedFunction<AgentProcessManager['failSpawn']>;
     laneToolGateFor: jest.Mock;
     prepareSdkHandleSpawn: jest.Mock;
   };
@@ -156,7 +166,15 @@ function makeHarness(): Harness {
     spawn: jest.fn().mockResolvedValue({ agentId: 'a-1' }),
     // The resume path reserves the record's id BEFORE the handle is built, so
     // the MCP URL the resumed agent calls back on can name it (TASK_2026_402).
-    reserveAgentId: jest.fn().mockReturnValue('reserved-agent-id'),
+    beginSpawn: jest.fn<
+      SpawnAdmission,
+      Parameters<AgentProcessManager['beginSpawn']>
+    >(() => ({
+      agentId: 'reserved-agent-id' as SpawnAdmission['agentId'],
+      startedAt: '2026-01-01T00:00:00.000Z',
+    })),
+    assertSpawnActive: jest.fn<void, [SpawnAdmission]>(),
+    failSpawn: jest.fn<void, [SpawnAdmission, unknown]>(),
     laneToolGateFor: jest.fn().mockReturnValue(undefined),
     // Resume gate + blocked-model check (TASK_2026_614 E.4 / B-m2); the
     // default lets the resume through unchanged.
@@ -168,11 +186,19 @@ function makeHarness(): Harness {
     ),
   };
   const resumeService = {
-    resumeRequest: (request: Parameters<typeof processManager.spawn>[0]) => processManager.spawn(request),
-    prepareSdkResume: (request: Parameters<typeof processManager.prepareSdkHandleSpawn>[0]) => processManager.prepareSdkHandleSpawn(request),
+    resumeRequest: (request: Parameters<typeof processManager.spawn>[0]) =>
+      processManager.spawn(request),
+    prepareSdkResume: (
+      request: Parameters<typeof processManager.prepareSdkHandleSpawn>[0],
+    ) => processManager.prepareSdkHandleSpawn(request),
     // The real Ptah CLI resumer the runtime registers, over this harness's fakes.
     resumePtahCli: (...args: Parameters<PtahCliResumer['resumePtahCli']>) =>
-      new PtahCliLaneResumer(processManager, registry, metadataStore, createMockLogger()).resumePtahCli(...args),
+      new PtahCliLaneResumer(
+        processManager,
+        registry,
+        metadataStore,
+        createMockLogger(),
+      ).resumePtahCli(...args),
   };
 
   const workspace = {
@@ -212,8 +238,12 @@ function makeHarness(): Harness {
     stateStorage as unknown as IStateStorage,
     {} as unknown as CliModelListService,
     {
-      isRegistered: jest.fn((token: unknown) => token === Symbol.for('AgentLaneResume')),
-      resolve: jest.fn((token: unknown) => token === Symbol.for('AgentLaneResume') ? resumeService : undefined),
+      isRegistered: jest.fn(
+        (token: unknown) => token === Symbol.for('AgentLaneResume'),
+      ),
+      resolve: jest.fn((token: unknown) =>
+        token === Symbol.for('AgentLaneResume') ? resumeService : undefined,
+      ),
     } as unknown as DependencyContainer,
     {
       hasProviderKey: jest.fn().mockResolvedValue(false),
@@ -319,8 +349,8 @@ describe('AgentRpcHandlers — agent:resumeCliSession parent session', () => {
 
     await resume(h, 'chat-session-uuid');
 
-    expect(h.processManager.reserveAgentId).toHaveBeenCalledTimes(1);
-    const reserved = h.processManager.reserveAgentId.mock.results[0].value;
+    expect(h.processManager.beginSpawn).toHaveBeenCalledTimes(1);
+    const reserved = h.processManager.beginSpawn.mock.results[0].value.agentId;
     expect(h.registry.spawnAgent.mock.calls[0][2].agentId).toBe(reserved);
     expect(h.processManager.spawnFromSdkHandle.mock.calls[0][1].agentId).toBe(
       reserved,

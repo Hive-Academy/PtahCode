@@ -53,6 +53,9 @@ function fixture(native = true) {
       setSessionModel: jest.fn().mockResolvedValue(undefined),
       setSessionEffort: jest.fn().mockResolvedValue(undefined),
       setSessionPermissionLevel: jest.fn().mockResolvedValue(undefined),
+      recordUserPermissionLevel: jest.fn().mockResolvedValue(undefined),
+      readUserPermissionLevel: jest.fn().mockResolvedValue(undefined),
+      restoreUserPermissionLevel: jest.fn().mockResolvedValue(undefined),
       getActiveSessionIds: jest.fn().mockReturnValue([]),
     },
   );
@@ -76,8 +79,18 @@ function fixture(native = true) {
     return { timing: 'nextTurn', revision: 1 };
   });
   runtime.setPermission.mockImplementation(async (_id, value, options) => {
-    await config.set('autopilot.enabled', options?.autopilot?.enabled ?? (value !== 'ask'));
-    await config.set('autopilot.permissionLevel', options?.autopilot?.permissionLevel ?? value);
+    // Mirrors native-session-controls.ts's savePermission ordering: the level
+    // lands before the flag on enable, the flag before the level on disable,
+    // so a reader never sees `enabled: true` paired with a stale level.
+    const enabled = options?.autopilot?.enabled ?? value !== 'ask';
+    const permissionLevel = options?.autopilot?.permissionLevel ?? value;
+    if (enabled) {
+      await config.set('autopilot.permissionLevel', permissionLevel);
+      await config.set('autopilot.enabled', enabled);
+    } else {
+      await config.set('autopilot.enabled', enabled);
+      await config.set('autopilot.permissionLevel', permissionLevel);
+    }
     return { timing: 'effectiveNow', revision: 1 };
   });
   new ConfigRpcHandlers(
@@ -222,12 +235,23 @@ describe('config runtime controls', () => {
     expect(h.model.selectedModel.set).toHaveBeenCalledWith('new', 'workspace');
     expect(h.effort.effort.set).toHaveBeenCalledTimes(1);
     expect(h.effort.effort.set).toHaveBeenCalledWith('high', 'workspace');
-    expect(h.config.set.mock.calls).toEqual([['autopilot.enabled', true], ['autopilot.permissionLevel', 'plan']]);
+    expect(h.config.set.mock.calls).toEqual([['autopilot.permissionLevel', 'plan'], ['autopilot.enabled', true]]);
     if (bound) {
       expect(h.runtime.setModel).toHaveBeenCalledWith('session', 'new', { applyTo: 'workspace' });
       expect(h.runtime.setEffort).toHaveBeenCalledWith('session', 'high', { applyTo: 'workspace' });
       expect(h.runtime.setPermission).toHaveBeenCalledWith('session', 'plan', { applyTo: 'global', autopilot: { enabled: true, permissionLevel: 'plan' } });
     }
+  });
+
+  it('marks a toggle without a session id as live-only on the bound runtime', async () => {
+    const h = fixture();
+    jest.mocked(h.legacy.getActiveSessionIds).mockReturnValue(['recent' as SessionId]);
+    await h.call('config:autopilot-toggle', { enabled: true, permissionLevel: 'plan' });
+    expect(h.runtime.setPermission).toHaveBeenCalledWith('recent', 'plan', {
+      applyTo: 'global',
+      autopilot: { enabled: true, permissionLevel: 'plan' },
+      source: 'live-only',
+    });
   });
 
   it('saves without applying when the SDK session query is not initialized', async () => {
