@@ -35,6 +35,10 @@ export function spaceManifestKey(spaceId: string): string {
   return `spaces.manifest.${spaceId}`;
 }
 
+export function spaceAllowedHostsKey(spaceId: string): string {
+  return `spaces.allowedHosts.${spaceId}`;
+}
+
 export function spaceLastPathKey(spaceId: string): string {
   return `spaces.lastPath.${spaceId}`;
 }
@@ -81,18 +85,49 @@ export interface SpaceConnectionStoreDeps {
   /** Deletes the stored data of one `ptah-space:` host. */
   readonly clearOriginData: (host: string) => Promise<void>;
   readonly logger: Pick<Logger, 'warn' | 'error'>;
+  /** Removal step 1: tear down open Spaces, timers and MCP transport. */
+  readonly onBeforeRemove?: (
+    connectionId: string,
+    host: string,
+  ) => Promise<void> | void;
+  /** Removal step 4: evict waiting documents for the host after storage clear. */
+  readonly onAfterRemove?: (host: string) => Promise<void> | void;
+  /** Notifies runtime transport when a connection's key or metadata changes. */
+  readonly onConnectionSaved?: (connection: SpaceConnection) => void;
 }
 
-export class SpaceConnectionStore implements ISpaceHost {
+export type SpaceConnectionStoreHost = Pick<
+  ISpaceHost,
+  'listConnections' | 'saveConnection' | 'removeConnection'
+>;
+
+export class SpaceConnectionStore implements SpaceConnectionStoreHost {
   /** Changes run one after the other, because each one rewrites the list. */
   private changes: Promise<unknown> = Promise.resolve();
+  private readonly removingCounts = new Map<string, number>();
+  private readonly removalGenerations = new Map<string, number>();
 
   constructor(private readonly deps: SpaceConnectionStoreDeps) {}
 
-  async listConnections(): Promise<readonly SpaceConnection[]> {
-    return this.readRecords().records.map(({ record }) =>
-      this.toConnection(record),
+  isRemoving(connectionId: string): boolean {
+    return (this.removingCounts.get(connectionId) ?? 0) > 0;
+  }
+
+  getRemovalGeneration(connectionId: string): number {
+    return this.removalGenerations.get(connectionId) ?? 0;
+  }
+
+  hasConnection(connectionId: string): boolean {
+    if (this.isRemoving(connectionId)) return false;
+    return this.readRecords().records.some(
+      ({ record }) => record.id === connectionId,
     );
+  }
+
+  async listConnections(): Promise<readonly SpaceConnection[]> {
+    return this.readRecords()
+      .records.filter(({ record }) => !this.isRemoving(record.id))
+      .map(({ record }) => this.toConnection(record));
   }
 
   saveConnection(
@@ -106,14 +141,33 @@ export class SpaceConnectionStore implements ISpaceHost {
   }
 
   removeConnection(connectionId: string): Promise<SpaceRemoveConnectionResult> {
-    return this.enqueue(() => this.remove(connectionId));
+    this.removalGenerations.set(
+      connectionId,
+      (this.removalGenerations.get(connectionId) ?? 0) + 1,
+    );
+    this.removingCounts.set(
+      connectionId,
+      (this.removingCounts.get(connectionId) ?? 0) + 1,
+    );
+    return this.enqueue(() => this.remove(connectionId)).finally(() => {
+      const next = (this.removingCounts.get(connectionId) ?? 1) - 1;
+      if (next <= 0) {
+        this.removingCounts.delete(connectionId);
+      } else {
+        this.removingCounts.set(connectionId, next);
+      }
+    });
   }
 
   /** For the app connection in this process only. It is not on `ISpaceHost`. */
   async readKey(connectionId: string): Promise<string | undefined> {
-    return this.hasProtectedKey(connectionId)
-      ? this.deps.secrets.get(spaceKeySlot(connectionId))
-      : undefined;
+    if (this.isRemoving(connectionId) || !this.hasProtectedKey(connectionId)) {
+      return undefined;
+    }
+    const key = await this.deps.secrets.get(spaceKeySlot(connectionId));
+    return this.isRemoving(connectionId) || !this.hasProtectedKey(connectionId)
+      ? undefined
+      : key;
   }
 
   private async create(
@@ -164,7 +218,9 @@ export class SpaceConnectionStore implements ISpaceHost {
         return renamed ? this.undoRename(entries, failure) : failure;
       }
     }
-    return { ok: true, connection: this.toConnection(next) };
+    const connection = this.toConnection(next);
+    this.deps.onConnectionSaved?.(connection);
+    return { ok: true, connection };
   }
 
   private async undoRename(
@@ -184,17 +240,30 @@ export class SpaceConnectionStore implements ISpaceHost {
   private async remove(
     connectionId: string,
   ): Promise<SpaceRemoveConnectionResult> {
-    const { state, secrets, clearOriginData, logger } = this.deps;
+    const {
+      state,
+      secrets,
+      clearOriginData,
+      logger,
+      onBeforeRemove,
+      onAfterRemove,
+    } = this.deps;
     const { entries, records } = this.readRecords();
     const match = records.find(({ record }) => record.id === connectionId);
     if (!match) return { ok: false, reason: 'not-found' };
     const { record, index } = match;
+    const host = spaceConnectionHost(record.id, record.serverUrl);
 
+    // Step 1: notify open Spaces, close active instances, stop timers, close transport.
+    await onBeforeRemove?.(connectionId, host);
+
+    // Step 2: delete key, cached manifests, last paths, allowed hosts and connection record.
     // The record goes last, so the user can try again after a failed step.
     await secrets.delete(spaceKeySlot(connectionId));
     const prefixes = [
       spaceManifestKey(`${connectionId}:`),
       spaceLastPathKey(`${connectionId}:`),
+      spaceAllowedHostsKey(`${connectionId}:`),
     ];
     for (const key of [...state.keys()]) {
       if (prefixes.some((prefix) => key.startsWith(prefix))) {
@@ -203,19 +272,22 @@ export class SpaceConnectionStore implements ISpaceHost {
     }
     await this.writeRecords(entries.filter((_, i) => i !== index));
 
+    // Step 3: clear origin storage data.
+    let warning: string | null = null;
     try {
-      await clearOriginData(spaceConnectionHost(record.id, record.serverUrl));
-      return { ok: true, warning: null };
+      await clearOriginData(host);
     } catch (error) {
       logger.error(
         '[Spaces] Could not delete the stored data of a removed connection',
         error instanceof Error ? error : new Error(String(error)),
       );
-      return {
-        ok: true,
-        warning: 'Ptah could not delete the stored data of this app.',
-      };
+      warning = 'Ptah could not delete the stored data of this app.';
     }
+
+    // Step 4: evict all waiting entries for `host` from SpaceDocumentRegistry.
+    await onAfterRemove?.(host);
+
+    return { ok: true, warning };
   }
 
   private async storeKey(

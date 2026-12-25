@@ -119,6 +119,30 @@ describe('ChatInputComponent', () => {
     expect(template).toMatch(/<textarea[^>]*\bdir="auto"/);
   });
 
+  it('applies compact geometry to the composer and preserves the desktop textarea and send sizes', () => {
+    const source = readFileSync(__dirname + '/chat-input.component.ts', 'utf8');
+    const textarea = source.match(/<textarea[\s\S]*?<\/textarea>/)?.[0];
+    expect(textarea).toContain('compact:text-base');
+    expect(textarea).toContain('text-[13px]');
+    expect(textarea).toContain('compact:max-h-[clamp(60px,20dvh,96px)]');
+    expect(textarea).toContain('max-h-[calc(8lh+1rem)]');
+    expect(textarea).toContain('overflow-y-auto');
+    expect(source).toContain(
+      'compact:pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))]',
+    );
+    expect(source.match(/<ptah-composer-attach-menu[^>]*>/)?.[0]).toContain(
+      'compact:[&_button]:min-w-11',
+    );
+    const buttons = [...source.matchAll(/<button[\s\S]*?<\/button>/g)];
+    for (const id of ['chat-send-btn', 'chat-stop-btn']) {
+      const button = buttons.find(([match]) =>
+        match.includes(`data-testid="${id}"`),
+      )?.[0];
+      expect(button).toContain('h-7 w-7');
+      expect(button).toContain('compact:size-11');
+    }
+  });
+
   // Mock services
   const mockChatStore = {
     activeTab: signal(null),

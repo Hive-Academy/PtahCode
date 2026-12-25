@@ -177,7 +177,7 @@ function folderName(root: string): string {
   ],
   template: `
     <div
-      class="ptah-composer relative flex flex-col px-3 pt-2 pb-2 bg-surface-0"
+      class="ptah-composer relative flex flex-col px-3 pt-2 pb-2 compact:pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] bg-surface-0"
       data-testid="chat-composer"
       [ptahComposerTypeToExpand]="isCompact()"
       (typeToExpand)="expandComposer()"
@@ -274,7 +274,7 @@ function folderName(root: string): string {
              then the session's live voice toggle. -->
               @if (workspaceName() || branchName() || voice.available) {
                 <div
-                  class="ptah-fold-fade h-[38px] flex items-center gap-3.5 px-3 min-w-0 border-b border-surface-border text-xs text-base-content-muted"
+                  class="ptah-fold-fade h-[38px] compact:min-h-11 flex items-center gap-3.5 px-3 min-w-0 border-b border-surface-border text-xs text-base-content-muted"
                   data-testid="composer-top-strip"
                 >
                   @if (workspaceName(); as name) {
@@ -314,7 +314,7 @@ function folderName(root: string): string {
                       type="button"
                       ptahIconButton
                       size="xs"
-                      class="ml-auto flex-shrink-0"
+                      class="ml-auto flex-shrink-0 compact:!min-h-11 compact:!min-w-11"
                       [class.text-base-content-muted]="!voiceMode()"
                       [style.color]="
                         voiceMode() ? 'var(--ptah-state-you)' : null
@@ -340,6 +340,7 @@ function folderName(root: string): string {
               }
 
               <ptah-attachment-tray
+                class="compact:[&_button]:!min-h-11 compact:[&_button]:!min-w-11"
                 [showPickButtons]="false"
                 [showError]="false"
               />
@@ -363,13 +364,13 @@ function folderName(root: string): string {
                 <!-- Auto-resize is pure CSS (field-sizing: content), so typing never
                forces a document layout. The min-height is the 60 px resting
                field (design-spec §2.2, which field-sizing ignores); it grows
-               to 8 lines, then scrolls. -->
+               to 8 lines on desktop, with a shorter cap in compact layouts. -->
                 <textarea
                   dir="auto"
                   #inputElement
                   [id]="inputId"
                   style="field-sizing: content"
-                  class="ptah-fold-fade block w-full min-h-[60px] max-h-[calc(8lh+1rem)] overflow-y-auto resize-none bg-transparent border-0 px-3.5 pt-3 pb-1 text-[13px] leading-[1.6] text-base-content placeholder:text-base-content-muted outline-none focus:outline-none focus:ring-0"
+                  class="ptah-fold-fade block w-full min-h-[60px] max-h-[calc(8lh+1rem)] compact:max-h-[clamp(60px,20dvh,96px)] overflow-y-auto resize-none bg-transparent border-0 px-3.5 pt-3 pb-1 text-[13px] compact:text-base leading-[1.6] text-base-content placeholder:text-base-content-muted outline-none focus:outline-none focus:ring-0"
                   [placeholder]="
                     commandCenterHeld()
                       ? 'Command Center voice owns this session — sends held'
@@ -431,12 +432,13 @@ function folderName(root: string): string {
               <!-- In-card toolbar (design-spec §6.3 order): + -> approval chip ->
              spacer -> model / effort group -> stop / send -->
               <div
-                class="ptah-composer-toolbar flex items-center gap-1 px-2 pr-2.5 pb-2 min-w-0"
+                class="ptah-composer-toolbar flex items-center gap-1 px-2 pr-2.5 pb-2 min-w-0 compact:flex-wrap"
               >
                 <div
                   class="ptah-composer-toolbar-start flex items-center gap-1 min-w-0 flex-1"
                 >
                   <ptah-composer-attach-menu
+                    class="compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
                     (pickFiles)="handleAttachFiles()"
                     (pickImages)="handleAttachImages()"
                   />
@@ -451,14 +453,14 @@ function folderName(root: string): string {
 
                 <!-- Right: model / effort, stop, send -->
                 <div
-                  class="ptah-composer-toolbar-end flex items-center gap-1 min-w-0 flex-shrink"
+                  class="ptah-composer-toolbar-end flex items-center gap-1 min-w-0 flex-shrink compact:ml-auto"
                 >
                   <!-- Both existing controls kept (Decision A2-5); below 640 px the
                  effort label hides and its icon trigger stays. -->
                   <div
                     role="group"
                     aria-label="Model and effort"
-                    class="inline-flex items-center h-7 min-w-0 rounded-md text-xs text-base-content-muted"
+                    class="inline-flex items-center h-7 min-w-0 rounded-md text-xs text-base-content-muted compact:h-auto compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
                   >
                     <ptah-model-selector class="min-w-0" />
                     <span class="px-0.5" aria-hidden="true">·</span>
@@ -476,7 +478,7 @@ function folderName(root: string): string {
                  so a Stop left here keeps a layout box nothing can click. -->
                   @if (isActiveTabStreaming() && !isCompact()) {
                     <button
-                      class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full bg-error/15 text-error hover:bg-error/25 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+                      class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full compact:size-11 bg-error/15 text-error hover:bg-error/25 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
                       (click)="handleStop()"
                       title="Stop generating"
                       aria-label="Stop generating"
@@ -494,7 +496,7 @@ function folderName(root: string): string {
                   <!-- Send Button (always functional - queues message during
                  streaming). Neutral inverse circle, design D1. -->
                   <button
-                    class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full bg-base-content text-base-100 transition-transform enabled:hover:scale-105 enabled:active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+                    class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full compact:size-11 bg-base-content text-base-100 transition-transform enabled:hover:scale-105 enabled:active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
                     [disabled]="
                       !canSend() ||
                       attachedReadOnly() ||
@@ -553,6 +555,7 @@ function folderName(root: string): string {
             [attr.inert]="isCompact() ? null : ''"
           >
             <ptah-composer-compact-bar
+              class="compact:[&_.ptah-compact-row]:h-auto compact:[&_button]:!min-h-11 compact:[&_button]:!min-w-11"
               [statusLabel]="compactVoiceLabel() || compactStatusLabel()"
               [customMark]="voiceMode()"
               [modelLabel]="compactModelLabel()"

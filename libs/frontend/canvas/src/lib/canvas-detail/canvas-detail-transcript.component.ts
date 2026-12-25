@@ -15,6 +15,7 @@ import {
   usesProjectPage,
 } from '@ptah-extension/chat';
 import { TabManagerService } from '@ptah-extension/chat-state';
+import { LayoutBreakpointService } from '@ptah-extension/core';
 import { ProjectPageHostComponent } from '@ptah-extension/project-page';
 import { CanvasStore } from '../canvas.store';
 import { CanvasDetailService } from './canvas-detail.service';
@@ -25,7 +26,11 @@ import { freezeSessionOverrides } from '../canvas-session-overrides';
   standalone: true,
   imports: [NgTemplateOutlet, ProjectPageHostComponent, SessionEmbedComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block h-full min-h-0 relative', tabindex: '-1' },
+  host: {
+    class:
+      'block h-full min-h-0 relative compact:w-full compact:min-w-0 medium:min-w-0',
+    tabindex: '-1',
+  },
   template: `<ng-template #sessionEmbed>
       <ptah-session-embed
         [tabId]="tabId()"
@@ -58,6 +63,7 @@ import { freezeSessionOverrides } from '../canvas-session-overrides';
     </div>`,
 })
 export class CanvasDetailTranscriptComponent {
+  private readonly layout = inject(LayoutBreakpointService);
   private readonly canvasStore = inject(CanvasStore);
   private readonly detail = inject(CanvasDetailService, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
@@ -82,7 +88,7 @@ export class CanvasDetailTranscriptComponent {
   readonly paneFocused = input(true);
   readonly splitDisplayed = input(false);
   readonly minContentWidth = computed(() =>
-    this.splitDisplayed() ? 360 : null,
+    this.splitDisplayed() && this.layout.isExpanded() ? 360 : null,
   );
   readonly startGuard = () => this.canvasStore.startBlockReason(this.tabId());
   readonly cardActions = {

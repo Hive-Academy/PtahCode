@@ -76,6 +76,11 @@ describe('remote capability registry', () => {
       'space:listConnections',
       'space:saveConnection',
       'space:removeConnection',
+      'space:list',
+      'space:open',
+      'space:appRequest',
+      'space:close',
+      'space:reportState',
     ]);
     for (const method of methods)
       expect(remotePolicyOf(method).policy).toBe('host-only');

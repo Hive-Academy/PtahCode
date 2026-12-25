@@ -82,6 +82,11 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'space:listConnections',
   'space:saveConnection',
   'space:removeConnection',
+  'space:list',
+  'space:open',
+  'space:appRequest',
+  'space:close',
+  'space:reportState',
   // Remote browser access (TASK_2026_2458) — `remoteAccess` capability is
   // Electron-only, see expected-absent.ts.
   'remoteAccess:cancelPairingCode',

@@ -192,6 +192,8 @@ describe('parseWebviewRouteState', () => {
         '/marketplace/skills/ptah-plugin%3Ax',
       ],
       ['a bare colon', '/chat/:x'],
+      ['an invalid space route with extra colon', '/spaces/550e8400-e29b-41d4-a716-446655440000:a:b'],
+      ['a space route with non-uuid prefix', '/spaces/javascript:alert(1)'],
       // Percent-encoded forms of every rejected character.
       ['an encoded //', '/chat/%2F%2Fevil'],
       ['an encoded / beside a raw /', '/chat/%2F/evil'],
@@ -208,6 +210,11 @@ describe('parseWebviewRouteState', () => {
       ['an invalid UTF-8 escape', '/chat/%C2'],
     ])('rejects a route that is %s', (_label, route) => {
       expect(parseWebviewRouteState(stateWith({ route }))).toBeNull();
+    });
+
+    it('accepts a valid Space route with one colon', () => {
+      const route = '/spaces/550e8400-e29b-41d4-a716-446655440000:launch_app';
+      expect(parseWebviewRouteState(stateWith({ route }))?.route).toBe(route);
     });
   });
 

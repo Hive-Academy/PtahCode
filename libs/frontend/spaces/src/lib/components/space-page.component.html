@@ -1,0 +1,213 @@
+@let page = state();
+<header
+  class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-surface-border bg-surface-1 px-4 py-3"
+  [attr.dir]="direction()"
+  (window:languagechange)="refreshBrowserLanguage()"
+>
+  <a routerLink="/apps" ptahButton variant="ghost" size="sm">Back to Apps</a>
+  <div class="min-w-0 flex-1">
+    <h1 class="truncate text-sm font-semibold">{{ title() }}</h1>
+    @if (origin()) {
+      <p class="truncate text-xs text-base-content-muted">
+        <bdi>{{ origin() }}</bdi>
+      </p>
+    }
+  </div>
+  @if (
+    page.kind === 'offline' ||
+    page.kind === 'unauthorized' ||
+    page.kind === 'invalid'
+  ) {
+    <button
+      type="button"
+      ptahButton
+      variant="ghost"
+      size="sm"
+      [disabled]="savingKey()"
+      (click)="retry()"
+    >
+      Retry
+    </button>
+  }
+  <label class="flex items-center gap-2 text-xs text-base-content-muted">
+    Language
+    <select
+      #languageSelect
+      class="rounded-md border border-surface-border bg-surface-0 py-1 ps-2 pe-2 text-sm text-base-content"
+      [value]="language()"
+      (change)="onLanguage(languageSelect.value)"
+    >
+      <option value="auto">Auto</option>
+      <option value="en">English (en)</option>
+      <option value="ar">Arabic (ar)</option>
+    </select>
+  </label>
+</header>
+
+@if (hostsChanged()) {
+  <p
+    role="status"
+    class="shrink-0 border-b border-surface-border bg-surface-1 px-4 py-2 text-sm"
+  >
+    This app changed the hosts it may contact
+    <a routerLink="/apps" class="ms-2 underline">Apps</a>
+  </p>
+}
+@if (manifestWarning() && page.kind === 'ready') {
+  <p
+    role="status"
+    class="shrink-0 border-b border-surface-border px-4 py-2 text-xs text-base-content-muted"
+  >
+    The app menu could not be refreshed. The last available menu is shown.
+  </p>
+}
+
+<div class="flex min-h-0 flex-1" [attr.dir]="direction()">
+  @if (groups().length) {
+    <nav
+      aria-label="Space menu"
+      class="w-36 shrink-0 overflow-y-auto border-e border-surface-border bg-surface-1 px-2 py-3 text-start sm:w-52"
+      [attr.dir]="direction()"
+    >
+      @for (group of groups(); track group.id) {
+        <div class="mb-4">
+          <h2 class="mb-1 px-2 text-xs font-medium text-base-content-muted">
+            {{ menuLabel(group.label) }}
+          </h2>
+          <ul class="space-y-0.5">
+            @for (item of group.items; track item.id) {
+              <li>
+                <button
+                  type="button"
+                  ptahButton
+                  variant="ghost"
+                  size="sm"
+                  class="w-full justify-start gap-2 ps-2 pe-2 text-start"
+                  [class.bg-surface-2]="currentPath() === item.path"
+                  [attr.aria-current]="
+                    currentPath() === item.path ? 'page' : null
+                  "
+                  [disabled]="page.kind !== 'ready'"
+                  (click)="navigate(item.path)"
+                >
+                  <lucide-angular
+                    [img]="icon(item.icon)"
+                    class="size-4 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span class="min-w-0 flex-1 truncate">{{
+                    menuLabel(item.label)
+                  }}</span>
+                  @if (hasCounts() && typeof item.count === 'number') {
+                    <span
+                      class="rounded-full bg-surface-2 px-1.5 text-xs tabular-nums"
+                      data-testid="space-menu-count"
+                      >{{ item.count }}</span
+                    >
+                  }
+                </button>
+              </li>
+            }
+          </ul>
+        </div>
+      }
+    </nav>
+  }
+
+  <main class="min-w-0 flex-1 overflow-auto" dir="ltr">
+    @if (launch(); as activeLaunch) {
+      <ptah-space-frame-host
+        [launch]="activeLaunch"
+        [locale]="locale()"
+        [visible]="visible()"
+        (retry)="retry()"
+        (reported)="onReport($event)"
+        (appError)="onAppError($event)"
+      />
+    } @else if (page.kind === 'loading') {
+      <div
+        class="space-y-4 p-6 motion-safe:animate-pulse"
+        role="status"
+        aria-label="Loading Space"
+      >
+        <div class="h-5 w-44 rounded bg-surface-2"></div>
+        <div class="h-3 w-2/5 rounded bg-surface-2"></div>
+        <div class="h-48 rounded-lg bg-surface-1"></div>
+      </div>
+    } @else {
+      <section
+        class="mx-auto flex max-w-lg flex-col items-start gap-3 px-5 py-12"
+      >
+        @switch (page.kind) {
+          @case ('offline') {
+            <h2 class="text-base font-semibold" role="status">
+              Cannot reach <bdi>{{ origin() || appName() }}</bdi>
+            </h2>
+            <button
+              type="button"
+              ptahButton
+              variant="primary"
+              size="sm"
+              (click)="retry()"
+            >
+              Retry
+            </button>
+          }
+          @case ('unauthorized') {
+            <h2 class="text-base font-semibold" role="status">
+              The key for {{ appName() }} was refused.
+            </h2>
+            @if (!keyForm()) {
+              <button
+                type="button"
+                ptahButton
+                variant="primary"
+                size="sm"
+                (click)="keyForm.set(true)"
+              >
+                Enter a new key
+              </button>
+            } @else {
+              <form
+                class="flex max-w-full flex-wrap items-end gap-2"
+                (submit)="saveKey($event, newKey)"
+              >
+                <label class="flex min-w-0 flex-col gap-1 text-sm">
+                  New key
+                  <input
+                    #newKey
+                    type="password"
+                    autocomplete="off"
+                    required
+                    [disabled]="savingKey()"
+                    class="w-full rounded-md border border-surface-border bg-surface-1 px-2 py-1 text-sm"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  ptahButton
+                  variant="primary"
+                  size="sm"
+                  [disabled]="savingKey()"
+                >
+                  Save key
+                </button>
+                @if (keyError()) {
+                  <p role="alert" class="basis-full text-sm">
+                    {{ keyError() }}
+                  </p>
+                }
+              </form>
+            }
+          }
+          @case ('invalid') {
+            <h2 class="text-base font-semibold" role="status">
+              This app sent content that Ptah cannot show.
+            </h2>
+            <p class="text-sm text-base-content-muted">{{ page.reason }}</p>
+          }
+        }
+      </section>
+    }
+  </main>
+</div>

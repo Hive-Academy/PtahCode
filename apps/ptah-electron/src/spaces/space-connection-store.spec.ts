@@ -48,6 +48,14 @@ async function setup(
   backend = 'gnome_libsecret',
   available = true,
   clearOriginData = jest.fn(async (_host: string) => undefined),
+  hooks: {
+    onBeforeRemove?: (
+      connectionId: string,
+      host: string,
+    ) => Promise<void> | void;
+    onAfterRemove?: (host: string) => Promise<void> | void;
+    onConnectionSaved?: (connection: unknown) => void;
+  } = {},
 ) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ptah-spaces-'));
   dirs.push(dir);
@@ -63,6 +71,7 @@ async function setup(
     secrets,
     clearOriginData,
     logger,
+    ...hooks,
   });
   const add = async (key?: string) => {
     const saved = await store.saveConnection({
@@ -371,5 +380,129 @@ describe('SpaceConnectionStore', () => {
     ]);
     expect((await store.listConnections()).map((c) => c.id)).toEqual([id]);
     expect(logger.warn).toHaveBeenCalled();
+  });
+
+  it('runs removal steps 1 -> 2 -> 3 -> 4 in strict order even when step 3 fails', async () => {
+    const order: string[] = [];
+    const clearOriginData = jest.fn(async (host: string) => {
+      order.push(`step3:${host}`);
+      throw new Error('storage busy');
+    });
+    const { store, secrets, add } = await setup(
+      undefined,
+      undefined,
+      clearOriginData,
+      {
+        onBeforeRemove: (id, host) => {
+          order.push(`step1:${id}:${host}`);
+        },
+        onAfterRemove: (host) => {
+          order.push(`step4:${host}`);
+        },
+      },
+    );
+    const { id, serverUrl } = await add(KEY);
+    const host = spaceConnectionHost(id, serverUrl);
+    const origDelete = secrets.delete.bind(secrets);
+    jest.spyOn(secrets, 'delete').mockImplementation(async (slot) => {
+      order.push(`step2:${slot}`);
+      return origDelete(slot);
+    });
+
+    expect(await store.removeConnection(id)).toEqual({
+      ok: true,
+      warning: 'Ptah could not delete the stored data of this app.',
+    });
+    expect(order).toEqual([
+      `step1:${id}:${host}`,
+      `step2:${spaceKeySlot(id)}`,
+      `step3:${host}`,
+      `step4:${host}`,
+    ]);
+  });
+
+  it('hides connection from listConnections and readKey while removal is in-flight', async () => {
+    let releaseBeforeRemove!: () => void;
+    let notifyBeforeRemove!: () => void;
+    const enteredBeforeRemove = new Promise<void>((resolve) => {
+      notifyBeforeRemove = resolve;
+    });
+
+    const { store, secrets, add } = await setup(
+      undefined,
+      undefined,
+      jest.fn(async (_host: string) => undefined),
+      {
+        onBeforeRemove: async () => {
+          notifyBeforeRemove();
+          await new Promise<void>((resolve) => {
+            releaseBeforeRemove = resolve;
+          });
+        },
+      },
+    );
+    const { id } = await add(KEY);
+
+    // Also test a readKey started right before removal with a deferred secrets.get.
+    let releaseGet!: (v: string | undefined) => void;
+    const origGet = secrets.get.bind(secrets);
+    jest.spyOn(secrets, 'get').mockImplementationOnce(
+      () =>
+        new Promise<string | undefined>((resolve) => {
+          releaseGet = resolve;
+        }),
+    );
+    const pendingKeyRead = store.readKey(id);
+
+    const removePromise = store.removeConnection(id);
+    await enteredBeforeRemove;
+
+    expect(store.isRemoving(id)).toBe(true);
+    expect(await store.listConnections()).toEqual([]);
+    expect(await store.readKey(id)).toBeUndefined();
+
+    releaseGet(KEY);
+    expect(await pendingKeyRead).toBeUndefined();
+
+    releaseBeforeRemove();
+    expect(await removePromise).toEqual({ ok: true, warning: null });
+    expect(store.isRemoving(id)).toBe(false);
+    jest.spyOn(secrets, 'get').mockImplementation(origGet);
+  });
+
+  it('tracks hasConnection and removal generation across removeConnection lifecycle', async () => {
+    let releaseBeforeRemove!: () => void;
+    let notifyBeforeRemove!: () => void;
+    const enteredBeforeRemove = new Promise<void>((resolve) => {
+      notifyBeforeRemove = resolve;
+    });
+
+    const { store, add } = await setup(
+      undefined,
+      undefined,
+      jest.fn(async (_host: string) => undefined),
+      {
+        onBeforeRemove: async () => {
+          notifyBeforeRemove();
+          await new Promise<void>((resolve) => {
+            releaseBeforeRemove = resolve;
+          });
+        },
+      },
+    );
+    const { id } = await add(KEY);
+    expect(store.hasConnection(id)).toBe(true);
+    const genBefore = store.getRemovalGeneration(id);
+
+    const removePromise = store.removeConnection(id);
+    expect(store.getRemovalGeneration(id)).toBeGreaterThan(genBefore);
+    expect(store.hasConnection(id)).toBe(false);
+
+    await enteredBeforeRemove;
+    expect(store.hasConnection(id)).toBe(false);
+
+    releaseBeforeRemove();
+    await removePromise;
+    expect(store.hasConnection(id)).toBe(false);
   });
 });

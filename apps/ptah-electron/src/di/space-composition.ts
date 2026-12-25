@@ -1,6 +1,6 @@
 /** Spaces (issue 2016): binds the host of `space:*`, desktop app only. */
 
-import { session } from 'electron';
+import { app, session } from 'electron';
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import {
   PLATFORM_TOKENS,
@@ -9,25 +9,99 @@ import {
   type IStateStorage,
 } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
+import { AppConnectionManager } from '../spaces/app-connection-manager';
 import { SpaceConnectionStore } from '../spaces/space-connection-store';
+import { SpaceDocumentRegistry } from '../spaces/space-document-registry';
+import { setSpaceDocumentSource } from '../spaces/space-frame-host';
 import { clearSpaceOriginData } from '../spaces/space-session-hooks';
 
 export function registerSpaceHost(
   container: DependencyContainer,
   logger: Logger,
 ): void {
+  const registry = new SpaceDocumentRegistry();
+  container.registerInstance(SpaceDocumentRegistry, registry);
+
+  if (!(
+    process.env['PTAH_E2E'] === '1' && process.env['PTAH_E2E_SPACE_FIXTURE_DIR']
+  )) {
+    setSpaceDocumentSource(registry);
+  }
+
+  let managerRef: AppConnectionManager | null = null;
+  let storeRef: SpaceConnectionStore | null = null;
+
+  const ensureStore = (provider: DependencyContainer): SpaceConnectionStore => {
+    if (!storeRef) {
+      storeRef = new SpaceConnectionStore({
+        state: provider.resolve<IStateStorage>(PLATFORM_TOKENS.STATE_STORAGE),
+        secrets: provider.resolve<ISecretStorage>(
+          PLATFORM_TOKENS.SECRET_STORAGE,
+        ),
+        clearOriginData: (host) =>
+          clearSpaceOriginData(session.defaultSession, host),
+        logger,
+        onBeforeRemove: (connectionId) =>
+          managerRef?.teardownConnection(connectionId),
+        onAfterRemove: (host) => {
+          registry.evictHost(host);
+        },
+        onConnectionSaved: (connection) => {
+          managerRef?.onConnectionUpdated(connection);
+        },
+      });
+    }
+    return storeRef;
+  };
+
+  const ensureManager = (
+    provider: DependencyContainer,
+  ): AppConnectionManager => {
+    if (!managerRef) {
+      const store = ensureStore(provider);
+      managerRef = new AppConnectionManager({
+        store,
+        state: provider.resolve<IStateStorage>(PLATFORM_TOKENS.STATE_STORAGE),
+        registry,
+        logger,
+      });
+    }
+    return managerRef;
+  };
+
+  container.register(SpaceConnectionStore, {
+    useFactory: instanceCachingFactory((provider) => ensureStore(provider)),
+  });
+
+  container.register(AppConnectionManager, {
+    useFactory: instanceCachingFactory((provider) => ensureManager(provider)),
+  });
+
   container.register<ISpaceHost>(PLATFORM_TOKENS.SPACE_HOST, {
-    useFactory: instanceCachingFactory(
-      (provider) =>
-        new SpaceConnectionStore({
-          state: provider.resolve<IStateStorage>(PLATFORM_TOKENS.STATE_STORAGE),
-          secrets: provider.resolve<ISecretStorage>(
-            PLATFORM_TOKENS.SECRET_STORAGE,
-          ),
-          clearOriginData: (host) =>
-            clearSpaceOriginData(session.defaultSession, host),
-          logger,
-        }),
-    ),
+    useFactory: instanceCachingFactory((provider): ISpaceHost => {
+      const store = ensureStore(provider);
+      const manager = ensureManager(provider);
+      return {
+        listConnections: () => store.listConnections(),
+        saveConnection: (params) => store.saveConnection(params),
+        removeConnection: (connectionId) =>
+          store.removeConnection(connectionId),
+        listSpaces: (params) => manager.listSpaces(params),
+        openSpace: async (params) => {
+          const result = await manager.openSpace(params);
+          return result.ok
+            ? {
+                ...result,
+                hostVersion: app.getVersion(),
+                hostLocale:
+                  app.getPreferredSystemLanguages?.()[0] || app.getLocale?.(),
+              }
+            : result;
+        },
+        appRequest: (params) => manager.appRequest(params),
+        closeSpace: (params) => manager.closeSpace(params),
+        reportSpaceState: (params) => manager.reportSpaceState(params),
+      };
+    }),
   });
 }

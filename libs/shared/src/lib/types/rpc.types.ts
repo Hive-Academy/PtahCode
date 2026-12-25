@@ -4627,10 +4627,15 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'github:checkGitAccess': true,
   'github:answerGitAccess': true,
   'github:showFolder': true,
-  // Space connections. Capability-gated to Electron in RPC_HANDLER_MANIFEST.
+  // Space connections and runtime. Capability-gated to Electron in RPC_HANDLER_MANIFEST.
   'space:listConnections': true,
   'space:saveConnection': true,
   'space:removeConnection': true,
+  'space:list': true,
+  'space:open': true,
+  'space:appRequest': true,
+  'space:close': true,
+  'space:reportState': true,
 };
 
 /**

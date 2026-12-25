@@ -8,7 +8,10 @@ import { SettingsComponent } from '@ptah-extension/chat';
 import { DashboardGridComponent } from '@ptah-extension/dashboard';
 import { onboardingFirstRunGuard } from '@ptah-extension/onboarding/services';
 
-import { electronOnlySurface } from './electron-only-surface.guard';
+import {
+  desktopOnlySurface,
+  electronOnlySurface,
+} from './electron-only-surface.guard';
 import { reviewOnlySurface } from './review-only-surface.guard';
 
 /**
@@ -42,7 +45,8 @@ import { reviewOnlySurface } from './review-only-surface.guard';
  * is showing" so that state has a URL, and the shell re-inserts the retained
  * chrome for it.
  *
- * **No routed surface is retained.** There is no `RouteReuseStrategy`: every
+ * **Routed components are recreated on return.** The Space route mounts its
+ * view in the persistent Electron shell to keep its iframe connected. Every other
  * surface below is destroyed on leave and re-created on return, as under the
  * old `@switch`. Configuration surfaces re-mount on a workspace switch, and
  * `tasks` relies on construction-time work, so a stored handle would be stale.
@@ -160,6 +164,15 @@ export const appRoutes: Routes = [
     ],
     loadComponent: () =>
       import('@ptah-extension/mcp-apps-page').then((m) => m.AppsPageComponent),
+  },
+  {
+    path: 'spaces/:spaceId',
+    canMatch: [desktopOnlySurface],
+    providers: [
+      { provide: SURFACE_ACTIVE, useFactory: surfaceActiveFor('space') },
+    ],
+    loadComponent: () =>
+      import('@ptah-extension/spaces').then((m) => m.SpacePageComponent),
   },
   {
     // Electron-only. The guard refuses VS Code before requesting the lazy chunk.
