@@ -9,10 +9,15 @@
  */
 import { parse } from 'tldts';
 
+const PARSE_OPTIONS = {
+  allowPrivateDomains: true,
+  extractHostname: false,
+} as const;
+
 export function isPublicSuffixHost(hostname: string): boolean {
-  const result = parse(hostname, {
-    allowPrivateDomains: true,
-    extractHostname: false,
-  });
-  return result.domain === null || result.publicSuffix === hostname;
+  const result = parse(hostname, PARSE_OPTIONS);
+  if (result.domain === null || result.publicSuffix === hostname) return true;
+  // A `*.hostname` rule on the list makes every direct child a public suffix.
+  const child = `ptah-probe.${hostname}`;
+  return parse(child, PARSE_OPTIONS).publicSuffix === child;
 }

@@ -122,6 +122,9 @@ function isLocalName(host: string): boolean {
     host.endsWith('.local') ||
     host === 'internal' ||
     host.endsWith('.internal') ||
+    host.endsWith('.localdomain') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home') ||
     host === 'home.arpa' ||
     host.endsWith('.home.arpa')
   );
@@ -191,6 +194,8 @@ function checkOrigin(
   const loopbackForDev =
     options.serverClass === 'development' &&
     !wildcard &&
+    // A CSP host source cannot name an IPv6 address: the browser drops it.
+    !host.startsWith('[') &&
     LOOPBACK_HOSTS.has(host);
 
   if (!loopbackForDev) {
@@ -229,6 +234,8 @@ function writeHeader(
     `connect-src ${connect.length > 0 ? connect.join(' ') : "'none'"}`,
     "frame-src 'none'",
     "object-src 'none'",
+    // Without it, workers fall back to script-src, not to default-src.
+    "worker-src 'none'",
     "base-uri 'self'",
     "form-action 'none'",
   ].join('; ');

@@ -39,7 +39,7 @@ export class SpaceTokenBucket {
     assertPositiveFinite(options.burst, 'burst');
     this.ratePerMs = options.ratePerSecond / 1000;
     this.burst = options.burst;
-    this.now = options.now ?? Date.now;
+    this.now = options.now ?? (() => performance.now());
     this.tokens = options.burst;
     this.last = this.now();
   }
@@ -52,8 +52,9 @@ export class SpaceTokenBucket {
         this.burst,
         this.tokens + (now - this.last) * this.ratePerMs,
       );
-      this.last = now;
     }
+    // Also after a step back, so that the refill continues from the new time.
+    this.last = now;
     if (this.tokens < 1) return false;
     this.tokens -= 1;
     return true;
@@ -78,12 +79,16 @@ export class SpaceFloodMeter {
     assertPositiveFinite(options.windowMs, 'windowMs');
     this.maxDrops = options.maxDrops;
     this.windowMs = options.windowMs;
-    this.now = options.now ?? Date.now;
+    this.now = options.now ?? (() => performance.now());
   }
 
   /** Records one drop. Returns true when the drops in the window exceed the limit. */
   recordDrop(): boolean {
     const now = this.now();
+    // A step back must not leave newer times in front of older ones.
+    for (let i = this.drops.length - 1; i >= 0 && this.drops[i] > now; i--) {
+      this.drops[i] = now;
+    }
     while (this.drops.length > 0 && now - this.drops[0] > this.windowMs) {
       this.drops.shift();
     }

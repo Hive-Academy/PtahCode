@@ -67,6 +67,7 @@ describe('buildSpaceCsp baseline', () => {
         "connect-src 'none'",
         "frame-src 'none'",
         "object-src 'none'",
+        "worker-src 'none'",
         "base-uri 'self'",
         "form-action 'none'",
       ].join('; '),
@@ -76,7 +77,15 @@ describe('buildSpaceCsp baseline', () => {
     expect(result.resourceDomains).toEqual([]);
   });
 
-  it('never writes worker-src, unsafe-eval or a wildcard source', () => {
+  it('blocks workers explicitly, because workers fall back to script-src', () => {
+    const { header } = buildSpaceCsp(
+      { resourceDomains: ['https://cdn.example.com'] },
+      publicServer,
+    );
+    expect(directive(header, 'worker-src')).toBe("worker-src 'none'");
+  });
+
+  it('never writes unsafe-eval or a wildcard source', () => {
     const { header } = buildSpaceCsp(
       {
         connectDomains: ['https://api.example.com'],
@@ -84,9 +93,7 @@ describe('buildSpaceCsp baseline', () => {
       },
       publicServer,
     );
-    expect(header).not.toMatch(
-      /worker-src|unsafe-eval|wasm-unsafe-eval|\s\*(\s|;|$)/,
-    );
+    expect(header).not.toMatch(/unsafe-eval|wasm-unsafe-eval|\s\*(\s|;|$)/);
   });
 
   it('adds resourceDomains to the five resource directives and connectDomains to connect-src', () => {
@@ -272,6 +279,9 @@ describe('buildSpaceCsp rejections', () => {
     'https://localhost',
     'https://localhost.',
     'https://app.localhost',
+    'https://localhost.localdomain',
+    'https://nas.lan',
+    'https://router.home',
     'https://printer.local',
     'https://metadata.google.internal',
     'https://svc.internal',
@@ -358,7 +368,6 @@ describe('buildSpaceCsp development server', () => {
   it.each([
     ['connectDomains', 'http://127.0.0.1:4000'],
     ['connectDomains', 'ws://localhost:4000'],
-    ['connectDomains', 'http://[::1]:4000'],
     ['resourceDomains', 'http://127.0.0.1:4001'],
     ['resourceDomains', 'https://cdn.example.com'],
   ])('accepts %p %p', (list, value) => {
@@ -370,6 +379,7 @@ describe('buildSpaceCsp development server', () => {
     ['http://127.0.0.2:4000', 'ip-literal'],
     ['http://10.0.0.5', 'ip-literal'],
     ['http://app.localhost', 'local-name'],
+    ['http://[::1]:4000', 'ip-literal'],
     ['http://api.example.com', 'scheme-not-allowed'],
   ])('still refuses %p (%p)', (value, reason) => {
     const result = buildSpaceCsp({ connectDomains: [value] }, devServer);

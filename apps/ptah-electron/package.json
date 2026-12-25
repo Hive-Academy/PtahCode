@@ -47,6 +47,7 @@
     "rxjs": "*",
     "smol-toml": "*",
     "sqlite-vec": "*",
+    "tldts": "*",
     "tsyringe": "*",
     "typescript": "*",
     "ulid": "*",

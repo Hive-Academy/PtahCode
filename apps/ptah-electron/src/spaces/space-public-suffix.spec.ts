@@ -14,6 +14,15 @@ describe('isPublicSuffixHost (public suffix list through tldts)', () => {
     expect(isPublicSuffixHost(host)).toBe(true);
   });
 
+  // A `*.X` rule on the list makes every direct child of X a public suffix,
+  // so a wildcard on X would cover unrelated tenants.
+  it.each(['compute.amazonaws.com', 'elb.amazonaws.com', 'kawasaki.jp'])(
+    'marks %p, the parent of a wildcard rule, as a public suffix',
+    (host) => {
+      expect(isPublicSuffixHost(host)).toBe(true);
+    },
+  );
+
   it.each([
     'example.com',
     'example.co.uk',

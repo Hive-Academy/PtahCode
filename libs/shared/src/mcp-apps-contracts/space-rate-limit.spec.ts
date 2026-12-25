@@ -47,6 +47,20 @@ describe('SpaceTokenBucket', () => {
     expect(bucket.tryTake()).toBe(false);
   });
 
+  it('refills from the new time after the clock goes back', () => {
+    let now = 3_600_000;
+    const bucket = new SpaceTokenBucket({
+      ratePerSecond: 1,
+      burst: 1,
+      now: () => now,
+    });
+    expect(bucket.tryTake()).toBe(true);
+    now = 0;
+    expect(bucket.tryTake()).toBe(false);
+    now = 1_000;
+    expect(bucket.tryTake()).toBe(true);
+  });
+
   it.each([
     { ratePerSecond: 0, burst: 1 },
     { ratePerSecond: 1, burst: 0 },
@@ -80,6 +94,20 @@ describe('SpaceFloodMeter', () => {
     meter.recordDrop();
     meter.recordDrop();
     now = 1_001;
+    expect(meter.recordDrop()).toBe(false);
+  });
+
+  it('expires drops after the clock goes back', () => {
+    let now = 1_000;
+    const meter = new SpaceFloodMeter({
+      maxDrops: 2,
+      windowMs: 1_000,
+      now: () => now,
+    });
+    meter.recordDrop();
+    now = 0;
+    meter.recordDrop();
+    now = 1_500;
     expect(meter.recordDrop()).toBe(false);
   });
 });
