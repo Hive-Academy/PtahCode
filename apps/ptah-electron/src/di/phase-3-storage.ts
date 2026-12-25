@@ -31,6 +31,7 @@ import {
   PROJECT_STATE_NOTIFICATION_TOKEN,
   type ProjectStateNotification,
 } from '@ptah-extension/vscode-lm-tools';
+import { resolveSystemProxy } from './browser-system-proxy';
 import { configureScriptRuntime } from '../services/script-runtime';
 import type { ArtifactPublishedNotification } from '@ptah-extension/shared/mcp-apps-contracts';
 import type { ICodeSymbolReader } from '@ptah-extension/memory-contracts';
@@ -210,7 +211,10 @@ export function registerPhase3Storage(
     return '';
   };
   container.register(BROWSER_CAPABILITIES_TOKEN, {
-    useValue: new ChromeLauncherBrowserCapabilities(recordingDir),
+    useValue: new ChromeLauncherBrowserCapabilities(
+      recordingDir,
+      resolveSystemProxy,
+    ),
   });
   try {
     registerBrowserProfileHost(container, logger, recordingDir);

@@ -78,6 +78,8 @@ export function createElectronRpcHostProfile(
       // Serves `github:*`; its service is bound in
       // `di/github-setup-composition.ts`.
       githubSetup: true,
+      // Serves `space:*`; its host is bound in `di/space-composition.ts`.
+      spaces: true,
     }),
     hostHandlers: {
       'host.fileOpen': ElectronFileOpenRpcHandlers,

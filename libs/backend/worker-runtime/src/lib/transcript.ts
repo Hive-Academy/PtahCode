@@ -166,7 +166,9 @@ export class Transcript {
         after === undefined ||
         !Number.isSafeInteger(after) ||
         after < baseline ||
-        after > headSeq
+        // A profile 1 cursor past the head stays: the controllers detect
+        // `fromSeq > headSeq` and restart from the start of the epoch.
+        (canonical && after > headSeq)
           ? baseline - 1
           : after,
       headSeq,

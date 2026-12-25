@@ -90,6 +90,7 @@ export {
   CliSetupRpcHandlers,
   BrowserProfileRpcHandlers,
   GithubSetupRpcHandlers,
+  SpaceRpcHandlers,
   BROWSER_PROFILE_ADMIN_TOKEN,
   type IBrowserProfileAdmin,
   asAuthCommandRunner,

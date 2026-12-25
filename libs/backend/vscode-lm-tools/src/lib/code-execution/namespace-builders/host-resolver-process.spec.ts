@@ -258,6 +258,25 @@ describe('createResolverProcessLookup', () => {
     expect(spawnHelper).toHaveBeenCalledTimes(3);
   });
 
+  it('uses the fallback when the spawn gives a child without a channel', async () => {
+    // Node does this for EMFILE and ENFILE: no send method, a late error.
+    const spawnHelper = jest.fn((): ChildProcess => {
+      const child = new EventEmitter();
+      setImmediate(() => child.emit('error', new Error('spawn EMFILE')));
+      return child as ChildProcess;
+    });
+    const fallback = jest.fn(async () => [{ address: '93.184.216.34' }]);
+    const lookup = createResolverProcessLookup({ spawnHelper, fallback });
+
+    for (const host of ['a.example', 'b.example', 'c.example', 'd.example']) {
+      await expect(lookup(host, { all: true })).resolves.toEqual([
+        { address: '93.184.216.34' },
+      ]);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(spawnHelper).toHaveBeenCalledTimes(3);
+  });
+
   it('starts the default helper with the minimal environment', async () => {
     const lookup = createResolverProcessLookup({ idleStopMs: 20 });
     const addresses = await lookup('localhost', ALL);

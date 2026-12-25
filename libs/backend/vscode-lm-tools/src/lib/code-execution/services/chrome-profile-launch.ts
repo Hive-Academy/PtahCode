@@ -11,6 +11,7 @@ import { mkdir, open, readlink, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { BrowserProfileLaunch } from '../namespace-builders/browser-namespace.builder';
+import { writeNoPreloadPreference } from './chrome-preferences';
 
 /** Flags that every profile launch uses. */
 export const PROFILE_CHROME_FLAGS: readonly string[] = Object.freeze([
@@ -196,6 +197,7 @@ export async function launchProfileChrome<
     throw new BrowserProfileInUseError(profile.id);
   }
   await mkdir(profile.userDataDir, { recursive: true, mode: 0o700 });
+  await writeNoPreloadPreference(profile.userDataDir);
   // chrome-launcher reads the DevTools port from this log and only appends to
   // it. In a directory that is used again, the port of the previous run is
   // still there, and the launcher would wait for that dead port until it fails.

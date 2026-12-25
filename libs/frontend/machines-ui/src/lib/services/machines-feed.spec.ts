@@ -77,6 +77,15 @@ describe('parseMachinesEvent', () => {
     payload: { x: 1 },
   };
 
+  it('keeps the restart flag of a replay and ignores any other value', () => {
+    expect(parseMachinesEvent({ ...valid, restart: true })).toEqual({
+      ...valid,
+      restart: true,
+    });
+    expect(parseMachinesEvent({ ...valid, restart: 'yes' })).toEqual(valid);
+    expect(parseMachinesEvent({ ...valid, restart: false })).toEqual(valid);
+  });
+
   it('accepts a valid event and passes its payload through', () => {
     expect(parseMachinesEvent(valid)).toEqual(valid);
   });

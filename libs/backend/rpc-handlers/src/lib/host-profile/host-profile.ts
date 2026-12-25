@@ -96,6 +96,7 @@ const ALL_DISABLED: HostCapabilities = {
   cliSetup: false,
   browserProfiles: false,
   githubSetup: false,
+  spaces: false,
 };
 
 /**

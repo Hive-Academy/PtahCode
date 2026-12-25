@@ -385,6 +385,16 @@ describe('Electron RPC surface', () => {
     );
   });
 
+  it('serves exactly the Space connection methods', () => {
+    expect(
+      surface.registered.filter((method) => method.startsWith('space:')).sort(),
+    ).toEqual([
+      'space:listConnections',
+      'space:removeConnection',
+      'space:saveConnection',
+    ]);
+  });
+
   it('serves exactly the six Git window methods', () => {
     const methods = [
       'gitWindow:open',

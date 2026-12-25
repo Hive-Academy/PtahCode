@@ -58,6 +58,7 @@ import { ProviderAccountRpcHandlers } from './handlers/provider-account-rpc.hand
 import { CliSetupRpcHandlers } from './handlers/cli-setup-rpc.handlers';
 import { BrowserProfileRpcHandlers } from './handlers/browser-profile-rpc.handlers';
 import { GithubSetupRpcHandlers } from './handlers/github-setup-rpc.handlers';
+import { SpaceRpcHandlers } from './handlers/space-rpc.handlers';
 import { RoutingEvidenceRpcHandlers } from './handlers/routing-evidence-rpc.handlers';
 import { LocalItemApprovals } from './handlers/marketplace/local-item-approvals';
 import { InstallLocalItemsService } from './handlers/marketplace/install-local-items.service';
@@ -195,6 +196,9 @@ export function registerSharedRpcHandlers(
   // GitHub setup of the Project step. Resolved through the manifest only when
   // the profile enables `githubSetup` (Electron).
   container.registerSingleton(GithubSetupRpcHandlers);
+  // App connections of the Spaces. Resolved through the manifest only when the
+  // profile enables `spaces` (Electron).
+  container.registerSingleton(SpaceRpcHandlers);
   // Install-scope migration (TASK_2026_853 D-6). One instance: it serialises
   // every ledger read-modify-write (a run, a dismissal) on one promise chain,
   // so a second instance could interleave them. Every host resolves it for

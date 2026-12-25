@@ -19,7 +19,10 @@
 
 import { CodexChatOptionError } from '../codex-host/codex-chat-profile-options';
 import { endCauseForAbortSource } from './abort-end-cause';
-import { UserLaneSubmissionRecorder } from './user-lane-submission-recorder';
+import {
+  UserLaneSubmissionRecorder,
+  type UserLaneSubmission,
+} from './user-lane-submission-recorder';
 import { ChatAdmissionTiming } from './chat-admission-timing';
 import {
   isNativeChildModelProfile,
@@ -70,6 +73,7 @@ import {
   type StreamlessFollowUpAdmission,
   type SessionEndCallbackRegistry,
   type SessionLifecycleManager,
+  type DelegateFirstService,
   type SessionTurnStateRegistry,
   type SessionMcpStatusCallbackRegistry,
   type SessionBudgetService,
@@ -283,7 +287,7 @@ interface SdkSessionLaunch {
   readonly userTypedSlash?: true;
   readonly checkBeforeDispatch?: ChildCheck;
   readonly piConsent?: { model: string; stamp: string };
-  readonly beforeDispatch?: () => { undo(): void } | undefined;
+  readonly beforeDispatch?: () => UserLaneSubmission | undefined;
   readonly expectedRuntime?: AgentSessionStartConfig['runtime'];
   readonly preparationProviderId?: string;
   readonly admissionTiming?: ChatAdmissionTiming;
@@ -789,6 +793,11 @@ export class ChatSessionService {
       resolveLiveSessionId(tabId: string): string | undefined;
       effectiveRoute(id: string): ChildLaunchRoute | undefined;
     },
+    @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
+    private readonly delegateFirst?: Pick<
+      DelegateFirstService,
+      'begin' | 'inherit'
+    >,
   ) {
     this.subscribeToMcpStatus();
     this.subscribeToSessionEnd();
@@ -1526,7 +1535,7 @@ export class ChatSessionService {
     // hands any attachment this call carried to the SDK. A throw caught
     // below while this is still false never reached the SDK at all.
     let launched = false;
-    let localCommandPin: { undo(): void } | undefined;
+    let localCommandPin: UserLaneSubmission | undefined;
     this.driverLock.beginRecordAdmission(params.tabId);
     try {
       const { prompt, tabId, options, name } = params;
@@ -1603,11 +1612,13 @@ export class ChatSessionService {
             },
           );
           // No turn was started, so no terminal will ever name this request.
+          localCommandPin?.accept?.();
           return { success: true, settled: true };
         }
         this.logger.warn('[RPC] chat:start - unrecognized native command', {
           command: interceptResult.commandName,
         });
+        localCommandPin?.accept?.();
         return { success: true, settled: true };
       }
       const preparationProviderId = this.runtimeProfile
@@ -1654,8 +1665,12 @@ export class ChatSessionService {
             userTypedSlash: true as const,
           }),
         preparationProviderId,
-        beforeDispatch: () =>
-          this.userLanePins?.noteChat(params, launch ? '' : prompt),
+        beforeDispatch: () => {
+          // Here, not earlier: a start refused before the launch must keep the
+          // record of the session that still lives in this tab.
+          this.delegateFirst?.begin(tabId, 'chat');
+          return this.userLanePins?.noteChat(params, launch ? '' : prompt);
+        },
         ...(params.surfaceMode || params.mcpToolProfile === 'apps'
           ? {}
           : { mainChat: true }),
@@ -2139,6 +2154,7 @@ export class ChatSessionService {
         permissionLevel,
       });
 
+      this.delegateFirst?.begin(tabId, 'child');
       const { toolProfileApplied } = await this.launchSdkSession({
         logLabel: 'agent child session',
         preparationProviderId,
@@ -2245,6 +2261,12 @@ export class ChatSessionService {
           error: 'Pi does not support handoff sessions.',
         };
       }
+      // Before the first await, like the role: the source id is the tab id
+      // while the SDK id is unknown, and stops matching once it resolves.
+      this.delegateFirst?.inherit(
+        { sessionId: params.sourceSessionId, tabId: params.sourceSessionId },
+        { tabId },
+      );
 
       const accountSelection = await this.gateAccount({
         workspacePath: workspaceRoot,
@@ -2644,7 +2666,9 @@ export class ChatSessionService {
       const startAdapter = async () => {
         const pin = input.beforeDispatch?.();
         try {
-          return await dispatch();
+          const stream = await dispatch();
+          pin?.accept?.();
+          return stream;
         } catch (error) {
           pin?.undo();
           throw error;
@@ -2803,13 +2827,16 @@ export class ChatSessionService {
     // or by the explicit send further down.
     let promptDelivered = false;
     let sent = false;
-    let pin: { undo(): void } | undefined;
-    const record = () => {
+    let pin: UserLaneSubmission | undefined;
+    const record = (deferToQueue = false) => {
       if (!this.userLanePins || pin || params.origin === 'generated') return;
       try {
-        const tabId =
-          this.handoffLifecycle?.find(params.sessionId)?.tabId ?? params.tabId;
-        pin = this.userLanePins.noteChat({ ...params, tabId });
+        const tabId = this.handoffLifecycle?.find(params.sessionId)?.tabId ?? params.tabId;
+        pin = this.userLanePins.noteChat(
+          { ...params, tabId },
+          params.prompt,
+          deferToQueue,
+        );
       } catch {
         this.userLanePins.clear(params.sessionId);
       }
@@ -3015,9 +3042,10 @@ export class ChatSessionService {
               mcpRegisteredForSubagents,
               {
                 deliversFollowUp: true,
-                beforeNativeDispatch: record,
+                beforeNativeDispatch: () => record(!!followUp),
                 onNativeAccepted: () => {
                   sent = true;
+                  if (!followUp) pin?.accept?.();
                 },
               },
             ),
@@ -3088,6 +3116,7 @@ export class ChatSessionService {
         );
       if (slashResult) {
         sent = slashResult.success;
+        if (sent) pin?.accept?.();
         await this.driverLock.abandonDrive(sessionId, driveAttempt);
         if (slashResult.success && slashLineage?.legacy) {
           await this.upgradeLegacyLineage(sessionId, slashLineage.roots);
@@ -3218,7 +3247,7 @@ export class ChatSessionService {
             effort: params.effort,
           });
         }
-        record();
+        record(!!followUp);
         const submission = this.sdkAdapter.sendMessageToSession(
           sessionId,
           enhancedPrompt,
@@ -3237,6 +3266,7 @@ export class ChatSessionService {
         if (followUp) followUp.queue.trackSubmission(sessionId, submission);
         await submission;
         sent = true;
+        if (!followUp) pin?.accept?.();
         // Read at once: a turn ending during the awaits below could claim it.
         queueState = followUp?.queue.settleAccepted(
           sessionId,
@@ -3376,7 +3406,14 @@ export class ChatSessionService {
         ...neverAdmitted,
       };
     } finally {
-      if (!sent && !promptDelivered) pin?.undo();
+      // A follow-up that no queue entry accepted (a duplicate the adapter
+      // returned for) still owns a share of the pin: release it, or a failed
+      // original send cannot discard the shared pin and its pending reset.
+      if (
+        (!sent || (followUpAdmissionStarted && !followUpAccepted)) &&
+        !promptDelivered
+      )
+        pin?.undo();
       // The send has resolved (the turn now sits in a live record slot) or
       // failed; either way the pending hold has done its job.
       releasePendingAdmission?.();

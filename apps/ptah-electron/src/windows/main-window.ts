@@ -9,6 +9,9 @@ import {
   isOnScreen,
   type WindowBounds,
 } from './window-guards';
+import { createSpaceFrameGuard } from '../spaces/space-frame-guard';
+import { spaceDocuments } from '../spaces/space-frame-host';
+import { applySpaceWebRtcPolicy } from '../spaces/space-session-hooks';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Shared with the detached Display window (TASK_2026_853_3401). They live in
@@ -64,7 +67,11 @@ export function createMainWindow(
     trafficLightPosition: { x: 15, y: 15 },
   });
 
-  installNavigationGuard(mainWindow);
+  installNavigationGuard(
+    mainWindow,
+    createSpaceFrameGuard(mainWindow.webContents, spaceDocuments),
+  );
+  applySpaceWebRtcPolicy(mainWindow.webContents);
 
   installPermissionPolicy(
     mainWindow.webContents,

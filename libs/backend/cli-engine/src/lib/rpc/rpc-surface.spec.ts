@@ -78,6 +78,10 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'github:checkGitAccess',
   'github:answerGitAccess',
   'github:showFolder',
+  // Spaces — `spaces` capability is Electron-only.
+  'space:listConnections',
+  'space:saveConnection',
+  'space:removeConnection',
   // Remote browser access (TASK_2026_2458) — `remoteAccess` capability is
   // Electron-only, see expected-absent.ts.
   'remoteAccess:cancelPairingCode',

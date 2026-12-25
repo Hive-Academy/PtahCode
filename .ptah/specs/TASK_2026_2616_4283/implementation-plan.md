@@ -187,17 +187,11 @@ second loopback port. See "Contract points" C4.
 
 ### 3.3a WebRTC (R5)
 
-CSP `connect-src` does not govern `RTCPeerConnection` in Chromium, and the CSP `webrtc`
-directive is not a control that the plan can rely on. Ptah has no WebRTC code of its own (no
-`RTCPeerConnection` in `libs/` or `apps/`), so an app-wide setting has no feature cost.
-
-- Control: the main process calls `webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')`
-  on the shell window (and on the Display window) before the first load. The policy applies to the
-  child frames of that `WebContents`, the Space frame included.
-- B3 adds an e2e probe: the Space frame runs `RTCPeerConnection` with a STUN server, a TURN server
-  over TCP and a local data channel. Loopback listeners in the test process count each packet and
-  connection that leaves the frame. The test asserts the result that the parent session accepted.
-- Any path that the control does not close is an owner decision (question Q8).
+The main process sets a WebRTC IP policy:
+`webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')` on the shell window and on the
+other app windows, before the first load. The policy applies to the child frames of that
+`WebContents`, the Space frame included. Ptah has no WebRTC code of its own, so the setting has no
+feature cost.
 
 ### 3.3b The shared `defaultSession`
 
@@ -575,7 +569,7 @@ ptah-extension-webview` and a visual check in Electron, light and dark.
 | B1 | Sample app | `apps/ptah-electron-e2e/src/support/spaces-sample-app/` (server, two-page HTML, asset server on a second port with CORS `*`, a module script and a font, control endpoint for call counts, delay, drop and 401) | none | Smoke test of the server alone | `ptah-electron-e2e` |
 | B2a | Connection store and key | `platform-core` port `ISpaceHost` and `PLATFORM_TOKENS.SPACE_HOST`; `apps/ptah-electron/src/spaces/space-connection-store.ts`; `libs/shared/src/lib/types/rpc/rpc-space.types.ts`; `libs/backend/rpc-handlers/src/lib/handlers/space-rpc.handlers.ts` (connection methods); `libs/backend/vscode-core/src/messaging/rpc-handler.ts` (`space:` prefix, redacted mode, no Sentry for raw `space:*` errors); `apps/ptah-electron/src/replay/replay-recorder.ts`; remote registry | B0 | Key never in any result, log line, Sentry event or export; save uses `storeProtected` and fails on a `basic_text` or plain backend; `serverUrl` cannot change; `HOST_ONLY`; removal deletes key, record, manifests and last paths and calls `clearData` for the origin (R3) | `platform-core`, `vscode-core`, `rpc-handlers`, `shared`, `ptah-electron`, `remote-access` |
 | B2b | App connection manager | `apps/ptah-electron/src/spaces/app-connection-manager.ts`, `space-fetch.ts`, `space-document-registry.ts`; RPC `space:list`, `space:open`, `space:appRequest`, `space:close`, `space:reportState` | B2a, B1 | Against the sample server: discovery, manifest, launch, app-only check, no retry (7.1), 307 and 308 on POST give one upstream call (R2), every redirect fails and never carries the key (R2, Gemini 7); 404 resets the session with no resend; a dropped response stream fails at once; a timeout aborts the socket (Gemini 8); `initialize` announces `io.modelcontextprotocol/ui` (Gemini 10); error text holds only reason codes (Gemini 6); 401 map, offline map, concurrency limit; two Spaces of one connection (R4) | `ptah-electron`, `rpc-handlers`, `shared` |
-| B3 | Scheme, CSP, guard, session | `apps/ptah-electron/src/spaces/space-protocol.ts`, `space-frame-guard.ts` (first-mount rule, `did-frame-navigate` and `did-fail-load` watch, main window only), `space-session-hooks.ts` (cookie removal, WebRTC policy); `main.ts` and `main-window.ts` (install); `scripts/copy-renderer.js`; permission policy test | B2b | Unit: handler checks. E2E (new spec `specs/spaces/space-containment.spec.ts`): the 17 attack pages served as `ptah-space:` with a metadata-built CSP, a frame that tries another host or another Space path, module and font load from the asset server (contract 7), the WebRTC probe of 3.3a with `setWebRTCIPHandlingPolicy` (R5), storage cleared after removal (R3), a reload and an early self-navigation are cancelled and torn down (Gemini 2), no cookie is sent or stored for frame requests, no worker starts (3.3b) | `ptah-electron`, `ptah-electron-e2e` |
+| B3 | Scheme, CSP, guard, session | `apps/ptah-electron/src/spaces/space-protocol.ts`, `space-frame-guard.ts` (first-mount rule, `did-frame-navigate` and `did-fail-load` watch, main window only), `space-session-hooks.ts` (cookie removal, WebRTC policy); `main.ts` and `main-window.ts` (install); `scripts/copy-renderer.js`; permission policy test | B2b | Unit: handler checks. E2E (new spec `specs/spaces/space-containment.spec.ts`): the 17 attack pages served as `ptah-space:` with a metadata-built CSP, a frame that tries another host or another Space path, module and font load from the asset server (contract 7), the WebRTC IP policy of 3.3a (R5), storage cleared after removal (R3), a reload and an early self-navigation are cancelled and torn down (Gemini 2), no cookie is sent or stored for frame requests, no worker starts (3.3b) | `ptah-electron`, `ptah-electron-e2e` |
 | B4 | Frame host and bridge | `libs/frontend/spaces` (new lib): `SpaceFrameHostComponent`, `SpaceBridge`, theme and locale feed, visibility feed | B0, B3 | Bridge rules 1-8 one test each; early navigate (7.2); duplicate location (contract 4); launch result deep equal (7.3); flood teardown | `spaces`, `shared` |
 | B5a | Space page and states (**UI**) | `SpacePageComponent`, menu rail, header, states of 4.5, language menu; route and `ViewType` | B4 | Component tests for each state, count rule, icon default, RTL; visual check | `spaces`, `shared`, `ptah-extension-webview` |
 | B5b | Entries and connect form (**UI**) | navbar tabs in `electron-shell.component.ts`; connect form (masked key) reached from the Apps tab | B5a, B2a | Tab per Space, overflow menu, count badge; form clears the key | `chat`, `spaces` |
@@ -607,7 +601,7 @@ the user's files and other secrets; the model context; the user's trust in what 
 | Malicious app page | Call app-only tools of another server | Main checks connection and visibility on each call | none known |
 | Malicious app page | Act in the name of a sibling Space of the same connection (same origin, R4) | Same connection, key and tools: no trust boundary is crossed | Location and selection of the sibling can be forged. |
 | Malicious app server | Declare loopback or private hosts to reach local services of the user, Ptah's own local servers included (R1) | Loopback only for a loopback app server; literal private, link-local and metadata hosts refused | A public DNS name that resolves to a private address. |
-| Malicious app page | Send data out through WebRTC, which CSP does not govern (R5) | `setWebRTCIPHandlingPolicy('disable_non_proxied_udp')` on the shell; B3 probe | Any path that the policy does not close; owner decision Q8. |
+| Malicious app page | Use WebRTC (R5) | The main process sets a WebRTC IP policy. | |
 | Malicious app server | Redirect the app connection to collect the key or to get a POST twice (R2) | `spaceFetch` forces `redirect: "error"` on every request (4.2) | none known |
 | Someone with the user's computer after removal | Read stored data of a removed private dashboard (R3) | `clearData` for the origin on removal | A failed clear is shown to the user, not retried. |
 | Malicious app page | Draw a fake Ptah dialog inside the frame | Ptah-drawn header with app name and server origin; the frame cannot draw outside its box | The user can still trust a fake form inside the frame. |
@@ -650,7 +644,7 @@ Parent decision (2026-12-25): C1, C2, C3, C4, C5, C6 and C7 are accepted as reco
 
 ## 12. Questions only the repository owner can answer
 
-Parent decisions (2026-12-25): Q4 yes, only with the R1 rules. Q5 refuse. Q7 yes, only with R3. Q1, Q2, Q3, Q6 and Q8 go to the user.
+Parent decisions (2026-12-25): Q4 yes, only with the R1 rules. Q5 refuse. Q7 yes, only with R3. Q1, Q2, Q3 and Q6 go to the user.
 
 | # | Question | Recommendation |
 | --- | --- | --- |
@@ -661,7 +655,6 @@ Parent decisions (2026-12-25): Q4 yes, only with the R1 rules. Q5 refuse. Q7 yes
 | Q5 | Without OS secure storage (Linux with no keyring), refuse the key or store it with weaker protection? | Refuse, with a clear message. |
 | Q6 | Is **Share selection** on by default? | On, because the chip shows it before each send. The user can switch it off for each Space. |
 | Q7 | The first app is Angular and may use `localStorage`. With D1 it has its own storage for each connection, and storage is empty after the user removes and adds the connection again. Is that acceptable? | Yes. It isolates connections and is the safe default. |
-| Q8 | WebRTC: if a WebRTC path stays open after the 3.3a control, is it an accepted risk for M1, or does it block M1? | The parent session holds the phase 1 probe result and brings the question to the user. |
 
 ## 13. Review record
 

@@ -237,6 +237,11 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'github:checkGitAccess': HOST_ONLY,
   'github:answerGitAccess': HOST_ONLY,
   'github:showFolder': HOST_ONLY,
+
+  /** App connections of the Spaces and their keys. */
+  'space:listConnections': HOST_ONLY,
+  'space:saveConnection': HOST_ONLY,
+  'space:removeConnection': HOST_ONLY,
   'mcpDirectory:install': HOST_ONLY,
   'mcpDirectory:setStdioApproval': HOST_ONLY,
   'mcpDirectory:makeGlobal': HOST_ONLY,
