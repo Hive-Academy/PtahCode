@@ -385,12 +385,17 @@ describe('Electron RPC surface', () => {
     );
   });
 
-  it('serves exactly the Space connection methods', () => {
+  it('serves exactly the Space connection and runtime methods', () => {
     expect(
       surface.registered.filter((method) => method.startsWith('space:')).sort(),
     ).toEqual([
+      'space:appRequest',
+      'space:close',
+      'space:list',
       'space:listConnections',
+      'space:open',
       'space:removeConnection',
+      'space:reportState',
       'space:saveConnection',
     ]);
   });

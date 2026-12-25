@@ -21,8 +21,13 @@ import type {
 } from '@ptah-extension/shared';
 import { currentRpcSource } from '../remote-access';
 import {
+  SpaceAppRequestParamsSchema,
+  SpaceCloseParamsSchema,
+  SpaceListParamsSchema,
   SpaceNoParamsSchema,
+  SpaceOpenParamsSchema,
   SpaceRemoveConnectionParamsSchema,
+  SpaceReportStateParamsSchema,
   SpaceSaveConnectionParamsSchema,
 } from './space-rpc.schema';
 
@@ -32,6 +37,11 @@ export class SpaceRpcHandlers {
     'space:listConnections',
     'space:saveConnection',
     'space:removeConnection',
+    'space:list',
+    'space:open',
+    'space:appRequest',
+    'space:close',
+    'space:reportState',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -50,6 +60,21 @@ export class SpaceRpcHandlers {
       'space:removeConnection',
       SpaceRemoveConnectionParamsSchema,
       ({ connectionId }) => this.host.removeConnection(connectionId),
+    );
+    this.on('space:list', SpaceListParamsSchema, (params) =>
+      this.host.listSpaces(params),
+    );
+    this.on('space:open', SpaceOpenParamsSchema, (params) =>
+      this.host.openSpace(params),
+    );
+    this.on('space:appRequest', SpaceAppRequestParamsSchema, (params) =>
+      this.host.appRequest(params),
+    );
+    this.on('space:close', SpaceCloseParamsSchema, (params) =>
+      this.host.closeSpace(params),
+    );
+    this.on('space:reportState', SpaceReportStateParamsSchema, (params) =>
+      this.host.reportSpaceState(params),
     );
   }
 

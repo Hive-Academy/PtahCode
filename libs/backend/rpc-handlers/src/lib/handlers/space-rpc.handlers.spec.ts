@@ -8,6 +8,9 @@ import { SpaceRpcHandlers } from './space-rpc.handlers';
 
 const KEY = 'fixture-app-key-7f3a';
 const ID = '6f1c2f0e-3a55-4b7e-9d55-0f3f5c1a2b3c';
+const INSTANCE_ID = '2b4e8d1a-6c99-4e11-8a22-1c4f9a2b3c4d';
+const SPACE_ID = `${ID}:open_dashboard`;
+
 const connection: SpaceConnection = {
   id: ID,
   name: 'Desk',
@@ -27,6 +30,15 @@ function setup(overrides: Partial<ISpaceHost> = {}) {
       ok: true as const,
       warning: null,
     })),
+    listSpaces: jest.fn(async (_params) => ({ spaces: [], connections: [] })),
+    openSpace: jest.fn(async (_params) => ({
+      ok: false as const,
+      reason: 'not-found' as const,
+      message: 'missing',
+    })),
+    appRequest: jest.fn(async (_params) => ({ ok: true as const, result: {} })),
+    closeSpace: jest.fn(async (_params) => ({ closed: true })),
+    reportSpaceState: jest.fn(async (_params) => ({ ok: true })),
     ...(overrides as Partial<jest.Mocked<ISpaceHost>>),
   };
   const logger = {
@@ -103,6 +115,49 @@ describe('SpaceRpcHandlers', () => {
       await call('space:removeConnection', { connectionId: ID }),
     ).toMatchObject({ success: true, data: { ok: true, warning: null } });
     expect(host.removeConnection).toHaveBeenCalledWith(ID);
+
+    expect(await call('space:list', {})).toMatchObject({
+      success: true,
+      data: { spaces: [], connections: [] },
+    });
+    expect(host.listSpaces).toHaveBeenCalledWith({});
+
+    await call('space:open', { spaceId: SPACE_ID, path: '/records' });
+    expect(host.openSpace).toHaveBeenCalledWith({
+      spaceId: SPACE_ID,
+      path: '/records',
+    });
+
+    await call('space:appRequest', {
+      instanceId: INSTANCE_ID,
+      method: 'tools/call',
+      params: { name: 'list_records', arguments: { limit: 5 } },
+    });
+    expect(host.appRequest).toHaveBeenCalledWith({
+      instanceId: INSTANCE_ID,
+      method: 'tools/call',
+      params: { name: 'list_records', arguments: { limit: 5 } },
+    });
+
+    await call('space:appRequest', {
+      instanceId: INSTANCE_ID,
+      method: 'resources/read',
+      params: { uri: 'ui://ptah-sample/dashboard' },
+    });
+    expect(host.appRequest).toHaveBeenLastCalledWith({
+      instanceId: INSTANCE_ID,
+      method: 'resources/read',
+      params: { uri: 'ui://ptah-sample/dashboard' },
+    });
+
+    await call('space:close', { instanceId: INSTANCE_ID });
+    expect(host.closeSpace).toHaveBeenCalledWith({ instanceId: INSTANCE_ID });
+
+    await call('space:reportState', { spaceId: SPACE_ID, path: '/records' });
+    expect(host.reportSpaceState).toHaveBeenCalledWith({
+      spaceId: SPACE_ID,
+      path: '/records',
+    });
   });
 
   it.each([
@@ -121,6 +176,42 @@ describe('SpaceRpcHandlers', () => {
     ['space:saveConnection', { connectionId: ID, key: '' }],
     ['space:removeConnection', {}],
     ['space:removeConnection', { connectionId: '../x' }],
+    ['space:list', { extra: 1 }],
+    ['space:list', { connectionId: 'not-a-uuid' }],
+    ['space:open', {}],
+    ['space:open', { spaceId: 'bad' }],
+    ['space:open', { spaceId: SPACE_ID, path: '//evil.example' }],
+    ['space:open', { spaceId: SPACE_ID, extra: true }],
+    ['space:appRequest', {}],
+    [
+      'space:appRequest',
+      {
+        instanceId: INSTANCE_ID,
+        method: 'tools/list',
+        params: {},
+      },
+    ],
+    [
+      'space:appRequest',
+      {
+        instanceId: INSTANCE_ID,
+        method: 'tools/call',
+        params: { name: 'bad tool name!' },
+      },
+    ],
+    [
+      'space:appRequest',
+      {
+        instanceId: INSTANCE_ID,
+        method: 'resources/read',
+        params: { uri: '' },
+      },
+    ],
+    ['space:close', {}],
+    ['space:close', { instanceId: 'bad', extra: 1 }],
+    ['space:reportState', {}],
+    ['space:reportState', { spaceId: SPACE_ID, path: 'relative' }],
+    ['space:reportState', { spaceId: SPACE_ID, path: '/ok', extra: 1 }],
   ])('refuses invalid params of %s: %j', async (method, params) => {
     const { call, host, output } = setup();
     const response = await call(method, params);
@@ -130,6 +221,10 @@ describe('SpaceRpcHandlers', () => {
     });
     expect(host.saveConnection).not.toHaveBeenCalled();
     expect(host.removeConnection).not.toHaveBeenCalled();
+    expect(host.openSpace).not.toHaveBeenCalled();
+    expect(host.appRequest).not.toHaveBeenCalled();
+    expect(host.closeSpace).not.toHaveBeenCalled();
+    expect(host.reportSpaceState).not.toHaveBeenCalled();
     expect(JSON.stringify(response) + output()).not.toContain(KEY);
   });
 
@@ -142,6 +237,9 @@ describe('SpaceRpcHandlers', () => {
       });
     }
     expect(host.listConnections).not.toHaveBeenCalled();
+    expect(host.listSpaces).not.toHaveBeenCalled();
+    expect(host.openSpace).not.toHaveBeenCalled();
+    expect(host.appRequest).not.toHaveBeenCalled();
   });
 
   it('keeps the key out of results, logs and reports when the host fails', async () => {
@@ -154,11 +252,25 @@ describe('SpaceRpcHandlers', () => {
       listConnections: fail,
       saveConnection: fail,
       removeConnection: fail,
+      listSpaces: fail,
+      openSpace: fail,
+      appRequest: fail,
+      closeSpace: fail,
+      reportSpaceState: fail,
     });
     const responses = [
       await call('space:listConnections', {}),
       await call('space:saveConnection', { connectionId: ID, key: KEY }),
       await call('space:removeConnection', { connectionId: ID }),
+      await call('space:list', {}),
+      await call('space:open', { spaceId: SPACE_ID }),
+      await call('space:appRequest', {
+        instanceId: INSTANCE_ID,
+        method: 'tools/call',
+        params: { name: 'list_records' },
+      }),
+      await call('space:close', { instanceId: INSTANCE_ID }),
+      await call('space:reportState', { spaceId: SPACE_ID, path: '/ok' }),
     ];
     expect(responses.every((response) => !response.success)).toBe(true);
     expect(JSON.stringify(responses) + output()).not.toContain(KEY);

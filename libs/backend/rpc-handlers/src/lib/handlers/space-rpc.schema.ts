@@ -1,10 +1,29 @@
 /** Boundary schemas of `space:*`. Strict: an unknown field is an error. */
 
 import { z } from 'zod';
-import { SPACE_SERVER_URL_MAX_LENGTH } from '@ptah-extension/shared/mcp-apps-contracts';
-import type { SpaceSaveConnectionParams } from '@ptah-extension/shared';
+import {
+  McpToolNameSchema,
+  SPACE_SERVER_URL_MAX_LENGTH,
+  SpacePathSchema,
+} from '@ptah-extension/shared/mcp-apps-contracts';
+import type {
+  SpaceAppRequestParams,
+  SpaceCloseParams,
+  SpaceListParams,
+  SpaceOpenParams,
+  SpaceReportStateParams,
+  SpaceSaveConnectionParams,
+} from '@ptah-extension/shared';
 
 const ConnectionIdSchema = z.uuid();
+
+const SpaceIdSchema = z
+  .string()
+  .min(38)
+  .max(165)
+  .regex(
+    /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}:[A-Za-z0-9_.-]{1,128}$/,
+  );
 
 const NameSchema = z
   .string()
@@ -41,3 +60,48 @@ export const SpaceSaveConnectionParamsSchema: z.ZodType<SpaceSaveConnectionParam
 export const SpaceRemoveConnectionParamsSchema = z.strictObject({
   connectionId: ConnectionIdSchema,
 });
+
+export const SpaceListParamsSchema: z.ZodType<SpaceListParams> = z.strictObject(
+  {
+    connectionId: ConnectionIdSchema.optional(),
+  },
+);
+
+export const SpaceOpenParamsSchema: z.ZodType<SpaceOpenParams> = z.strictObject(
+  {
+    spaceId: SpaceIdSchema,
+    path: SpacePathSchema.optional(),
+  },
+);
+
+export const SpaceAppRequestParamsSchema: z.ZodType<SpaceAppRequestParams> =
+  z.union([
+    z.strictObject({
+      instanceId: z.uuid(),
+      connectionId: ConnectionIdSchema.optional(),
+      method: z.literal('tools/call'),
+      params: z.strictObject({
+        name: McpToolNameSchema,
+        arguments: z.record(z.string(), z.unknown()).optional(),
+      }),
+    }),
+    z.strictObject({
+      instanceId: z.uuid(),
+      connectionId: ConnectionIdSchema.optional(),
+      method: z.literal('resources/read'),
+      params: z.strictObject({
+        uri: z.string().min(1).max(2048),
+      }),
+    }),
+  ]);
+
+export const SpaceCloseParamsSchema: z.ZodType<SpaceCloseParams> =
+  z.strictObject({
+    instanceId: z.uuid(),
+  });
+
+export const SpaceReportStateParamsSchema: z.ZodType<SpaceReportStateParams> =
+  z.strictObject({
+    spaceId: SpaceIdSchema,
+    path: SpacePathSchema,
+  });
