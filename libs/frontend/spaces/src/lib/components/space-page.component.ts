@@ -72,6 +72,14 @@ function languageOf(locale: string): string {
   return locale.split('-')[0].toLowerCase();
 }
 
+const HOST_TRANSPORT_ERROR_REASONS = new Set([
+  'network',
+  'timeout',
+  'session-expired',
+  'http-error',
+  'invalid-response',
+]);
+
 function readOrigin(url: string): string {
   try {
     return new URL(url).origin;
@@ -467,13 +475,19 @@ export class SpacePageViewComponent implements OnInit {
       typeof details === 'object' && details !== null && 'httpStatus' in details
         ? details.httpStatus
         : undefined;
-    if (error.code === -32001 || httpStatus === 401) {
+    if (error.code === -32001 && httpStatus === 401) {
       this.state.set({ kind: 'unauthorized' });
     } else if (error.code === -32002) {
       const reason =
         typeof details === 'object' && details !== null && 'reason' in details
           ? details.reason
           : undefined;
+      if (
+        typeof reason !== 'string' ||
+        !HOST_TRANSPORT_ERROR_REASONS.has(reason)
+      ) {
+        return;
+      }
       this.state.set(
         reason === 'invalid-response'
           ? {

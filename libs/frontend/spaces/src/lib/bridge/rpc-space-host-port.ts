@@ -81,7 +81,11 @@ export class RpcSpaceHostPort implements SpaceHostPort {
     } catch {
       return {
         ok: false,
-        error: { code: -32002, message: 'App server unreachable' },
+        error: {
+          code: -32002,
+          message: 'App server unreachable',
+          data: { reason: 'network' },
+        },
       };
     }
   }

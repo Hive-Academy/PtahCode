@@ -38,7 +38,7 @@
 | 3 | B2 Mobile shell: top app bar and navigation drawer | TASK_2026_2620_0527 | - | in review |
 | 4 | B3 Sessions and workspaces in the navigation drawer | - | - | not started |
 | 5 | B4 Tablet and narrow window: overlay drawers, git dock as sheet | - | - | not started |
-| 6 | B5 Chat, composer, permission and question cards | - | - | not started |
+| 6 | B5 Chat, composer, permission and question cards | - | - | implemented, coordinator verification pending |
 | 7 | B6 Canvas detail, inspector, split panes | - | - | not started |
 | 8 | B7 Tasks, Reviews, Machines on phone | - | - | not started |
 | 9 | B8 Apps, Bots, Analytics, Voice on phone | - | - | not started |

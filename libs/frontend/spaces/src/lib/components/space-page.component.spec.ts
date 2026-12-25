@@ -188,7 +188,11 @@ describe('Space page', () => {
     const app = frameApp(root);
     port.outcome = async () => ({
       ok: false,
-      error: { code: -32002, message: 'App server unreachable' },
+      error: {
+        code: -32002,
+        message: 'App server unreachable',
+        data: { reason: 'network' },
+      },
     });
     app.request('request', 'tools/call', { name: 'read' });
     await flush();
@@ -265,6 +269,31 @@ describe('Space page', () => {
     await settle();
     expect(root.textContent).toContain('The key for Example was refused.');
     expect(root.querySelector('iframe')).toBeNull();
+  });
+
+  it('ignores upstream app errors that reuse -32001 or -32002 without host transport metadata', async () => {
+    await start();
+    const app = frameApp(root);
+    port.outcome = async () => ({
+      ok: false,
+      error: { code: -32001, message: 'quota exceeded' },
+    });
+    app.request('req-upstream-1', 'tools/call', { name: 'read' });
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
+    expect(root.querySelector('iframe')).not.toBeNull();
+
+    port.outcome = async () => ({
+      ok: false,
+      error: { code: -32002, message: 'app-specific error' },
+    });
+    app.request('req-upstream-2', 'tools/call', { name: 'read' });
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
+    expect(root.querySelector('iframe')).not.toBeNull();
+    expect(port.close).not.toHaveBeenCalled();
   });
 
   it('shows a closed invalid reason and keeps the frame unmounted', async () => {
