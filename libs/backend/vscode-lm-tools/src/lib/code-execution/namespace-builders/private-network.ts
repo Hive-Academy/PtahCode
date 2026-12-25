@@ -299,9 +299,13 @@ function classifyIPv6(groups: readonly number[]): HostClass {
     );
     return embedded === 'metadata' ? 'metadata' : 'private';
   }
-  // 64:ff9b:1::/48 is the local-use NAT64 prefix.
+  // 64:ff9b:1::/48 is the local-use NAT64 prefix. A /96 network in it
+  // carries the IPv4 address in the last 32 bits.
   if (first === 0x64 && groups[1] === 0xff9b && groups[2] === 1) {
-    return 'private';
+    const embedded = classifyIPv4(
+      groups.slice(6).flatMap((group) => [group >> 8, group & 0xff]),
+    );
+    return embedded === 'metadata' ? 'metadata' : 'private';
   }
   const isPrivate =
     (first & 0xfe00) === 0xfc00 || // unique local

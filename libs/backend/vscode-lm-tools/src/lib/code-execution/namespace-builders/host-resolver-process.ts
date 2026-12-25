@@ -26,8 +26,11 @@ import type { HostLookup } from './private-network';
 
 type Addresses = ReadonlyArray<{ address: string }>;
 
-/** Threads of the helper's libuv pool: one name that does not answer holds one. */
-const HELPER_THREADS = 64;
+/**
+ * Threads of the helper's libuv pool. libuv lets getaddrinfo use at most half
+ * of them, so 64 names that do not answer can wait at the same time.
+ */
+const HELPER_THREADS = 128;
 /** Most names that wait for the helper. A lookup above this limit fails. */
 const MAX_OUTSTANDING = 1_024;
 /** The helper stops after this time without a lookup. */
@@ -226,13 +229,16 @@ export function createResolverProcessLookup(
     number,
     {
       readonly child: ChildProcess;
+      readonly host: string;
+      readonly lookupOptions: { all: true };
       readonly resolve: (addresses: Addresses) => void;
       readonly reject: (error: Error) => void;
     }
   >();
   const outstanding = new Map<string, Promise<Addresses>>();
   let helper: ChildProcess | undefined;
-  let answered = false;
+  /** Helpers that gave at least one answer. */
+  const answeredHelpers = new WeakSet<ChildProcess>();
   let failedStarts = 0;
   let startsPausedUntil = 0;
   let nextId = 0;
@@ -263,6 +269,19 @@ export function createResolverProcessLookup(
       }
     }
     releaseHelper(child);
+  };
+
+  /** Asks the fallback the open questions of a helper that never answered. */
+  const moveQuestionsToFallback = (child: ChildProcess): void => {
+    for (const [id, waiter] of pending) {
+      if (waiter.child === child) {
+        pending.delete(id);
+        fallback(waiter.host, waiter.lookupOptions).then(
+          waiter.resolve,
+          waiter.reject,
+        );
+      }
+    }
   };
 
   const noteFailedStart = (): void => {
@@ -297,8 +316,8 @@ export function createResolverProcessLookup(
       return;
     }
     pending.delete(message.id);
-    if (waiter.child === helper) {
-      answered = true;
+    answeredHelpers.add(child);
+    if (child === helper) {
       failedStarts = 0;
     }
     if (Array.isArray(message.addresses)) {
@@ -337,13 +356,16 @@ export function createResolverProcessLookup(
       return undefined;
     }
     helper = child;
-    answered = false;
     let closed = false;
     const stopped = (): void => {
       if (closed) {
         return;
       }
       closed = true;
+      if (!answeredHelpers.has(child)) {
+        // The helper did not start: its questions go to the fallback.
+        moveQuestionsToFallback(child);
+      }
       // Fail closed: a question without an answer blocks its request.
       rejectQuestionsOf(child, 'The DNS helper stopped.');
       try {
@@ -356,7 +378,7 @@ export function createResolverProcessLookup(
       }
       helper = undefined;
       clearTimeout(idleTimer);
-      if (!answered) {
+      if (!answeredHelpers.has(child)) {
         noteFailedStart();
       }
     };
@@ -368,10 +390,14 @@ export function createResolverProcessLookup(
     return child;
   };
 
-  const ask = (child: ChildProcess, host: string): Promise<Addresses> =>
+  const ask = (
+    child: ChildProcess,
+    host: string,
+    lookupOptions: { all: true },
+  ): Promise<Addresses> =>
     new Promise<Addresses>((resolve, reject) => {
       const id = ++nextId;
-      pending.set(id, { child, resolve, reject });
+      pending.set(id, { child, host, lookupOptions, resolve, reject });
       clearTimeout(idleTimer);
       holdHelper(child);
       const sendFailed = (error: unknown): void => {
@@ -404,7 +430,9 @@ export function createResolverProcessLookup(
     const child = startHelper();
     // Without a helper, the fallback answers in Ptah's process.
     const answer =
-      child === undefined ? fallback(host, lookupOptions) : ask(child, host);
+      child === undefined
+        ? fallback(host, lookupOptions)
+        : ask(child, host, lookupOptions);
     outstanding.set(host, answer);
     const forget = (): void => {
       if (outstanding.get(host) === answer) {

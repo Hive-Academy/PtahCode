@@ -3,7 +3,7 @@
  *
  * Decides about a request while Chrome holds it, so a refused one never goes
  * out. Both modes: file: documents come only from the workspace, and no
- * http(s) request goes to a private host. The host of each request is judged by
+ * http(s) request goes to a private host. The host of a request is judged by
  * the addresses that it resolves to. Profile mode: the host also decides about
  * each document.
  *
@@ -29,8 +29,9 @@ interface InterceptionPattern {
   requestStage: string;
 }
 /**
- * Every request of every resource type pauses. An http(s) request is decided
- * on the addresses that its host resolves to. Each redirect step pauses again.
+ * The Fetch domain pauses the requests that it reports, of all resource types.
+ * An http(s) request is decided on the addresses that its host resolves to.
+ * Each redirect step pauses again.
  */
 const INTERCEPTION_PATTERNS: InterceptionPattern[] = [
   { urlPattern: 'file:*', requestStage: 'Request' },
@@ -384,7 +385,9 @@ export class BrowserRequestGuard {
       // also with noopener. A page without one is the agent's tab, a restored
       // tab or a tab that the user opened, and stays outside the guard. The
       // tab connection guards a prerendered page. A shared worker belongs to
-      // no single page, so the browser connection guards each one.
+      // no single page: the browser connection guards each one in the
+      // sandbox, where every page is the agent's. Profile mode does not
+      // attach them, because the user's own tabs stay outside the guard.
       const isForeignPage =
         connection === this.browser &&
         parentSessionId === undefined &&
@@ -399,7 +402,9 @@ export class BrowserRequestGuard {
       connection === this.browser
         ? {
             ...AUTO_ATTACH,
-            filter: [{ type: 'page' }, { type: 'shared_worker' }],
+            filter: this.profileMode
+              ? [{ type: 'page' }]
+              : [{ type: 'page' }, { type: 'shared_worker' }],
           }
         : AUTO_ATTACH,
     );

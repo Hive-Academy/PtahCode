@@ -246,7 +246,9 @@ describe('createCachedLookup', () => {
   it('keeps a failure only for a short time', async () => {
     const lookup = jest
       .fn<ReturnType<HostLookup>, Parameters<HostLookup>>()
-      .mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'EAI_AGAIN' }))
+      .mockRejectedValueOnce(
+        Object.assign(new Error('x'), { code: 'EAI_AGAIN' }),
+      )
       .mockResolvedValue([{ address: '93.184.216.34' }]);
     const cached = createCachedLookup({ lookup, now, failureTtlMs: 2_000 });
     await expect(cached('flaky.example', ALL)).rejects.toThrow('x');
@@ -309,7 +311,9 @@ describe('createCachedLookup', () => {
         const settled = Promise.allSettled(healthy);
         await jest.advanceTimersByTimeAsync(1_000);
         const results = await settled;
-        expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(60);
+        expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(
+          60,
+        );
       } finally {
         jest.useRealTimers();
       }
@@ -327,7 +331,9 @@ describe('createCachedLookup', () => {
       );
       const cached = createCachedLookup({ lookup });
       const settled = Promise.allSettled(
-        Array.from({ length: 100 }, (_, index) => cached(`n${index}.example`, ALL)),
+        Array.from({ length: 100 }, (_, index) =>
+          cached(`n${index}.example`, ALL),
+        ),
       );
       await jest.advanceTimersByTimeAsync(1_000);
       const results = await settled;
@@ -404,6 +410,7 @@ describe('classifyHost: more metadata and local-use addresses', () => {
     ['[::a9fe:a9fe]', 'metadata'],
     ['[::10.0.0.1]', 'private'],
     ['[64:ff9b:1::a00:1]', 'private'],
+    ['[64:ff9b:1::a9fe:a9fe]', 'metadata'],
     ['[64:ff9b::808:808]', 'public'],
   ])('%s is %s', (host, expected) => {
     expect(classifyHost(host)).toBe(expected);

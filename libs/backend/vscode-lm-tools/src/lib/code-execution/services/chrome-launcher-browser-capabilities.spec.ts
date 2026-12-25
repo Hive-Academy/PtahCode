@@ -57,10 +57,9 @@ jest.mock('chrome-remote-interface', () => ({
 // process.
 jest.mock('../namespace-builders/host-resolver-process', () => ({
   resolverProcessLookup: (host: string, options: { all: true }) =>
-    jest.requireActual<typeof import('node:dns')>('node:dns').promises.lookup(
-      host,
-      options,
-    ),
+    jest
+      .requireActual<typeof import('node:dns')>('node:dns')
+      .promises.lookup(host, options),
 }));
 
 // Transitive deps pulled in by screen-recorder.service import.
@@ -1056,7 +1055,10 @@ describe('ChromeLauncherBrowserCapabilities', () => {
     it('fails a redirect step to a name with a private address', async () => {
       await caps.navigate('https://example.com/');
       dnsLookup.mockImplementation(async (host: string) => [
-        { address: host === 'inner.example' ? '10.0.0.9' : '93.184.216.34', family: 4 },
+        {
+          address: host === 'inner.example' ? '10.0.0.9' : '93.184.216.34',
+          family: 4,
+        },
       ]);
       // Chrome pauses each step of a redirect as a new request.
       await pause('https://outer.example/img', 'Image');
@@ -1253,7 +1255,10 @@ describe('ChromeLauncherBrowserCapabilities', () => {
 
   describe('navigate() to a blocked document (sandbox mode)', () => {
     it('reports no refusal when Chrome cancels an allowed document', async () => {
-      primeNavigation([{ url: 'https://example.com/go', frameId: 'top' }], true);
+      primeNavigation(
+        [{ url: 'https://example.com/go', frameId: 'top' }],
+        true,
+      );
       cdp.Fetch.continueRequest.mockRejectedValueOnce(
         new Error('Invalid InterceptionId.'),
       );
@@ -1396,6 +1401,13 @@ describe('ChromeLauncherBrowserCapabilities', () => {
     }
 
     const launches = (): number => chromeLauncherMock.launch.mock.calls.length;
+
+    it('does not attach shared workers on the browser connection', async () => {
+      await start();
+      expect(browserCdp.Target.setAutoAttach).toHaveBeenCalledWith(
+        expect.objectContaining({ filter: [{ type: 'page' }] }),
+      );
+    });
 
     it('launches the profile without the launcher defaults or sandbox flags', async () => {
       await start();

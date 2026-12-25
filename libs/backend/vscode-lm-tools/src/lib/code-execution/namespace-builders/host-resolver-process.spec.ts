@@ -124,7 +124,7 @@ describe('buildResolverHelperEnv', () => {
   it('passes only Node mode, the pool size and the resolver variables on Linux', () => {
     expect(buildResolverHelperEnv('linux', source)).toEqual({
       ELECTRON_RUN_AS_NODE: '1',
-      UV_THREADPOOL_SIZE: '64',
+      UV_THREADPOOL_SIZE: '128',
       RES_OPTIONS: 'ndots:2',
       LOCALDOMAIN: 'corp.example',
       HOSTALIASES: '/etc/host.aliases',
@@ -141,7 +141,7 @@ describe('buildResolverHelperEnv', () => {
       }),
     ).toEqual({
       ELECTRON_RUN_AS_NODE: '1',
-      UV_THREADPOOL_SIZE: '64',
+      UV_THREADPOOL_SIZE: '128',
       SystemRoot: 'C:\\Windows',
     });
   });
@@ -292,15 +292,16 @@ describe('createResolverProcessLookup', () => {
       'answer',
     );
     const lookup = createResolverProcessLookup({ spawnHelper, fallback });
-    await expect(lookup('c1.example', ALL)).rejects.toThrow(/stopped/);
-    await expect(lookup('c2.example', ALL)).rejects.toThrow(/stopped/);
+    // A helper that never answered hands its question to the fallback.
+    await expect(lookup('c1.example', ALL)).resolves.toHaveLength(1);
+    await expect(lookup('c2.example', ALL)).resolves.toHaveLength(1);
     await expect(lookup('ok1.example', ALL)).resolves.toHaveLength(1);
     helpers[2].exit();
-    await expect(lookup('c3.example', ALL)).rejects.toThrow(/stopped/);
-    await expect(lookup('c4.example', ALL)).rejects.toThrow(/stopped/);
+    await expect(lookup('c3.example', ALL)).resolves.toHaveLength(1);
+    await expect(lookup('c4.example', ALL)).resolves.toHaveLength(1);
     await expect(lookup('ok2.example', ALL)).resolves.toHaveLength(1);
     expect(spawnHelper).toHaveBeenCalledTimes(6);
-    expect(fallback).not.toHaveBeenCalled();
+    expect(fallback).toHaveBeenCalledTimes(4);
   });
 
   it('answers after a host that the system resolver refuses, with the same helper', async () => {
@@ -348,12 +349,27 @@ describe('createResolverProcessLookup', () => {
   it('fails open questions and starts a new helper when the channel closes before the exit', async () => {
     const { spawnHelper, helpers } = fakeSpawner('hold', 'answer');
     const lookup = createResolverProcessLookup({ spawnHelper });
+    const warm = lookup('w.example', ALL);
+    helpers[0].answer(0);
+    await warm;
     const open = lookup('x.example', ALL);
     helpers[0].disconnect();
     await expect(open).rejects.toThrow(/stopped/);
     expect(helpers[0].killed).toBe(true);
     await expect(lookup('y.example', ALL)).resolves.toHaveLength(1);
     expect(spawnHelper).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends the questions of a helper that reports a start error to the fallback', async () => {
+    const fallback = jest.fn<ReturnType<HostLookup>, Parameters<HostLookup>>(
+      async () => [{ address: '93.184.216.34' }],
+    );
+    const { spawnHelper, helpers } = fakeSpawner('hold');
+    const lookup = createResolverProcessLookup({ spawnHelper, fallback });
+    const open = lookup('e.example', ALL);
+    helpers[0].emit('error', new Error('spawn ENOENT'));
+    await expect(open).resolves.toEqual([{ address: '93.184.216.34' }]);
+    expect(fallback).toHaveBeenCalledWith('e.example', ALL);
   });
 
   it('holds the event loop only while a question is open', async () => {
