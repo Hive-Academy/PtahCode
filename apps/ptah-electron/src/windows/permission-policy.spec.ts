@@ -313,6 +313,29 @@ describe('Electron shell permission handlers', () => {
 
   // embeddingOrigin is a check-only field: Electron never sends it on a
   // request, so only the check handler can weigh it.
+  it.each([...allowed, ...denied])(
+    'denies %s to a Space frame',
+    (permission) => {
+      const url = `ptah-space://${'a'.repeat(26)}/s/${'b'.repeat(16)}/index.html`;
+      const callback = jest.fn();
+      const details = detailsFor('request', permission, {
+        isMainFrame: false,
+        requestingUrl: url,
+      });
+      request(contents, permission as never, callback, details as never);
+
+      expect(callback).toHaveBeenCalledWith(false);
+      expect(
+        check(contents, permission as never, url, {
+          ...detailsFor('check', permission, {
+            isMainFrame: false,
+            requestingUrl: url,
+          }),
+        } as never),
+      ).toBe(false);
+    },
+  );
+
   it('denies a check embedded by another origin', () => {
     expect(
       invoke(
@@ -385,7 +408,8 @@ describe('Electron shell permission handlers', () => {
       'nodeIntegration: false',
       'sandbox: true',
       'webSecurity: true',
-      'installNavigationGuard(mainWindow)',
+      'installNavigationGuard(',
+      'createSpaceFrameGuard(mainWindow.webContents, spaceDocuments)',
     ]) {
       expect(factory).toContain(setting);
     }

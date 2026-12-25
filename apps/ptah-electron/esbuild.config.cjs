@@ -47,6 +47,7 @@ const ELECTRON_NAMED_EXPORTS = [
   'net',
   'crashReporter',
   'protocol',
+  'webFrameMain',
   'utilityProcess',
 ];
 
