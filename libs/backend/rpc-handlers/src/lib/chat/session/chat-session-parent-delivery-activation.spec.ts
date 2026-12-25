@@ -44,6 +44,8 @@ import { ParentActivationHostAdapter } from './parent-activation-host.adapter';
 
 const sessionId = 'b572d211-51fb-4569-bcac-bec17c12cbb8' as SessionId;
 const tabId = 'parent-tab';
+const otherTab = 'other-tab';
+const otherSession = 'dddddddd-2222-4333-8444-555555555555' as SessionId;
 const deliveryId = 'lane-delivery:fixed-parent-completion';
 const body = 'The CLI lane finished.';
 
@@ -204,6 +206,8 @@ function harness() {
       return deleteRpc({ sessionId });
     },
     activate: () => host.activateParentForDelivery({ parentSessionId: sessionId, deliveryId }),
+    noteTabClosed: (tab: string, session: SessionId) =>
+      service.noteTabClosed({ tabId: tab, sessionId: session }),
     async endInitial(error?: Error) {
       await turnComplete.promise;
       closeInitial.resolve(error);
@@ -440,5 +444,24 @@ describe('offline parent delivery activation', () => {
     await expect(h.activate()).resolves.toEqual({
       activated: false, reason: 'resume-failed', detail: 'resume failed',
     });
+  });
+
+  it('declines a parent delivery into a tab reported closed', async () => {
+    await h.endInitial();
+    await expect(h.noteTabClosed(tabId, sessionId)).resolves.toEqual({ success: true });
+
+    await expect(h.activate()).resolves.toEqual({ activated: false, reason: 'stopped' });
+    expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another tab for the same session', otherTab, sessionId],
+    ['another session on the closed tab', tabId, otherSession],
+  ] as const)('keeps recovery eligible when the close names %s', async (_label, tab, session) => {
+    await h.endInitial();
+    await expect(h.noteTabClosed(tab, session)).resolves.toEqual({ success: true });
+
+    await expect(h.activate()).resolves.toEqual({ activated: true });
+    expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
   });
 });
