@@ -26,7 +26,10 @@ import {
   sameWorkspaceRoots,
   toolMayReadPage,
 } from '../namespace-builders/browser-file-url';
-import { blockProfileDebugPort } from '../namespace-builders/private-network';
+import {
+  blockProfileDebugPort,
+  createCachedLookup,
+} from '../namespace-builders/private-network';
 import {
   BrowserRequestGuard,
   type NavigationWatch,
@@ -39,6 +42,16 @@ import {
   sameProfileLaunch,
 } from './chrome-profile-launch';
 import { NO_PRELOAD_PREFERENCES } from './chrome-preferences';
+import {
+  connectionProxyFlags,
+  holdDevToolsPort,
+  ptahPorts,
+  startBrowserConnectionProxy,
+  systemProxyInUse,
+  type BrowserConnectionProxy,
+  type SystemProxyResolver,
+} from './browser-connection-proxy';
+import { resolverProcessLookup } from '../namespace-builders/host-resolver-process';
 import {
   FOCUSED_FIELD_PROBE_EXPRESSION,
   isCredentialField,
@@ -144,7 +157,17 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
   private closeGeneration = 0;
   /** The cleanup in progress. Timers, close() and a restart share it. */
   private cleanupPromise: Promise<void> | null = null;
-  constructor(private readonly getRecordingDir: () => string = () => '') {}
+  /** Proxy of the running sandbox browser. */
+  private connectionProxy: BrowserConnectionProxy | undefined;
+  /** What the status says about the connections of the running session. */
+  private networkNotice: string | undefined;
+  private releaseSandboxPort: (() => void) | undefined;
+
+  constructor(
+    private readonly getRecordingDir: () => string = () => '',
+    /** Absent when the host has no system proxy settings to ask. */
+    private readonly resolveSystemProxy?: SystemProxyResolver,
+  ) {}
 
   configureSession(options: BrowserSessionOptions): void {
     if (options.allowLocalhost !== undefined) {
@@ -506,6 +529,7 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
     recording?: boolean;
     viewport?: { width: number; height: number };
     profile?: string;
+    network?: string;
   }> {
     if (!this._connected || !this.client) {
       return { connected: false };
@@ -523,6 +547,7 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
       recording: this.recorder?.isRecording() ?? false,
       viewport: { ...this._viewport },
       ...(this.sessionProfile ? { profile: this.sessionProfile.id } : {}),
+      ...(this.networkNotice ? { network: this.networkNotice } : {}),
     };
     if (!(await this.currentPageAllowed())) {
       return metadata;
@@ -645,6 +670,8 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
     this._viewport = pendingOptions.viewport
       ? { ...pendingOptions.viewport }
       : { ...DEFAULT_VIEWPORT };
+    this.networkNotice = undefined;
+    const proxy = profile ? undefined : await this.openConnectionProxy();
     try {
       if (profile) {
         this.chrome = await launchProfileChrome(
@@ -654,12 +681,16 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
         );
       } else {
         this.chrome = await launchChrome({
-          chromeFlags: this.sandboxChromeFlags(),
+          chromeFlags: [
+            ...this.sandboxChromeFlags(),
+            ...(proxy ? connectionProxyFlags(proxy.port) : []),
+          ],
           prefs: NO_PRELOAD_PREFERENCES,
           port: 0,
         });
       }
     } catch (error) {
+      await proxy?.stop();
       if (error instanceof BrowserProfileInUseError) {
         throw error;
       }
@@ -670,6 +701,9 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
     }
     if (profile) {
       this.releaseDebugPort = blockProfileDebugPort(this.chrome.port);
+    } else {
+      this.connectionProxy = proxy;
+      this.releaseSandboxPort = holdDevToolsPort(this.chrome.port);
     }
     assertStillWanted();
     try {
@@ -807,6 +841,34 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
       () => this.cleanupInBackground(),
       this.maxLifetimeMs(),
     );
+  }
+
+  /**
+   * The proxy of a sandbox session. With a system proxy (company network) the
+   * browser keeps the system settings, and the status says so.
+   */
+  private async openConnectionProxy(): Promise<
+    BrowserConnectionProxy | undefined
+  > {
+    if (
+      this.resolveSystemProxy &&
+      (await systemProxyInUse(this.resolveSystemProxy))
+    ) {
+      this.networkNotice =
+        'A system proxy is in use, so the browser connects through it. ' +
+        'Ptah applies its address rules to the requests that the browser reports.';
+      return undefined;
+    }
+    return startBrowserConnectionProxy({
+      allowLocalhost: () => this.allowLocalhost,
+      lookup: createCachedLookup({ lookup: resolverProcessLookup }),
+      ownPorts: ptahPorts,
+      onFailure: (reason) => {
+        this.networkNotice =
+          `The browser connection proxy stopped (${reason}). New connections ` +
+          'fail. Close the browser to start again.';
+      },
+    });
   }
 
   private sandboxChromeFlags(): string[] {
@@ -1055,7 +1117,8 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
   }
 
   private async releaseSession(): Promise<void> {
-    const { browserClient, chrome, client, recorder } = this;
+    const { browserClient, chrome, client, recorder, connectionProxy } = this;
+    const releaseSandboxPort = this.releaseSandboxPort;
     if (this.inactivityTimer) {
       clearTimeout(this.inactivityTimer);
       this.inactivityTimer = null;
@@ -1075,6 +1138,15 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
       try {
         await this.stopBrowser(chrome, client, browserClient);
       } finally {
+        // After Chrome: a browser that still runs keeps its only route.
+        await connectionProxy?.stop();
+        if (this.connectionProxy === connectionProxy) {
+          this.connectionProxy = undefined;
+        }
+        releaseSandboxPort?.();
+        if (this.releaseSandboxPort === releaseSandboxPort) {
+          this.releaseSandboxPort = undefined;
+        }
         // A sandbox launch can finish during this cleanup; keep its handles.
         if (this.client === client) {
           this.client = null;

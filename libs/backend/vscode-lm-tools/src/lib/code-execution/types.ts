@@ -783,6 +783,8 @@ export interface BrowserStatusResult {
   recording?: boolean;
   /** Current viewport dimensions */
   viewport?: ViewportDimensions;
+  /** How the browser connects, when that needs the caller's attention. */
+  network?: string;
 }
 
 /**

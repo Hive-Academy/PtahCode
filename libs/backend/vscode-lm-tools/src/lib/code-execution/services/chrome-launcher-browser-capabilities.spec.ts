@@ -370,9 +370,33 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       expect(launchArgs).toHaveProperty('prefs', {
         net: { network_prediction_options: 2 },
       });
+      expect(launchArgs.chromeFlags).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^--proxy-server=http:\/\/127\.0\.0\.1:\d+$/),
+          '--proxy-bypass-list=<-loopback>',
+        ]),
+      );
       expect(cdp.Emulation.setDeviceMetricsOverride).toHaveBeenCalledWith(
         expect.objectContaining({ width: 1920, height: 1080 }),
       );
+    });
+
+    it('keeps the system proxy and says so in the status', async () => {
+      const behindProxy = new ChromeLauncherBrowserCapabilities(
+        () => '',
+        async () => 'PROXY proxy.example:3128',
+      );
+
+      await behindProxy.navigate('https://example.com/');
+
+      const launchArgs = chromeLauncherMock.launch.mock.calls[0][0] as {
+        chromeFlags: string[];
+      };
+      expect(launchArgs.chromeFlags.join(' ')).not.toContain('--proxy-server');
+      await expect(behindProxy.status()).resolves.toMatchObject({
+        network: expect.stringContaining('A system proxy is in use'),
+      });
+      await behindProxy.close();
     });
 
     it('honours configureSession() options on the first session (headless + viewport)', async () => {
