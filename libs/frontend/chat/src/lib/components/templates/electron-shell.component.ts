@@ -224,13 +224,14 @@ import {
   `,
   template: `
     <div
-      class="electron-shell-root flex flex-col h-screen w-screen bg-surface-0"
+      class="electron-shell-root flex flex-col h-full w-full bg-surface-0"
     >
       <!-- Global Navbar (spans full width, draggable on macOS).
            One surface-1 plane and a single bottom edge. The canvas behind
            the panels is the surface-0 root above. -->
       <div
         class="flex items-center h-10 px-3 bg-surface-1 border-b border-surface-border gap-2 flex-shrink-0"
+        [class.z-30]="notificationPanelOpen()"
         data-glass-surface="bar"
         [class.titlebar-drag]="isMac"
       >

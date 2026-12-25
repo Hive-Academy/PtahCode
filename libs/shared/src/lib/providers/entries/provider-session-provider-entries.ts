@@ -58,7 +58,8 @@ export const COPILOT_CLI_PROVIDER_ENTRY: AnthropicProvider = {
   authType: 'oauth',
   requiresProxy: false,
   keyPrefix: '',
-  helpUrl: 'https://docs.github.com/en/copilot/how-tos/copilot-cli/install-copilot-cli',
+  helpUrl:
+    'https://docs.github.com/en/copilot/how-tos/copilot-cli/install-copilot-cli',
   description: 'Models via the GitHub Copilot CLI sign-in',
   keyPlaceholder: 'Sign in via Copilot CLI',
   maskedKeyDisplay: 'Copilot CLI',
@@ -88,4 +89,27 @@ export const KIMI_CLI_PROVIDER_ENTRY: AnthropicProvider = {
   maskedKeyDisplay: 'Kimi Code (connected)',
   pricingModel: 'subscription',
   providerSession: 'kimi',
+};
+
+/**
+ * Pi, the chat loop built into Ptah. The renderer offers it only when the host
+ * reports a `pi` row in `auth:getAuthStatus` (`providerSessionStatus`). The
+ * host owns the key of the selected model source. `apiKey` keeps a missing
+ * source fail-closed: `none` means an always-connected local provider.
+ */
+export const PI_PROVIDER_ENTRY: AnthropicProvider = {
+  id: 'ptah-pi',
+  name: 'Pi',
+  baseUrl: '',
+  // Legacy descriptor metadata only. The host sends the model requests.
+  authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+  authType: 'apiKey',
+  requiresProxy: false,
+  keyPrefix: '',
+  helpUrl: '',
+  description: 'Built-in Pi chat using the selected model source',
+  keyPlaceholder: '',
+  maskedKeyDisplay: '',
+  pricingModel: 'usage',
+  providerSession: 'pi',
 };

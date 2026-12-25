@@ -30,10 +30,12 @@ import {
   selector: 'ptah-effort-selector',
   imports: [ComposerEffortPickerComponent],
   template: `
-    <ptah-composer-effort-picker
-      [selectedId]="effectiveEffort()"
-      (selected)="selectEffort($event)"
-    />
+    @if (effortAvailable()) {
+      <ptah-composer-effort-picker
+        [selectedId]="effectiveEffort()"
+        (selected)="selectEffort($event)"
+      />
+    }
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
@@ -53,6 +55,18 @@ export class EffortSelectorComponent {
     return contextTabId
       ? this.tabManager.tabs().find((t) => t.id === contextTabId)
       : this.tabManager.activeTab();
+  });
+
+  readonly effortAvailable = computed(() => {
+    const tab = this.contextTab();
+    if (tab?.providerId !== 'ptah-pi') return true;
+    const stats = tab.sessionStats;
+    return (
+      !!stats &&
+      stats.sessionId === tab.claudeSessionId &&
+      'piSetEffort' in stats &&
+      stats.piSetEffort === true
+    );
   });
 
   /**
@@ -77,6 +91,7 @@ export class EffortSelectorComponent {
    * other tabs and the global selection stay as they are.
    */
   selectEffort(option: Pick<ComposerEffortOption, 'value'>): void {
+    if (!this.effortAvailable()) return;
     const effortValue = option.value === '' ? undefined : option.value;
 
     this.effortChanged.emit(effortValue);

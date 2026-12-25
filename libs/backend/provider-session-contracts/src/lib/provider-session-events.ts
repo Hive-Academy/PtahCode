@@ -10,11 +10,16 @@
 
 /** Token counters of one turn, as the provider reported them. */
 export interface ProviderUsage {
+  /** The host sets this from the bound Pi source, never from worker data. */
+  readonly billingBasis?: 'local' | 'api-key';
+  /** Some Pi inference steps had no observed usage. */
+  readonly incomplete?: true;
   readonly model?: string;
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly cacheReadTokens?: number;
   readonly cacheWriteTokens?: number;
+  readonly cacheCreation1hTokens?: number;
   readonly contextTokens?: number;
   /**
    * The context window the agent reported for the session (ACP
@@ -67,10 +72,7 @@ export interface ProviderApprovalRequest {
 
 /** Mirrors `SessionApprovalDecision` in `@ptah-extension/shared`. */
 export type ProviderApprovalDecision =
-  | 'accept'
-  | 'acceptForSession'
-  | 'decline'
-  | 'cancel';
+  'accept' | 'acceptForSession' | 'decline' | 'cancel';
 
 /** Where a runtime sends an approval request; abort never implies authorization. */
 export interface ProviderApprovalSink {
@@ -98,15 +100,23 @@ export type ProviderSessionEventBody =
       readonly text: string;
       readonly attachments?: readonly ProviderReplayAttachment[];
     }
-  | { readonly type: 'textDelta'; readonly itemId: string; readonly delta: string }
+  | {
+      readonly type: 'textDelta';
+      readonly parentToolUseId?: string;
+      readonly itemId: string;
+      readonly delta: string;
+    }
   | {
       readonly type: 'reasoning';
+      readonly parentToolUseId?: string;
       readonly itemId: string;
       readonly text: string;
       readonly phase: 'delta' | 'final';
     }
   | {
       readonly type: 'toolStarted';
+      readonly isTaskTool?: boolean;
+      readonly parentToolUseId?: string;
       readonly toolId: string;
       /** The name to show: the tool title, or the kind for `edit` / `delete`. */
       readonly toolName: string;
@@ -123,6 +133,7 @@ export type ProviderSessionEventBody =
     }
   | {
       readonly type: 'toolCompleted';
+      readonly parentToolUseId?: string;
       readonly toolId: string;
       readonly status: 'completed' | 'failed' | 'cancelled';
       /** The tool title remembered from `toolStarted`, when known. */
@@ -159,7 +170,10 @@ export type ProviderSessionEventBody =
       readonly turnId: string;
       readonly usage: ProviderUsage;
     }
-  | { readonly type: 'approvalRequested'; readonly request: ProviderApprovalRequest }
+  | {
+      readonly type: 'approvalRequested';
+      readonly request: ProviderApprovalRequest;
+    }
   | {
       readonly type: 'approvalSettled';
       readonly requestId: string;
@@ -184,7 +198,11 @@ export type ProviderSessionEventBody =
        */
       readonly notice?: 'permission-refused';
     }
-  | { readonly type: 'diagnostic'; readonly stream: 'stderr'; readonly line: string }
+  | {
+      readonly type: 'diagnostic';
+      readonly stream: 'stderr';
+      readonly line: string;
+    }
   | { readonly type: 'error'; readonly error: ProviderSessionError }
   | {
       readonly type: 'terminal';

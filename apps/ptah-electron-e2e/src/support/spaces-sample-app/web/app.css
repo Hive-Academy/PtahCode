@@ -1,0 +1,32 @@
+@font-face {
+  font-family: 'Sample Inter';
+  src: url('font.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  padding: 1.5rem;
+  font-family: 'Sample Inter', sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+
+li {
+  padding-block: 0.25rem;
+}
+
+li[data-highlight='true'] {
+  outline: 2px solid Highlight;
+}
+
+button {
+  margin-inline-start: 0.75rem;
+}

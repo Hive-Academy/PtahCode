@@ -185,7 +185,11 @@ export class StreamPresentationStore {
       records.mergedRootRevision = revision;
       records.mergedFinalized = finalized;
       records.mergedStreaming = streaming;
-      records.merged = mergeTranscriptMessages(finalized, streaming, tab.streamingState);
+      records.merged = mergeTranscriptMessages(
+        finalized,
+        streaming,
+        tab.streamingState,
+      );
       records.mergedIds = records.merged.map((message) => message.id);
     }
     const messages = records.merged;
@@ -215,9 +219,12 @@ export class StreamPresentationStore {
       previous.isStreaming !== isStreaming;
     if (!structuralChange) return;
 
-    const slots = ids.map((id) => records.slots.get(id) as StreamPresentationSlot);
+    const slots = ids.map(
+      (id) => records.slots.get(id) as StreamPresentationSlot,
+    );
     const orderKeys = new Map<string, number>();
-    for (const message of messages) orderKeys.set(message.id, transcriptOrderKey(message));
+    for (const message of messages)
+      orderKeys.set(message.id, transcriptOrderKey(message));
     const next: StreamPresentationStructure = {
       slots,
       messages,
@@ -279,6 +286,8 @@ export class StreamPresentationStore {
         id: tree.id,
         role: 'assistant',
         streamingState: tree,
+        // The default is now, which would add the duration to the end time.
+        ...(tree.startTime !== undefined && { timestamp: tree.startTime }),
         sessionId: sessionId ?? undefined,
         ...(pendingStats && {
           tokens: pendingStats.tokens,
@@ -300,8 +309,14 @@ function sameRefs<T>(a: readonly T[], b: readonly T[]): boolean {
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
-function sameIds(slots: readonly StreamPresentationSlot[], ids: readonly string[]): boolean {
-  return slots.length === ids.length && slots.every((slot, index) => slot.id === ids[index]);
+function sameIds(
+  slots: readonly StreamPresentationSlot[],
+  ids: readonly string[],
+): boolean {
+  return (
+    slots.length === ids.length &&
+    slots.every((slot, index) => slot.id === ids[index])
+  );
 }
 
 function sameMessage(

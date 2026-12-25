@@ -15,7 +15,10 @@ import {
   AgentMonitorStore,
   PermissionHandlerService,
 } from '@ptah-extension/chat-streaming';
-import { needsFullApprovalText } from '@ptah-extension/chat-ui';
+import {
+  needsFullApprovalCard,
+  needsFullApprovalText,
+} from '@ptah-extension/chat-ui';
 import {
   LoaderCircle,
   LucideAngularModule,
@@ -198,9 +201,16 @@ export class InspectorRequestPanelComponent {
   );
 
   /** This panel does not keep line breaks or show hidden characters, so it offers Deny only. */
-  protected readonly fullCardOnly = computed(() =>
-    needsFullApprovalText(this.request().toolName),
-  );
+  protected readonly fullCardOnly = computed(() => {
+    const request = this.request();
+    if (needsFullApprovalText(request.toolName)) return true;
+    if (request.source !== 'session') return false;
+    // The inspector row is only a preview; classify the real, current inputs.
+    const permission = this.permissionHandler
+      .permissionRequests()
+      .find((candidate) => candidate.id === request.requestId);
+    return !!permission && needsFullApprovalCard(permission);
+  });
 
   protected respond(decision: Decision): void {
     if (this.sending() || this.closedElsewhere()) return;

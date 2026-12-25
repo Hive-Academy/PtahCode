@@ -32,6 +32,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   CREDENTIAL_FAILURE_REASONS,
+  UNSLOTH_PROVIDER_ENTRY,
   closestLiveModel,
   getAnthropicProvider,
   getPtahCliLaneProvider,
@@ -86,6 +87,29 @@ export function credentialFingerprint(apiKey: string | null): string {
     .update(`ptah-model-list:${apiKey}`)
     .digest('hex')
     .slice(0, 16);
+}
+
+/** A provider with a keyed model list whose default server is this computer. */
+function isLocalServer(provider: AnthropicProvider): boolean {
+  return (
+    !!provider.modelsEndpoint &&
+    provider.baseUrl.startsWith('http://127.0.0.1:')
+  );
+}
+
+function isLoopbackAddress(address: string): boolean {
+  try {
+    const { protocol, hostname, username, password } = new URL(address);
+    return (
+      /^https?:$/.test(protocol) &&
+      ['127.0.0.1', 'localhost', '[::1]'].includes(hostname) &&
+      !username &&
+      !password
+    );
+  } catch {
+    // degradation-audit: reported - the caller refuses the list with a typed reason.
+    return false;
+  }
 }
 
 /**
@@ -177,9 +201,7 @@ function isModelCapability(value: unknown): value is ModelCapability {
  * These catalogues hide models for reasons other than availability, so a
  * preference missing from them is not evidence that the model is retired.
  */
-const FILTERED_TIER_CATALOG_PROVIDERS = new Set([
-  'openai-codex',
-]);
+const FILTERED_TIER_CATALOG_PROVIDERS = new Set(['openai-codex']);
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -570,11 +592,14 @@ export class ProviderModelsService {
     connectionId: string,
     providerId: string,
   ): Promise<ProviderModelList> {
-    if (connectionId !== 'gemini-api') return this.fetchSharedCatalog(providerId);
+    if (connectionId !== 'gemini-api')
+      return this.fetchSharedCatalog(providerId);
     const key = await this.nativeKeys?.status(connectionId);
     if (key?.status !== 'saved') {
       return {
-        models: [], totalCount: 0, source: 'unavailable',
+        models: [],
+        totalCount: 0,
+        source: 'unavailable',
         failureReason: key?.status === 'missing' ? 'no-key' : 'no-live-source',
       };
     }
@@ -586,9 +611,10 @@ export class ProviderModelsService {
     if (list.failureReason !== 'not-signed-in') return list;
 
     // Sign-in belongs to the CLI. Only reuse credential-free catalogue rows.
-    const saved = generation === this.generationOf(providerId)
-      ? this.readPersistedCatalog(providerId)
-      : null;
+    const saved =
+      generation === this.generationOf(providerId)
+        ? this.readPersistedCatalog(providerId)
+        : null;
     if (saved?.credential === '') {
       this.recordContextWindows(saved.models, providerId);
       return {
@@ -600,7 +626,10 @@ export class ProviderModelsService {
       };
     }
     return {
-      models: [], totalCount: 0, source: 'unavailable', failureReason: 'no-live-source',
+      models: [],
+      totalCount: 0,
+      source: 'unavailable',
+      failureReason: 'no-live-source',
     };
   }
 
@@ -643,12 +672,28 @@ export class ProviderModelsService {
       ...extra,
     });
 
+    // Pi's source is mutable independently of its provider ID. A list cached
+    // by provider ID could expose models from a previously selected source.
+    if (providerId === 'ptah-pi' && fetcher) {
+      try {
+        const models = await fetcher();
+        return models.length
+          ? shape(models, 'live')
+          : shape([], 'unavailable', { failureReason: 'no-live-source' });
+      } catch (error) {
+        return shape([], 'unavailable', {
+          failureReason: classifyModelListFailure(error),
+        });
+      }
+    }
     const credential = this.catalogCredentialFor(providerId, apiKey);
     // A clearCache() during any await below makes this request stale: it
     // then writes nothing (memory, context windows, marker, saved catalog).
     const generation = this.generationOf(providerId);
+    // So does a new address of a server on this computer.
     const isCurrent = (): boolean =>
-      this.generationOf(providerId) === generation;
+      this.generationOf(providerId) === generation &&
+      this.catalogCredentialFor(providerId, apiKey) === credential;
 
     const signedIn = this.fetcherSignIn.get(fetcherId);
     const revisionAtStart = this.cacheRevision;
@@ -683,6 +728,10 @@ export class ProviderModelsService {
       (cached.credential ?? '') === credential &&
       Date.now() - cached.timestamp < this.CACHE_TTL_MS
     ) {
+      // The address can be back at the server of this list. A credential
+      // failure (`null`) still hides the list from the synchronous reads.
+      if (isCurrent() && this.catalogCredential.get(providerId) !== null)
+        this.catalogCredential.set(providerId, credential);
       return shape(cached.models, 'live');
     }
 
@@ -698,7 +747,9 @@ export class ProviderModelsService {
             '[ProviderModelsService] Not caching a model list requested before its credential changed',
             { providerId },
           );
-          return shape(models, 'live');
+          return this.catalogCredentialFor(providerId, apiKey) === credential
+            ? shape(models, 'live')
+            : shape([], 'unavailable', { failureReason: 'no-live-source' });
         }
         this.modelCache.set(providerId, {
           models,
@@ -785,7 +836,30 @@ export class ProviderModelsService {
       !this.dynamicFetchers.has(providerId) &&
       !isOpenCodeProviderId(providerId) &&
       !!getPtahCliLaneProvider(providerId)?.modelsEndpoint;
-    return usesApiKey ? credentialFingerprint(apiKey) : '';
+    return usesApiKey
+      ? credentialFingerprint(apiKey) + this.movedAddressTag(providerId)
+      : '';
+  }
+
+  /**
+   * Marks lists of a server on this computer that uses another address than
+   * the default: a list of one server never answers for another one.
+   */
+  private movedAddressTag(providerId: string): string {
+    const provider = getPtahCliLaneProvider(providerId);
+    const base = provider && this.movedLocalBase(provider);
+    return base
+      ? '@' + createHash('sha256').update(base).digest('hex').slice(0, 16)
+      : '';
+  }
+
+  /** The saved address of a provider on this computer, if not the default. */
+  private movedLocalBase(provider: AnthropicProvider): string | undefined {
+    if (provider.id !== UNSLOTH_PROVIDER_ENTRY.id) return undefined;
+    const saved = this.config.get<unknown>(`provider.${provider.id}.baseUrl`);
+    if (typeof saved !== 'string' || !saved.trim()) return undefined;
+    const base = saved.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+    return base === provider.baseUrl ? undefined : base;
   }
 
   /** The invalidation generation a request captures (see {@link clearCache}). */
@@ -841,9 +915,28 @@ export class ProviderModelsService {
     }
     if (provider?.modelsEndpoint) {
       if (!apiKey) throw new ModelListError('no-key');
-      return this.fetchDynamicModels(provider, provider.modelsEndpoint, apiKey);
+      return this.fetchDynamicModels(
+        provider,
+        this.modelsEndpointFor(provider, provider.modelsEndpoint),
+        apiKey,
+      );
     }
     throw new ModelListError('no-live-source');
+  }
+
+  /**
+   * A server on this computer can use another port. Its models come from the
+   * address that chats use (`provider.<id>.baseUrl`), and so does its key.
+   * A list request never takes the key to another computer.
+   */
+  private modelsEndpointFor(
+    provider: AnthropicProvider,
+    endpoint: string,
+  ): string {
+    const base = this.movedLocalBase(provider);
+    if (!base) return endpoint;
+    if (!isLoopbackAddress(base)) throw new ModelListError('no-live-source');
+    return base + endpoint.slice(provider.baseUrl.length);
   }
 
   /**
@@ -904,6 +997,8 @@ export class ProviderModelsService {
       const { data } = await axios.get<unknown>(url, {
         headers,
         timeout: 10_000,
+        // The key of a server on this computer stays on this computer.
+        ...(isLocalServer(provider) ? { maxRedirects: 0, proxy: false } : {}),
       });
       const envelope =
         data && typeof data === 'object'
@@ -1106,16 +1201,15 @@ export class ProviderModelsService {
     const wanted = scope
       ? this.catalogCredentialFor(providerId, scope.apiKey)
       : active;
+    const tag = this.movedAddressTag(providerId).slice(1);
+    const answers = (credential = ''): boolean =>
+      (wanted === undefined || credential === wanted) &&
+      (credential.split('@')[1] ?? '') === tag;
     const cached = this.modelCache.get(providerId);
-    if (
-      cached &&
-      cached.models.length > 0 &&
-      (wanted === undefined || (cached.credential ?? '') === wanted)
-    )
+    if (cached && cached.models.length > 0 && answers(cached.credential))
       return cached.models;
     const saved = this.readPersistedCatalog(providerId);
-    if (!saved || (wanted !== undefined && saved.credential !== wanted))
-      return null;
+    if (!saved || !answers(saved.credential)) return null;
     this.recordContextWindows(saved.models, providerId);
     return saved.models;
   }
@@ -1549,9 +1643,7 @@ export class ProviderModelsService {
       delete this.tierEnv[envKey as keyof AuthEnv];
     }
 
-    this.logger.debug(
-      '[ProviderModelsService] Cleared all active tier values',
-    );
+    this.logger.debug('[ProviderModelsService] Cleared all active tier values');
   }
 
   /**

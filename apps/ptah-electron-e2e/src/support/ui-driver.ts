@@ -719,13 +719,27 @@ export class UiDriver {
       .getByRole('tab', { name });
   }
 
-  /** The canvas section of one changed file, found by its header path. */
-  public reviewFileSection(filePath: string): Locator {
-    return this.page.locator('ptah-file-diff-section').filter({
+  /**
+   * The canvas section of one changed file, found by its header path. A file
+   * that is staged and also changed in the working tree has two sections with
+   * the same path: pass `side` to pick the one with that side badge.
+   */
+  public reviewFileSection(
+    filePath: string,
+    side?: 'Working tree' | 'Staged',
+  ): Locator {
+    const sections = this.page.locator('ptah-file-diff-section').filter({
       has: this.page.locator('[data-testid="file-section-path"]', {
         hasText: filePath,
       }),
     });
+    return side === undefined
+      ? sections
+      : sections.filter({
+          has: this.page.locator('[data-testid="file-section-side"]', {
+            hasText: side,
+          }),
+        });
   }
 
   /**

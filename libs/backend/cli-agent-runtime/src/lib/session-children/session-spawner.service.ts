@@ -28,8 +28,42 @@ import {
 import {
   SESSION_CHILD_START_LIMIT,
   SessionChildStartStore,
+  piChildStartReceipt,
 } from './session-child-start.store';
+import { ChildLevelFollower } from './session-child-level-follow';
 import { waitForChildStart } from './session-start-stop-wait';
+import {
+  piInstruction,
+  type PiLaneCall,
+  type PiInstruction,
+} from '../cli-agents/cli-lane-policy-resolver';
+
+interface PiChildRoute {
+  readonly permission: PermissionLevel;
+  readonly target: string;
+  readonly childConsent?: string;
+  readonly network: 'allow' | 'deny';
+  readonly model?: string;
+}
+
+/** Implemented by a host that can revalidate at the provider or queue commit. */
+interface PiChildHost extends IChildChatSessionHost {
+  prepareChild?(input: {
+    workspaceRoot: string;
+    worktreePath: string;
+    permissionLevel: PermissionLevel;
+    model?: string;
+  }): Promise<PiChildRoute>;
+  piChildRoute?(
+    owner: string,
+    childId?: string,
+    model?: string,
+  ): PiChildRoute | undefined;
+  startApprovedChild?(
+    input: Parameters<IChildChatSessionHost['startChildSession']>[0],
+    check: (route?: PiChildRoute) => void,
+  ): Promise<ChildChatSessionStartOutcome>;
+}
 import type { ProviderAccountPortRefusal } from '@ptah-extension/auth-providers-tokens';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { taskCarrierError } from '@ptah-extension/task-specs';
@@ -58,6 +92,13 @@ import {
   type SessionTurnStateRegistry,
   type UnattendedSessionPolicy,
   type UnattendedSessionPolicyRegistry,
+  CHILD_LIMIT_RECORD_VERSION,
+  levelOfChildLimit,
+  narrowerChildLevel,
+  readChildLimit,
+  type ChildLimitRead,
+  type SessionChildLimit,
+  type SessionMetadataStore,
 } from '@ptah-extension/agent-sdk';
 import {
   MEMORY_CONTRACT_TOKENS,
@@ -101,7 +142,7 @@ import {
   resolveWorktreePath,
   type Logger,
 } from '@ptah-extension/vscode-core';
-import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
+import { CLI_AGENT_RUNTIME_TOKENS, PI_CHILD_ERRORS } from '../di/tokens';
 import type { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
 import { AgentSpawnEnvironment } from '../cli-agents/agent-spawn-environment.service';
 import { LaneCompletionNotifier } from '../cli-agents/lane-completion-notifier.service';
@@ -201,6 +242,9 @@ import type {
 } from './session-spawner.port';
 
 const LOG_PREFIX = '[SessionSpawner]';
+/** Tries and delay to save the limit while the session record is created. */
+const CHILD_LIMIT_WRITE_ATTEMPTS = 3;
+const CHILD_LIMIT_WRITE_RETRY_MS = 250;
 
 /** How long an ended child session may take to re-register before it is ended. */
 export const SESSION_CHILD_GRACE_MS = 30_000;
@@ -249,9 +293,14 @@ const LANE_STOP_WAIT_MS = 10_000;
 /** Per-child state that is not part of the serialisable record. */
 interface ChildRuntime {
   readonly worktree: ChildWorktree;
-  readonly policy: UnattendedSessionPolicy;
+  policy: UnattendedSessionPolicy;
   readonly settings: SessionChildSettings;
-  readonly permissionLevel?: PermissionLevel;
+  /** The level of the start, then the level the child follows its parent to. */
+  permissionLevel?: PermissionLevel;
+  /** The level the user set in the tab of a predecessor. It wins over the parent. */
+  readonly userLevel?: PermissionLevel;
+  /** The record of the predecessor was unusable: never follow to a wider level. */
+  readonly narrowOnly?: boolean;
   readonly model?: string;
   readonly effort?: SessionChildStartRequest['effort'];
   releasePolicy?: () => void;
@@ -301,6 +350,12 @@ interface ChildRuntime {
   /** Set while the spawner itself ends the child; events are then ignored. */
   stopping: boolean;
   pendingRequestId?: string;
+}
+
+interface SuccessorLevel {
+  readonly level: PermissionLevel;
+  readonly userLevel?: PermissionLevel;
+  readonly narrowOnly?: boolean;
 }
 
 interface ChildHandoffOwner {
@@ -374,7 +429,10 @@ function markEnvelopeStale(
   // a literal `$` (for example from a propagated interrupt error message),
   // and `String.replace` expands `$&`/`$'`/`` $` `` in a string replacement.
   const insertStaleNote = (text: string): string =>
-    text.replace(/(<agent-lane-completed[^>]*>\n)/, (_match, open: string) => `${open}${staleLines}`);
+    text.replace(
+      /(<agent-lane-completed[^>]*>\n)/,
+      (_match, open: string) => `${open}${staleLines}`,
+    );
   return {
     ...envelope,
     text: insertStaleNote(envelope.text),
@@ -450,6 +508,8 @@ interface StartEligibilityPass {
 @injectable()
 export class SessionSpawnerService implements ISessionSpawner {
   private readonly runtimes = new Map<string, ChildRuntime>();
+  /** SDK ids of limited children whose limit could not be saved. */
+  private readonly unsavedLimitIds = new Set<string>();
   /** `SettledTurn.delivery` promises that have not settled yet. */
   private readonly pendingDeliveries = new WeakSet<Promise<void>>();
   private readonly retiring = new Set<string>();
@@ -488,6 +548,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (this.admissions.get(childSessionId)?.returnedQueued)
       this.queuedStartListeners.set(childSessionId, listener);
   }
+  private readonly levelFollower: ChildLevelFollower;
   private readonly memoryAdmission: SessionMemoryAdmission;
   private readonly slotAdmission: SessionSlotAdmission;
   private disposed = false;
@@ -576,6 +637,15 @@ export class SessionSpawnerService implements ISessionSpawner {
     private readonly memoryProbe: (() => number) | null = null,
     @inject(PLATFORM_TOKENS.PLATFORM_INFO, { isOptional: true })
     platformInfo: Pick<IPlatformInfo, 'globalStoragePath'> | null = null,
+    /**
+     * Keeps the limit of each child across an app restart. Absent: the
+     * limit lives in memory only, as before.
+     */
+    @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { isOptional: true })
+    private readonly metadataStore: Pick<
+      SessionMetadataStore,
+      'get' | 'setChildLimit' | 'setChildUserLevel' | 'narrowChildLevel'
+    > | null = null,
   ) {
     const admissionSettings = () => readSessionChildSettings(this.workspace);
     this.memoryAdmission = new SessionMemoryAdmission(
@@ -596,7 +666,31 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       this.restoreStartupHistory();
     }
+    this.levelFollower = new ChildLevelFollower({
+      registry: this.registry,
+      runtimes: this.runtimes,
+      policies: this.policies,
+      store: this.metadataStore,
+      adapter: this.adapter,
+      ownerIds: (id) => this.ownerIds(id),
+      activeIdOf: (child) => this.activeIdOf(child),
+      reportsTurnLevel: (id) => !this.lifecycle.find(id),
+      liveLevelOf: (id) => this.callerPermissionLevel(id),
+      isLimitUnsaved: (child) =>
+        !!child.sdkSessionId && this.unsavedLimitIds.has(child.sdkSessionId),
+      endChild: (child, reason) => this.endChildAboveParent(child, reason),
+      log: (message) => this.log(message),
+    });
+    // Every runtime reads the current level of a parent through the registry.
+    this.policies.setParentLevelResolver((id) =>
+      this.levelFollower.parentLevelOf(id),
+    );
+    // Every runtime announces a live level change; live children follow it.
+    this.policies.setLevelChangeListener((id, level, source) =>
+      this.levelFollower.onLevelChange(id, level, source),
+    );
     this.disposers.push(
+      () => this.policies.setLevelChangeListener(undefined),
       this.registry.onSlotReleased(() => this.slotAdmission.wake()),
       this.registry.onRemoved((id) => this.removeStartup(id)),
       adapterEvents.onTurnEnded((event) => this.onTurnEnded(event)),
@@ -621,9 +715,26 @@ export class SessionSpawnerService implements ISessionSpawner {
   async start(
     request: SessionChildStartRequest,
   ): Promise<SessionChildStartResult> {
+    AgentSpawnEnvironment.rejectPiAuthorityFields(request);
+    const pi = AgentSpawnEnvironment.piCall;
+    if (pi) {
+      const card = piInstruction(pi, 'start');
+      if (
+        request.callerSessionId !== pi.ownerId ||
+        request.task?.trim() !== card.instruction ||
+        card.targetId ||
+        !this.piChildHost()?.prepareChild ||
+        !this.piChildHost()?.startApprovedChild
+      )
+        throw new Error('Cannot launch the approved Pi child session');
+      AgentSpawnEnvironment.consumePiInstruction(pi);
+    }
     const guard = this.guardStart(request);
     if (!guard.ok) return guard;
-    if ('child' in guard) return this.joinPendingStart(guard);
+    if ('child' in guard) {
+      if (pi) throw new Error('Pi start resolved to an existing child');
+      return this.joinPendingStart(guard);
+    }
     return this.provisionAndStart(request, guard);
   }
 
@@ -639,6 +750,28 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (claimed === undefined) return;
     this.attachClaimByReservation.delete(reservation);
     this.attachClaims.delete(claimed);
+  }
+
+  /** True when the id belongs to a recorded child session (live or ended). */
+  isChildSession(callerSessionId: string | undefined): boolean {
+    const id = callerSessionId?.trim();
+    if (!id) return false;
+    const sdkId = this.sdkIdOf(id);
+    const tabId = this.lifecycle.find(id)?.tabId;
+    if (
+      this.registry.isChild(id) ||
+      this.registry.isChild(sdkId) ||
+      this.registry.isChild(tabId)
+    ) {
+      return true;
+    }
+    // After an app restart the registry is empty. A resumed limited child
+    // still has its stored policy under its tab id, so it counts as a child
+    // whichever of its ids the caller passes.
+    return [id, sdkId, tabId].some(
+      (key) =>
+        key !== undefined && this.policies.get(key)?.limitedByChild === true,
+    );
   }
 
   canStart(callerSessionId: string | undefined): SessionChildEligibility {
@@ -715,7 +848,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
     }
     const callerSdkId = this.sdkIdOf(caller);
-    if (this.registry.isChild(caller) || this.registry.isChild(callerSdkId)) {
+    if (this.isChildSession(caller)) {
       return {
         ok: false,
         code: 'depth-exceeded',
@@ -818,7 +951,11 @@ export class SessionSpawnerService implements ISessionSpawner {
 
     // The path the provisioner will create: the same deterministic function,
     // so task folder and deliverables are checked before any git work.
-    const plannedPath = resolveWorktreePath(root, branch);
+    const pi = AgentSpawnEnvironment.piCall;
+    const plannedPath = pi
+      ? await plannedPiFolder(root, branch)
+      : resolveWorktreePath(root, branch);
+    if (pi) this.checkPiStart(pi, guard.caller, plannedPath, task);
     if (request.attachToSessionId && !request.taskId) {
       return this.refuseStart(
         'invalid-arguments',
@@ -846,6 +983,7 @@ export class SessionSpawnerService implements ISessionSpawner {
           root,
         );
       if (!existing || existing === reuse) return undefined;
+      if (pi) throw new Error('Pi start resolved to an existing child');
       const joined: Extract<SessionChildStartResult, { ok: true }> = {
         ok: true,
         child: this.snapshotOf(existing),
@@ -936,6 +1074,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         'The host startup history is full. Resolve pending reconciliation before starting another child.',
       );
 
+    if (pi) this.checkPiStart(pi, guard.caller, plannedPath, task);
     const record =
       reuse ??
       this.registry.addPending(
@@ -961,6 +1100,15 @@ export class SessionSpawnerService implements ISessionSpawner {
       publishQueued = resolve;
     });
     const queue = async (reason: 'slot' | 'memory', detail: string) => {
+      if (pi) {
+        try {
+          this.checkPiStart(pi, guard.caller, plannedPath, task);
+        } catch (error) {
+          // degradation-audit: reported — cancelAdmission saves the refusal reason for runAcceptedStart to surface.
+          this.cancelAdmission(admission, errorMessage(error));
+          return;
+        }
+      }
       const saved = this.setStartup(record, { kind: 'queued', reason, detail });
       const child = this.snapshotOf(record);
       if (await saved) {
@@ -1244,6 +1392,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       childSessionId: childTabId,
       parentSessionId: guard.caller,
       ...(parentSdkSessionId ? { parentSdkSessionId } : {}),
+      ...(AgentSpawnEnvironment.piCall?.card && {
+        piInstruction: piChildStartReceipt(AgentSpawnEnvironment.piCall.card),
+      }),
       label: request.label?.trim() || start.branch,
       ...(request.taskId ? { taskId: request.taskId } : {}),
       branch: start.branch,
@@ -1279,6 +1430,15 @@ export class SessionSpawnerService implements ISessionSpawner {
     },
     admission: StartAdmission,
   ): Promise<SessionChildStartResult> {
+    // A limited child needs a saved limit, or a restart would give it the
+    // user's mode. Without a store the start is refused before any worktree
+    // or session exists. A yolo child has no limit to save.
+    if (!this.metadataStore && guard.permissionLevel !== 'yolo') {
+      return this.refuseStart(
+        'session-start-failed',
+        'this host cannot save the limit of a limited child session',
+      );
+    }
     // After the cheap argument checks, still before any git work: a refused
     // model leaves no worktree, branch or registry record behind.
     const resolution = await resolveChildSettings(
@@ -1301,6 +1461,27 @@ export class SessionSpawnerService implements ISessionSpawner {
       settingReason,
     } = resolution;
 
+    const pi = AgentSpawnEnvironment.piCall;
+    let checkPi: (() => void) | undefined;
+    if (pi) {
+      const folder = await plannedPiFolder(root, branch);
+      const route = await this.preparePiStart(
+        guard.caller,
+        root,
+        folder,
+        resolvedModel,
+      );
+      checkPi = () =>
+        this.checkPiStart(
+          pi,
+          guard.caller,
+          folder,
+          task,
+          route,
+          resolvedEffort,
+        );
+      checkPi();
+    }
     const beforeProvision = admission.cancelled;
     if (beforeProvision)
       return this.refuseStart('session-start-failed', beforeProvision);
@@ -1427,6 +1608,7 @@ export class SessionSpawnerService implements ISessionSpawner {
             });
           },
           childTabId,
+          ...(checkPi ? [checkPi] : []),
         );
       } finally {
         clearDeadline();
@@ -1478,12 +1660,23 @@ export class SessionSpawnerService implements ISessionSpawner {
 
     const parentSdkSessionId = this.sdkIdOf(guard.caller);
     const label = request.label?.trim() || branch;
+    let receipt: SessionChildRecord['piInstruction'];
+    try {
+      if (pi?.card) receipt = piChildStartReceipt(pi.card);
+    } catch {
+      return this.failAfterCheckout(
+        worktree,
+        'The approved child receipt is invalid.',
+      );
+    }
+    const effectiveModel = receipt?.model ?? resolvedModel;
     const record: SessionChildRecord = {
+      ...(receipt && { piInstruction: receipt }),
       childSessionId: childTabId,
       parentSessionId: guard.caller,
       ...(parentSdkSessionId ? { parentSdkSessionId } : {}),
       label,
-      ...(resolvedModel ? { model: resolvedModel } : {}),
+      ...(effectiveModel ? { model: effectiveModel } : {}),
       ...(resolvedEffort ? { effort: resolvedEffort } : {}),
       modelSource,
       effortSource,
@@ -1520,6 +1713,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktree.worktreePath,
         guard.caller,
         branch,
+        guard.permissionLevel,
       ),
       settings: guard.settings,
       permissionLevel: guard.permissionLevel,
@@ -1538,10 +1732,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         return await this.failStart(childTabId, runtime, admission.cancelled);
       this.registry.add(record, guard.reservation);
       this.runtimes.set(childTabId, runtime);
-      runtime.releasePolicy = this.policies.register(
-        childTabId,
-        runtime.policy,
-      );
+      runtime.releasePolicy = this.registerPolicy(childTabId, runtime);
       await this.retainMcpRoot(childTabId, runtime, worktree.worktreePath);
       const beforeHostStart =
         admission.cancelled ??
@@ -1564,32 +1755,40 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktreePath: worktree.worktreePath,
         bashAllowlist: guard.settings.bashAllowlist,
         denyWindowMs: guard.settings.permissionDenyWindowMs,
+        ...(guard.permissionLevel
+          ? { permissionLevel: guard.permissionLevel }
+          : {}),
         ...(paths.taskFolder ? { taskFolder: paths.taskFolder } : {}),
         deliverables: paths.deliverables,
       });
       const stored = this.registry.get(childTabId) ?? record;
       admission.providerInvoked = true;
-      const outcome = await this.startOnHost(guard.host, {
-        tabId: childTabId,
-        workspaceRoot: root,
-        worktreePath: worktree.worktreePath,
-        prompt: composeSessionChildPrompt(
-          contract,
-          [...(!request.phase ? skillPrompts : []), task]
-            .filter(Boolean)
-            .join('\n\n'),
-        ),
-        descriptor: this.descriptorOf(stored),
-        sessionName: label,
-        ...(guard.permissionLevel
-          ? { permissionLevel: guard.permissionLevel }
-          : {}),
-        ...(resolvedModel ? { model: resolvedModel } : {}),
-        ...(resolvedEffort ? { effort: resolvedEffort } : {}),
-        ...(request.phase
-          ? { phase: { ...request.phase, skills: resolvedSkills } }
-          : {}),
-      });
+      const outcome = await this.startOnHost(
+        guard.host,
+        {
+          tabId: childTabId,
+          workspaceRoot: root,
+          // The approval names the real path.
+          worktreePath: pi ? canonicalWorktreePath : worktree.worktreePath,
+          prompt: composeSessionChildPrompt(
+            contract,
+            [...(!request.phase ? skillPrompts : []), task]
+              .filter(Boolean)
+              .join('\n\n'),
+          ),
+          descriptor: this.descriptorOf(stored),
+          sessionName: label,
+          ...(guard.permissionLevel
+            ? { permissionLevel: guard.permissionLevel }
+            : {}),
+          ...(resolvedModel ? { model: resolvedModel } : {}),
+          ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+          ...(request.phase
+            ? { phase: { ...request.phase, skills: resolvedSkills } }
+            : {}),
+        },
+        pi,
+      );
       const afterHostStart = admission.cancelled;
       if (
         afterHostStart &&
@@ -1610,6 +1809,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         this.registry.update(childTabId, { toolProfileApplied: true });
       }
 
+      this.levelFollower.reconcile(childTabId, 'new');
       this.armRuntimeCap(runtime, childTabId);
       this.armFirstTurnWatchdog(runtime, childTabId);
       if (worktree.childStartId) {
@@ -1661,6 +1861,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   private async startOnHost(
     host: IChildChatSessionHost,
     input: Parameters<IChildChatSessionHost['startChildSession']>[0],
+    pi?: PiLaneCall,
   ): Promise<
     ChildChatSessionStartOutcome & {
       readonly accountRefusal?: ProviderAccountPortRefusal;
@@ -1669,6 +1870,36 @@ export class SessionSpawnerService implements ISessionSpawner {
     try {
       const runtime = this.runtimes.get(input.tabId);
       if (runtime) runtime.firstInput ??= input;
+      const row = this.registry.get(input.tabId);
+      if (!pi && row && 'piInstruction' in row)
+        throw new Error('Pi child restart requires approval');
+      if (pi) {
+        const guardedHost: PiChildHost = host;
+        if (!row || !guardedHost.startApprovedChild)
+          throw new Error('Pi child launch unavailable');
+        const check = (route?: PiChildRoute) => {
+          const live = this.registry.get(input.tabId);
+          if (
+            !live ||
+            live.terminalStatus ||
+            live.task !== row.task ||
+            live.worktreePath !== input.worktreePath ||
+            input.permissionLevel !== pi.card?.effectiveMode ||
+            live.parentSessionId !== row.parentSessionId
+          )
+            throw new Error('Pi child launch policy changed');
+          this.checkPiStart(
+            pi,
+            SessionId.from(row.parentSessionId),
+            input.worktreePath,
+            row.task,
+            route,
+            input.effort,
+          );
+        };
+        check();
+        return await guardedHost.startApprovedChild(input, check);
+      }
       return await host.startChildSession(input);
     } catch (error: unknown) {
       // degradation-audit: reported - a throwing host is the same outcome as
@@ -1784,9 +2015,324 @@ export class SessionSpawnerService implements ISessionSpawner {
    * send / status / read / stop
    * ---------------------------------------------------------------------- */
 
+  private piControlCard(
+    action: 'stop' | 'close',
+    query: SessionChildCloseQuery,
+  ): PiInstruction {
+    const caller = SessionId.safeParse(query.callerSessionId);
+    const mode = caller && this.callerPermissionLevel(caller);
+    const owned = this.resolveOwned(
+      query.callerSessionId,
+      query.childSessionId,
+      false,
+    );
+    const child =
+      this.ownedPending(query.callerSessionId, query.childSessionId) ??
+      (owned.ok ? owned.child : undefined);
+    if (!mode || !child) throw new Error('Pi child control unavailable');
+    return {
+      action,
+      target: 'child session',
+      targetId: child.childSessionId,
+      childGeneration: this.registry.childGeneration(child.childSessionId),
+      folder: child.worktreePath,
+      instruction:
+        action === 'stop'
+          ? 'Stop this child session'
+          : 'Close this child session',
+      effectiveMode: mode,
+      network: false,
+      separateLaneSpending: false,
+    };
+  }
+
+  private checkPiControl(
+    action: 'stop' | 'close',
+    query: SessionChildCloseQuery,
+  ) {
+    const pi = AgentSpawnEnvironment.piCall;
+    if (!pi) return;
+    const card = piInstruction(pi, action);
+    const live = this.piControlCard(action, query);
+    if (
+      query.callerSessionId !== pi.ownerId ||
+      card.childGeneration !== live.childGeneration ||
+      card.targetId !== live.targetId ||
+      card.folder !== live.folder ||
+      card.effectiveMode !== live.effectiveMode ||
+      live.effectiveMode !== pi.chatMode ||
+      ('followHandoff' in query && query.followHandoff)
+    )
+      throw new Error('Pi child control changed after approval');
+    AgentSpawnEnvironment.consumePiInstruction(pi);
+  }
+
+  /** Resolve the same host route used by start and send before Gate prompts. */
+  async previewPiChild(
+    request:
+      | SessionChildStartRequest
+      | SessionChildSendRequest
+      | (SessionChildCloseQuery & { action: 'stop' | 'close' }),
+  ): Promise<PiInstruction> {
+    if ('action' in request) return this.piControlCard(request.action, request);
+    const host = this.piChildHost();
+    if (!host?.piChildRoute) {
+      if (!('childSessionId' in request))
+        throw this.piStartFailure('route-unavailable');
+      throw new Error('Pi child route unavailable');
+    }
+    if ('childSessionId' in request) {
+      this.requirePiIdleSend(request.mode);
+      const owned = this.resolveOwned(
+        request.callerSessionId,
+        request.childSessionId,
+        false,
+      );
+      if (!owned.ok || owned.child.terminalStatus || !this.adapter)
+        throw new Error('Pi child delivery unavailable');
+      const id = this.activeIdOf(owned.child);
+      const route =
+        id && host.piChildRoute(owned.caller, id, owned.child.model);
+      const mode = id && this.callerPermissionLevel(id);
+      if (
+        !id ||
+        !route?.target ||
+        !['allow', 'deny'].includes(route.network) ||
+        !mode ||
+        route.permission !== mode
+      )
+        throw new Error(
+          'Pi child provider, network or permission cannot be confirmed',
+        );
+      this.checkRecordedChildPolicy(
+        owned.child,
+        route,
+        mode,
+        await this.levelFollower.allowedLevelOf(owned.child.childSessionId),
+      );
+      return {
+        action: 'send',
+        childGeneration: this.registry.childGeneration(
+          owned.child.childSessionId,
+        ),
+        target: route.target,
+        targetId: id,
+        effectiveMode: mode,
+        ...(route.model && { options: { model: route.model } }),
+        folder: owned.child.worktreePath,
+        instruction: request.message,
+        network: route.network === 'allow',
+        separateLaneSpending: true,
+      };
+    }
+    const eligible = this.checkStartEligibility(request.callerSessionId);
+    if (!eligible.ok) throw this.piStartFailure(eligible.code);
+    const root = this.resolveRoot();
+    if (typeof root !== 'string') throw this.piStartFailure(root.refusal);
+    if (!host.startApprovedChild)
+      throw this.piStartFailure('approved-start-unavailable');
+    const branch = request.branch?.trim();
+    const task = request.task?.trim();
+    if (!task || !branch) throw this.piStartFailure('task-and-branch-required');
+    const resolution = await resolveChildSettings(
+      host,
+      this.lookupChildSettingRouter(),
+      request,
+      root,
+      eligible.caller,
+      task,
+      branch,
+      this.logger,
+    );
+    if (!resolution.ok) throw this.piStartFailure(resolution.code);
+    const folder = await plannedPiFolder(root, branch);
+    const route = await this.preparePiStart(
+      eligible.caller,
+      root,
+      folder,
+      resolution.model,
+    );
+    return {
+      action: 'start',
+      target: route.target,
+      effectiveMode: route.permission,
+      folder,
+      ...(route.childConsent && { childConsent: route.childConsent }),
+      options: {
+        model: route.model,
+        ...(resolution.effort && { effort: resolution.effort }),
+      },
+      instruction: task,
+      network: route.network === 'allow',
+      separateLaneSpending: true,
+    };
+  }
+
+  private piStartFailure(code: string): Error {
+    this.logger?.warn('[SessionSpawner] Pi child start refused', { code });
+    return new Error(`Pi child start unavailable (${code})`);
+  }
+
+  private async preparePiStart(
+    owner: SessionId,
+    workspaceRoot: string,
+    worktreePath: string,
+    model?: string,
+  ) {
+    const permissionLevel = this.callerPermissionLevel(owner);
+    const host = this.piChildHost();
+    if (!host?.prepareChild) throw this.piStartFailure('provider-unavailable');
+    if (!permissionLevel || permissionLevel === 'plan')
+      throw this.piStartFailure('permission-unavailable');
+    let route: PiChildRoute;
+    try {
+      route = await host.prepareChild({
+        workspaceRoot,
+        worktreePath,
+        permissionLevel,
+        model,
+      });
+    } catch (error) {
+      // Provider errors may include private paths, prompts or credentials.
+      const message = error instanceof Error ? error.message : '';
+      if (message === PI_CHILD_ERRORS.consentMismatch)
+        throw this.piStartFailure('pi-model-consent-mismatch');
+      if (message === PI_CHILD_ERRORS.consentMissing)
+        throw this.piStartFailure('pi-consent-unavailable');
+      throw this.piStartFailure('provider-preparation-failed');
+    }
+    if (
+      !route.target ||
+      !route.model ||
+      !['allow', 'deny'].includes(route.network) ||
+      route.permission !== permissionLevel ||
+      this.callerPermissionLevel(owner) !== permissionLevel
+    )
+      throw this.piStartFailure('launch-policy-unconfirmed');
+    return route;
+  }
+
+  private checkPiStart(
+    pi: PiLaneCall,
+    owner: SessionId,
+    folder: string,
+    task: string,
+    route?: PiChildRoute,
+    effort?: string,
+  ): void {
+    const card = piInstruction(pi, 'start');
+    if (
+      owner !== pi.ownerId ||
+      card.folder !== folder ||
+      card.instruction !== task ||
+      card.effectiveMode !== pi.chatMode ||
+      this.callerPermissionLevel(owner) !== card.effectiveMode ||
+      !card.options?.model ||
+      (route &&
+        (route.target !== card.target ||
+          route.childConsent !== card.childConsent ||
+          route.model !== card.options.model ||
+          route.permission !== card.effectiveMode ||
+          route.network !== (card.network ? 'allow' : 'deny') ||
+          effort !== card.options.effort))
+    )
+      throw new Error(
+        'Live child session differs from Pi instruction approval',
+      );
+  }
+
+  /**
+   * `allowed` is the level that the shared rule gives the child now. The child
+   * may be narrower, never wider. The network of a route can depend on the
+   * level, so the start value counts only at the start level; the approval
+   * card always shows the current one.
+   */
+  private checkRecordedChildPolicy(
+    child: SessionChildRecord,
+    route: PiChildRoute,
+    mode: PermissionLevel,
+    allowed: PermissionLevel,
+  ): void {
+    const recorded = child.piInstruction;
+    if (
+      recorded &&
+      (narrowerChildLevel(mode, allowed) !== mode ||
+        recorded.target !== route.target ||
+        recorded.folder !== child.worktreePath ||
+        (recorded.effectiveMode === mode &&
+          recorded.network !== (route.network === 'allow')) ||
+        recorded.model !== route.model)
+    ) {
+      throw new Error('Recorded Pi child policy differs from live policy');
+    }
+  }
+
+  private piChildHost(): PiChildHost | undefined {
+    return this.lookupHost() ?? undefined;
+  }
+
+  private requirePiIdleSend(mode: SessionChildSendRequest['mode']): void {
+    if (mode !== 'if-idle') {
+      throw new Error(
+        'Pi can send only to an idle child. Use if-idle and wait if the child is busy.',
+      );
+    }
+  }
+
+  private checkPiSession(
+    pi: PiLaneCall,
+    owner: SessionId,
+    action: 'send',
+    folder: string,
+    instruction: string,
+    allowedLevel: PermissionLevel,
+    model?: string,
+    targetId?: SessionId,
+  ) {
+    const card = piInstruction(pi, action);
+    const route = this.piChildHost()?.piChildRoute?.(owner, targetId, model);
+    if (
+      !route ||
+      !['allow', 'deny'].includes(route.network) ||
+      owner !== pi.ownerId ||
+      card.target !== route.target ||
+      route.permission !== card.effectiveMode ||
+      card.targetId !== targetId ||
+      card.folder !== folder ||
+      card.instruction !== instruction ||
+      card.network !== (route.network === 'allow') ||
+      card.options?.model !== route.model ||
+      (model !== undefined && model !== route.model) ||
+      this.callerPermissionLevel(targetId ?? owner) !== card.effectiveMode
+    )
+      throw new Error(
+        'Live child session differs from Pi instruction approval',
+      );
+    if (targetId) {
+      const child = this.registry
+        .childrenOf(this.ownerIds(owner))
+        .find((row) => this.activeIdOf(row) === targetId);
+      if (!child) throw new Error('Missing owned Pi child record');
+      this.checkRecordedChildPolicy(
+        child,
+        route,
+        card.effectiveMode,
+        allowedLevel,
+      );
+    }
+  }
+
   async send(
     request: SessionChildSendRequest,
   ): Promise<SessionChildSendResult> {
+    AgentSpawnEnvironment.rejectPiAuthorityFields(request);
+    const pi = AgentSpawnEnvironment.piCall;
+    if (pi) {
+      piInstruction(pi, 'send');
+      this.requirePiIdleSend(request.mode);
+      if (request.callerSessionId !== pi.ownerId)
+        throw new Error('Pi child owner changed');
+    }
     const owned = this.resolveOwned(
       request.callerSessionId,
       request.childSessionId,
@@ -1801,6 +2347,16 @@ export class SessionSpawnerService implements ISessionSpawner {
     const { child, caller } = owned;
     const runtime = this.runtimes.get(child.childSessionId);
     const target = this.activeIdOf(child);
+    if (
+      (child.sdkSessionId && this.unsavedLimitIds.has(child.sdkSessionId)) ||
+      (target && this.unsavedLimitIds.has(target))
+    ) {
+      return {
+        delivered: false,
+        reason: 'session-ended',
+        detail: `child ${child.childSessionId} was stopped because its limit was not saved; start a new child`,
+      };
+    }
     if (child.terminalStatus || runtime?.stopping || !target || !this.adapter) {
       return {
         delivered: false,
@@ -1812,6 +2368,49 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
     }
     const adapter = this.adapter;
+    if (pi) {
+      const message = request.message;
+      // A later change of the level is refused by the live level in `check`.
+      const allowedLevel = await this.levelFollower.allowedLevelOf(
+        child.childSessionId,
+      );
+      const check = () => {
+        const live = this.registry.get(child.childSessionId);
+        if (
+          !live ||
+          this.registry.childGeneration(live.childSessionId) !==
+            pi.card?.childGeneration ||
+          live.parentSessionId !== caller ||
+          live.terminalStatus ||
+          this.activeIdOf(live) !== target
+        )
+          throw new Error('Pi child delivery target changed');
+        this.checkPiSession(
+          pi,
+          caller,
+          'send',
+          live.worktreePath,
+          message,
+          allowedLevel,
+          live.model,
+          target,
+        );
+      };
+      check();
+      AgentSpawnEnvironment.consumePiInstruction(pi);
+      return this.runWithResumeProbe(child, runtime, () =>
+        this.sendApprovedChild(adapter, target, caller, child, message, check),
+      );
+    }
+    return this.runWithResumeProbe(child, runtime, () =>
+      this.deliverMessage(request, child, caller, target, adapter),
+    );
+  }
+
+  private beginResumeProbe(
+    child: SessionChildRecord,
+    runtime: ChildRuntime | undefined,
+  ): ResumeProbe | undefined {
     let probe = runtime?.resumeProbe;
     if (runtime && !runtime.stopping && child.paused) {
       probe = {
@@ -1824,21 +2423,25 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.resumeChild(child, runtime);
     }
     if (probe) probe.inflight += 1;
-    const result = await this.deliverMessage(
-      request,
-      child,
-      caller,
-      target,
-      adapter,
-    );
-    if (probe && runtime)
-      this.settleResumeProbe(
-        child.childSessionId,
-        runtime,
-        probe,
-        result.delivered,
-      );
-    return result;
+    return probe;
+  }
+
+  private async runWithResumeProbe(
+    child: SessionChildRecord,
+    runtime: ChildRuntime | undefined,
+    deliver: () => Promise<SessionChildSendResult>,
+  ): Promise<SessionChildSendResult> {
+    const probe = this.beginResumeProbe(child, runtime);
+    let delivered = false;
+    try {
+      const result = await deliver();
+      delivered = result.delivered;
+      return result;
+    } finally {
+      if (probe && runtime) {
+        this.settleResumeProbe(child.childSessionId, runtime, probe, delivered);
+      }
+    }
   }
 
   /** Keep the pause when no send that resumed the child was accepted. */
@@ -1869,6 +2472,35 @@ export class SessionSpawnerService implements ISessionSpawner {
       }
     }
     this.log(`${childSessionId} stays paused: the send was not accepted`);
+  }
+
+  private async sendApprovedChild(
+    adapter: IAgentAdapter,
+    target: SessionId,
+    caller: SessionId,
+    child: SessionChildRecord,
+    message: string,
+    check: () => void,
+  ): Promise<SessionChildSendResult> {
+    try {
+      check();
+      await adapter.sendMessageToSession(target, message, {
+        origin: {
+          kind: 'peer',
+          from: `ptah-session:${caller}`,
+          name: 'parent session',
+        },
+        admission: 'require-idle',
+        checkBeforeDispatch: check,
+        resolveContent: () => {
+          check();
+          return message;
+        },
+      });
+      return this.sent(child, 'if-idle', 'started-turn');
+    } catch (error: unknown) {
+      return sendFailure(error);
+    }
   }
 
   private async deliverMessage(
@@ -1928,6 +2560,9 @@ export class SessionSpawnerService implements ISessionSpawner {
   ):
     | { readonly ok: true; readonly children: readonly SessionChildSnapshot[] }
     | SessionChildLookupRefusal {
+    const pi = AgentSpawnEnvironment.piCall;
+    pi?.check();
+    if (pi && query.callerSessionId !== pi.ownerId) return unattributed();
     if (query.childSessionId !== undefined) {
       const pending = this.ownedPending(
         query.callerSessionId,
@@ -1960,6 +2595,9 @@ export class SessionSpawnerService implements ISessionSpawner {
     | { readonly ok: true; readonly result: SessionChildReadResult }
     | SessionChildLookupRefusal
   > {
+    const pi = AgentSpawnEnvironment.piCall;
+    pi?.check();
+    if (pi && query.callerSessionId !== pi.ownerId) return unattributed();
     const owned = this.resolveOwned(
       query.callerSessionId,
       query.childSessionId,
@@ -2035,6 +2673,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   }
 
   async stop(query: SessionChildStopQuery): Promise<SessionChildStopResult> {
+    this.checkPiControl('stop', query);
     const pending = this.ownedPending(
       query.callerSessionId,
       query.childSessionId,
@@ -2099,7 +2738,8 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     const id = target.childSessionId;
     if (target.terminalStatus) {
-      if (target.terminalStatus === 'stopped') await this.stopChildLanes(target);
+      if (target.terminalStatus === 'stopped')
+        await this.stopChildLanes(target);
       return {
         ok: true,
         child: this.snapshotOf(target),
@@ -2447,6 +3087,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   private sessionCloser?: SessionChildCloseController;
 
   async close(query: SessionChildCloseQuery): Promise<SessionChildCloseResult> {
+    this.checkPiControl('close', query);
     return this.getSessionCloser().close(query);
   }
 
@@ -2716,8 +3357,11 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       return;
     }
-    const activeId = this.activeIdOf(child) ?? SessionId.safeParse(event.sessionId);
-    const queued = activeId ? this.adapter?.queuedInputCount?.(activeId) ?? 0 : 0;
+    const activeId =
+      this.activeIdOf(child) ?? SessionId.safeParse(event.sessionId);
+    const queued = activeId
+      ? (this.adapter?.queuedInputCount?.(activeId) ?? 0)
+      : 0;
     if (queued > 0) {
       this.log(
         `${child.childSessionId} turn ended with ${queued} queued input message(s); waiting, no push`,
@@ -2824,6 +3468,7 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   private onSessionIdResolved(payload: SessionIdResolvedPayload): void {
     const tabId = payload.tabId;
+    this.levelFollower.forgetAnnounced(tabId, payload.realSessionId);
     if (!tabId) return;
     const child = this.registry.get(tabId);
     if (child?.childSessionId !== tabId) return;
@@ -2853,6 +3498,27 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
     }
     this.log(`${tabId} bound to SDK session ${payload.realSessionId}`);
+    if (runtime) {
+      // A resume at yolo has no limit: the policy of the start goes away. A
+      // child with no saved limit keeps it, or it would pass as top-level.
+      if (
+        runtime.releasePolicy &&
+        !this.unsavedLimitIds.has(payload.realSessionId) &&
+        this.callerPermissionLevel(tabId) === 'yolo'
+      ) {
+        runtime.releasePolicy();
+        runtime.releasePolicy = undefined;
+      }
+      void this.persistChildLimit(
+        tabId,
+        runtime,
+        payload.realSessionId,
+        child.workspaceRoot,
+        child.worktreePath,
+      );
+      // The parent can change its level while a start or a resume runs.
+      this.levelFollower.reconcile(tabId, 'resumed');
+    }
     this.recordOrganization(child, payload.realSessionId);
     if (
       runtime?.graceTimer &&
@@ -2861,6 +3527,150 @@ export class SessionSpawnerService implements ISessionSpawner {
       clearTimeout(runtime.graceTimer);
       runtime.graceTimer = undefined;
       this.log(`${tabId} re-registered; grace cancelled`);
+    }
+  }
+
+  /** The stored form of the limit of one child. */
+  private limitRecordOf(
+    runtime: ChildRuntime,
+    userLevel = runtime.userLevel,
+  ): SessionChildLimit {
+    const level = runtime.permissionLevel ?? 'ask';
+    return {
+      version: CHILD_LIMIT_RECORD_VERSION,
+      level: level === 'yolo' ? 'unlimited' : level,
+      writableRoot: runtime.policy.writableRoot,
+      ...(runtime.policy.parentRoutingId
+        ? { parentRoutingId: runtime.policy.parentRoutingId }
+        : {}),
+      childLabel: runtime.policy.childLabel,
+      bashAllowlist: runtime.policy.bashAllowlist,
+      denyWindowMs: runtime.policy.denyWindowMs,
+      ...(userLevel ? { userLevel } : {}),
+    };
+  }
+
+  /**
+   * The runtime can write the first record of a successor before the spawner
+   * does, without the level that the user set in the predecessor. A level that
+   * the user already set in the successor itself is newer and stays.
+   */
+  private async keepUserLevel(
+    sessionId: string,
+    limit: SessionChildLimit,
+  ): Promise<void> {
+    if (!this.metadataStore || !limit.userLevel) return;
+    const read = readChildLimit(
+      (await this.metadataStore.get(sessionId))?.childLimit,
+    );
+    if (read.status !== 'valid' || read.limit.userLevel) return;
+    await this.metadataStore.setChildUserLevel(sessionId, limit.userLevel);
+  }
+
+  /**
+   * The level a successor starts at. The shared rule decides it from the
+   * stored record of the child. With no stored record the limit of this run
+   * stands in, and a live level that neither the start nor the parent explains
+   * is a change by the user.
+   */
+  private async successorLevelOf(
+    child: SessionChildRecord,
+    runtime: ChildRuntime,
+  ): Promise<SuccessorLevel> {
+    const parentLevel = this.policies.parentLevelOf(child.parentSessionId);
+    let read: ChildLimitRead;
+    try {
+      const stored = child.sdkSessionId
+        ? await this.metadataStore?.get(child.sdkSessionId)
+        : undefined;
+      read = readChildLimit(stored?.childLimit);
+    } catch (error: unknown) {
+      // degradation-audit: reported - an unreadable record limits the successor at ask.
+      this.log(
+        `the limit of ${child.childSessionId} could not be read: ${errorMessage(error)}`,
+      );
+      read = { status: 'damaged' };
+    }
+    if (read.status === 'absent') {
+      const live = this.callerPermissionLevel(child.childSessionId);
+      const userLevel =
+        live !== (runtime.permissionLevel ?? 'ask') && live !== parentLevel
+          ? live
+          : undefined;
+      read = {
+        status: 'valid',
+        limit: this.limitRecordOf(runtime, userLevel ?? runtime.userLevel),
+      };
+    }
+    const userLevel =
+      read.status === 'valid' ? read.limit.userLevel : undefined;
+    return {
+      level: levelOfChildLimit(read, parentLevel) ?? 'ask',
+      ...(userLevel ? { userLevel } : {}),
+      ...(read.status === 'damaged' || runtime.narrowOnly
+        ? { narrowOnly: true }
+        : {}),
+    };
+  }
+
+  /**
+   * Writes the limit of the child to the session record once the real
+   * session id is known. Every new child gets a record, also an unlimited
+   * one, so a later restart can tell it from a session that is older than
+   * the record. The store creates the record in the same write when the chat
+   * flow has not created it yet, and the chat flow keeps the limit when it
+   * creates the same record later. A retry is only for a thrown error.
+   *
+   * A limited child with no saved record would look like an older session
+   * after a restart, and the user's own mode would apply. So the child
+   * stops (fail closed) when the write fails, and the spawner does not
+   * deliver messages to it again in this process.
+   */
+  private async persistChildLimit(
+    tabId: string,
+    runtime: ChildRuntime,
+    sessionId: string,
+    workspaceRoot: string,
+    worktreePath: string,
+  ): Promise<void> {
+    const store = this.metadataStore;
+    if (!store) return;
+    const limit = this.limitRecordOf(runtime);
+    let failure = 'the session record was not written';
+    for (let attempt = 0; attempt < CHILD_LIMIT_WRITE_ATTEMPTS; attempt += 1) {
+      try {
+        const outcome = await store.setChildLimit(sessionId, limit, {
+          workspaceId: workspaceRoot,
+          name: runtime.policy.childLabel,
+          workingDirectory: worktreePath,
+        });
+        if (outcome === 'kept') await this.keepUserLevel(sessionId, limit);
+        if (outcome !== 'missing') return;
+        // The store creates the record when it is missing, so this is a
+        // fault, not a race. No retry.
+        break;
+      } catch (error: unknown) {
+        failure = errorMessage(error);
+      }
+      await new Promise<void>((resolve) =>
+        this.armTimer(CHILD_LIMIT_WRITE_RETRY_MS, resolve),
+      );
+    }
+    this.log(`the limit of ${tabId} was not saved: ${failure}`);
+    if (limit.level !== 'unlimited') {
+      this.unsavedLimitIds.add(sessionId);
+      // No origin: an automatic stop waits for a quiet child or refuses a busy
+      // one, and a child with an unsaved limit would keep running. A restart
+      // would resume it without its limit, so it stops now.
+      void this.interruptInBackground(tabId, undefined, true).then(
+        (stopped) => {
+          if (!stopped) {
+            this.log(
+              `the child ${tabId} could not be stopped after its limit was not saved`,
+            );
+          }
+        },
+      );
     }
   }
 
@@ -2897,6 +3707,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   }
 
   private onSessionEnd(payload: SessionEndPayload): void {
+    this.levelFollower.forgetAnnounced(payload.sessionId);
     this.sessionCloser?.onTurnSettled(payload.sessionId);
     for (const [id, admission] of this.admissions) {
       const record = this.startupRecords.get(id);
@@ -2997,6 +3808,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       key,
       ended: payload,
       eligible:
+        !('piInstruction' in child) &&
         !!firstInput &&
         !!host &&
         !runtime.observedTurnResult &&
@@ -3717,8 +4529,9 @@ export class SessionSpawnerService implements ISessionSpawner {
   ): OwnedLookup {
     const caller = SessionId.safeParse(callerSessionId?.trim());
     if (!caller) return { ok: false, refusal: unattributed() };
+    const pi = AgentSpawnEnvironment.piCall;
     const child = this.registry.get(childSessionId);
-    if (!child) {
+    if (!child || (pi && child.parentSessionId !== caller)) {
       return {
         ok: false,
         refusal: {
@@ -3745,7 +4558,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     return {
       ok: true,
       child:
-        follow && child.succeededBy
+        follow && !pi && child.succeededBy
           ? (this.registry.resolveLatest(childSessionId) ?? child)
           : child,
       caller,
@@ -4015,7 +4828,8 @@ export class SessionSpawnerService implements ISessionSpawner {
     const tasks =
       (child.sdkSessionId
         ? this.turnState.get(child.sdkSessionId)?.backgroundTasks
-        : undefined) ?? this.turnState.get(child.childSessionId)?.backgroundTasks;
+        : undefined) ??
+      this.turnState.get(child.childSessionId)?.backgroundTasks;
     return (tasks?.length ?? 0) > 0;
   }
 
@@ -4057,10 +4871,12 @@ export class SessionSpawnerService implements ISessionSpawner {
       // kill it never finished (AgentProcessManager.stop), so liveLaneIds no
       // longer finds it. Keep it so a repeated stop still retries the kill.
       const unresolved = this.unresolvedLaneStops.get(id);
-      const lanes = [...new Set([
-        ...this.liveLaneIds(this.registry.get(id) ?? target),
-        ...(unresolved ?? []),
-      ])];
+      const lanes = [
+        ...new Set([
+          ...this.liveLaneIds(this.registry.get(id) ?? target),
+          ...(unresolved ?? []),
+        ]),
+      ];
       if (!lanes.length) return;
       let stopped = 0;
       const stops = Promise.allSettled(
@@ -4071,8 +4887,10 @@ export class SessionSpawnerService implements ISessionSpawner {
             unresolved?.delete(agentId);
           } catch (err: unknown) {
             this.log(`lane ${agentId} stop failed: ${errorMessage(err)}`);
-            (this.unresolvedLaneStops.get(id) ?? this.unresolvedLaneStops.set(id, new Set()).get(id)!)
-              .add(agentId);
+            (
+              this.unresolvedLaneStops.get(id) ??
+              this.unresolvedLaneStops.set(id, new Set()).get(id)!
+            ).add(agentId);
           }
         }),
       );
@@ -4141,9 +4959,7 @@ export class SessionSpawnerService implements ISessionSpawner {
    * not in the SDK lifecycle, so its level comes from the routing adapter;
    * without this, a Full Auto parent started its child at `ask`.
    */
-  private callerPermissionLevel(
-    caller: SessionId,
-  ): PermissionLevel | undefined {
+  private callerPermissionLevel(caller: string): PermissionLevel | undefined {
     const recorded = this.lifecycle.find(caller)?.permissionLevel;
     if (recorded) return recorded;
     const adapter = this.adapter;
@@ -4157,7 +4973,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     return isPermissionLevel(level) ? level : undefined;
   }
 
-  private ownerIds(caller: SessionId): string[] {
+  private ownerIds(caller: string): string[] {
     const record = this.lifecycle.find(caller);
     return [
       ...new Set(
@@ -4183,6 +4999,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   private snapshotOf(record: SessionChildRecord): SessionChildSnapshot {
     const snapshot: Record<string, unknown> = { ...record };
     delete snapshot['task'];
+    delete snapshot['piInstruction'];
     delete snapshot['terminalStatus'];
     delete snapshot['paused'];
     delete snapshot['endCause'];
@@ -4286,11 +5103,14 @@ export class SessionSpawnerService implements ISessionSpawner {
   /**
    * Interrupt an ended child without awaiting; its budget entry is released
    * once the interrupt settles, so a result the run emits meanwhile cannot
-   * bring the entry back.
+   * bring the entry back. A stop that fails releases the entry when it has no
+   * origin, unless `keepBudgetOnFailure` is set: a child that keeps running
+   * after a failed stop still holds its slot.
    */
   private interruptInBackground(
     childSessionId: string,
     origin?: string,
+    keepBudgetOnFailure = false,
   ): Promise<boolean> {
     const id = SessionId.safeParse(childSessionId);
     if (!this.adapter || !id) {
@@ -4308,7 +5128,8 @@ export class SessionSpawnerService implements ISessionSpawner {
             `interrupt of ${childSessionId} ended the child but its adapter session is still alive (hard end did not stop it)`,
           );
         }
-        if (result.stopped || !origin) this.releaseBudget(childSessionId);
+        if (result.stopped || (!origin && !keepBudgetOnFailure))
+          this.releaseBudget(childSessionId);
         return result.stopped;
       })
       .catch((error: unknown) => {
@@ -4316,7 +5137,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         this.log(
           `interrupt of ${childSessionId} failed: ${errorMessage(error)}`,
         );
-        if (!origin) this.releaseBudget(childSessionId);
+        if (!origin && !keepBudgetOnFailure) this.releaseBudget(childSessionId);
         return false;
       });
   }
@@ -4364,12 +5185,23 @@ export class SessionSpawnerService implements ISessionSpawner {
     runtime.graceTimer = undefined;
   }
 
+  /** A yolo child has no limit, so it has no policy. */
+  private registerPolicy(
+    childSessionId: string,
+    runtime: ChildRuntime,
+  ): (() => void) | undefined {
+    return runtime.permissionLevel === 'yolo'
+      ? undefined
+      : this.policies.register(childSessionId, runtime.policy);
+  }
+
   private policyFor(
     settings: SessionChildSettings,
     label: string,
     worktreePath: string,
     parentRoutingId: string,
     branch: string,
+    permissionLevel: PermissionLevel | undefined,
   ): UnattendedSessionPolicy {
     return {
       bashAllowlist: settings.bashAllowlist,
@@ -4378,6 +5210,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       ownerLabel: `child session ${label}`,
       parentRoutingId,
       childLabel: `${label} (${branch})`,
+      // Same rule as the start guard: only a yolo child has no limit. The
+      // adapter reads this mark to store the limit in the first record.
+      ...(permissionLevel === 'yolo' ? {} : { limitedByChild: true }),
     };
   }
 
@@ -4503,6 +5338,25 @@ export class SessionSpawnerService implements ISessionSpawner {
     );
   }
 
+  /** Ends a child that would keep a wider level than its parent. */
+  private async endChildAboveParent(
+    child: SessionChildRecord,
+    reason: string,
+  ): Promise<void> {
+    // No origin: an automatic stop would wait for a quiet child.
+    const stopped = await this.interruptInBackground(
+      child.childSessionId,
+      undefined,
+      true,
+    );
+    const outcome = stopped
+      ? 'was stopped'
+      : 'could not be stopped and may still run; stop it from its tab';
+    const text = `Child session ${child.childSessionId} ${outcome}, because ${reason}. Its worktree and branch are kept.`;
+    this.log(text);
+    void this.sendParentNotice(child, text);
+  }
+
   private async sendParentNotice(
     child: SessionChildRecord,
     message: string,
@@ -4568,10 +5422,16 @@ export class SessionSpawnerService implements ISessionSpawner {
   ): Promise<SessionChildSuccessionResult> {
     const child = this.registry.get(request.callerSessionId);
     if (!child || child.terminalStatus) {
+      // After an app restart the registry is empty, but a resumed limited
+      // child still has its stored policy. It cannot hand off yet, and it must
+      // not open an unrestricted top-level session instead.
+      const restored = !child && this.isChildSession(request.callerSessionId);
       return {
         ok: false,
         refusal: 'not-a-live-child',
-        detail: 'caller is not a live child',
+        detail: restored
+          ? 'this limited child session was resumed after an app restart, so it cannot hand off to a new session. Report your result to the parent session, which can start a new child session.'
+          : 'caller is not a live child',
       };
     }
     const result = await this.succeedChild(
@@ -4600,6 +5460,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       } else if (result.refusal === 'session-start-failed') {
         this.recoverDeadCaller(child.childSessionId);
       }
+    } else if (!result.ok && result.refusal === 'live-work') {
+      // The session can end while the stored limit is read.
+      this.recoverDeadCaller(child.childSessionId);
     }
     return result;
   }
@@ -4642,6 +5505,12 @@ export class SessionSpawnerService implements ISessionSpawner {
         refusal: 'succession-in-progress',
         detail: 'succession is already running',
       };
+    if ('piInstruction' in child)
+      return {
+        ok: false,
+        refusal: 'session-start-failed',
+        detail: 'Starting a successor for a Pi child requires new approval.',
+      };
     if ((child.successionCount ?? 0) >= runtime.settings.maxSuccessions)
       return {
         ok: false,
@@ -4656,6 +5525,36 @@ export class SessionSpawnerService implements ISessionSpawner {
         detail: 'chat runtime unavailable',
       };
     const settings = readSessionChildSettings(this.workspace);
+    // Held during the read, so a second succession cannot start meanwhile.
+    runtime.succeeding = true;
+    let resolved: SuccessorLevel;
+    try {
+      resolved = await this.successorLevelOf(child, runtime);
+    } finally {
+      runtime.succeeding = false;
+    }
+    // The child can end or change while its record is read.
+    child = this.registry.get(child.childSessionId) ?? child;
+    if (
+      this.disposed ||
+      child.terminalStatus ||
+      runtime.stopping ||
+      this.runtimes.get(child.childSessionId) !== runtime
+    )
+      return {
+        ok: false,
+        refusal: 'not-a-live-child',
+        detail: 'child is no longer live',
+      };
+    const successorLevel = resolved.level;
+    // A limit that cannot be saved would give a restart the user's mode, so
+    // a level below yolo without a store is refused, as at the start.
+    if (!this.metadataStore && successorLevel !== 'yolo') {
+      const detail =
+        'this host cannot save the limit of a limited child session';
+      this.log(`succession refused (session-start-failed): ${detail}`);
+      return { ok: false, refusal: 'session-start-failed', detail };
+    }
     const successorId = SessionId.create();
     if (cause === 'child-handoff') {
       const caller = this.readChildHandoff(child.childSessionId);
@@ -4702,7 +5601,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       lineageId: runtime.lineageId,
       worktree: runtime.worktree,
       settings,
-      permissionLevel: runtime.permissionLevel,
+      permissionLevel: successorLevel,
+      ...(resolved.userLevel ? { userLevel: resolved.userLevel } : {}),
+      ...(resolved.narrowOnly ? { narrowOnly: true } : {}),
       model: runtime.model,
       effort: runtime.effort,
       policy: this.policyFor(
@@ -4711,6 +5612,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         successor.worktreePath,
         successor.parentSessionId,
         successor.branch,
+        successorLevel,
       ),
       stopping: false,
       succeeding: false,
@@ -4727,10 +5629,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         successionEndReason(successorId, cause),
       );
       this.runtimes.set(successorId, nextRuntime);
-      nextRuntime.releasePolicy = this.policies.register(
-        successorId,
-        nextRuntime.policy,
-      );
+      nextRuntime.releasePolicy = this.registerPolicy(successorId, nextRuntime);
       await this.retainMcpRoot(
         successorId,
         nextRuntime,
@@ -4761,6 +5660,28 @@ export class SessionSpawnerService implements ISessionSpawner {
         // degradation-audit: reported - missing handoff is explicitly described in successor prompt.
         this.log(`${child.childSessionId} handoff file absent: ${handoffPath}`);
       }
+      // The parent can go lower during the waits above. A level that the user
+      // set stays. No wait from here to the start on the host.
+      const startLevel = resolved.userLevel
+        ? successorLevel
+        : (narrowerChildLevel(
+            successorLevel,
+            this.policies.parentLevelOf(child.parentSessionId),
+          ) ?? successorLevel);
+      if (startLevel !== successorLevel) {
+        if (!this.metadataStore)
+          throw new Error(
+            'this host cannot save the limit of a limited child session',
+          );
+        nextRuntime.permissionLevel = startLevel;
+        if (!nextRuntime.policy.limitedByChild) {
+          nextRuntime.policy = { ...nextRuntime.policy, limitedByChild: true };
+          nextRuntime.releasePolicy = this.registerPolicy(
+            successorId,
+            nextRuntime,
+          );
+        }
+      }
       const contract = renderSessionChildContract({
         parentLabel: `session ${child.parentSessionId}`,
         label: successor.label,
@@ -4768,6 +5689,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktreePath: child.worktreePath,
         bashAllowlist: settings.bashAllowlist,
         denyWindowMs: settings.permissionDenyWindowMs,
+        permissionLevel: startLevel,
         ...(child.taskFolder ? { taskFolder: child.taskFolder } : {}),
         deliverables: child.deliverables,
       });
@@ -4802,13 +5724,12 @@ export class SessionSpawnerService implements ISessionSpawner {
         ),
         descriptor: this.descriptorOf(successor),
         sessionName: successor.label,
-        ...(runtime.permissionLevel
-          ? { permissionLevel: runtime.permissionLevel }
-          : {}),
+        permissionLevel: startLevel,
         ...(runtime.model ? { model: runtime.model } : {}),
         ...(runtime.effort ? { effort: runtime.effort } : {}),
       });
       if (!outcome.started) throw new Error(outcome.error);
+      this.levelFollower.reconcile(successorId, 'new');
       const undelivered = await transferHeldPeerMessages(
         this.adapter,
         child.childSessionId as SessionId,
@@ -5279,6 +6200,15 @@ async function childTaskError(
   return target
     ? taskCarrierError(root, target, request.taskId ?? basename(target))
     : undefined;
+}
+
+/**
+ * The folder of a new Pi child as the approval names it. The created worktree
+ * is recorded by its real path, so a linked or differently spelled workspace
+ * root must be resolved first.
+ */
+async function plannedPiFolder(root: string, branch: string): Promise<string> {
+  return resolveWorktreePath(await realpath(root), branch);
 }
 
 /**

@@ -28,7 +28,10 @@ import { classifyProviderSessionChatOptions } from './provider-session-chat-opti
 
 export type ProviderSessionOpenOptions = NonNullable<
   ProviderSessionChatPrepared['open']
->;
+> & {
+  readonly piToolProfile?: 'apps' | 'coding' | 'disabled';
+  readonly piPolicyFingerprint?: string;
+};
 
 /**
  * Ptah's identity for a provider session, provider-neutral. Claude's
@@ -55,13 +58,14 @@ export interface ProviderSessionStartOptionsDeps {
 
 export interface ProviderSessionStartContext {
   /**
-   * The session's workspace (the seed's), where memory and policy resolve.
+   * Project root for memory and capability policy (the canonical cwd for Pi).
    * Instructions are built for a stored session too: the runtime decides per
    * profile whether a restored session is sent them again.
    */
   readonly workspacePath: string;
   /** Main-chat sends fail visibly if policy allows Ptah but its server is down. */
   readonly requirePtahMcp?: boolean;
+  readonly builtInPi?: boolean;
 }
 
 export interface ProviderSessionStartOptions {
@@ -79,9 +83,13 @@ export function createProviderSessionStartOptions(
   const check: ProviderSessionStartOptions['check'] = (config) => {
     const { stripped, rejected } = classifyProviderSessionChatOptions(config);
     if (rejected.length > 0)
-      throw new ProviderSessionChatAdapterError('unsupported-option', 'prepare', {
-        option: rejected[0],
-      });
+      throw new ProviderSessionChatAdapterError(
+        'unsupported-option',
+        'prepare',
+        {
+          option: rejected[0],
+        },
+      );
     if (stripped.length > 0)
       deps.logger.info('Provider-session chat does not apply these options.', {
         code: 'provider-session-options-not-applied',
@@ -159,13 +167,41 @@ export function createProviderSessionStartOptions(
         deps.logger,
         config.pluginConfigAncestorRoots,
       );
+      if (context.builtInPi) {
+        if (policy.status !== 'verified')
+          throw new ProviderSessionChatAdapterError(
+            'unavailable',
+            'pi-tool-policy',
+          );
+        return {
+          piPolicyFingerprint: policy.harnessFingerprint,
+          ptahMcp: false,
+          userMcp: [],
+          piToolProfile: isMcpServerEnabled(policy, 'ptah')
+            ? config.mcpToolProfile === 'apps'
+              ? 'apps'
+              : 'coding'
+            : 'disabled',
+          instructions: await instructions(config, context.workspacePath),
+        };
+      }
       await syncHarness(policy);
       const ptahEnabled = isMcpServerEnabled(policy, 'ptah');
-      if (context.requirePtahMcp && ptahEnabled && config.mcpServerRunning !== true) {
-        deps.logger.warn('Provider-session chat Ptah MCP server is unavailable.', {
-          code: 'provider-session-ptah-mcp-unavailable',
-        });
-        throw new ProviderSessionChatAdapterError('unavailable', 'mcp-attachment');
+      if (
+        context.requirePtahMcp &&
+        ptahEnabled &&
+        config.mcpServerRunning !== true
+      ) {
+        deps.logger.warn(
+          'Provider-session chat Ptah MCP server is unavailable.',
+          {
+            code: 'provider-session-ptah-mcp-unavailable',
+          },
+        );
+        throw new ProviderSessionChatAdapterError(
+          'unavailable',
+          'mcp-attachment',
+        );
       }
       const ptahMcp = config.mcpServerRunning === true && ptahEnabled;
       const userMcp = userMcpServers(
@@ -203,7 +239,9 @@ function userMcpServers(
   const unsupported: string[] = [];
   for (const [name, override] of Object.entries(overrides ?? {})) {
     if (name === 'ptah') {
-      logger.debug('Ignoring a user MCP server named ptah for provider-session chat.');
+      logger.debug(
+        'Ignoring a user MCP server named ptah for provider-session chat.',
+      );
       continue;
     }
     // The override carries a URL only (no command to run as stdio).
@@ -227,16 +265,22 @@ function userMcpServers(
   if (unsupported.length > 0)
     // One server the agent cannot reach must not fail the whole chat start;
     // the warning names the skipped servers.
-    logger.warn('User MCP servers without an http(s) URL are skipped for provider-session chat.', {
-      code: 'provider-session-user-mcp-unsupported',
-      serverNames: unsupported.sort(),
-    });
+    logger.warn(
+      'User MCP servers without an http(s) URL are skipped for provider-session chat.',
+      {
+        code: 'provider-session-user-mcp-unsupported',
+        serverNames: unsupported.sort(),
+      },
+    );
   if (denied.length > 0)
-    logger.info('User MCP servers are off by capability policy for provider-session chat.', {
-      code: 'provider-session-user-mcp-denied',
-      serverNames: denied.sort(),
-      policy: policy.status,
-    });
+    logger.info(
+      'User MCP servers are off by capability policy for provider-session chat.',
+      {
+        code: 'provider-session-user-mcp-denied',
+        serverNames: denied.sort(),
+        policy: policy.status,
+      },
+    );
   if (servers.length > 0)
     logger.info('User MCP servers are configured for provider-session chat.', {
       code: 'provider-session-user-mcp-configured',

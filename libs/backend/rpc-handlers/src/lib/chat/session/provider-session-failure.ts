@@ -1,6 +1,16 @@
 import { isProviderSessionChatAdapterError } from '@ptah-extension/agent-sdk';
 import type { ChatStartResult, RpcUserErrorCode } from '@ptah-extension/shared';
 
+const piOpenMessages = new Set([
+  'Pi is still stopping. Try again.',
+  'Pi connection needs your approval.',
+  'Pi workspace or history is unavailable.',
+  'Pi cannot load the workspace tools.',
+  'Pi cannot fit the chat instructions. Check the model window and prompt profile.',
+  'Pi could not open this workspace, model or history. Check the model window and chat settings.',
+  'Pi tool setup timed out. Try again.',
+]);
+
 /** Shown for an auth-required failure whose provider gave no sign-in hint. */
 export const PROVIDER_SESSION_SIGN_IN_FALLBACK =
   'Sign in to the provider, then try again.';
@@ -56,6 +66,8 @@ export function providerSessionFailure(
         'PROVIDER_SESSION_LIMIT',
       );
     case 'unavailable':
+      if (error.providerId === 'ptah-pi' && piOpenMessages.has(error.operation))
+        return coded(error.operation, 'PROVIDER_SESSION_UNAVAILABLE');
       return coded(
         'The provider session is unavailable. Reconnect and try again.',
         'PROVIDER_SESSION_UNAVAILABLE',
@@ -87,8 +99,11 @@ function sanitizeProviderText(
 ): string {
   if (!text) return '';
   const clean = text
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(
+      // eslint-disable-next-line no-control-regex
+      /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
+      ' ',
+    )
     .replace(/\s+/g, ' ')
     .trim();
   return clean.length > maxLength

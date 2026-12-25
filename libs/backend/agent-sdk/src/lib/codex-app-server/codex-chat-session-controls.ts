@@ -30,7 +30,7 @@ interface SessionControlsDependencies {
   readonly opening: Map<string, { cancelled: boolean; abortController: AbortController }>;
   readonly ports: Pick<
     CodexChatAdapterPorts,
-    'sessions' | 'callbacks' | 'publish' | 'logger'
+    'sessions' | 'callbacks' | 'publish' | 'logger' | 'persistChildUserLevel' | 'notifyLevelChange'
   >;
   session(id: SessionId): TrackedSession;
   unsupported(operation: string): never;
@@ -244,7 +244,9 @@ export class CodexChatSessionControls {
   }
 
   async setSessionPermissionLevel(
-    ...[id, level]: Parameters<IAgentAdapter['setSessionPermissionLevel']>
+    ...[id, level, source = 'user']: Parameters<
+      IAgentAdapter['setSessionPermissionLevel']
+    >
   ): Promise<void> {
     if (
       level === 'default' ||
@@ -252,10 +254,11 @@ export class CodexChatSessionControls {
       level === 'bypassPermissions'
     )
       this.deps.unsupported('permissionAlias');
+    const permissionLevel = level;
     const session = this.deps.session(id);
     await this.deps.safe('permission', async () => {
       try {
-        await session.context.updateNextTurn({ permissionLevel: level });
+        await session.context.updateNextTurn({ permissionLevel });
       } catch (error) {
         if (error instanceof CodexContextStateError && error.state === 'closed')
           throw new CodexChatAdapterError('unavailable', 'permission', {
@@ -264,7 +267,18 @@ export class CodexChatSessionControls {
         throw error;
       }
     });
-    session.settings = { ...session.settings, permissionLevel: level };
+    session.settings = { ...session.settings, permissionLevel };
+    this.deps.ports.notifyLevelChange?.(session.id, permissionLevel, source);
+    if (source !== 'user') return;
+    try {
+      await this.deps.ports.persistChildUserLevel?.(session.id, permissionLevel);
+    } catch (error) {
+      // degradation-audit: reported - the live level applies; only its persistence failed.
+      this.deps.ports.logger.warn(
+        '[CodexChatAdapter] Could not persist the child permission level.',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
   }
   async setSessionModel(
     ...[id, requestedModel]: Parameters<IAgentAdapter['setSessionModel']>

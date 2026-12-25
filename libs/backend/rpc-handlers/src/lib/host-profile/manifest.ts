@@ -663,6 +663,11 @@ export const RPC_HANDLER_MANIFEST = [
   },
 
   // --- host-owned (unification pending) -------------------------------------
+  {
+    key: 'host.piSettings',
+    methods: ['provider:piSettings'],
+    requires: ['piSettings'],
+  },
   { key: 'host.fileOpen', methods: ['file:open'], requires: ['fileOpen'] },
   {
     // Remote machines (`machines:*`, TASK_2026_858). Host-owned on purpose:
