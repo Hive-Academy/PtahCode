@@ -109,18 +109,18 @@ const referenceRedact: (text: string) => string = (() => {
 describe('redactSecrets', () => {
   describe('camelCase, abbreviation and typed assignments', () => {
     it.each([
-      ["dbPassword = 'hunter2abc'", 'hunter2abc'],
-      ['const smtpPassword: string = "hunter2abc"', 'hunter2abc'],
-      ['stripeSecret := "plainvalue1"', 'plainvalue1'],
-      ["password: string = 'hunter2abc'", 'hunter2abc'],
+      ["dbPassword = 'SENTINELhunter'", 'SENTINELhunter'],
+      ['const smtpPassword: string = "SENTINELhunter"', 'SENTINELhunter'],
+      ['stripeSecret := "SENTINELplain"', 'SENTINELplain'],
+      ["password: string = 'SENTINELhunter'", 'SENTINELhunter'],
       ['let apiToken: string | null = "abc def"', 'abc def'],
       ['let apiKey: Map<string, number> = "abc def"', 'abc def'],
-      ['let password: &str = "ghi789"', 'ghi789'],
-      ['githubToken=abc123xyz', 'abc123xyz'],
-      ["awsSecretAccessKey = 'abc123xyz'", 'abc123xyz'],
-      ['AWS_SECRET_ACCESS_KEY=abc123xyz', 'abc123xyz'],
-      ["DBPassword = 'hunter2abc'", 'hunter2abc'],
-      ['const APIToken: string = "abc123xyz"', 'abc123xyz'],
+      ['let password: &str = "SENTINELghi"', 'SENTINELghi'],
+      ['githubToken=SENTINELabc', 'SENTINELabc'],
+      ["awsSecretAccessKey = 'SENTINELabc'", 'SENTINELabc'],
+      ['AWS_SECRET_ACCESS_KEY=SENTINELabc', 'SENTINELabc'],
+      ["DBPassword = 'SENTINELhunter'", 'SENTINELhunter'],
+      ['const APIToken: string = "SENTINELabc"', 'SENTINELabc'],
     ])('redacts the value in %s', (input, value) => {
       const out = redactSecrets(input);
       expect(out).not.toContain(value);
@@ -128,10 +128,13 @@ describe('redactSecrets', () => {
     });
 
     it.each([
-      ["dbPassword = 'hunter2abc'", `dbPassword = '${REDACTED}'`],
-      ['stripeSecret = "plainvalue1"', `stripeSecret = "${REDACTED}"`],
-      ['AWS_SECRET_ACCESS_KEY=abc123xyz', `AWS_SECRET_ACCESS_KEY=${REDACTED}`],
-      ["DBPassword = 'hunter2abc'", `DBPassword = '${REDACTED}'`],
+      ["dbPassword = 'SENTINELhunter'", `dbPassword = '${REDACTED}'`],
+      ['stripeSecret = "SENTINELplain"', `stripeSecret = "${REDACTED}"`],
+      [
+        'AWS_SECRET_ACCESS_KEY=SENTINELabc',
+        `AWS_SECRET_ACCESS_KEY=${REDACTED}`,
+      ],
+      ["DBPassword = 'SENTINELhunter'", `DBPassword = '${REDACTED}'`],
     ])('replaces only the value in %s', (input, expected) => {
       expect(redactSecrets(input)).toBe(expected);
     });
@@ -175,25 +178,25 @@ describe('redactSecrets', () => {
       ['{"MY-API-KEY": "SENTINEL x"}', 'SENTINEL x'],
       ['clone https://alice:SENTINEL@example.com/repo.git', SENTINEL],
       ['fetch https://SENTINEL@github.com/x', SENTINEL],
-      ['token: abc123 = x', 'abc123'],
-      ['token: abc123 =x', 'abc123'],
-      ['password=abc123 => y', 'abc123'],
-      ['password: abc123 => y', 'abc123'],
-      ['password = abc123 == y', 'abc123'],
-      ['secret==abc123', 'abc123'],
-      ['name==abc123 token=xyz789', 'xyz789'],
-      ["password: 'abc123' = 'x'", 'abc123'],
-      ['PASSWORD=Hunter2xyz', 'Hunter2xyz'],
-      ['Password: Hunter2xyz', 'Hunter2xyz'],
-      ['TOKEN=Hunter2xyz', 'Hunter2xyz'],
-      ['Api_Key: Hunter2xyz', 'Hunter2xyz'],
-      ['x-api-key: Hunter2xyz', 'Hunter2xyz'],
-      ['X-API-KEY=Hunter2xyz', 'Hunter2xyz'],
-      ['"secret": Hunter2xyz,', 'Hunter2xyz'],
-      ["pwd='Hunter2 xyz'", 'Hunter2 xyz'],
-      ['private_key = Hunter2xyz', 'Hunter2xyz'],
-      ['id-token: Hunter2xyz', 'Hunter2xyz'],
-      ['url?access_token=Hunter2xyz&x=1', 'Hunter2xyz'],
+      ['token: SENTINEL = x', 'SENTINEL'],
+      ['token: SENTINEL =x', 'SENTINEL'],
+      ['password=SENTINEL => y', 'SENTINEL'],
+      ['password: SENTINEL => y', 'SENTINEL'],
+      ['password = SENTINEL == y', 'SENTINEL'],
+      ['secret==SENTINEL', 'SENTINEL'],
+      ['name==SENTINEL token=SENTINELxyz', 'SENTINELxyz'],
+      ["password: 'SENTINEL' = 'x'", 'SENTINEL'],
+      ['PASSWORD=SENTINELvalue', 'SENTINELvalue'],
+      ['Password: SENTINELvalue', 'SENTINELvalue'],
+      ['TOKEN=SENTINELvalue', 'SENTINELvalue'],
+      ['Api_Key: SENTINELvalue', 'SENTINELvalue'],
+      ['x-api-key: SENTINELvalue', 'SENTINELvalue'],
+      ['X-API-KEY=SENTINELvalue', 'SENTINELvalue'],
+      ['"secret": SENTINELvalue,', 'SENTINELvalue'],
+      ["pwd='SENTINEL value'", 'SENTINEL value'],
+      ['private_key = SENTINELvalue', 'SENTINELvalue'],
+      ['id-token: SENTINELvalue', 'SENTINELvalue'],
+      ['url?access_token=SENTINELvalue&x=1', 'SENTINELvalue'],
     ];
 
     it.each(table)('keeps redacting the value in %s', (input, value) => {
