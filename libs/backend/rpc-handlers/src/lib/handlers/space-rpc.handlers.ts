@@ -22,6 +22,8 @@ import type {
 import { currentRpcSource } from '../remote-access';
 import {
   SpaceAppRequestParamsSchema,
+  SpaceBindSessionParamsSchema,
+  SpaceNavigateResultParamsSchema,
   SpaceCloseParamsSchema,
   SpaceListParamsSchema,
   SpaceNoParamsSchema,
@@ -42,6 +44,8 @@ export class SpaceRpcHandlers {
     'space:appRequest',
     'space:close',
     'space:reportState',
+    'space:bindSession',
+    'space:navigateResult',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -72,6 +76,12 @@ export class SpaceRpcHandlers {
     );
     this.on('space:close', SpaceCloseParamsSchema, (params) =>
       this.host.closeSpace(params),
+    );
+    this.on('space:bindSession', SpaceBindSessionParamsSchema, (params) =>
+      this.host.bindSession(params),
+    );
+    this.on('space:navigateResult', SpaceNavigateResultParamsSchema, (params) =>
+      this.host.resolveNavigateResult(params),
     );
     this.on('space:reportState', SpaceReportStateParamsSchema, (params) =>
       this.host.reportSpaceState(params),

@@ -79,6 +79,23 @@ export const SpaceSelectionChangedParamsSchema = z.looseObject({
   items: z.array(SpaceSelectionItemSchema).max(SPACE_SELECTION_LIMITS.itemsMax),
 });
 
+export const SpaceSharedSnapshotSchema = z.strictObject({
+  space: z.strictObject({
+    title: z.string().max(SPACE_SELECTION_LIMITS.titleMax),
+    origin: z.string().min(1).max(2048),
+  }),
+  path: SpacePathSchema,
+  title: z.string().max(SPACE_SELECTION_LIMITS.titleMax),
+  selection: z
+    .array(SpaceSelectionItemSchema.strict())
+    .max(SPACE_SELECTION_LIMITS.itemsMax),
+});
+
+export const SpaceTurnContextSchema = z.strictObject({
+  spaceInstanceId: z.uuid(),
+  snapshot: SpaceSharedSnapshotSchema,
+});
+
 const SizeChangedParamsSchema = z.looseObject({
   width: z.number().optional(),
   height: z.number().optional(),

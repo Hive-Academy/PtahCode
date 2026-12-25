@@ -4636,6 +4636,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'space:appRequest': true,
   'space:close': true,
   'space:reportState': true,
+  'space:bindSession': true,
+  'space:navigateResult': true,
 };
 
 /**

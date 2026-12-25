@@ -5,9 +5,12 @@ import {
   McpToolNameSchema,
   SPACE_SERVER_URL_MAX_LENGTH,
   SpacePathSchema,
+  SpaceSharedSnapshotSchema,
 } from '@ptah-extension/shared/mcp-apps-contracts';
 import type {
   SpaceAppRequestParams,
+  SpaceBindSessionParams,
+  SpaceNavigateResultParams,
   SpaceCloseParams,
   SpaceListParams,
   SpaceOpenParams,
@@ -99,6 +102,28 @@ export const SpaceCloseParamsSchema: z.ZodType<SpaceCloseParams> =
   z.strictObject({
     instanceId: z.uuid(),
   });
+
+export const SpaceBindSessionParamsSchema: z.ZodType<SpaceBindSessionParams> =
+  z.strictObject({
+    sessionId: z.uuid(),
+    spaceInstanceId: z.uuid(),
+    snapshot: SpaceSharedSnapshotSchema.optional(),
+  });
+
+export const SpaceNavigateResultParamsSchema: z.ZodType<SpaceNavigateResultParams> =
+  z.union([
+    z.strictObject({
+      requestId: z.uuid(),
+      result: z.strictObject({ path: SpacePathSchema }),
+    }),
+    z.strictObject({
+      requestId: z.uuid(),
+      error: z.strictObject({
+        code: z.number().int(),
+        message: z.string().max(4096),
+      }),
+    }),
+  ]);
 
 export const SpaceReportStateParamsSchema: z.ZodType<SpaceReportStateParams> =
   z.union([

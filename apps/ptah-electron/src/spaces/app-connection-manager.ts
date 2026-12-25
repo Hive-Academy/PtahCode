@@ -188,6 +188,7 @@ export interface AppConnectionManagerDeps {
   readonly offlineBackoffMs?: readonly number[];
   readonly reportStateThrottleMs?: number;
   readonly now?: () => number;
+  readonly onInstanceClosed?: (instanceId: string) => void;
   readonly onSpaceTeardown?: (event: SpaceTeardownEvent) => void;
 }
 
@@ -882,6 +883,7 @@ export class AppConnectionManager {
         host,
         spaceKey: space.spaceKey,
         documentUrl: buildSpaceDocumentUrl(host, space.spaceKey),
+        serverOrigin: new URL(connection.serverUrl).origin,
         path: resolvedPath,
         ...(hostsChanged ? { hostsChanged } : {}),
         manifest: manifestState.manifest as SpaceManifestSnapshot | null,
@@ -1050,12 +1052,33 @@ export class AppConnectionManager {
     }
   }
 
+  hasInstance(instanceId: string): boolean {
+    return this.instances.has(instanceId);
+  }
+
+  /** A navigation guard has revoked every frame using this document. */
+  teardownDocument(host: string, spaceKey: string): void {
+    for (const [instanceId, instance] of this.instances) {
+      if (instance.host !== host || instance.spaceKey !== spaceKey) continue;
+      this.instances.delete(instanceId);
+      this.deps.onInstanceClosed?.(instanceId);
+      instance.abortController.abort(new Error('Space document closed'));
+    }
+  }
+
   async closeSpace(params: SpaceCloseParams): Promise<SpaceCloseResult> {
     const instance = this.instances.get(params.instanceId);
     if (!instance) return { closed: false };
 
     this.instances.delete(params.instanceId);
+    this.deps.onInstanceClosed?.(params.instanceId);
     instance.abortController.abort(new Error('Space closed'));
+    this.deps.onSpaceTeardown?.({
+      instanceId: instance.instanceId,
+      spaceId: instance.spaceId,
+      host: instance.host,
+      spaceKey: instance.spaceKey,
+    });
 
     const hasNewerInstance = [...this.instances.values()].some(
       (other) =>
@@ -1209,6 +1232,7 @@ export class AppConnectionManager {
       for (const [instanceId, instance] of [...this.instances.entries()]) {
         if (instance.connectionId !== connectionId) continue;
         this.instances.delete(instanceId);
+        this.deps.onInstanceClosed?.(instanceId);
         this.deps.registry.notifyTeardown(instance.host, instance.spaceKey);
         this.deps.onSpaceTeardown?.({
           instanceId: instance.instanceId,

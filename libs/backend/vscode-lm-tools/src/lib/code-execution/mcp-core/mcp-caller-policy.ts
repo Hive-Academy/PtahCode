@@ -1,3 +1,4 @@
+import { isSpaceTool } from './space-tools';
 /**
  * Tool privilege for an MCP caller.
  *
@@ -178,6 +179,21 @@ const CRON_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'ptah_cron_delete',
   'ptah_cron_run_now',
 ]);
+
+/** Space tools require a credential bound to the chat routing identity. */
+export function isSpaceToolDenied(
+  name: string,
+  binding: McpCallerBinding | undefined,
+  callerSessionId: string | undefined,
+): boolean {
+  return (
+    isSpaceTool(name) &&
+    (binding?.kind !== 'session' ||
+      binding.capability !== 'privileged' ||
+      !callerSessionId ||
+      binding.sessionId !== callerSessionId)
+  );
+}
 
 export const MCP_CRON_WRITE_DENIED_MESSAGE =
   'Scheduled jobs can only be created or changed from an interactive Ptah ' +

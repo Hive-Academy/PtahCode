@@ -662,7 +662,7 @@ export class IpcBridge {
           return;
         }
         const replayExcluded =
-          __PTAH_REPLAY_RECORDER__ && isReplayExcludedRpc(method);
+          __PTAH_REPLAY_RECORDER__ && isReplayExcludedRpc(method, params);
         const reference = correlationId ? clientIdReference(correlationId) : '';
         if (__PTAH_REPLAY_RECORDER__ && this.recorder && !replayExcluded) {
           tapReplayRecorder(this.recorder, (r) =>

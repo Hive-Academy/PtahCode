@@ -38,7 +38,7 @@
  * above still holds for that probe in full.
  */
 
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import {
   SessionId,
   UNKNOWN_AGENT_TOOL_CALL_ID,
@@ -75,7 +75,13 @@ export class TurnStateApplier {
    * Last accepted revision per session for events that resolve no tab. Keyed
    * by session id; bounded by `SURFACE_REVISION_MAP_LIMIT`.
    */
-  private readonly surfaceRevisions = new Map<string, number>();
+  private readonly surfaceRevisions = signal<ReadonlyMap<string, number>>(
+    new Map(),
+  );
+
+  public surfaceRevisionFor(sessionId: string): number | undefined {
+    return this.surfaceRevisions().get(sessionId);
+  }
 
   /**
    * Apply one `turn_state` event.
@@ -211,16 +217,16 @@ export class TurnStateApplier {
 
   /** Revision guard for sessions without an accepted tab (see `apply`). */
   private acceptSurfaceRevision(sessionId: string, revision: number): boolean {
-    const last = this.surfaceRevisions.get(sessionId);
+    const revisions = this.surfaceRevisions();
+    const last = revisions.get(sessionId);
     if (last !== undefined && revision <= last) return false;
-    if (
-      last === undefined &&
-      this.surfaceRevisions.size >= SURFACE_REVISION_MAP_LIMIT
-    ) {
-      const oldest = this.surfaceRevisions.keys().next().value;
-      if (oldest !== undefined) this.surfaceRevisions.delete(oldest);
+    const next = new Map(revisions);
+    if (last === undefined && next.size >= SURFACE_REVISION_MAP_LIMIT) {
+      const oldest = next.keys().next().value;
+      if (oldest !== undefined) next.delete(oldest);
     }
-    this.surfaceRevisions.set(sessionId, revision);
+    next.set(sessionId, revision);
+    this.surfaceRevisions.set(next);
     return true;
   }
 

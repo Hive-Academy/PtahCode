@@ -218,4 +218,7 @@ export const PLATFORM_TOKENS = {
 
   /** ISpaceHost — Electron-only app connections of the Spaces; unbound elsewhere. */
   SPACE_HOST: Symbol.for('PlatformSpaceHost'),
+
+  /** SpaceStateService — Electron-only Space session bindings and snapshots; unbound elsewhere. */
+  SPACE_STATE_SERVICE: Symbol.for('PlatformSpaceStateService'),
 } as const;

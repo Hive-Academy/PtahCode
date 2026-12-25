@@ -390,9 +390,11 @@ describe('Electron RPC surface', () => {
       surface.registered.filter((method) => method.startsWith('space:')).sort(),
     ).toEqual([
       'space:appRequest',
+      'space:bindSession',
       'space:close',
       'space:list',
       'space:listConnections',
+      'space:navigateResult',
       'space:open',
       'space:removeConnection',
       'space:reportState',

@@ -1,3 +1,7 @@
+import {
+  SPACE_STATE_SERVICE,
+  type SpaceStateService,
+} from '../../space/space-state.service';
 /**
  * Code Execution MCP Server
  *
@@ -284,6 +288,8 @@ export class CodeExecutionMCP
     /** The delegate-first gate. Absent in a host without it. */
     @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
     private readonly delegateFirst?: DelegateFirstService,
+    @inject(SPACE_STATE_SERVICE, { isOptional: true })
+    private readonly spaceState?: SpaceStateService,
   ) {
     this.codeOutliner =
       treeSitterParser === undefined
@@ -349,6 +355,7 @@ export class CodeExecutionMCP
   ): ProtocolHandlerDependencies {
     return {
       ptahAPI: this.ptahAPI,
+      spaceState: this.spaceState,
       artifactStore: this.artifactStore,
       notifyArtifactPublished: this.notifyArtifactPublished,
       projectStateFileSystem: this.projectStateFileSystem,

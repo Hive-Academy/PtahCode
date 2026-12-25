@@ -228,11 +228,19 @@ export async function* streamProviderSessionTurn(
       if (session.closing || session.stopRequested || session.pendingInterrupt)
         throw new ProviderSessionChatAdapterError('cancelled', 'turn');
       events = live.events(subscription.signal)[Symbol.asyncIterator]();
-      if (options.checkBeforeDispatch && !live.guardedPrompt)
+      if (
+        options.checkBeforeDispatch &&
+        session.prepared.seed.profile === 'pi' &&
+        !live.guardedPrompt
+      )
         throw new ProviderSessionChatAdapterError(
           'unsupported-option',
           'guarded dispatch',
         );
+      // ACP has no guardedPrompt. All host admission, attach, permission and
+      // attachment checks have succeeded; publish the snapshot before prompt
+      // can issue its first MCP call. Pi retains its native atomic guard.
+      if (!live.guardedPrompt) options.checkBeforeDispatch?.();
       const receipt =
         options.checkBeforeDispatch && live.guardedPrompt
           ? await live.guardedPrompt(prompt, options.checkBeforeDispatch)
@@ -241,9 +249,7 @@ export async function* streamProviderSessionTurn(
       session.turnId = turnId;
     } catch (error) {
       const failure =
-        session.prepared.seed.profile === 'pi' && error instanceof RpcUserError
-          ? error
-          : deps.failure(error, 'prompt');
+        error instanceof RpcUserError ? error : deps.failure(error, 'prompt');
       // The acquire used the sending tab. A refused send does not move the chat.
       if (input.tabId && input.tabId !== session.tabId)
         deps.restoreTab(session);

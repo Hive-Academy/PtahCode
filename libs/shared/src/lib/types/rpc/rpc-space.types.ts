@@ -137,6 +137,8 @@ export type SpaceOpenResult =
       readonly host: string;
       readonly spaceKey: string;
       readonly documentUrl: string;
+      /** Upstream origin; independent of optional renderer connection lookup. */
+      readonly serverOrigin?: string;
       readonly path?: string;
       readonly hostVersion?: string;
       readonly hostLocale?: string;
@@ -204,6 +206,46 @@ export interface SpaceReportStateResult {
   readonly manifestWarning?: string | null;
 }
 
+export interface SpaceSharedSnapshot {
+  readonly space: { readonly title: string; readonly origin: string };
+  readonly path: string;
+  readonly title: string;
+  readonly selection: readonly {
+    readonly type: string;
+    readonly id: string;
+    readonly label: string;
+  }[];
+}
+
+export interface SpaceTurnContext {
+  readonly spaceInstanceId: string;
+  readonly snapshot: SpaceSharedSnapshot;
+}
+
+export interface SpaceBindSessionParams {
+  readonly sessionId: string;
+  readonly spaceInstanceId: string;
+  readonly snapshot?: SpaceSharedSnapshot;
+}
+
+export interface SpaceNavigatePush {
+  readonly requestId: string;
+  readonly spaceInstanceId: string;
+  readonly path: string;
+  readonly highlight?: { readonly type: string; readonly id: string }[];
+}
+
+export type SpaceNavigateOutcome =
+  | { readonly result: { readonly path: string }; readonly error?: never }
+  | {
+      readonly error: { readonly code: number; readonly message: string };
+      readonly result?: never;
+    };
+
+export type SpaceNavigateResultParams = {
+  readonly requestId: string;
+} & SpaceNavigateOutcome;
+
 /** Merged into `RpcMethodRegistry` through `extends`. */
 export interface SpaceRpcMethodRegistry {
   'space:listConnections': {
@@ -233,6 +275,14 @@ export interface SpaceRpcMethodRegistry {
   'space:close': {
     params: SpaceCloseParams;
     result: SpaceCloseResult;
+  };
+  'space:bindSession': {
+    params: SpaceBindSessionParams;
+    result: { readonly ok: boolean };
+  };
+  'space:navigateResult': {
+    params: SpaceNavigateResultParams;
+    result: { readonly ok: boolean };
   };
   'space:reportState': {
     params: SpaceReportStateParams;

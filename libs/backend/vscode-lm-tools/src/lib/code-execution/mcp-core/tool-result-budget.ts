@@ -138,6 +138,9 @@ export const TOOL_RESULT_BUDGET_OVERRIDES: Readonly<
 > = Object.freeze({
   ptah_browser_content: charBudget(BROWSER_CONTENT_CHARS),
   ptah_session_read: charBudget(SESSION_READ_CHARS),
+  // Bound the complete fenced snapshot even when app strings need JSON escaping.
+  ptah_space_get_state: Object.freeze({ chars: 650_000, tokens: 650_000 }),
+  ptah_space_navigate: Object.freeze({ chars: 13_000, tokens: 13_000 }),
   ptah_surface_get_state: charBudget(SURFACE_LIMITS.maxStateReadBytes),
   ptah_route_decide: ROUTE_DECIDE_RESULT_BUDGET,
   [LANE_USAGE_TOOL_NAME]: LANE_USAGE_RESULT_BUDGET,

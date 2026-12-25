@@ -278,6 +278,9 @@ describe('space methods', () => {
       (candidate) => candidate.key === 'spaces',
     );
     expect(entry?.requires).toEqual(['spaces']);
+    expect(entry?.methods).toEqual(
+      expect.arrayContaining(['space:bindSession', 'space:navigateResult']),
+    );
     expect([...(entry?.methods ?? [])].sort()).toEqual(
       RPC_METHOD_NAMES.filter((method) => method.startsWith('space:')).sort(),
     );

@@ -1,3 +1,4 @@
+import { SpaceTurnContextSchema } from '@ptah-extension/shared/mcp-apps-contracts';
 /**
  * Zod schemas for {@link ChatRpcHandlers}.
  *
@@ -79,6 +80,7 @@ export const ChatStartParamsSchema = z
       .passthrough()
       .optional(),
     surfaceMode: z.boolean().optional(),
+    spaceTurn: SpaceTurnContextSchema.optional(),
     mcpToolProfile: z.enum(MCP_TOOL_PROFILES).optional(),
     sessionRole: z.literal('command-center').optional(),
     questionCards: z.enum(['page', 'cards']).optional(),
@@ -128,6 +130,7 @@ export const ChatContinueParamsSchema = z
     tabId: uuidString('tabId'),
     sessionId: uuidString('sessionId'),
     surfaceMode: z.boolean().optional(),
+    spaceTurn: SpaceTurnContextSchema.optional(),
     mcpToolProfile: z.enum(MCP_TOOL_PROFILES).optional(),
     sessionRole: z.literal('command-center').optional(),
     questionCards: z.enum(['page', 'cards']).optional(),
@@ -140,6 +143,16 @@ export const ChatContinueParamsSchema = z
   })
   .passthrough()
   .superRefine((value, ctx) => {
+    if (
+      value.spaceTurn &&
+      (value.queueIntent !== undefined || value.admission !== 'require-idle')
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['admission'],
+        message: 'Space turns require idle admission',
+      });
+    }
     if (value.queueIntent !== undefined && value.admission !== undefined) {
       ctx.addIssue({
         code: 'custom',

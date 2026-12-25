@@ -247,6 +247,8 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'space:appRequest': HOST_ONLY,
   'space:close': HOST_ONLY,
   'space:reportState': HOST_ONLY,
+  'space:bindSession': HOST_ONLY,
+  'space:navigateResult': HOST_ONLY,
   'mcpDirectory:install': HOST_ONLY,
   'mcpDirectory:setStdioApproval': HOST_ONLY,
   'mcpDirectory:makeGlobal': HOST_ONLY,

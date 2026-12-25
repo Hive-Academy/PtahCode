@@ -1,5 +1,7 @@
 import type {
   SpaceAppRequestParams,
+  SpaceBindSessionParams,
+  SpaceNavigateResultParams,
   SpaceAppRequestResult,
   SpaceCloseParams,
   SpaceCloseResult,
@@ -43,6 +45,14 @@ export interface ISpaceHost {
 
   /** Closes an open Space instance and aborts its in-flight requests. */
   closeSpace(params: SpaceCloseParams): Promise<SpaceCloseResult>;
+
+  bindSession(
+    params: SpaceBindSessionParams,
+  ): Promise<{ readonly ok: boolean }>;
+
+  resolveNavigateResult(
+    params: SpaceNavigateResultParams,
+  ): Promise<{ readonly ok: boolean }>;
 
   /** Persists `spaces.lastPath.<spaceId>`, throttled to at most once per second. */
   reportSpaceState(

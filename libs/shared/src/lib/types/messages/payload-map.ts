@@ -116,7 +116,10 @@ import type {
 } from '../sdk-hook.types';
 import type { SessionMcpStatusPayload } from './session-mcp-status';
 import type { PlanLimitsSnapshot } from '../plan-limit.types';
-import type { AgentSessionOpenedPayload, AgentSessionStartupUpdate } from './agent-session';
+import type {
+  AgentSessionOpenedPayload,
+  AgentSessionStartupUpdate,
+} from './agent-session';
 import type {
   AgentMonitorActionNoticePayload,
   SessionActivityOverduePayload,
@@ -505,6 +508,12 @@ export interface MessagePayloadMap {
   'setup-generation:open': SetupGenerationOpenPayload;
   'harness:config-proposed': HarnessConfigProposedPayload;
   'dashboard:spec-proposed': DashboardSpecProposedPayload;
+  'space:teardown': {
+    readonly host: string;
+    readonly spaceKey: string;
+    readonly instanceId?: string;
+  };
+  'space:navigate': import('../rpc/rpc-space.types').SpaceNavigatePush;
   'surface:updated': SurfaceUpdatedPayload;
   'harness:healthChanged': HarnessHealthChangedPayload;
   'git:status-update': GitStatusUpdatePayload;
