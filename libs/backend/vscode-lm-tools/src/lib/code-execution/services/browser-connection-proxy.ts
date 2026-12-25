@@ -151,16 +151,27 @@ function parseAuthority(authority: string): Target | undefined {
   return { host: match[1].replace(/^\[|\]$/g, ''), port };
 }
 
+/**
+ * Compares the address value, not the text: an IPv4-mapped or an expanded form
+ * of an address of this computer matches too.
+ */
 function isThisComputer(address: string): boolean {
-  const hostClass = classifyHost(address);
-  if (hostClass === 'loopback' || address === '0.0.0.0' || address === '::') {
-    return true;
+  const own = new net.BlockList();
+  own.addSubnet('0.0.0.0', 8);
+  own.addSubnet('127.0.0.0', 8);
+  own.addAddress('::', 'ipv6');
+  own.addAddress('::1', 'ipv6');
+  // A lookup can add a zone id; the list takes none.
+  const plain = (value: string): string => value.replace(/%.*$/, '');
+  const family = (value: string): 'ipv4' | 'ipv6' =>
+    net.isIPv4(value) ? 'ipv4' : 'ipv6';
+  for (const entries of Object.values(os.networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      own.addAddress(plain(entry.address), family(entry.address));
+    }
   }
-  // A lookup can add a zone id; the interface list has none.
-  const plain = address.replace(/%.*$/, '');
-  return Object.values(os.networkInterfaces()).some((entries) =>
-    entries?.some((entry) => entry.address === plain),
-  );
+  const target = plain(address);
+  return own.check(target, family(target));
 }
 
 /**

@@ -2,6 +2,7 @@
 
 import * as http from 'node:http';
 import * as net from 'node:net';
+import * as os from 'node:os';
 import {
   blockProfileDebugPort,
   type HostLookup,
@@ -209,6 +210,27 @@ describe('browser connection proxy', () => {
     );
     expect(open).toBe(0);
     target.removeListener('connection', connected);
+  });
+
+  it('refuses other written forms of the addresses of this computer', async () => {
+    const proxy = await start({ ownPorts: () => new Set([targetPort]) });
+    const interfaceAddresses = Object.values(os.networkInterfaces())
+      .flatMap((entries) => entries ?? [])
+      .filter((entry) => entry.family === 'IPv4' && !entry.internal)
+      .map((entry) => `[::ffff:${entry.address}]`);
+
+    for (const host of [
+      '[::ffff:127.0.0.1]',
+      '[::ffff:0.0.0.0]',
+      '[0:0:0:0:0:0:0:1]',
+      '[0:0:0:0:0:0:0:0]',
+      ...interfaceAddresses,
+    ]) {
+      await expect(tunnel(proxy, `${host}:${targetPort}`)).resolves.toContain(
+        'HTTP/1.1 403',
+      );
+    }
+    expect(requests).toEqual([]);
   });
 
   it('refuses a profile DevTools port', async () => {
