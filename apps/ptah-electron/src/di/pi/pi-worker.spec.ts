@@ -10,7 +10,7 @@ import { PiChatRuntime, type PiJournalPort } from './pi-runtime';
 import type { UtilityProcess } from 'electron';
 import { piProcessFactory } from './pi-isolation';
 import { PiHistory } from './pi-history';
-import { fork, spawnSync } from 'node:child_process';
+import { fork, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   realpathSync,
@@ -20,10 +20,12 @@ import {
   readFileSync,
   mkdtempSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { preProcessFile } from 'typescript';
+import { defaultOrphanCleanupDependencies } from '@ptah-extension/platform-core';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bindPiModel } from '@ptah-extension/auth-providers';
@@ -385,6 +387,7 @@ function harness(
   return {
     project,
     userHome,
+    workerPid: () => child.pid,
     crash: async () => {
       child.kill('SIGKILL');
       if (worker) await worker.exited;
@@ -1526,6 +1529,94 @@ describe('pinned Pi worker', () => {
       await h.dispose();
     }
   });
+// TEMPORARY DIAGNOSTICS (diag/pi-windows-crash). Do not merge.
+const DIAG_MONITOR = [
+  '$since = (Get-Date).AddSeconds(-30)',
+  'while ($true) {',
+  '  $t = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
+  "  $rows = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate | Where-Object { $_.CreationDate -ge $since } | ForEach-Object { '{0}/{1}/{2}/{3}' -f $_.ProcessId,$_.ParentProcessId,$_.Name,([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() })",
+  "  [Console]::Out.WriteLine(\"$t \" + ($rows -join ' '))",
+  '}',
+].join('\n');
+async function startCrashDiagnostics(project: string) {
+  const marks: string[] = [];
+  const mark = (label: string) => marks.push(`${Date.now()} ${label}`);
+  const { query, kill } = defaultOrphanCleanupDependencies;
+  const since = Date.now() - 30_000;
+  defaultOrphanCleanupDependencies.query = async () => {
+    mark('query-start');
+    const rows = await query();
+    const recent = rows.filter(
+      (row) =>
+        Number(/\d+/.exec(String(row.CreationDate))?.[0] ?? 0) >= since ||
+        Date.parse(String(row.CreationDate)) >= since,
+    );
+    mark(
+      `query-end total=${rows.length} recent=` +
+        recent
+          .map((r) => `${r.ProcessId}/${r.ParentProcessId}/${r.CreationDate}`)
+          .join(' '),
+    );
+    return rows;
+  };
+  defaultOrphanCleanupDependencies.kill = async (pid) => {
+    mark(`kill-start ${pid}`);
+    try {
+      await kill(pid);
+      mark(`kill-ok ${pid}`);
+    } catch (error) {
+      mark(`kill-failed ${pid} ${String(error).slice(0, 200)}`);
+      throw error;
+    }
+  };
+  const monitor = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', DIAG_MONITOR],
+    { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let out = '';
+  monitor.stdout.on('data', (data) => (out += String(data)));
+  monitor.stderr.on('data', (data) => (out += 'ERR ' + String(data)));
+  const limit = Date.now() + 15_000;
+  while (!out.includes('\n') && Date.now() < limit)
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  mark('monitor-ready');
+  const mtime = (name: string) =>
+    existsSync(join(project, name))
+      ? Math.round(statSync(join(project, name)).mtimeMs)
+      : 'absent';
+  return {
+    mark,
+    async finish() {
+      // One more sample after the check.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      monitor.kill();
+      defaultOrphanCleanupDependencies.query = query;
+      defaultOrphanCleanupDependencies.kill = kill;
+      let previous = '';
+      const changes: string[] = [];
+      for (const line of out.split(/\r?\n/)) {
+        const set = line.slice(line.indexOf(' ') + 1);
+        if (set === previous) continue;
+        previous = set;
+        changes.push(line);
+      }
+      process.stdout.write(
+        [
+          'DIAG-BEGIN',
+          `up.txt mtime=${mtime('up.txt')} late.txt mtime=${mtime('late.txt')}`,
+          ...marks,
+          '-- process changes: time pid/ppid/name/created',
+          ...changes,
+          `samples=${out.split('\n').length}`,
+          'DIAG-END',
+          '',
+        ].join('\n'),
+      );
+    },
+  };
+}
+
   it.each([
     'cancel',
     'refused',
@@ -1536,8 +1627,15 @@ describe('pinned Pi worker', () => {
     'stops a running command and its children after %s',
     async (type) => {
       const h = harness(undefined, undefined, {}, type === 'crash');
+      let diag:
+        | Awaited<ReturnType<typeof startCrashDiagnostics>>
+        | undefined;
       try {
         await h.ready();
+        if (type === 'crash' && process.platform === 'win32') {
+          diag = await startCrashDiagnostics(h.project);
+          diag.mark(`worker pid ${h.workerPid()} test pid ${process.pid}`);
+        }
         const turnId = await h.admit('prompt');
         await h.stream(
           await h.next('inference'),
@@ -1551,6 +1649,7 @@ describe('pinned Pi worker', () => {
           ]),
         );
         const { requestId } = await h.next('invoke');
+        diag?.mark('bash-result-sent');
         h.send({
           type: 'toolResult',
           turnId,
@@ -1567,7 +1666,9 @@ describe('pinned Pi worker', () => {
         if (type === 'timeout') {
           expect((await h.next('toolDone')).output).toContain('timed out');
         } else if (type === 'crash') {
+          diag?.mark('up-seen crash-call');
           await h.crash();
+          diag?.mark('crash-resolved');
         } else if (type === 'transport failure') {
           writeFileSync(join(h.project, 'closed-port'), '');
           h.send({ type: 'ping', requestId: 'heartbeat' });
@@ -1587,12 +1688,14 @@ describe('pinned Pi worker', () => {
           await h.next('inference');
         }
         await new Promise((resolve) => setTimeout(resolve, 4500));
+        diag?.mark('check-late');
+        await diag?.finish();
         expect(existsSync(join(h.project, 'late.txt'))).toBe(false);
       } finally {
         await h.dispose();
       }
     },
-    30_000,
+    90_000,
   );
   it('preserves signed reasoning across a tool continuation', async () => {
     const api = 'anthropic-messages';

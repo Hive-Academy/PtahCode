@@ -1,0 +1,47 @@
+# TEMPORARY DIAGNOSTICS for one Windows test. Runs only on this branch. Do not merge.
+name: diag-pi-windows
+
+on:
+  push:
+    branches:
+      - diag/pi-windows-crash
+
+permissions:
+  contents: read
+
+jobs:
+  crash-case:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Rebuild native modules for runner Node ABI
+        run: npm rebuild better-sqlite3
+
+      - name: Crash case, five runs
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          failed=0
+          for run in 1 2 3 4 5; do
+            echo "=== crash case run $run"
+            node_modules/.bin/nx test ptah-electron --skip-nx-cache --testPathPatterns=di.pi.pi-worker.spec "--testNamePattern=children after crash" --passWithNoTests=false --args=--verbose || failed=1
+          done
+          exit $failed
+
+      - name: Whole Pi worker spec, one run (same load as CI)
+        if: always()
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: node_modules/.bin/nx test ptah-electron --skip-nx-cache --testPathPatterns=di.pi.pi- --passWithNoTests=false --testTimeout=30000 --args=--verbose
