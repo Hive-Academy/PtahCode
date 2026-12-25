@@ -1,6 +1,13 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { VSCodeService, WallClockService } from '@ptah-extension/core';
+import {
+  LAYOUT_BREAKPOINT_QUERIES,
+  VSCodeService,
+  WallClockService,
+} from '@ptah-extension/core';
 import { MESSAGE_TYPES, type PermissionRequest } from '@ptah-extension/shared';
+import postcss, { type AtRule, type Rule } from 'postcss';
 import { PermissionRequestCardComponent } from './permission-request-card.component';
 
 describe(PermissionRequestCardComponent.name, () => {
@@ -85,6 +92,116 @@ describe(PermissionRequestCardComponent.name, () => {
       releases.push(release);
       return release;
     });
+  });
+
+  it('renders the complete command in compact while retaining the desktop preview', () => {
+    const command = 'printf "%s" ' + 'a'.repeat(96) + '\nprintf "end"';
+    render({
+      ...request(0),
+      toolName: 'Bash',
+      toolInput: { command },
+      sessionId:
+        '11111111-1111-4111-8111-111111111111' as PermissionRequest['sessionId'],
+    });
+    const root = fixture.nativeElement as HTMLElement;
+    const fullCommand = root.querySelector(
+      '[data-testid="permission-compact-command"]',
+    );
+    expect(fullCommand?.textContent).toBe(command);
+    for (const utility of [
+      'hidden',
+      'compact:block',
+      'whitespace-pre-wrap',
+      '[overflow-wrap:anywhere]',
+      'text-sm',
+    ]) {
+      expect(fullCommand?.classList.contains(utility)).toBe(true);
+    }
+    expect(fullCommand?.closest('.truncate')).toBeNull();
+    expect(fullCommand?.getAttribute('tabindex')).toBe('0');
+
+    const preview = root.querySelector('[title].font-mono.flex-1');
+    expect(preview?.textContent?.trim()).toBe(command.slice(0, 40) + '...');
+    expect(preview?.classList.contains('compact:hidden')).toBe(true);
+
+    const allow = root.querySelector(
+      'button[aria-label="Allow this request once"]',
+    );
+    expect(allow?.parentElement?.classList.contains('flex-wrap')).toBe(true);
+    const compactActions =
+      allow?.parentElement?.querySelectorAll(':scope > button');
+    expect(compactActions).toHaveLength(3);
+    for (const button of compactActions ?? []) {
+      expect(button.classList.contains('compact:!min-h-11')).toBe(true);
+      expect(button.classList.contains('compact:!min-w-11')).toBe(true);
+    }
+  });
+
+  it('renders the full legacy path in compact while retaining the desktop preview', () => {
+    const path = '/workspace/project/src/permissions/example.ts';
+    render({ ...request(61_000), toolInput: { file_path: path } });
+
+    const root = fixture.nativeElement as HTMLElement;
+    const description = root.querySelector(
+      '[data-testid="permission-compact-description"]',
+    );
+    expect(description?.textContent).toBe(path);
+    expect(description?.classList.contains('hidden')).toBe(true);
+    expect(description?.classList.contains('compact:block')).toBe(true);
+
+    const preview = root.querySelector('[title].font-mono.flex-1');
+    expect(preview?.textContent?.trim()).toBe('.../permissions/example.ts');
+    expect(preview?.getAttribute('title')).toBe('.../permissions/example.ts');
+    expect(preview?.classList.contains('compact:hidden')).toBe(true);
+    expect(
+      preview?.nextElementSibling?.classList.contains('compact:ml-auto'),
+    ).toBe(true);
+  });
+
+  it('keeps an untruncated legacy description in the header', () => {
+    render(request(0));
+    const root = fixture.nativeElement as HTMLElement;
+    const preview = root.querySelector('[title].font-mono.flex-1');
+    expect(preview?.textContent?.trim()).toBe('example.ts');
+    expect(preview?.classList.contains('compact:hidden')).toBe(false);
+    expect(
+      root.querySelector('[data-testid="permission-compact-description"]'),
+    ).toBeNull();
+  });
+
+  it('sets the projected deny input touch size in the compact media query', () => {
+    const source = readFileSync(
+      join(__dirname, 'permission-request-card.component.ts'),
+      'utf8',
+    );
+    const styles = source.match(/styles:\s*`([^`]*)`/)?.[1] ?? '';
+    const compact = postcss.parse(styles).nodes.find(
+      (node): node is AtRule =>
+        node.type === 'atrule' &&
+        node.name === 'media' &&
+        node.params === LAYOUT_BREAKPOINT_QUERIES.compact,
+    );
+    const input = compact?.nodes?.find(
+      (node): node is Rule =>
+        node.type === 'rule' &&
+        node.selector ===
+          "::ng-deep [content] > div > input[aria-label='Message to Claude']",
+    );
+    expect(input?.nodes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ prop: 'min-width', value: '0' }),
+        expect.objectContaining({
+          prop: 'min-height',
+          value: '44px',
+          important: true,
+        }),
+        expect.objectContaining({
+          prop: 'font-size',
+          value: '16px',
+          important: true,
+        }),
+      ]),
+    );
   });
 
   afterEach(() => {

@@ -112,6 +112,25 @@ describe('MessageBubbleComponent — branch/rewind action buttons', () => {
     fixture.detectChanges();
   }
 
+  it('bounds narrow assistant answers while retaining the expanded width', () => {
+    setMessage(
+      createExecutionChatMessage({
+        id: 'wide-answer',
+        role: 'assistant',
+        rawContent: '\x60\x60\x60\n' + 'x'.repeat(150) + '\n\x60\x60\x60',
+      }),
+    );
+    const root = fixture.nativeElement as HTMLElement;
+    const answer = root.querySelector('.cs-answer');
+    for (const utility of [
+      'max-w-[600px]',
+      'compact:max-w-full',
+      'medium:max-w-full',
+    ]) {
+      expect(answer?.classList.contains(utility)).toBe(true);
+    }
+  });
+
   it('sets automatic direction on assistant content and user markdown', () => {
     setMessage(createExecutionChatMessage({ id: 'rtl-assistant', role: 'assistant', rawContent: 'مرحبا' }));
     expect((fixture.nativeElement as HTMLElement).querySelector('.cs-answer')?.getAttribute('dir')).toBe('auto');
@@ -235,6 +254,14 @@ describe('MessageBubbleComponent — branch/rewind action buttons', () => {
 
     expect(branch).not.toBeNull();
     expect(rewind).not.toBeNull();
+    for (const action of [branch, rewind]) {
+      const button = action.nativeElement as HTMLButtonElement;
+      expect(button.classList.contains('compact:!min-h-11')).toBe(true);
+      expect(button.classList.contains('compact:!min-w-11')).toBe(true);
+      expect(button.parentElement?.classList.contains('cs-user-actions')).toBe(
+        true,
+      );
+    }
     const header = fixture.debugElement.query(By.css('.cs-user-header'));
     const bubble = fixture.debugElement.query(By.css('.cs-user-bubble'));
     expect(bubble.nativeElement.contains(header.nativeElement)).toBe(true);
@@ -579,7 +606,7 @@ describe('MessageBubbleComponent — branch/rewind action buttons', () => {
     expect(activityPanel()).toBeNull();
   });
 
-  it('renders the report control in the action row of a settled assistant turn', () => {
+  it('renders copy and report with compact touch targets on a settled assistant turn', () => {
     setSettledTurn(
       createExecutionChatMessage({
         id: 'msg-assistant-report',
@@ -588,11 +615,25 @@ describe('MessageBubbleComponent — branch/rewind action buttons', () => {
       }),
     );
 
-    const report = fixture.nativeElement.querySelector(
-      '[data-testid="turn-action-row"] [data-testid="report-response-button"]',
-    ) as HTMLAnchorElement | null;
-    expect(report).not.toBeNull();
+    const root = fixture.nativeElement as HTMLElement;
+    const actionRow = root.querySelector('[data-testid="turn-action-row"]');
+    expect(
+      actionRow?.querySelector(
+        'ptah-copy-button button[aria-label="Copy message"]',
+      ),
+    ).toBeTruthy();
+    const report = actionRow?.querySelector(
+      'a[data-testid="report-response-button"]',
+    );
     expect(report?.getAttribute('href')).toMatch(/^mailto:help@ptah\.live\?/);
+    for (const utility of [
+      'compact:[&_button]:!min-h-11',
+      'compact:[&_button]:!min-w-11',
+      'compact:[&_a]:!min-h-11',
+      'compact:[&_a]:!min-w-11',
+    ]) {
+      expect(actionRow?.classList.contains(utility)).toBe(true);
+    }
   });
 
   it('does NOT render the report control for user messages', () => {

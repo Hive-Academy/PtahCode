@@ -342,6 +342,27 @@ function buildApprovalInputDetails(
 @Component({
   selector: 'ptah-permission-request-card',
   host: { class: 'block min-w-0' },
+  styles: `
+    @media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
+      :host ::ng-deep ptah-deny-message-popover button[trigger],
+      ::ng-deep [content] > div > button[aria-label='Send message and deny'] {
+        min-width: 44px;
+        min-height: 44px;
+      }
+
+      /* CDK reparents the projected form outside the permission card. */
+      ::ng-deep
+        [content]:has(> div > button[aria-label='Send message and deny']) {
+        max-width: calc(100vw - 1rem);
+      }
+
+      ::ng-deep [content] > div > input[aria-label='Message to Claude'] {
+        min-width: 0;
+        min-height: 44px !important;
+        font-size: 16px !important;
+      }
+    }
+  `,
   imports: [
     LucideAngularModule,
     BrowserApprovalDetailsComponent,
@@ -427,7 +448,10 @@ function buildApprovalInputDetails(
           <span class="flex-1"></span>
         } @else {
           <span
-            class="text-base-content-muted min-w-0 flex-1 font-mono text-[10px] [overflow-wrap:anywhere] [@container(max-width:480px)]:order-last [@container(max-width:480px)]:flex-none [@container(max-width:480px)]:basis-full"
+            [class]="
+              'text-base-content-muted min-w-0 flex-1 font-mono text-[10px] [overflow-wrap:anywhere] [@container(max-width:480px)]:order-last [@container(max-width:480px)]:flex-none [@container(max-width:480px)]:basis-full' +
+              (compactLegacyText() === null ? '' : ' compact:hidden')
+            "
             [title]="getHeaderTitle()"
           >
             {{ getFormattedDescriptionPlain() }}
@@ -439,21 +463,35 @@ function buildApprovalInputDetails(
           ptahBadge
           size="xs"
           [tone]="isExpiringSoon() ? 'err' : 'warn'"
-          class="font-mono px-1.5 gap-0.5 flex-shrink-0 [@container(max-width:480px)]:ml-auto"
+          class="font-mono px-1.5 gap-0.5 flex-shrink-0 compact:ml-auto [@container(max-width:480px)]:ml-auto"
         >
           <lucide-angular [img]="ClockIcon" class="w-2.5 h-2.5" />
           {{ remainingTime() }}
         </span>
       </div>
 
+      @if (compactLegacyText(); as legacy) {
+        <pre
+          role="region"
+          tabindex="0"
+          dir="ltr"
+          [attr.aria-label]="legacy.label"
+          [attr.data-testid]="legacy.testId"
+          class="hidden compact:block mx-2 mb-2 max-h-[min(12rem,30dvh)] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded border border-surface-border bg-base-100 p-2 font-mono text-sm"
+        >@for (part of legacy.parts; track $index) {@if (part.marker) {<span class="rounded-sm border border-current px-0.5 text-state-err" data-hidden-character>{{ part.text }}</span>} @else {{{ part.text }}}}</pre>
+      }
+
       @if (showsFullText()) {
         <ptah-browser-approval-details
-          class="px-2 pb-2"
+          class="px-2 pb-2 compact:[&_pre]:text-sm"
           [origin]="request().toolInput['origin']"
           [text]="request().description"
         />
       } @else if (inputDetails(); as details) {
-        <div class="px-2 pb-2" data-testid="permission-input-details">
+        <div
+          class="px-2 pb-2 compact:[&_pre]:text-sm"
+          data-testid="permission-input-details"
+        >
           @if (details.rows.length > 0) {
             @if (inputOverflows()) {
               <p
@@ -468,7 +506,7 @@ function buildApprovalInputDetails(
               role="region"
               tabindex="0"
               aria-label="Proposed tool inputs"
-              class="overflow-y-auto rounded-[var(--ptah-card-radius)] border border-surface-border bg-base-100 p-[var(--ptah-gap-controls)] text-xs text-base-content focus-visible:outline focus-visible:outline-[length:var(--ptah-focus-ring-width)] focus-visible:outline-offset-[length:var(--ptah-focus-ring-offset)] focus-visible:outline-[color:var(--ptah-focus-ring-color)]"
+              class="overflow-y-auto rounded-[var(--ptah-card-radius)] border border-surface-border bg-base-100 p-[var(--ptah-gap-controls)] text-xs compact:text-sm text-base-content focus-visible:outline focus-visible:outline-[length:var(--ptah-focus-ring-width)] focus-visible:outline-offset-[length:var(--ptah-focus-ring-offset)] focus-visible:outline-[color:var(--ptah-focus-ring-color)]"
               [class.max-h-64]="!details.hasDiff"
               [class.max-h-96]="details.hasDiff"
               data-testid="permission-input-scroll"
@@ -549,7 +587,7 @@ function buildApprovalInputDetails(
         class="flex flex-wrap gap-1.5 px-2 py-1.5 border-t border-base-300/30 bg-base-100/20"
       >
         <button
-          class="btn btn-xs btn-success gap-0.5 px-2"
+          class="btn btn-xs btn-success gap-0.5 px-2 compact:!min-h-11 compact:!min-w-11"
           (click)="respond('allow')"
           type="button"
           aria-label="Allow this request once"
@@ -564,7 +602,7 @@ function buildApprovalInputDetails(
           alwaysAllowAvailable()
         ) {
           <button
-            class="btn btn-xs btn-info gap-0.5 px-2"
+            class="btn btn-xs btn-info gap-0.5 px-2 compact:!min-h-11 compact:!min-w-11"
             (click)="respond('always_allow')"
             type="button"
             aria-label="Always allow this tool in this session"
@@ -578,6 +616,7 @@ function buildApprovalInputDetails(
           ptahButton
           variant="danger"
           size="xs"
+          class="compact:!min-h-11 compact:!min-w-11"
           (click)="respond('deny')"
           type="button"
           aria-label="Deny this request and stop execution"
@@ -635,6 +674,28 @@ export class PermissionRequestCardComponent {
       return details.rows.length > 0 ? details : null;
     },
   );
+  /** Legacy tool requests have no structured body to show the full text. */
+  protected readonly compactLegacyText = computed(() => {
+    if (this.showsFullText() || this.inputDetails()) return null;
+
+    const input = this.request().toolInput;
+    if (isBashToolInput(input)) {
+      return {
+        label: 'Command',
+        testId: 'permission-compact-command',
+        parts: approvalTextParts(input.command, { keepCarriageReturn: true }),
+      };
+    }
+
+    const description = this.getHeaderTitle(false);
+    if (description === this.getFormattedDescriptionPlain()) return null;
+    return {
+      label: 'Description',
+      testId: 'permission-compact-description',
+      parts: approvalTextParts(description, { keepCarriageReturn: true }),
+    };
+  });
+
   readonly responded = output<PermissionResponse>();
   protected readonly ShieldAlertIcon = ShieldAlert;
   protected readonly FileIcon = File;
@@ -738,11 +799,11 @@ export class PermissionRequestCardComponent {
     });
   }
 
-  protected getHeaderTitle(): string {
+  protected getHeaderTitle(truncateLegacy = true): string {
     const req = this.request();
     const toolInput = req.toolInput;
     if (!isPiInput(toolInput)) {
-      return this.getFormattedDescriptionPlain();
+      return this.getFormattedDescriptionPlain(truncateLegacy);
     }
     if (typeof toolInput['command'] === 'string') {
       return toolInput['command'];
@@ -889,20 +950,20 @@ export class PermissionRequestCardComponent {
    * Get plain text description for compact inline display (no markdown)
    * Used in VS Code-style compact header
    */
-  protected getFormattedDescriptionPlain(): string {
+  protected getFormattedDescriptionPlain(truncate = true): string {
     const toolInput = this.request().toolInput;
     if (isBashToolInput(toolInput)) {
       const cmd = toolInput.command;
-      return cmd.length > 40 ? cmd.substring(0, 40) + '...' : cmd;
+      return truncate && cmd.length > 40 ? cmd.substring(0, 40) + '...' : cmd;
     }
-    if (isReadToolInput(toolInput)) {
-      return this.shortenPath(toolInput.file_path);
-    }
-    if (isWriteToolInput(toolInput)) {
-      return this.shortenPath(toolInput.file_path);
-    }
-    if (isEditToolInput(toolInput)) {
-      return this.shortenPath(toolInput.file_path);
+    if (
+      isReadToolInput(toolInput) ||
+      isWriteToolInput(toolInput) ||
+      isEditToolInput(toolInput)
+    ) {
+      return truncate
+        ? this.shortenPath(toolInput.file_path)
+        : toolInput.file_path;
     }
     if (isPiFileToolInput(this.request().toolName, toolInput)) {
       const shortPath = this.shortenPath(toolInput.target);
@@ -911,16 +972,14 @@ export class PermissionRequestCardComponent {
         ? `${op} · ${shortPath}`
         : shortPath;
     }
-    if (isGlobToolInput(toolInput)) {
+    if (isGlobToolInput(toolInput) || isGrepToolInput(toolInput)) {
       const pattern = toolInput.pattern;
-      return pattern.length > 30 ? pattern.substring(0, 30) + '...' : pattern;
-    }
-    if (isGrepToolInput(toolInput)) {
-      const pattern = toolInput.pattern;
-      return pattern.length > 30 ? pattern.substring(0, 30) + '...' : pattern;
+      return truncate && pattern.length > 30
+        ? pattern.substring(0, 30) + '...'
+        : pattern;
     }
     const description = this.request().description;
-    return description.length > 50
+    return truncate && description.length > 50
       ? description.substring(0, 50) + '...'
       : description;
   }

@@ -64,6 +64,34 @@ describe(QuestionCardComponent.name, () => {
     });
   });
 
+  it.each([false, true])(
+    'wraps the compact card and makes every option row tappable (multiSelect: %s)',
+    (multiSelect) => {
+      const value = request(0);
+      render({
+        ...value,
+        questions: value.questions.map((question) => ({
+          ...question,
+          multiSelect,
+        })),
+      });
+      const root = fixture.nativeElement as HTMLElement;
+      expect(root.classList.contains('compact:max-w-full')).toBe(true);
+      expect(
+        root.querySelector('fieldset')?.classList.contains('compact:min-w-0'),
+      ).toBe(true);
+      const rows = root.querySelectorAll('fieldset label');
+      expect(rows).toHaveLength(3);
+      for (const row of rows) {
+        expect(row.classList.contains('compact:min-h-11')).toBe(true);
+      }
+      const submit = root.querySelector('button.btn-info');
+      expect(submit?.classList.contains('compact:!min-h-11')).toBe(true);
+      expect(submit?.classList.contains('compact:!min-w-11')).toBe(true);
+      expect(submit?.classList.contains('btn-xs')).toBe(true);
+    },
+  );
+
   afterEach(() => {
     fixture?.destroy();
     TestBed.resetTestingModule();
