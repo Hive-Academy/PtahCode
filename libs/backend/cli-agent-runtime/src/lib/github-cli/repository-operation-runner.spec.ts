@@ -692,9 +692,9 @@ describe('RepositoryOperationRunner', () => {
       operationId: first.value.operationId,
     });
     expect(cloneOnly.ok).toBe(true);
-    await new Promise((r) => setTimeout(r, 30));
-    expect(api.createRepository).toHaveBeenCalledTimes(1);
     if (!cloneOnly.ok) throw new Error('Expected cloneOnly');
+    await settled(runner, cloneOnly.value.operationId, 30);
+    expect(api.createRepository).toHaveBeenCalledTimes(1);
     expect(
       runner.getOperation(1, cloneOnly.value.operationId)?.record.state,
     ).toBe('succeeded');
@@ -1501,7 +1501,7 @@ describe('RepositoryOperationRunner', () => {
     fM7.runner.handleWindowDestroyed(1);
     await new Promise((r) => setTimeout(r, 10));
     gitM7.resolveStop?.('confirmed');
-    await new Promise((r) => setTimeout(r, 20));
+    await until(() => !fM7.runner.isBusy(), 20);
     expect(fM7.runner.isBusy()).toBe(false);
     expect(fM7.runner.getOperations(2)).toEqual([]);
 
@@ -1661,10 +1661,11 @@ describe('RepositoryOperationRunner', () => {
       terminateAll: jest.fn(() => processStop.promise),
       retryFenced: async () => 'confirmed',
     };
+    const createN9 = jest.fn(() => hangingCreate.promise);
     const fN9 = setupRunner({
       processes: n9Processes,
       api: {
-        createRepository: jest.fn(() => hangingCreate.promise),
+        createRepository: createN9,
       },
     });
     const dN9 = await fN9.pickFor(1);
@@ -1682,7 +1683,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!opN9.ok) throw new Error('Expected opN9');
-    await new Promise((r) => setTimeout(r, 20));
+    await until(() => createN9.mock.calls.length > 0, 20);
 
     const termPromise = fN9.runner.terminateAll();
     processStop.resolve('unconfirmed');
