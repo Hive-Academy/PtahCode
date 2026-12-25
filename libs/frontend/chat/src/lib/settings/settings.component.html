@@ -41,6 +41,20 @@
     <!-- The layout hides [nav-header] below its 640px split, so a narrow container keeps a way back
          in the header actions. It has no test id: settings-back stays unique. The wrapper owns the
          hide rule: the ptahButton display rule has id specificity and wins over a utility on the button. -->
+    @if (setupReturn()) {
+      <button
+        actions
+        type="button"
+        ptahButton
+        variant="outline"
+        size="sm"
+        data-testid="settings-back-to-setup"
+        (click)="backToSetup()"
+      >
+        <lucide-angular [img]="ArrowLeftIcon" class="w-4 h-4" aria-hidden="true" />
+        Back to setup
+      </button>
+    }
     <span
       actions
       class="[@container(min-width:640px)]:hidden"
@@ -153,6 +167,35 @@
               class="ptah-motion-panel flex flex-col gap-[var(--ptah-gap-section)] [&>*:focus-within]:z-[var(--ptah-z-raised)]"
               animate.enter="ptah-motion-enter"
             >
+              @if (accountsUnavailable()) {
+                <ptah-alert
+                  tone="warning"
+                  title="Claude accounts are not available"
+                  live="polite"
+                  data-testid="settings-accounts-unavailable"
+                >
+                  <button
+                    alertAction
+                    type="button"
+                    ptahButton
+                    size="sm"
+                    (click)="retryAccounts()"
+                  >
+                    Retry
+                  </button>
+                  @if (setupReturn()) {
+                    <button
+                      alertAction
+                      type="button"
+                      ptahButton
+                      size="sm"
+                      (click)="backToSetup()"
+                    >
+                      Back to setup
+                    </button>
+                  }
+                </ptah-alert>
+              }
               <ptah-providers-settings
                 class="block"
                 [focusTarget]="providersTarget()"
@@ -160,7 +203,8 @@
                 [requestedProviderId]="requestedProviderId() ?? ''"
                 (requestedProviderConsumed)="consumeRequestedProvider($event)"
                 [requestedDrawer]="requestedDrawer()"
-                (requestedDrawerConsumed)="requestedDrawer.set(null)"
+                (requestedDrawerConsumed)="consumeRequestedDrawer()"
+                (requestedDrawerSettled)="settleRequestedDrawer($event)"
               />
               <ptah-agents-routing-settings
                 class="block"

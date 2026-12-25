@@ -715,6 +715,50 @@ describe('CanvasLaneViewComponent', () => {
     expect(findTabByIdAcrossWorkspaces).not.toHaveBeenCalled();
   });
 
+  describe('back() focus target', () => {
+    async function backTo(markup: string): Promise<HTMLElement> {
+      const fixture = TestBed.createComponent(CanvasLaneViewComponent);
+      fixture.componentRef.setInput('tabId', 'tab');
+      fixture.componentRef.setInput('sessionId', 'owner');
+      fixture.componentRef.setInput('laneKey', 'orchestrator');
+      fixture.detectChanges();
+      const transcript = fixture.nativeElement.querySelector(
+        'ptah-canvas-detail-transcript',
+      ) as HTMLElement;
+      // The real transcript host is focusable (`tabindex="-1"`); this spec renders a stub.
+      transcript.tabIndex = -1;
+      transcript.innerHTML = markup;
+      fixture.componentInstance.back();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      return document.activeElement as HTMLElement;
+    }
+
+    it('focuses the chat box of a plain transcript', async () => {
+      const focused = await backTo('<textarea id="chat"></textarea>');
+      expect(focused.id).toBe('chat');
+    });
+
+    it('skips the fields of the project page and focuses the chat box', async () => {
+      const focused = await backTo(
+        '<ptah-project-page-host>' +
+          '<ptah-project-page><textarea id="answer"></textarea>' +
+          '<div contenteditable="true" id="edit"></div></ptah-project-page>' +
+          '<ptah-session-embed><textarea id="chat"></textarea></ptah-session-embed>' +
+          '</ptah-project-page-host>',
+      );
+      expect(focused.id).toBe('chat');
+    });
+
+    it('focuses the transcript itself when only page fields exist', async () => {
+      const focused = await backTo(
+        '<ptah-project-page-host><ptah-project-page><textarea id="answer"></textarea></ptah-project-page></ptah-project-page-host>',
+      );
+      expect(focused.id).not.toBe('answer');
+      expect(focused.tagName.toLowerCase()).toBe('ptah-canvas-detail-transcript');
+    });
+  });
+
   it('opens the store-backed lane and returns to the orchestrator on Escape', () => {
     subagents.set(
       new Map([

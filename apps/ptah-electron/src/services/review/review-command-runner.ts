@@ -8,6 +8,7 @@ import { RepoIdentitySchema, type RepoIdentity } from '@ptah-extension/review-co
 import {
   killProcessTree,
   queryWindowsProcesses,
+  withGitHostOptions,
   WindowsOrphanDescendants,
   type ProcessQuery,
 } from '@ptah-extension/platform-core';
@@ -73,9 +74,9 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
   static async inspectCheckout(cwd: string): Promise<{ topLevel: string; origin: string }> {
     const directory = await realpath(cwd);
     const [{ stdout: topLevel }, { stdout: origin }] = await Promise.all([
-      execFileAsync('git', ['rev-parse', '--show-toplevel'],
+      execFileAsync('git', withGitHostOptions(['rev-parse', '--show-toplevel']),
         { cwd: directory, timeout: 15_000, maxBuffer: 16_384, windowsHide: true, shell: false }),
-      execFileAsync('git', ['remote', 'get-url', 'origin'],
+      execFileAsync('git', withGitHostOptions(['remote', 'get-url', 'origin']),
         { cwd: directory, timeout: 15_000, maxBuffer: 16_384, windowsHide: true, shell: false }),
     ]);
     return { topLevel, origin };
@@ -127,7 +128,7 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
         input.args[0] === 'ls-files' && input.args[1] === '-s' && input.args[2] === '-z'
         ? MAX_INDEX_OUTPUT_BYTES : MAX_OUTPUT_BYTES;
       const rootStartedAtMs = this.now();
-      const child = spawn(input.command, input.args, { cwd: directory, shell: false, windowsHide: true,
+      const child = spawn(input.command, input.command === 'git' ? withGitHostOptions(input.args) : input.args, { cwd: directory, shell: false, windowsHide: true,
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'] });
       const reportKillError = (error: unknown): void => {

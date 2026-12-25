@@ -101,6 +101,7 @@ export interface SpawnRouteResolverDependencies {
   readonly spawnLimitModel?: AgentNamespace['spawnLimitModel'];
   readonly resumeRecord?: AgentNamespace['resumeRecord'];
   readonly callerSessionId?: string;
+  readonly limitedByChild?: boolean;
   readonly transport?: 'http' | 'stdio';
   readonly debug?: (message: string) => void;
 }
@@ -294,10 +295,19 @@ export async function resolveSpawnRoute(
     ...values,
     audit: { policy, intent, laneSelectedBy, hasPinReason: pinReason !== undefined },
   });
-  const refuse = (code: SpawnRouteRefusalCode, message: string) =>
-    result(namedLane ? 'pin' : spawnArgs.route ? 'route' : 'ranking', { refusal: { code, message: ignoredLane
+  const refuse = (code: SpawnRouteRefusalCode, message: string) => {
+    const baseMessage = ignoredLane
       ? `Ignored pin for ${ignoredLane}. Only the user can name a lane in their latest message. ${message}`
-      : message } });
+      : message;
+    return result(namedLane ? 'pin' : spawnArgs.route ? 'route' : 'ranking', {
+      refusal: {
+        code,
+        message: deps.limitedByChild
+          ? `[limited-child-lane-refused] ${baseMessage}`
+          : baseMessage,
+      },
+    });
+  };
   // The user spoke while ranking ran. Decide once more, never in a loop.
   const reresolve = () => retried
     ? Promise.resolve(refuse('ranking-unavailable', 'The lane authorization changed during routing. Retry.'))

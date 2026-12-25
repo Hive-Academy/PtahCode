@@ -95,6 +95,13 @@ describe('onboardingFirstRunGuard', () => {
       );
     });
 
+    it('resumes a new Connect skip at the Project step', () => {
+      flag.mockReturnValue({
+        ready: { steps: { connect: { skippedAt: '2026-10-01T10:00:00Z' } } },
+      });
+      expect(runGuard(true).toString()).toBe('/onboarding/ready/project');
+    });
+
     it('still targets stage 1 when only ready.settingsAt is set', () => {
       flag.mockReturnValue({
         ready: { settingsAt: '2026-10-01T10:00:00.000Z' },

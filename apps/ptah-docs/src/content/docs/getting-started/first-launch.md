@@ -7,11 +7,13 @@ Ptah is free and open source. The first launch asks for no account and no sign-u
 
 ## Get ready
 
-On the first start, Ptah opens the **Get ready** step of Setup. It shows **Main connection**. Ptah works with Claude Code or Codex as its main connection. Each card shows whether that tool is installed and signed in; when it is not installed, **How to install** opens the install steps.
+On the first start, Ptah opens the **Get ready** step of Setup. It shows **Main connection**. Pick one main connection for chat and agents, for example Claude Code or Codex. Each card shows whether that tool is installed and signed in. When it is not installed, **Install** installs it.
 
 1. Pick the one you use as your main connection.
 2. Make sure that it is installed and signed in. Ptah shows the status of each one, for example **Needs install** or **Needs sign-in**.
-3. Click **Continue**. To do this step later, click **Continue anyway**.
+3. Click **Continue**. To do this step later, click **Skip**.
+4. In the **Project** step, open a folder, clone a GitHub repository, or create one. Then click **Continue**.
+5. In the **CLI tools** step, install the tools that you want. Then click **Continue**.
 
 You can open this step again from **Setup**. For other providers, see [Connect a provider](/getting-started/signing-in/).
 

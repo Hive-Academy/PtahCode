@@ -19,6 +19,7 @@ const CHILD = {
 function fakeSpawner(): jest.Mocked<ISessionSpawner> {
   return {
     onQueuedStart: jest.fn(),
+    isChildSession: jest.fn().mockReturnValue(false),
     canStart: jest.fn().mockReturnValue({ ok: true }),
     start: jest.fn().mockResolvedValue({ ok: true, child: CHILD }),
     succeed: jest.fn().mockResolvedValue({

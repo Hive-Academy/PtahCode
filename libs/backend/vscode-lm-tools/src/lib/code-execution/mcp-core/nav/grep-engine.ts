@@ -18,6 +18,7 @@ import {
 import { constants as fsConstants, type Dirent } from 'node:fs';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
+import { withGitHostOptions } from '@ptah-extension/platform-core';
 import { isCodeIndexExcluded } from '@ptah-extension/workspace-intelligence';
 import { canonicalPathInsideRoot } from '../../namespace-builders/browser-file-url';
 import { toPosixRelative } from './nav-workspace-path';
@@ -486,7 +487,12 @@ export function isGitWorkTree(
     probe = new Promise<boolean>((resolve) => {
       execFile(
         gitBinary,
-        ['-C', rootReal, 'rev-parse', '--is-inside-work-tree'],
+        withGitHostOptions([
+          '-C',
+          rootReal,
+          'rev-parse',
+          '--is-inside-work-tree',
+        ]),
         { timeout: GIT_PROBE_TIMEOUT_MS, windowsHide: true },
         // A failed probe (not a
         // repository, git broken) means "not a work tree": the Node walk runs.
@@ -522,7 +528,7 @@ export function canGitGrepSearchRoot(
   return new Promise<boolean>((resolve) => {
     execFile(
       gitBinary,
-      ['-C', rootReal, 'check-ignore', '-q', '--', '.'],
+      withGitHostOptions(['-C', rootReal, 'check-ignore', '-q', '--', '.']),
       { timeout: GIT_PROBE_TIMEOUT_MS, windowsHide: true },
       (error) => {
         const exitCode =
@@ -910,7 +916,7 @@ export function runGitGrep(
   return runProcessSearch({
     engine: 'git',
     binary,
-    args: buildGitGrepArgs(request, relativeTarget),
+    args: withGitHostOptions(buildGitGrepArgs(request, relativeTarget)),
     cwd: request.rootReal,
     parse: (record) => {
       // `--null -n` record: path NUL line NUL text.

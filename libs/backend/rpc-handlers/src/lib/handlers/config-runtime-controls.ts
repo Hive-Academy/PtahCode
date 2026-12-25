@@ -29,7 +29,13 @@ export function configRuntimeControls(
   return (
     runtime ?? {
       setModel: (id, model) => apply(() => legacy.setSessionModel(id, model)),
-      setPermission: (id, level) => apply(() => legacy.setSessionPermissionLevel(id, level)),
+      setPermission: (id, level, options) => apply(() =>
+        legacy.setSessionPermissionLevel(
+          id,
+          level,
+          ...(options?.source ? [options.source] : []),
+        ),
+      ),
       setEffort: (id, effort) => apply(() => legacy.setSessionEffort(id, effort)),
     }
   );

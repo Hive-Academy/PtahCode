@@ -73,6 +73,9 @@ export function createElectronRpcHostProfile(
       // Serves `browserProfile:*`; its admin is bound in
       // `di/browser-profile-composition.ts`.
       browserProfiles: true,
+      // Serves `github:*`; its service is bound in
+      // `di/github-setup-composition.ts`.
+      githubSetup: true,
     }),
     hostHandlers: {
       'host.fileOpen': ElectronFileOpenRpcHandlers,

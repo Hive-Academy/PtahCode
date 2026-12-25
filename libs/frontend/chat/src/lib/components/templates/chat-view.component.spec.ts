@@ -344,6 +344,7 @@ function makeHarness(
   const createTabMock = jest.fn().mockReturnValue('tab-new');
   const findTabsBySessionIdMock = jest.fn().mockReturnValue([]);
   const findTabByIdAcrossWorkspacesMock = jest.fn();
+  const rememberWorkflowSessionMock = jest.fn();
   const resetTabToFreshMock = jest.fn();
   const closeTabMock = jest.fn().mockResolvedValue(undefined);
   const forgetWorkflowSessionMock = jest.fn();
@@ -408,6 +409,7 @@ function makeHarness(
     onTabClosed: jest.fn(() => () => undefined),
     removedWorkspace$: signal(null).asReadonly(),
     findTabByIdAcrossWorkspaces: findTabByIdAcrossWorkspacesMock,
+    rememberWorkflowSession: rememberWorkflowSessionMock,
     resetTabToFresh: resetTabToFreshMock,
     clearRemovedWorkspace: jest.fn(),
     clearPendingSessionLoad: jest.fn(),
@@ -829,6 +831,7 @@ function makeHarness(
     findTabBySessionIdMock,
     findTabsBySessionIdMock,
     findTabByIdAcrossWorkspacesMock,
+    rememberWorkflowSessionMock,
     rebindTabSessionMock,
     closeTabMock,
     tabManagerStub,
@@ -2412,6 +2415,41 @@ describe('ChatViewComponent — branch (fork) flow', () => {
     expect(h.switchSessionMock).not.toHaveBeenCalled();
     expect(h.showInfoMock).toHaveBeenCalledWith('Branch created.', null);
     expect(h.showErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('gives the branch of a New Project wizard session the wizard workflow', async () => {
+    const h = makeHarness();
+    h.findTabByIdAcrossWorkspacesMock.mockReturnValue({
+      tab: { id: 'tab-abc', workflow: 'harness-new-project' },
+      workspacePath: '/ws/a',
+    });
+    h.forkSessionMock.mockResolvedValueOnce(
+      rpcOk({ newSessionId: 'branch-session-uuid-wizard' }),
+    );
+
+    await h.component.onBranchRequested('msg-branch-wizard');
+
+    expect(h.rememberWorkflowSessionMock).toHaveBeenCalledWith(
+      'branch-session-uuid-wizard',
+      '/ws/a',
+      'harness-new-project',
+    );
+    expect(h.requestCanvasSessionMock).toHaveBeenCalled();
+  });
+
+  it('does not mark the branch of an ordinary tab with a workflow', async () => {
+    const h = makeHarness();
+    h.findTabByIdAcrossWorkspacesMock.mockReturnValue({
+      tab: { id: 'tab-abc' },
+      workspacePath: '/ws/a',
+    });
+    h.forkSessionMock.mockResolvedValueOnce(
+      rpcOk({ newSessionId: 'branch-session-uuid-plain' }),
+    );
+
+    await h.component.onBranchRequested('msg-branch-plain');
+
+    expect(h.rememberWorkflowSessionMock).not.toHaveBeenCalled();
   });
 
   it('reports a created branch that could not open as a tile (canvas full / timeout)', async () => {

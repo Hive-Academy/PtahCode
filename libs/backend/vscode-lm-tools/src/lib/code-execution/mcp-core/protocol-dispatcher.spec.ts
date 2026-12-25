@@ -22,7 +22,19 @@
 
 import { buildUnavailableNamespace } from '../unavailable-namespace';
 import 'reflect-metadata';
-import { LANE_ROUTING_TOKENS, UserLanePinRegistry, userLaneInventory } from '@ptah-extension/lane-routing';
+import {
+  DecisionGuard,
+  DecisionModelConfig,
+  LANE_ROUTING_TOKENS,
+  RouteDecideService,
+  UserLanePinRegistry,
+  userLaneInventory,
+} from '@ptah-extension/lane-routing';
+import {
+  createMockSecretStorage,
+  createMockStateStorage,
+  createMockWorkspaceProvider,
+} from '@ptah-extension/platform-core/testing';
 import { buildRouteNamespace } from '../namespace-builders/route-namespace.builder';
 
 import * as fs from 'fs';
@@ -127,6 +139,7 @@ import {
   type McpGatewayTool,
 } from '@ptah-extension/platform-core';
 import { Result } from '@ptah-extension/shared';
+import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import {
   DependencyGraphService,
   type AstAnalysisService,
@@ -542,6 +555,156 @@ describe('artifact publish dispatch scope', () => {
     );
     expect(response.result).toMatchObject({ isError: true });
     expect(publish).not.toHaveBeenCalled();
+  });
+});
+
+describe('project state dispatch scope', () => {
+  const stateRequest = (
+    args: unknown,
+    overrides: Partial<MCPRequest> = {},
+  ): MCPRequest =>
+    makeRequest({
+      method: 'tools/call',
+      _callerSessionId: 'trusted-session',
+      params: { name: 'ptah_project_state_update', arguments: args },
+      ...overrides,
+    });
+  const stateFile = '/trusted/workspace/.ptah/project-state.json';
+
+  it('writes into the caller session workspace and pushes with its tab id', async () => {
+    const projectFs = createMockFileSystemProvider();
+    const notify = jest.fn().mockResolvedValue(undefined);
+    const deps = buildDeps({
+      projectStateFileSystem: projectFs,
+      notifyProjectStateChanged: notify,
+      getSessionWorkspace: (id) =>
+        id === 'trusted-session' ? '/trusted/workspace' : undefined,
+      getSessionTabId: (id) => (id === 'trusted-session' ? 'tab-a' : undefined),
+    });
+    const response = await handleMCPRequest(
+      stateRequest({
+        baseRevision: 0,
+        set: {
+          stage: { index: 1, total: 4, label: 'Start' },
+          status: 'working',
+        },
+      }),
+      deps,
+    );
+    expect(response.result).not.toMatchObject({ isError: true });
+    expect(projectFs.__state.files.has(stateFile)).toBe(true);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0]).toEqual([
+      'project-state:changed',
+      expect.objectContaining({
+        rootKey: '/trusted/workspace',
+        tabId: 'tab-a',
+        outcome: expect.objectContaining({ kind: 'ok' }),
+      }),
+    ]);
+  });
+
+  it('prefers the live session workspace over a workspace the transport declares', async () => {
+    const projectFs = createMockFileSystemProvider();
+    const deps = buildDeps({
+      projectStateFileSystem: projectFs,
+      liveChatSessions: {
+        resolve: (id) =>
+          id === 'trusted-session'
+            ? {
+                kind: 'resolved',
+                session: {
+                  runtime: 'claude-sdk',
+                  sessionId: id,
+                  tabId: 'tab-a',
+                  workspaceRoot: '/trusted/workspace',
+                  cwd: '/trusted/workspace',
+                },
+              }
+            : { kind: 'unresolved' },
+      },
+    });
+    await handleMCPRequest(
+      stateRequest(
+        {
+          baseRevision: 0,
+          set: {
+            stage: { index: 1, total: 4, label: 'Start' },
+            status: 'working',
+          },
+        },
+        { _callerWorkspaceRoot: '/untrusted/workspace' },
+      ),
+      deps,
+    );
+    expect(projectFs.__state.files.has(stateFile)).toBe(true);
+    expect(
+      projectFs.__state.files.has('/untrusted/workspace/.ptah/project-state.json'),
+    ).toBe(false);
+  });
+
+  it('refuses an unknown caller session instead of using another workspace', async () => {
+    const projectFs = createMockFileSystemProvider();
+    const deps = buildDeps({
+      projectStateFileSystem: projectFs,
+      getSessionWorkspace: () => undefined,
+    });
+    const response = await handleMCPRequest(
+      stateRequest({}, { _callerWorkspaceRoot: '/declared/workspace' }),
+      deps,
+    );
+    expect(response.result).toMatchObject({ isError: true });
+    expect(projectFs.readFile).not.toHaveBeenCalled();
+    expect(projectFs.writeFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects an agent-supplied path', async () => {
+    const projectFs = createMockFileSystemProvider();
+    const deps = buildDeps({
+      projectStateFileSystem: projectFs,
+      getSessionWorkspace: () => '/trusted/workspace',
+    });
+    // Seed a real state file so an ignored `path` argument (a plain read) would succeed.
+    const seed = await handleMCPRequest(
+      stateRequest({
+        baseRevision: 0,
+        set: {
+          stage: { index: 1, total: 4, label: 'Start' },
+          status: 'working',
+        },
+      }),
+      deps,
+    );
+    expect(seed.result).not.toMatchObject({ isError: true });
+    projectFs.readFile.mockClear();
+    projectFs.writeFile.mockClear();
+    projectFs.writeFileExclusive.mockClear();
+
+    const response = await handleMCPRequest(
+      stateRequest({ path: '/etc/passwd' }),
+      deps,
+    );
+    expect(response.result).toMatchObject({ isError: true });
+    expect(JSON.stringify(response.result)).toContain('path');
+    expect(projectFs.readFile).not.toHaveBeenCalled();
+    expect(projectFs.writeFile).not.toHaveBeenCalled();
+    expect(projectFs.writeFileExclusive).not.toHaveBeenCalled();
+  });
+
+  it('denies a read-only caller before the handler runs', async () => {
+    const projectFs = createMockFileSystemProvider();
+    const response = await handleMCPRequest(
+      stateRequest({}, { _callerCapability: 'read-only' }),
+      buildDeps({
+        projectStateFileSystem: projectFs,
+        getSessionWorkspace: () => '/trusted/workspace',
+      }),
+    );
+    expect(response.error).toEqual({
+      code: MCP_CALLER_FORBIDDEN_CODE,
+      message: MCP_TOOL_DENIED_MESSAGE,
+    });
+    expect(projectFs.exists).not.toHaveBeenCalled();
   });
 });
 
@@ -5255,6 +5418,164 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
   });
 });
 
+describe('protocol-handlers › ptah_agent_spawn limited child lane routing', () => {
+  function limitedHttpFixture() {
+    const routingLogger = { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const spawn = jest.fn().mockResolvedValue({
+      agentId: 'a-1',
+      cli: 'claude',
+      status: 'running',
+      startedAt: '2026-12-01T00:00:00Z',
+    });
+    const service = new RouteDecideService({
+      logger: routingLogger,
+      guard: new DecisionGuard(routingLogger, { fetch: () => Promise.reject(new Error('unexpected guard probe')) }),
+      config: new DecisionModelConfig(
+        createMockWorkspaceProvider(),
+        createMockSecretStorage(),
+        createMockStateStorage(),
+        routingLogger,
+      ),
+      rotationSetting: { isEnabled: () => false },
+      rotation: {
+        load: () => ({ state: { version: 1, entries: [] }, reason: null }),
+        save: async () => ({ persisted: true }),
+      },
+      matrix: {
+        load: async () => ({
+          outcomeFigures: () => null,
+          reasons: [],
+          resolve: (family, model, taskKind) => ({
+            family,
+            model,
+            profileModel: '*',
+            taskKind,
+            cell: { kind: 'unknown' as const },
+            score: 50,
+            noProfile: true,
+          }),
+        }),
+      },
+    });
+    const agent = buildAgentNamespace({
+      agentProcessManager: Object.assign(Object.create(AgentProcessManager.prototype) as AgentProcessManager, {
+        spawn,
+        beginSpawn: jest.fn(() => ({ agentId: 'a-1', startedAt: '2026-12-01T00:00:00Z' })),
+        executeSpawn: (_ticket: unknown, req: unknown) => spawn(req),
+        markSpawnReplied: jest.fn(() => true),
+        failSpawn: jest.fn(),
+        getStatus: jest.fn(() => []),
+        resumeRecord: jest.fn(),
+        findAgentInfo: jest.fn((id: string) =>
+          id === 'limited-lane' ? { limitedByChild: true, effectivePolicy: { permission: 'ask' } } : undefined,
+        ),
+      }),
+      cliDetectionService: Object.assign(Object.create(CliDetectionService.prototype) as CliDetectionService, {
+        detectAll: jest.fn().mockResolvedValue([
+          { cli: 'codex', installed: true, messagingMode: 'steer' },
+          { cli: 'claude', installed: true, messagingMode: 'queue' },
+        ]),
+      }),
+      getWorkspaceRoot: () => '/ws',
+      logger: buildDeps().logger,
+      getParentLevel: (id) => (id === 'child-ask' ? 'ask' : 'yolo'),
+      isChildCaller: (id) => id === 'child-ask' || id === 'child-yolo',
+    });
+    const route = buildRouteNamespace({
+      agent,
+      hasIDECapabilities: false,
+      readSpawnRoutingPolicy: () => 'enforce',
+      container: {
+        isRegistered: (token, recursive) =>
+          recursive === true && token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE,
+        resolve: <T>() => service as T,
+      },
+    });
+    const deps = buildDeps({ ptahAPI: buildPtahAPIStub({ agent, route }) });
+    return { deps, spawn };
+  }
+
+  it('prefixes [limited-child-lane-refused] on HTTP unknown-lane refusal when a limited child pins a non-Claude lane', async () => {
+    const { deps, spawn } = limitedHttpFixture();
+
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: 'limited-http-pin',
+        _callerSessionId: 'child-ask',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_spawn',
+          arguments: { task: 'Review', cli: 'codex', pinReason: 'user requested codex' },
+        },
+      }),
+      deps,
+    );
+
+    expect(spawn).not.toHaveBeenCalled();
+    const { text, isError } = agentToolResult(res);
+    expect(isError).toBe(true);
+    expect(text).toBe('Error: [limited-child-lane-refused] unknown lane codex');
+  });
+
+  it('prefixes [limited-child-lane-refused] on HTTP refusal when a lane started by a limited child pins a non-Claude lane', async () => {
+    const { deps, spawn } = limitedHttpFixture();
+
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: 'limited-lane-http-pin',
+        _callerAgentId: 'limited-lane',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_spawn',
+          arguments: { task: 'Review', cli: 'codex', pinReason: 'user requested codex' },
+        },
+      }),
+      deps,
+    );
+
+    expect(spawn).not.toHaveBeenCalled();
+    const { text, isError } = agentToolResult(res);
+    expect(isError).toBe(true);
+    expect(text).toBe('Error: [limited-child-lane-refused] unknown lane codex');
+  });
+
+  it('allows an unlimited caller to pin codex and keeps exact refusal message for an unknown lane', async () => {
+    const { deps, spawn } = limitedHttpFixture();
+
+    const allowed = await handleMCPRequest(
+      makeRequest({
+        id: 'unlimited-http-codex',
+        _callerSessionId: 'child-yolo',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_spawn',
+          arguments: { task: 'Review', cli: 'codex', pinReason: 'user requested codex' },
+        },
+      }),
+      deps,
+    );
+    expect(agentToolResult(allowed).isError).toBeFalsy();
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ cli: 'codex' }));
+
+    const unknown = await handleMCPRequest(
+      makeRequest({
+        id: 'unlimited-http-kimi',
+        _callerSessionId: 'child-yolo',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_spawn',
+          arguments: { task: 'Review', cli: 'kimi', pinReason: 'user requested kimi' },
+        },
+      }),
+      deps,
+    );
+    const { text, isError } = agentToolResult(unknown);
+    expect(isError).toBe(true);
+    expect(text).toBe('Error: unknown lane kimi');
+    expect(text).not.toContain('[limited-child-lane-refused]');
+  });
+});
+
 describe('protocol-handlers › ptah_agent_list roles', () => {
   const agents = [
     {
@@ -5760,6 +6081,28 @@ describe('protocol-handlers › tool-result budget (TASK_2026_559 2f.1)', () => 
 
     expect(text).toContain('unavailable|ptah.route is unavailable');
     expect(text).not.toContain('decide');
+  });
+
+  it('reports the start failure for any member of a failed namespace in execute_code', async () => {
+    const deps = buildDeps({
+      ptahAPI: buildPtahAPIStub({
+        route: buildUnavailableNamespace('route') as unknown as PtahAPI['route'],
+      }),
+    });
+
+    const text = textOf(
+      await callTool(
+        'execute_code',
+        {
+          code: "try { await ptah.route.decide({}); } catch (e) { return e.message; }",
+        },
+        deps,
+      ),
+    );
+
+    expect(text).toContain('ptah.route is unavailable');
+    expect(text).toContain('could not start');
+    expect(text).not.toContain('is not available');
   });
 
   it('returns an under-budget result unchanged, spools nothing, and logs its telemetry at debug', async () => {
@@ -9610,10 +9953,16 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
       // caller whose credential has no `cronWriteApproval`. +1:
       // ptah_lane_usage (TASK_2026_2405). +1: ptah_session_close (P6).
       // +1: ptah_knowledge_search (TASK_2026_2577).
-      expect(coding).toHaveLength(hasIDECapabilities ? 83 : 80);
+      // +1: ptah_project_state_update, eager (TASK_2026_2581).
+      expect(coding).toHaveLength(hasIDECapabilities ? 84 : 81);
       expect(coding.map((tool) => tool.name)).toContain(
         'ptah_artifact_publish',
       );
+      expect(
+        coding.find((tool) => tool.name === 'ptah_project_state_update')?._meta?.[
+          'anthropic/alwaysLoad'
+        ],
+      ).toBe(true);
       expect(coding.map((tool) => tool.name)).toEqual(
         expect.arrayContaining(['ptah_route_decide', 'ptah_outcome_report']),
       );

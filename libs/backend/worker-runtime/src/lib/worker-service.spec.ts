@@ -1,12 +1,23 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { WebSocket } from 'ws';
 import { PairingWindow } from './pairing-window';
+import {
+  SessionEventLog,
+  TranscriptUnavailableError,
+} from './session-event-log';
 import { TokenStore } from './token-store';
 import { WorkspaceRegistry } from './workspace-registry';
 import { workerPaths } from './paths';
-import { WorkerService } from './worker-service';
+import { SessionLogQuarantinedError, WorkerService } from './worker-service';
 
 let directory: string;
 let service: WorkerService | undefined;
@@ -277,4 +288,84 @@ it('closes every live connection of a revoked token and refreshes the grant of a
   } finally {
     for (const item of [a, b, other]) item.socket.terminate();
   }
+});
+
+it('isolates bad or orphaned events-v2 sidecars to their own sessions on startup', async () => {
+  const paths = workerPaths(directory);
+  const registry = new WorkspaceRegistry(paths);
+
+  const healthyLog = await SessionEventLog.open(paths, 'healthy');
+  await healthyLog.append('chat:chunk', { text: 'ok' });
+  await healthyLog.close();
+
+  const corruptLog = await SessionEventLog.open(paths, 'corrupt_v2');
+  await corruptLog.append('chat:chunk', { text: 'v1-intact' });
+  await corruptLog.close();
+
+  const v1CorruptPath = join(paths.events, 'corrupt_v2.jsonl');
+  const v2Dir = join(dirname(paths.events), 'events-v2');
+  const v2CorruptPath = join(v2Dir, 'corrupt_v2.jsonl');
+  const v2OrphanPath = join(v2Dir, 'orphan.jsonl');
+
+  const v1CorruptOriginal = await readFile(v1CorruptPath, 'utf8');
+  const v2CorruptPayload = `${await readFile(v2CorruptPath, 'utf8')}{bad}\n`;
+  await writeFile(v2CorruptPath, v2CorruptPayload);
+
+  const v2OrphanPayload = `${JSON.stringify({
+    h: 2,
+    epoch: 'orphan-v2',
+    sessionId: 'orphan',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    projection: 1,
+    legacyEpoch: 'missing-v1',
+  })}\n`;
+  await mkdir(v2Dir, { recursive: true });
+  await writeFile(v2OrphanPath, v2OrphanPayload);
+
+  const onError = jest.fn();
+  service = new WorkerService({
+    paths,
+    registry,
+    workspacePaths: [directory],
+    argv: [],
+    onSigterm: false,
+    driver: { onAppendFailed: jest.fn() },
+    releaseLocks: async () => undefined,
+    readiness: async () => ({ ready: true, checks: [] }),
+    host: '127.0.0.1',
+    port: 0,
+    identity: { machineId: 'm', displayName: 'machine', ptahVersion: '1' },
+    pairing: new PairingWindow(registry, 'm'),
+    tokens: new TokenStore(paths),
+    handle: async () => ({}),
+    onError,
+  });
+
+  await service.start();
+
+  expect(service.endpoint).toBeDefined();
+  expect(onError).toHaveBeenCalledTimes(2);
+  const quarantinedSessions: string[] = [];
+  for (const [err] of onError.mock.calls) {
+    expect(err).toBeInstanceOf(SessionLogQuarantinedError);
+    const quarantined = err as SessionLogQuarantinedError;
+    expect(quarantined.cause).toBeInstanceOf(TranscriptUnavailableError);
+    expect(quarantined.message).toContain(quarantined.sessionId);
+    expect(quarantined.message).not.toContain(directory);
+    quarantinedSessions.push(quarantined.sessionId);
+  }
+  expect(quarantinedSessions.sort()).toEqual(['corrupt_v2', 'orphan']);
+
+  expect(
+    service
+      .findWriter('healthy')
+      ?.log.replay()
+      .map((frame) => frame.payload),
+  ).toEqual([{ text: 'ok' }]);
+  expect(service.findWriter('orphan')).toBeUndefined();
+  expect(service.findWriter('corrupt_v2')).toBeUndefined();
+
+  expect(await readFile(v2OrphanPath, 'utf8')).toBe(v2OrphanPayload);
+  expect(await readFile(v2CorruptPath, 'utf8')).toBe(v2CorruptPayload);
+  expect(await readFile(v1CorruptPath, 'utf8')).toBe(v1CorruptOriginal);
 });

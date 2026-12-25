@@ -221,6 +221,7 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'workflows.disabled',
   'diff.renderSideBySide',
   'display.autoOpenArtifacts',
+  'canvas.maxRunningSessions',
   'editorLauncher.lastTarget',
   'memory.embeddingModel',
   'memory.curatorModel',

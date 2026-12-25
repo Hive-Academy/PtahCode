@@ -14,7 +14,13 @@ import {
   type CodexRuntime,
   type CodexUserInputAnswer,
 } from '@ptah-extension/codex-runtime';
-import { SessionId, type FlatStreamEventUnion } from '@ptah-extension/shared';
+import {
+  MESSAGE_TYPES,
+  SessionId,
+  TabId,
+  type FlatStreamEventUnion,
+} from '@ptah-extension/shared';
+import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
 import {
   CodexChatAdapter,
   type CodexChatAdapterPorts,
@@ -29,6 +35,17 @@ import { CodexChatApprovalSink } from './codex-chat-approval-sink';
 import { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
 import { SessionIdResolvedCallbackRegistry } from '../helpers/session-id-resolved-callback-registry';
 import { SessionAdmissionRefusedError } from '../errors/session-admission-refused.error';
+import { restoreChildLimit } from '../permission/restore-child-limit';
+import { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
+import type { ChildSessionLevel } from '../permission/child-limit-record';
+import {
+  SessionMetadataStore,
+  flushSessionMetadataStores,
+  sessionQuestionCards,
+} from '../session-metadata-store';
+import { createCodexChatMetadataPort } from '../wiring/codex-chat-metadata-port';
+import { SdkPermissionHandler } from '../sdk-permission-handler';
+import { PAGE_QUESTION_DENY_MESSAGE } from '../permission/page-question-policy';
 
 const id = SessionId.from('11111111-1111-4111-8111-111111111111');
 const tabId = SessionId.from('22222222-2222-4222-8222-222222222222');
@@ -576,6 +593,279 @@ describe('CodexChatAdapter', () => {
     await h.adapter.resumeSession(id, { tabId });
     expect(order.slice(0, 2)).toEqual(['admit', 'openContext']);
     await h.adapter.closeSession(id);
+  });
+
+  describe('restored child limit', () => {
+    it('restores the stored limit before the resume is admitted and before a turn starts', async () => {
+      const h = setup();
+      const order: string[] = [];
+      const release = jest.fn();
+      h.ports.restoreChildLimit = jest.fn(async () => {
+        order.push('restore');
+        return { release, level: 'ask' as const };
+      });
+      h.ports.driver.admit = jest.fn(async () => {
+        order.push('admit');
+        return { release: jest.fn() };
+      });
+      h.context.startTurn.mockImplementation(async (...args: unknown[]) => {
+        order.push('turn');
+        return undefined as never;
+      });
+      await h.adapter.resumeSession(id, { tabId });
+      expect(h.ports.restoreChildLimit).toHaveBeenCalledWith(id, tabId, undefined);
+      expect(order[0]).toBe('restore');
+      expect(order.indexOf('restore')).toBeLessThan(order.indexOf('admit'));
+      if (order.includes('turn')) {
+        expect(order.indexOf('restore')).toBeLessThan(order.indexOf('turn'));
+      }
+      await h.adapter.closeSession(id);
+    });
+
+    it('refuses the resume with a clear message when the limit cannot be restored', async () => {
+      const h = setup();
+      h.ports.restoreChildLimit = jest.fn(async () => {
+        throw new Error('store unavailable');
+      });
+      h.ports.driver.admit = jest.fn(async () => ({ release: jest.fn() }));
+      await expect(h.adapter.resumeSession(id, { tabId })).rejects.toThrow(
+        /limited child session.*not restored/i,
+      );
+      expect(h.ports.driver.admit).not.toHaveBeenCalled();
+      expect(h.open).not.toHaveBeenCalled();
+      expect(h.context.startTurn).not.toHaveBeenCalled();
+    });
+
+    it('keeps the limit until the session closes', async () => {
+      const h = setup();
+      const release = jest.fn();
+      h.ports.restoreChildLimit = jest.fn(async () => ({ release, level: 'ask' as const }));
+      await h.adapter.resumeSession(id, { tabId });
+      expect(release).not.toHaveBeenCalled();
+      await h.adapter.closeSession(id);
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives the limit back when the open fails after the restore', async () => {
+      const h = setup();
+      const release = jest.fn();
+      h.ports.restoreChildLimit = jest.fn(async () => ({ release, level: 'ask' as const }));
+      h.ports.driver.admit = jest.fn(async () => {
+        throw new Error('locked');
+      });
+      await expect(h.adapter.resumeSession(id, { tabId })).rejects.toThrow('locked');
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('restores the limit before the profile is built and runs the resume at the stored level', async () => {
+      const h = setup();
+      const profile = h.ports.profile as jest.Mock;
+      let profileCallsAtRestore = -1;
+      h.ports.restoreChildLimit = jest.fn(async () => {
+        profileCallsAtRestore = profile.mock.calls.length;
+        return { release: jest.fn(), level: 'plan' as const };
+      });
+      await h.adapter.resumeSession(id, { tabId });
+      expect(profileCallsAtRestore).toBe(0);
+      expect(profile.mock.calls[0]?.[0]).toEqual(
+        expect.objectContaining({ permissionLevel: 'plan' }),
+      );
+      await h.adapter.closeSession(id);
+    });
+
+    function childHarness(
+      row: { childLimit?: unknown; workingDirectory: string },
+      parent: { level?: ChildSessionLevel },
+      registry = new UnattendedSessionPolicyRegistry(),
+    ) {
+      const h = setup();
+      const store = { get: jest.fn(async () => row) };
+      registry.setParentLevelResolver((routingId) =>
+        routingId === 'parent-tab' ? parent.level : undefined,
+      );
+      h.ports.restoreChildLimit = jest.fn((sessionId, tab, callerLevel) =>
+        restoreChildLimit({ store, registry, sessionId, routingId: tab ?? sessionId, callerLevel }),
+      );
+      h.ports.persistChildUserLevel = jest.fn(async (_sessionId, level) => {
+        if (row.childLimit) row.childLimit = { ...row.childLimit as object, userLevel: level };
+      });
+      return { ...h, store, registry };
+    }
+
+    const childRow = (level: string) => ({
+      workingDirectory: '/work/tree',
+      childLimit: {
+        version: 1, level, writableRoot: '/work/tree', parentRoutingId: 'parent-tab',
+        childLabel: 'child', bashAllowlist: ['git status'], denyWindowMs: 0,
+      },
+    });
+
+    it.each([
+      ['plan', 'yolo', 'plan'],
+      ['auto-edit', 'ask', 'ask'],
+      ['yolo', 'plan', 'plan'],
+    ] as const)('clamps caller %s / %s to %s through the shared resolver', async (parentLevel, callerLevel, expected) => {
+      const h = childHarness(childRow('ask'), { level: parentLevel });
+      await h.adapter.resumeSession(id, { tabId, permissionLevel: callerLevel });
+      expect(h.ports.restoreChildLimit).toHaveBeenCalledWith(id, tabId, callerLevel);
+      expect(h.ports.profile).toHaveBeenCalledWith(expect.objectContaining({ permissionLevel: expected }), id);
+      expect(h.registry.get(tabId)?.limitedByChild).toBe(true);
+      await h.adapter.closeSession(id);
+    });
+
+    it.each([
+      ['ask', 'yolo'],
+      ['yolo', 'plan'],
+    ] as const)('follows a parent changed from %s to %s after Stop', async (initial, changed) => {
+      const parent: { level: ChildSessionLevel } = { level: initial };
+      const h = childHarness(childRow(initial === 'yolo' ? 'unlimited' : initial), parent);
+      await h.adapter.resumeSession(id, { tabId });
+      expect(h.ports.profile).toHaveBeenLastCalledWith(expect.objectContaining({ permissionLevel: initial }), id);
+      await h.adapter.closeSession(id);
+      parent.level = changed;
+      h.ports.createScope = setup().ports.createScope;
+      await h.adapter.resumeSession(id, { tabId });
+      expect(h.ports.profile).toHaveBeenLastCalledWith(expect.objectContaining({ permissionLevel: changed }), id);
+      if (changed === 'yolo') {
+        expect(h.registry.get(tabId)).toBeUndefined();
+        expect(await (h.ports.restoreChildLimit as jest.Mock).mock.results.at(-1)?.value).toEqual({ release: undefined, level: 'yolo' });
+        expect(h.ports.presentation.present).not.toHaveBeenCalled();
+      } else {
+        expect(h.registry.get(tabId)).toMatchObject({ limitedByChild: true, writableRoot: '/work/tree', bashAllowlist: ['git status'] });
+      }
+      await h.adapter.closeSession(id);
+    });
+
+    it.each([false, true])('persists user changes in both directions over Stop (restart=%s)', async (restart) => {
+      for (const [parentLevel, userLevel] of [['plan', 'yolo'], ['yolo', 'plan']] as const) {
+        const row = childRow('ask');
+        const parent = { level: parentLevel };
+        const first = childHarness(row, parent);
+        await first.adapter.resumeSession(id, { tabId });
+        await first.adapter.setSessionPermissionLevel(id, userLevel);
+        expect(first.ports.persistChildUserLevel).toHaveBeenCalledWith(id, userLevel);
+        expect(first.store.get).toHaveBeenCalledWith(id);
+        expect(first.ports.persistChildUserLevel).not.toHaveBeenCalledWith(tabId, userLevel);
+        await first.adapter.closeSession(id);
+        const resumed = restart ? childHarness(row, parent) : first;
+        if (!restart) resumed.ports.createScope = setup().ports.createScope;
+        expect(resumed.registry.get(tabId)).toBeUndefined();
+        await resumed.adapter.resumeSession(id, { tabId });
+        expect(resumed.ports.profile).toHaveBeenLastCalledWith(expect.objectContaining({ permissionLevel: userLevel }), id);
+        expect(resumed.registry.get(tabId)?.limitedByChild).toBe(userLevel === 'plan' ? true : undefined);
+        await resumed.adapter.closeSession(id);
+      }
+    });
+
+    it.each(['ask', 'auto-edit', 'plan', 'unlimited'])('uses the stored %s level when the parent is unreadable after restart', async (level) => {
+      const h = childHarness(childRow(level), {});
+      await h.adapter.resumeSession(id, { tabId });
+      expect(h.ports.profile).toHaveBeenCalledWith(expect.objectContaining({ permissionLevel: level === 'unlimited' ? 'yolo' : level }), id);
+      expect(h.registry.get(tabId)?.limitedByChild).toBe(level === 'unlimited' ? undefined : true);
+      await h.adapter.closeSession(id);
+    });
+
+    it('limits a damaged record to ask even with a yolo parent and caller', async () => {
+      const h = childHarness({ childLimit: { version: 99 }, workingDirectory: '/work/tree' }, { level: 'yolo' });
+      await h.adapter.resumeSession(id, { tabId, permissionLevel: 'yolo' });
+      expect(h.ports.profile).toHaveBeenCalledWith(expect.objectContaining({ permissionLevel: 'ask' }), id);
+      expect(h.registry.get(tabId)).toMatchObject({ limitedByChild: true, writableRoot: '/work/tree', bashAllowlist: [] });
+      await h.adapter.closeSession(id);
+    });
+
+    it('keeps the caller level for a session without a child record', async () => {
+      const h = childHarness({ workingDirectory: '/work/tree' }, { level: 'plan' });
+      await h.adapter.resumeSession(id, { tabId, permissionLevel: 'yolo' });
+      expect(h.ports.profile).toHaveBeenCalledWith(expect.objectContaining({ permissionLevel: 'yolo' }), id);
+      expect(h.registry.get(tabId)).toBeUndefined();
+      await h.adapter.closeSession(id);
+    });
+
+    it('logs a failed user-level write without failing the native change', async () => {
+      const h = childHarness(childRow('ask'), { level: 'ask' });
+      const error = new Error('write unavailable');
+      h.ports.persistChildUserLevel = jest.fn(async () => { throw error; });
+      await h.adapter.resumeSession(id, { tabId });
+      await expect(h.adapter.setSessionPermissionLevel(id, 'yolo')).resolves.toBeUndefined();
+      expect(h.context.updateNextTurn).toHaveBeenCalledWith({ permissionLevel: 'yolo' });
+      expect(h.ports.logger.warn).toHaveBeenCalledWith(expect.stringContaining('child'), error);
+      await h.adapter.closeSession(id);
+    });
+
+    it.each(['rollback', 'parent-follow', 'live-only'] as const)(
+      'applies a %s change and persists no user level',
+      async (source) => {
+        const h = childHarness(childRow('ask'), { level: 'ask' });
+        await h.adapter.resumeSession(id, { tabId });
+        await h.adapter.setSessionPermissionLevel(id, 'plan', source);
+        expect(h.context.updateNextTurn).toHaveBeenCalledWith({ permissionLevel: 'plan' });
+        expect(h.ports.persistChildUserLevel).not.toHaveBeenCalled();
+        await h.adapter.closeSession(id);
+      },
+    );
+
+    it.each(['user', 'rollback', 'live-only', 'parent-follow'] as const)(
+      'reports a %s change once, after the native change',
+      async (source) => {
+        const h = childHarness(childRow('ask'), { level: 'ask' });
+        const notify = jest.fn();
+        h.ports.notifyLevelChange = notify;
+        await h.adapter.resumeSession(id, { tabId });
+        expect(notify).not.toHaveBeenCalled();
+        await h.adapter.setSessionPermissionLevel(id, 'plan', source);
+        expect(notify.mock.calls).toEqual([[id, 'plan', source]]);
+        expect(h.context.updateNextTurn.mock.invocationCallOrder.at(-1)).toBeLessThan(
+          notify.mock.invocationCallOrder[0],
+        );
+        await h.adapter.closeSession(id);
+      },
+    );
+
+    it('reports a user change by default and nothing for a failed or refused change', async () => {
+      const h = childHarness(childRow('ask'), { level: 'ask' });
+      const notify = jest.fn();
+      h.ports.notifyLevelChange = notify;
+      await h.adapter.resumeSession(id, { tabId });
+      h.context.updateNextTurn.mockRejectedValueOnce(new Error('closed'));
+      await expect(h.adapter.setSessionPermissionLevel(id, 'yolo')).rejects.toThrow();
+      await expect(h.adapter.setSessionPermissionLevel(id, 'bypassPermissions')).rejects.toThrow();
+      expect(notify).not.toHaveBeenCalled();
+      expect(h.adapter.configuredPermissionLevel(id)).toBe('ask');
+      await h.adapter.setSessionPermissionLevel(id, 'plan');
+      expect(h.adapter.configuredPermissionLevel(id)).toBe('plan');
+      expect(notify.mock.calls).toEqual([[id, 'plan', 'user']]);
+      await h.adapter.closeSession(id);
+    });
+
+    it('does not persist a user level when the native change fails', async () => {
+      const h = childHarness(childRow('ask'), { level: 'ask' });
+      await h.adapter.resumeSession(id, { tabId });
+      h.context.updateNextTurn.mockRejectedValueOnce(new Error('closed'));
+      await expect(h.adapter.setSessionPermissionLevel(id, 'yolo')).rejects.toThrow();
+      expect(h.ports.persistChildUserLevel).not.toHaveBeenCalled();
+      await h.adapter.closeSession(id);
+    });
+
+    it.each(['default', 'acceptEdits', 'bypassPermissions'] as const)(
+      'still refuses the SDK alias %s and stores nothing',
+      async (alias) => {
+        const h = childHarness(childRow('ask'), { level: 'ask' });
+        await h.adapter.resumeSession(id, { tabId });
+        await expect(h.adapter.setSessionPermissionLevel(id, alias)).rejects.toMatchObject({
+          code: 'unsupported',
+        });
+        expect(h.ports.persistChildUserLevel).not.toHaveBeenCalled();
+        await h.adapter.closeSession(id);
+      },
+    );
+
+    it('does not read a limit for a new session', async () => {
+      const h = setup();
+      h.ports.restoreChildLimit = jest.fn(async () => undefined);
+      await h.adapter.startChatSession({ tabId });
+      expect(h.ports.restoreChildLimit).not.toHaveBeenCalled();
+      await h.adapter.closeSession(id);
+    });
   });
 
   it('releases the resume lease on stop while billing is still pending', async () => {
@@ -3879,4 +4169,537 @@ it('does not start an answer turn when Stop arrives before stream admission', as
 
   expect(context.startTurn).toHaveBeenCalledTimes(1);
   await adapter.closeSession(id);
+});
+
+it('holds page questions for the lifetime of a questionCards: "page" session and releases on close', async () => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+
+  const stream = await adapter.startChatSession({
+    tabId,
+    questionCards: 'page',
+    prompt: 'hello',
+  });
+  for await (const event of stream) void event;
+
+  expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+  expect(holdPageQuestions).toHaveBeenCalledWith(tabId);
+  expect(release).not.toHaveBeenCalled();
+
+  await adapter.closeSession(id);
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('releases the page-question hold when opening a session fails', async () => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports, open } = setup();
+  Object.assign(ports, { holdPageQuestions });
+  open.mockRejectedValueOnce(new Error('open failed'));
+
+  await expect(
+    adapter.startChatSession({ tabId, questionCards: 'page', prompt: 'hello' }),
+  ).rejects.toThrow();
+
+  expect(holdPageQuestions).toHaveBeenCalledWith(tabId);
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('does not hold page questions when questionCards is absent', async () => {
+  const holdPageQuestions = jest.fn(() => jest.fn());
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+
+  const stream = await adapter.startChatSession({ tabId, prompt: 'hello' });
+  for await (const event of stream) void event;
+
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  await adapter.closeSession(id);
+});
+
+it('persists page-question mode and re-acquires the hold on metadata-only resume through the real permission handler', async () => {
+  const storage = createMockStateStorage();
+  const logger = mockLogger();
+  const store = new SessionMetadataStore(storage, logger);
+  const sent: Array<{ type: string; payload: unknown }> = [];
+  const subagentRegistry = {
+    getToolCallIdByAgentId: jest.fn(() => null),
+    get: jest.fn(() => undefined),
+  };
+  const webviewManager = {
+    sendMessage: jest.fn(async (_view: string, type: string, payload: unknown) => {
+      sent.push({ type, payload });
+      return true;
+    }),
+  };
+  const permissionHandler = new SdkPermissionHandler(
+    logger,
+    subagentRegistry as unknown as ConstructorParameters<
+      typeof SdkPermissionHandler
+    >[1],
+    webviewManager as unknown as ConstructorParameters<
+      typeof SdkPermissionHandler
+    >[2],
+  );
+  const { adapter, ports } = setup();
+  Object.assign(ports, {
+    metadata: {
+      ...createCodexChatMetadataPort(store, store),
+      completedTurn: jest.fn(async () => undefined),
+    },
+    holdPageQuestions: (tab: string) => permissionHandler.holdPageQuestions(tab),
+  });
+
+  try {
+    const startStream = await adapter.startChatSession({
+      tabId,
+      questionCards: 'page',
+      prompt: 'start wizard',
+    });
+    for await (const event of startStream) void event;
+
+    expect(sessionQuestionCards(await store.get(id))).toBe('page');
+    const permissionTabId = TabId.from(tabId);
+    const ask = () =>
+      permissionHandler.createCallback(
+        id,
+        undefined,
+        permissionTabId,
+      )('AskUserQuestion', {
+        questions: [{ question: 'Continue?', header: 'Step', options: [{ label: 'Yes' }] }],
+      }, {
+        signal: new AbortController().signal,
+        toolUseID: 'tool-q',
+        requestId: 'tool-q',
+      });
+
+    await expect(ask()).resolves.toEqual({
+      behavior: 'deny',
+      message: PAGE_QUESTION_DENY_MESSAGE,
+      interrupt: false,
+    });
+    expect(sent).toEqual([]);
+
+    await adapter.closeSession(id);
+    const openAskAc = new AbortController();
+    const whileClosed = permissionHandler.createCallback(
+      id,
+      undefined,
+      permissionTabId,
+    )('AskUserQuestion', {
+      questions: [{ question: 'Continue?', header: 'Step', options: [{ label: 'Yes' }] }],
+    }, {
+      signal: openAskAc.signal,
+      toolUseID: 'tool-q-closed',
+      requestId: 'tool-q-closed',
+    });
+    await Promise.resolve();
+    expect(sent.filter((m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST)).toHaveLength(1);
+    openAskAc.abort();
+    await whileClosed;
+
+    sent.length = 0;
+    ports.createScope = setup().ports.createScope;
+    const resumedStream = await adapter.resumeSession(id, {
+      tabId,
+      prompt: 'recover without flag',
+    });
+    for await (const event of resumedStream) void event;
+
+    await expect(ask()).resolves.toEqual({
+      behavior: 'deny',
+      message: PAGE_QUESTION_DENY_MESSAGE,
+      interrupt: false,
+    });
+    expect(sent).toEqual([]);
+
+    await adapter.closeSession(id);
+  } finally {
+    await flushSessionMetadataStores();
+  }
+});
+
+it('keeps question cards on a cards resume of a stored page session without rewriting the store', async () => {
+  const store = new SessionMetadataStore(createMockStateStorage(), mockLogger());
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports } = setup();
+  Object.assign(ports, {
+    metadata: {
+      ...createCodexChatMetadataPort(store, store),
+      completedTurn: jest.fn(async () => undefined),
+    },
+    holdPageQuestions,
+  });
+  const drain = async (stream: AsyncIterable<unknown>) => {
+    for await (const event of stream) void event;
+  };
+
+  try {
+    await drain(await adapter.startChatSession({ tabId, questionCards: 'page', prompt: 'start' }));
+    await adapter.closeSession(id);
+    expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+
+    ports.createScope = setup().ports.createScope;
+    await drain(await adapter.resumeSession(id, { tabId, questionCards: 'cards', prompt: 'remote' }));
+    expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+    expect(sessionQuestionCards(await store.get(id))).toBe('page');
+    await adapter.closeSession(id);
+
+    ports.createScope = setup().ports.createScope;
+    await drain(await adapter.resumeSession(id, { tabId, prompt: 'desktop' }));
+    expect(holdPageQuestions).toHaveBeenCalledTimes(2);
+    await adapter.closeSession(id);
+  } finally {
+    await flushSessionMetadataStores();
+  }
+});
+
+it.each(['send', 'resume'] as const)('moves the page-question hold of an open thread with each %s', async (path) => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+  const turn = async (questionCards?: 'page' | 'cards') => {
+    if (path === 'send') {
+      await adapter.sendMessageToSession(id, 'next', { ...(questionCards && { questionCards }) });
+      await new Promise((resolve) => setImmediate(resolve));
+    } else {
+      const stream = await adapter.resumeSession(id, {
+        tabId, prompt: 'next', ...(questionCards && { questionCards }),
+      });
+      for await (const event of stream) void event;
+    }
+  };
+
+  const start = await adapter.startChatSession({ tabId, questionCards: 'page', prompt: 'one' });
+  for await (const event of start) void event;
+
+  await turn();
+  expect(release).not.toHaveBeenCalled();
+  await turn('cards');
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+  await turn('page');
+  expect(holdPageQuestions).toHaveBeenCalledTimes(2);
+  expect(release).toHaveBeenCalledTimes(1);
+
+  await adapter.closeSession(id);
+  expect(release).toHaveBeenCalledTimes(2);
+});
+
+it('rejects a live resume with mismatched tab binding before acquiring a page-question hold', async () => {
+  const otherTab = SessionId.from('33333333-3333-4333-8333-333333333333');
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports, context } = setup();
+  Object.assign(ports, { holdPageQuestions });
+
+  const stream = await adapter.startChatSession({ tabId, prompt: 'ordinary' });
+  for await (const event of stream) void event;
+
+  await expect(
+    adapter.resumeSession(id, {
+      tabId: otherTab,
+      questionCards: 'page',
+      prompt: 'hijack',
+    }),
+  ).rejects.toMatchObject({ code: 'identity-mismatch' });
+
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  expect(release).not.toHaveBeenCalled();
+  expect(context.startTurn).toHaveBeenCalledTimes(1);
+
+  await adapter.closeSession(id);
+});
+
+it('rejects a busy live resume before acquiring a page-question hold', async () => {
+  const otherTab = SessionId.from('33333333-3333-4333-8333-333333333333');
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports, context } = setup();
+  Object.assign(ports, { holdPageQuestions });
+  const finishTurn = deferred<void>();
+  context.events.mockImplementationOnce(() =>
+    (async function* () {
+      await finishTurn.promise;
+      yield terminal;
+    })(),
+  );
+
+  const stream = await adapter.startChatSession({ tabId, prompt: 'busy' });
+  const iterator = stream[Symbol.asyncIterator]();
+  const firstNext = iterator.next();
+  await Promise.resolve();
+
+  await expect(
+    adapter.resumeSession(id, {
+      tabId,
+      questionCards: 'page',
+      prompt: 'same-tab-while-busy',
+    }),
+  ).rejects.toMatchObject({ code: 'busy', operation: 'turn' });
+  await expect(
+    adapter.resumeSession(id, {
+      tabId: otherTab,
+      questionCards: 'page',
+      prompt: 'other-tab-while-busy',
+    }),
+  ).rejects.toMatchObject({ code: 'identity-mismatch' });
+
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  finishTurn.resolve();
+  await firstNext;
+  while (!(await iterator.next()).done) {
+    /* drain */
+  }
+  await adapter.closeSession(id);
+});
+
+it('unwinds a newly acquired page-question hold if a closed resume fails after hold acquisition', async () => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+  ports.metadata.save = jest.fn().mockRejectedValueOnce(new Error('save failed'));
+
+  await expect(
+    adapter.resumeSession(id, {
+      tabId,
+      questionCards: 'page',
+      prompt: 'resume',
+    }),
+  ).rejects.toMatchObject({ code: 'runtime-failed' });
+
+  expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('does not acquire a hold when closed-session resume admission is refused', async () => {
+  const holdPageQuestions = jest.fn(() => jest.fn());
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+  ports.driver.admit = jest.fn(async () => {
+    throw new CodexChatAdapterError('busy', 'admit');
+  });
+
+  await expect(
+    adapter.resumeSession(id, {
+      tabId,
+      questionCards: 'page',
+      prompt: 'resume',
+    }),
+  ).rejects.toMatchObject({ code: 'busy' });
+
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+});
+
+it('reuses the page-question hold across repeated same-tab live resumes without double counting', async () => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+
+  const start = await adapter.startChatSession({
+    tabId,
+    questionCards: 'page',
+    prompt: 'one',
+  });
+  for await (const event of start) void event;
+
+  const second = await adapter.resumeSession(id, {
+    tabId,
+    questionCards: 'page',
+    prompt: 'two',
+  });
+  for await (const event of second) void event;
+
+  const third = await adapter.resumeSession(id, {
+    tabId,
+    questionCards: 'page',
+    prompt: 'three',
+  });
+  for await (const event of third) void event;
+
+  expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+  expect(release).not.toHaveBeenCalled();
+
+  await adapter.closeSession(id);
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('does not skip hold release or runtime teardown when sessions.closed throws synchronously', async () => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const leaseRelease = jest.fn();
+  const hookError = new Error('closed hook failed');
+  const { adapter, ports, lifecycle, context, dispose } = setup();
+  Object.assign(ports, {
+    holdPageQuestions,
+    driver: { admit: jest.fn(async () => ({ release: leaseRelease })) },
+  });
+  lifecycle.closed.mockImplementation(() => {
+    throw hookError;
+  });
+
+  const stream = await adapter.startChatSession({
+    tabId,
+    questionCards: 'page',
+    prompt: 'hello',
+  });
+  for await (const event of stream) void event;
+
+  await expect(adapter.closeSession(id)).resolves.toBeUndefined();
+  await expect(adapter.closeSession(id)).resolves.toBeUndefined();
+
+  expect(lifecycle.closed).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(context.close).toHaveBeenCalledTimes(1);
+  expect(dispose).toHaveBeenCalledTimes(1);
+  expect(leaseRelease).toHaveBeenCalledTimes(1);
+  expect(ports.logger.error).toHaveBeenCalledWith(
+    '[CodexChatAdapter] runtime-failed: lifecycle cleanup.',
+    hookError,
+  );
+});
+
+it('releases page-question holds exactly once on reset, dispose, endSession, and live resume', async () => {
+  // 1. reset()
+  {
+    const release = jest.fn();
+    const { adapter, ports } = setup();
+    Object.assign(ports, { holdPageQuestions: jest.fn(() => release) });
+    const stream = await adapter.startChatSession({
+      tabId,
+      questionCards: 'page',
+      prompt: 'reset-case',
+    });
+    for await (const event of stream) void event;
+    await adapter.reset();
+    await adapter.reset();
+    expect(release).toHaveBeenCalledTimes(1);
+  }
+
+  // 2. dispose()
+  {
+    const release = jest.fn();
+    const { adapter, ports, context } = setup();
+    Object.assign(ports, { holdPageQuestions: jest.fn(() => release) });
+    const stream = await adapter.startChatSession({
+      tabId,
+      questionCards: 'page',
+      prompt: 'dispose-case',
+    });
+    for await (const event of stream) void event;
+    adapter.dispose();
+    await Promise.resolve();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(context.close).toHaveBeenCalledTimes(1);
+  }
+
+  // 3. endSession()
+  {
+    const release = jest.fn();
+    const { adapter, ports, context } = setup();
+    Object.assign(ports, { holdPageQuestions: jest.fn(() => release) });
+    const stream = await adapter.startChatSession({
+      tabId,
+      questionCards: 'page',
+      prompt: 'end-case',
+    });
+    for await (const event of stream) void event;
+    adapter.endSession(id);
+    adapter.endSession(id);
+    await Promise.resolve();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(context.close).toHaveBeenCalledTimes(1);
+  }
+
+  // 4. ordinary session upgraded via live resume with holds, repeated resume, then close
+  {
+    const release = jest.fn();
+    const holdPageQuestions = jest.fn(() => release);
+    const { adapter, ports } = setup();
+    Object.assign(ports, { holdPageQuestions });
+    const first = await adapter.startChatSession({ tabId, prompt: 'plain' });
+    for await (const event of first) void event;
+    expect(holdPageQuestions).not.toHaveBeenCalled();
+
+    const upgraded = await adapter.resumeSession(id, {
+      tabId,
+      questionCards: 'page',
+      prompt: 'upgrade',
+    });
+    for await (const event of upgraded) void event;
+    const repeated = await adapter.resumeSession(id, {
+      tabId,
+      questionCards: 'page',
+      prompt: 'repeat',
+    });
+    for await (const event of repeated) void event;
+    expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+
+    await adapter.closeSession(id);
+    expect(release).toHaveBeenCalledTimes(1);
+  }
+});
+
+it('rejects an unreadable question mode and releases the open context and lease without a hold', async () => {
+  const { adapter, ports, context, dispose, lifecycle } = setup();
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => jest.fn());
+  ports.driver.admit = jest.fn(async () => ({ release }));
+  ports.metadata.readQuestionCards = jest.fn(async () => {
+    throw new Error('question mode unavailable');
+  });
+  Object.assign(ports, { holdPageQuestions });
+
+  await expect(adapter.resumeSession(id, { tabId })).rejects.toMatchObject({
+    code: 'runtime-failed',
+  });
+  expect(ports.metadata.readQuestionCards).toHaveBeenCalledWith(id);
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  expect(context.startTurn).not.toHaveBeenCalled();
+  expect(context.close).toHaveBeenCalledTimes(1);
+  expect(dispose).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(lifecycle.opened).not.toHaveBeenCalled();
+  expect(adapter.owns(id)).toBe(false);
+});
+
+it('rejects a live resume with a different consumer before acquiring a hold', async () => {
+  const { adapter, ports, context } = setup();
+  const holdPageQuestions = jest.fn(() => jest.fn());
+  Object.assign(ports, { holdPageQuestions });
+  const stream = await adapter.startChatSession({ tabId, prompt: 'ordinary' });
+  for await (const event of stream) void event;
+
+  await expect(adapter.resumeSession(id, {
+    tabId, consumer: 'gateway', questionCards: 'page', prompt: 'resume',
+  })).rejects.toMatchObject({ code: 'identity-mismatch' });
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  expect(context.startTurn).toHaveBeenCalledTimes(1);
+  await adapter.closeSession(id);
+});
+
+it('unwinds a live-resume hold when re-entrant close makes the turn throw', async () => {
+  const { adapter, ports } = setup();
+  const stream = await adapter.startChatSession({ tabId, prompt: 'ordinary' });
+  for await (const event of stream) void event;
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => {
+    adapter.endSession(id);
+    return release;
+  });
+  Object.assign(ports, { holdPageQuestions });
+
+  await expect(adapter.resumeSession(id, {
+    tabId, questionCards: 'page', prompt: 'outer',
+  })).rejects.toMatchObject({ code: 'unavailable' });
+  expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
+  await adapter.closeSession(id);
+  expect(release).toHaveBeenCalledTimes(1);
 });

@@ -1,0 +1,62 @@
+<section class="gate" [attr.aria-labelledby]="headingId" [attr.data-state]="created() ? 'created' : ready() ? 'ready' : 'blocked'">
+  <h2 [id]="headingId" class="gate-title np-item-title">Create project</h2>
+
+  @if (created()) {
+    <p class="gate-created" role="status" data-testid="gate-created">
+      <lucide-angular [img]="doneIcon" class="gate-icon" aria-hidden="true" />
+      Project created
+    </p>
+  } @else {
+    <ul class="checks" aria-label="What blocks create">
+      @for (check of checks(); track check.key) {
+        <li
+          class="check"
+          tabindex="-1"
+          [attr.data-check]="check.key"
+          [attr.data-done]="check.done ? '' : null"
+        >
+          <lucide-angular
+            [img]="check.done ? doneIcon : todoIcon"
+            class="gate-icon"
+            [class.gate-icon-done]="check.done"
+            aria-hidden="true"
+          />
+          <span class="check-label">{{ check.label }}</span>
+          @if (check.done) {
+            <span ptahBadge tone="ok" class="check-badge">Done</span>
+          } @else {
+            <span ptahBadge tone="warn" class="check-badge chip-contrast">{{ check.note }}</span>
+          }
+        </li>
+      }
+    </ul>
+    @if (otherOpen() > 0) {
+      <p class="gate-note" data-testid="gate-other-open">
+        {{ otherOpen() }} other
+        {{ otherOpen() === 1 ? 'decision stays' : 'decisions stay' }} open. They
+        are recorded as open, not as decided.
+      </p>
+    }
+    <p [id]="whyId" class="gate-why" data-testid="gate-why">{{ why() }}</p>
+    <div class="gate-actions">
+      <button
+        ptahButton
+        variant="primary"
+        type="button"
+        class="gate-button"
+        data-testid="gate-create"
+        [attr.aria-describedby]="whyId"
+        [attr.aria-disabled]="ready() ? 'false' : 'true'"
+        [class.opacity-60]="!ready()"
+        (click)="press()"
+      >
+        Create project
+      </button>
+    </div>
+    <p class="gate-status" role="status" data-testid="gate-status">
+      @if (composed()) {
+        Put in your chat box. Press Send when you are ready. Nothing was sent.
+      }
+    </p>
+  }
+</section>

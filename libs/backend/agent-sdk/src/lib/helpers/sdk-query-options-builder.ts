@@ -12,6 +12,10 @@
  * Single Responsibility: Build SDK query options from session config
  */
 
+import {
+  isLimitedChildPolicy,
+  limitSdkPermissionMode,
+} from '../permission/sdk-permission-mode';
 import { injectable, inject } from 'tsyringe';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -35,6 +39,11 @@ import {
   type IMcpGateway,
 } from '@ptah-extension/platform-core';
 import { createCronApprovalGate } from '../permission/cron-approval-gate';
+import {
+  appendToSystemPrompt,
+  readLimitedChildInstructions,
+} from '../permission/limited-child-instructions';
+import type { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import {
   createSessionGatewayGate,
   gatewayServesPtah,
@@ -1482,6 +1491,15 @@ export class SdkQueryOptionsBuilder {
       isOptional: true,
     })
     private readonly knowledgeDecisions?: IKnowledgeDecisionResolver,
+    /**
+     * A child session below yolo is registered here under its tab id before
+     * it starts, on a first start, a resume and a successor. The builder
+     * reads it to drop the project and local setting sources.
+     */
+    @inject(SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY, {
+      isOptional: true,
+    })
+    private readonly unattendedPolicies?: UnattendedSessionPolicyRegistry,
     /** Delegate-first edit gate. LAST and optional; without it no gate exists. */
     @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
     private readonly delegateFirst?: DelegateFirstService,
@@ -1719,6 +1737,20 @@ export class SdkQueryOptionsBuilder {
         sessionConfig?.tabId,
         sessionIdResolver,
       );
+    // A session that asks on the project page loses `AskUserQuestion` (see
+    // `disallowedTools` below). The tab stays registered with the permission
+    // handler while the query lives, so a call that still arrives is denied.
+    const pageQuestions = sessionConfig?.questionCards === 'page';
+    if (pageQuestions && sessionConfig?.tabId) {
+      const release = this.permissionHandler.holdPageQuestions(
+        sessionConfig.tabId,
+      );
+      if (abortController.signal.aborted) release();
+      else
+        abortController.signal.addEventListener('abort', release, {
+          once: true,
+        });
+    }
     // Silence while `canUseTool` is parked is Ptah's own doing, not the
     // provider's — see `QueryOptionsInput.activityHold`. The hold is taken for
     // every tool call, not just the blocking ones: an auto-approved tool
@@ -1958,6 +1990,7 @@ export class SdkQueryOptionsBuilder {
       ...builtinPolicy.disallowedTools,
       ...(phaseDisallowedTools ?? []),
       ...(commandCenter ? COMMAND_CENTER_DISALLOWED_TOOLS : []),
+      ...(pageQuestions ? ['AskUserQuestion'] : []),
     ]);
     // The host env var wins inside the SDK (it inherits `process.env` below);
     // `sdkValue` still follows the setting so clearing the env restores it.
@@ -2024,11 +2057,35 @@ export class SdkQueryOptionsBuilder {
     // skills and commands load. See .ptah/specs/TASK_2026_408/ownership.md.
     // A named run replaces the ambient sources with its certified launch
     // sources.
+    // A child session below yolo takes no permission rules, hooks or tool
+    // servers from project or local files: the child can write those files.
+    const childPolicy = this.unattendedPolicies?.get(routingId);
+    const limitedChild =
+      isLimitedChildPolicy(childPolicy) &&
+      (permissionLevelResolver?.() ?? 'ask') !== 'yolo';
+    // `acceptEdits` approves an edit inside the working directory in the CLI's
+    // own check, before `canUseTool` runs, so a limited child could write a
+    // protected settings file without a prompt. `default` hands every call to
+    // the permission handler, which already allows the in-root edits.
+    const effectivePermissionMode = limitSdkPermissionMode(
+      permissionMode,
+      limitedChild,
+    );
+    if (limitedChild && named) {
+      // A certified launch fixes its setting sources. Fail closed.
+      throw new Error(
+        'A child session below yolo cannot use a named account route, because that route loads project and local settings. Run the parent session in yolo, or use the default account.',
+      );
+    }
     const settingSources: Array<'user' | 'project' | 'local'> = named
       ? [...named.launch.settingSources]
-      : includesUserSettingSource(effectiveAuthEnv.ANTHROPIC_BASE_URL)
-        ? ['user', 'project', 'local']
-        : ['project', 'local'];
+      : limitedChild
+        ? includesUserSettingSource(effectiveAuthEnv.ANTHROPIC_BASE_URL)
+          ? ['user']
+          : []
+        : includesUserSettingSource(effectiveAuthEnv.ANTHROPIC_BASE_URL)
+          ? ['user', 'project', 'local']
+          : ['project', 'local'];
 
     const policy = this.sessionCapabilityPolicy(capabilityPolicy, cwd);
     const bundledSkillDiscovery =
@@ -2170,13 +2227,26 @@ export class SdkQueryOptionsBuilder {
       }),
     );
 
-    const delivered = withPhaseDelivery(
+    const phaseDelivered = withPhaseDelivery(
       systemPrompt,
       cwd,
       phase,
       skills,
       lengths,
     );
+    // A limited child does not load the project CLAUDE.md as a setting
+    // source, so the host adds it as plain text. Text gives no permission.
+    const delivered = limitedChild
+      ? appendToSystemPrompt(
+          phaseDelivered,
+          await readLimitedChildInstructions(cwd, (found, kept) =>
+            this.logger.warn(
+              '[SdkQueryOptionsBuilder] Project instructions cut for a limited child session',
+              { found, kept },
+            ),
+          ),
+        )
+      : phaseDelivered;
     if (normalizeOutputStyleSelection(flagStyleConfig?.outputStyleName))
       lengths.style_chars = null;
     lengths.host_system_chars = Array.isArray(delivered)
@@ -2245,7 +2315,7 @@ export class SdkQueryOptionsBuilder {
           policy,
           gatewayServesPtah(this.mcpGateway, configuredMcpServers),
         ),
-        permissionMode,
+        permissionMode: effectivePermissionMode,
         allowDangerouslySkipPermissions: permissionMode === 'bypassPermissions',
         canUseTool:
           delegateFirstHooks?.watchPermission(canUseToolCallback) ??

@@ -26,6 +26,14 @@ export {
   composeEffectiveToolList,
   type EffectiveToolListDependencies,
 } from './lib/code-execution/mcp-core/effective-tool-list';
+// Choice of the runtime that executes `execute_code` runs. Hosts that ship a
+// dedicated runtime pass its path at start.
+export {
+  configureSandboxRuntime,
+  type SandboxRuntimeConfig,
+} from './lib/code-execution/mcp-core/sandbox-runtime';
+// The flags of the execution process, for the packed-app check of a host.
+export { buildSandboxFlags } from './lib/code-execution/mcp-core/sandbox-process';
 // The per-call MCP caller context (session, workspace, tool profile). Hosts
 // and composition tests use it to run `ptah.*` calls as a given caller.
 export { runWithMcpRequestContext } from './lib/code-execution/mcp-core/mcp-request-context';
@@ -130,7 +138,22 @@ export {
 export { ChromeLauncherBrowserCapabilities } from './lib/code-execution/services/chrome-launcher-browser-capabilities';
 export { ScreenRecorderService } from './lib/code-execution/services/screen-recorder.service';
 export { registerVsCodeLmToolsServices } from './lib/di';
-export { ARTIFACT_NOTIFICATION_TOKEN } from './lib/code-execution/mcp-http/http-mcp-server.service';
+export {
+  ARTIFACT_NOTIFICATION_TOKEN,
+  PROJECT_STATE_NOTIFICATION_TOKEN,
+} from './lib/code-execution/mcp-http/http-mcp-server.service';
+export type { ProjectStateNotification } from './lib/code-execution/mcp-core/project-state-tool-handlers';
+export {
+  projectStateFilePath,
+  readProjectState,
+  seedProjectStateFile,
+  updateProjectState,
+} from './lib/project-state/project-state-io';
+export type {
+  ProjectStateIoOptions,
+  ProjectStateIoUpdateResult,
+  ProjectStateSeedFileResult,
+} from './lib/project-state/project-state-io';
 
 // Surface delivery and state tokens
 export {

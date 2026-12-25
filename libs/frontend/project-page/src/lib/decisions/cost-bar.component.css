@@ -1,0 +1,12 @@
+:host {
+  display: block;
+}
+
+/* Hatch over the theme's primary fill, in the page colour: no fixed colours. */
+.hatched {
+  background-image: repeating-linear-gradient(
+    135deg,
+    oklch(var(--b1)) 0 2px,
+    transparent 2px 5px
+  );
+}

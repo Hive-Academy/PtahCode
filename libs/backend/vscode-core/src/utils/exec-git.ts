@@ -2,6 +2,9 @@ import crossSpawn from 'cross-spawn';
 import * as os from 'os';
 import which from 'which';
 import {
+  GIT_HOST_BASE_OPTION_ARGS,
+  GIT_HOST_OPTION_ARGS,
+  gitHostOptionArgs,
   killProcessTree,
   type IProcessSpawner,
 } from '@ptah-extension/platform-core';
@@ -560,6 +563,15 @@ const GIT_DETERMINISTIC_ENV: Readonly<Record<string, string>> = {
   GIT_OPTIONAL_LOCKS: '0',
 };
 
+// The options and the choice per subcommand live in platform-core, so every
+// host library that starts git can use them. Re-exported for the callers and
+// specs of this module.
+export {
+  GIT_HOST_BASE_OPTION_ARGS,
+  GIT_HOST_OPTION_ARGS,
+  gitHostOptionArgs,
+};
+
 export interface ExecGitOptions {
   /** Persist a managed mutation fence before a Git child may be started. */
   beforeSpawn?: () => void;
@@ -693,10 +705,11 @@ function spawnGitChild(
   env: NodeJS.ProcessEnv,
   spawner: IProcessSpawner | undefined,
 ): GitChildHandle {
+  const locksOff = env['GIT_OPTIONAL_LOCKS'] === '0';
   if (spawner) {
     const handle = spawner.spawnProcess({
       command: gitCommand(),
-      args,
+      args: [...gitHostOptionArgs(args, locksOff), ...args],
       cwd,
       env,
     });
@@ -721,7 +734,7 @@ function spawnGitChild(
     };
   }
 
-  const child = crossSpawn(gitCommand(), args, {
+  const child = crossSpawn(gitCommand(), [...gitHostOptionArgs(args, locksOff), ...args], {
     cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
     env,

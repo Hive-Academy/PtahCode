@@ -1,12 +1,19 @@
-import { BackgroundEligibilityService, SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  BackgroundEligibilityService,
+  SDK_TOKENS,
+} from '@ptah-extension/agent-sdk';
 import { BOTS_TOKENS } from '@ptah-extension/bots';
 import { USER_LAYER_COMPOSITION_TOKENS } from '@ptah-extension/user-layer-composition';
 import { MEMORY_TOKENS } from '@ptah-extension/memory-curator';
 import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
+import { GITHUB_SETUP_TOKENS } from './github-setup-composition';
 import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import { LANE_SPEND_LEDGER, LANE_SPEND_READER } from '@ptah-extension/vscode-core';
+import {
+  LANE_SPEND_LEDGER,
+  LANE_SPEND_READER,
+} from '@ptah-extension/vscode-core';
 import {
   RepositoryIdentityBackfillService,
   USAGE_ANALYTICS_TOKENS,
@@ -33,8 +40,14 @@ import {
   RoutingEvidenceRpcHandlers,
   UsageRpcHandlers,
 } from '@ptah-extension/rpc-handlers';
-import { SKILL_FILE_WRITER_TOKEN, SKILL_SYNTHESIS_TOKENS } from '@ptah-extension/skill-synthesis';
-import { CHAT_TOKENS, SESSION_DELETE_TOKENS } from '@ptah-extension/rpc-handlers';
+import {
+  SKILL_FILE_WRITER_TOKEN,
+  SKILL_SYNTHESIS_TOKENS,
+} from '@ptah-extension/skill-synthesis';
+import {
+  CHAT_TOKENS,
+  SESSION_DELETE_TOKENS,
+} from '@ptah-extension/rpc-handlers';
 import {
   SKILL_RECOMMENDATION_SERVICE,
   SKILL_JUDGE_SERVICE,
@@ -51,9 +64,15 @@ import {
   REVIEW_LANE_TOKENS,
 } from '@ptah-extension/review-core';
 import { REVIEW_GITHUB_TOKENS } from '@ptah-extension/review-github';
-import { TASK_HYGIENE_GIT_PORT, TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
+import {
+  TASK_HYGIENE_GIT_PORT,
+  TASK_SPECS_TOKENS,
+} from '@ptah-extension/task-specs';
 import { TASK_END_TOKENS } from '@ptah-extension/task-end-hook';
-import { PERSISTENCE_TOKENS, SessionStoreDatabase } from '@ptah-extension/persistence-sqlite';
+import {
+  PERSISTENCE_TOKENS,
+  SessionStoreDatabase,
+} from '@ptah-extension/persistence-sqlite';
 import { USAGE_IMPORT_WORKER_CLIENT } from '../usage-import/usage-import-worker-client';
 import { CODEX_SIGN_IN_QUIT_HANDLE } from './codex-login-composition';
 import { REVIEW_SYNC_TOKENS } from '../services/review/review-sync-schedule.service';
@@ -102,14 +121,26 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   // the task-end hook composition ran (SQLite present), else the null object.
   ['TASK_HYGIENE_BATCH', TASK_SPECS_TOKENS.TASK_HYGIENE_BATCH],
   ['TASK_HYGIENE_GIT_PORT', TASK_HYGIENE_GIT_PORT],
-  ['TASK_STATUS_TRANSITION_REGISTRY', TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY],
-  ['SDK_PLAN_APPROVED_CALLBACK_REGISTRY', SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY],
+  [
+    'TASK_STATUS_TRANSITION_REGISTRY',
+    TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY,
+  ],
+  [
+    'SDK_PLAN_APPROVED_CALLBACK_REGISTRY',
+    SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY,
+  ],
   ['SDK_DELEGATE_FIRST_SERVICE', SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE],
   ['SDK_BACKGROUND_MODEL_RUNNER', SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER],
-  ['SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY', SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY],
+  [
+    'SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY',
+    SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
+  ],
   ['SDK_BACKGROUND_TARGET_RESOLVER', SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER],
   ['BACKGROUND_ELIGIBILITY_SERVICE', BackgroundEligibilityService],
-  ['USER_LAYER_MIRROR_SERVICE', USER_LAYER_COMPOSITION_TOKENS.USER_LAYER_MIRROR_SERVICE],
+  [
+    'USER_LAYER_MIRROR_SERVICE',
+    USER_LAYER_COMPOSITION_TOKENS.USER_LAYER_MIRROR_SERVICE,
+  ],
   ['SKILL_RECOMMENDATION_SERVICE', SKILL_RECOMMENDATION_SERVICE],
   ['SKILL_JUDGE_SERVICE', SKILL_JUDGE_SERVICE],
   ['SKILL_DRAFT_GENERATION_SERVICE', SKILL_DRAFT_GENERATION_SERVICE],
@@ -170,6 +201,8 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   ['SDK_CODEX_LOGIN', AUTH_PROVIDERS_TOKENS.SDK_CODEX_LOGIN],
   ['SDK_CODEX_READINESS', AUTH_PROVIDERS_TOKENS.SDK_CODEX_READINESS],
   // Guided CLI install and sign-in (TASK_2026_2421), bound in phase 2.
+  ['GH_RESOLVER', GITHUB_SETUP_TOKENS.GH_RESOLVER],
+  ['GITHUB_SETUP_SERVICE', GITHUB_SETUP_TOKENS.GITHUB_SETUP_SERVICE],
   ['CLI_INSTALL_RUNNER', CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER],
   ['CLI_SIGN_IN_LAUNCHER', CLI_AGENT_RUNTIME_TOKENS.CLI_SIGN_IN_LAUNCHER],
   // Slow SQLite statements -> hang breadcrumbs; bound in phase 2 before the
@@ -194,12 +227,18 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   ],
   // Summaries request a bounded background import pass through this alias.
   ['USAGE_RECONCILIATION_REFRESH', USAGE_RECONCILIATION_TOKENS.REFRESH],
-  ['USAGE_RECONCILIATION_IMPORT_COLLECTORS', USAGE_RECONCILIATION_TOKENS.IMPORT_COLLECTORS],
+  [
+    'USAGE_RECONCILIATION_IMPORT_COLLECTORS',
+    USAGE_RECONCILIATION_TOKENS.IMPORT_COLLECTORS,
+  ],
   ['REPOSITORY_IDENTITY_BACKFILL', RepositoryIdentityBackfillService],
   // Background usage import (TASK_2026_2422): the worker client is the trigger,
   // refresh and health; the session store is what the import start awaits.
   ['USAGE_IMPORT_WORKER_CLIENT', USAGE_IMPORT_WORKER_CLIENT],
-  ['USAGE_RECONCILIATION_IMPORT_HEALTH', USAGE_RECONCILIATION_TOKENS.IMPORT_HEALTH],
+  [
+    'USAGE_RECONCILIATION_IMPORT_HEALTH',
+    USAGE_RECONCILIATION_TOKENS.IMPORT_HEALTH,
+  ],
   // Pushes `usage:ledgerChanged` for import passes and background Codex reads.
   ['USAGE_LEDGER_CHANGED_SINK', USAGE_ANALYTICS_TOKENS.LEDGER_CHANGED_SINK],
   ['SESSION_STORE_DATABASE', SessionStoreDatabase],

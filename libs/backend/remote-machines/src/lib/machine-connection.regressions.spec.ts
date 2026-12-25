@@ -1,18 +1,22 @@
 import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { Duplex, PassThrough } from 'node:stream';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type WebSocket from 'ws';
 import {
+  ClientInbound,
   WorkerClient,
   WorkerClientError,
-  WORKER_LIMITS,
   type EventFrame,
+  type HistoryError,
+  type Id,
 } from '@ptah-extension/worker-protocol';
 import {
   MachineConnection,
+  PreAuthPayloadExceededError,
   type MachineConnectionOptions,
+  type MachineHistoryError,
   type VerifiedMachineTransport,
 } from './machine-connection';
 import { SshHostTrust } from './ssh-host-trust';
@@ -385,11 +389,12 @@ it.each([4401, 4410])(
   },
 );
 
-it('L7 disposes an obsolete transport and ignores its socket events; S7 caps ws payload', async () => {
+it('L7 disposes an obsolete transport and ignores its socket events; S7 caps paired ws at 8 MiB with 1 MiB pre-auth guard and compression off', async () => {
   const sockets: Array<
     EventEmitter & { send: jest.Mock; close: jest.Mock; ping: jest.Mock }
   > = [];
   const transports: PassThrough[] = [];
+  const guardedStreams: Duplex[] = [];
   const delays: number[] = [];
   const verifiedContexts: Array<VerifiedMachineTransport | undefined> = [];
   const connection = new MachineConnection({
@@ -405,7 +410,18 @@ it('L7 disposes an obsolete transport and ignores its socket events; S7 caps ws 
       return stream;
     },
     createWebSocket: (_url, options) => {
-      expect(options.maxPayload).toBe(WORKER_LIMITS.maxPayloadBytes);
+      expect(options.maxPayload).toBe(
+        ClientInbound.authenticatedV1HistoryBytes,
+      );
+      expect(options.perMessageDeflate).toBe(false);
+      const createConn = (
+        options as unknown as { createConnection?: () => Duplex }
+      ).createConnection;
+      expect(typeof createConn).toBe('function');
+      if (createConn) {
+        const guarded = createConn();
+        guardedStreams.push(guarded);
+      }
       const socket = new EventEmitter() as EventEmitter & {
         send: jest.Mock;
         close: jest.Mock;
@@ -454,7 +470,105 @@ it('L7 disposes an obsolete transport and ignores its socket events; S7 caps ws 
   sockets[0].emit('close', 1006, Buffer.alloc(0));
   expect(transports[1].destroyed).toBe(false);
   expect(delays).toHaveLength(scheduled);
+  expect(guardedStreams).toHaveLength(2);
   connection.dispose();
+
+  // Prove the pre-auth stream guard rejects > 1 MiB before ws buffering and fails closed.
+  const preAuthErrors: MachineHistoryError[] = [];
+  const preAuthDelays: number[] = [];
+  let preAuthStream: Duplex | undefined;
+  let preAuthUpstream: PassThrough | undefined;
+  let preAuthSocket:
+    | (EventEmitter & {
+        send: jest.Mock;
+        close: jest.Mock;
+        ping: jest.Mock;
+        terminate: jest.Mock;
+      })
+    | undefined;
+  const blocked = new MachineConnection({
+    machineId: 'local',
+    alias: 'host',
+    token: 'secret',
+    workerMachineId: 'worker',
+    ptahVersion: '1',
+    onHistoryError: (err) => preAuthErrors.push(err),
+    createTransport: () => {
+      preAuthUpstream = new PassThrough();
+      return preAuthUpstream;
+    },
+    createWebSocket: (_url, options) => {
+      expect(options.maxPayload).toBe(
+        ClientInbound.authenticatedV1HistoryBytes,
+      );
+      expect(options.perMessageDeflate).toBe(false);
+      const createConn = (
+        options as unknown as { createConnection: () => Duplex }
+      ).createConnection;
+      preAuthStream = createConn();
+      const socket = new EventEmitter() as EventEmitter & {
+        send: jest.Mock;
+        close: jest.Mock;
+        ping: jest.Mock;
+        terminate: jest.Mock;
+      };
+      socket.send = jest.fn();
+      socket.close = jest.fn();
+      socket.ping = jest.fn();
+      socket.terminate = jest.fn();
+      preAuthSocket = socket;
+      preAuthStream.on('error', (err) => socket.emit('error', err));
+      queueMicrotask(() => socket.emit('open'));
+      return socket as unknown as WebSocket;
+    },
+    setTimer: (_cb, delay) => {
+      preAuthDelays.push(delay);
+      return { delay } as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimer: () => undefined,
+  });
+
+  try {
+    const pendingConnect = blocked.connect();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(preAuthStream).toBeDefined();
+    expect(preAuthUpstream).toBeDefined();
+    const forwarded: Buffer[] = [];
+    let streamError: Error | undefined;
+    preAuthStream?.on('data', (chunk: Buffer) => forwarded.push(chunk));
+    preAuthStream?.on('error', (err: Error) => {
+      streamError = err;
+    });
+
+    // First 1 MiB exactly passes pre-auth; 1 more byte trips the guard before forwarding.
+    preAuthUpstream?.write(Buffer.alloc(ClientInbound.normalBytes, 0x61));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(forwarded.reduce((sum, chunk) => sum + chunk.byteLength, 0)).toBe(
+      ClientInbound.normalBytes,
+    );
+    preAuthUpstream?.write(Buffer.alloc(1, 0x62));
+
+    await expect(pendingConnect).rejects.toThrow();
+    expect(streamError).toBeInstanceOf(PreAuthPayloadExceededError);
+    expect(forwarded.reduce((sum, chunk) => sum + chunk.byteLength, 0)).toBe(
+      ClientInbound.normalBytes,
+    );
+    expect(preAuthUpstream?.destroyed).toBe(true);
+    expect(preAuthSocket?.terminate).toHaveBeenCalled();
+    expect(preAuthDelays).toEqual([]);
+    expect(blocked.state).toBe('offline');
+    expect(blocked.reason).toBe('session-reattach-failed');
+    expect(preAuthErrors).toEqual([
+      expect.objectContaining({
+        source: 'oversize',
+        code: 'PRE_AUTH_PAYLOAD_EXCEEDED',
+        closeCode: 1009,
+      }),
+    ]);
+  } finally {
+    blocked.dispose();
+  }
 });
 
 it('retry on a connected machine preserves the live client', async () => {
@@ -967,5 +1081,460 @@ it('ignores a pairing reply that arrives after its transport is retired', async 
     params: { token: 'secret' },
   });
   expect(h.connection.state).toBe('connected');
+  h.connection.dispose();
+});
+
+it('keeps pairing exchange at 1 MiB maxPayload with compression disabled', async () => {
+  const seenOptions: WebSocket.ClientOptions[] = [];
+  const connection = new MachineConnection({
+    machineId: 'local',
+    alias: 'host',
+    ptahVersion: '1',
+    createTransport: () => new PassThrough(),
+    createWebSocket: (_url, options) => {
+      seenOptions.push(options);
+      const socket = new EventEmitter() as EventEmitter & {
+        send: jest.Mock;
+        close: jest.Mock;
+        ping: jest.Mock;
+      };
+      socket.send = jest.fn((data: string) => {
+        const request = JSON.parse(data) as { id: string; method: string };
+        const result =
+          request.method === 'hello'
+            ? hello
+            : {
+                token: 'paired-token',
+                tokenId: 'tok-paired',
+                grant: { machineId: 'worker', workspaceIds: [] },
+              };
+        queueMicrotask(() =>
+          socket.emit(
+            'message',
+            Buffer.from(
+              JSON.stringify({
+                v: 1,
+                kind: 'res',
+                id: request.id,
+                ok: true,
+                result,
+              }),
+            ),
+          ),
+        );
+      });
+      socket.close = jest.fn(() => socket.emit('close', 1000, Buffer.alloc(0)));
+      socket.ping = jest.fn();
+      queueMicrotask(() => socket.emit('open'));
+      return socket as unknown as WebSocket;
+    },
+  });
+  const exchanged = await connection.exchange('pair-code');
+  expect(exchanged.workerMachineId).toBe('worker');
+  expect(seenOptions).toHaveLength(1);
+  expect(seenOptions[0].maxPayload).toBe(ClientInbound.normalBytes);
+  expect(seenOptions[0].perMessageDeflate).toBe(false);
+  connection.dispose();
+});
+
+it('enables P2 authenticated v1 8 MiB history only after auth, grant and worker identity pass, and resets per attempt', async () => {
+  const sockets: Array<
+    EventEmitter & {
+      send: jest.Mock;
+      close: jest.Mock;
+      ping: jest.Mock;
+    }
+  > = [];
+  const delivered: Array<{ type: string; seq: number }> = [];
+  const connection = new MachineConnection({
+    machineId: 'local',
+    alias: 'host',
+    token: 'secret',
+    workerMachineId: 'worker',
+    ptahVersion: '1',
+    onEvent: (evt) => delivered.push({ type: evt.type, seq: evt.seq }),
+    createTransport: () => new PassThrough(),
+    createWebSocket: (_url, options) => {
+      expect(options.maxPayload).toBe(
+        ClientInbound.authenticatedV1HistoryBytes,
+      );
+      expect(options.perMessageDeflate).toBe(false);
+      const socket = new EventEmitter() as EventEmitter & {
+        send: jest.Mock;
+        close: jest.Mock;
+        ping: jest.Mock;
+      };
+      sockets.push(socket);
+      socket.send = jest.fn((data: string) => {
+        const request = JSON.parse(data) as { id: string; method: string };
+        const result =
+          request.method === 'hello'
+            ? hello
+            : request.method === 'auth'
+              ? auth
+              : attachResult;
+        queueMicrotask(() =>
+          socket.emit(
+            'message',
+            Buffer.from(
+              JSON.stringify({
+                v: 1,
+                kind: 'res',
+                id: request.id,
+                ok: true,
+                result,
+              }),
+            ),
+          ),
+        );
+      });
+      socket.close = jest.fn(() => socket.emit('close', 1000, Buffer.alloc(0)));
+      socket.ping = jest.fn();
+      queueMicrotask(() => socket.emit('open'));
+      return socket as unknown as WebSocket;
+    },
+    setTimer: () => ({}) as ReturnType<typeof setTimeout>,
+    clearTimer: () => undefined,
+  });
+
+  await connection.connect();
+  await connection.attach('s');
+
+  // >1 MiB v1 worker:baseline on an attached session is accepted after auth.
+  const largePayload = 'x'.repeat(1_200_000);
+  sockets[0].emit(
+    'message',
+    Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: 'evt',
+        sessionId: 's',
+        epoch: 'e',
+        seq: 1,
+        type: 'worker:baseline',
+        ts: Date.now(),
+        payload: {
+          events: [
+            {
+              id: 'e1',
+              eventType: 'text_delta',
+              timestamp: 1,
+              messageId: 'm1',
+              blockIndex: 0,
+              delta: largePayload,
+            },
+          ],
+          historyMark: { count: 1, lastEventId: 'e1' },
+        },
+      }),
+    ),
+  );
+  expect(connection.state).toBe('connected');
+  expect(delivered).toEqual([{ type: 'worker:baseline', seq: 1 }]);
+
+  // A non-history frame >1 MiB still closes with 4400 protocol-error.
+  sockets[0].emit(
+    'message',
+    Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: 'evt',
+        sessionId: 's',
+        epoch: 'e',
+        seq: 2,
+        type: 'chat:chunk',
+        ts: Date.now(),
+        payload: { text: largePayload },
+      }),
+    ),
+  );
+  expect(connection.state).toBe('offline');
+  expect(sockets[0].close).toHaveBeenCalledWith(4400, 'protocol-error');
+  connection.dispose();
+});
+
+it('reconnects with backoff on peer-sent close 1009 without setting historyError', async () => {
+  const errors: MachineHistoryError[] = [];
+  const states: Array<{
+    state: string;
+    reason?: string;
+    nextRetryAt?: number;
+  }> = [];
+  const h = harness({
+    onHistoryError: (err) => errors.push(err),
+    onState: (state) => states.push(state),
+  });
+  await h.connection.connect();
+  await h.connection.attach('s');
+
+  // Peer-sent close 1009 (no locally detected oversize) must reconnect with backoff.
+  h.callbacks[0].onClose(1009);
+  expect(h.connection.state).toBe('offline');
+  expect(h.delays).toEqual([1000]);
+  expect(h.connection.nextRetryAt).toBeDefined();
+  expect(h.connection.historyError).toBeUndefined();
+  expect(errors).toEqual([]);
+  expect(states.at(-1)).toMatchObject({
+    state: 'offline',
+    nextRetryAt: expect.any(Number),
+  });
+
+  await h.connection.retry();
+  expect(h.connection.state).toBe('connected');
+  expect(
+    h.calls.filter((call) => call.method === 'session.attach'),
+  ).toHaveLength(2);
+  h.connection.dispose();
+});
+
+it('suppresses auto-reconnect with a state reason on locally detected oversize and bounds HistoryError', async () => {
+  const errors: MachineHistoryError[] = [];
+  const states: Array<{
+    state: string;
+    reason?: string;
+    nextRetryAt?: number;
+  }> = [];
+  const delays: number[] = [];
+  const attachCalls: Array<{ sessionId: string }> = [];
+  const sockets: Array<
+    EventEmitter & {
+      send: jest.Mock;
+      close: jest.Mock;
+      ping: jest.Mock;
+      terminate: jest.Mock;
+    }
+  > = [];
+  const connection = new MachineConnection({
+    machineId: 'local',
+    alias: 'host',
+    token: 'secret',
+    workerMachineId: 'worker',
+    ptahVersion: '1',
+    onHistoryError: (err) => errors.push(err),
+    onState: (state) => states.push(state),
+    createTransport: () => new PassThrough(),
+    createWebSocket: () => {
+      const socket = new EventEmitter() as EventEmitter & {
+        send: jest.Mock;
+        close: jest.Mock;
+        ping: jest.Mock;
+        terminate: jest.Mock;
+      };
+      socket.send = jest.fn((data: string) => {
+        const request = JSON.parse(data) as {
+          id: string;
+          method: string;
+          params?: { sessionId?: string };
+        };
+        if (request.method === 'session.attach' && request.params?.sessionId) {
+          attachCalls.push({ sessionId: request.params.sessionId });
+        }
+        const result =
+          request.method === 'hello'
+            ? hello
+            : request.method === 'auth'
+              ? auth
+              : attachResult;
+        queueMicrotask(() =>
+          socket.emit(
+            'message',
+            Buffer.from(
+              JSON.stringify({
+                v: 1,
+                kind: 'res',
+                id: request.id,
+                ok: true,
+                result,
+              }),
+            ),
+          ),
+        );
+      });
+      socket.close = jest.fn(() => socket.emit('close', 1000, Buffer.alloc(0)));
+      socket.ping = jest.fn();
+      socket.terminate = jest.fn();
+      sockets.push(socket);
+      queueMicrotask(() => socket.emit('open'));
+      return socket as unknown as WebSocket;
+    },
+    setTimer: (_cb, delay) => {
+      delays.push(delay);
+      return { delay } as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimer: () => undefined,
+  });
+
+  await connection.connect();
+  await connection.attach('s');
+  expect(attachCalls).toHaveLength(1);
+
+  // Locally detected ws maxPayload violation suppresses reconnect and surfaces a state reason.
+  sockets[0].emit(
+    'error',
+    Object.assign(new Error('Max payload size exceeded'), {
+      code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH',
+    }),
+  );
+  expect(connection.state).toBe('offline');
+  expect(connection.reason).toBe('session-reattach-failed');
+  expect(connection.nextRetryAt).toBeUndefined();
+  expect(delays).toEqual([]);
+  expect(states.at(-1)).toMatchObject({
+    state: 'offline',
+    reason: 'session-reattach-failed',
+  });
+  expect(connection.historyError).toMatchObject({
+    source: 'oversize',
+    code: 'HISTORY_TOO_LARGE',
+    closeCode: 1009,
+  });
+
+  // Manual retry clears latched error and reason and reconnects without re-attaching dropped sessions.
+  await connection.retry();
+  expect(connection.state).toBe('connected');
+  expect(connection.reason).toBeUndefined();
+  expect(connection.historyError).toBeUndefined();
+  expect(attachCalls).toHaveLength(1);
+  connection.dispose();
+
+  // HistoryError on a session removes it from auto-reattach and does not retry.
+  const h = harness({ onHistoryError: (err) => errors.push(err) });
+  await h.connection.connect();
+  await h.connection.attach('s');
+  const historyErrorFrame: HistoryError = {
+    v: 1,
+    kind: 'history-error',
+    requestId: 'req-1',
+    sessionId: 's' as Id,
+    watermark: { epoch: 'e', afterSeq: 1 },
+    code: 'TOO_LARGE',
+  };
+  const cbWithHistory = h.callbacks[0] as Callbacks & {
+    onHistoryError?: (frame: HistoryError) => void;
+  };
+  cbWithHistory.onHistoryError?.(historyErrorFrame);
+  expect(errors.at(-1)).toMatchObject({
+    source: 'history-error',
+    code: 'HISTORY_TOO_LARGE',
+    sessionId: 's',
+  });
+  expect(h.delays).toEqual([]);
+  h.connection.dispose();
+});
+
+it('cancels a queued attach when detach is called while an earlier attach is in flight', async () => {
+  const firstAttachStarted = deferred<void>();
+  const firstAttachGate = deferred<typeof attachResult>();
+  let attachSeq = 0;
+  const h = harness({}, async (method) => {
+    if (method === 'hello') return hello;
+    if (method === 'auth') return auth;
+    if (method === 'session.attach') {
+      attachSeq += 1;
+      if (attachSeq === 1) {
+        firstAttachStarted.resolve();
+        return firstAttachGate.promise;
+      }
+      return attachResult;
+    }
+    return {};
+  });
+  await h.connection.connect();
+
+  const attachA = h.connection.attach('s', 0);
+  await firstAttachStarted.promise;
+  const attachB = h.connection.attach('s', 0);
+  const attachBAssertion = expect(attachB).rejects.toMatchObject({
+    code: 'NOT_CONNECTED',
+  });
+  await h.connection.detach('s');
+  firstAttachGate.resolve(attachResult);
+
+  await attachA;
+  await attachBAssertion;
+  expect(
+    h.calls.filter((call) => call.method === 'session.attach'),
+  ).toHaveLength(1);
+  expect(
+    h.calls.filter((call) => call.method === 'session.detach'),
+  ).toHaveLength(1);
+
+  // Reconnect must not re-attach the detached session.
+  h.callbacks[0].onClose(1006);
+  await h.connection.retry();
+  expect(
+    h.calls.filter((call) => call.method === 'session.attach'),
+  ).toHaveLength(1);
+
+  // A new attach issued after detach still runs once the in-flight attach settles.
+  const secondAttachStarted = deferred<void>();
+  const secondAttachGate = deferred<typeof attachResult>();
+  let postDetachSeq = 0;
+  const h2 = harness({}, async (method) => {
+    if (method === 'hello') return hello;
+    if (method === 'auth') return auth;
+    if (method === 'session.attach') {
+      postDetachSeq += 1;
+      if (postDetachSeq === 1) {
+        secondAttachStarted.resolve();
+        return secondAttachGate.promise;
+      }
+      return attachResult;
+    }
+    return {};
+  });
+  await h2.connection.connect();
+  const inFlight = h2.connection.attach('s', 0);
+  await secondAttachStarted.promise;
+  const cancelled = h2.connection.attach('s', 0);
+  const cancelledAssertion = expect(cancelled).rejects.toMatchObject({
+    code: 'NOT_CONNECTED',
+  });
+  await h2.connection.detach('s');
+  const reopened = h2.connection.attach('s', 0);
+  secondAttachGate.resolve(attachResult);
+
+  await inFlight;
+  await cancelledAssertion;
+  await expect(reopened).resolves.toEqual(attachResult);
+  expect(
+    h2.calls.filter((call) => call.method === 'session.attach'),
+  ).toHaveLength(2);
+  h.connection.dispose();
+  h2.connection.dispose();
+});
+
+it('does not promote or deduplicate against received-only frames while detached and does not Math.max over replay', async () => {
+  const delivered: number[] = [];
+  let attachCount = 0;
+  const h = harness(
+    { onEvent: (evt) => delivered.push(evt.seq) },
+    async (method, _params, _index, cb) => {
+      if (method === 'hello') return hello;
+      if (method === 'auth') return auth;
+      attachCount += 1;
+      if (attachCount === 1) {
+        return { mode: 'log', epoch: 'e', fromSeq: 0, headSeq: 0 };
+      }
+      // Second explicit replay from 0 while headSeq is 18: stray live frame 18
+      // arrives before reply resolves, must not Math.max cursor to 18.
+      cb.onEvent(frame(18));
+      return { mode: 'log', epoch: 'e', fromSeq: 0, headSeq: 18 };
+    },
+  );
+  await h.connection.connect();
+  await h.connection.attach('s');
+  // Detach view while transport delivers frames 9 and 17.
+  h.connection.markSessionDetached('s');
+  h.callbacks[0].onEvent(frame(9));
+  h.callbacks[0].onEvent(frame(17));
+  expect(delivered).toEqual([]);
+
+  // Explicit replay from 0 must still deliver frames 1..17 without dropping them.
+  await h.connection.attach('s', 0);
+  h.callbacks[0].onEvent(frame(9));
+  h.callbacks[0].onEvent(frame(17));
+  expect(delivered).toContain(9);
+  expect(delivered).toContain(17);
   h.connection.dispose();
 });

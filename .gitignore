@@ -238,6 +238,9 @@ tools/perf/out/
 
 .ptah/tmp/
 
+# Downloaded pinned Node runtime binaries (fetched pre-pack, never committed)
+apps/ptah-electron/resources/sandbox-runtime/
+
 # Local-only notes and external skill
 .ptah/specs/TASK_2026_AGENT_BUDGET/usage-burn-investigation.md
 .ptah/specs/TASK_2026_AGENT_BUDGET/usage-burn-named-account.md

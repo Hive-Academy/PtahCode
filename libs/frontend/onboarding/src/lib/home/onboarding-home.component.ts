@@ -4,10 +4,13 @@ import {
   computed,
   inject,
 } from '@angular/core';
-import { RouterLink } from '@angular/router';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { SetupStatusStore } from '@ptah-extension/chat-ui';
-import { AppStateManager, VSCodeService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  GithubSetupService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   BookOpen,
   CircleCheck,
@@ -25,8 +28,16 @@ import {
 import { OnboardingFlagService } from '../first-run/onboarding-flag.service';
 import { ConnectionReadinessBannerComponent } from '../ready/connection-readiness-banner.component';
 import { ProviderReadinessStore } from '../ready/provider-readiness.store';
-import { ReadyStripComponent } from '../ready/ready-strip.component';
-import { readyStripSettingsWord } from '../ready/ready-strip-state';
+import {
+  DeferredOperationsComponent,
+  type DeferredOperationAction,
+} from '../project/deferred-operations.component';
+import { FolderRepositoryComponent } from '../project/folder-repository.component';
+import { isOpenOperation } from '../project/project-step.store';
+import { ConnectionLiveStore } from '../ready/connection-live.store';
+import { STEP_URL } from '../ready/ready-steps';
+import { SetupProgressStore } from '../ready/setup-progress.store';
+import { SetupStripComponent } from '../ready/setup-strip.component';
 import { onboardingStepLink } from '../shell/onboarding-step-link';
 import { WorkspaceHeaderComponent } from '../shell/workspace-header.component';
 import { OnboardingWorkspaceStore } from '../shell/onboarding-workspace.store';
@@ -51,7 +62,9 @@ const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
     RouterLink,
     LucideAngularModule,
     OnboardingPathTileComponent,
-    ReadyStripComponent,
+    SetupStripComponent,
+    FolderRepositoryComponent,
+    DeferredOperationsComponent,
     ConnectionReadinessBannerComponent,
     SetupRunsListComponent,
     WorkspaceHeaderComponent,
@@ -61,13 +74,22 @@ const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block', 'data-testid': 'onboarding-home' },
   template: `
-    <section aria-labelledby="onboarding-home-title">
+    <section
+      aria-labelledby="onboarding-home-title"
+      [class]="
+        readyAvailable
+          ? 'mx-auto w-[min(69rem,calc(100%-1rem))] p-4 max-[720px]:p-3'
+          : ''
+      "
+      [attr.data-glass-surface]="readyAvailable ? 'bar' : null"
+    >
       @if (readyAvailable) {
-        <ptah-ready-strip
-          class="mb-5"
-          [current]="3"
-          [connection]="chosen()"
-          [settings]="settingsWord()"
+        <ptah-setup-strip
+          class="mb-4 block"
+          current="home"
+          [connectionName]="live.name()"
+          [connectionState]="live.state()"
+          [folder]="workspace.active()?.name ?? null"
         />
       }
       <div class="flex items-center gap-3 max-[480px]:gap-2.5">
@@ -88,14 +110,54 @@ const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
           tabindex="-1"
           class="text-[1.7rem] font-semibold leading-tight tracking-tight outline-none max-[720px]:text-[1.35rem]"
         >
-          Set up Ptah for your work
+          {{ readyAvailable ? 'Choose a path' : 'Set up Ptah for your work' }}
         </h1>
       </div>
       <p class="mt-2 max-w-[62ch] text-base-content-muted">
-        Pick the situation you are in. Each path walks you through the steps and
-        shows what is happening; you never need to read an agent transcript.
+        @if (readyAvailable) {
+          Pick what to do next.
+        } @else {
+          Pick the situation you are in. Each path walks you through the steps
+          and shows what is happening; you never need to read an agent
+          transcript.
+        }
       </p>
-      <ptah-workspace-header class="mt-5 block" [canSwitch]="true" />
+      @if (workspace.hasProjectStep) {
+        <div
+          class="mt-4 flex flex-wrap items-center gap-2 px-3 py-2 text-sm leading-5 [overflow-wrap:anywhere]"
+          data-glass-surface="content"
+          data-testid="onboarding-home-folder"
+        >
+          <lucide-angular
+            [img]="icons.folderOpen"
+            class="size-4 shrink-0"
+            aria-hidden="true"
+          />
+          @if (workspace.active(); as folder) {
+            <strong class="min-w-0 font-semibold">{{ folder.name }}</strong>
+          } @else {
+            <span>No folder is open. Open one to start a path.</span>
+          }
+          <a
+            class="link"
+            [href]="projectUrl"
+            [attr.aria-label]="
+              workspace.active() ? 'Change folder' : 'Open a folder'
+            "
+            data-testid="onboarding-change-folder"
+            (click)="progress.follow($event, 'project')"
+            >{{ workspace.active() ? 'Change' : 'Open a folder' }}</a
+          >
+          <ptah-folder-repository />
+        </div>
+        <ptah-deferred-operations
+          class="mt-3"
+          [operations]="openOperations()"
+          (chosen)="onOperation($event)"
+        />
+      } @else {
+        <ptah-workspace-header class="mt-5 block" [canSwitch]="true" />
+      }
 
       @if (readyAvailable) {
         <ptah-connection-readiness-banner
@@ -110,7 +172,7 @@ const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
         (lastRunDismissed)="homeTitle.focus()"
       />
 
-      @if (status.workspaceNotOpen()) {
+      @if (status.workspaceNotOpen() && !workspace.hasProjectStep) {
         <div
           class="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-base-300 bg-base-200 px-4 py-3 text-sm"
           data-glass-surface="content"
@@ -296,7 +358,14 @@ const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
               class="link"
               routerLink="/onboarding/ready"
               data-testid="onboarding-review-ready"
-              >Review your connection and settings</a
+              >Review your connection</a
+            >
+            <a
+              class="link"
+              [href]="cliUrl"
+              data-testid="onboarding-back-to-cli"
+              (click)="progress.follow($event, 'cli')"
+              >Back to CLI tools</a
             >
           }
         </span>
@@ -319,7 +388,16 @@ export class OnboardingHomeComponent {
   private readonly appState = inject(AppStateManager);
   private readonly readinessStore = inject(ProviderReadinessStore);
   private readonly router = inject(Router);
-  private readonly workspace = inject(OnboardingWorkspaceStore);
+  protected readonly workspace = inject(OnboardingWorkspaceStore);
+  protected readonly live = inject(ConnectionLiveStore);
+  protected readonly progress = inject(SetupProgressStore);
+  private readonly github = inject(GithubSetupService);
+  protected readonly projectUrl = STEP_URL.project;
+  protected readonly cliUrl = STEP_URL.cli;
+  /** Clones and creations that still run or wait for an answer. */
+  protected readonly openOperations = computed(
+    () => this.github.state()?.operations.filter(isOpenOperation) ?? [],
+  );
   private readonly vscode = inject(VSCodeService);
 
   /** Only the local Electron window can reach the `knowledge:*` methods. */
@@ -329,9 +407,6 @@ export class OnboardingHomeComponent {
   /** The Get ready strip, banner and footer link exist only in Electron. */
   protected readonly readyAvailable = this.readinessStore.available;
   protected readonly chosen = this.readinessStore.chosen;
-  protected readonly settingsWord = computed(() =>
-    readyStripSettingsWord(this.flag.flag().ready, true),
-  );
 
   protected readonly icons = {
     route: Route,
@@ -394,6 +469,7 @@ export class OnboardingHomeComponent {
     // Read provider readiness on entry; the banner clears when the chosen
     // connection becomes ready without a flag write.
     if (this.readyAvailable) void this.readinessStore.refresh('mount');
+    if (this.workspace.hasProjectStep) void this.github.refresh();
   }
 
   protected retryStatus(): void {
@@ -404,7 +480,22 @@ export class OnboardingHomeComponent {
     void this.status.openFolder();
   }
 
+  protected onOperation({ action, operation }: DeferredOperationAction): void {
+    const id = operation.operationId;
+    if (action === 'cancel' || action === 'retry-stop')
+      void this.github.cancelOperation(id);
+    else if (action === 'dismiss') void this.github.dismissOperation(id);
+    else {
+      this.progress.reviewOperationId.set(id);
+      void this.progress.goToStep('project');
+    }
+  }
+
   protected async analyzeAnotherProject(): Promise<void> {
+    if (this.workspace.hasProjectStep) {
+      void this.progress.goToStep('project');
+      return;
+    }
     const before = this.workspace.activePath();
     if (this.workspace.isElectron) await this.workspace.openFolder();
     else await this.status.openFolder();

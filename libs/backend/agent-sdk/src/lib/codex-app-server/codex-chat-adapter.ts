@@ -32,7 +32,10 @@ import {
   type AgentModelInfo,
   type AgentSessionStartConfig,
   type AgentSessionResumeConfig,
+  type ChatQuestionCards,
   type FlatStreamEventUnion,
+  type PermissionChangeSource,
+  type PermissionLevel,
   type ProviderInfo,
   type QueuedFollowUpStateChange,
   type QueuedFollowUpSnapshot,
@@ -58,6 +61,7 @@ import {
   type TrackedSession as ControlledSession,
 } from './codex-chat-session-controls';
 import { z } from 'zod';
+import type { RestoredChildLimit } from '../permission/restore-child-limit';
 import {
   publishUntilAdmitted,
   type CodexChatAdmission,
@@ -80,7 +84,12 @@ export interface CodexChatMetadataPort {
     sessionId: SessionId,
     identity: CodexThreadIdentity,
     title?: string,
+    questionCards?: ChatQuestionCards,
   ): Promise<void>;
+  /** Reads persisted page-question mode for metadata-only resume when available. */
+  readQuestionCards?(
+    sessionId: SessionId,
+  ): Promise<ChatQuestionCards | undefined>;
   /** Called once for a completed native turn. Optional for older host fakes. */
   completedTurn?(sessionId: SessionId): Promise<void>;
   readUsage?(sessionId: SessionId): Promise<{
@@ -128,6 +137,28 @@ export interface CodexChatAdapterPorts {
   }>;
   /** Throws the host's coded option error for unreviewed keys; strips ambient keys. */
   checkOptions(config: AgentSessionResumeConfig): void;
+  /**
+   * Restores the stored limit of a child session on resume, before the profile
+   * is built and the resume is admitted. Returns the resolved level and the
+   * release of the registered limit, or `undefined` when the session has no
+   * limit. A rejection refuses the resume (fail closed).
+   */
+  restoreChildLimit?(
+    sessionId: SessionId,
+    tabId: string | undefined,
+    callerLevel?: RestoredChildLimit['level'],
+  ): Promise<RestoredChildLimit | undefined>;
+  /** Persist the user's child-tab choice under the native thread id. */
+  persistChildUserLevel?(
+    sessionId: SessionId,
+    level: RestoredChildLimit['level'],
+  ): Promise<void>;
+  /** Reports a live level change after it succeeded; it must not throw. */
+  notifyLevelChange?(
+    sessionId: SessionId,
+    level: PermissionLevel,
+    source: PermissionChangeSource,
+  ): void;
   /** Build a validated profile from this session (never focused provider state).
    * Load native resume identity, enforce immutable home/workspace/provider, and
    * reject unsupported caller options rather than dropping them. */
@@ -189,6 +220,8 @@ export interface CodexChatAdapterPorts {
    * staging call neither hook; a losing open does not close a published winner's state.
    */
   readonly sessions?: CodexChatSessionLifecycle;
+  /** Holds `AskUserQuestion` / `requestUserInput` cards for page-question tabs. */
+  readonly holdPageQuestions?: (tabId: string) => () => void;
   readonly driver: CodexChatDriverGate;
   /** Drain follow-up streams into the same chat channel as the initial stream. */
   publish(
@@ -255,6 +288,15 @@ export class CodexChatAdapter implements NativeChatAdapter {
   ): 'ask' | 'auto-edit' | 'yolo' | 'plan' | undefined {
     return SessionId.validate(sessionId)
       ? this.sessions.get(sessionId)?.context.turnPermissionLevel
+      : undefined;
+  }
+
+  /** The latest level that was set, also when a running turn keeps an older one. */
+  configuredPermissionLevel(
+    sessionId: string,
+  ): 'ask' | 'auto-edit' | 'yolo' | 'plan' | undefined {
+    return SessionId.validate(sessionId)
+      ? this.sessions.get(sessionId)?.settings.permissionLevel
       : undefined;
   }
 
@@ -382,32 +424,65 @@ export class CodexChatAdapter implements NativeChatAdapter {
     if (this.sessions.has(id)) {
       this.ports.checkOptions(config);
       const session = this.session(id);
-      const keys = (['model', 'effort', 'permissionLevel'] as const).filter(
-        (key) =>
-          config[key] !== undefined && config[key] !== session.settings[key],
-      );
-      if (keys.length > 0) {
-        this.ports.logger.info(
-          'Codex chat: changed session options are not applied to the open thread.',
-          { code: 'codex-active-resume-options-not-applied', keys },
-        );
+      const requestedTab = config.tabId?.trim() || undefined;
+      const sessionTab = session.tabId?.trim() || undefined;
+      if (
+        (requestedTab !== undefined && sessionTab !== requestedTab) ||
+        (config.consumer !== undefined && config.consumer !== session.consumer)
+      ) {
+        throw new CodexChatAdapterError('identity-mismatch', 'resume');
       }
-      // Session-level options are not reapplied to an open thread. Differences
-      // from its retained model/effort/permissionLevel are reported by name only;
-      // other supported inputs (such as systemPrompt) remain unapplied.
-      return this.turn(session, {
-        text: config.prompt ?? '',
-        attachments: [
-          ...(config.files ?? []).map((path) => ({
-            type: 'file' as const,
-            path,
-          })),
-          ...(config.images ?? []).map((image) => ({
-            type: 'image' as const,
-            ...image,
-          })),
-        ],
-      });
+      if (session.busy) throw new CodexChatAdapterError('busy', 'turn');
+      if (session.blocked || session.closing) {
+        throw new CodexChatAdapterError('unavailable', 'turn');
+      }
+      if (config.questionCards === 'cards') this.releasePageQuestions(session);
+      let acquiredRelease: (() => void) | undefined;
+      if (!session.releasePageQuestions && config.questionCards === 'page') {
+        const pageQuestionsTab = requestedTab || sessionTab;
+        if (pageQuestionsTab) {
+          acquiredRelease = this.ports.holdPageQuestions?.(pageQuestionsTab);
+          session.releasePageQuestions = acquiredRelease;
+        }
+      }
+      try {
+        const keys = (['model', 'effort', 'permissionLevel'] as const).filter(
+          (key) =>
+            config[key] !== undefined && config[key] !== session.settings[key],
+        );
+        if (keys.length > 0) {
+          this.ports.logger.info(
+            'Codex chat: changed session options are not applied to the open thread.',
+            { code: 'codex-active-resume-options-not-applied', keys },
+          );
+        }
+        // Session-level options are not reapplied to an open thread. Differences
+        // from its retained model/effort/permissionLevel are reported by name only;
+        // other supported inputs (such as systemPrompt) remain unapplied.
+        return this.turn(session, {
+          text: config.prompt ?? '',
+          attachments: [
+            ...(config.files ?? []).map((path) => ({
+              type: 'file' as const,
+              path,
+            })),
+            ...(config.images ?? []).map((image) => ({
+              type: 'image' as const,
+              ...image,
+            })),
+          ],
+        });
+      } catch (error) {
+        if (acquiredRelease) {
+          session.releasePageQuestions = undefined;
+          try {
+            acquiredRelease();
+          } catch (cleanupError) {
+            this.failure(cleanupError, 'page question cleanup');
+          }
+        }
+        throw error;
+      }
     }
     return this.open(config, id);
   }
@@ -446,7 +521,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
     let stagedId: SessionId | undefined;
     let lease: CodexChatDriverLease | undefined;
     let prepared: Awaited<ReturnType<CodexChatAdapterPorts['profile']>> | undefined;
+    let releasePageQuestions: (() => void) | undefined;
     let admissionRejected = false;
+    let releaseChildLimit: (() => void) | undefined;
     try {
       const consumer = config.consumer ?? 'chat';
       const clientMessageId = z
@@ -456,10 +533,22 @@ export class CodexChatAdapter implements NativeChatAdapter {
         .parse(
           'clientMessageId' in config ? config.clientMessageId : undefined,
         );
-      const profileConfig =
+      // Before the profile, so the resume runs at the stored level and not at
+      // the saved level of the user, and before the admission, so no turn and
+      // no lane can start without the limit.
+      const restoredLimit = resumeId
+        ? await this.restoreChildLimit(resumeId, config.tabId, config.permissionLevel)
+        : undefined;
+      releaseChildLimit = restoredLimit?.release;
+      this.checkOpening(opening, generation);
+      const baseConfig =
         'clientMessageId' in config
           ? (({ clientMessageId: _clientMessageId, ...rest }) => rest)(config)
           : config;
+      const profileConfig =
+        restoredLimit
+          ? { ...baseConfig, permissionLevel: restoredLimit.level }
+          : baseConfig;
       const resolved = await this.prepareProfile(profileConfig, resumeId);
       // Profile resolution may supply a catalog default even for an absent model.
       prepared = preserveTurnSettings
@@ -469,7 +558,20 @@ export class CodexChatAdapter implements NativeChatAdapter {
           }
         : resolved;
       this.checkOpening(opening, generation);
+      if (!resumeId) {
+        const pageQuestionsTab =
+          config.questionCards === 'page' && config.tabId?.trim()
+            ? config.tabId
+            : undefined;
+        if (pageQuestionsTab) {
+          releasePageQuestions =
+            this.ports.holdPageQuestions?.(pageQuestionsTab);
+        }
+      }
       if (resumeId) {
+        if (this.sessions.has(resumeId)) {
+          throw new CodexChatAdapterError('busy', 'open');
+        }
         try {
           lease = await this.ports.driver.admit(resumeId, {
             tabId: config.tabId,
@@ -479,6 +581,20 @@ export class CodexChatAdapter implements NativeChatAdapter {
         } catch (error) {
           admissionRejected = true;
           throw error;
+        }
+        // The limit lasts as long as the session: it goes with the driver lease.
+        if (releaseChildLimit) {
+          const driverLease = lease;
+          const releaseLimit = releaseChildLimit;
+          lease = {
+            release: () => {
+              try {
+                driverLease.release();
+              } finally {
+                releaseLimit();
+              }
+            },
+          };
         }
         this.checkOpening(opening, generation);
       }
@@ -535,6 +651,17 @@ export class CodexChatAdapter implements NativeChatAdapter {
         }
       }
       this.checkOpening(opening, generation);
+      // An explicit mode wins over the stored one, which only fills a gap.
+      const effectiveQuestionCards: ChatQuestionCards | undefined =
+        config.questionCards
+          ? config.questionCards
+          : resumeId
+            ? await this.readStoredQuestionCards(resumeId)
+            : undefined;
+      this.checkOpening(opening, generation);
+      if (resumeId && effectiveQuestionCards === 'page' && config.tabId?.trim()) {
+        releasePageQuestions = this.ports.holdPageQuestions?.(config.tabId);
+      }
       sink = this.buildSink(
         id,
         context,
@@ -546,7 +673,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       // The Electron host associates the resolved profile object with its tab.
       this.ports.sessions?.opened(id, resolved);
       this.checkOpening(opening, generation);
-      await this.persistMetadata(id, context, config);
+      await this.persistMetadata(id, context, config, effectiveQuestionCards);
       this.checkOpening(opening, generation);
       let savedUsage:
         | Awaited<ReturnType<NonNullable<CodexChatMetadataPort['readUsage']>>>
@@ -606,6 +733,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
         config.tabId,
       );
       session = published;
+      session.releasePageQuestions = releasePageQuestions;
       context.setUserInputAnswerHandler?.((answer) =>
         this.deliverUserInputAnswerWithNotice(published, answer.text),
       );
@@ -627,13 +755,21 @@ export class CodexChatAdapter implements NativeChatAdapter {
       );
     } catch (error) {
       const failure = admissionRejected ? error : this.failure(error, 'open');
-      if (session) this.sessions.delete(session.id);
+      if (session) {
+        session.releasePageQuestions = undefined;
+        this.sessions.delete(session.id);
+      }
       if (stagedId && !this.sessions.has(stagedId)) {
         try {
           this.ports.sessions?.closed(stagedId);
         } catch (cleanupError) {
           this.failure(cleanupError, 'lifecycle cleanup');
         }
+      }
+      try {
+        releasePageQuestions?.();
+      } catch (cleanupError) {
+        this.failure(cleanupError, 'page question cleanup');
       }
       try {
         prepared?.releasePtahCredential?.();
@@ -645,11 +781,33 @@ export class CodexChatAdapter implements NativeChatAdapter {
         await this.cleanupOpen(context, scope);
       } finally {
         lease?.release();
+        // A limit with no lease (the admission failed) goes here; a repeat is harmless.
+        releaseChildLimit?.();
       }
       throw failure;
     } finally {
       this.opening.delete(key);
       if (resumeId) this.opening.delete(resumeId);
+    }
+  }
+
+  /** Fail closed: a limit that cannot be restored refuses the resume. */
+  private async restoreChildLimit(
+    sessionId: SessionId,
+    tabId: string | undefined,
+    callerLevel?: RestoredChildLimit['level'],
+  ): Promise<RestoredChildLimit | undefined> {
+    if (!this.ports.restoreChildLimit) return undefined;
+    try {
+      return await this.ports.restoreChildLimit(sessionId, tabId, callerLevel);
+    } catch (error) {
+      throw Object.assign(
+        new CodexChatAdapterError('unavailable', 'child limit', { cause: error }),
+        {
+          message:
+            'This limited child session was not restored, because its stored permission limit could not be read or registered. Start a new child session from the parent session.',
+        },
+      );
     }
   }
 
@@ -797,17 +955,43 @@ export class CodexChatAdapter implements NativeChatAdapter {
       : scope.container.resolve<CodexRuntime>(CODEX_RUNTIME_TOKENS.Runtime);
   }
 
+  private releasePageQuestions(session: TrackedSession): void {
+    const release = session.releasePageQuestions;
+    session.releasePageQuestions = undefined;
+    try {
+      release?.();
+    } catch (error) {
+      this.failure(error, 'page question cleanup');
+    }
+  }
+
+  private async readStoredQuestionCards(
+    id: SessionId,
+  ): Promise<ChatQuestionCards | undefined> {
+    if (!this.ports.metadata.readQuestionCards) return undefined;
+    // A failed read rejects the open. A silent fallback would drop the hold.
+    const mode = await this.ports.metadata.readQuestionCards(id);
+    return mode === 'page' ? 'page' : undefined;
+  }
+
   private persistMetadata(
     id: SessionId,
     context: CodexContext,
     config: AgentSessionStartConfig | AgentSessionResumeConfig,
+    questionCards?: ChatQuestionCards,
   ): Promise<void> {
     const title = [
       config.sessionTitle,
       config.sessionName,
       'name' in config ? config.name : undefined,
     ].find((candidate) => candidate?.trim());
-    return this.ports.metadata.save(id, context.identity, title);
+    const mode =
+      questionCards === 'page' || config.questionCards === 'page'
+        ? 'page'
+        : undefined;
+    return mode
+      ? this.ports.metadata.save(id, context.identity, title, mode)
+      : this.ports.metadata.save(id, context.identity, title);
   }
 
   private publishSession(
@@ -1335,6 +1519,19 @@ export class CodexChatAdapter implements NativeChatAdapter {
         throw new SessionAdmissionRefusedError('busy', id);
     }
     const session = this.session(id);
+    // The hold is per tab, not part of the thread, so an open session follows
+    // the surface that sent this message.
+    if (options?.questionCards === 'cards') {
+      this.releasePageQuestions(session);
+    } else if (
+      options?.questionCards === 'page' &&
+      !session.releasePageQuestions &&
+      session.tabId
+    ) {
+      session.releasePageQuestions = this.ports.holdPageQuestions?.(
+        session.tabId,
+      );
+    }
     if (options?.queueIntent === 'next-turn' && !inboundPeer && !requireIdle) {
       if (!clientMessageId)
         throw this.failure(
@@ -1586,9 +1783,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
     return this.controls.executeSlashCommand(...args);
   }
   setSessionPermissionLevel(
-    ...[id, level]: Parameters<IAgentAdapter['setSessionPermissionLevel']>
+    ...args: Parameters<IAgentAdapter['setSessionPermissionLevel']>
   ): Promise<void> {
-    return this.controls.setSessionPermissionLevel(id, level);
+    return this.controls.setSessionPermissionLevel(...args);
   }
   setSessionModel(
     ...[id, model]: Parameters<IAgentAdapter['setSessionModel']>

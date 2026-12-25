@@ -1,7 +1,7 @@
 import { LaneTurnInputRefusal } from '../../cli-adapters/cli-adapter.interface';
 import type { AgentProcessInfo, InlineImageAttachment } from '@ptah-extension/shared';
 import type { AgentProcessManager } from '../../agent-process-manager.service';
-import type { ParentLaneLevel } from '../parent-lane-level';
+import type { LimitedParent, ParentLaneLevel } from '../parent-lane-level';
 import { LaneAccountResumeError } from '../../lane-resume-gate';
 import { LaneSpawnPolicyError } from '../../lane-spawn-policy';
 import {
@@ -18,7 +18,8 @@ export type SystemCliLaneResumerManager = Pick<
 /** Resumes a system CLI through the process manager's spawn and resume gate. */
 export class SystemCliLaneResumer implements LaneResumer {
   constructor(private readonly manager: SystemCliLaneResumerManager,
-    private readonly parentLevel?: ParentLaneLevel) {}
+    private readonly parentLevel?: ParentLaneLevel,
+    private readonly limitedParent?: LimitedParent) {}
 
   async resume(
     info: AgentProcessInfo,
@@ -32,6 +33,15 @@ export class SystemCliLaneResumer implements LaneResumer {
         'No CLI session is available for resume.',
       );
     }
+    const limited =
+      info.limitedByChild === true ||
+      this.limitedParent?.(info.parentSessionId, info.unrestrictedByChild) === true;
+    // A stored limit with no stored level, or with yolo, resumes at plan.
+    const stored = info.effectivePolicy;
+    const policy =
+      limited && (!stored?.permission || stored.permission === 'yolo')
+        ? { permission: 'plan' as const }
+        : stored;
     try {
       await this.manager.releaseIdleForResume(info.agentId);
       return await this.manager.spawn({
@@ -46,13 +56,17 @@ export class SystemCliLaneResumer implements LaneResumer {
         ...(files && files.length > 0 ? { files: [...files] } : {}),
         ...(images && images.length > 0 ? { turnImages: images } : {}),
         parentSessionId: info.parentSessionId,
+        // A lane that a limited child started keeps its limit on every resume.
+        ...(limited
+          ? { limitedByChild: true }
+          : info.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
         ...(this.parentLevel && info.parentSessionId
           ? { parentLevel: this.parentLevel(info.parentSessionId) } : {}),
         ptahCliId: info.ptahCliId,
         resumedFromAgentId: info.agentId,
-        permission: info.effectivePolicy?.permission,
-        network: info.effectivePolicy?.network,
-        resumePolicy: info.effectivePolicy,
+        permission: policy?.permission,
+        network: policy?.network,
+        resumePolicy: policy,
       });
     } catch (error: unknown) {
       if (error instanceof LaneTurnInputRefusal)

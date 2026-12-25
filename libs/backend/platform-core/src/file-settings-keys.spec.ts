@@ -949,6 +949,7 @@ describe('isFileBasedSettingKey', () => {
       'harness.preflightTimeoutMs': 1500,
       'harness.manageGitignore': true,
       'display.autoOpenArtifacts': true,
+      'canvas.maxRunningSessions': 15,
       'notifications.hostEnabled': true,
       'notifications.failureHostEnabled': false,
     };
