@@ -53,12 +53,26 @@ export class CostlyDecisionDialogComponent {
   public readonly later = output<void>();
 
   protected readonly titleId = `costly-decision-title-${++dialogSequence}`;
-  /** Both reset whenever the dialog opens or shows another decision. */
-  private readonly session = computed(() => ({
-    open: this.isOpen(),
-    id: this.decision()?.id,
-    initial: this.initialOptionId(),
-  }));
+  /**
+   * Both reset when the dialog opens or closes, when the decision id changes
+   * or when `initialOptionId` changes. A refresh hands in a new decision
+   * object with the same id: the value equality keeps the user's choice then.
+   */
+  private readonly session = computed(
+    () => ({
+      open: this.isOpen(),
+      id: this.decision()?.id,
+      initial: this.initialOptionId(),
+    }),
+    {
+      equal: (a, b) =>
+        a.open === b.open && a.id === b.id && a.initial === b.initial,
+    },
+  );
+  /** The option ids of the decision, as one string, so a refresh compares by value. */
+  private readonly optionIds = computed(() =>
+    (this.decision()?.options ?? []).map((option) => option.id).join('\u0000'),
+  );
   protected readonly costly = computed(() => {
     const d = this.decision();
     return d ? costlyLabel(d) : null;
@@ -67,12 +81,31 @@ export class CostlyDecisionDialogComponent {
     const d = this.decision();
     return d ? decisionLede(d, this.depth() === 'simple') : '';
   });
+  /**
+   * Starts at `initialOptionId`. It keeps the user's pick while the same
+   * decision stays open, and clears it when a refresh removes that option.
+   */
   protected readonly selected = linkedSignal<
-    { initial: string | null },
+    {
+      session: { open: boolean; id?: string; initial: string | null };
+      ids: string;
+    },
     string | null
   >({
-    source: this.session,
-    computation: (source) => source.initial,
+    source: () => ({ session: this.session(), ids: this.optionIds() }),
+    computation: (source, previous) => {
+      const before = previous?.source.session;
+      const sameSession =
+        before !== undefined &&
+        before.open === source.session.open &&
+        before.id === source.session.id &&
+        before.initial === source.session.initial;
+      if (!sameSession) return source.session.initial;
+      const kept = previous?.value ?? null;
+      return kept !== null && source.ids.split('\u0000').includes(kept)
+        ? kept
+        : null;
+    },
   });
   protected readonly showError = linkedSignal<unknown, boolean>({
     source: this.session,
