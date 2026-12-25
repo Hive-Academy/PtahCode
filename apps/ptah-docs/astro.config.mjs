@@ -109,6 +109,7 @@ export default defineConfig({
             { label: 'Overview', slug: 'memory' },
             { label: 'How It Works', slug: 'memory/how-it-works' },
             { label: 'Searching', slug: 'memory/searching' },
+            { label: 'Knowledge Library', slug: 'memory/knowledge-library' },
             {
               label: 'Pinning & Forgetting',
               slug: 'memory/pinning-and-forgetting',

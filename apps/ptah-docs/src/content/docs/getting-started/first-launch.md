@@ -15,7 +15,7 @@ On the first start, Ptah opens the **Get ready** step of Setup. It shows **Main 
 4. In the **Project** step, open a folder, clone a GitHub repository, or create one. Then click **Continue**.
 5. In the **CLI tools** step, install the tools that you want. Then click **Continue**.
 
-You can open this step again from **Setup**. For other providers, see [Connect a provider](/getting-started/signing-in/).
+You can open this step again from **Setup**. For other providers, see [Connect a provider](/getting-started/signing-in/). The **Project** step can also install GitHub CLI and sign you in to GitHub. See [GitHub in Ptah](/git/github/).
 
 ## Open a workspace
 
