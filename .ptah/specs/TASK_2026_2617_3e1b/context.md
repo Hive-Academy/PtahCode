@@ -14,7 +14,7 @@
   `TASK_2026_858_f7b9` (relation recorded in `relatesTo`). This epic fixes the existing renderer.
 - Desktop layout at and above the `expanded` breakpoint (1024 px) stays unchanged.
 - Release v2.1.5 has priority. Nothing from this epic goes into v2.1.5. Implementation starts only
-  after PR 1974 is in `main` and the parent session says so.
+  on the parent session instruction of 2026-12-25. PR 1974 blocks only the B5 cards.
 
 ## Classification
 
@@ -33,8 +33,8 @@
 
 | Phase | Batch / scope | Task ID | Pull request | State |
 | --- | --- | --- | --- | --- |
-| 1 | Audit, design specification, implementation plan (this folder) | TASK_2026_2617_3e1b | none (branch pushed, no PR) | in review by user |
-| 2 | B1 Breakpoints, layout state split, overflow guard test | - | - | not started (blocked: PR 1974, v2.1.5 freeze) |
+| 1 | Audit, design specification, implementation plan (this folder) | TASK_2026_2617_3e1b | with B1 | approved by user 2026-12-25 |
+| 2 | B1 Breakpoints, layout state split, overflow guard test | TASK_2026_2619_d42a | pending | approved by review, push in progress |
 | 3 | B2 Mobile shell: top app bar and navigation drawer | - | - | not started |
 | 4 | B3 Sessions and workspaces in the navigation drawer | - | - | not started |
 | 5 | B4 Tablet and narrow window: overlay drawers, git dock as sheet | - | - | not started |
