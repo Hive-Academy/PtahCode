@@ -9,10 +9,15 @@ jest.mock('@ptah-extension/rpc-handlers', () => ({
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+// This test joins the real worker log and the main-process connection to the
+// renderer reducer, so it reaches across the scope tags on purpose. Nx must not
+// see these imports as dependencies: the renderer build would then build the
+// backend libs too. The `test` inputs in project.json name these libs instead.
+/* eslint-disable @nx/enforce-module-boundaries */
+// nx-ignore-next-line
 import { NullSessionDriverLock } from '@ptah-extension/platform-core';
 import type { EventFrame, WorkerClient } from '@ptah-extension/worker-protocol';
-// This test runs the real worker log, so it reaches the worker libs too.
-// eslint-disable-next-line @nx/enforce-module-boundaries
+// nx-ignore-next-line
 import {
   SessionEventLog,
   SessionFanOut,
@@ -20,10 +25,9 @@ import {
   Transcript,
   workerPaths,
 } from '@ptah-extension/worker-runtime';
-// This test joins the main-process connection to the renderer reducer that
-// consumes what it forwards, so it reaches across the scope tags on purpose.
-// eslint-disable-next-line @nx/enforce-module-boundaries
+// nx-ignore-next-line
 import { MachineConnection } from '../../../../../backend/remote-machines/src/lib/machine-connection';
+/* eslint-enable @nx/enforce-module-boundaries */
 import { parseMachinesEvent } from './machines-feed';
 import {
   initialSessionEventState,
