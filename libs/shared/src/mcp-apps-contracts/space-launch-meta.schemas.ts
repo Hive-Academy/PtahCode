@@ -61,7 +61,7 @@ export function toolVisibility(
 ): readonly McpAppToolVisibility[] {
   const ui = uiMeta(tool);
   if (ui === undefined) return DEFAULT_VISIBILITY;
-  if (ui === null || typeof ui !== 'object') return [];
+  if (ui === null || typeof ui !== 'object' || Array.isArray(ui)) return [];
   const visibility = (ui as Record<string, unknown>)['visibility'];
   if (visibility === undefined) return DEFAULT_VISIBILITY;
   const parsed = VisibilitySchema.safeParse(visibility);

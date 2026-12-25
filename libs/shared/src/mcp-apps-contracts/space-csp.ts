@@ -76,10 +76,15 @@ const CONNECT_SCHEMES = new Set(['https', 'wss', 'http', 'ws']);
 /** Schemes allowed only for a loopback host of a development server. */
 const LOOPBACK_ONLY_SCHEMES = new Set(['http', 'ws']);
 
-// Quotes, separators, whitespace and control characters. Any of them could end
-// a source expression or a directive.
+// Quotes, separators, whitespace, control characters and `%`. Any of them
+// could end a source expression or a directive. `%` is refused because
+// `new URL()` percent-decodes a host (`%2a` -> `*`, `%3b` -> `;`).
 // eslint-disable-next-line no-control-regex
-const FORBIDDEN_CHARS = /["';,\s\u0000-\u001f\u007f-\u009f]/;
+const FORBIDDEN_CHARS = /["';,%\s\u0000-\u001f\u007f-\u009f]/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
+/** A parsed host: an IPv6 literal, or labels of ASCII letters, digits and hyphens. */
+const PARSED_HOST_PATTERN = /^(\[[0-9a-f:.]+\]|[a-z0-9-]+(\.[a-z0-9-]+)*)$/;
 const SCHEME_PATTERN = /^([a-z][a-z0-9+.-]*):(.*)$/i;
 const IPV4_PATTERN = /^\d{1,3}(\.\d{1,3}){3}$/;
 
@@ -98,15 +103,15 @@ export function classifySpaceServer(
     return null;
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-  return LOOPBACK_HOSTS.has(url.hostname) ? 'development' : 'public';
+  const host = url.hostname.endsWith('.')
+    ? url.hostname.slice(0, -1)
+    : url.hostname;
+  return LOOPBACK_HOSTS.has(host) ? 'development' : 'public';
 }
 
 function logValue(value: unknown): string {
   const text = typeof value === 'string' ? value : typeof value;
-  // eslint-disable-next-line no-control-regex
-  return text
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '?')
-    .slice(0, LOG_VALUE_MAX);
+  return text.replace(CONTROL_CHARS, '?').slice(0, LOG_VALUE_MAX);
 }
 
 function isLocalName(host: string): boolean {
@@ -155,7 +160,7 @@ function checkOrigin(
 
   let rest = afterScheme.slice(2);
   if (rest.endsWith('/')) rest = rest.slice(0, -1);
-  if (/[/?#@\\]/.test(rest)) return reject('invalid-origin');
+  if (rest === '' || /[/?#@\\]/.test(rest)) return reject('invalid-origin');
 
   const wildcard = rest.startsWith('*.');
   if (wildcard) rest = rest.slice(2);
@@ -180,7 +185,7 @@ function checkOrigin(
 
   let host = url.hostname.toLowerCase();
   if (host.endsWith('.')) host = host.slice(0, -1);
-  if (host === '' || host.endsWith('.')) return reject('invalid-origin');
+  if (!PARSED_HOST_PATTERN.test(host)) return reject('invalid-origin');
   if (host.length > MAX_HOST_LENGTH) return reject('too-long');
 
   const loopbackForDev =

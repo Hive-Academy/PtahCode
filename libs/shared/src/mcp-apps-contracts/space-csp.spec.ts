@@ -37,6 +37,7 @@ describe('classifySpaceServer', () => {
     ['http://localhost:3000/mcp', 'development'],
     ['http://[::1]:3000/mcp', 'development'],
     ['https://localhost/mcp', 'development'],
+    ['http://localhost.:3000/mcp', 'development'],
     ['https://app.example.com/mcp', 'public'],
     ['https://127.0.0.2/mcp', 'public'],
     ['https://10.0.0.5/mcp', 'public'],
@@ -270,7 +271,6 @@ describe('buildSpaceCsp rejections', () => {
   it.each([
     'https://localhost',
     'https://localhost.',
-    'https://%6c%6fcalhost',
     'https://app.localhost',
     'https://printer.local',
     'https://metadata.google.internal',
@@ -290,7 +290,31 @@ describe('buildSpaceCsp rejections', () => {
     'https://user:pw@a.example.com',
     'https://a.example.com:99999',
     'example.com',
+    'https://',
+    'https:///',
   ])('refuses the malformed origin %p', (value) => {
+    expect(rejectReason(value)).toBe('invalid-origin');
+  });
+
+  it.each([
+    'https://%2a.com',
+    'https://%2a.co.uk',
+    'https://%2a.%2a.example.com',
+    'https://a%2ab.example.com',
+    'https://a%3bb.example.com',
+    'https://a%2cb.example.com',
+    'https://a%27b.example.com',
+    'https://a%22b.example.com',
+    'https://%6c%6fcalhost',
+  ])('refuses the percent-encoded host %p', (value) => {
+    expect(rejectReason(value)).toBe('forbidden-character');
+  });
+
+  it.each([
+    'https://a_b.example.com',
+    'https://a!b.example.com',
+    'https://a$b.example.com',
+  ])('refuses the host %p that is not letters, digits and hyphens', (value) => {
     expect(rejectReason(value)).toBe('invalid-origin');
   });
 

@@ -31,6 +31,11 @@ describe('tool visibility', () => {
     ).toBe(false);
   });
 
+  it('treats a ui value that is an array as not visible to anyone', () => {
+    expect(toolVisibility({ name: 't', _meta: { ui: [] } })).toEqual([]);
+    expect(isAppVisibleTool({ name: 't', _meta: { ui: [] } })).toBe(false);
+  });
+
   it('treats a malformed list as not visible to the app', () => {
     expect(
       isAppVisibleTool({ name: 't', _meta: { ui: { visibility: 'app' } } }),
