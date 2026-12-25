@@ -237,9 +237,7 @@ import {
     }
   `,
   template: `
-    <div
-      class="electron-shell-root flex flex-col h-full w-full bg-surface-0"
-    >
+    <div class="electron-shell-root flex flex-col h-full w-full bg-surface-0">
       @if (breakpoints.isCompact()) {
         <ptah-compact-top-bar
           [class.z-30]="notificationPanelOpen()"
@@ -255,7 +253,9 @@ import {
           (backClicked)="backToWelcome()"
           (setupOpen)="openSetupHub()"
           (gitClicked)="openCompactGit()"
-          (notificationPanelOpenChange)="onCompactNotificationPanelChange($event)"
+          (notificationPanelOpenChange)="
+            onCompactNotificationPanelChange($event)
+          "
         />
       } @else {
         <!-- Global Navbar (spans full width, draggable on macOS).
@@ -267,160 +267,167 @@ import {
           data-glass-surface="bar"
           [class.titlebar-drag]="isMac"
         >
-        <!-- Logo + App name -->
-        <div class="flex items-center gap-2 no-drag">
-          <img
-            [src]="ptahIconUri"
-            alt="PtahCode"
-            class="w-5 h-5 flex-shrink-0"
-            width="20"
-            height="20"
-          />
-          <span
-            class="text-sm font-semibold text-base-content-muted select-none"
-            >PtahCode</span
-          >
-        </div>
+          <!-- Logo + App name -->
+          <div class="flex items-center gap-2 no-drag">
+            <img
+              [src]="ptahIconUri"
+              alt="PtahCode"
+              class="w-5 h-5 flex-shrink-0"
+              width="20"
+              height="20"
+            />
+            <span
+              class="text-sm font-semibold text-base-content-muted select-none"
+              >PtahCode</span
+            >
+          </div>
 
-        <!-- Spacer (left) -->
-        <div class="flex-1"></div>
+          <!-- Spacer (left) -->
+          <div class="flex-1"></div>
 
-        <ptah-command-center-voice-indicator />
+          <ptah-command-center-voice-indicator />
 
-        <!-- Navbar tabs (DaisyUI tabs-lifted, fixed navigation).
+          <!-- Navbar tabs (DaisyUI tabs-lifted, fixed navigation).
              Without a local folder the strip shrinks to Bots and Machines
              (design-spec D12): remote machines need no local folder. -->
-        @if (layout.hasWorkspaceFolders() || layout.workspaceResolved()) {
-          <div
-            #electronTabs
-            role="tablist"
-            class="tabs tabs-lifted electron-tabs no-drag min-w-0 overflow-x-auto"
-          >
-            @if (layout.hasWorkspaceFolders()) {
-              <button
-                role="tab"
-                class="tab gap-1.5 no-drag whitespace-nowrap"
-                [class.tab-active]="appState.currentView() === 'chat'"
-                [attr.aria-selected]="appState.currentView() === 'chat'"
-                title="Chat"
-                aria-label="Chat"
-                (click)="onCanvasTab()"
-              >
-                <lucide-angular [img]="LayoutGridIcon" class="w-3.5 h-3.5" />
-                <span class="tab-label whitespace-nowrap">Chat</span>
-              </button>
-              <button
-                role="tab"
-                class="tab gap-1.5 no-drag whitespace-nowrap"
-                [class.tab-active]="appState.currentView() === 'command-center'"
-                [attr.aria-selected]="
-                  appState.currentView() === 'command-center'
-                "
-                title="Voice"
-                aria-label="Voice"
-                (click)="openCommandCenter()"
-              >
-                <lucide-angular [img]="MicIcon" class="w-3.5 h-3.5" />
-                <span class="tab-label whitespace-nowrap">Voice</span>
-              </button>
-              <button
-                role="tab"
-                class="tab gap-1.5 no-drag whitespace-nowrap"
-                [class.tab-active]="appState.currentView() === 'tasks'"
-                [attr.aria-selected]="appState.currentView() === 'tasks'"
-                title="Tasks"
-                aria-label="Tasks"
-                (click)="openTasks()"
-              >
-                <lucide-angular [img]="ClipboardListIcon" class="w-3.5 h-3.5" />
-                <span class="tab-label whitespace-nowrap">Tasks</span>
-              </button>
-              <button
-                role="tab"
-                class="tab gap-1.5 no-drag whitespace-nowrap"
-                [class.tab-active]="appState.currentView() === 'review-runs'"
-                [attr.aria-selected]="appState.currentView() === 'review-runs'"
-                title="Reviews"
-                aria-label="Reviews"
-                (click)="openReviews()"
-              >
-                <lucide-angular
-                  [img]="GitPullRequestIcon"
-                  class="w-3.5 h-3.5"
-                />
-                <span class="tab-label whitespace-nowrap">Reviews</span>
-              </button>
-              <button
-                role="tab"
-                class="tab gap-1.5 no-drag whitespace-nowrap"
-                [class.tab-active]="appState.currentView() === 'apps'"
-                [attr.aria-selected]="appState.currentView() === 'apps'"
-                title="Apps"
-                aria-label="Apps"
-                (click)="openApps()"
-              >
-                <lucide-angular [img]="AppWindowIcon" class="w-3.5 h-3.5" />
-                <span class="tab-label whitespace-nowrap">Apps</span>
-              </button>
-            }
-            <button
-              role="tab"
-              class="tab gap-1.5 no-drag whitespace-nowrap"
-              [class.tab-active]="appState.currentView() === 'bots'"
-              [attr.aria-selected]="appState.currentView() === 'bots'"
-              title="Bots"
-              aria-label="Bots"
-              (click)="appState.setCurrentView('bots')"
+          @if (layout.hasWorkspaceFolders() || layout.workspaceResolved()) {
+            <div
+              #electronTabs
+              role="tablist"
+              class="tabs tabs-lifted electron-tabs no-drag min-w-0 overflow-x-auto"
             >
-              <lucide-angular [img]="BotIcon" class="w-3.5 h-3.5" />
-              <span class="tab-label whitespace-nowrap">Bots</span>
-            </button>
-            <button
-              role="tab"
-              class="tab gap-1.5 no-drag whitespace-nowrap"
-              data-testid="machines-tab"
-              [class.tab-active]="appState.currentView() === 'machines'"
-              [attr.aria-selected]="appState.currentView() === 'machines'"
-              title="Machines"
-              [attr.aria-label]="machinesTabLabel()"
-              (click)="openMachines()"
-            >
-              <lucide-angular [img]="ServerIcon" class="w-3.5 h-3.5" />
-              <span class="tab-label whitespace-nowrap">Machines</span>
-              <!-- A hint, not a button (D11); the tab's label says it. -->
-              @if (pendingApprovals() > 0) {
-                <span
-                  ptahBadge
-                  tone="warn"
-                  size="xs"
-                  count
-                  data-testid="machines-tab-approvals"
-                  aria-hidden="true"
-                  >{{ pendingApprovals() }}</span
+              @if (layout.hasWorkspaceFolders()) {
+                <button
+                  role="tab"
+                  class="tab gap-1.5 no-drag whitespace-nowrap"
+                  [class.tab-active]="appState.currentView() === 'chat'"
+                  [attr.aria-selected]="appState.currentView() === 'chat'"
+                  title="Chat"
+                  aria-label="Chat"
+                  (click)="onCanvasTab()"
                 >
+                  <lucide-angular [img]="LayoutGridIcon" class="w-3.5 h-3.5" />
+                  <span class="tab-label whitespace-nowrap">Chat</span>
+                </button>
+                <button
+                  role="tab"
+                  class="tab gap-1.5 no-drag whitespace-nowrap"
+                  [class.tab-active]="
+                    appState.currentView() === 'command-center'
+                  "
+                  [attr.aria-selected]="
+                    appState.currentView() === 'command-center'
+                  "
+                  title="Voice"
+                  aria-label="Voice"
+                  (click)="openCommandCenter()"
+                >
+                  <lucide-angular [img]="MicIcon" class="w-3.5 h-3.5" />
+                  <span class="tab-label whitespace-nowrap">Voice</span>
+                </button>
+                <button
+                  role="tab"
+                  class="tab gap-1.5 no-drag whitespace-nowrap"
+                  [class.tab-active]="appState.currentView() === 'tasks'"
+                  [attr.aria-selected]="appState.currentView() === 'tasks'"
+                  title="Tasks"
+                  aria-label="Tasks"
+                  (click)="openTasks()"
+                >
+                  <lucide-angular
+                    [img]="ClipboardListIcon"
+                    class="w-3.5 h-3.5"
+                  />
+                  <span class="tab-label whitespace-nowrap">Tasks</span>
+                </button>
+                <button
+                  role="tab"
+                  class="tab gap-1.5 no-drag whitespace-nowrap"
+                  [class.tab-active]="appState.currentView() === 'review-runs'"
+                  [attr.aria-selected]="
+                    appState.currentView() === 'review-runs'
+                  "
+                  title="Reviews"
+                  aria-label="Reviews"
+                  (click)="openReviews()"
+                >
+                  <lucide-angular
+                    [img]="GitPullRequestIcon"
+                    class="w-3.5 h-3.5"
+                  />
+                  <span class="tab-label whitespace-nowrap">Reviews</span>
+                </button>
+                <button
+                  role="tab"
+                  class="tab gap-1.5 no-drag whitespace-nowrap"
+                  [class.tab-active]="appState.currentView() === 'apps'"
+                  [attr.aria-selected]="appState.currentView() === 'apps'"
+                  title="Apps"
+                  aria-label="Apps"
+                  (click)="openApps()"
+                >
+                  <lucide-angular [img]="AppWindowIcon" class="w-3.5 h-3.5" />
+                  <span class="tab-label whitespace-nowrap">Apps</span>
+                </button>
               }
-            </button>
-            @if (layout.hasWorkspaceFolders()) {
               <button
                 role="tab"
                 class="tab gap-1.5 no-drag whitespace-nowrap"
-                [class.tab-active]="appState.currentView() === 'analytics'"
-                [attr.aria-selected]="appState.currentView() === 'analytics'"
-                title="Analytics"
-                aria-label="Analytics"
-                (click)="openDashboard()"
+                [class.tab-active]="appState.currentView() === 'bots'"
+                [attr.aria-selected]="appState.currentView() === 'bots'"
+                title="Bots"
+                aria-label="Bots"
+                (click)="appState.setCurrentView('bots')"
               >
-                <lucide-angular [img]="BarChart3Icon" class="w-3.5 h-3.5" />
-                <span class="tab-label whitespace-nowrap">Analytics</span>
+                <lucide-angular [img]="BotIcon" class="w-3.5 h-3.5" />
+                <span class="tab-label whitespace-nowrap">Bots</span>
               </button>
-            }
-          </div>
-        }
+              <button
+                role="tab"
+                class="tab gap-1.5 no-drag whitespace-nowrap"
+                data-testid="machines-tab"
+                [class.tab-active]="appState.currentView() === 'machines'"
+                [attr.aria-selected]="appState.currentView() === 'machines'"
+                title="Machines"
+                [attr.aria-label]="machinesTabLabel()"
+                (click)="openMachines()"
+              >
+                <lucide-angular [img]="ServerIcon" class="w-3.5 h-3.5" />
+                <span class="tab-label whitespace-nowrap">Machines</span>
+                <!-- A hint, not a button (D11); the tab's label says it. -->
+                @if (pendingApprovals() > 0) {
+                  <span
+                    ptahBadge
+                    tone="warn"
+                    size="xs"
+                    count
+                    data-testid="machines-tab-approvals"
+                    aria-hidden="true"
+                    >{{ pendingApprovals() }}</span
+                  >
+                }
+              </button>
+              @if (layout.hasWorkspaceFolders()) {
+                <button
+                  role="tab"
+                  class="tab gap-1.5 no-drag whitespace-nowrap"
+                  [class.tab-active]="appState.currentView() === 'analytics'"
+                  [attr.aria-selected]="appState.currentView() === 'analytics'"
+                  title="Analytics"
+                  aria-label="Analytics"
+                  (click)="openDashboard()"
+                >
+                  <lucide-angular [img]="BarChart3Icon" class="w-3.5 h-3.5" />
+                  <span class="tab-label whitespace-nowrap">Analytics</span>
+                </button>
+              }
+            </div>
+          }
 
-        <!-- Spacer (right) -->
-        <div class="flex-1"></div>
+          <!-- Spacer (right) -->
+          <div class="flex-1"></div>
 
-        <!-- Global actions: configuration, theme and notifications.
+          <!-- Global actions: configuration, theme and notifications.
              The back-office activity ticker never sits in this row: an
              arriving message would resize the cluster and shift the tab
              strip (TASK_2026_405). It lives in the canvas dock row instead,
@@ -430,50 +437,51 @@ import {
              badge up to that slack) cannot move the centered tabs. The slot
              is the back button's place; it stays empty while folders — and
              therefore the tab strip — are showing. -->
-        <div
-          class="flex min-w-[13rem] medium:min-w-0 shrink-0 items-center justify-end gap-0.5 pr-0.5 no-drag"
-          data-testid="titlebar-global-actions"
-        >
-          <span
-            class="inline-flex h-8 w-8 shrink-0 items-center justify-center"
-            data-testid="titlebar-back-slot"
+          <div
+            class="flex min-w-[13rem] medium:min-w-0 shrink-0 items-center justify-end gap-0.5 pr-0.5 no-drag"
+            data-testid="titlebar-global-actions"
           >
-            @if (
-              !layout.hasWorkspaceFolders() &&
-              (appState.openConfigurationSurface() !== null ||
-                appState.currentView() === 'machines' ||
-                appState.currentView() === 'bots')
-            ) {
-              <button
-                type="button"
-                ptahIconButton
-                label="Back to welcome"
-                data-test="config-back-to-welcome"
-                (click)="backToWelcome()"
-              >
-                <lucide-angular
-                  [img]="ArrowLeftIcon"
-                  class="w-4 h-4"
-                  aria-hidden="true"
-                />
-              </button>
-            }
-          </span>
-          <ptah-global-config-actions
-            [delegateSetup]="true"
-            [setupAttentionCount]="setupAttentionCount()"
-            [setupRunningCount]="setupRunningCount()"
-            [setupLabel]="setupTabLabel()"
-            (setupOpen)="openSetupHub()"
-          />
-          <ptah-theme-toggle />
-          <ptah-notification-center #notificationCenter />
+            <span
+              class="inline-flex h-8 w-8 shrink-0 items-center justify-center"
+              data-testid="titlebar-back-slot"
+            >
+              @if (
+                !layout.hasWorkspaceFolders() &&
+                (appState.openConfigurationSurface() !== null ||
+                  appState.currentView() === 'machines' ||
+                  appState.currentView() === 'bots')
+              ) {
+                <button
+                  type="button"
+                  ptahIconButton
+                  label="Back to welcome"
+                  data-test="config-back-to-welcome"
+                  (click)="backToWelcome()"
+                >
+                  <lucide-angular
+                    [img]="ArrowLeftIcon"
+                    class="w-4 h-4"
+                    aria-hidden="true"
+                  />
+                </button>
+              }
+            </span>
+            <ptah-global-config-actions
+              [delegateSetup]="true"
+              [setupAttentionCount]="setupAttentionCount()"
+              [setupRunningCount]="setupRunningCount()"
+              [setupLabel]="setupTabLabel()"
+              (setupOpen)="openSetupHub()"
+            />
+            <ptah-theme-toggle />
+            <ptah-notification-center #notificationCenter />
+          </div>
         </div>
-      </div>
       }
       <ptah-notification-announcer class="absolute" />
       <ptah-notification-snackbar
         [panelOpen]="notificationPanelOpen()"
+        [suppressed]="breakpoints.isCompact() && compactGitOpen()"
         (openNotifications)="openNotifications()"
       />
       <!-- U5 (TASK_2026_2458 P1): desktop-only "New device paired" toast; never in a remote client. -->
@@ -715,17 +723,27 @@ import {
                 Git
               </h2>
             </header>
-            <div class="min-h-0 flex-1 overflow-hidden">
+            <div
+              class="flex min-h-0 flex-1 flex-col overflow-hidden"
+              data-testid="compact-git-body"
+            >
+              @if (gitWindowSync.error()) {
+                <div class="shrink-0 text-xs text-error p-2" role="status">
+                  {{ gitWindowSync.error() }}
+                </div>
+              }
               @if (dockComponent()) {
-                <ng-container
-                  *ngComponentOutlet="
-                    dockComponent()!;
-                    injector: dockInjector()
-                  "
-                />
+                <div class="min-h-0 flex-1" data-testid="compact-git-dock-slot">
+                  <ng-container
+                    *ngComponentOutlet="
+                      dockComponent()!;
+                      injector: dockInjector()
+                    "
+                  />
+                </div>
               } @else if (dockLoadFailed()) {
                 <div
-                  class="flex h-full flex-col items-center justify-center gap-2 p-4 text-center"
+                  class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-center"
                 >
                   <span class="text-xs text-error"
                     >Failed to load the git panel.</span
@@ -740,7 +758,7 @@ import {
                   </button>
                 </div>
               } @else {
-                <div class="flex h-full items-center justify-center">
+                <div class="flex min-h-0 flex-1 items-center justify-center">
                   <span class="loading loading-spinner loading-md"></span>
                 </div>
               }
@@ -879,7 +897,10 @@ export class ElectronShellComponent {
     });
 
     effect(() => {
-      if (!this.breakpoints.isCompact() || !this.layout.hasWorkspaceFolders?.()) {
+      if (
+        !this.breakpoints.isCompact() ||
+        !this.layout.hasWorkspaceFolders?.()
+      ) {
         this.compactGitOpen.set(false);
         this.compactGitOpener = null;
       }
@@ -940,6 +961,7 @@ export class ElectronShellComponent {
 
   protected openCompactGit(): void {
     if (!this.layout.hasWorkspaceFolders?.()) return;
+    this.beginShellNavigation();
     if (this.navDrawer.isOpen()) {
       this.navDrawer.close({ restoreFocus: false });
     }
@@ -950,14 +972,19 @@ export class ElectronShellComponent {
     this.compactGitOpener =
       moreBtn ?? (active instanceof HTMLElement ? active : null);
     this.compactGitOpen.set(true);
-    afterNextRender(
-      () => this.compactGitBackBtn()?.nativeElement.focus(),
-      { injector: this.injector },
-    );
+    afterNextRender(() => this.compactGitBackBtn()?.nativeElement.focus(), {
+      injector: this.injector,
+    });
   }
 
   protected onCompactGitEscape(event: Event): void {
-    if (!this.breakpoints.isCompact() || !this.compactGitOpen()) return;
+    if (
+      !this.breakpoints.isCompact() ||
+      !this.compactGitOpen() ||
+      event.defaultPrevented
+    ) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     this.closeCompactGit();
@@ -987,7 +1014,9 @@ export class ElectronShellComponent {
           return;
         }
         this.document
-          .querySelector<HTMLElement>('[data-testid="compact-more-menu-button"]')
+          .querySelector<HTMLElement>(
+            '[data-testid="compact-more-menu-button"]',
+          )
           ?.focus();
       },
       { injector: this.injector },

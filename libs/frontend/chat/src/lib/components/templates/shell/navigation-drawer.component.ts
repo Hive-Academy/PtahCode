@@ -75,13 +75,16 @@ import { NavigationDrawerSurfacesComponent } from './navigation-drawer-surfaces.
               (click)="toggleWorkspaces()"
             >
               <lucide-angular
-                [img]="workspacesExpanded() ? ChevronDownIcon : ChevronRightIcon"
+                [img]="
+                  workspacesExpanded() ? ChevronDownIcon : ChevronRightIcon
+                "
                 class="h-4 w-4 shrink-0 text-base-content-muted"
                 aria-hidden="true"
               />
-              <span class="min-w-0 flex-1 truncate text-sm font-medium text-base-content">{{
-                activeWorkspaceName()
-              }}</span>
+              <span
+                class="min-w-0 flex-1 truncate text-sm font-medium text-base-content"
+                >{{ activeWorkspaceName() }}</span
+              >
               @if (activeWorkspaceLive()) {
                 <span
                   class="h-2 w-2 shrink-0 rounded-full bg-primary animate-pulse"
@@ -92,7 +95,9 @@ import { NavigationDrawerSurfacesComponent } from './navigation-drawer-surfaces.
             </button>
 
             @if (workspacesExpanded()) {
-              <div class="mt-1.5 rounded-lg border border-surface-border bg-surface-1/50 p-1.5">
+              <div
+                class="mt-1.5 rounded-lg border border-surface-border bg-surface-1/50 p-1.5"
+              >
                 <ptah-workspace-sidebar
                   mode="compact"
                   (workspaceSelected)="onWorkspaceSelected()"
@@ -111,7 +116,7 @@ import { NavigationDrawerSurfacesComponent } from './navigation-drawer-surfaces.
                 class="rounded-lg border border-dashed border-surface-border px-3 py-4 text-center text-xs text-base-content-muted"
                 data-testid="drawer-sessions-placeholder"
               >
-                Open Chat to see sessions
+                No sessions to display
               </p>
             }
           </section>
@@ -147,8 +152,9 @@ export class NavigationDrawerComponent {
   protected readonly ChevronRightIcon = ChevronRight;
 
   private readonly drawer = viewChild(NativeDrawerComponent);
-  private readonly workspaceSwitcherBtn =
-    viewChild<ElementRef<HTMLElement>>('workspaceSwitcherBtn');
+  private readonly workspaceSwitcherBtn = viewChild<ElementRef<HTMLElement>>(
+    'workspaceSwitcherBtn',
+  );
 
   protected readonly canAddFolder = computed(() =>
     typeof this.vscode.isAvailableRemotely === 'function'

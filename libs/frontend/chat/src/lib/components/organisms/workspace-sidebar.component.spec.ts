@@ -77,6 +77,7 @@ function setup(opts: SetupOpts = {}) {
   return {
     fixture,
     el,
+    workspaceFolders,
     switchWorkspace,
     removeFolder,
     addFolder,
@@ -94,7 +95,9 @@ describe('WorkspaceSidebarComponent', () => {
     const { el, switchWorkspace } = setup({ mode: 'sidebar' });
 
     const rowButtons = Array.from(
-      el.querySelectorAll<HTMLButtonElement>('[data-testid="workspace-row-button"]'),
+      el.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="workspace-row-button"]',
+      ),
     );
     expect(rowButtons).toHaveLength(2);
     expect(rowButtons.every((b) => b.tagName === 'BUTTON')).toBe(true);
@@ -112,7 +115,9 @@ describe('WorkspaceSidebarComponent', () => {
     expect(el.querySelector('[role="radiogroup"]')).toBeNull();
 
     const rows = Array.from(
-      el.querySelectorAll<HTMLButtonElement>('[data-testid="workspace-row-button"]'),
+      el.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="workspace-row-button"]',
+      ),
     );
     expect(rows).toHaveLength(2);
     expect(rows.every((r) => r.getAttribute('role') === null)).toBe(true);
@@ -222,6 +227,52 @@ describe('WorkspaceSidebarComponent', () => {
     expect(removeFolder).toHaveBeenCalledWith(1);
   });
 
+  it('restores focus to the row menu trigger when removal fails and focuses a surviving target when removal succeeds', async () => {
+    const { fixture, el, removeFolder, workspaceFolders } = setup({
+      mode: 'compact',
+    });
+    document.body.appendChild(el);
+    try {
+      // Failure case: removeFolder resolves false -> focus returns to row trigger
+      removeFolder.mockResolvedValueOnce(false);
+      const triggers = () =>
+        el.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="workspace-row-menu-trigger"]',
+        );
+      triggers()[1].click();
+      fixture.detectChanges();
+      el.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-row-remove-menuitem"]',
+      )?.click();
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(document.activeElement).toBe(triggers()[1]);
+
+      // Success case: removeFolder removes item 1 -> focus moves to surviving row 0
+      removeFolder.mockImplementationOnce(async (index: number) => {
+        workspaceFolders.update((list) => list.filter((_, i) => i !== index));
+        return true;
+      });
+      triggers()[1].click();
+      fixture.detectChanges();
+      el.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-row-remove-menuitem"]',
+      )?.click();
+      await Promise.resolve();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const remainingRows = el.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="workspace-row-button"]',
+      );
+      expect(remainingRows).toHaveLength(1);
+      expect(document.activeElement).toBe(remainingRows[0]);
+    } finally {
+      el.remove();
+    }
+  });
+
   it('emits workspaceSelected when switching workspace in compact mode', () => {
     const { fixture, el, switchWorkspace } = setup({ mode: 'compact' });
     const selected = jest.fn();
@@ -246,5 +297,297 @@ describe('WorkspaceSidebarComponent', () => {
     expect(
       forbidden.el.querySelector('[aria-label="Add workspace folder"]'),
     ).toBeNull();
+  });
+
+  it('ignores stale deferred removal (true, false, rejection) once another row menu opens', async () => {
+    for (const outcome of [
+      'resolve-true',
+      'resolve-false',
+      'reject',
+    ] as const) {
+      const { fixture, el, removeFolder, workspaceFolders } = setup({
+        mode: 'compact',
+      });
+      document.body.appendChild(el);
+      try {
+        let resolveRemoval!: (value: boolean) => void;
+        let rejectRemoval!: (reason: unknown) => void;
+        removeFolder.mockImplementationOnce(
+          () =>
+            new Promise<boolean>((resolve, reject) => {
+              resolveRemoval = resolve;
+              rejectRemoval = reject;
+            }),
+        );
+
+        const triggers = () =>
+          el.querySelectorAll<HTMLButtonElement>(
+            '[data-testid="workspace-row-menu-trigger"]',
+          );
+
+        // Start removal on row A (index 0)
+        triggers()[0].click();
+        fixture.detectChanges();
+        el.querySelector<HTMLButtonElement>(
+          '[data-testid="workspace-row-remove-menuitem"]',
+        )?.click();
+        fixture.detectChanges();
+
+        // While removal of A is pending, open row B's menu (index 1)
+        triggers()[1].click();
+        fixture.detectChanges();
+        const menuItemB = el.querySelector<HTMLButtonElement>(
+          '[data-testid="workspace-row-remove-menuitem"]',
+        );
+        expect(menuItemB).not.toBeNull();
+        expect(document.activeElement).toBe(menuItemB);
+
+        if (outcome === 'resolve-true') {
+          workspaceFolders.set([{ path: '/ws/beta', name: 'beta' }]);
+          resolveRemoval(true);
+        } else if (outcome === 'resolve-false') {
+          resolveRemoval(false);
+        } else {
+          rejectRemoval(new Error('RPC failed'));
+        }
+        await Promise.resolve();
+        await Promise.resolve();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(
+          el.querySelector('[data-testid="workspace-row-remove-menuitem"]'),
+        ).toBe(menuItemB);
+        expect(document.activeElement).toBe(menuItemB);
+      } finally {
+        el.remove();
+        TestBed.resetTestingModule();
+      }
+    }
+  });
+
+  it('targets failure focus by folder path when workspace order shifts and handles destroy/last-workspace safely', async () => {
+    const { fixture, el, removeFolder, workspaceFolders } = setup({
+      mode: 'compact',
+      folders: [
+        { path: '/ws/alpha', name: 'alpha' },
+        { path: '/ws/beta', name: 'beta' },
+      ],
+    });
+    document.body.appendChild(el);
+    try {
+      let resolveRemoval!: (value: boolean) => void;
+      removeFolder.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveRemoval = resolve;
+          }),
+      );
+
+      const triggers = () =>
+        el.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="workspace-row-menu-trigger"]',
+        );
+      triggers()[0].click();
+      fixture.detectChanges();
+      el.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-row-remove-menuitem"]',
+      )?.click();
+      fixture.detectChanges();
+
+      // Another workspace is prepended before removal resolves false: /ws/alpha moves from index 0 to index 1
+      workspaceFolders.set([
+        { path: '/ws/zero', name: 'zero' },
+        { path: '/ws/alpha', name: 'alpha' },
+        { path: '/ws/beta', name: 'beta' },
+      ]);
+      fixture.detectChanges();
+
+      resolveRemoval(false);
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      const alphaTrigger = el.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-row-menu-trigger"][data-workspace-path="/ws/alpha"]',
+      );
+      expect(alphaTrigger).not.toBeNull();
+      expect(document.activeElement).toBe(alphaTrigger);
+    } finally {
+      el.remove();
+      TestBed.resetTestingModule();
+    }
+
+    // Removing the last workspace when Add Folder is unavailable completes safely
+    const single = setup({
+      mode: 'compact',
+      folders: [{ path: '/ws/only', name: 'only' }],
+      addFolderAllowed: false,
+    });
+    document.body.appendChild(single.el);
+    try {
+      single.removeFolder.mockImplementationOnce(async () => {
+        single.workspaceFolders.set([]);
+        return true;
+      });
+      single.el
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="workspace-row-menu-trigger"]',
+        )
+        ?.click();
+      single.fixture.detectChanges();
+      single.el
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="workspace-row-remove-menuitem"]',
+        )
+        ?.click();
+      await Promise.resolve();
+      single.fixture.detectChanges();
+      await single.fixture.whenStable();
+      single.fixture.detectChanges();
+      expect(
+        single.el.querySelectorAll('[data-testid="workspace-row-button"]'),
+      ).toHaveLength(0);
+    } finally {
+      single.el.remove();
+      TestBed.resetTestingModule();
+    }
+
+    // Destroying the component while removal is pending does not throw or schedule restoration
+    const destroyedCase = setup({
+      mode: 'compact',
+      folders: [{ path: '/ws/only', name: 'only' }],
+    });
+    let resolveDestroyed!: (value: boolean) => void;
+    destroyedCase.removeFolder.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveDestroyed = resolve;
+        }),
+    );
+    destroyedCase.el
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-row-menu-trigger"]',
+      )
+      ?.click();
+    destroyedCase.fixture.detectChanges();
+    destroyedCase.el
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-row-remove-menuitem"]',
+      )
+      ?.click();
+    destroyedCase.fixture.destroy();
+    resolveDestroyed(true);
+    await Promise.resolve();
+  });
+
+  it('preserves keyboard focus moved to another workspace trigger during deferred removal (true, false, rejection) and still recovers lost focus', async () => {
+    for (const outcome of [
+      'resolve-true',
+      'resolve-false',
+      'reject',
+    ] as const) {
+      const { fixture, el, removeFolder, workspaceFolders } = setup({
+        mode: 'compact',
+      });
+      document.body.appendChild(el);
+      try {
+        let resolveRemoval!: (value: boolean) => void;
+        let rejectRemoval!: (reason: unknown) => void;
+        removeFolder.mockImplementationOnce(
+          () =>
+            new Promise<boolean>((resolve, reject) => {
+              resolveRemoval = resolve;
+              rejectRemoval = reject;
+            }),
+        );
+
+        const triggers = () =>
+          el.querySelectorAll<HTMLButtonElement>(
+            '[data-testid="workspace-row-menu-trigger"]',
+          );
+
+        // Start removal on row A (index 0)
+        triggers()[0].click();
+        fixture.detectChanges();
+        el.querySelector<HTMLButtonElement>(
+          '[data-testid="workspace-row-remove-menuitem"]',
+        )?.click();
+        fixture.detectChanges();
+
+        // While removal of A is pending, Tab to row B's trigger without clicking/opening B's menu
+        const triggerB = triggers()[1];
+        triggerB.focus();
+        expect(document.activeElement).toBe(triggerB);
+
+        if (outcome === 'resolve-true') {
+          workspaceFolders.set([{ path: '/ws/beta', name: 'beta' }]);
+          resolveRemoval(true);
+        } else if (outcome === 'resolve-false') {
+          resolveRemoval(false);
+        } else {
+          rejectRemoval(new Error('RPC failed'));
+        }
+        await Promise.resolve();
+        await Promise.resolve();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(
+          el.querySelector('[data-testid="workspace-row-remove-menuitem"]'),
+        ).toBeNull();
+        expect(document.activeElement).toBe(triggerB);
+      } finally {
+        el.remove();
+        TestBed.resetTestingModule();
+      }
+    }
+
+    // Lost/disconnected focus during deferred removal still recovers to surviving row on success
+    const lostSuccess = setup({ mode: 'compact' });
+    document.body.appendChild(lostSuccess.el);
+    try {
+      let resolveSuccess!: (value: boolean) => void;
+      lostSuccess.removeFolder.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveSuccess = resolve;
+          }),
+      );
+      lostSuccess.el
+        .querySelectorAll<HTMLButtonElement>(
+          '[data-testid="workspace-row-menu-trigger"]',
+        )[0]
+        .click();
+      lostSuccess.fixture.detectChanges();
+      lostSuccess.el
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="workspace-row-remove-menuitem"]',
+        )
+        ?.click();
+      lostSuccess.fixture.detectChanges();
+
+      const tempButton = document.createElement('button');
+      document.body.appendChild(tempButton);
+      tempButton.focus();
+      tempButton.remove();
+
+      lostSuccess.workspaceFolders.set([{ path: '/ws/beta', name: 'beta' }]);
+      resolveSuccess(true);
+      await Promise.resolve();
+      lostSuccess.fixture.detectChanges();
+      await lostSuccess.fixture.whenStable();
+      lostSuccess.fixture.detectChanges();
+
+      const survivingRow = lostSuccess.el.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-row-button"]',
+      );
+      expect(survivingRow).not.toBeNull();
+      expect(document.activeElement).toBe(survivingRow);
+    } finally {
+      lostSuccess.el.remove();
+      TestBed.resetTestingModule();
+    }
   });
 });

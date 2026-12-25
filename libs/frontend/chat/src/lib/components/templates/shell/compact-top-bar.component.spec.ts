@@ -1,9 +1,6 @@
 import { Component, input, output, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import {
-  AppStateManager,
-  NavigationDrawerService,
-} from '@ptah-extension/core';
+import { AppStateManager, NavigationDrawerService } from '@ptah-extension/core';
 import { NotificationCenterComponent } from '@ptah-extension/notification-center';
 import { CommandCenterVoiceIndicatorComponent } from '../command-center-voice-indicator.component';
 import { ShellMoreMenuComponent } from './shell-more-menu.component';
@@ -19,9 +16,11 @@ class VoiceStubComponent {}
 @Component({
   selector: 'ptah-notification-center',
   standalone: true,
-  template: '<button type="button" data-testid="notification-center-bell">Bell</button>',
+  template:
+    '<button type="button" data-testid="notification-center-bell">Bell</button>',
 })
 class NotificationCenterStubComponent {
+  readonly compact = input(false);
   readonly panelOpen = signal(false);
   openPanel = jest.fn();
 }
@@ -29,7 +28,8 @@ class NotificationCenterStubComponent {
 @Component({
   selector: 'ptah-shell-more-menu',
   standalone: true,
-  template: '<button type="button" data-testid="compact-more-menu-button">More</button>',
+  template:
+    '<button type="button" data-testid="compact-more-menu-button">More</button>',
 })
 class MoreMenuStubComponent {
   readonly showGit = input(false);

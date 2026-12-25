@@ -95,7 +95,9 @@ describe('NavigationDrawerComponent', () => {
   it('opens on the left with min(88vw, 360px) width, session placeholder, and surfaces grid', () => {
     const { fixture, drawerService, opener } = setup();
 
-    expect(document.querySelector('[data-testid="native-drawer-panel"]')).toBeNull();
+    expect(
+      document.querySelector('[data-testid="native-drawer-panel"]'),
+    ).toBeNull();
 
     drawerService.open(opener);
     fixture.detectChanges();
@@ -113,9 +115,10 @@ describe('NavigationDrawerComponent', () => {
     expect(panel?.classList.contains('ptah-nav-drawer-safe')).toBe(true);
 
     expect(
-      panel?.querySelector('[data-testid="drawer-sessions-placeholder"]')
+      panel
+        ?.querySelector('[data-testid="drawer-sessions-placeholder"]')
         ?.textContent?.trim(),
-    ).toBe('Open Chat to see sessions');
+    ).toBe('No sessions to display');
     expect(
       panel?.querySelector('[data-testid="nav-surfaces-grid"]'),
     ).not.toBeNull();
@@ -149,9 +152,7 @@ describe('NavigationDrawerComponent', () => {
     drawerService.open(opener);
     fixture.detectChanges();
     expect(drawerService.isOpen()).toBe(true);
-    document
-      .querySelector<HTMLElement>('.cdk-overlay-backdrop')
-      ?.click();
+    document.querySelector<HTMLElement>('.cdk-overlay-backdrop')?.click();
     fixture.detectChanges();
     expect(drawerService.isOpen()).toBe(false);
 

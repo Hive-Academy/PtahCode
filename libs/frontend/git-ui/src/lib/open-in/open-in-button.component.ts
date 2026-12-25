@@ -80,7 +80,7 @@ const NO_EDITOR_TITLE = 'No supported editor found on this machine';
         [attr.aria-label]="primaryAriaLabel()"
         [title]="primaryTitle()"
         (click)="onPrimaryClick()"
-        (keydown.escape)="menuOpen.set(false)"
+        (keydown.escape)="onPrimaryEscape($event)"
       >
         @if (primaryTarget(); as target) {
           <ptah-editor-brand-icon [target]="target.id" />
@@ -113,7 +113,7 @@ const NO_EDITOR_TITLE = 'No supported editor found on this machine';
             aria-label="Choose where to open"
             [attr.aria-expanded]="menuOpen()"
             (click)="menuOpen.set(!menuOpen())"
-            (keydown.escape)="closeMenu()"
+            (keydown.escape)="closeMenu($event)"
           >
             <lucide-angular
               [img]="ChevronDownIcon"
@@ -135,7 +135,7 @@ const NO_EDITOR_TITLE = 'No supported editor found on this machine';
                     [attr.data-target-id]="target.id"
                     [class.menu-active]="selectedTarget()?.id === target.id"
                     (click)="choose(target, $event)"
-                    (keydown.escape)="closeMenu()"
+                    (keydown.escape)="closeMenu($event)"
                   >
                     <ptah-editor-brand-icon [target]="target.id" />
                     <span>{{ target.displayName }}</span>
@@ -218,8 +218,24 @@ export class OpenInButtonComponent implements OnInit {
     if (this.available().length > 1) this.menuOpen.set(true);
   }
 
-  protected closeMenu(): void {
+  protected onPrimaryEscape(event: Event): void {
     if (!this.menuOpen()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.menuOpen.set(false);
+  }
+
+  /** Close the open menu from an enclosing Escape handler, returning true when consumed. */
+  dismissMenu(event?: Event): boolean {
+    if (!this.menuOpen()) return false;
+    this.closeMenu(event);
+    return true;
+  }
+
+  protected closeMenu(event?: Event): void {
+    if (!this.menuOpen()) return;
+    event?.preventDefault();
+    event?.stopPropagation();
     this.menuOpen.set(false);
     this.caret()?.nativeElement.focus();
   }
