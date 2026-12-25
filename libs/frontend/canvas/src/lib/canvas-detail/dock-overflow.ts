@@ -14,9 +14,6 @@ const DOCK_GAP_PX = 4;
 export const PILL_RESERVE_PX = 190 + DOCK_GAP_PX;
 /** One avatar circle (`size-8`) plus the gap after it. */
 const CHIP_STEP_PX = 32 + DOCK_GAP_PX;
-// Reserve a full touch target per chip in phone-width docks.
-const PHONE_CHIP_STEP_PX = 44 + DOCK_GAP_PX;
-const PHONE_DOCK_MAX_PX = 390;
 /** One named chip (`max-w-[140px]`) plus the gap after it. */
 export const NAMED_CHIP_STEP_PX = 140 + DOCK_GAP_PX;
 /**
@@ -61,9 +58,7 @@ export function dockCapacity(width: number, markers = SETTLED_MARKERS): number {
   const markerWidth = Math.max(SETTLED_MARKERS, markers) * GROUP_MARKER_PX;
   const room = width - DOCK_PADDING_PX - markerWidth - menuWidth;
   if (room < PILL_RESERVE_PX) return 0;
-  const chipStep =
-    width <= PHONE_DOCK_MAX_PX ? PHONE_CHIP_STEP_PX : CHIP_STEP_PX;
-  const circles = Math.floor((room - PILL_RESERVE_PX) / chipStep);
+  const circles = Math.floor((room - PILL_RESERVE_PX) / CHIP_STEP_PX);
   return Math.min(DOCK_INLINE_MAX, 1 + circles);
 }
 
