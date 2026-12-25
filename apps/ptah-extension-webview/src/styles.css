@@ -3381,14 +3381,35 @@ END OF ANUBIS DESIGN SYSTEM
 /* Keep the glass palette while removing backdrop sampling for accessibility,
    the user's preference, or software GPU composition. */
 :root[data-glass-effects='off'] [data-glass-surface]::after,
-:root[data-glass-effects='off'] :is(.modal-box, .dropdown-content)::after,
+:root[data-glass-effects='off'] :is(.modal-box, .dropdown-content)::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: oklch(var(--b1) / 0.96) !important;
+}
+/* Software/disabled GPU compositing: use an opaque surface fill so Chromium's
+   software compositor does not alpha-composite scrolling frames against the
+   backdrop, and disable the heavy fixed SVG GaussianBlur/Turbulence scene. */
 :root[data-gpu-compositing='software'] [data-glass-surface]::after,
 :root[data-gpu-compositing='software'] :is(.modal-box, .dropdown-content)::after,
 :root[data-gpu-compositing='disabled'] [data-glass-surface]::after,
 :root[data-gpu-compositing='disabled'] :is(.modal-box, .dropdown-content)::after {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
-  background: oklch(var(--b1) / 0.96) !important;
+  background: oklch(var(--b1)) !important;
+}
+:root[data-glass='on'][data-gpu-compositing='software']::before,
+:root[data-glass='on'][data-gpu-compositing='disabled']::before {
+  display: none;
+}
+:root[data-glass-effects='off'] :is(ptah-file-section-header, [class*='backdrop-blur']),
+:root[data-gpu-compositing='software'] :is(ptah-file-section-header, [class*='backdrop-blur']),
+:root[data-gpu-compositing='disabled'] :is(ptah-file-section-header, [class*='backdrop-blur']) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+:root[data-gpu-compositing='software'] ptah-file-section-header,
+:root[data-gpu-compositing='disabled'] ptah-file-section-header {
+  background-color: oklch(var(--b2)) !important;
 }
 @media (prefers-reduced-transparency: reduce) {
   :root [data-glass-surface]::after,

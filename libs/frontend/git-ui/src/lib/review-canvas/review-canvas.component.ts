@@ -764,22 +764,44 @@ export class ReviewCanvasComponent {
   private trackActiveFile(): void {
     // Hidden, the list reads `scrollTop` 0: not where the user is reading.
     if (!this.shown) return;
+    const refs = this.sectionElements();
+    if (refs.length === 0) return;
     const root = this.scroller().nativeElement;
     const top = root.getBoundingClientRect().top;
-    const element = this.sectionElements()
-      .map((ref) => ref.nativeElement)
-      .find((section) => section.getBoundingClientRect().bottom > top + 1);
-    if (!element) return;
+    const threshold = top + 1;
+
+    // Sections sit in strictly increasing vertical DOM order inside the
+    // scroller, so binary search finds the first section extending past
+    // `top + 1` in O(log N) layout reads instead of scanning every section.
+    let lo = 0;
+    let hi = refs.length;
+    let matchedRect: DOMRect | null = null;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const rect = refs[mid].nativeElement.getBoundingClientRect();
+      if (rect.bottom > threshold) {
+        matchedRect = rect;
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    if (lo >= refs.length) return;
+    const element = refs[lo].nativeElement;
     const id = this.idOf(element);
-    const file = this.visibleFiles().find((candidate) => candidate.id === id);
+    const files = this.visibleFiles();
+    const candidate = files[lo];
+    const file =
+      candidate?.id === id ? candidate : files.find((item) => item.id === id);
     if (!file) return;
     this.setActive(file);
     // A running restore owns the position until the anchor settles.
     if (this.restore) return;
+    const rect = matchedRect ?? element.getBoundingClientRect();
     rememberAnchor(this.comparisonId(), {
       fileId: id,
       path: file.path,
-      offset: top - element.getBoundingClientRect().top,
+      offset: top - rect.top,
     });
   }
 

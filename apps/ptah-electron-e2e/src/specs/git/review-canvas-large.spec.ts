@@ -108,146 +108,168 @@ test.describe('review canvas — 200 files / 10,000 modified lines (A9)', () => 
         snapshotToken: `large-${i}`,
       });
     }
-    await ui.mockRpc({
-      'git:diffFile': `(params) => (${JSON.stringify(diffByPath)})[params.path]`,
-    });
+    // Store the 200-file map once in Electron's main process so each
+    // `git:diffFile` RPC does an O(1) property lookup instead of re-allocating
+    // a ~3.4 MB literal on every call during the scroll sweep.
+    await electronApp.evaluate((_electron, map) => {
+      (
+        globalThis as unknown as {
+          __reviewCanvasLargeDiffByPath?: Record<string, unknown>;
+        }
+      ).__reviewCanvasLargeDiffByPath = map;
+    }, diffByPath);
 
-    await ui.goto('git');
-    await ui.pushEvent({
-      type: 'git:status-update',
-      payload: {
-        branch: { branch: 'main', upstream: null, ahead: 0, behind: 0 },
-        files,
-        isGitRepo: true,
-      },
-    });
+    try {
+      await ui.mockRpc({
+        'git:diffFile':
+          '(params) => globalThis.__reviewCanvasLargeDiffByPath?.[params.path]',
+      });
 
-    const list = ui.page.locator('[data-testid="review-canvas-list"]');
-    await expect(ui.reviewTab(/^Changes, 200 changed files/)).toBeVisible({
-      timeout: 60_000,
-    });
-    // The first section reads and renders before the sweep starts.
-    await expect(
-      ui.reviewFileSection(filePath(0)).getByText('f0v11 = 33'),
-    ).toBeVisible({ timeout: 60_000 });
-    await expect(list.locator('ptah-file-diff-section')).toHaveCount(
-      FILE_COUNT,
-    );
+      await ui.goto('git');
+      await ui.pushEvent({
+        type: 'git:status-update',
+        payload: {
+          branch: { branch: 'main', upstream: null, ahead: 0, behind: 0 },
+          files,
+          isGitRepo: true,
+        },
+      });
 
-    // Arm the long-task observer, then sweep the list top to bottom.
-    const sweep = await ui.page.evaluate(
-      ({ speed, maxMs, baselineMs }): Promise<SweepResult> => {
-        const scroller = document.querySelector<HTMLElement>(
-          '[data-testid="review-canvas-list"]',
-        );
-        if (!scroller) throw new Error('review canvas list not found');
-        scroller.scrollTop = 0;
+      const list = ui.page.locator('[data-testid="review-canvas-list"]');
+      await expect(ui.reviewTab(/^Changes, 200 changed files/)).toBeVisible({
+        timeout: 60_000,
+      });
+      // The first section reads and renders before the sweep starts.
+      await expect(
+        ui.reviewFileSection(filePath(0)).getByText('f0v11 = 33'),
+      ).toBeVisible({ timeout: 60_000 });
+      await expect(list.locator('ptah-file-diff-section')).toHaveCount(
+        FILE_COUNT,
+      );
 
-        const baseline = (): Promise<number> =>
-          new Promise((resolve) => {
-            let frames = 0;
-            let first = 0;
-            const tick = (now: number): void => {
-              if (frames === 0) first = now;
-              frames++;
-              if (now - first >= baselineMs) {
-                resolve(((frames - 1) / (now - first)) * 1000);
-                return;
-              }
+      // Arm the long-task observer, then sweep the list top to bottom.
+      const sweep = await ui.page.evaluate(
+        ({ speed, maxMs, baselineMs }): Promise<SweepResult> => {
+          const scroller = document.querySelector<HTMLElement>(
+            '[data-testid="review-canvas-list"]',
+          );
+          if (!scroller) throw new Error('review canvas list not found');
+          scroller.scrollTop = 0;
+
+          const baseline = (): Promise<number> =>
+            new Promise((resolve) => {
+              let frames = 0;
+              let first = 0;
+              const tick = (now: number): void => {
+                if (frames === 0) first = now;
+                frames++;
+                if (now - first >= baselineMs) {
+                  resolve(((frames - 1) / (now - first)) * 1000);
+                  return;
+                }
+                requestAnimationFrame(tick);
+              };
               requestAnimationFrame(tick);
-            };
-            requestAnimationFrame(tick);
-          });
+            });
 
-        const sweep = (baselineFps: number): Promise<SweepResult> => {
-          const longTasks: number[] = [];
-          const observer = new PerformanceObserver((entries) => {
-            for (const entry of entries.getEntries()) {
-              longTasks.push(entry.duration);
-            }
-          });
-          observer.observe({ type: 'longtask', buffered: false });
-          return new Promise<SweepResult>((resolve) => {
-            let frames = 0;
-            let first = 0;
-            let previous = 0;
-            let worstFrame = 0;
-            const tick = (now: number): void => {
-              if (frames === 0) {
-                first = now;
-              } else {
-                worstFrame = Math.max(worstFrame, now - previous);
+          const sweep = (baselineFps: number): Promise<SweepResult> => {
+            const longTasks: number[] = [];
+            const observer = new PerformanceObserver((entries) => {
+              for (const entry of entries.getEntries()) {
+                longTasks.push(entry.duration);
               }
-              previous = now;
-              frames++;
-              const elapsed = now - first;
-              scroller.scrollTop = (elapsed / 1000) * speed;
-              const atEnd =
-                scroller.scrollTop + scroller.clientHeight >=
-                scroller.scrollHeight - 1;
-              if (atEnd || elapsed >= maxMs) {
-                observer.disconnect();
-                resolve({
-                  baselineFps,
-                  frames,
-                  durationMs: elapsed,
-                  fps: elapsed > 0 ? ((frames - 1) / elapsed) * 1000 : 0,
-                  worstFrameMs: worstFrame,
-                  longTasks,
-                  scrolled: scroller.scrollTop,
-                  scrollHeight: scroller.scrollHeight,
-                });
-                return;
-              }
+            });
+            observer.observe({ type: 'longtask', buffered: false });
+            return new Promise<SweepResult>((resolve) => {
+              let frames = 0;
+              let first = 0;
+              let previous = 0;
+              let worstFrame = 0;
+              const tick = (now: number): void => {
+                if (frames === 0) {
+                  first = now;
+                } else {
+                  worstFrame = Math.max(worstFrame, now - previous);
+                }
+                previous = now;
+                frames++;
+                const elapsed = now - first;
+                scroller.scrollTop = (elapsed / 1000) * speed;
+                const atEnd =
+                  scroller.scrollTop + scroller.clientHeight >=
+                  scroller.scrollHeight - 1;
+                if (atEnd || elapsed >= maxMs) {
+                  observer.disconnect();
+                  resolve({
+                    baselineFps,
+                    frames,
+                    durationMs: elapsed,
+                    fps: elapsed > 0 ? ((frames - 1) / elapsed) * 1000 : 0,
+                    worstFrameMs: worstFrame,
+                    longTasks,
+                    scrolled: scroller.scrollTop,
+                    scrollHeight: scroller.scrollHeight,
+                  });
+                  return;
+                }
+                requestAnimationFrame(tick);
+              };
               requestAnimationFrame(tick);
-            };
-            requestAnimationFrame(tick);
-          });
-        };
+            });
+          };
 
-        return baseline().then(sweep);
-      },
-      {
-        speed: SCROLL_SPEED_PX_PER_S,
-        maxMs: MAX_SWEEP_MS,
-        baselineMs: BASELINE_MS,
-      },
-    );
+          return baseline().then(sweep);
+        },
+        {
+          speed: SCROLL_SPEED_PX_PER_S,
+          maxMs: MAX_SWEEP_MS,
+          baselineMs: BASELINE_MS,
+        },
+      );
 
-    const maxLongTask = sweep.longTasks.length
-      ? Math.max(...sweep.longTasks)
-      : 0;
-    const gpuStatus = await electronApp.evaluate(
-      ({ app }) => app.getGPUFeatureStatus().gpu_compositing,
-    );
-    const compositingMode = await ui.page.evaluate(() =>
-      document.documentElement.getAttribute('data-gpu-compositing'),
-    );
-    console.log(
-      `[review-canvas-large] fixture=${FILE_COUNT} files x ${
-        CHANGED_TO - CHANGED_FROM + 1
-      } modified lines (${FILE_COUNT * (CHANGED_TO - CHANGED_FROM + 1)} total) ` +
-        `speed=${SCROLL_SPEED_PX_PER_S}px/s idleFps=${sweep.baselineFps.toFixed(1)} frames=${sweep.frames} duration=${sweep.durationMs.toFixed(0)}ms ` +
-        `fps=${sweep.fps.toFixed(1)} worstFrame=${sweep.worstFrameMs.toFixed(1)}ms ` +
-        `longTasks=${sweep.longTasks.length} maxLongTask=${maxLongTask.toFixed(1)}ms ` +
-        `scrollHeight=${sweep.scrollHeight} scrolled=${sweep.scrolled} ` +
-        `gpuCompositing=${gpuStatus} renderMode=${compositingMode}`,
-    );
+      const maxLongTask = sweep.longTasks.length
+        ? Math.max(...sweep.longTasks)
+        : 0;
+      const gpuStatus = await electronApp.evaluate(
+        ({ app }) => app.getGPUFeatureStatus().gpu_compositing,
+      );
+      const compositingMode = await ui.page.evaluate(() =>
+        document.documentElement.getAttribute('data-gpu-compositing'),
+      );
+      console.log(
+        `[review-canvas-large] fixture=${FILE_COUNT} files x ${
+          CHANGED_TO - CHANGED_FROM + 1
+        } modified lines (${FILE_COUNT * (CHANGED_TO - CHANGED_FROM + 1)} total) ` +
+          `speed=${SCROLL_SPEED_PX_PER_S}px/s idleFps=${sweep.baselineFps.toFixed(1)} frames=${sweep.frames} duration=${sweep.durationMs.toFixed(0)}ms ` +
+          `fps=${sweep.fps.toFixed(1)} worstFrame=${sweep.worstFrameMs.toFixed(1)}ms ` +
+          `longTasks=${sweep.longTasks.length} maxLongTask=${maxLongTask.toFixed(1)}ms ` +
+          `scrollHeight=${sweep.scrollHeight} scrolled=${sweep.scrolled} ` +
+          `gpuCompositing=${gpuStatus} renderMode=${compositingMode}`,
+      );
 
-    // The sweep really crossed the list rather than stopping early.
-    expect(sweep.scrolled + 1).toBeGreaterThan(sweep.scrollHeight / 2);
-    expect(sweep.frames).toBeGreaterThan(60);
-    expect(sweep.scrolled + sweep.scrollHeight * 0.02).toBeGreaterThanOrEqual(
-      sweep.scrollHeight - 1_000,
-    );
+      // The sweep really crossed the list rather than stopping early.
+      expect(sweep.scrolled + 1).toBeGreaterThan(sweep.scrollHeight / 2);
+      expect(sweep.frames).toBeGreaterThan(60);
+      expect(sweep.scrolled + sweep.scrollHeight * 0.02).toBeGreaterThanOrEqual(
+        sweep.scrollHeight - 1_000,
+      );
 
-    // A throttled page (idle rAF far below display rate) invalidates the run.
-    expect(
-      sweep.baselineFps,
-      'idle rAF rate: the window was throttled, so the sweep is not a measurement',
-    ).toBeGreaterThan(30);
+      // A throttled page (idle rAF far below display rate) invalidates the run.
+      expect(
+        sweep.baselineFps,
+        'idle rAF rate: the window was throttled, so the sweep is not a measurement',
+      ).toBeGreaterThan(30);
 
-    expect(sweep.fps).toBeGreaterThanOrEqual(MIN_FPS);
-    expect(maxLongTask).toBeLessThanOrEqual(MAX_LONG_TASK_MS);
+      expect(sweep.fps).toBeGreaterThanOrEqual(MIN_FPS);
+      expect(maxLongTask).toBeLessThanOrEqual(MAX_LONG_TASK_MS);
+    } finally {
+      await electronApp.evaluate(() => {
+        delete (
+          globalThis as unknown as {
+            __reviewCanvasLargeDiffByPath?: Record<string, unknown>;
+          }
+        ).__reviewCanvasLargeDiffByPath;
+      });
+    }
   });
 });
