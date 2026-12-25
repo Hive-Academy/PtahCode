@@ -14,7 +14,10 @@ import type {
   SessionId,
   SessionStatsEntry,
 } from '@ptah-extension/shared';
-import { calculateExactMessageCost, resolveContextCapacity } from '@ptah-extension/shared';
+import {
+  calculateExactMessageCost,
+  resolveContextCapacity,
+} from '@ptah-extension/shared';
 import {
   codexTurnDurationTotal,
   type CodexSessionUsageOwner,
@@ -158,7 +161,8 @@ export async function* streamCodexChatTurn(
   inboundPeer?: { readonly label: string },
 ): AsyncGenerator<FlatStreamEventUnion> {
   if (session.busy) throw deps.error('busy', 'turn');
-  if (session.blocked || session.closing) throw deps.error('unavailable', 'turn');
+  if (session.blocked || session.closing)
+    throw deps.error('unavailable', 'turn');
   session.busy = true;
   const subscription = new AbortController();
   const abort = () => subscription.abort();
@@ -218,8 +222,10 @@ export async function* streamCodexChatTurn(
     if (total === 0) return;
     // After a stats publish stored this turn, only a real gain (a drain or a
     // slow exit) is worth a second write; a few ms of cleanup is not.
-    if (persistedDurationTotal === undefined ||
-      total - persistedDurationTotal >= TURN_TIME_MIN_GAIN_MS) {
+    if (
+      persistedDurationTotal === undefined ||
+      total - persistedDurationTotal >= TURN_TIME_MIN_GAIN_MS
+    ) {
       // Marked stored only on success, so a failed or timed-out write is
       // retried once by the turn's final store.
       if (await persistTurnDuration(session.id, duration, deps))
@@ -231,10 +237,12 @@ export async function* streamCodexChatTurn(
     }
   };
   let finishCompaction: (() => void) | undefined;
-  let drainUsage: {
-    readonly publishStats: (result: CodexChatResult) => Promise<void>;
-    readonly observeUsage: (event: CodexRuntimeEvent) => void;
-  } | undefined;
+  let drainUsage:
+    | {
+        readonly publishStats: (result: CodexChatResult) => Promise<void>;
+        readonly observeUsage: (event: CodexRuntimeEvent) => void;
+      }
+    | undefined;
   try {
     if (deps.answerCancellation?.aborted) {
       deps.admission?.ended();
@@ -244,7 +252,8 @@ export async function* streamCodexChatTurn(
     const eventStream = session.context.events(subscription.signal);
     events = eventStream[Symbol.asyncIterator]();
     const receipt: CodexTurnReceipt = await session.context.startTurn({
-      ...input, signal: subscription.signal,
+      ...input,
+      signal: subscription.signal,
     });
     // startTurn only returns a receipt after revalidating the bound home and
     // payer. Freeze that evidence before callbacks, early results or drains.
@@ -275,26 +284,36 @@ export async function* streamCodexChatTurn(
         input: lifetime.tokens.input - startTokens.input,
         output: lifetime.tokens.output - startTokens.output,
         cacheRead: lifetime.tokens.cacheRead - startTokens.cacheRead,
-        cacheCreation: lifetime.tokens.cacheCreation - startTokens.cacheCreation,
+        cacheCreation:
+          lifetime.tokens.cacheCreation - startTokens.cacheCreation,
       };
-      const tokens = usage?.inputTokens !== undefined &&
-        usage.outputTokens !== undefined ? tokenUsage(usage) : turnTokens;
-      const evidenceModel = checkpoint.threads.find((thread) =>
-        thread.threadId === session.context.identity.threadId &&
-        thread.turnId === session.turnId,
+      const tokens =
+        usage?.inputTokens !== undefined && usage.outputTokens !== undefined
+          ? tokenUsage(usage)
+          : turnTokens;
+      const evidenceModel = checkpoint.threads.find(
+        (thread) =>
+          thread.threadId === session.context.identity.threadId &&
+          thread.turnId === session.turnId,
       )?.modelId;
       const model = evidenceModel ?? session.settings?.model;
       const pricingOptions = {
         billingMode,
         cacheSemantics: checkpoint.cacheSemanticsAmbiguous
-          ? 'ambiguous' as const : 'disjoint' as const,
+          ? ('ambiguous' as const)
+          : ('disjoint' as const),
         usageObserved: turnUsageObserved,
       };
-      const turnPrice = calculateExactMessageCost(evidenceModel ?? '', {
-        input: turnTokens.input, output: turnTokens.output,
-        cacheHit: turnTokens.cacheRead,
-        cacheCreation: turnTokens.cacheCreation,
-      }, pricingOptions);
+      const turnPrice = calculateExactMessageCost(
+        evidenceModel ?? '',
+        {
+          input: turnTokens.input,
+          output: turnTokens.output,
+          cacheHit: turnTokens.cacheRead,
+          cacheCreation: turnTokens.cacheCreation,
+        },
+        pricingOptions,
+      );
       // An early result can precede the terminal's fuller usage. Leave it
       // unpriced until that terminal arrives, while publishing latest stats.
       if (turnTerminalObserved && turnUsageObserved) {
@@ -317,8 +336,8 @@ export async function* streamCodexChatTurn(
           error instanceof Error ? error : new Error(String(error)),
         );
       }
-      const usageReported = usage?.inputTokens !== undefined &&
-        usage.outputTokens !== undefined;
+      const usageReported =
+        usage?.inputTokens !== undefined && usage.outputTokens !== undefined;
       // No usage and no observed terminal: publish nothing rather than
       // invented zeros. An observed terminal without usage still publishes
       // the lifetime stats, which the checkpoint marks as partial coverage.
@@ -336,7 +355,8 @@ export async function* streamCodexChatTurn(
         costBasis: lifetimePrice.costBasis,
         pricingCoverage: lifetimePrice.pricingCoverage,
         ...(lifetimePrice.priceProvenance
-          ? { priceProvenance: lifetimePrice.priceProvenance } : {}),
+          ? { priceProvenance: lifetimePrice.priceProvenance }
+          : {}),
         // The session reason is published only when nothing in the session
         // was priced AND this turn's own unpriced cause is a missing rate,
         // so "not priced" never mislabels an unknown billing mode or
@@ -344,11 +364,12 @@ export async function* streamCodexChatTurn(
         // earlier turn without usage evidence keeps "cost unavailable". Any
         // other null-cost cause omits the field and the UI keeps that label.
         ...(lifetimePrice.totalCost === null &&
-            lifetimePrice.pricingCoverage === 'none' &&
-            lifetime.coverage === 'complete' &&
-            turnPrice.totalCost === null &&
-            turnPrice.costUnavailableReason === 'rate-missing'
-          ? { costUnavailableReason: 'rate-missing' as const } : {}),
+        lifetimePrice.pricingCoverage === 'none' &&
+        lifetime.coverage === 'complete' &&
+        turnPrice.totalCost === null &&
+        turnPrice.costUnavailableReason === 'rate-missing'
+          ? { costUnavailableReason: 'rate-missing' as const }
+          : {}),
       };
       session.lastSessionStats = sessionStats;
       statsPublished = true;
@@ -358,7 +379,8 @@ export async function* streamCodexChatTurn(
         costBasis: turnPrice.costBasis,
         pricingCoverage: turnPrice.pricingCoverage,
         ...(turnPrice.priceProvenance
-          ? { priceProvenance: [turnPrice.priceProvenance] } : {}),
+          ? { priceProvenance: [turnPrice.priceProvenance] }
+          : {}),
         sessionStats,
         tokens,
         duration: elapsed,
@@ -380,8 +402,7 @@ export async function* streamCodexChatTurn(
                   cacheReadInputTokens: tokens.cacheRead ?? 0,
                   ...(usage?.lastRequestTotalTokens !== undefined
                     ? {
-                        lastTurnContextTokens:
-                          usage.lastRequestTotalTokens,
+                        lastTurnContextTokens: usage.lastRequestTotalTokens,
                       }
                     : {}),
                 },
@@ -391,13 +412,22 @@ export async function* streamCodexChatTurn(
       });
     };
     const observeUsage = (event: CodexRuntimeEvent): void => {
-      if (event.contextId !== session.context.identity.contextId ||
-        event.processGeneration !== session.context.identity.processGeneration ||
-        (event.type !== 'usage' && event.type !== 'terminal')) return;
-      if (event.type === 'terminal' && event.threadId === session.id &&
-        event.turnId === receipt.turnId) turnTerminalObserved = true;
+      if (
+        event.contextId !== session.context.identity.contextId ||
+        event.processGeneration !==
+          session.context.identity.processGeneration ||
+        (event.type !== 'usage' && event.type !== 'terminal')
+      )
+        return;
+      if (
+        event.type === 'terminal' &&
+        event.threadId === session.id &&
+        event.turnId === receipt.turnId
+      )
+        turnTerminalObserved = true;
       if (!event.evidence) return;
-      turnUsageObserved = session.usageOwner.accept(event.evidence) || turnUsageObserved;
+      turnUsageObserved =
+        session.usageOwner.accept(event.evidence) || turnUsageObserved;
     };
     drainUsage = { publishStats, observeUsage };
     projection = new CodexChatEvents(session.id, turn, {
@@ -486,14 +516,17 @@ export async function* streamCodexChatTurn(
         messageId: clientMessageId,
         role: 'user',
         clientMessageId,
-        ...(deps.admission?.queuedFollowUp ? { promptBoundary: 'delivered' as const } : {}),
+        ...(deps.admission?.queuedFollowUp
+          ? { promptBoundary: 'delivered' as const }
+          : {}),
       };
     }
     if (session.pendingInterrupt) {
       session.pendingInterrupt = false;
       const accepted = await deps.interrupt(session.id);
       if (!accepted) throw deps.error('runtime-failed', 'interrupt');
-      if (session.stopRequested) session.sink.endTurn(session.id, receipt.turnId);
+      if (session.stopRequested)
+        session.sink.endTurn(session.id, receipt.turnId);
     }
     while (true) {
       const next = await events.next();
@@ -508,7 +541,8 @@ export async function* streamCodexChatTurn(
         if (
           event.type === 'terminal' &&
           event.contextId === session.context.identity.contextId &&
-          event.processGeneration === session.context.identity.processGeneration &&
+          event.processGeneration ===
+            session.context.identity.processGeneration &&
           event.threadId === session.id &&
           event.turnId === receipt.turnId
         ) {
@@ -529,21 +563,28 @@ export async function* streamCodexChatTurn(
       const mappedEvents = projection.map(event);
       if (
         event.contextId === session.context.identity.contextId &&
-        event.processGeneration === session.context.identity.processGeneration &&
+        event.processGeneration ===
+          session.context.identity.processGeneration &&
         event.threadId === session.id &&
         event.turnId === receipt.turnId
       ) {
         if (event.type === 'usage') session.usage = event.usage;
-        if (event.type === 'terminal' && event.usage) session.usage = event.usage;
+        if (event.type === 'terminal' && event.usage)
+          session.usage = event.usage;
       }
       let terminalError: CodexChatAdapterError | undefined;
       try {
         await projection.settled();
       } catch (error) {
-        if (event.type !== 'terminal' || !isCodexChatAdapterError(error)) throw error;
+        if (event.type !== 'terminal' || !isCodexChatAdapterError(error))
+          throw error;
         terminalError = error;
       }
-      if (terminalError && terminalError.code !== 'cancelled' && !failureNoticeEmitted) {
+      if (
+        terminalError &&
+        terminalError.code !== 'cancelled' &&
+        !failureNoticeEmitted
+      ) {
         failureNoticeEmitted = true;
         yield* failureNotice(session, receipt.turnId);
       }
@@ -556,7 +597,9 @@ export async function* streamCodexChatTurn(
             terminalStateEmitted = true;
             yield {
               ...toTurnStateEvent(session.id, settled),
-              ...(clientMessageId === undefined ? {} : { consumedClientMessageId: clientMessageId }),
+              ...(clientMessageId === undefined
+                ? {}
+                : { consumedClientMessageId: clientMessageId }),
             };
           }
           continue;
@@ -576,7 +619,9 @@ export async function* streamCodexChatTurn(
             terminalStateEmitted = true;
             yield {
               ...toTurnStateEvent(session.id, settled),
-              ...(clientMessageId === undefined ? {} : { consumedClientMessageId: clientMessageId }),
+              ...(clientMessageId === undefined
+                ? {}
+                : { consumedClientMessageId: clientMessageId }),
             };
           }
         }
@@ -592,16 +637,29 @@ export async function* streamCodexChatTurn(
     }
     throw deps.error('runtime-failed', 'stream');
   } catch (error) {
-    const bundledNextSession = !admitted && error instanceof CodexUnsupportedMethodError &&
-      error.method === 'turn/start' && error.source === 'installed'
-      ? deps.markUnsupported(session.context, error.method) : false;
-    const notice = error instanceof CodexUnsupportedMethodError &&
+    if (!admitted && 'checkBeforeDispatch' in input) {
+      deps.admission?.rejected(error);
+      throw error;
+    }
+    const bundledNextSession =
+      !admitted &&
+      error instanceof CodexUnsupportedMethodError &&
+      error.method === 'turn/start' &&
+      error.source === 'installed'
+        ? deps.markUnsupported(session.context, error.method)
+        : false;
+    const notice =
+      error instanceof CodexUnsupportedMethodError &&
       error.method === 'turn/start'
-      ? `${error.message}${bundledNextSession ? ' The next session will use bundled Codex.' : ''}`
-      : CODEX_FAILURE_NOTICE;
-    const interrupted = session.abort.signal.aborted || session.stopRequested ||
+        ? `${error.message}${bundledNextSession ? ' The next session will use bundled Codex.' : ''}`
+        : CODEX_FAILURE_NOTICE;
+    const interrupted =
+      session.abort.signal.aborted ||
+      session.stopRequested ||
       (isCodexChatAdapterError(error) && error.code === 'cancelled');
-    const failure = interrupted ? deps.error('cancelled', 'turn') : deps.failure(error, 'turn');
+    const failure = interrupted
+      ? deps.error('cancelled', 'turn')
+      : deps.failure(error, 'turn');
     if (!interrupted && !failureNoticeEmitted) {
       failureNoticeEmitted = true;
       yield* failureNotice(session, session.turnId, notice);
@@ -612,17 +670,22 @@ export async function* streamCodexChatTurn(
     if (!terminalStateEmitted) {
       terminalStatus = interrupted ? 'interrupted' : 'failed';
       const settled = settleTurn();
-      if (settled) yield {
-        ...toTurnStateEvent(session.id, settled),
-        ...(clientMessageId === undefined ? {} : { consumedClientMessageId: clientMessageId }),
-      };
+      if (settled)
+        yield {
+          ...toTurnStateEvent(session.id, settled),
+          ...(clientMessageId === undefined
+            ? {}
+            : { consumedClientMessageId: clientMessageId }),
+        };
     }
     if (!interrupted) {
       if (!errorPresented) {
         void Promise.resolve()
-          .then(() => deps.callbacks(session.id, undefined).error(
-            notice, session.context.identity.workspaceId,
-          ))
+          .then(() =>
+            deps
+              .callbacks(session.id, undefined)
+              .error(notice, session.context.identity.workspaceId),
+          )
           .catch((publicationError: unknown) => {
             deps.logger.error(
               '[CodexChatAdapter] Failed to publish turn error.',
@@ -636,11 +699,12 @@ export async function* streamCodexChatTurn(
     } else if (session.stopRequested && !terminal && !session.closing) {
       await deps.close(session);
     }
-    const reported = interrupted ? failure : new CodexChatAdapterError(
-      failure.code,
-      failure.operation,
-      { cause: failure, webviewReported: true },
-    );
+    const reported = interrupted
+      ? failure
+      : new CodexChatAdapterError(failure.code, failure.operation, {
+          cause: failure,
+          webviewReported: true,
+        });
     // The notice and failed turn state are already in the stream. Let the
     // broadcaster finish before the RPC takes its settled reply path.
     if (!admitted && !interrupted && session.consumer === 'chat')
@@ -660,7 +724,7 @@ export async function* streamCodexChatTurn(
       projection &&
       drainUsage &&
       !session.closing &&
-      !session.abort.signal.aborted
+      !session.abort.signal.aborted,
     );
     // Every other admitted exit stores its wall time here, before the turn
     // settles (a no-op when the catch path or a stats publish stored it).
@@ -775,13 +839,16 @@ export async function persistTurnDuration(
 ): Promise<boolean> {
   const write = Promise.resolve()
     .then(() => deps.persistDuration(id, duration))
-    .then(() => true, (error: unknown) => {
-      deps.logger.warn(
-        '[CodexChatAdapter] Native turn time persistence failed.',
-        { error: error instanceof Error ? error.message : String(error) },
-      );
-      return false;
-    });
+    .then(
+      () => true,
+      (error: unknown) => {
+        deps.logger.warn(
+          '[CodexChatAdapter] Native turn time persistence failed.',
+          { error: error instanceof Error ? error.message : String(error) },
+        );
+        return false;
+      },
+    );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const bound = new Promise<'timeout'>((resolve) => {
     timer = setTimeout(() => resolve('timeout'), TURN_DURATION_PERSIST_WAIT_MS);
@@ -827,7 +894,8 @@ async function drainInterruptedTurn(
   events: AsyncIterator<CodexRuntimeEvent>,
   projection: CodexChatEvents,
   deps: CodexChatTurnDependencies,
-  settleTurn: () => ReturnType<SessionTurnStateRegistry['settleTurn']> | undefined,
+  settleTurn: () =>
+    ReturnType<SessionTurnStateRegistry['settleTurn']> | undefined,
   publishStats: (result: CodexChatResult) => Promise<void>,
   observeUsage: (event: CodexRuntimeEvent) => void,
 ): Promise<void> {
@@ -852,7 +920,8 @@ async function drainInterruptedTurn(
         if (
           next.value.type === 'terminal' &&
           next.value.contextId === session.context.identity.contextId &&
-          next.value.processGeneration === session.context.identity.processGeneration &&
+          next.value.processGeneration ===
+            session.context.identity.processGeneration &&
           next.value.threadId === session.id &&
           next.value.turnId === session.turnId
         ) {

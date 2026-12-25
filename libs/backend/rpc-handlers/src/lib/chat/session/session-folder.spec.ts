@@ -43,7 +43,12 @@ function platformInfo() {
   } as never;
 }
 function resolve(
-  metadata: { workspaceId: string; workingDirectory?: string } | null,
+  metadata: {
+    workspaceId: string;
+    workingDirectory?: string;
+    providerSessionExecution?: { providerSession: { profile: string } };
+    providerSessionThread?: { piCwd?: unknown } | null;
+  } | null,
   folders = [project],
 ) {
   return resolveSessionFolder({
@@ -56,6 +61,40 @@ function resolve(
 }
 
 describe('resolveSessionFolder', () => {
+  const record = (profile = 'pi') => ({
+    workspaceId: project,
+    workingDirectory: outside,
+    providerSessionExecution: { providerSession: { profile } },
+  });
+
+  it('selects the Pi thread directory or legacy workspace despite a stale generic cwd', async () => {
+    await expect(
+      resolve({ ...record(), providerSessionThread: { piCwd: child } }),
+    ).resolves.toBe(child);
+    await expect(resolve(record())).resolves.toBe(project);
+    await expect(
+      resolve({ ...record('copilot'), workingDirectory: child }),
+    ).resolves.toBe(child);
+  });
+  it('refuses a Pi thread saved as null instead of the workspace', async () => {
+    await expect(
+      resolve({ ...record(), providerSessionThread: null }),
+    ).rejects.toMatchObject({ errorCode: 'SESSION_FOLDER_UNAVAILABLE' });
+  });
+  it.each([null, '../child', 42])(
+    'refuses a damaged Pi cwd (%p)',
+    async (piCwd) => {
+      await expect(
+        resolve({ ...record(), providerSessionThread: { piCwd } }),
+      ).rejects.toMatchObject({ errorCode: 'SESSION_FOLDER_UNAVAILABLE' });
+    },
+  );
+  it('refuses a removed Pi worktree even with an available workspace', async () => {
+    await rm(child, { recursive: true });
+    await expect(
+      resolve({ ...record(), providerSessionThread: { piCwd: child } }),
+    ).rejects.toMatchObject({ errorCode: 'SESSION_FOLDER_UNAVAILABLE' });
+  });
   it('uses the saved child cwd', async () => {
     await expect(
       resolve({ workspaceId: project, workingDirectory: child }),
@@ -85,14 +124,22 @@ describe('resolveSessionFolder', () => {
   });
   it('rejects symlink escape from a registered folder', async () => {
     const link = join(project, 'escape');
-    await symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+    await symlink(
+      outside,
+      link,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
     await expect(
       resolve({ workspaceId: project, workingDirectory: link }),
     ).rejects.toMatchObject({ errorCode: 'SESSION_FOLDER_UNAVAILABLE' });
   });
   it('resolves physical aliases for identity checks', async () => {
     const alias = join(project, 'alias');
-    await symlink(child, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    await symlink(
+      child,
+      alias,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
     await expect(
       validateSessionPolicyRoot(alias, provider(), platformInfo()),
     ).resolves.toBe(child);
@@ -103,8 +150,13 @@ describe('resolveSessionFolder', () => {
       isDirectory: () => true,
       mode: 0o40666,
     } as never;
-    const stat = jest.spyOn(fs, 'stat').mockImplementation((target, options) =>
-      String(target) === child ? Promise.resolve(windowsStat) : realStat(target, options));
+    const stat = jest
+      .spyOn(fs, 'stat')
+      .mockImplementation((target, options) =>
+        String(target) === child
+          ? Promise.resolve(windowsStat)
+          : realStat(target, options),
+      );
     try {
       await expect(
         validateSessionPolicyRoot(child, provider(), platformInfo()),
@@ -123,15 +175,20 @@ describe('resolveSessionFolder', () => {
   });
   it('rejects a physically unreadable directory despite an authorized parent', async () => {
     // Windows chmod does not deny reads; inject the access error the policy handles.
-    const fsModule = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const fsModule =
+      jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
     const realAccess = fsModule.access;
-    const access = process.platform === 'win32'
-      ? jest.spyOn(fsModule, 'access').mockImplementation((target, mode) =>
-          // Only the saved child is unreadable; parent and unrelated checks use the OS.
-          String(target) === child
-            ? Promise.reject(Object.assign(new Error('access denied'), { code: 'EACCES' }))
-            : realAccess(target, mode))
-      : null;
+    const access =
+      process.platform === 'win32'
+        ? jest.spyOn(fsModule, 'access').mockImplementation((target, mode) =>
+            // Only the saved child is unreadable; parent and unrelated checks use the OS.
+            String(target) === child
+              ? Promise.reject(
+                  Object.assign(new Error('access denied'), { code: 'EACCES' }),
+                )
+              : realAccess(target, mode),
+          )
+        : null;
     if (!access) await chmod(child, 0o000);
     try {
       await expect(
@@ -144,7 +201,11 @@ describe('resolveSessionFolder', () => {
   });
   it('rejects a dangling symlink filesystem error', async () => {
     const broken = join(project, 'broken');
-    await symlink(join(base, 'missing'), broken, process.platform === 'win32' ? 'junction' : 'dir');
+    await symlink(
+      join(base, 'missing'),
+      broken,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
     await expect(
       resolve({ workspaceId: project, workingDirectory: broken }),
     ).rejects.toMatchObject({ errorCode: 'SESSION_FOLDER_UNAVAILABLE' });

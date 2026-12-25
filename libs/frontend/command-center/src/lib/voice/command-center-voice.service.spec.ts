@@ -146,6 +146,35 @@ describe('CommandCenterVoiceService', () => {
     return { ...h, service, port, page, tabId, reply, expectStopped };
   }
 
+  it.each([
+    ['bash', { chatMode: 'agent', command: 'echo approved' }],
+    ['ptah_browser_click', { origin: 'https://example.com' }],
+  ])(
+    'refuses voice Approve for %s while still accepting Deny',
+    async (toolName, toolInput) => {
+      const { h, service, tabId } = await prepare();
+      h.chat.permissionRequests.set([
+        {
+          id: 'approval',
+          tabId,
+          toolName,
+          toolInput,
+          description: 'Review on full card',
+          timestamp: 1,
+          timeoutAt: 0,
+        },
+      ]);
+      TestBed.tick();
+      expect(await service.submitDraft('Approve', 'voice')).toBe('refused');
+      expect(h.chat.handlePermissionResponse).not.toHaveBeenCalled();
+      expect(service.answerPermission('approval', 'Deny')).toBe(true);
+      expect(h.chat.handlePermissionResponse).toHaveBeenCalledWith({
+        id: 'approval',
+        decision: 'deny',
+      });
+    },
+  );
+
   it('preserves playback and the marked session across page destruction and re-entry', async () => {
     const { fixture, page, service, port, tabId, reply } = await start();
     const exit = jest.spyOn(service.voice, 'exit');

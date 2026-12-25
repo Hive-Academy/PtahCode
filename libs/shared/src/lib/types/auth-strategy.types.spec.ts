@@ -182,6 +182,7 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
     'z-ai': 'api-key', // authType undefined (defaults to key)
     sakana: 'api-key', // apiKey + requiresProxy true → proxy started inside ApiKeyStrategy
     requesty: 'api-key', // apiKey + requiresProxy FALSE → native Messages passthrough (TASK_2026_236)
+    'unsloth-studio': 'api-key', // local server that needs a key; native Messages
     // OpenCode Zen / Go — apiKey + requiresProxy true, the Sakana route. The
     // proxy is NOT here to translate a single protocol: each subscription
     // serves its models over Anthropic Messages, OpenAI chat completions AND
@@ -215,7 +216,13 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
       REGISTRY.filter((p) => isProviderSessionProviderId(p.id)).map(
         (p) => p.id,
       ),
-    ).toEqual(['antigravity-cli', 'gemini-api', 'copilot-cli', 'kimi-cli']);
+    ).toEqual([
+      'antigravity-cli',
+      'gemini-api',
+      'copilot-cli',
+      'kimi-cli',
+      'ptah-pi',
+    ]);
   });
 
   it('covers every Claude-SDK provider in the registry (no unrouted entries)', () => {
@@ -240,7 +247,7 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
     expect(nativeAuthProviders).toEqual(['claude-cli']);
   });
 
-  it('the API-key provider set is exactly {openrouter, z-ai, sakana, requesty, opencode-zen, opencode-go} — regression guard for acceptance criterion 2', () => {
+  it('the API-key provider set is exactly {openrouter, z-ai, sakana, requesty, unsloth-studio, opencode-zen, opencode-go} — regression guard for acceptance criterion 2', () => {
     const apiKeyRouted = SDK_REGISTRY.filter(
       (p) => resolveStrategy('thirdParty', p) === 'api-key',
     )
@@ -252,6 +259,7 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
       'openrouter',
       'requesty',
       'sakana',
+      'unsloth-studio',
       'z-ai',
     ]);
   });

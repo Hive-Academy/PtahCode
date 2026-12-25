@@ -8,9 +8,7 @@ import type {
 import type { ProviderSessionProfileId } from './provider-session-profile.types';
 
 export type SessionRuntimeKind =
-  | 'claude-sdk'
-  | 'codex-app-server'
-  | 'provider-session';
+  'claude-sdk' | 'codex-app-server' | 'provider-session';
 
 interface SessionRuntimeIdentityBase {
   readonly version: 1;
@@ -46,12 +44,15 @@ export type SessionRuntimeIdentity = SessionRuntimeIdentityBase &
       }
   );
 
+export function hasConsistentPiSessionPair(
+  providerId: string,
+  profile?: ProviderSessionProfileId,
+): boolean {
+  return (providerId === 'ptah-pi') === (profile === 'pi');
+}
+
 export type SessionRuntimeIdentityMismatchField =
-  | 'providerId'
-  | 'workspaceId'
-  | 'runtime'
-  | 'profile'
-  | 'normalizedHome';
+  'providerId' | 'workspaceId' | 'runtime' | 'profile' | 'normalizedHome';
 
 /** Compare resume bindings in stable priority order, not their session IDs. */
 export function sessionRuntimeIdentityMismatch(
@@ -141,7 +142,10 @@ export interface AppliedSettings {
 export interface SessionRuntimeControlOptions {
   readonly applyTo?: 'global' | 'app' | 'workspace';
   /** Preserve the configured level when autopilot is disabled (live level is ask). */
-  readonly autopilot?: { readonly enabled: boolean; readonly permissionLevel: PermissionLevel };
+  readonly autopilot?: {
+    readonly enabled: boolean;
+    readonly permissionLevel: PermissionLevel;
+  };
   /** Why a permission level changes; `user` when absent. */
   readonly source?: PermissionChangeSource;
 }
@@ -152,7 +156,11 @@ export interface SessionRuntimeControls {
     level: PermissionLevel,
     options?: SessionRuntimeControlOptions,
   ): Promise<AppliedSettings>;
-  setModel(sessionId: SessionId, model: string, options?: SessionRuntimeControlOptions): Promise<AppliedSettings>;
+  setModel(
+    sessionId: SessionId,
+    model: string,
+    options?: SessionRuntimeControlOptions,
+  ): Promise<AppliedSettings>;
   setEffort(
     sessionId: SessionId,
     effort: EffortLevel | undefined,

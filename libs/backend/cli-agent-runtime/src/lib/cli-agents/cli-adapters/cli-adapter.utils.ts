@@ -419,6 +419,16 @@ export const CLI_NO_COLOR_ENV: Record<string, string> = {
 };
 
 /**
+ * Keep the Pi CLI from contacting pi.dev for version checks and model
+ * catalogs. It sits in the shared base so that every Pi launch gets it: lanes,
+ * version probes, model lists and sign-in checks. Only Pi reads these names.
+ */
+const PI_OFFLINE_ENV: Record<string, string> = {
+  PI_OFFLINE: '1',
+  PI_SKIP_VERSION_CHECK: '1',
+};
+
+/**
  * The lane base carries no provider resolution of its own.
  *
  * A lane's resolved values arrive through the channel that is applied **over**
@@ -477,9 +487,12 @@ export function cliLaneBaseEnv(
   seed: AmbientEnvSeed = sharedAmbientEnvSeed(),
 ): Record<string, string> {
   const base = composeChildEnv(hostEnv, seed, LANE_BASE_NO_RESOLUTION);
-  // `CLI_NO_COLOR_ENV` holds only strings, so the result is still positive —
+  // Both constants hold only strings, so the result is still positive —
   // the one place that is true by inspection rather than by the signature.
-  return applyLaneEnvOver(base, CLI_NO_COLOR_ENV) as Record<string, string>;
+  return applyLaneEnvOver(base, {
+    ...CLI_NO_COLOR_ENV,
+    ...PI_OFFLINE_ENV,
+  }) as Record<string, string>;
 }
 
 /**

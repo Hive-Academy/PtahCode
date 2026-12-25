@@ -51,6 +51,8 @@ function makeLogger(): Logger {
 }
 
 interface Harness {
+  registry: SessionRegistry;
+  nativeQuery: jest.Mock;
   executor: SessionQueryExecutor;
   wrappedPrompt: AsyncIterable<SDKUserMessage>;
   streamInput: jest.Mock;
@@ -95,8 +97,9 @@ function makeHarness(streamInputResult: () => Promise<void>): Harness {
     cleanupPendingPermissions: cleanupSpy,
   } as unknown as ISdkPermissionHandler;
 
+  const nativeQuery = jest.fn();
   const moduleLoader = {
-    getQueryFunction: jest.fn().mockResolvedValue(jest.fn()),
+    getQueryFunction: jest.fn().mockResolvedValue(nativeQuery),
   } as unknown as SdkModuleLoader;
 
   let wrappedPrompt: AsyncIterable<SDKUserMessage> | undefined;
@@ -112,7 +115,8 @@ function makeHarness(streamInputResult: () => Promise<void>): Harness {
           // receives it.
           controller = input.abortController;
           wrappedPrompt = {
-            [Symbol.asyncIterator]: () => input.userMessageStream[Symbol.asyncIterator](),
+            [Symbol.asyncIterator]: () =>
+              input.userMessageStream[Symbol.asyncIterator](),
           };
           return {
             options: { model: 'test-model', cwd: '/tmp/test' },
@@ -152,8 +156,11 @@ function makeHarness(streamInputResult: () => Promise<void>): Harness {
 
   return {
     executor,
+    registry,
+    nativeQuery,
     get wrappedPrompt() {
-      if (!wrappedPrompt) throw new Error('Expected the builder to wrap the input stream');
+      if (!wrappedPrompt)
+        throw new Error('Expected the builder to wrap the input stream');
       return wrappedPrompt;
     },
     streamInput,
@@ -296,6 +303,30 @@ describe('SessionQueryExecutor — a dead input channel ends the session (TASK_2
  * stream IS the query prompt — so there is no rejection to handle there.
  */
 describe('SessionQueryExecutor — the initial path has no separate input channel', () => {
+  it.each(['model', 'permission', 'revocation'])(
+    'refuses %s drift at query dispatch',
+    async (field) => {
+      const h = makeHarness(async () => undefined);
+      let current = true;
+      h.invokeWithLoadedQuery.mockImplementation((query: () => unknown) => {
+        current = false;
+        return { sdkQuery: query() };
+      });
+      await expect(
+        h.executor.executeQuery({
+          sessionId: 'tab-initial' as ExecuteQueryConfig['sessionId'],
+          initialPrompt: { content: 'turn', files: [], images: [] },
+          checkBeforeDispatch: () => {
+            if (!current) throw new Error(field);
+          },
+        }),
+      ).rejects.toThrow(field);
+      expect(h.nativeQuery).not.toHaveBeenCalled();
+      expect(h.registry.find('tab-initial')).toBeFalsy();
+      expect(h.streamInput).not.toHaveBeenCalled();
+    },
+  );
+
   it('passes the builder prompt directly to the new query', async () => {
     const harness = makeHarness(() => Promise.reject(new Error('unused')));
     const { executor, streamInput, invokeWithLoadedQuery } = harness;

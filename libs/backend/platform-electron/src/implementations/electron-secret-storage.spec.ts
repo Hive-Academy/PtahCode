@@ -69,9 +69,36 @@ afterEach(async () => {
     const dir = tmpDirs.pop();
     if (!dir) continue;
     await fs.rm(dir, { recursive: true, force: true }).catch(() => {
-      /* swallow */
+      // degradation-audit: cleanup — a temporary test directory may already have been removed.
     });
   }
+});
+
+it('reopens the same encrypted revision and changes it on replacement without decrypting', async () => {
+  const dir = await makeTempDir();
+  const api = createEncryptingSafeStorage();
+  const decrypt = jest.spyOn(api, 'decryptString');
+  const store = new ElectronSecretStorage(dir, api);
+  await store.store('slot', 'fixture-one');
+  const revision = store.getValueRevision('slot');
+  expect(revision).toMatch(/^[0-9a-f]{64}$/);
+  const reopened = new ElectronSecretStorage(dir, api);
+  expect(reopened.getValueRevision('slot')).toBe(revision);
+  await reopened.store('slot', 'fixture-two');
+  expect(reopened.getValueRevision('slot')).not.toBe(revision);
+  const plain = new ElectronSecretStorage(dir, createPlainSafeStorage());
+  await plain.store('slot', 'fixture-three');
+  const plainRevision = plain.getValueRevision('slot');
+  expect(plainRevision).toMatch(/^[0-9a-f]{64}$/);
+  const plainReopened = new ElectronSecretStorage(
+    dir,
+    createPlainSafeStorage(),
+  );
+  expect(plainReopened.getValueRevision('slot')).toBe(plainRevision);
+  expect(plainReopened.getValueProtection('slot')).toBe('plaintext');
+  await plainReopened.store('slot', 'fixture-four');
+  expect(plainReopened.getValueRevision('slot')).not.toBe(plainRevision);
+  expect(decrypt).not.toHaveBeenCalled();
 });
 
 runSecretStorageContract(

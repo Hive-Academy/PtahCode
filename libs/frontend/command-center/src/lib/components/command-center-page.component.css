@@ -14,15 +14,16 @@
 .rail-tabs { display: flex; flex: none; align-items: center; block-size: 2.5rem; padding-inline: 12px; overflow: hidden; border-bottom: 1px solid oklch(var(--bc) / 0.15); }
 .rail-tabs > ptah-command-rail-tabs { flex: 1 1 auto; min-width: 0; }
 .rail-scroll { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
-/* Live: the bound view's own scroller fills the region and is its only scroller. The 8rem floor plus the 45% notices fit the smallest rail. */
+/* Live: the bound view's own scroller fills the region and is its only scroller. */
 .rail-scroll.live { overflow: hidden; }
 .rail-scroll:not(.live) > * { flex-shrink: 0; }
-/* Notices (write failure, pending input): bounded, own scroller, never in the fixed header. */
-.rail-notices { display: flex; flex: 0 0 auto; flex-direction: column; gap: 8px; max-block-size: 45%; overflow-y: auto; overscroll-behavior: contain; }
+/* Notices (write failure, pending input): may use free rail height, own scroller only if needed, never in the fixed header. */
+.rail-notices { display: flex; flex: 0 1 auto; flex-direction: column; gap: 8px; min-height: 0; max-block-size: 100%; overflow-y: auto; overscroll-behavior: contain; }
 .rail-notices.has-notice { margin-block-end: 8px; }
 /* Panel content contract (DQ-02/B3): 12px gutters from .rail-scroll, optional ptah-section-header, content, ptah-state-panel when empty. */
 .rail-panel { display: flex; flex-direction: column; gap: 16px; animation: rail-panel-in 120ms ease-out; }
-.rail-scroll.live > .live-panel { flex: 1 1 auto; min-block-size: 8rem; }
+.rail-scroll.live > .live-panel { flex: 1 1 0%; min-block-size: 8rem; }
+.rail-scroll.live > .rail-notices.has-notice ~ .live-panel { min-block-size: 0; }
 .rail-panel > ptah-command-live-panel, .rail-panel > ptah-command-rail-display { flex: 1 1 auto; min-height: 0; }
 .stats-group { display: flex; flex-direction: column; gap: 8px; }
 .rail-panel[hidden] { display: none; }
@@ -38,5 +39,7 @@
 .pending-cue { display: none; }
 @container (min-width: 1100px) { .stats-band { height: 72px; flex-direction: row; align-items: center; justify-content: space-between; } .stage-caption { flex: 0 0 auto; } .stage-stats { flex: 1 1 auto; max-width: 620px; } }
 @container (max-width: 1000px) { .layout { grid-template-columns: minmax(0, 1fr) min(var(--rail-width, 300px), 75%); grid-template-rows: minmax(570px, 1fr) auto; } .stage { min-height: 570px; } }
-@container (max-width: 720px) { .layout { display: flex; flex: none; flex-direction: column; } .rail-resize-handle { display: none; } .stage-column, .dock, .rail { flex: none; width: 100%; } .stage { min-height: 500px; } .rail { overflow: visible; } .rail-scroll { flex: none; max-block-size: 32rem; } .rail-scroll.live { block-size: 28rem; } .pending-cue { display: block; } }
+@container (max-width: 720px) { .layout { display: flex; flex: none; flex-direction: column; } .rail-resize-handle { display: none; } .stage-column, .dock, .rail { flex: none; width: 100%; } .stage { min-height: 500px; } .rail { overflow: visible; } .rail-scroll { flex: none; max-block-size: 32rem; } .rail-scroll.live { block-size: 28rem; } .rail-scroll:not(.live) > .rail-notices { max-block-size: 28rem; } .pending-cue { display: block; } }
 @container (max-width: 480px) { .layout { grid-template-rows: minmax(500px, 1fr) auto; } .stage { min-height: 500px; } .stats-band { height: 154px; } }
+@media (max-height: 720px) { .layout { padding-block: 8px; } .rail-scroll { padding: 8px 12px; } }
+@media (max-height: 650px) { .rail-header { block-size: 5rem; } .rail-tabs { block-size: 2rem; } }

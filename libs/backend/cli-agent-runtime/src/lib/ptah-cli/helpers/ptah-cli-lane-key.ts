@@ -19,14 +19,15 @@ import { PTAH_CLI_KEY_PREFIX } from './ptah-cli-registry.utils';
  *   the account that is metered is the account that pays. With a custom Ollama
  *   Cloud URL the main key stays out of the run, as in the main chat: the lane
  *   follows that URL with the placeholder, so nothing goes to ollama.com. The
- *   listings pass no URL, because discovery applies its own rule.
+ *   run passes `ownKeyOnly` for that, and for a launch approved on a Pi card.
+ *   The listings do not, because discovery applies its own rule.
  *
  * The key is returned only, never logged.
  */
 export async function readPtahCliLaneKey(
   secrets: Pick<IAuthSecretsService, 'getCredential' | 'getProviderKey'>,
   lane: Pick<PtahCliConfig, 'id' | 'providerId' | 'credentialSource'>,
-  cloudUrlOverride?: string,
+  options: { readonly ownKeyOnly?: boolean } = {},
 ): Promise<string | null> {
   if (
     parsePtahCliCredentialSource(lane.providerId, lane.credentialSource) ===
@@ -39,7 +40,7 @@ export async function readPtahCliLaneKey(
   );
   if (lane.providerId !== 'ollama-cloud') return own;
   if (own !== null && own.trim() !== OLLAMA_AUTH_TOKEN_PLACEHOLDER) return own;
-  if (cloudUrlOverride) return null;
+  if (options.ownKeyOnly) return null;
   const shared = realKey(await secrets.getProviderKey('ollama-cloud'));
   return shared?.trim() === OLLAMA_AUTH_TOKEN_PLACEHOLDER ? null : shared;
 }

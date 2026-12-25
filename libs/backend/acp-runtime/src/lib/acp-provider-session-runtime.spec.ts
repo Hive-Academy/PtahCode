@@ -16,7 +16,7 @@ import type {
   ProviderMcpAttachment,
   ProviderSession,
   ProviderSessionEvent,
-  ProviderSessionOpenRequest,
+  AcpProviderSessionOpenRequest,
 } from '@ptah-extension/provider-session-contracts';
 import type { IProcessSpawner } from '@ptah-extension/platform-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
@@ -112,7 +112,7 @@ interface Harness {
   readonly agent: FakeAcpAgent;
   readonly transport: FakeAcpTransport;
   open(
-    overrides?: Partial<ProviderSessionOpenRequest>,
+    overrides?: Partial<AcpProviderSessionOpenRequest>,
     signal?: AbortSignal,
   ): Promise<ProviderSession>;
 }
@@ -402,24 +402,33 @@ describe('createAcpProviderSessionRuntime: prompt content', () => {
       const watcher = new AbortController();
       const events = session.events(watcher.signal)[Symbol.asyncIterator]();
       await agent.sessionUpdate(SESSION_ID, {
-        sessionUpdate: 'usage_update', used: 100, size: 1000,
+        sessionUpdate: 'usage_update',
+        used: 100,
+        size: 1000,
         cost: { amount: 0.01, currency: 'USD' },
         _meta: { usage: { model: 'billed-model', costUsd: 0.01 } },
       });
       await events.next();
       await agent.sessionUpdate(SESSION_ID, {
-        sessionUpdate: 'usage_update', used: 150, size: 1000,
+        sessionUpdate: 'usage_update',
+        used: 150,
+        size: 1000,
         _meta: { usage: { cacheReadTokens: 5, costUsd: 'malformed' } },
       });
       await events.next();
       watcher.abort();
 
-      const nextTurn = await untilTerminal(session, () => session.prompt({ text: 'Second' }));
+      const nextTurn = await untilTerminal(session, () =>
+        session.prompt({ text: 'Second' }),
+      );
       expect(nextTurn[0]).toMatchObject({
         type: 'sessionUsage',
         usage: {
-          contextTokens: 150, contextWindow: 1000,
-          model: 'billed-model', costUsd: 0.01, cacheReadTokens: 5,
+          contextTokens: 150,
+          contextWindow: 1000,
+          model: 'billed-model',
+          costUsd: 0.01,
+          cacheReadTokens: 5,
           cost: { amount: 0.01, currency: 'USD' },
         },
       });
@@ -574,38 +583,84 @@ describe('createAcpProviderSessionRuntime: prompt content', () => {
     const cwd = join(home, 'worktree');
     const sessionId = 'session_22304f4f-5533-4a17-84ed-a9e9cd940a09';
     const model = 'kimi-code/kimi-for-coding';
-    const wire = join(home, 'sessions', 'wd_worktree_0123456789ab', sessionId, 'agents', 'main', 'wire.jsonl');
+    const wire = join(
+      home,
+      'sessions',
+      'wd_worktree_0123456789ab',
+      sessionId,
+      'agents',
+      'main',
+      'wire.jsonl',
+    );
     const records = [
       { type: 'metadata', protocol_version: '1.5', created_at: 1000 },
-      { type: 'turn.prompt', agentId: 'main', promptId: 'msg_1', turnId: 0, time: 1001 },
-      { type: 'usage.record', agentId: 'main', model, usageScope: 'turn', time: 1002,
-        usage: { inputOther: 1464, output: 34, inputCacheRead: 32512, inputCacheCreation: 0 } },
-      { type: 'turn.ended', agentId: 'main', turnId: 0, reason: 'completed', time: 1003 },
-      { type: 'prompt.completed', agentId: 'main', promptId: 'msg_1', reason: 'completed',
-        finishedAt: '2026-12-05T18:25:42.773Z', time: 1004 },
+      {
+        type: 'turn.prompt',
+        agentId: 'main',
+        promptId: 'msg_1',
+        turnId: 0,
+        time: 1001,
+      },
+      {
+        type: 'usage.record',
+        agentId: 'main',
+        model,
+        usageScope: 'turn',
+        time: 1002,
+        usage: {
+          inputOther: 1464,
+          output: 34,
+          inputCacheRead: 32512,
+          inputCacheCreation: 0,
+        },
+      },
+      {
+        type: 'turn.ended',
+        agentId: 'main',
+        turnId: 0,
+        reason: 'completed',
+        time: 1003,
+      },
+      {
+        type: 'prompt.completed',
+        agentId: 'main',
+        promptId: 'msg_1',
+        reason: 'completed',
+        finishedAt: '2026-12-05T18:25:42.773Z',
+        time: 1004,
+      },
     ];
     let flushed: Promise<void> | undefined;
     try {
       mkdirSync(join(home, 'sessions'), { recursive: true });
-      const { open } = harness({ sessionId }, (fake) => {
-        fake.handle('session/prompt', () => {
-          flushed = new Promise<void>((resolve) => {
-            setTimeout(() => {
-              mkdirSync(dirname(wire), { recursive: true });
-              writeFileSync(wire, records.map((row) => JSON.stringify(row)).join('\n') + '\n');
-              resolve();
-            }, 150);
+      const { open } = harness(
+        { sessionId },
+        (fake) => {
+          fake.handle('session/prompt', () => {
+            flushed = new Promise<void>((resolve) => {
+              setTimeout(() => {
+                mkdirSync(dirname(wire), { recursive: true });
+                writeFileSync(
+                  wire,
+                  records.map((row) => JSON.stringify(row)).join('\n') + '\n',
+                );
+                resolve();
+              }, 150);
+            });
+            return { result: { stopReason: 'end_turn' } };
           });
-          return { result: { stopReason: 'end_turn' } };
-        });
-      }, [kimiAcpProfile]);
+        },
+        [kimiAcpProfile],
+      );
       const session = await open({
         profile: 'kimi',
         binaryPath: 'kimi',
         policy: { permission: 'ask', cwd },
         baseEnv: { PATH: '/bin', KIMI_CODE_HOME: home },
       });
-      const events = await untilTerminal(session, () => session.prompt({ text: 'Reply with OK' }));
+      const events = await untilTerminal(session, () =>
+        session.prompt({ text: 'Reply with OK' }),
+      );
       await flushed;
       const usage = {
         model,
@@ -617,7 +672,11 @@ describe('createAcpProviderSessionRuntime: prompt content', () => {
       expect(events.filter((event) => event.type === 'usage')).toEqual([
         expect.objectContaining({ usage }),
       ]);
-      expect(events.at(-1)).toMatchObject({ type: 'terminal', status: 'completed', usage });
+      expect(events.at(-1)).toMatchObject({
+        type: 'terminal',
+        status: 'completed',
+        usage,
+      });
       await session.close();
     } finally {
       rmSync(home, { recursive: true, force: true });
@@ -1507,24 +1566,38 @@ describe('createAcpProviderSessionRuntime: yolo auto-approval and getPermission'
 
 describe('Copilot ACP provider sessions', () => {
   it('directs signed-out users to terminal login', async () => {
-    const { open, transport } = harness({}, (fake) => {
-      fake.handle('session/new', () => ({
-        error: { code: -32000, message: 'Authentication required' },
-      }));
-    }, [copilotAcpProfile]);
+    const { open, transport } = harness(
+      {},
+      (fake) => {
+        fake.handle('session/new', () => ({
+          error: { code: -32000, message: 'Authentication required' },
+        }));
+      },
+      [copilotAcpProfile],
+    );
     await expect(open({ profile: 'copilot' })).rejects.toMatchObject({
       code: 'auth-required',
-      message: expect.stringContaining('Launch `copilot` in a terminal and run `/login`.'),
+      message: expect.stringContaining(
+        'Launch `copilot` in a terminal and run `/login`.',
+      ),
     });
     await transport.exited;
   });
 
   it('only loads a prior Copilot session when the agent advertises load', async () => {
-    const { open, agent } = harness({ agentCapabilities: {} }, undefined, [copilotAcpProfile]);
-    await expect(open({
-      profile: 'copilot',
-      attach: { nativeSessionId: 'prior', method: 'load', onFailure: 'error' },
-    })).rejects.toMatchObject({ code: 'resume-failed' });
+    const { open, agent } = harness({ agentCapabilities: {} }, undefined, [
+      copilotAcpProfile,
+    ]);
+    await expect(
+      open({
+        profile: 'copilot',
+        attach: {
+          nativeSessionId: 'prior',
+          method: 'load',
+          onFailure: 'error',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'resume-failed' });
     expect(sent(agent, 'session/load')).toHaveLength(0);
   });
 
@@ -1541,7 +1614,9 @@ describe('Copilot ACP provider sessions', () => {
     try {
       expect(session.restoredContext).toBe(true);
       expect(sent(agent, 'session/load')).toEqual([
-        expect.objectContaining({ params: expect.objectContaining({ sessionId: 'prior' }) }),
+        expect.objectContaining({
+          params: expect.objectContaining({ sessionId: 'prior' }),
+        }),
       ]);
     } finally {
       await session.close();
@@ -1571,25 +1646,41 @@ describe('Copilot ACP provider sessions', () => {
     const sink: ProviderApprovalSink = {
       request: jest.fn(async () => 'decline' as const),
     };
-    const { open } = harness({}, (fake) => {
-      fake.handle('session/prompt', async (prompt, agent) => {
-        const response = await agent.request('session/request_permission', {
-          sessionId: prompt['sessionId'],
-          toolCall: { toolCallId: 'synthetic-tool', kind: 'execute', title: 'Run command' },
-          options: [{ optionId: 'reject', kind: 'reject_once', name: 'Reject' }],
+    const { open } = harness(
+      {},
+      (fake) => {
+        fake.handle('session/prompt', async (prompt, agent) => {
+          const response = await agent.request('session/request_permission', {
+            sessionId: prompt['sessionId'],
+            toolCall: {
+              toolCallId: 'synthetic-tool',
+              kind: 'execute',
+              title: 'Run command',
+            },
+            options: [
+              { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+            ],
+          });
+          expect(response.result).toEqual({
+            outcome: { outcome: 'selected', optionId: 'reject' },
+          });
+          return { result: { stopReason: 'cancelled' } };
         });
-        expect(response.result).toEqual({
-          outcome: { outcome: 'selected', optionId: 'reject' },
-        });
-        return { result: { stopReason: 'cancelled' } };
-      });
-    }, [copilotAcpProfile]);
+      },
+      [copilotAcpProfile],
+    );
     const session = await open({ profile: 'copilot', approvals: sink });
     try {
-      const events = await untilTerminal(session, () => session.prompt({ text: 'test' }));
+      const events = await untilTerminal(session, () =>
+        session.prompt({ text: 'test' }),
+      );
       expect(sink.request).toHaveBeenCalledTimes(1);
-      expect(events).toContainEqual(expect.objectContaining({ type: 'approvalRequested' }));
-      expect(events).toContainEqual(expect.objectContaining({ type: 'terminal' }));
+      expect(events).toContainEqual(
+        expect.objectContaining({ type: 'approvalRequested' }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({ type: 'terminal' }),
+      );
     } finally {
       await session.close();
     }

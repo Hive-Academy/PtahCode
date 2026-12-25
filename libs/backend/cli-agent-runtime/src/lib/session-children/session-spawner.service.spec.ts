@@ -8,6 +8,7 @@
  * root registrar.
  */
 import 'reflect-metadata';
+import { AgentSpawnEnvironment } from '../cli-agents/agent-spawn-environment.service';
 import { ampleFreeMemory } from '../__fixtures__/memory-probe';
 // One factory for every spec that imports this file. `realpath` stays an
 // identity so attach checks do not depend on a real worktree. `access` stays
@@ -70,6 +71,9 @@ import { join, resolve } from 'path';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
 import {
   SDK_TOKENS,
+  CodexChatAdapter,
+  SessionLifecycleManager,
+  SessionTurnStateRegistry,
   SessionToolDispositionRegistry,
   SdkAdapterEvents,
   SessionAdmissionRefusedError,
@@ -352,7 +356,11 @@ export function makeHarness(
       const phase = phases.get(id);
       const backgroundTasks = liveBackgroundTasks.get(id);
       if (!phase && !backgroundTasks) return undefined;
-      return { phase, revision: revisions.get(id), backgroundTasks: backgroundTasks ?? [] };
+      return {
+        phase,
+        revision: revisions.get(id),
+        backgroundTasks: backgroundTasks ?? [],
+      };
     }),
     onGeneratingChange: jest.fn((listener: () => void) => {
       generatingListeners.add(listener);
@@ -443,7 +451,12 @@ export function makeHarness(
         ? { globalStoragePath: options.globalStoragePath }
         : null,
       (options.metadataStore === undefined
-        ? { get: jest.fn().mockResolvedValue(null), setChildUserLevel: jest.fn().mockResolvedValue('written'), narrowChildLevel: jest.fn().mockResolvedValue('written'), setChildLimit: jest.fn().mockResolvedValue('written') }
+        ? {
+            get: jest.fn().mockResolvedValue(null),
+            setChildUserLevel: jest.fn().mockResolvedValue('written'),
+            narrowChildLevel: jest.fn().mockResolvedValue('written'),
+            setChildLimit: jest.fn().mockResolvedValue('written'),
+          }
         : options.metadataStore) as never,
     );
   const scope = containerWith(host);
@@ -1495,12 +1508,17 @@ describe('SessionSpawnerService.start — guards in order', () => {
       handoffPath: '/work/HANDOFF.md',
     } as never);
     expect(refused).toMatchObject({ ok: false, refusal: 'not-a-live-child' });
-    expect((refused as { detail: string }).detail).toMatch(/resumed after an app restart/);
+    expect((refused as { detail: string }).detail).toMatch(
+      /resumed after an app restart/,
+    );
     const unknown = await h.spawner.succeed({
       callerSessionId: '88888888-8888-4888-8888-888888888888',
       handoffPath: '/work/HANDOFF.md',
     } as never);
-    expect(unknown).toMatchObject({ ok: false, detail: 'caller is not a live child' });
+    expect(unknown).toMatchObject({
+      ok: false,
+      detail: 'caller is not a live child',
+    });
   });
   it('finds a resumed limited child by its SDK id and keeps depth 1 after a restart', () => {
     const h = makeHarness();
@@ -1982,6 +2000,684 @@ describe('SessionSpawnerService.start — guards in order', () => {
 });
 
 describe('SessionSpawnerService.start — success', () => {
+  it.each(['pump', 'codex'])(
+    'checks approved sends on the real %s path',
+    async (kind) => {
+      const h = makeHarness();
+      const { childSessionId } = await h.startChild();
+      const route = { target: kind, network: 'allow', permission: 'yolo' };
+      Object.assign(h.host, { piChildRoute: () => route });
+      const request = {
+        callerSessionId: PARENT,
+        childSessionId,
+        mode: 'if-idle' as const,
+        message: 'test',
+      };
+      const send = async () => {
+        const card = await h.spawner.previewPiChild(request);
+        return AgentSpawnEnvironment.withPiCall(
+          { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+          () => h.spawner.send(request),
+        );
+      };
+      const logger = createMockLogger() as unknown as Logger;
+      let change = false;
+      const prepare = async () => {
+        await Promise.resolve();
+        if (change) route.network = 'deny';
+      };
+      if (kind === 'pump') {
+        const manager = new SessionLifecycleManager(
+          logger,
+          {} as never,
+          {} as never,
+          {} as never,
+          {
+            createUserMessage: async ({ content }: { content: string }) => {
+              await prepare();
+              return {
+                type: 'user',
+                uuid: randomUUID(),
+                message: { role: 'user', content },
+              };
+            },
+          } as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+        );
+        try {
+          const record = manager['_registry'].register(
+            childSessionId,
+            {},
+            new AbortController(),
+          );
+          h.adapter.sendMessageToSession.mockImplementation(
+            (target, message, options) =>
+              manager.sendMessage(
+                target,
+                message,
+                undefined,
+                undefined,
+                options,
+              ),
+          );
+          change = true;
+          expect(await send()).toMatchObject({ delivered: false });
+          expect(record.messageQueue).toHaveLength(0);
+          change = false;
+          expect(await send()).toMatchObject({ delivered: true });
+          expect(record.messageQueue).toHaveLength(1);
+        } finally {
+          manager.dispose();
+          h.spawner.dispose();
+        }
+        return;
+      }
+
+      const identity = {
+        threadId: childSessionId,
+        contextId: 'context',
+        processGeneration: 1,
+        providerId: 'openai-codex',
+        normalizedHome: ROOT,
+        workspaceId: ROOT,
+        profileFingerprint: 'fixture',
+      };
+      const startTurn = jest.fn(async () => ({
+        threadId: childSessionId,
+        turnId: 'turn',
+        revision: 1,
+      }));
+      const context = {
+        identity,
+        startTurn,
+        close: jest.fn(),
+        steer: jest.fn(),
+        compact: jest.fn(),
+        interrupt: jest.fn(),
+        listModels: jest.fn(),
+        updateNextTurn: jest.fn(),
+        events: async function* () {
+          yield {
+            ...identity,
+            turnId: 'turn',
+            sequence: 1,
+            type: 'terminal',
+            status: 'completed',
+          };
+        },
+      };
+      const adapter = new CodexChatAdapter(
+        {
+          logger,
+          driver: { admit: async () => ({ release: jest.fn() }) },
+          checkOptions: jest.fn(),
+          approvals: { register: jest.fn(), unregister: jest.fn() },
+          resolveBilling: async () => {
+            await prepare();
+            return { billingMode: 'subscription' };
+          },
+          profile: async () => ({
+            profile: {
+              ...identity,
+              consumer: 'chat',
+              cwd: WORKTREE,
+              model: 'fixture',
+              permissionLevel: 'yolo',
+              attachments: [],
+              mcpServers: [],
+              instructionSources: [],
+            },
+          }),
+          createScope: () => ({ container: rootContainer, dispose: jest.fn() }),
+          resolveRuntime: () => ({ open: async () => context }),
+          metadata: { save: jest.fn(), completedTurn: jest.fn() },
+          callbacks: () => ({
+            result: jest.fn(),
+            live: jest.fn(),
+            content: jest.fn(),
+            error: jest.fn(),
+          }),
+          publish: async (_id: string, stream: AsyncIterable<unknown>) => {
+            for await (const event of stream) void event;
+          },
+        } as never,
+        new SessionTurnStateRegistry(),
+      );
+      try {
+        const first = await adapter.startChatSession({ tabId: childSessionId });
+        for await (const event of first) void event;
+        startTurn.mockClear();
+        h.adapter.sendMessageToSession.mockImplementation(
+          adapter.sendMessageToSession.bind(adapter),
+        );
+        change = true;
+        expect(await send()).toMatchObject({ delivered: false });
+        expect(startTurn).not.toHaveBeenCalled();
+        expect(adapter.resolveLiveSessionId(childSessionId)).toBe(
+          childSessionId,
+        );
+        change = false;
+        expect(await send()).toMatchObject({ delivered: true });
+        expect(startTurn).toHaveBeenCalledTimes(1);
+      } finally {
+        await adapter.dispose();
+        h.spawner.dispose();
+      }
+    },
+  );
+
+  it.each(['stop', 'close', 'send'] as const)(
+    'keeps Pi %s approval across updates and rejects a new child with the same ID',
+    async (action) => {
+      const h = makeHarness();
+      if (action === 'close') registerTabCloser(h);
+      Object.assign(h.host, {
+        piChildRoute: () => ({
+          target: 'copilot',
+          network: 'allow',
+          permission: 'yolo',
+        }),
+      });
+      try {
+        const { childSessionId } = await h.startChild();
+        const query = { callerSessionId: PARENT, childSessionId };
+        const send = { ...query, message: 'next', mode: 'if-idle' as const };
+        const preview = () =>
+          h.spawner.previewPiChild(
+            action === 'send' ? send : { ...query, action },
+          );
+        const execute = (card: Awaited<ReturnType<typeof preview>>) =>
+          AgentSpawnEnvironment.withPiCall(
+            { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+            async () =>
+              action === 'send'
+                ? h.spawner.send(send)
+                : h.spawner[action](query),
+          );
+        const stale = await preview();
+        const record = h.registry.get(childSessionId);
+        if (!record) throw new Error('Missing child');
+        h.registry.remove(childSessionId);
+        const slot = h.registry.reserveSlot(1);
+        if (!slot) throw new Error('Missing reservation');
+        h.registry.add(record, slot);
+        await expect(execute(stale)).rejects.toThrow(/changed/);
+        expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+        expect(h.adapter.sendMessageToSession).not.toHaveBeenCalled();
+
+        const card = await preview();
+        h.registry.update(childSessionId, { turnsSettled: 1 });
+        await expect(execute(card)).resolves.toMatchObject(
+          action === 'send' ? { delivered: true } : { ok: true },
+        );
+      } finally {
+        h.spawner.dispose();
+      }
+    },
+  );
+
+  it('keeps a pending Pi stop valid when the child goes live', async () => {
+    const h = makeHarness();
+    try {
+      const { childSessionId } = await h.startChild();
+      const record = h.registry.get(childSessionId);
+      if (!record) throw new Error('Missing child');
+      h.registry.returnToPending(record);
+      const query = { callerSessionId: PARENT, childSessionId };
+      const card = await h.spawner.previewPiChild({ ...query, action: 'stop' });
+      const slot = h.registry.reserveSlot(1);
+      if (!slot) throw new Error('Missing reservation');
+      h.registry.add(record, slot);
+      await expect(
+        AgentSpawnEnvironment.withPiCall(
+          { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+          () => h.spawner.stop(query),
+        ),
+      ).resolves.toMatchObject({ ok: true });
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it('refuses a Pi start before checkout if approval is revoked while waiting for the repository lease', async () => {
+    const h = makeHarness();
+    const route = {
+      target: 'copilot',
+      model: 'resolved',
+      network: 'allow',
+      permission: 'yolo',
+    };
+    const check = jest.fn();
+    let releaseLease!: () => void;
+    const leaseHeld = new Promise<void>((resolve) => {
+      releaseLease = resolve;
+    });
+    let ranCheckout = false;
+    const startApprovedChild = jest.fn();
+    Object.assign(h.host, {
+      piChildRoute: () => route,
+      prepareChild: async () => route,
+      startApprovedChild,
+    });
+    (h.provisioner.create as jest.Mock).mockImplementationOnce(
+      async (
+        root: string,
+        branch: string,
+        _base?: string,
+        _signal?: AbortSignal,
+        onLeaseAcquired?: () => void,
+        _childStartId?: string,
+        guard?: () => void,
+      ) => {
+        await leaseHeld;
+        onLeaseAcquired?.();
+        try {
+          guard?.();
+        } catch (error: unknown) {
+          return {
+            ok: false as const,
+            refusal: 'worktree-failed' as const,
+            detail: error instanceof Error ? error.message : String(error),
+          };
+        }
+        ranCheckout = true;
+        return {
+          ok: true as const,
+          worktree: {
+            root,
+            branch,
+            worktreePath: resolveWorktreePath(root, branch),
+            baseSha: SHA,
+          },
+        };
+      },
+    );
+    try {
+      const card = await h.spawner.previewPiChild(h.request());
+      const startPromise = AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: PARENT,
+          chatMode: 'yolo',
+          check,
+          card,
+        },
+        () => h.spawner.start(h.request()),
+      );
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      h.parentLevel.value = 'plan';
+      check.mockImplementation(() => {
+        throw new Error('Pi approval revoked on mode change');
+      });
+      releaseLease();
+      const result = await startPromise;
+      expect(result).toMatchObject({
+        ok: false,
+        refusal: 'worktree-failed',
+      });
+      expect(ranCheckout).toBe(false);
+      expect(startApprovedChild).not.toHaveBeenCalled();
+      expect(h.registry.pendingOf([PARENT])).toHaveLength(0);
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it('clears pause and tool disposition on an accepted Pi send to a paused child and restores them on refusal', async () => {
+    const h = makeHarness({ config: { 'agentSessions.maxSuccessions': 0 } });
+    const child = await h.startChild();
+    h.markRan(child.childSessionId);
+    const sdkSessionId = h.registry.get(child.childSessionId)?.sdkSessionId;
+    expect(sdkSessionId).toBeDefined();
+    await expect(
+      h.spawner.succeed({
+        callerSessionId: child.childSessionId,
+        handoffPath: `${child.worktreePath}/HANDOFF.md`,
+        prompt: 'Continue at the next milestone',
+      }),
+    ).resolves.toMatchObject({ refusal: 'max-successions-reached' });
+    await flush();
+    expect(h.spawner.status({ callerSessionId: PARENT })).toMatchObject({
+      children: [{ childSessionId: child.childSessionId, status: 'paused' }],
+    });
+    expect(h.dispositions.lookup({ tabId: child.childSessionId })?.phase).toBe(
+      'paused',
+    );
+    expect(h.dispositions.lookup({ sdkSessionId })?.phase).toBe('paused');
+
+    const route = {
+      target: 'copilot',
+      model: child.model,
+      network: 'allow',
+      permission: 'yolo',
+    };
+    Object.assign(h.host, {
+      piChildRoute: () => route,
+    });
+    const sendReq = {
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+      mode: 'if-idle' as const,
+      message: 'resume work',
+    };
+    const idEventsBefore = jest.fn();
+    const unregisterIdEvent = h.idResolved.register(idEventsBefore);
+    try {
+      const card = await h.spawner.previewPiChild(sendReq);
+      h.adapter.sendMessageToSession.mockClear();
+      // 1) Approval check fails before resuming: child stays paused and adapter is not called.
+      const revokedCheck = jest
+        .fn()
+        .mockImplementationOnce(() => undefined)
+        .mockImplementation(() => {
+          throw new Error('Pi approval revoked');
+        });
+      await expect(
+        AgentSpawnEnvironment.withPiCall(
+          { ownerId: PARENT, chatMode: 'yolo', card, check: revokedCheck },
+          () => h.spawner.send(sendReq),
+        ),
+      ).rejects.toThrow('Pi approval revoked');
+      expect(h.adapter.sendMessageToSession).not.toHaveBeenCalled();
+      expect(h.registry.get(child.childSessionId)?.paused).toBe(true);
+      expect(
+        h.dispositions.lookup({ tabId: child.childSessionId })?.phase,
+      ).toBe('paused');
+      expect(h.dispositions.lookup({ sdkSessionId })?.phase).toBe('paused');
+
+      // 2) Send refused at dispatch (e.g. busy child): pause, tool disposition, and timers are restored.
+      const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+      h.adapter.sendMessageToSession.mockRejectedValueOnce(
+        new Error('session is busy'),
+      );
+      const refused = await AgentSpawnEnvironment.withPiCall(
+        { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+        () => h.spawner.send(sendReq),
+      );
+      expect(refused).toMatchObject({ delivered: false });
+      // 2 timers cleared when resuming + 2 newly armed timers cleared when restoring the pause,
+      // and 1 read timeout of the stored child level.
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(5);
+      clearTimeoutSpy.mockRestore();
+      expect(h.spawner.status({ callerSessionId: PARENT })).toMatchObject({
+        children: [{ childSessionId: child.childSessionId, status: 'paused' }],
+      });
+      expect(
+        h.dispositions.lookup({ tabId: child.childSessionId })?.phase,
+      ).toBe('paused');
+      expect(h.dispositions.lookup({ sdkSessionId })?.phase).toBe('paused');
+
+      // 2b) Late checkBeforeDispatch failure inside sendMessageToSession also restores pause, tool disposition, and timers.
+      const checkForDrift = jest.fn();
+      const cardForDrift = await h.spawner.previewPiChild(sendReq);
+      h.adapter.sendMessageToSession.mockImplementationOnce(
+        async (_target, _msg, options) => {
+          checkForDrift.mockImplementation(() => {
+            throw new Error('Pi approval drifted before dispatch');
+          });
+          options.checkBeforeDispatch();
+        },
+      );
+      const drifted = await AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: PARENT,
+          chatMode: 'yolo',
+          card: cardForDrift,
+          check: checkForDrift,
+        },
+        () => h.spawner.send(sendReq),
+      );
+      expect(drifted).toMatchObject({ delivered: false });
+      expect(h.spawner.status({ callerSessionId: PARENT })).toMatchObject({
+        children: [{ childSessionId: child.childSessionId, status: 'paused' }],
+      });
+      expect(
+        h.dispositions.lookup({ tabId: child.childSessionId })?.phase,
+      ).toBe('paused');
+      expect(h.dispositions.lookup({ sdkSessionId })?.phase).toBe('paused');
+
+      // 3) Accepted send: clears pause and tool disposition without a new ID event.
+      h.adapter.sendMessageToSession.mockImplementationOnce(
+        async (_target, _msg, options) => {
+          options.checkBeforeDispatch();
+        },
+      );
+      const accepted = await AgentSpawnEnvironment.withPiCall(
+        { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+        () => h.spawner.send(sendReq),
+      );
+      expect(accepted).toEqual({
+        delivered: true,
+        effect: 'started-turn',
+      });
+      expect(h.registry.get(child.childSessionId)?.paused).toBeUndefined();
+      expect(h.spawner.status({ callerSessionId: PARENT })).toMatchObject({
+        children: [
+          {
+            childSessionId: child.childSessionId,
+            status: expect.not.stringMatching(/^paused$/),
+          },
+        ],
+      });
+      expect(
+        h.dispositions.lookup({ tabId: child.childSessionId }),
+      ).toBeUndefined();
+      expect(h.dispositions.lookup({ sdkSessionId })).toBeUndefined();
+      unregisterIdEvent();
+      expect(idEventsBefore).not.toHaveBeenCalled();
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it('rechecks an idle-only Pi child send at dispatch', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    let deliver: (() => void) | undefined;
+    const effect = jest.fn();
+    const route = { target: 'copilot', network: 'allow', permission: 'yolo' };
+    Object.assign(h.host, {
+      piChildRoute: () => route,
+    });
+    h.adapter.sendMessageToSession.mockImplementationOnce(
+      (_target, _message, options) => {
+        expect(options.admission).toBe('require-idle');
+        deliver = () => {
+          options.checkBeforeDispatch();
+          effect();
+        };
+      },
+    );
+    try {
+      const request = {
+        callerSessionId: PARENT,
+        childSessionId: child.childSessionId,
+        mode: 'if-idle' as const,
+        message: 'next',
+      };
+      const card = await h.spawner.previewPiChild(request);
+      for (const mode of ['queue', 'steer'] as const) {
+        await expect(
+          h.spawner.previewPiChild({ ...request, mode }),
+        ).rejects.toThrow('if-idle');
+        await expect(
+          AgentSpawnEnvironment.withPiCall(
+            { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+            () => h.spawner.send({ ...request, mode }),
+          ),
+        ).rejects.toThrow('if-idle');
+      }
+      await AgentSpawnEnvironment.withPiCall(
+        { ownerId: PARENT, chatMode: 'yolo', card, check: jest.fn() },
+        () => h.spawner.send(request),
+      );
+      route.network = 'deny';
+      expect(deliver).toBeDefined();
+      expect(() => deliver?.()).toThrow();
+      expect(effect).not.toHaveBeenCalled();
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it('rolls back checkout and releases the only slot on a late receipt failure', async () => {
+    const h = makeHarness({ config: { 'agentSessions.maxConcurrent': 1 } });
+    const store = await import('./session-child-start.store');
+    const original = store.piChildStartReceipt;
+    const reserve = jest.spyOn(h.registry, 'reserveSlot');
+    const release = jest.spyOn(h.registry, 'release');
+    const receipt = jest
+      .spyOn(store, 'piChildStartReceipt')
+      .mockImplementationOnce(original)
+      .mockImplementationOnce(() => {
+        throw new Error('invalid receipt');
+      });
+    Object.assign(h.host, {
+      piChildRoute: () => undefined,
+      prepareChild: async () => ({
+        target: 'claude-cli',
+        model: 'resolved',
+        network: 'allow',
+        permission: 'yolo',
+      }),
+      startApprovedChild: jest.fn(),
+    });
+    try {
+      const card = await h.spawner.previewPiChild(h.request());
+      const result = await AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: PARENT,
+          chatMode: 'yolo',
+          check: jest.fn(),
+          card,
+        },
+        () => h.spawner.start(h.request()),
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        detail: expect.stringContaining('receipt'),
+      });
+      expect(h.provisioner.rollback).toHaveBeenCalledTimes(1);
+      expect(reserve).toHaveBeenCalledTimes(1);
+      const reservation = reserve.mock.results[0].value;
+      expect(reservation).toBeTruthy();
+      expect(release).toHaveBeenCalledWith(reservation);
+      expect(h.registry.pendingOf([PARENT])).toHaveLength(0);
+      const available = h.registry.reserveSlot(1);
+      expect(available).not.toBeNull();
+      if (available) h.registry.release(available);
+    } finally {
+      receipt.mockRestore();
+      h.spawner.dispose();
+    }
+  });
+
+  it.each(['target', 'model', 'permission', 'network', 'childConsent'])(
+    'rolls back late Pi child %s drift',
+    async (field) => {
+      const h = makeHarness();
+      const route = {
+        target: 'claude-cli',
+        model: 'resolved',
+        network: 'allow',
+        permission: 'yolo',
+      };
+      const launch = jest.fn();
+      Object.assign(h.host, {
+        piChildRoute: () => undefined,
+        prepareChild: async () => route,
+        startApprovedChild: async (
+          _input: unknown,
+          check: (actual: typeof route) => void,
+        ) => {
+          check({ ...route, [field]: 'changed' });
+          launch();
+        },
+      });
+      try {
+        const card = await h.spawner.previewPiChild(h.request());
+        expect(h.host.startChildSession).not.toHaveBeenCalled();
+        const result = await AgentSpawnEnvironment.withPiCall(
+          {
+            ownerId: PARENT,
+            chatMode: 'yolo',
+            check: jest.fn(),
+            card,
+          },
+          () => h.spawner.start(h.request()),
+        );
+        expect(result).toMatchObject({
+          ok: false,
+          refusal: 'session-start-failed',
+        });
+        expect(h.provisioner.rollback).toHaveBeenCalledTimes(1);
+        expect(launch).not.toHaveBeenCalled();
+      } finally {
+        h.spawner.dispose();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    'rechecks a queued Pi start after dispatch returns (drift %s)',
+    async (drift) => {
+      const h = makeHarness({ config: { 'agentSessions.maxConcurrent': 1 } });
+      const occupying = await h.startChild({ branch: 'feat/occupying' });
+      const route = {
+        target: 'copilot',
+        model: 'resolved',
+        network: 'allow',
+        permission: 'yolo',
+      };
+      const launch = jest.fn();
+      Object.assign(h.host, {
+        piChildRoute: () => route,
+        prepareChild: async () => route,
+        startApprovedChild: async (
+          _input: unknown,
+          check: (actual: typeof route) => void,
+        ) => {
+          check(route);
+          launch();
+          return { started: true, uiAnnounced: true };
+        },
+      });
+      try {
+        const card = await h.spawner.previewPiChild(h.request());
+        expect(card).toMatchObject({
+          target: route.target,
+          folder: WORKTREE,
+          options: { model: route.model },
+        });
+        const result = await AgentSpawnEnvironment.withPiCall(
+          {
+            ownerId: PARENT,
+            chatMode: 'yolo',
+            check: jest.fn(),
+            card,
+          },
+          () => h.spawner.start(h.request()),
+        );
+        expect(result).toMatchObject({
+          ok: true,
+          child: { startup: { kind: 'queued' } },
+        });
+        expect(AgentSpawnEnvironment.piCall).toBeUndefined();
+        expect(launch).not.toHaveBeenCalled();
+        if (drift) route.target = 'another adapter';
+        h.registry.markEnded(occupying.childSessionId, 'ended', 'done');
+        for (let microtask = 0; microtask < 100; microtask++)
+          await Promise.resolve();
+        expect(launch).toHaveBeenCalledTimes(drift ? 0 : 1);
+        expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
+      } finally {
+        h.spawner.dispose();
+      }
+    },
+  );
   it('uses the routed model and effort and stores their sources on the snapshot', async () => {
     const h = makeHarness();
     const router = {
@@ -2723,7 +3419,8 @@ describe('SessionSpawnerService — settle and completion push', () => {
     const { childSessionId } = await h.startChild();
     h.turnEnded(childSessionId);
     await flush();
-    const subject = h.notifier.signalSessionChild.mock.calls[0][0] as SessionChildCompletionSubject;
+    const subject = h.notifier.signalSessionChild.mock
+      .calls[0][0] as SessionChildCompletionSubject;
     expect(subject.endState?.()).toBeUndefined();
     await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
     expect(subject.endState?.()).toEqual({
@@ -4198,15 +4895,32 @@ describe('SessionSpawnerService.stop', () => {
       timestamp: 1,
     });
     h.lanes.push(
-      { agentId: 'tab', parentSessionId: childSessionId, status: 'running' } as AgentProcessInfo,
-      { agentId: 'sdk', parentSessionId: CHILD_SDK, status: 'starting' } as AgentProcessInfo,
-      { agentId: 'other', parentSessionId: PARENT, status: 'running' } as AgentProcessInfo,
-      { agentId: 'done', parentSessionId: childSessionId, status: 'completed' } as AgentProcessInfo,
+      {
+        agentId: 'tab',
+        parentSessionId: childSessionId,
+        status: 'running',
+      } as AgentProcessInfo,
+      {
+        agentId: 'sdk',
+        parentSessionId: CHILD_SDK,
+        status: 'starting',
+      } as AgentProcessInfo,
+      {
+        agentId: 'other',
+        parentSessionId: PARENT,
+        status: 'running',
+      } as AgentProcessInfo,
+      {
+        agentId: 'done',
+        parentSessionId: childSessionId,
+        status: 'completed',
+      } as AgentProcessInfo,
     );
     h.agents.stop.mockRejectedValueOnce(new Error('lane stop failed'));
 
-    await expect(h.spawner.stop({ callerSessionId: PARENT, childSessionId }))
-      .resolves.toMatchObject({ ok: true, child: { status: 'stopped' } });
+    await expect(
+      h.spawner.stop({ callerSessionId: PARENT, childSessionId }),
+    ).resolves.toMatchObject({ ok: true, child: { status: 'stopped' } });
     expect(h.registry.get(childSessionId)?.terminalStatus).toBe('stopped');
     expect(h.agents.stop).toHaveBeenCalledTimes(2);
     expect(h.agents.stop).toHaveBeenCalledWith('tab');
@@ -4222,9 +4936,10 @@ describe('SessionSpawnerService.stop', () => {
       status: 'running',
     } as AgentProcessInfo);
     h.agents.stop.mockImplementationOnce(
-      () => new Promise<never>(() => {
-        // Simulate a lane that never acknowledges the stop.
-      }),
+      () =>
+        new Promise<never>(() => {
+          // Simulate a lane that never acknowledges the stop.
+        }),
     );
     const result = h.spawner.stop({ callerSessionId: PARENT, childSessionId });
     await jest.advanceTimersByTimeAsync(0);
@@ -4444,6 +5159,91 @@ describe('SessionSpawnerService.stop - hard stop verification (D13)', () => {
   });
 });
 describe('SessionSpawnerService — child session end grace', () => {
+  async function startApprovedChild() {
+    const h = makeHarness({ config: { 'agentSessions.maxSuccessions': 1 } });
+    const route = {
+      target: 'copilot',
+      model: 'resolved',
+      network: 'allow',
+      permission: 'yolo',
+    };
+    const launch = jest.fn(
+      async (_input: unknown, check: (actual: typeof route) => void) => {
+        check(route);
+        return { started: true, uiAnnounced: true };
+      },
+    );
+    Object.assign(h.host, {
+      prepareChild: async () => route,
+      piChildRoute: () => route,
+      startApprovedChild: launch,
+    });
+    const card = await h.spawner.previewPiChild(h.request());
+    const child = await AgentSpawnEnvironment.withPiCall(
+      { ownerId: PARENT, chatMode: 'yolo', check: jest.fn(), card },
+      () => h.startChild(),
+    );
+    expect(launch).toHaveBeenCalledTimes(1);
+    return { h, id: child.childSessionId, route, launch };
+  }
+
+  it('requires new approval before succeeding an active Pi child after provider drift', async () => {
+    const { h, id, route, launch } = await startApprovedChild();
+    try {
+      h.markRan(id);
+      h.phases.set(id, 'generating');
+      route.target = 'claude-cli';
+      h.active.delete(id);
+      h.sessionEnd.notifyAll({
+        sessionId: id,
+        workspaceRoot: WORKTREE,
+        cause: 'unknown',
+      });
+      jest.advanceTimersByTime(SESSION_CHILD_GRACE_MS);
+      await flush();
+      expect(h.host.startChildSession).not.toHaveBeenCalled();
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(h.registry.get(id)).toMatchObject({
+        terminalStatus: 'ended',
+        endReason: expect.stringContaining('requires new approval'),
+      });
+      expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it.each([true, false])(
+    'refuses watchdog replay for a Pi child with SDK id bound = %s',
+    async (bound) => {
+      const { h, id, launch } = await startApprovedChild();
+      try {
+        const sdkId = randomUUID();
+        if (bound)
+          h.idResolved.notifyAll({
+            tabId: id,
+            realSessionId: sdkId,
+            timestamp: 1,
+          });
+        h.active.delete(id);
+        h.sessionEnd.notifyAll({
+          sessionId: bound ? sdkId : id,
+          workspaceRoot: WORKTREE,
+          cause: 'provider-no-response',
+          zeroOutwardEvents: true,
+        });
+        jest.advanceTimersByTime(SESSION_CHILD_GRACE_MS);
+        await flush();
+        expect(h.host.recoverAfterWatchdogStop).not.toHaveBeenCalled();
+        expect(h.host.startChildSession).not.toHaveBeenCalled();
+        expect(launch).toHaveBeenCalledTimes(1);
+        expect(h.registry.get(id)?.terminalStatus).toBe('failed');
+      } finally {
+        h.spawner.dispose();
+      }
+    },
+  );
+
   it.each(['user-stop', 'stream-exit', 'no-activity-timeout'] as const)(
     'signals one failed completion when a generating child ends with %s',
     async (cause) => {
@@ -4986,18 +5786,7 @@ describe('SessionSpawnerService — after ptah_session_handoff', () => {
     const closingChild = await h.startChild({
       branch: 'feat/closing-during-handoff',
     });
-    h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
-      useValue: {
-        closeTabs: async (
-          targets: readonly { tabId: string; checkSessionId?: string | null }[],
-        ) =>
-          targets.map(({ tabId, ...target }) =>
-            'checkSessionId' in target
-              ? { tabId, outcome: 'skipped', reason: 'safe-to-close' }
-              : { tabId, outcome: 'closed' },
-          ),
-      },
-    });
+    registerTabCloser(h);
     let finishStop!: () => void;
     h.adapter.interruptSession.mockImplementationOnce(
       (id) =>
@@ -5451,6 +6240,21 @@ describe('SessionSpawnerService.clearFinished (Defect D)', () => {
   });
 });
 
+function registerTabCloser(h: ReturnType<typeof makeHarness>) {
+  h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
+    useValue: {
+      closeTabs: async (
+        targets: readonly { tabId: string; checkSessionId?: string | null }[],
+      ) =>
+        targets.map(({ tabId, ...target }) =>
+          'checkSessionId' in target
+            ? { tabId, outcome: 'skipped', reason: 'safe-to-close' }
+            : { tabId, outcome: 'closed' },
+        ),
+    },
+  });
+}
+
 describe('SessionSpawnerService — child limit record', () => {
   const REAL_ID = 'aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb';
   const makeStore = (outcome: 'written' | 'kept' | 'missing' = 'written') => ({
@@ -5683,7 +6487,9 @@ describe('SessionSpawnerService — child limit record', () => {
     await flush();
 
     expect(h.adapter.interruptSession).toHaveBeenCalled();
-    expect(h.lines.join('\n')).toContain('could not be stopped after its limit was not saved');
+    expect(h.lines.join('\n')).toContain(
+      'could not be stopped after its limit was not saved',
+    );
     expect(h.sessionBudget.release).not.toHaveBeenCalled();
   });
 

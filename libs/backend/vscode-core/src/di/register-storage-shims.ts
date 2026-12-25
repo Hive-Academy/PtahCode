@@ -81,6 +81,10 @@ export function registerExtensionContextShim(
           },
           get: async (key: string): Promise<string | undefined> =>
             secretStorage.get(key),
+          // True also for a value that `get` cannot decrypt.
+          isStored: (key: string): boolean =>
+            (secretStorage.getValueProtection?.(key) ?? 'missing') !==
+            'missing',
           store: async (key: string, value: string): Promise<void> =>
             secretStorage.store(key, value),
           delete: async (key: string): Promise<void> =>

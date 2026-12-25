@@ -9,6 +9,7 @@ jest.mock('@ptah-extension/shared', () => {
     'antigravity-cli': 'antigravity',
     'gemini-api': 'antigravity',
     'grok-cli': 'grok',
+    'ptah-pi': 'pi',
   };
   return {
     ...actual,
@@ -32,7 +33,10 @@ import type {
   Logger,
 } from '@ptah-extension/vscode-core';
 import { WorkspaceProviderProfileResolver } from './workspace-provider-profile-resolver';
-import type { ActiveAuth, ActiveProviderResolver } from './active-provider-resolver';
+import type {
+  ActiveAuth,
+  ActiveProviderResolver,
+} from './active-provider-resolver';
 import type { AuthManager } from './auth-manager';
 import type { ModelResolver } from './model-resolver';
 import type { ProviderProxyPool } from './provider-proxy-pool';
@@ -92,7 +96,9 @@ function harness(
 }
 
 function storedIdentity(
-  overrides: Partial<Extract<SessionRuntimeIdentity, { runtime: 'provider-session' }>> = {},
+  overrides: Partial<
+    Extract<SessionRuntimeIdentity, { runtime: 'provider-session' }>
+  > = {},
 ): SessionRuntimeIdentity {
   return {
     version: 1,
@@ -147,43 +153,73 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
     expect(getProviderKey.mock.calls).toEqual([['antigravity']]);
     expect(resolved).toMatchObject({
       runtime: 'provider-session',
-      seed: { providerId: 'gemini-api', profile: 'antigravity', billingBasis: 'api-key' },
+      seed: {
+        providerId: 'gemini-api',
+        profile: 'antigravity',
+        billingBasis: 'api-key',
+      },
     });
     expect(JSON.stringify(resolved)).not.toContain(sentinel);
-    expect(JSON.stringify(Object.values(logger).map(fn => fn.mock.calls))).not.toContain(sentinel);
+    expect(
+      JSON.stringify(Object.values(logger).map((fn) => fn.mock.calls)),
+    ).not.toContain(sentinel);
   });
 
-  it.each(['missing', 'unreadable'])('refuses a %s Gemini key on resume', async state => {
-    const { resolver, getProviderKey, logger } = harness('antigravity-cli');
-    if (state === 'unreadable') getProviderKey.mockRejectedValueOnce(new Error(sentinel));
-    const attempt = resolver.resolveExecutionProfile({
-      ...request,
-      existingIdentity: storedIdentity({ providerId: 'gemini-api' }),
-    });
-    await expect(attempt).rejects.toMatchObject({
-      name: 'AuthRequiredError',
-      providerId: 'gemini-api',
-      message: 'Antigravity (API) requires a saved API key.',
-    });
-    expect(JSON.stringify(await attempt.catch(error => error))).not.toContain(sentinel);
-    expect(JSON.stringify(Object.values(logger).map(fn => fn.mock.calls))).not.toContain(sentinel);
-  });
+  it.each(['missing', 'unreadable'])(
+    'refuses a %s Gemini key on resume',
+    async (state) => {
+      const { resolver, getProviderKey, logger } = harness('antigravity-cli');
+      if (state === 'unreadable')
+        getProviderKey.mockRejectedValueOnce(new Error(sentinel));
+      const attempt = resolver.resolveExecutionProfile({
+        ...request,
+        existingIdentity: storedIdentity({ providerId: 'gemini-api' }),
+      });
+      await expect(attempt).rejects.toMatchObject({
+        name: 'AuthRequiredError',
+        providerId: 'gemini-api',
+        message: 'Antigravity (API) requires a saved API key.',
+      });
+      expect(
+        JSON.stringify(await attempt.catch((error) => error)),
+      ).not.toContain(sentinel);
+      expect(
+        JSON.stringify(Object.values(logger).map((fn) => fn.mock.calls)),
+      ).not.toContain(sentinel);
+    },
+  );
 
   it.each([
     ['a saved Gemini key', 'antigravity-cli', { antigravity: sentinel }],
     ['a blank Antigravity key', 'antigravity-cli', { antigravity: '   ' }],
-    ['another profile with an antigravity key', 'grok-cli', { antigravity: sentinel }],
-  ] as const)('leaves billingBasis unset for %s', async (_label, provider, keys) => {
-    const { resolver, getProviderKey } = harness(provider, null, keys);
-    const resolved = await resolver.resolveExecutionProfile(request);
-    expect(getProviderKey).not.toHaveBeenCalled();
-    expect(JSON.stringify(resolved)).not.toContain(sentinel);
-    expect(resolved.runtime).toBe('provider-session');
-    if (resolved.runtime !== 'provider-session') return;
-    expect(resolved.seed).not.toHaveProperty('billingBasis');
-  });
+    [
+      'another profile with an antigravity key',
+      'grok-cli',
+      { antigravity: sentinel },
+    ],
+  ] as const)(
+    'leaves billingBasis unset for %s',
+    async (_label, provider, keys) => {
+      const { resolver, getProviderKey } = harness(provider, null, keys);
+      const resolved = await resolver.resolveExecutionProfile(request);
+      expect(getProviderKey).not.toHaveBeenCalled();
+      expect(JSON.stringify(resolved)).not.toContain(sentinel);
+      expect(resolved.runtime).toBe('provider-session');
+      if (resolved.runtime !== 'provider-session') return;
+      expect(resolved.seed).not.toHaveProperty('billingBasis');
+    },
+  );
 
-  it.each(['default', '', 'opus', 'Sonnet', 'haiku', 'opusplan', 'claude-sonnet-4-5', 'opus[1m]'])(
+  it.each([
+    'default',
+    '',
+    'opus',
+    'Sonnet',
+    'haiku',
+    'opusplan',
+    'claude-sonnet-4-5',
+    'opus[1m]',
+  ])(
     'maps Claude alias, id or default %p to the provider default',
     async (requestedModel) => {
       const { resolver } = harness('antigravity-cli');
@@ -215,10 +251,29 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
       await expect(attempt).rejects.toBeInstanceOf(AuthRequiredError);
       await expect(attempt).rejects.toMatchObject({
         providerId: 'antigravity-cli',
-        message: 'This session requires a host with Antigravity (subscription) support.',
+        message:
+          'This session requires a host with Antigravity (subscription) support.',
       });
     },
   );
+
+  it('asks for a model when the host does not list Pi', async () => {
+    const { resolver } = harness('ptah-pi');
+    await expect(
+      resolver.resolveExecutionProfile({
+        workspacePath: WORKSPACE,
+        requestedModel: 'default',
+        consumer: 'chat',
+        hostCapabilities: ADMITTED,
+      }),
+    ).rejects.toMatchObject({
+      providerId: 'ptah-pi',
+      message:
+        'Pi is not ready. In the Ptah desktop app, check that a model is selected for Pi.',
+      recoveryHint:
+        'Open the Pi settings in the Ptah desktop app and check its model.',
+    });
+  });
 
   it.each(['gateway', 'lane'] as const)(
     'refuses consumer %s with AuthRequiredError (A9)',
@@ -342,7 +397,9 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
     const resolved = await resolver.resolveExecutionProfile({
       workspacePath: WORKSPACE.toUpperCase(),
       requestedModel: 'default',
-      existingIdentity: storedIdentity({ workspaceId: WORKSPACE.toLowerCase() }),
+      existingIdentity: storedIdentity({
+        workspaceId: WORKSPACE.toLowerCase(),
+      }),
       consumer: 'chat',
       hostCapabilities: ADMITTED,
     });
@@ -350,22 +407,70 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
   });
 
   it.each([
-    ['explicit, catalog offers it', 'gemini-3-pro', false, ['gemini-3-pro'], 'gemini-3-pro'],
-    ['explicit, catalog lacks it', 'gemini-9', false, ['gemini-3-pro'], undefined],
+    [
+      'explicit, catalog offers it',
+      'gemini-3-pro',
+      false,
+      ['gemini-3-pro'],
+      'gemini-3-pro',
+    ],
+    [
+      'explicit, catalog lacks it',
+      'gemini-9',
+      false,
+      ['gemini-3-pro'],
+      undefined,
+    ],
     ['explicit, no catalog yet', 'gemini-3-pro', false, null, 'gemini-3-pro'],
-    ['stored, catalog offers it', 'gemini-3-pro', true, ['gemini-3-pro'], 'gemini-3-pro'],
-    ['stored, catalog lacks it', 'gpt-6-luna', true, ['gemini-3-pro'], undefined],
+    [
+      'stored, catalog offers it',
+      'gemini-3-pro',
+      true,
+      ['gemini-3-pro'],
+      'gemini-3-pro',
+    ],
+    [
+      'stored, catalog lacks it',
+      'gpt-6-luna',
+      true,
+      ['gemini-3-pro'],
+      undefined,
+    ],
     // M8 (documented regression): with no catalogue on hand no provider
     // claims the id, so it is kept and the vendor answers it.
     ['stored, no catalog yet', 'gpt-6-luna', true, null, 'gpt-6-luna'],
     // Live test: a resume right after a restart has no warmed catalog; the
     // model saved in the provider's own slot must still apply.
-    ['stored own-slot model, no catalog yet', 'gemini-4-hydrogen-low', true, null, 'gemini-4-hydrogen-low'],
-    ['stored Claude id, no catalog yet', 'claude-opus-5-5', true, null, undefined],
-    ['explicit Claude id the catalog offers', 'claude-opus-5-5', false, ['claude-opus-5-5'], 'claude-opus-5-5'],
+    [
+      'stored own-slot model, no catalog yet',
+      'gemini-4-hydrogen-low',
+      true,
+      null,
+      'gemini-4-hydrogen-low',
+    ],
+    [
+      'stored Claude id, no catalog yet',
+      'claude-opus-5-5',
+      true,
+      null,
+      undefined,
+    ],
+    [
+      'explicit Claude id the catalog offers',
+      'claude-opus-5-5',
+      false,
+      ['claude-opus-5-5'],
+      'claude-opus-5-5',
+    ],
   ] as const)(
     'model: %s',
-    async (_label, requestedModel, requestedModelIsStored, catalog, expected) => {
+    async (
+      _label,
+      requestedModel,
+      requestedModelIsStored,
+      catalog,
+      expected,
+    ) => {
       const { resolver } = harness('antigravity-cli', catalog);
       const resolved = await resolver.resolveExecutionProfile({
         workspacePath: WORKSPACE,

@@ -19,13 +19,19 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// The real barrel cannot load here: it reaches tsyringe without the
-// reflect-metadata polyfill. The builder needs only PTAH_CLI_ROLE_DELIVERY at
-// runtime, overridden with non-default values so a hand-typed literal fails.
+// Use the real host call context with fake registry and process-manager dependencies.
 jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   AgentMessageError: class extends Error {
-    constructor(readonly code: string, message: string) { super(message); }
+    constructor(
+      readonly code: string,
+      message: string,
+    ) {
+      super(message);
+    }
   },
+  AgentSpawnEnvironment: jest.requireActual<
+    typeof import('@ptah-extension/cli-agent-runtime')
+  >('@ptah-extension/cli-agent-runtime').AgentSpawnEnvironment,
   limitedChildLaneRefusal: jest.requireActual<
     typeof import('@ptah-extension/cli-agent-runtime')
   >('@ptah-extension/cli-agent-runtime').limitedChildLaneRefusal,
@@ -40,6 +46,7 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   renderLaneCompletionContract: jest.fn(() => 'LANE_COMPLETION_CONTRACT'),
 }));
 
+import { AgentSpawnEnvironment } from '@ptah-extension/cli-agent-runtime';
 import type {
   AgentProcessManager,
   AgentRoleErrorCode,
@@ -60,7 +67,11 @@ import {
 import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 import { Logger } from '@ptah-extension/vscode-core';
 import type { PtahAPI } from '../types';
-import { bindSpawnRouteToAgent, SpawnRouteRefusal, spawnRouteContext } from '../mcp-core/spawn-route-resolver';
+import {
+  bindSpawnRouteToAgent,
+  SpawnRouteRefusal,
+  spawnRouteContext,
+} from '../mcp-core/spawn-route-resolver';
 import { buildRouteNamespace } from './route-namespace.builder';
 import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
 import {
@@ -86,6 +97,8 @@ interface ProcessManagerMock {
   resumeRecord: jest.Mock;
   spawn: jest.Mock;
   beginSpawn: jest.Mock;
+  failSpawn: jest.Mock;
+  assertSpawnActive: jest.Mock;
   executeSpawn: jest.Mock;
   spawnFromSdkHandle: jest.Mock;
   prepareSdkHandleSpawn: jest.Mock;
@@ -115,6 +128,8 @@ function createProcessManager(): ProcessManagerMock {
     resumeRecord: jest.fn(),
     spawn: jest.fn(),
     beginSpawn: jest.fn(),
+    failSpawn: jest.fn(),
+    assertSpawnActive: jest.fn(),
     executeSpawn: jest.fn(),
     spawnFromSdkHandle: jest.fn(),
     // Pass-through by default: no resume id, nothing to gate or refuse.
@@ -202,17 +217,23 @@ describe('buildAgentNamespace — shape', () => {
     jest.useFakeTimers();
     try {
       const { deps, mocks } = makeDeps();
-      const tracked = { info: {
-        agentId: 'force-test' as AgentProcessInfo['agentId'],
-        status: 'starting', startedAt: new Date().toISOString(),
-      } };
+      const tracked = {
+        info: {
+          agentId: 'force-test' as AgentProcessInfo['agentId'],
+          status: 'starting',
+          startedAt: new Date().toISOString(),
+        },
+      };
       const memoryGate = { wait: jest.fn().mockResolvedValue(undefined) };
       const result = { agentId: 'force-test' } as SpawnAgentResult;
       mocks.processManager.spawn.mockImplementation(async (_request, force) => {
         await memoryGate.wait(tracked, force);
         return result;
       });
-      const ticket = { agentId: tracked.info.agentId, startedAt: tracked.info.startedAt };
+      const ticket = {
+        agentId: tracked.info.agentId,
+        startedAt: tracked.info.startedAt,
+      };
       Object.assign(mocks.processManager, {
         executeSpawn: jest.fn(async (_ticket, _request, force) => {
           await memoryGate.wait(tracked, force);
@@ -220,8 +241,12 @@ describe('buildAgentNamespace — shape', () => {
         }),
       });
       const namespace = buildAgentNamespace(deps);
-      await expect(namespace.spawn({ task: 'work', cli: 'codex' }, true)).resolves.toMatchObject(result);
-      await expect(namespace.executeSpawn(ticket, { task: 'work', cli: 'codex' }, true)).resolves.toMatchObject(result);
+      await expect(
+        namespace.spawn({ task: 'work', cli: 'codex' }, true),
+      ).resolves.toMatchObject(result);
+      await expect(
+        namespace.executeSpawn(ticket, { task: 'work', cli: 'codex' }, true),
+      ).resolves.toMatchObject(result);
       expect(memoryGate.wait).toHaveBeenNthCalledWith(1, tracked, true);
       expect(memoryGate.wait).toHaveBeenNthCalledWith(2, tracked, true);
     } finally {
@@ -247,8 +272,12 @@ describe('buildAgentNamespace — shape', () => {
   it('returns a coded not-found error for invalid message agent ids', async () => {
     const { deps } = makeDeps();
     const ns = buildAgentNamespace(deps);
-    await expect(ns.message('invalid', 'hello')).rejects.toMatchObject({ code: 'not_found' });
-    await expect(ns.messageStatus('invalid', 'receipt')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(ns.message('invalid', 'hello')).rejects.toMatchObject({
+      code: 'not_found',
+    });
+    await expect(ns.messageStatus('invalid', 'receipt')).rejects.toMatchObject({
+      code: 'not_found',
+    });
   });
 });
 
@@ -311,14 +340,25 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
       const { deps, mocks } = makeDeps({ getWorkspaceRoot: () => workspace });
       mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
       const agent = buildAgentNamespace(deps);
-      await expect(agent.spawn({ task: 'work', skills: [{ name: 'review', path: outsidePath }] }))
-        .rejects.toThrow(/outside the session workspace/);
+      await expect(
+        agent.spawn({
+          task: 'work',
+          skills: [{ name: 'review', path: outsidePath }],
+        }),
+      ).rejects.toThrow(/outside the session workspace/);
       expect(mocks.processManager.spawn).not.toHaveBeenCalled();
-      const result = await agent.spawn({ task: 'work', skills: [{ name: 'review', path: 'SKILL.md' }] });
-      expect(mocks.processManager.spawn).toHaveBeenCalledWith(expect.objectContaining({
-        task: expect.stringContaining('Check evidence'),
-      }));
-      expect(result).toEqual(expect.objectContaining({ skillDelivery: 'inline' }));
+      const result = await agent.spawn({
+        task: 'work',
+        skills: [{ name: 'review', path: 'SKILL.md' }],
+      });
+      expect(mocks.processManager.spawn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          task: expect.stringContaining('Check evidence'),
+        }),
+      );
+      expect(result).toEqual(
+        expect.objectContaining({ skillDelivery: 'inline' }),
+      );
     } finally {
       rmSync(workspace, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
@@ -329,53 +369,101 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
   it('forwards nativeConnectionId gemini-api on an antigravity lane', async () => {
     const { deps, mocks } = makeDeps();
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
-    await buildAgentNamespace(deps).spawn({ task: 'work', cli: 'antigravity', nativeConnectionId: 'gemini-api' });
+    await buildAgentNamespace(deps).spawn({
+      task: 'work',
+      cli: 'antigravity',
+      nativeConnectionId: 'gemini-api',
+    });
     expect(mocks.processManager.spawn).toHaveBeenCalledWith(
-      expect.objectContaining({ cli: 'antigravity', nativeConnectionId: 'gemini-api' }),
+      expect.objectContaining({
+        cli: 'antigravity',
+        nativeConnectionId: 'gemini-api',
+      }),
     );
   });
 
   it.each([
-    ['gemini-api on a codex lane', { cli: 'codex', nativeConnectionId: 'gemini-api' }],
-    ['an unknown connection id', { cli: 'antigravity', nativeConnectionId: 'codex-api' }],
-    ['an env override', { cli: 'antigravity', env: { GEMINI_API_KEY: 'sentinel-not-a-key-0000' } }],
-    ['an apiKey override', { cli: 'antigravity', apiKey: 'sentinel-not-a-key-0000' }],
-  ])('refuses %s before spawning and never echoes a value', async (_label, fields) => {
-    const { deps, mocks } = makeDeps();
-    const spawn = buildAgentNamespace(deps).spawn({ task: 'work', ...fields } as unknown as SpawnAgentRequest);
-    await expect(spawn).rejects.toThrow(/not spawned/);
-    await spawn.catch((error: Error) => expect(error.message).not.toContain('sentinel-not-a-key-0000'));
-    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
-  });
+    [
+      'gemini-api on a codex lane',
+      { cli: 'codex', nativeConnectionId: 'gemini-api' },
+    ],
+    [
+      'an unknown connection id',
+      { cli: 'antigravity', nativeConnectionId: 'codex-api' },
+    ],
+    [
+      'an env override',
+      {
+        cli: 'antigravity',
+        env: { GEMINI_API_KEY: 'sentinel-not-a-key-0000' },
+      },
+    ],
+    [
+      'an apiKey override',
+      { cli: 'antigravity', apiKey: 'sentinel-not-a-key-0000' },
+    ],
+  ])(
+    'refuses %s before spawning and never echoes a value',
+    async (_label, fields) => {
+      const { deps, mocks } = makeDeps();
+      const spawn = buildAgentNamespace(deps).spawn({
+        task: 'work',
+        ...fields,
+      } as unknown as SpawnAgentRequest);
+      await expect(spawn).rejects.toThrow(/not spawned/);
+      await spawn.catch((error: Error) =>
+        expect(error.message).not.toContain('sentinel-not-a-key-0000'),
+      );
+      expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+    },
+  );
 
   it('validates skill shape before spawning', async () => {
     const { deps, mocks } = makeDeps();
-    await expect(buildAgentNamespace(deps).spawn({ task: 'work', skills: [{ name: 'review' }] }))
-      .rejects.toThrow();
+    await expect(
+      buildAgentNamespace(deps).spawn({
+        task: 'work',
+        skills: [{ name: 'review' }],
+      }),
+    ).rejects.toThrow();
     expect(mocks.processManager.spawn).not.toHaveBeenCalled();
   });
 
   it('delivers resolved discipline and skills inline when CLI skill loading is unavailable', async () => {
     const { deps, mocks } = makeDeps();
-    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' } as SpawnAgentResult);
+    mocks.processManager.spawn.mockResolvedValue({
+      agentId: 'a1',
+    } as SpawnAgentResult);
     const result = await buildAgentNamespace(deps).spawn({
-      task: 'work', skills: [{ name: 'review', text: 'Check evidence' }],
+      task: 'work',
+      skills: [{ name: 'review', text: 'Check evidence' }],
     });
-    expect(mocks.processManager.spawn).toHaveBeenCalledWith(expect.objectContaining({
-      task: expect.stringContaining('Check evidence'),
-    }));
-    expect(result).toEqual(expect.objectContaining({ skillDelivery: 'inline' }));
+    expect(mocks.processManager.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task: expect.stringContaining('Check evidence'),
+      }),
+    );
+    expect(result).toEqual(
+      expect.objectContaining({ skillDelivery: 'inline' }),
+    );
   });
   it('forwards the verified parent plan level and drops caller policy metadata', async () => {
     const { deps, mocks } = makeDeps();
-    deps.getParentLevel = (id) => id === 'verified' ? 'plan' : undefined;
+    deps.getParentLevel = (id) => (id === 'verified' ? 'plan' : undefined);
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
     await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
-      buildAgentNamespace(deps).spawn({ task: 't', parentLevel: 'yolo',
-        resumePolicy: { permission: 'yolo', network: 'allow' } }),
+      buildAgentNamespace(deps).spawn({
+        task: 't',
+        parentLevel: 'yolo',
+        resumePolicy: { permission: 'yolo', network: 'allow' },
+      }),
     );
-    expect(mocks.processManager.spawn).toHaveBeenCalledWith(expect.objectContaining({ parentLevel: 'plan' }));
-    expect(mocks.processManager.spawn.mock.calls[0][0].resumePolicy).toBeUndefined();
+    expect(mocks.processManager.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ parentLevel: 'plan' }),
+    );
+    expect(
+      mocks.processManager.spawn.mock.calls[0][0].resumePolicy,
+    ).toBeUndefined();
   });
 
   it.each([
@@ -384,17 +472,24 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     ['plan', true, true],
     ['yolo', true, false],
     ['ask', false, false],
-  ] as const)('marks a lane of a %s caller (child %s) as limited: %s', async (level, isChild, marked) => {
-    const { deps, mocks } = makeDeps();
-    deps.getParentLevel = () => level;
-    deps.isChildCaller = () => isChild;
-    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
-    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
-      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', limitedByChild: false } as never),
-    );
-    const sent = mocks.processManager.spawn.mock.calls[0][0];
-    expect(sent.limitedByChild).toBe(marked ? true : undefined);
-  });
+  ] as const)(
+    'marks a lane of a %s caller (child %s) as limited: %s',
+    async (level, isChild, marked) => {
+      const { deps, mocks } = makeDeps();
+      deps.getParentLevel = () => level;
+      deps.isChildCaller = () => isChild;
+      mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+      await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+        buildAgentNamespace(deps).spawn({
+          workingDirectory: '/work/tree',
+          task: 't',
+          limitedByChild: false,
+        } as never),
+      );
+      const sent = mocks.processManager.spawn.mock.calls[0][0];
+      expect(sent.limitedByChild).toBe(marked ? true : undefined);
+    },
+  );
 
   it('fails closed at plan for a recognized child caller with an unknown parent level', async () => {
     const { deps, mocks } = makeDeps();
@@ -403,12 +498,21 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
     await expect(
       runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
-        buildAgentNamespace(deps).spawn({ task: 't', cli: 'codex', pinReason: 'test pin' } as never),
+        buildAgentNamespace(deps).spawn({
+          task: 't',
+          cli: 'codex',
+          pinReason: 'test pin',
+        } as never),
       ),
     ).rejects.toThrow('limited child session');
     expect(mocks.processManager.spawn).not.toHaveBeenCalled();
     await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
-      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+      buildAgentNamespace(deps).spawn({
+        workingDirectory: '/work/tree',
+        task: 't',
+        cli: 'claude',
+        pinReason: 'test pin',
+      } as never),
     );
     const sent = mocks.processManager.spawn.mock.calls[0][0];
     expect(sent.limitedByChild).toBe(true);
@@ -421,80 +525,125 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     ['codex', { cli: 'codex' }],
     ['kimi at plan', { cli: 'kimi', permission: 'plan' }],
     ['cursor at ask', { cli: 'cursor', permission: 'ask' }],
-  ] as const)('refuses a %s lane for a limited child before any spawn', async (_name, lane) => {
-    const { deps, mocks } = makeDeps();
-    deps.getParentLevel = () => 'auto-edit';
-    deps.isChildCaller = () => true;
-    await expect(
-      runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
-        buildAgentNamespace(deps).spawn({ task: 't', pinReason: 'test pin', ...lane } as never),
-      ),
-    ).rejects.toThrow('limited child session');
-    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
-    expect(mocks.processManager.spawnFromSdkHandle).not.toHaveBeenCalled();
-    expect(mocks.registry?.spawnAgent).not.toHaveBeenCalled();
-  });
+  ] as const)(
+    'refuses a %s lane for a limited child before any spawn',
+    async (_name, lane) => {
+      const { deps, mocks } = makeDeps();
+      deps.getParentLevel = () => 'auto-edit';
+      deps.isChildCaller = () => true;
+      await expect(
+        runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+          buildAgentNamespace(deps).spawn({
+            task: 't',
+            pinReason: 'test pin',
+            ...lane,
+          } as never),
+        ),
+      ).rejects.toThrow('limited child session');
+      expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+      expect(mocks.processManager.spawnFromSdkHandle).not.toHaveBeenCalled();
+      expect(mocks.registry?.spawnAgent).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ['unrestricted parent', 'yolo', true],
     ['top-level caller', 'ask', false],
-  ] as const)('does not refuse a Pi lane for a %s', async (_name, level, isChild) => {
-    const { deps, mocks } = makeDeps();
-    deps.getParentLevel = () => level;
-    deps.isChildCaller = () => isChild;
-    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
-    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
-      buildAgentNamespace(deps).spawn({ task: 't', cli: 'pi', pinReason: 'test pin' } as never),
-    );
-    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
-  });
+  ] as const)(
+    'does not refuse a Pi lane for a %s',
+    async (_name, level, isChild) => {
+      const { deps, mocks } = makeDeps();
+      deps.getParentLevel = () => level;
+      deps.isChildCaller = () => isChild;
+      mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+      await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+        buildAgentNamespace(deps).spawn({
+          task: 't',
+          cli: 'pi',
+          pinReason: 'test pin',
+        } as never),
+      );
+      expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+    },
+  );
 
-  it.each(['ask', 'auto-edit', 'plan'] as const)('allows a Claude lane for a limited child at %s', async (level) => {
-    const { deps, mocks } = makeDeps();
-    deps.getParentLevel = () => level;
-    deps.isChildCaller = () => true;
-    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
-    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
-      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
-    );
-    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
-  });
+  it.each(['ask', 'auto-edit', 'plan'] as const)(
+    'allows a Claude lane for a limited child at %s',
+    async (level) => {
+      const { deps, mocks } = makeDeps();
+      deps.getParentLevel = () => level;
+      deps.isChildCaller = () => true;
+      mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+      await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+        buildAgentNamespace(deps).spawn({
+          workingDirectory: '/work/tree',
+          task: 't',
+          cli: 'claude',
+          pinReason: 'test pin',
+        } as never),
+      );
+      expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+    },
+  );
 
-  it.each(['codex', 'kimi', 'cursor'] as const)('does not refuse a %s lane for a parent with no limit', async (cli) => {
-    const { deps, mocks } = makeDeps();
-    deps.getParentLevel = () => 'yolo';
-    deps.isChildCaller = () => true;
-    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
-    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
-      buildAgentNamespace(deps).spawn({ task: 't', cli, pinReason: 'test pin' } as never),
-    );
-    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
-  });
+  it.each(['codex', 'kimi', 'cursor'] as const)(
+    'does not refuse a %s lane for a parent with no limit',
+    async (cli) => {
+      const { deps, mocks } = makeDeps();
+      deps.getParentLevel = () => 'yolo';
+      deps.isChildCaller = () => true;
+      mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+      await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+        buildAgentNamespace(deps).spawn({
+          task: 't',
+          cli,
+          pinReason: 'test pin',
+        } as never),
+      );
+      expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('keeps the limit and caps the level for a lane of a limited child that starts a lane', async () => {
     const { deps, mocks } = makeDeps();
-    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({
+    (
+      mocks.processManager as unknown as { findAgentInfo: jest.Mock }
+    ).findAgentInfo = jest.fn(() => ({
       limitedByChild: true,
       effectivePolicy: { permission: 'auto-edit' },
     }));
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
     await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
-      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+      buildAgentNamespace(deps).spawn({
+        workingDirectory: '/work/tree',
+        task: 't',
+        cli: 'claude',
+        pinReason: 'test pin',
+      } as never),
     );
     expect(mocks.processManager.spawn).toHaveBeenCalledWith(
-      expect.objectContaining({ limitedByChild: true, parentLevel: 'auto-edit' }),
+      expect.objectContaining({
+        limitedByChild: true,
+        parentLevel: 'auto-edit',
+      }),
     );
   });
 
   it('refuses a lane of a limited child that gives no workingDirectory', async () => {
     const { deps, mocks } = makeDeps();
-    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({
+    (
+      mocks.processManager as unknown as { findAgentInfo: jest.Mock }
+    ).findAgentInfo = jest.fn(() => ({
       limitedByChild: true,
       effectivePolicy: { permission: 'ask' },
     }));
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
     const run = runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
-      buildAgentNamespace(deps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+      buildAgentNamespace(deps).spawn({
+        task: 't',
+        cli: 'claude',
+        pinReason: 'test pin',
+      } as never),
     );
     await expect(run).rejects.toThrow('[limited-child-lane-refused]');
     await expect(run).rejects.toThrow('workingDirectory');
@@ -503,14 +652,19 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
 
   it('lets a lane of a limited child start when it gives a workingDirectory', async () => {
     const { deps, mocks } = makeDeps();
-    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({
+    (
+      mocks.processManager as unknown as { findAgentInfo: jest.Mock }
+    ).findAgentInfo = jest.fn(() => ({
       limitedByChild: true,
       effectivePolicy: { permission: 'ask' },
     }));
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
     await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
       buildAgentNamespace(deps).spawn({
-        task: 't', cli: 'claude', pinReason: 'test pin', workingDirectory: '/work/tree',
+        task: 't',
+        cli: 'claude',
+        pinReason: 'test pin',
+        workingDirectory: '/work/tree',
       } as never),
     );
     expect(mocks.processManager.spawn).toHaveBeenCalledWith(
@@ -521,33 +675,66 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
   it('does not require a workingDirectory from an unlimited caller', async () => {
     const { deps, mocks } = makeDeps();
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
-    await buildAgentNamespace(deps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never);
+    await buildAgentNamespace(deps).spawn({
+      task: 't',
+      cli: 'claude',
+      pinReason: 'test pin',
+    } as never);
     expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
   });
 
   it('tells a limited child that project settings are not loaded and a Claude lane gets the project CLAUDE.md as text', async () => {
     const { deps, mocks } = makeDeps();
-    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({
+    (
+      mocks.processManager as unknown as { findAgentInfo: jest.Mock }
+    ).findAgentInfo = jest.fn(() => ({
       limitedByChild: true,
       effectivePolicy: { permission: 'ask' },
     }));
-    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1', status: 'running' });
-    const result = await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
-      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    mocks.processManager.spawn.mockResolvedValue({
+      agentId: 'a1',
+      status: 'running',
+    });
+    const result = await runWithMcpRequestContext(
+      { callerAgentId: 'lane-1' },
+      () =>
+        buildAgentNamespace(deps).spawn({
+          workingDirectory: '/work/tree',
+          task: 't',
+          cli: 'claude',
+          pinReason: 'test pin',
+        } as never),
     );
-    expect((result as { notice?: string }).notice).toContain('project settings are not loaded. A Claude lane gets the project CLAUDE.md, when the lane directory has one, as plain text');
+    expect((result as { notice?: string }).notice).toContain(
+      'project settings are not loaded. A Claude lane gets the project CLAUDE.md, when the lane directory has one, as plain text',
+    );
     const { deps: freeDeps, mocks: freeMocks } = makeDeps();
-    freeMocks.processManager.spawn.mockResolvedValue({ agentId: 'a2', status: 'running' });
-    const free = await buildAgentNamespace(freeDeps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never);
-    expect((free as { notice?: string }).notice ?? '').not.toContain('project settings');
+    freeMocks.processManager.spawn.mockResolvedValue({
+      agentId: 'a2',
+      status: 'running',
+    });
+    const free = await buildAgentNamespace(freeDeps).spawn({
+      task: 't',
+      cli: 'claude',
+      pinReason: 'test pin',
+    } as never);
+    expect((free as { notice?: string }).notice ?? '').not.toContain(
+      'project settings',
+    );
   });
 
   it('refuses a Ptah CLI lane started by a lane of a limited child', async () => {
     const { deps, mocks } = makeDeps();
-    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({ limitedByChild: true }));
+    (
+      mocks.processManager as unknown as { findAgentInfo: jest.Mock }
+    ).findAgentInfo = jest.fn(() => ({ limitedByChild: true }));
     await expect(
       runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
-        buildAgentNamespace(deps).spawn({ task: 't', ptahCliId: 'agent-a', pinReason: 'test pin' } as never),
+        buildAgentNamespace(deps).spawn({
+          task: 't',
+          ptahCliId: 'agent-a',
+          pinReason: 'test pin',
+        } as never),
       ),
     ).rejects.toThrow('limited child session');
   });
@@ -564,54 +751,90 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     ['plan', true, ['claude']],
     ['yolo', true, ['claude', 'codex', 'kimi']],
     ['ask', false, ['claude', 'codex', 'kimi']],
-  ] as const)('lists for a %s caller (child %s) the lanes %j', async (level, isChild, expected) => {
-    const { deps, mocks } = makeDeps();
-    deps.getParentLevel = () => level;
-    deps.isChildCaller = () => isChild;
-    mocks.detection.detectAll.mockResolvedValue(LANE_ROWS);
-    const rows = await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
-      buildAgentNamespace(deps).list(),
-    );
-    expect(rows.map((row) => row.cli)).toEqual(expected);
-  });
+  ] as const)(
+    'lists for a %s caller (child %s) the lanes %j',
+    async (level, isChild, expected) => {
+      const { deps, mocks } = makeDeps();
+      deps.getParentLevel = () => level;
+      deps.isChildCaller = () => isChild;
+      mocks.detection.detectAll.mockResolvedValue(LANE_ROWS);
+      const rows = await runWithMcpRequestContext(
+        { callerSessionId: 'verified' },
+        () => buildAgentNamespace(deps).list(),
+      );
+      expect(rows.map((row) => row.cli)).toEqual(expected);
+    },
+  );
 
   it('lists every lane outside a request and for a lane of an unlimited parent', async () => {
     const { deps, mocks } = makeDeps();
     mocks.detection.detectAll.mockResolvedValue(LANE_ROWS);
-    expect((await buildAgentNamespace(deps).list()).map((row) => row.cli)).toEqual(['claude', 'codex', 'kimi']);
-    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({ effectivePolicy: { permission: 'yolo' } }));
-    const rows = await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () => buildAgentNamespace(deps).list());
+    expect(
+      (await buildAgentNamespace(deps).list()).map((row) => row.cli),
+    ).toEqual(['claude', 'codex', 'kimi']);
+    (
+      mocks.processManager as unknown as { findAgentInfo: jest.Mock }
+    ).findAgentInfo = jest.fn(() => ({
+      effectivePolicy: { permission: 'yolo' },
+    }));
+    const rows = await runWithMcpRequestContext(
+      { callerAgentId: 'lane-1' },
+      () => buildAgentNamespace(deps).list(),
+    );
     expect(rows).toHaveLength(3);
   });
 
   it('treats a nested call with no lane record as limited, at plan', async () => {
     const { deps, mocks } = makeDeps();
-    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => undefined);
+    (
+      mocks.processManager as unknown as { findAgentInfo: jest.Mock }
+    ).findAgentInfo = jest.fn(() => undefined);
     mocks.detection.detectAll.mockResolvedValue(LANE_ROWS);
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
     const namespace = buildAgentNamespace(deps);
     await expect(
       runWithMcpRequestContext({ callerAgentId: 'lane-gone' }, () =>
-        namespace.spawn({ task: 't', cli: 'codex', pinReason: 'test pin' } as never),
+        namespace.spawn({
+          task: 't',
+          cli: 'codex',
+          pinReason: 'test pin',
+        } as never),
       ),
     ).rejects.toThrow('[limited-child-lane-refused]');
     await runWithMcpRequestContext({ callerAgentId: 'lane-gone' }, () =>
-      namespace.spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+      namespace.spawn({
+        workingDirectory: '/work/tree',
+        task: 't',
+        cli: 'claude',
+        pinReason: 'test pin',
+      } as never),
     );
     expect(mocks.processManager.spawn).toHaveBeenCalledWith(
       expect.objectContaining({ limitedByChild: true, parentLevel: 'plan' }),
     );
     expect(
-      (await runWithMcpRequestContext({ callerAgentId: 'lane-gone' }, () => namespace.list())).map((row) => row.cli),
+      (
+        await runWithMcpRequestContext({ callerAgentId: 'lane-gone' }, () =>
+          namespace.list(),
+        )
+      ).map((row) => row.cli),
     ).toEqual(['claude']);
   });
 
   it('does not limit a lane that a lane of an unlimited parent starts', async () => {
     const { deps, mocks } = makeDeps();
-    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({ effectivePolicy: { permission: 'yolo' } }));
+    (
+      mocks.processManager as unknown as { findAgentInfo: jest.Mock }
+    ).findAgentInfo = jest.fn(() => ({
+      effectivePolicy: { permission: 'yolo' },
+    }));
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
     await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
-      buildAgentNamespace(deps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+      buildAgentNamespace(deps).spawn({
+        task: 't',
+        cli: 'claude',
+        pinReason: 'test pin',
+      } as never),
     );
     const sent = mocks.processManager.spawn.mock.calls[0][0];
     expect(sent.limitedByChild).toBeUndefined();
@@ -623,25 +846,39 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     deps.getParentLevel = () => 'ask';
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
     await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
-      buildAgentNamespace(deps).spawn({ task: 't', limitedByChild: true } as never),
+      buildAgentNamespace(deps).spawn({
+        task: 't',
+        limitedByChild: true,
+      } as never),
     );
-    expect(mocks.processManager.spawn.mock.calls[0][0].limitedByChild).toBeUndefined();
+    expect(
+      mocks.processManager.spawn.mock.calls[0][0].limitedByChild,
+    ).toBeUndefined();
   });
 
   it.each([
     ['yolo', true, true],
     ['yolo', false, false],
     ['ask', true, false],
-  ] as const)('marks a lane of a %s caller (child %s) as unrestricted: %s', async (level, isChild, marked) => {
-    const { deps, mocks } = makeDeps();
-    deps.getParentLevel = () => level;
-    deps.isChildCaller = () => isChild;
-    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
-    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
-      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', unrestrictedByChild: true } as never),
-    );
-    expect(mocks.processManager.spawn.mock.calls[0][0].unrestrictedByChild).toBe(marked ? true : undefined);
-  });
+  ] as const)(
+    'marks a lane of a %s caller (child %s) as unrestricted: %s',
+    async (level, isChild, marked) => {
+      const { deps, mocks } = makeDeps();
+      deps.getParentLevel = () => level;
+      deps.isChildCaller = () => isChild;
+      mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+      await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+        buildAgentNamespace(deps).spawn({
+          workingDirectory: '/work/tree',
+          task: 't',
+          unrestrictedByChild: true,
+        } as never),
+      );
+      expect(
+        mocks.processManager.spawn.mock.calls[0][0].unrestrictedByChild,
+      ).toBe(marked ? true : undefined);
+    },
+  );
 
   it('uses the verified execute_code caller and reports an ownerless spawn', async () => {
     const { deps, mocks } = makeDeps();
@@ -687,7 +924,9 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     expect(mocks.processManager.spawn).toHaveBeenCalledWith(
       expect.objectContaining({ taskKind: 'implement' }),
     );
-    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('routingSource');
+    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty(
+      'routingSource',
+    );
   });
 
   it('delegates to agentProcessManager.spawn and enriches with session/guidance', async () => {
@@ -727,7 +966,11 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
 
     expect(agent.resolveCallerParentId?.('tab-1')).toBe('session-uuid-1');
     expect(agent.resolveCallerParentId?.('other')).toBe('other');
-    await agent.spawn({ task: 'do thing', cli: 'codex', parentSessionId: 'tab-1' });
+    await agent.spawn({
+      task: 'do thing',
+      cli: 'codex',
+      parentSessionId: 'tab-1',
+    });
     expect(mocks.processManager.spawn.mock.calls[0][0].parentSessionId).toBe(
       'session-uuid-1',
     );
@@ -848,11 +1091,17 @@ describe('buildAgentNamespace — spawn (ptahCliId)', () => {
   it('keeps the completion contract and omits messaging on an explicit restored resume', async () => {
     const { deps, mocks } = makeDeps();
     mocks.registry?.spawnAgent.mockResolvedValue({
-      handle: { abort: new AbortController(), done: Promise.resolve(0), onOutput: jest.fn() },
+      handle: {
+        abort: new AbortController(),
+        done: Promise.resolve(0),
+        onOutput: jest.fn(),
+      },
       agentName: 'MyAgent',
       setAgentId: jest.fn(),
     });
-    mocks.processManager.spawnFromSdkHandle.mockResolvedValue({ agentId: 'spawned-1' });
+    mocks.processManager.spawnFromSdkHandle.mockResolvedValue({
+      agentId: 'spawned-1',
+    });
     await buildAgentNamespace(deps).spawn({
       task: 'Continue work',
       ptahCliId: 'agent-a',
@@ -873,19 +1122,35 @@ describe('buildAgentNamespace — spawn (ptahCliId)', () => {
 
   it('forwards permission and network to the provider before SDK spawn', async () => {
     const { deps, mocks } = makeDeps();
-    const handle: SdkHandle = { abort: new AbortController(), done: Promise.resolve(0), onOutput: jest.fn() };
+    const handle: SdkHandle = {
+      abort: new AbortController(),
+      done: Promise.resolve(0),
+      onOutput: jest.fn(),
+    };
     mocks.registry?.spawnAgent.mockResolvedValue({
       handle,
-      agentName: 'MyAgent', setAgentId: jest.fn(),
+      agentName: 'MyAgent',
+      setAgentId: jest.fn(),
     });
-    mocks.processManager.spawnFromSdkHandle.mockResolvedValue({ agentId: 'spawned-1' } as SpawnAgentResult);
-    await buildAgentNamespace(deps).spawn({ task: 'work', ptahCliId: 'agent-a',
-      permission: 'plan', network: 'allow' });
-    expect(mocks.registry?.spawnAgent).toHaveBeenCalledWith('agent-a', expect.any(String),
-      expect.objectContaining({ permission: 'plan', network: 'allow' }));
+    mocks.processManager.spawnFromSdkHandle.mockResolvedValue({
+      agentId: 'spawned-1',
+    } as SpawnAgentResult);
+    await buildAgentNamespace(deps).spawn({
+      task: 'work',
+      ptahCliId: 'agent-a',
+      permission: 'plan',
+      network: 'allow',
+    });
+    expect(mocks.registry?.spawnAgent).toHaveBeenCalledWith(
+      'agent-a',
+      expect.any(String),
+      expect.objectContaining({ permission: 'plan', network: 'allow' }),
+    );
     expect(mocks.processManager.spawnFromSdkHandle).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ requestedPolicy: { permission: 'plan', network: 'allow' } }),
+      expect.objectContaining({
+        requestedPolicy: { permission: 'plan', network: 'allow' },
+      }),
     );
     // The contract renderer is stubbed (see the jest.mock above): pin the
     // effective level the builder passes on. The "BLOCKED: plan mode" text
@@ -895,10 +1160,10 @@ describe('buildAgentNamespace — spawn (ptahCliId)', () => {
     }>('@ptah-extension/cli-agent-runtime');
     expect(renderLaneCompletionContract).toHaveBeenLastCalledWith(
       expect.objectContaining({
-         effectivePermission: 'plan',
-         includeMessaging: true,
-         canUsePtahMcp: false,
-       }),
+        effectivePermission: 'plan',
+        includeMessaging: true,
+        canUsePtahMcp: false,
+      }),
     );
   });
 
@@ -954,7 +1219,9 @@ describe('buildAgentNamespace — spawn (ptahCliId)', () => {
       expect.anything(),
       expect.objectContaining({ taskKind: 'implement' }),
     );
-    expect(mocks.processManager.spawnFromSdkHandle.mock.calls[0][1]?.routingSource).toBeUndefined();
+    expect(
+      mocks.processManager.spawnFromSdkHandle.mock.calls[0][1]?.routingSource,
+    ).toBeUndefined();
   });
 
   it('throws if ptahCliId is set but no registry is wired', async () => {
@@ -965,6 +1232,309 @@ describe('buildAgentNamespace — spawn (ptahCliId)', () => {
         ptahCliId: 'agent-a',
       } as SpawnAgentRequest),
     ).rejects.toThrow(/Ptah CLI registry not available/);
+  });
+
+  it.each([undefined, 'sess-1'])(
+    'does not send the query when the ticket stops during setup (resume: %s)',
+    async (resumeSessionId) => {
+      const { deps, mocks } = makeDeps();
+      const ticket = { agentId: 'a', startedAt: 'now' } as ReturnType<
+        AgentProcessManager['beginSpawn']
+      >;
+      const stopped = new Error('Spawn stopped before launch: a');
+      const query = jest.fn();
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+      mocks.registry!.spawnAgent.mockImplementation(
+        async (
+          _id: string,
+          _task: string,
+          options: { checkSpawnActive?: () => void },
+        ) => {
+          mocks.processManager.assertSpawnActive.mockImplementation(() => {
+            throw stopped;
+          });
+          options.checkSpawnActive?.();
+          query();
+          return { handle: {}, agentName: 'MyAgent', setAgentId: jest.fn() };
+        },
+      );
+
+      await expect(
+        buildAgentNamespace(deps).executeSpawn(ticket, {
+          task: 't',
+          ptahCliId: 'agent-a',
+          resumeSessionId,
+        }),
+      ).rejects.toThrow(stopped);
+
+      expect(query).not.toHaveBeenCalled();
+      expect(mocks.processManager.assertSpawnActive).toHaveBeenCalledWith(
+        ticket,
+      );
+      expect(mocks.processManager.failSpawn).toHaveBeenCalledWith(
+        ticket,
+        stopped,
+      );
+      expect(mocks.processManager.spawnFromSdkHandle).not.toHaveBeenCalled();
+    },
+  );
+
+  it('fails the starting ticket if the Pi admission context has expired', async () => {
+    const { deps, mocks } = makeDeps();
+    const namespace = buildAgentNamespace(deps);
+    const request = { task: 'check', cli: 'codex' as const };
+    mocks.processManager.beginSpawn.mockReturnValue({
+      agentId: 'a',
+      startedAt: 'now',
+    });
+    const check = jest.fn();
+    const ticket = AgentSpawnEnvironment.withPiCall(
+      { ownerId: 'owner', chatMode: 'ask', check },
+      () => {
+        const admission = namespace.beginSpawn(request);
+        AgentSpawnEnvironment.captureSpawnAdmission(admission);
+        return admission;
+      },
+    );
+    const expired = new Error('closed');
+    check.mockImplementation(() => {
+      throw expired;
+    });
+    await expect(namespace.executeSpawn(ticket, request)).rejects.toThrow(
+      expired,
+    );
+    expect(mocks.processManager.failSpawn).toHaveBeenCalledWith(
+      ticket,
+      expired,
+    );
+    expect(mocks.processManager.executeSpawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ask', true, 'claude', true],
+    ['ask', true, 'codex', undefined],
+    ['yolo', true, 'codex', false],
+    ['ask', false, 'codex', false],
+  ] as const)(
+    'applies the caller limit to a Pi chat at %s (child %s) that starts a %s lane',
+    async (level, isChild, cli, limited) => {
+      const folder = AgentSpawnEnvironment.piFolder(process.cwd());
+      const { deps, mocks } = makeDeps({ getWorkspaceRoot: () => folder });
+      deps.getParentLevel = jest.fn(() => level);
+      deps.isChildCaller = jest.fn(() => isChild);
+      mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+      // The caller id comes from the Pi call alone, as outside a request.
+      const run = AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: 'pi-chat',
+          chatMode: level,
+          check: jest.fn(),
+          card: {
+            action: 'spawn',
+            target: cli,
+            folder,
+            instruction: 'check',
+            effectiveMode: 'plan',
+            proposedMode: 'plan',
+            network: true,
+            separateLaneSpending: true,
+          },
+        },
+        () =>
+          buildAgentNamespace(deps).spawn({
+            task: 'check',
+            cli,
+            permission: 'plan',
+            workingDirectory: folder,
+          }),
+      );
+      if (limited === undefined) {
+        await expect(run).rejects.toThrow('[limited-child-lane-refused]');
+        expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+        return;
+      }
+      await run;
+      expect(deps.isChildCaller).toHaveBeenCalledWith('pi-chat');
+      const sent = mocks.processManager.spawn.mock.calls[0][0];
+      expect(sent.limitedByChild).toBe(limited ? true : undefined);
+      expect(sent.parentLevel).toBe(level);
+    },
+  );
+
+  function piRegistrySpawn(target: string, targetId: string) {
+    const folder = AgentSpawnEnvironment.piFolder(process.cwd());
+    const { deps, mocks } = makeDeps({ getWorkspaceRoot: () => folder });
+    const registry = mocks.registry;
+    if (!registry) throw new Error('Expected a fake registry');
+    registry.spawnAgent.mockResolvedValue({
+      handle: { id: 'h' } as unknown as SdkHandle,
+      agentName: 'MyAgent',
+      setAgentId: jest.fn(),
+    });
+    mocks.processManager.spawnFromSdkHandle.mockResolvedValue({
+      agentId: 'spawned-1',
+    } as SpawnAgentResult);
+    const spawn = () =>
+      AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: 'owner',
+          chatMode: 'ask',
+          check: jest.fn(),
+          card: {
+            action: 'spawn',
+            target,
+            targetId,
+            folder,
+            instruction: 'review',
+            effectiveMode: 'plan',
+            proposedMode: 'plan',
+            network: true,
+            separateLaneSpending: true,
+            configuredAgent:
+              target === 'ptah-cli'
+                ? {
+                    name: 'MyAgent',
+                    providerId: 'anthropic',
+                    model: 'agent default',
+                    modelTier: 'sonnet',
+                    credentialSource: 'instance',
+                    updatedAt: 1,
+                  }
+                : undefined,
+          },
+        },
+        () =>
+          buildAgentNamespace(deps).spawn({
+            task: 'review',
+            ptahCliId: 'agent-a',
+            permission: 'plan',
+          }),
+      );
+    return { spawn, registry, processManager: mocks.processManager };
+  }
+
+  it.each([
+    ['codex', 'agent-a'],
+    ['ptah-cli', 'agent-b'],
+  ])(
+    'refuses a mismatched Pi card for %s / %s before registry access',
+    async (target, id) => {
+      const { spawn, registry, processManager } = piRegistrySpawn(target, id);
+      await expect(spawn()).rejects.toThrow('Live target differs');
+      expect(registry.listAgents).not.toHaveBeenCalled();
+      expect(registry.spawnAgent).not.toHaveBeenCalled();
+      expect(processManager.spawnFromSdkHandle).not.toHaveBeenCalled();
+    },
+  );
+
+  it('starts the configured agent on a matching Pi card', async () => {
+    const { spawn, registry, processManager } = piRegistrySpawn(
+      'ptah-cli',
+      'agent-a',
+    );
+    await expect(spawn()).resolves.toMatchObject({ agentId: 'spawned-1' });
+    expect(registry.spawnAgent.mock.calls[0][0]).toBe('agent-a');
+    expect(processManager.spawnFromSdkHandle).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses effort and files on a configured Pi spawn and forwards all supported options', async () => {
+    const folder = AgentSpawnEnvironment.piFolder(process.cwd());
+    const { deps, mocks } = makeDeps({
+      getWorkspaceRoot: () => folder,
+      resolveAgentRole: jest.fn(async (_root, name) => ({
+        ...ROLE_DEFINITION,
+        name,
+      })),
+    });
+    const registry = mocks.registry;
+    if (!registry) throw new Error('Expected a fake registry');
+    registry.spawnAgent.mockResolvedValue({
+      handle: { id: 'h' } as unknown as SdkHandle,
+      agentName: 'MyAgent',
+      setAgentId: jest.fn(),
+    });
+    mocks.processManager.spawnFromSdkHandle.mockResolvedValue({
+      agentId: 'spawned-1',
+    } as SpawnAgentResult);
+    const configuredAgent = {
+      name: 'MyAgent',
+      providerId: 'anthropic',
+      model: 'claude-sonnet',
+      modelTier: 'haiku' as const,
+      credentialSource: 'instance' as const,
+      updatedAt: 1,
+    };
+    const runWithCard = (
+      extra: Record<string, unknown>,
+      cardOptions: Record<string, unknown>,
+    ) =>
+      AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: 'owner',
+          chatMode: 'ask',
+          check: jest.fn(),
+          card: {
+            action: 'spawn',
+            target: 'ptah-cli',
+            targetId: 'agent-a',
+            folder,
+            instruction: 'review',
+            effectiveMode: 'ask',
+            proposedMode: 'ask',
+            network: true,
+            separateLaneSpending: true,
+            configuredAgent,
+            options: cardOptions,
+          },
+        },
+        () =>
+          buildAgentNamespace(deps).spawn({
+            task: 'review',
+            ptahCliId: 'agent-a',
+            permission: 'ask',
+            ...extra,
+          } as SpawnAgentRequest),
+      );
+
+    await expect(
+      runWithCard({ effort: 'low' }, { effort: 'low' }),
+    ).rejects.toThrow(/saved agent/i);
+    await expect(
+      runWithCard({ files: ['src/app.ts'] }, { files: ['src/app.ts'] }),
+    ).rejects.toThrow(/task text/i);
+    expect(registry.spawnAgent).not.toHaveBeenCalled();
+
+    const supported = {
+      model: 'claude-sonnet',
+      modelTier: 'haiku' as const,
+      role: 'reviewer',
+      deliverables: ['report.md'],
+      taskFolder: '.ptah/specs/demo',
+      timeout: 45_000,
+    };
+    await expect(runWithCard(supported, supported)).resolves.toMatchObject({
+      agentId: 'spawned-1',
+    });
+    expect(registry.spawnAgent).toHaveBeenCalledWith(
+      'agent-a',
+      'review',
+      expect.objectContaining({
+        model: 'claude-sonnet',
+        modelTier: 'haiku',
+        role: expect.objectContaining({ name: 'reviewer' }),
+        deliverables: ['report.md'],
+      }),
+    );
+    expect(mocks.processManager.spawnFromSdkHandle).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        model: 'claude-sonnet',
+        taskFolder: '.ptah/specs/demo',
+        deliverables: ['report.md'],
+        timeout: 45_000,
+        roleStamp: expect.objectContaining({ role: 'reviewer' }),
+      }),
+    );
   });
 
   it('routes through registry.spawnAgent and wires agentId back onto the SDK handle', async () => {
@@ -1187,14 +1757,29 @@ describe('buildAgentNamespace — spawn (route facts)', () => {
 
   it('returns the resume lookup including source and calibration', async () => {
     const { deps, mocks } = makeDeps();
-    const record = { cli: 'codex', routeFacts: { ...facts, calibration: {
-      taskType: null, depth: 'Full', proposalTaskType: null, proposalDepth: null, proposalConfidence: null,
-    } } };
-    mocks.processManager.resumeRecord.mockReturnValueOnce(record).mockReturnValueOnce(null);
+    const record = {
+      cli: 'codex',
+      routeFacts: {
+        ...facts,
+        calibration: {
+          taskType: null,
+          depth: 'Full',
+          proposalTaskType: null,
+          proposalDepth: null,
+          proposalConfidence: null,
+        },
+      },
+    };
+    mocks.processManager.resumeRecord
+      .mockReturnValueOnce(record)
+      .mockReturnValueOnce(null);
     const namespace = buildAgentNamespace(deps);
     await expect(namespace.resumeRecord?.('known')).resolves.toEqual(record);
     await expect(namespace.resumeRecord?.('unknown')).resolves.toBeNull();
-    expect(mocks.processManager.resumeRecord).toHaveBeenCalledWith('known', undefined);
+    expect(mocks.processManager.resumeRecord).toHaveBeenCalledWith(
+      'known',
+      undefined,
+    );
   });
 
   it('returns the stamped antigravity model and the resolver alternative', async () => {
@@ -1203,27 +1788,47 @@ describe('buildAgentNamespace — spawn (route facts)', () => {
     const stamped = { ...roster, model: 'saved-opus' };
     const alternative = { laneId: 'codex', total: 4 };
     mocks.processManager.spawn.mockResolvedValue({
-      agentId: 'a', routing: { facts: stamped, alternative: null },
+      agentId: 'a',
+      routing: { facts: stamped, alternative: null },
     });
     const namespace = buildAgentNamespace(deps);
-    const request = { task: 't', cli: 'antigravity', route } satisfies SpawnAgentRequest;
-    const result = await spawnRouteContext.run({ facts: roster, alternative }, () => namespace.spawn(request));
-    expect(mocks.processManager.spawn).toHaveBeenCalledWith(expect.objectContaining({ routeFacts: roster }));
+    const request = {
+      task: 't',
+      cli: 'antigravity',
+      route,
+    } satisfies SpawnAgentRequest;
+    const result = await spawnRouteContext.run(
+      { facts: roster, alternative },
+      () => namespace.spawn(request),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ routeFacts: roster }),
+    );
     expect(result.routing).toEqual({ facts: stamped, alternative });
     mocks.processManager.spawn.mockRejectedValue(new Error('refused'));
-    await expect(spawnRouteContext.run({ facts: roster, alternative }, () => namespace.spawn(request)))
-      .rejects.toThrow('refused');
+    await expect(
+      spawnRouteContext.run({ facts: roster, alternative }, () =>
+        namespace.spawn(request),
+      ),
+    ).rejects.toThrow('refused');
   });
 
   it('reads route facts at execution and stamps them on a matching system lane', async () => {
     const { deps, mocks } = makeDeps();
     const spawnFacts = jest.fn().mockReturnValue(facts);
-    deps.getRouteRecordReader = () => ({ spawnFacts, spawnContext: () => null });
+    deps.getRouteRecordReader = () => ({
+      spawnFacts,
+      spawnContext: () => null,
+    });
     mocks.processManager.executeSpawn.mockResolvedValue({ agentId: 'a' });
     const admission = { agentId: 'a' };
     mocks.processManager.beginSpawn.mockReturnValue(admission);
     const namespace = buildAgentNamespace(deps);
-    const request = { task: 't', cli: 'codex', route } satisfies SpawnAgentRequest;
+    const request = {
+      task: 't',
+      cli: 'codex',
+      route,
+    } satisfies SpawnAgentRequest;
 
     const ticket = namespace.beginSpawn(request);
     expect(spawnFacts).not.toHaveBeenCalled();
@@ -1242,12 +1847,17 @@ describe('buildAgentNamespace — spawn (route facts)', () => {
     ['other lane', { ...facts, laneId: 'claude' }],
   ])('spawns without facts for %s and logs only IDs', async (_name, lookup) => {
     const { deps, mocks } = makeDeps();
-    deps.getRouteRecordReader = () => ({ spawnFacts: () => lookup, spawnContext: () => null });
+    deps.getRouteRecordReader = () => ({
+      spawnFacts: () => lookup,
+      spawnContext: () => null,
+    });
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a' });
 
     await buildAgentNamespace(deps).spawn({ task: 't', cli: 'codex', route });
 
-    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('routeFacts');
+    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty(
+      'routeFacts',
+    );
     expect(mocks.warn).toHaveBeenCalledTimes(1);
     expect(mocks.warn).toHaveBeenCalledWith(
       expect.stringContaining('No route facts'),
@@ -1259,27 +1869,46 @@ describe('buildAgentNamespace — spawn (route facts)', () => {
     const { deps, mocks } = makeDeps();
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a' });
     const namespace = buildAgentNamespace(deps);
-    const request = { task: 't', cli: 'codex', routingSource: 'model',
-      routeFacts: { ...facts, pinOverride: true } } as const;
+    const request = {
+      task: 't',
+      cli: 'codex',
+      routingSource: 'model',
+      routeFacts: { ...facts, pinOverride: true },
+    } as const;
 
     namespace.beginSpawn(request);
     expect(await namespace.spawn(request)).not.toHaveProperty('routing');
 
-    expect(mocks.processManager.beginSpawn.mock.calls[0][0]).not.toHaveProperty('routeFacts');
-    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('routeFacts');
-    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('routingSource');
-    expect(mocks.processManager.beginSpawn.mock.calls[0][0]).not.toHaveProperty('routingSource');
+    expect(mocks.processManager.beginSpawn.mock.calls[0][0]).not.toHaveProperty(
+      'routeFacts',
+    );
+    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty(
+      'routeFacts',
+    );
+    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty(
+      'routingSource',
+    );
+    expect(mocks.processManager.beginSpawn.mock.calls[0][0]).not.toHaveProperty(
+      'routingSource',
+    );
     expect(mocks.warn).not.toHaveBeenCalled();
   });
 
   it('uses the configured Ptah CLI ID to match route facts', async () => {
     const { deps, mocks } = makeDeps();
     const ptahCliFacts = { ...facts, laneId: 'agent-a' };
-    deps.getRouteRecordReader = () => ({ spawnFacts: () => ptahCliFacts, spawnContext: () => null });
+    deps.getRouteRecordReader = () => ({
+      spawnFacts: () => ptahCliFacts,
+      spawnContext: () => null,
+    });
     mockPtahCliSpawn(mocks);
     mocks.processManager.spawnFromSdkHandle.mockResolvedValue({ agentId: 'a' });
 
-    await buildAgentNamespace(deps).spawn({ task: 't', ptahCliId: 'agent-a', route });
+    await buildAgentNamespace(deps).spawn({
+      task: 't',
+      ptahCliId: 'agent-a',
+      route,
+    });
 
     expect(mocks.processManager.spawnFromSdkHandle).toHaveBeenCalledWith(
       expect.anything(),
@@ -1668,7 +2297,10 @@ describe('buildAgentNamespace — thin delegates', () => {
       mode: 'interrupt-resume',
       detail: 'turn aborted',
     });
-    const outcome = await buildAgentNamespace(deps).message('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'go left');
+    const outcome = await buildAgentNamespace(deps).message(
+      'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      'go left',
+    );
     expect(mocks.processManager.sendToAgent).toHaveBeenCalledWith(
       'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
       'go left',
@@ -1685,10 +2317,17 @@ describe('buildAgentNamespace — thin delegates', () => {
   it('message() forwards partial-turn-loss consent on the fallback path', async () => {
     const { deps, mocks } = makeDeps();
     await buildAgentNamespace(deps).message(
-      'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'go left', 'now', true,
+      'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      'go left',
+      'now',
+      true,
     );
     expect(mocks.processManager.sendToAgent).toHaveBeenCalledWith(
-      'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'go left', 'now', undefined, true,
+      'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      'go left',
+      'now',
+      undefined,
+      true,
     );
   });
 
@@ -1983,11 +2622,20 @@ describe('buildAgentNamespace — waitFor', () => {
   it('describes a starting lane as pending rather than exited', async () => {
     const { deps, mocks } = makeDeps();
     mocks.processManager.waitForAgents.mockResolvedValue({
-      mode: 'all', timedOut: true, waitedMs: 100,
-      entries: [{ agentId: 'x', state: 'running', info: { ...info, status: 'starting' } }],
+      mode: 'all',
+      timedOut: true,
+      waitedMs: 100,
+      entries: [
+        {
+          agentId: 'x',
+          state: 'running',
+          info: { ...info, status: 'starting' },
+        },
+      ],
     });
-    await expect(buildAgentNamespace(deps).waitFor('x', { timeout: 100 }))
-      .rejects.toThrow('still starting');
+    await expect(
+      buildAgentNamespace(deps).waitFor('x', { timeout: 100 }),
+    ).rejects.toThrow('still starting');
   });
 
   it.each([
@@ -2195,20 +2843,33 @@ describe('buildAgentNamespace — waitForAgents', () => {
 describe('buildAgentNamespace — spawn boundary', () => {
   it('passes the authenticated owner to the direct Ptah CLI lane', async () => {
     const { deps, mocks } = makeDeps();
-    const authenticated = { transport: 'stdio' as const, principal: 'b'.repeat(32), exclusive: true };
+    const authenticated = {
+      transport: 'stdio' as const,
+      principal: 'b'.repeat(32),
+      exclusive: true,
+    };
     mocks.registry?.spawnAgent.mockResolvedValue({
-      handle: { abort: new AbortController(), done: Promise.resolve(0), onOutput: jest.fn() },
-      agentName: 'MyAgent', setAgentId: jest.fn(),
+      handle: {
+        abort: new AbortController(),
+        done: Promise.resolve(0),
+        onOutput: jest.fn(),
+      },
+      agentName: 'MyAgent',
+      setAgentId: jest.fn(),
     });
-    mocks.processManager.spawnFromSdkHandle.mockResolvedValue({ agentId: 'spawned-1' } as SpawnAgentResult);
+    mocks.processManager.spawnFromSdkHandle.mockResolvedValue({
+      agentId: 'spawned-1',
+    } as SpawnAgentResult);
     await runWithMcpRequestContext({ externalOwner: authenticated }, () =>
       buildAgentNamespace(deps).spawn({
         task: 'work',
         ptahCliId: 'agent-a',
         pinReason: 'test authenticated owner',
-      } as SpawnAgentRequest));
+      } as SpawnAgentRequest),
+    );
     expect(mocks.processManager.spawnFromSdkHandle).toHaveBeenCalledWith(
-      expect.anything(), expect.objectContaining({ externalOwner: authenticated }),
+      expect.anything(),
+      expect.objectContaining({ externalOwner: authenticated }),
     );
   });
   it('drops caller-supplied external owners from spawn and beginSpawn', async () => {
@@ -2218,76 +2879,144 @@ describe('buildAgentNamespace — spawn boundary', () => {
       principal: 'a'.repeat(32),
       exclusive: true,
     };
-    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a' } as SpawnAgentResult);
+    mocks.processManager.spawn.mockResolvedValue({
+      agentId: 'a',
+    } as SpawnAgentResult);
     const namespace = buildAgentNamespace(deps);
     await namespace.spawn({ task: 't', cli: 'codex', externalOwner });
     namespace.beginSpawn({ task: 't', cli: 'codex', externalOwner });
-    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('externalOwner');
-    expect(mocks.processManager.beginSpawn.mock.calls[0][0]).not.toHaveProperty('externalOwner');
+    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty(
+      'externalOwner',
+    );
+    expect(mocks.processManager.beginSpawn.mock.calls[0][0]).not.toHaveProperty(
+      'externalOwner',
+    );
   });
 
   it('drops a caller-supplied usageWorkspaceRoot before manager.spawn', async () => {
     const { deps, mocks } = makeDeps();
-    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a' } as SpawnAgentResult);
+    mocks.processManager.spawn.mockResolvedValue({
+      agentId: 'a',
+    } as SpawnAgentResult);
     const namespace = buildAgentNamespace(deps);
-    await namespace.spawn({ task: 't', cli: 'codex', usageWorkspaceRoot: 'D:/other-folder' });
+    await namespace.spawn({
+      task: 't',
+      cli: 'codex',
+      usageWorkspaceRoot: 'D:/other-folder',
+    });
     expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
-    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('usageWorkspaceRoot');
+    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty(
+      'usageWorkspaceRoot',
+    );
   });
 
   it('drops a caller-supplied usageWorkspaceRoot before manager.beginSpawn', () => {
     const { deps, mocks } = makeDeps();
     const namespace = buildAgentNamespace(deps);
-    namespace.beginSpawn({ task: 't', cli: 'codex', usageWorkspaceRoot: 'D:/other-folder' });
+    namespace.beginSpawn({
+      task: 't',
+      cli: 'codex',
+      usageWorkspaceRoot: 'D:/other-folder',
+    });
     expect(mocks.processManager.beginSpawn).toHaveBeenCalledTimes(1);
-    expect(mocks.processManager.beginSpawn.mock.calls[0][0]).not.toHaveProperty('usageWorkspaceRoot');
+    expect(mocks.processManager.beginSpawn.mock.calls[0][0]).not.toHaveProperty(
+      'usageWorkspaceRoot',
+    );
   });
 
   it('stamps only the authenticated request owner on both spawn paths', async () => {
     const { deps, mocks } = makeDeps();
-    const forged = { transport: 'http' as const, principal: 'a'.repeat(32), exclusive: true };
+    const forged = {
+      transport: 'http' as const,
+      principal: 'a'.repeat(32),
+      exclusive: true,
+    };
     const authenticated = { ...forged, principal: 'b'.repeat(32) };
-    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a' } as SpawnAgentResult);
+    mocks.processManager.spawn.mockResolvedValue({
+      agentId: 'a',
+    } as SpawnAgentResult);
     const namespace = buildAgentNamespace(deps);
-    await runWithMcpRequestContext({ externalOwner: authenticated }, async () => {
-      await namespace.spawn({
-        task: 't',
-        cli: 'codex',
-        pinReason: 'test authenticated owner',
-        externalOwner: forged,
-      } as SpawnAgentRequest);
-      namespace.beginSpawn({ task: 't', cli: 'codex', externalOwner: forged });
-    });
-    expect(mocks.processManager.spawn.mock.calls[0][0].externalOwner).toEqual(authenticated);
-    expect(mocks.processManager.beginSpawn.mock.calls[0][0].externalOwner).toEqual(authenticated);
+    await runWithMcpRequestContext(
+      { externalOwner: authenticated },
+      async () => {
+        await namespace.spawn({
+          task: 't',
+          cli: 'codex',
+          pinReason: 'test authenticated owner',
+          externalOwner: forged,
+        } as SpawnAgentRequest);
+        namespace.beginSpawn({
+          task: 't',
+          cli: 'codex',
+          externalOwner: forged,
+        });
+      },
+    );
+    expect(mocks.processManager.spawn.mock.calls[0][0].externalOwner).toEqual(
+      authenticated,
+    );
+    expect(
+      mocks.processManager.beginSpawn.mock.calls[0][0].externalOwner,
+    ).toEqual(authenticated);
   });
 
   it('records a settled lane under the authenticated owner through the process-manager seam', async () => {
-    const runtime = jest.requireActual<typeof import('@ptah-extension/cli-agent-runtime')>('@ptah-extension/cli-agent-runtime');
-    const logger = Object.assign(Object.create(Logger.prototype) as Logger, { error: jest.fn(), info: jest.fn(), warn: jest.fn(), debug: jest.fn() });
+    const runtime = jest.requireActual<
+      typeof import('@ptah-extension/cli-agent-runtime')
+    >('@ptah-extension/cli-agent-runtime');
+    const logger = Object.assign(Object.create(Logger.prototype) as Logger, {
+      error: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      debug: jest.fn(),
+    });
     const outbox = new runtime.ExternalCompletionOutbox(logger);
     const recorder = new runtime.ExternalCompletionRecorder(logger, outbox);
-    const forged = { transport: 'http' as const, principal: 'a'.repeat(32), exclusive: true };
+    const forged = {
+      transport: 'http' as const,
+      principal: 'a'.repeat(32),
+      exclusive: true,
+    };
     const authenticated = { ...forged, principal: 'b'.repeat(32) };
     const { deps, mocks } = makeDeps();
-    mocks.processManager.spawn.mockImplementation(async (request: SpawnAgentRequest) => {
-      recorder.recordFromSignal(
-        { agentId: 'settled', completedAt: '2026-11-17T00:00:00Z' } as AgentProcessInfo,
-        request.externalOwner,
-        { delivered: false, reason: 'no-parent-recorded', completion: { parentSignal: '<agent-lane-completed>settled</agent-lane-completed>', verdict: 'delivered', phaseKind: null, executorId: 'codex', deliverableCheck: [], toolProfileAdapter: null } },
-      );
-      return { agentId: 'settled' } as SpawnAgentResult;
-    });
+    mocks.processManager.spawn.mockImplementation(
+      async (request: SpawnAgentRequest) => {
+        recorder.recordFromSignal(
+          {
+            agentId: 'settled',
+            completedAt: '2026-11-17T00:00:00Z',
+          } as AgentProcessInfo,
+          request.externalOwner,
+          {
+            delivered: false,
+            reason: 'no-parent-recorded',
+            completion: {
+              parentSignal:
+                '<agent-lane-completed>settled</agent-lane-completed>',
+              verdict: 'delivered',
+              phaseKind: null,
+              executorId: 'codex',
+              deliverableCheck: [],
+              toolProfileAdapter: null,
+            },
+          },
+        );
+        return { agentId: 'settled' } as SpawnAgentResult;
+      },
+    );
     await runWithMcpRequestContext({ externalOwner: authenticated }, () =>
       buildAgentNamespace(deps).spawn({
         task: 't',
         cli: 'codex',
         pinReason: 'test authenticated owner',
         externalOwner: forged,
-      } as SpawnAgentRequest));
+      } as SpawnAgentRequest),
+    );
     expect(outbox.pendingCount(authenticated)).toBe(1);
     expect(outbox.pendingCount(forged)).toBe(0);
-    expect(outbox.findForLane(authenticated, 'settled')?.body).toContain('<agent-lane-completed>');
+    expect(outbox.findForLane(authenticated, 'settled')?.body).toContain(
+      '<agent-lane-completed>',
+    );
   });
 
   it.each([
@@ -2324,7 +3053,9 @@ describe('buildAgentNamespace — spawn boundary', () => {
 
   it('allows plan permission alone, and deliverables under another permission, without refusing', async () => {
     const { deps, mocks } = makeDeps();
-    mocks.processManager.spawn.mockResolvedValue({ agentId: 'spawned-1' } as SpawnAgentResult);
+    mocks.processManager.spawn.mockResolvedValue({
+      agentId: 'spawned-1',
+    } as SpawnAgentResult);
 
     await buildAgentNamespace(deps).spawn({
       task: 't',
@@ -2405,7 +3136,9 @@ describe('buildAgentNamespace — spawn boundary', () => {
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     const options = mocks.registry!.spawnAgent.mock.calls[0][2];
     expect(options).not.toHaveProperty('effort');
-    expect(mocks.processManager.spawnFromSdkHandle.mock.calls[0][1].spawnEffort).toEqual({
+    expect(
+      mocks.processManager.spawnFromSdkHandle.mock.calls[0][1].spawnEffort,
+    ).toEqual({
       requested: 'high',
       sent: null,
       source: 'request',
@@ -2587,46 +3320,86 @@ describe('buildAgentNamespace — messaging', () => {
   function withCoordinator() {
     const coordinator = {
       send: jest.fn().mockResolvedValue({ mode: 'queue-next-turn' }),
-      getReceipt: jest.fn().mockResolvedValue({ id: MESSAGE, state: 'accepted' }),
-      retry: jest.fn().mockResolvedValue({ mode: 'queue-next-turn', messageId: MESSAGE }),
+      getReceipt: jest
+        .fn()
+        .mockResolvedValue({ id: MESSAGE, state: 'accepted' }),
+      retry: jest
+        .fn()
+        .mockResolvedValue({ mode: 'queue-next-turn', messageId: MESSAGE }),
       cancel: jest.fn().mockResolvedValue({ id: MESSAGE, state: 'cancelled' }),
-      acknowledge: jest.fn().mockResolvedValue({ ok: true, messageId: MESSAGE, ackState: 'read', changed: true }),
+      acknowledge: jest.fn().mockResolvedValue({
+        ok: true,
+        messageId: MESSAGE,
+        ackState: 'read',
+        changed: true,
+      }),
     };
     const { deps } = makeDeps();
-    const ns = buildAgentNamespace({ ...deps, getMessageCoordinator: () => coordinator });
+    const ns = buildAgentNamespace({
+      ...deps,
+      getMessageCoordinator: () => coordinator,
+    });
     return { ns, coordinator };
   }
 
   it('sends as the calling session, with its idempotency key', async () => {
     const { ns, coordinator } = withCoordinator();
     await runWithMcpRequestContext({ callerSessionId: 'tab-1' }, () =>
-      ns.message(LANE, 'go', 'queue', undefined, 'k-1'));
+      ns.message(LANE, 'go', 'queue', undefined, 'k-1'),
+    );
     expect(coordinator.send).toHaveBeenCalledWith(
-      { agentId: LANE, message: 'go', delivery: 'queue', allowPartialTurnLoss: undefined, idempotencyKey: 'k-1' },
+      {
+        agentId: LANE,
+        message: 'go',
+        delivery: 'queue',
+        allowPartialTurnLoss: undefined,
+        idempotencyKey: 'k-1',
+      },
       { kind: 'parent', sessionId: 'tab-1' },
     );
   });
 
   it('refuses an agent URL caller without a verified binding as identity-missing', async () => {
     const { ns, coordinator } = withCoordinator();
-    const outcome = await runWithMcpRequestContext({ callerAgentId: CALLER_LANE, callerSessionId: 'tab-1' }, () =>
-      ns.message(LANE, 'go'));
-    expect(outcome).toMatchObject({ mode: 'unsupported', reasonCode: 'identity-missing' });
-    const legacy = { kind: 'agent', agentId: CALLER_LANE, capability: 'read-only' } as const;
-    await runWithMcpRequestContext({ callerAgentId: CALLER_LANE, callerBinding: legacy }, () =>
-      ns.message(LANE, 'go'));
+    const outcome = await runWithMcpRequestContext(
+      { callerAgentId: CALLER_LANE, callerSessionId: 'tab-1' },
+      () => ns.message(LANE, 'go'),
+    );
+    expect(outcome).toMatchObject({
+      mode: 'unsupported',
+      reasonCode: 'identity-missing',
+    });
+    const legacy = {
+      kind: 'agent',
+      agentId: CALLER_LANE,
+      capability: 'read-only',
+    } as const;
+    await runWithMcpRequestContext(
+      { callerAgentId: CALLER_LANE, callerBinding: legacy },
+      () => ns.message(LANE, 'go'),
+    );
     expect(coordinator.send).not.toHaveBeenCalled();
   });
 
   it('sends as the verified lane its binding names, with the binding root, ignoring the URL', async () => {
     const { ns, coordinator } = withCoordinator();
     const callerBinding = {
-      kind: 'agent', agentId: CALLER_LANE, workspaceRoot: '/repo/wt', capability: 'privileged',
+      kind: 'agent',
+      agentId: CALLER_LANE,
+      workspaceRoot: '/repo/wt',
+      capability: 'privileged',
     } as const;
-    await runWithMcpRequestContext({ callerAgentId: LANE, callerSessionId: 'victim-tab', callerBinding }, () =>
-      ns.message(LANE, 'go'));
+    await runWithMcpRequestContext(
+      { callerAgentId: LANE, callerSessionId: 'victim-tab', callerBinding },
+      () => ns.message(LANE, 'go'),
+    );
     expect(coordinator.send).toHaveBeenCalledWith(
-      { agentId: LANE, message: 'go', delivery: undefined, allowPartialTurnLoss: undefined },
+      {
+        agentId: LANE,
+        message: 'go',
+        delivery: undefined,
+        allowPartialTurnLoss: undefined,
+      },
       { kind: 'lane', agentId: CALLER_LANE, verified: true },
       { agentId: CALLER_LANE, workspaceRoot: '/repo/wt' },
     );
@@ -2634,42 +3407,86 @@ describe('buildAgentNamespace — messaging', () => {
 
   it('scopes status to the verified lane viewer, and refuses an unproven lane caller', async () => {
     const { ns, coordinator } = withCoordinator();
-    const callerBinding = { kind: 'agent', agentId: CALLER_LANE, capability: 'privileged' } as const;
-    await runWithMcpRequestContext({ callerAgentId: CALLER_LANE, callerBinding }, () =>
-      ns.messageStatus(LANE, MESSAGE));
-    expect(coordinator.getReceipt).toHaveBeenCalledWith(LANE, MESSAGE,
-      { kind: 'lane', agentId: CALLER_LANE, verified: true });
-    await expect(runWithMcpRequestContext({ callerAgentId: CALLER_LANE }, () =>
-      ns.messageStatus(LANE, MESSAGE))).rejects.toMatchObject({ code: 'not_found' });
+    const callerBinding = {
+      kind: 'agent',
+      agentId: CALLER_LANE,
+      capability: 'privileged',
+    } as const;
+    await runWithMcpRequestContext(
+      { callerAgentId: CALLER_LANE, callerBinding },
+      () => ns.messageStatus(LANE, MESSAGE),
+    );
+    expect(coordinator.getReceipt).toHaveBeenCalledWith(LANE, MESSAGE, {
+      kind: 'lane',
+      agentId: CALLER_LANE,
+      verified: true,
+    });
+    await expect(
+      runWithMcpRequestContext({ callerAgentId: CALLER_LANE }, () =>
+        ns.messageStatus(LANE, MESSAGE),
+      ),
+    ).rejects.toMatchObject({ code: 'not_found' });
     expect(coordinator.getReceipt).toHaveBeenCalledTimes(1);
   });
 
   it('fails closed for lane callers when no coordinator is wired, and keeps the parent fallback', async () => {
     const { deps, mocks } = makeDeps();
-    const ns = buildAgentNamespace({ ...deps, getMessageCoordinator: () => undefined });
-    const callerBinding = { kind: 'agent', agentId: CALLER_LANE, workspaceRoot: '/repo', capability: 'privileged' } as const;
+    const ns = buildAgentNamespace({
+      ...deps,
+      getMessageCoordinator: () => undefined,
+    });
+    const callerBinding = {
+      kind: 'agent',
+      agentId: CALLER_LANE,
+      workspaceRoot: '/repo',
+      capability: 'privileged',
+    } as const;
 
-    await expect(runWithMcpRequestContext({ callerAgentId: CALLER_LANE, callerBinding }, () =>
-      ns.message(LANE, 'go'))).resolves.toMatchObject({ mode: 'unsupported', reasonCode: 'delivery-refused' });
-    await expect(runWithMcpRequestContext({ callerAgentId: CALLER_LANE }, () =>
-      ns.message(LANE, 'go'))).resolves.toMatchObject({ mode: 'unsupported', reasonCode: 'identity-missing' });
+    await expect(
+      runWithMcpRequestContext(
+        { callerAgentId: CALLER_LANE, callerBinding },
+        () => ns.message(LANE, 'go'),
+      ),
+    ).resolves.toMatchObject({
+      mode: 'unsupported',
+      reasonCode: 'delivery-refused',
+    });
+    await expect(
+      runWithMcpRequestContext({ callerAgentId: CALLER_LANE }, () =>
+        ns.message(LANE, 'go'),
+      ),
+    ).resolves.toMatchObject({
+      mode: 'unsupported',
+      reasonCode: 'identity-missing',
+    });
     expect(mocks.processManager.sendToAgent).not.toHaveBeenCalled();
 
-    await expect(runWithMcpRequestContext({ callerAgentId: CALLER_LANE, callerBinding }, () =>
-      ns.messageStatus(LANE, MESSAGE))).rejects.toMatchObject({ code: 'not_found' });
+    await expect(
+      runWithMcpRequestContext(
+        { callerAgentId: CALLER_LANE, callerBinding },
+        () => ns.messageStatus(LANE, MESSAGE),
+      ),
+    ).rejects.toMatchObject({ code: 'not_found' });
 
-    await runWithMcpRequestContext({ callerSessionId: 'tab-1' }, () => ns.message(LANE, 'go'));
+    await runWithMcpRequestContext({ callerSessionId: 'tab-1' }, () =>
+      ns.message(LANE, 'go'),
+    );
     expect(mocks.processManager.sendToAgent).toHaveBeenCalledTimes(1);
   });
 
   it('sends as an anonymous parent without request identity, so a key is refused by the coordinator', async () => {
     const { ns, coordinator } = withCoordinator();
     coordinator.send.mockResolvedValueOnce({
-      mode: 'unsupported', reasonCode: 'idempotency-key-requires-identity', detail: 'idempotency-key-requires-identity',
+      mode: 'unsupported',
+      reasonCode: 'idempotency-key-requires-identity',
+      detail: 'idempotency-key-requires-identity',
     });
     const outcome = await ns.message(LANE, 'go', undefined, undefined, 'k-1');
     expect(coordinator.send.mock.calls[0][1]).toEqual({ kind: 'parent' });
-    expect(outcome).toMatchObject({ mode: 'unsupported', reasonCode: 'idempotency-key-requires-identity' });
+    expect(outcome).toMatchObject({
+      mode: 'unsupported',
+      reasonCode: 'idempotency-key-requires-identity',
+    });
   });
 
   it('reads status through the alias-aware receipt lookup with no viewer filter', async () => {
@@ -2680,68 +3497,148 @@ describe('buildAgentNamespace — messaging', () => {
 
   it('retries and cancels as the parent session its credential is bound to', async () => {
     const { ns, coordinator } = withCoordinator();
-    const callerBinding = { kind: 'session', sessionId: 'tab-1', capability: 'privileged' } as const;
-    await runWithMcpRequestContext({ callerSessionId: 'tab-1', callerBinding }, async () => {
-      await ns.control(LANE, MESSAGE, 'retry', true);
-      await ns.control(LANE, MESSAGE, 'cancel');
-    });
+    const callerBinding = {
+      kind: 'session',
+      sessionId: 'tab-1',
+      capability: 'privileged',
+    } as const;
+    await runWithMcpRequestContext(
+      { callerSessionId: 'tab-1', callerBinding },
+      async () => {
+        await ns.control(LANE, MESSAGE, 'retry', true);
+        await ns.control(LANE, MESSAGE, 'cancel');
+      },
+    );
     const actor = { kind: 'parent', sessionId: 'tab-1' };
-    expect(coordinator.retry).toHaveBeenCalledWith(LANE, MESSAGE, actor, { confirmDuplicateRisk: true });
+    expect(coordinator.retry).toHaveBeenCalledWith(LANE, MESSAGE, actor, {
+      confirmDuplicateRisk: true,
+    });
     expect(coordinator.cancel).toHaveBeenCalledWith(LANE, MESSAGE, actor);
   });
 
   it('acts as the verified lane its credential is bound to', async () => {
     const { ns, coordinator } = withCoordinator();
-    const callerBinding = { kind: 'agent', agentId: CALLER_LANE, capability: 'privileged' } as const;
-    await runWithMcpRequestContext({ callerAgentId: CALLER_LANE, callerBinding }, () =>
-      ns.control(LANE, MESSAGE, 'cancel'));
-    expect(coordinator.cancel).toHaveBeenCalledWith(LANE, MESSAGE, { kind: 'lane', agentId: CALLER_LANE, verified: true });
+    const callerBinding = {
+      kind: 'agent',
+      agentId: CALLER_LANE,
+      capability: 'privileged',
+    } as const;
+    await runWithMcpRequestContext(
+      { callerAgentId: CALLER_LANE, callerBinding },
+      () => ns.control(LANE, MESSAGE, 'cancel'),
+    );
+    expect(coordinator.cancel).toHaveBeenCalledWith(LANE, MESSAGE, {
+      kind: 'lane',
+      agentId: CALLER_LANE,
+      verified: true,
+    });
   });
 
   it('ignores a spoofed URL identity and acts as the bound caller', async () => {
     const { ns, coordinator } = withCoordinator();
-    const callerBinding = { kind: 'agent', agentId: CALLER_LANE, capability: 'privileged' } as const;
-    await runWithMcpRequestContext({ callerAgentId: LANE, callerSessionId: 'victim-tab', callerBinding }, () =>
-      ns.control(LANE, MESSAGE, 'retry'));
-    expect(coordinator.retry).toHaveBeenCalledWith(LANE, MESSAGE,
-      { kind: 'lane', agentId: CALLER_LANE, verified: true }, { confirmDuplicateRisk: undefined });
+    const callerBinding = {
+      kind: 'agent',
+      agentId: CALLER_LANE,
+      capability: 'privileged',
+    } as const;
+    await runWithMcpRequestContext(
+      { callerAgentId: LANE, callerSessionId: 'victim-tab', callerBinding },
+      () => ns.control(LANE, MESSAGE, 'retry'),
+    );
+    expect(coordinator.retry).toHaveBeenCalledWith(
+      LANE,
+      MESSAGE,
+      { kind: 'lane', agentId: CALLER_LANE, verified: true },
+      { confirmDuplicateRisk: undefined },
+    );
   });
 
   it('refuses control with URL identity only, an unverified credential, or no owner identity', async () => {
     const { ns, coordinator } = withCoordinator();
-    await expect(runWithMcpRequestContext({ callerAgentId: CALLER_LANE, callerSessionId: 'tab-1' }, () =>
-      ns.control(LANE, MESSAGE, 'cancel'))).rejects.toMatchObject({ code: 'identity-missing' });
-    await expect(ns.control(LANE, MESSAGE, 'retry')).rejects.toBeInstanceOf(AgentMessageControlIdentityError);
-    const legacy = { kind: 'agent', agentId: CALLER_LANE, capability: 'read-only' } as const;
-    await expect(runWithMcpRequestContext({ callerAgentId: CALLER_LANE, callerBinding: legacy }, () =>
-      ns.control(LANE, MESSAGE, 'cancel'))).rejects.toMatchObject({ code: 'identity-unverified' });
-    const workspace = { kind: 'workspace', workspaceRoot: '/ws', capability: 'privileged' } as const;
-    await expect(runWithMcpRequestContext({ callerAgentId: CALLER_LANE, callerBinding: workspace }, () =>
-      ns.control(LANE, MESSAGE, 'cancel'))).rejects.toMatchObject({ code: 'identity-missing' });
+    await expect(
+      runWithMcpRequestContext(
+        { callerAgentId: CALLER_LANE, callerSessionId: 'tab-1' },
+        () => ns.control(LANE, MESSAGE, 'cancel'),
+      ),
+    ).rejects.toMatchObject({ code: 'identity-missing' });
+    await expect(ns.control(LANE, MESSAGE, 'retry')).rejects.toBeInstanceOf(
+      AgentMessageControlIdentityError,
+    );
+    const legacy = {
+      kind: 'agent',
+      agentId: CALLER_LANE,
+      capability: 'read-only',
+    } as const;
+    await expect(
+      runWithMcpRequestContext(
+        { callerAgentId: CALLER_LANE, callerBinding: legacy },
+        () => ns.control(LANE, MESSAGE, 'cancel'),
+      ),
+    ).rejects.toMatchObject({ code: 'identity-unverified' });
+    const workspace = {
+      kind: 'workspace',
+      workspaceRoot: '/ws',
+      capability: 'privileged',
+    } as const;
+    await expect(
+      runWithMcpRequestContext(
+        { callerAgentId: CALLER_LANE, callerBinding: workspace },
+        () => ns.control(LANE, MESSAGE, 'cancel'),
+      ),
+    ).rejects.toMatchObject({ code: 'identity-missing' });
     expect(coordinator.retry).not.toHaveBeenCalled();
     expect(coordinator.cancel).not.toHaveBeenCalled();
   });
 
   it('acks as the lane its credential is bound to, ignoring the URL identity', async () => {
     const { ns, coordinator } = withCoordinator();
-    const callerBinding = { kind: 'agent', agentId: CALLER_LANE, capability: 'lane-report' } as const;
+    const callerBinding = {
+      kind: 'agent',
+      agentId: CALLER_LANE,
+      capability: 'lane-report',
+    } as const;
     await runWithMcpRequestContext({ callerAgentId: LANE, callerBinding }, () =>
-      ns.ack(MESSAGE, 'acted', 'done'));
+      ns.ack(MESSAGE, 'acted', 'done'),
+    );
     expect(coordinator.acknowledge).toHaveBeenCalledWith(
-      { messageId: MESSAGE, state: 'acted', note: 'done' }, { agentId: CALLER_LANE });
+      { messageId: MESSAGE, state: 'acted', note: 'done' },
+      { agentId: CALLER_LANE },
+    );
   });
 
   it('answers unattributed-caller without an agent-bound credential', async () => {
     const { ns, coordinator } = withCoordinator();
-    const unattributed = { ok: false, messageId: MESSAGE, code: 'unattributed-caller' };
-    expect(await runWithMcpRequestContext({ callerAgentId: CALLER_LANE }, () => ns.ack(MESSAGE, 'read')))
-      .toEqual(unattributed);
-    const legacy = { kind: 'agent', agentId: CALLER_LANE, capability: 'read-only' } as const;
-    expect(await runWithMcpRequestContext({ callerAgentId: CALLER_LANE, callerBinding: legacy }, () =>
-      ns.ack(MESSAGE, 'read'))).toEqual(unattributed);
-    const session = { kind: 'session', sessionId: 'tab-1', capability: 'privileged' } as const;
-    expect(await runWithMcpRequestContext({ callerBinding: session }, () => ns.ack(MESSAGE, 'read')))
-      .toEqual(unattributed);
+    const unattributed = {
+      ok: false,
+      messageId: MESSAGE,
+      code: 'unattributed-caller',
+    };
+    expect(
+      await runWithMcpRequestContext({ callerAgentId: CALLER_LANE }, () =>
+        ns.ack(MESSAGE, 'read'),
+      ),
+    ).toEqual(unattributed);
+    const legacy = {
+      kind: 'agent',
+      agentId: CALLER_LANE,
+      capability: 'read-only',
+    } as const;
+    expect(
+      await runWithMcpRequestContext(
+        { callerAgentId: CALLER_LANE, callerBinding: legacy },
+        () => ns.ack(MESSAGE, 'read'),
+      ),
+    ).toEqual(unattributed);
+    const session = {
+      kind: 'session',
+      sessionId: 'tab-1',
+      capability: 'privileged',
+    } as const;
+    expect(
+      await runWithMcpRequestContext({ callerBinding: session }, () =>
+        ns.ack(MESSAGE, 'read'),
+      ),
+    ).toEqual(unattributed);
     expect(await ns.ack(MESSAGE, 'read')).toEqual(unattributed);
     expect(coordinator.acknowledge).not.toHaveBeenCalled();
   });
@@ -2749,8 +3646,12 @@ describe('buildAgentNamespace — messaging', () => {
   it('refuses control without a coordinator and for an invalid agent id', async () => {
     const { deps } = makeDeps();
     const ns = buildAgentNamespace(deps);
-    await expect(ns.control(LANE, MESSAGE, 'cancel')).rejects.toThrow(/unavailable/);
-    await expect(ns.control('invalid', MESSAGE, 'cancel')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(ns.control(LANE, MESSAGE, 'cancel')).rejects.toThrow(
+      /unavailable/,
+    );
+    await expect(
+      ns.control('invalid', MESSAGE, 'cancel'),
+    ).rejects.toMatchObject({ code: 'not_found' });
   });
 });
 
@@ -2880,17 +3781,39 @@ it('ignores mismatched trusted context even when it carries a pin override', asy
   mocks.processManager.spawn.mockResolvedValue({ agentId: 'a' });
   const namespace = buildAgentNamespace(deps);
   const route = { routeId: 'original', phaseId: 'review' };
-  const request = { task: 't', cli: 'codex', route } satisfies SpawnAgentRequest;
-  await spawnRouteContext.run({
-    facts: { ...route, laneId: 'claude', model: 'wrong', effort: 'high', source: 'pin',
-      decisionModel: null, proposalConfidence: null, pinOverride: true },
-    alternative: null,
-  }, async () => {
-    expect(namespace.spawnLimitModel?.(request)).toBe('runtime-default');
-    await namespace.spawn(request);
-  });
-  expect(resolveModel).toHaveBeenCalledWith('codex', undefined, undefined, undefined);
-  expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('routeFacts');
+  const request = {
+    task: 't',
+    cli: 'codex',
+    route,
+  } satisfies SpawnAgentRequest;
+  await spawnRouteContext.run(
+    {
+      facts: {
+        ...route,
+        laneId: 'claude',
+        model: 'wrong',
+        effort: 'high',
+        source: 'pin',
+        decisionModel: null,
+        proposalConfidence: null,
+        pinOverride: true,
+      },
+      alternative: null,
+    },
+    async () => {
+      expect(namespace.spawnLimitModel?.(request)).toBe('runtime-default');
+      await namespace.spawn(request);
+    },
+  );
+  expect(resolveModel).toHaveBeenCalledWith(
+    'codex',
+    undefined,
+    undefined,
+    undefined,
+  );
+  expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty(
+    'routeFacts',
+  );
 });
 
 it('keeps trusted override facts separate from the caller model and effort for preview and execution', async () => {
@@ -2900,19 +3823,43 @@ it('keeps trusted override facts separate from the caller model and effort for p
   mocks.processManager.spawn.mockResolvedValue({ agentId: 'a' });
   const namespace = buildAgentNamespace(deps);
   const route = { routeId: 'original', phaseId: 'review' };
-  const request = { task: 't', cli: 'codex', route, model: 'explicit-model', effort: 'low' } satisfies SpawnAgentRequest;
+  const request = {
+    task: 't',
+    cli: 'codex',
+    route,
+    model: 'explicit-model',
+    effort: 'low',
+  } satisfies SpawnAgentRequest;
   const facts = {
-    ...route, laneId: 'codex', source: 'pin', model: 'routed-model', effort: 'high', routedEffort: 'high',
-    decisionModel: null, proposalConfidence: null, pinOverride: true, spawnRoutingPolicy: 'enforce',
+    ...route,
+    laneId: 'codex',
+    source: 'pin',
+    model: 'routed-model',
+    effort: 'high',
+    routedEffort: 'high',
+    decisionModel: null,
+    proposalConfidence: null,
+    pinOverride: true,
+    spawnRoutingPolicy: 'enforce',
   } as const;
   await spawnRouteContext.run({ facts, alternative: null }, async () => {
     expect(namespace.spawnLimitModel?.(request)).toBe('explicit-model');
     await namespace.spawn(request);
   });
-  expect(resolveModel).toHaveBeenCalledWith('codex', 'explicit-model', undefined, facts);
-  expect(mocks.processManager.spawn).toHaveBeenCalledWith(expect.objectContaining({
-    model: 'explicit-model', effort: 'low', routeFacts: facts, routingSource: 'pin',
-  }));
+  expect(resolveModel).toHaveBeenCalledWith(
+    'codex',
+    'explicit-model',
+    undefined,
+    facts,
+  );
+  expect(mocks.processManager.spawn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      model: 'explicit-model',
+      effort: 'low',
+      routeFacts: facts,
+      routingSource: 'pin',
+    }),
+  );
 });
 
 describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)', () => {
@@ -2931,70 +3878,128 @@ describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)',
   it.each([
     { cli: 'claude' as const, accountSelection: { kind: 'ambient' as const } },
     { cli: 'antigravity' as const, nativeConnectionId: 'gemini-api' as const },
-  ])('launches the resolved request after an unverified $cli Code Mode pin', async (pin) => {
-    const { deps, mocks } = makeDeps();
-    const namespace = buildAgentNamespace(deps);
-    const verifyUserPin = jest.fn().mockReturnValue('not-named');
-    const markPrimaryDispatched = jest.fn();
-    bindSpawnRouteToAgent(namespace, {
-      verifyUserPin, markPrimaryDispatched,
-      rankForSpawn: async () => ({
-        kind: 'chosen', executor: { cli: 'cursor' }, alternative: null,
-        facts: { ...claudeFacts, laneId: 'cursor' },
-      }),
-    });
-    mocks.processManager.spawn.mockResolvedValue({
-      agentId: 'cursor-start', cli: 'cursor', status: 'running', startedAt: '2026-12-01T00:00:00Z',
-    });
-    const result = await runWithMcpRequestContext({
-      callerSessionId: 'parent', callerAgentId: 'lane-a',
-      callerBinding: { kind: 'agent', capability: 'privileged', agentId: 'lane-a' },
-    }, () => namespace.spawn({
-      ...pin, task: 'review changes', model: 'private-model', modelTier: 'opus', effort: 'high',
-      pinReason: 'the parent named this lane',
-    } as SpawnAgentRequest & { pinReason: string }));
-    expect(verifyUserPin).toHaveBeenCalledWith('lane-a', { cli: pin.cli });
-    expect(markPrimaryDispatched).toHaveBeenCalledWith('r-code', 'build', 'lane-a', { cli: 'cursor' });
-    expect(result).toMatchObject({ notice: expect.stringContaining('Only the user can name a lane') });
-    expect(result.routingWarnings).toContainEqual({ code: 'pin-not-user-named', ignoredLane: pin.cli, startedLane: 'cursor' });
-    const launched: SpawnAgentRequest = mocks.processManager.spawn.mock.calls[0][0];
-    expect(launched.cli).toBe('cursor');
-    expect(launched.model).not.toBe('private-model');
-    expect(launched.effort).not.toBe('high');
-    expect(launched.modelTier).toBeUndefined();
-    expect(launched.nativeConnectionId).toBeUndefined();
-    expect(launched.accountSelection).toBeUndefined();
-    expect(launched).not.toHaveProperty('pinReason');
-  });
+  ])(
+    'launches the resolved request after an unverified $cli Code Mode pin',
+    async (pin) => {
+      const { deps, mocks } = makeDeps();
+      const namespace = buildAgentNamespace(deps);
+      const verifyUserPin = jest.fn().mockReturnValue('not-named');
+      const markPrimaryDispatched = jest.fn();
+      bindSpawnRouteToAgent(namespace, {
+        verifyUserPin,
+        markPrimaryDispatched,
+        rankForSpawn: async () => ({
+          kind: 'chosen',
+          executor: { cli: 'cursor' },
+          alternative: null,
+          facts: { ...claudeFacts, laneId: 'cursor' },
+        }),
+      });
+      mocks.processManager.spawn.mockResolvedValue({
+        agentId: 'cursor-start',
+        cli: 'cursor',
+        status: 'running',
+        startedAt: '2026-12-01T00:00:00Z',
+      });
+      const result = await runWithMcpRequestContext(
+        {
+          callerSessionId: 'parent',
+          callerAgentId: 'lane-a',
+          callerBinding: {
+            kind: 'agent',
+            capability: 'privileged',
+            agentId: 'lane-a',
+          },
+        },
+        () =>
+          namespace.spawn({
+            ...pin,
+            task: 'review changes',
+            model: 'private-model',
+            modelTier: 'opus',
+            effort: 'high',
+            pinReason: 'the parent named this lane',
+          } as SpawnAgentRequest & { pinReason: string }),
+      );
+      expect(verifyUserPin).toHaveBeenCalledWith('lane-a', { cli: pin.cli });
+      expect(markPrimaryDispatched).toHaveBeenCalledWith(
+        'r-code',
+        'build',
+        'lane-a',
+        { cli: 'cursor' },
+      );
+      expect(result).toMatchObject({
+        notice: expect.stringContaining('Only the user can name a lane'),
+      });
+      expect(result.routingWarnings).toContainEqual({
+        code: 'pin-not-user-named',
+        ignoredLane: pin.cli,
+        startedLane: 'cursor',
+      });
+      const launched: SpawnAgentRequest =
+        mocks.processManager.spawn.mock.calls[0][0];
+      expect(launched.cli).toBe('cursor');
+      expect(launched.model).not.toBe('private-model');
+      expect(launched.effort).not.toBe('high');
+      expect(launched.modelTier).toBeUndefined();
+      expect(launched.nativeConnectionId).toBeUndefined();
+      expect(launched.accountSelection).toBeUndefined();
+      expect(launched).not.toHaveProperty('pinReason');
+    },
+  );
 
   it('cannot use a request-supplied parent as user authorization outside MCP', async () => {
     const { deps, mocks } = makeDeps();
     const namespace = buildAgentNamespace(deps);
     const verifyUserPin = jest.fn().mockReturnValue('named');
     bindSpawnRouteToAgent(namespace, { verifyUserPin });
-    await expect(namespace.spawn({
-      task: 'review', cli: 'codex', parentSessionId: 'named-by-user', pinReason: 'use the parent',
-    } as SpawnAgentRequest)).rejects.toMatchObject({ refusal: { code: 'ranking-unavailable' } });
-    expect(verifyUserPin).not.toHaveBeenCalledWith('named-by-user', expect.anything());
+    await expect(
+      namespace.spawn({
+        task: 'review',
+        cli: 'codex',
+        parentSessionId: 'named-by-user',
+        pinReason: 'use the parent',
+      } as SpawnAgentRequest),
+    ).rejects.toMatchObject({ refusal: { code: 'ranking-unavailable' } });
+    expect(verifyUserPin).not.toHaveBeenCalledWith(
+      'named-by-user',
+      expect.anything(),
+    );
     expect(mocks.processManager.spawn).not.toHaveBeenCalled();
   });
 
   it.each([{ cli: 'codex' }, { ptahCliId: 'configured-agent' }] as const)(
-    'marks %j after role preflight and before a failed launch', async (selector) => {
+    'marks %j after role preflight and before a failed launch',
+    async (selector) => {
       const { deps, mocks } = makeDeps();
       const namespace = buildAgentNamespace(deps);
       const mark = jest.fn();
       const invoke = (request: SpawnAgentRequest) => {
-        markTransportDispatch(namespace.spawn, { markPrimaryDispatched: mark }, 'caller', request);
+        markTransportDispatch(
+          namespace.spawn,
+          { markPrimaryDispatched: mark },
+          'caller',
+          request,
+        );
         return spawnRouteContext.run(undefined, () => namespace.spawn(request));
       };
       const request = { ...selector, task: 'review', route: storedRoute };
-      await expect(invoke({ ...request, role: 'missing' })).rejects.toThrow('no role resolver');
+      await expect(invoke({ ...request, role: 'missing' })).rejects.toThrow(
+        'no role resolver',
+      );
       expect(mark).not.toHaveBeenCalled();
-      const launch = 'cli' in selector ? mocks.processManager.spawn : mocks.registry?.spawnAgent;
+      const launch =
+        'cli' in selector
+          ? mocks.processManager.spawn
+          : mocks.registry?.spawnAgent;
       if (!launch) throw new Error('expected the configured agent registry');
       launch.mockImplementationOnce(() => {
-        expect(mark).toHaveBeenCalledWith('r-code', 'build', 'caller', selector);
+        expect(mark).toHaveBeenCalledWith(
+          'r-code',
+          'build',
+          'caller',
+          selector,
+        );
         throw new Error('launch failed');
       });
       await expect(invoke(request)).rejects.toThrow('launch failed');
@@ -3020,25 +4025,37 @@ describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)',
     expect(mocks.processManager.spawn).not.toHaveBeenCalled();
 
     const reason = 'user: explicitly requested this lane';
-    const result = await runWithMcpRequestContext({ callerSessionId: 'sess-1' }, () =>
-      namespace.spawn({
-        task: 'direct pin with reason',
-        cli: 'codex',
-        pinReason: `  ${reason}  `,
-      } as SpawnAgentRequest),
+    const result = await runWithMcpRequestContext(
+      { callerSessionId: 'sess-1' },
+      () =>
+        namespace.spawn({
+          task: 'direct pin with reason',
+          cli: 'codex',
+          pinReason: `  ${reason}  `,
+        } as SpawnAgentRequest),
     );
     expect(result.status).toBe('running');
-    expect(result.routingBypass).toMatchObject({ policy: 'enforce', pinnedLane: 'codex', pinReason: reason });
+    expect(result.routingBypass).toMatchObject({
+      policy: 'enforce',
+      pinnedLane: 'codex',
+      pinReason: reason,
+    });
     expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
-    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('pinReason');
-    expect(JSON.stringify(mocks.processManager.spawn.mock.calls[0][0])).not.toContain(reason);
+    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty(
+      'pinReason',
+    );
+    expect(
+      JSON.stringify(mocks.processManager.spawn.mock.calls[0][0]),
+    ).not.toContain(reason);
   });
 
   it('refuses route-plus-pin override without pinReason in Code Mode and allows matching route or reasoned override', async () => {
     const { deps, mocks } = makeDeps();
     deps.getRouteRecordReader = () => ({
       spawnFacts: (routeId, phaseId) =>
-        routeId === storedRoute.routeId && phaseId === storedRoute.phaseId ? claudeFacts : null,
+        routeId === storedRoute.routeId && phaseId === storedRoute.phaseId
+          ? claudeFacts
+          : null,
       spawnContext: (routeId, phaseId) =>
         routeId === storedRoute.routeId && phaseId === storedRoute.phaseId
           ? {
@@ -3091,9 +4108,14 @@ describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)',
       cli: 'codex',
       route: storedRoute,
       routingSource: 'pin',
-      routeFacts: expect.objectContaining({ pinOverride: true, laneId: 'codex' }),
+      routeFacts: expect.objectContaining({
+        pinOverride: true,
+        laneId: 'codex',
+      }),
     });
-    expect(JSON.stringify(mocks.processManager.spawn.mock.calls[1][0])).not.toContain('codex override');
+    expect(
+      JSON.stringify(mocks.processManager.spawn.mock.calls[1][0]),
+    ).not.toContain('codex override');
   });
 
   it('honors bound RouteNamespace policy (advise vs enforce) for Code Mode spawns', async () => {
@@ -3113,7 +4135,9 @@ describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)',
       readSpawnRoutingPolicy: () => policy,
     });
 
-    await expect(namespace.spawn({ task: 'direct pin', cli: 'codex' })).rejects.toMatchObject({
+    await expect(
+      namespace.spawn({ task: 'direct pin', cli: 'codex' }),
+    ).rejects.toMatchObject({
       refusal: { code: 'policy-unjustified-pin' },
     });
     expect(mocks.processManager.spawn).not.toHaveBeenCalled();
@@ -3148,7 +4172,9 @@ describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)',
     buildRouteNamespace({
       agent: namespace,
       container: {
-        isRegistered: (token, recursive) => recursive === true && token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE,
+        isRegistered: (token, recursive) =>
+          recursive === true &&
+          token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE,
         resolve: <T>() => ({ rankForSpawn }) as T,
       },
       hasIDECapabilities: false,
@@ -3157,7 +4183,11 @@ describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)',
 
     await expect(
       runWithMcpRequestContext({ callerSessionId: 'child-ask' }, () =>
-        namespace.spawn({ task: 'pin codex', cli: 'codex', pinReason: 'user requested' } as SpawnAgentRequest),
+        namespace.spawn({
+          task: 'pin codex',
+          cli: 'codex',
+          pinReason: 'user requested',
+        } as SpawnAgentRequest),
       ),
     ).rejects.toMatchObject({
       refusal: {
@@ -3169,7 +4199,11 @@ describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)',
 
     await expect(
       runWithMcpRequestContext({ callerSessionId: 'child-yolo' }, () =>
-        namespace.spawn({ task: 'pin kimi', cli: 'kimi', pinReason: 'user requested' } as SpawnAgentRequest),
+        namespace.spawn({
+          task: 'pin kimi',
+          cli: 'kimi',
+          pinReason: 'user requested',
+        } as SpawnAgentRequest),
       ),
     ).rejects.toMatchObject({
       refusal: {

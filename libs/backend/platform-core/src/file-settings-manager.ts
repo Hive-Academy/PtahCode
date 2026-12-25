@@ -179,6 +179,11 @@ export class PtahFileSettingsManager {
   private crossProcessWatcher: FSWatcher | null = null;
   /** Which path surface the active watcher is on. */
   private crossProcessWatchMode: CrossProcessWatchMode = null;
+  /** The last file image that {@link readStored} parsed. */
+  private stored: {
+    readonly version: string;
+    readonly values: Record<string, unknown>;
+  } | null = null;
   /** Debounce timer handle for coalescing rapid change events. */
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   /** Whether enableCrossProcessWatch() has been called (guards against double-init). */
@@ -361,6 +366,33 @@ export class PtahFileSettingsManager {
   /**
    * Get the file path for external access (e.g., migration logic).
    */
+  /**
+   * The value of `key` in the file on disk now. Unlike {@link get}, this sees
+   * neither an unfinished write nor a cached value whose change event was
+   * missed. A missing or unreadable file has no value.
+   */
+  readStored(key: string): unknown {
+    // An editor can empty or replace the file for a moment while it saves.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt)
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      try {
+        const { mtimeNs, ctimeNs, size, ino } = fs.statSync(this.filePath, {
+          bigint: true,
+        });
+        const version = [mtimeNs, ctimeNs, size, ino].join('/');
+        if (this.stored?.version !== version) {
+          const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf-8'));
+          this.stored = { version, values: flattenObject(parsed) };
+        }
+        return this.stored.values[key];
+      } catch {
+        this.stored = null;
+      }
+    }
+    return undefined;
+  }
+
   getFilePath(): string {
     return this.filePath;
   }

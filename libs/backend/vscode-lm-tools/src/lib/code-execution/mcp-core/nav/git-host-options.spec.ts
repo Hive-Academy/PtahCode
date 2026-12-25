@@ -18,6 +18,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { canGitGrepSearchRoot, isGitWorkTree, runGitGrep } from './grep-engine';
 import { handleInspect } from './inspect';
+import { SAFE_GIT } from './safe-git';
 
 // Every `git` launch of the code under test is recorded, then run for real.
 const mockGitLaunches: string[][] = [];
@@ -232,9 +233,15 @@ describe('inspect and grep git engine: host options with real git', () => {
         },
       );
 
-      expect(mockGitLaunches).toHaveLength(1);
-      expect(mockGitLaunches[0][0]).toBe('git');
-      expect(hostOptionsOf(mockGitLaunches[0])).toEqual(expected);
+      // A read can probe the Git version and the repository filters first.
+      for (const each of mockGitLaunches) {
+        expect(each.slice(0, 3)).toEqual(['git', '-c', FILE_MONITOR]);
+      }
+      const launch = mockGitLaunches[mockGitLaunches.length - 1];
+      expect(launch).toContain(action === 'diff_stat' ? 'diff' : action);
+      expect(hostOptionsOf(launch).slice(0, expected.length)).toEqual(expected);
+      // The hardening of the read tools stays on the launch.
+      expect(launch.join(' ')).toContain(SAFE_GIT.join(' '));
     },
   );
 

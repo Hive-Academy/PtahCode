@@ -135,9 +135,7 @@ export function finishElectronNativeChatCore(
   }
   // Only a built binding lists its profiles, and it registers its ports in
   // this same step, so no listed profile is ever left without ports.
-  const providerSessions = [
-    ...new Set(input.providerSession?.profiles ?? []),
-  ];
+  const providerSessions = [...new Set(input.providerSession?.profiles ?? [])];
   if (!input.codex && providerSessions.length === 0) {
     core.lookup.dispose();
     return undefined;
@@ -145,11 +143,13 @@ export function finishElectronNativeChatCore(
   const codexBound = input.codex !== undefined;
   const capabilities: RuntimeHostCapabilities = Object.freeze({
     nativeCodex: codexBound,
-    nativeCodexGateway:
-      input.codex?.capabilities.nativeCodexGateway === true,
-    ...(providerSessions.length > 0
-      ? { providerSessions: Object.freeze(providerSessions) }
-      : {}),
+    nativeCodexGateway: input.codex?.capabilities.nativeCodexGateway === true,
+    get providerSessions() {
+      const profiles = input.providerSession?.profiles;
+      return profiles?.length
+        ? Object.freeze([...new Set(profiles)])
+        : undefined;
+    },
   });
   const admission = createChatRuntimeAdmission({
     ...state.admissionDeps,

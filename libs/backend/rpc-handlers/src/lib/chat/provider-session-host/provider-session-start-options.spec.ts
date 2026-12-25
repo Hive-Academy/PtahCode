@@ -13,19 +13,23 @@ import {
 jest.mock('@ptah-extension/agent-sdk', () => ({
   ProviderSessionChatAdapterError: jest.requireActual<
     typeof import('../../../../../agent-sdk/src/lib/provider-session/provider-session-chat-adapter-error')
-  >('../../../../../agent-sdk/src/lib/provider-session/provider-session-chat-adapter-error')
-    .ProviderSessionChatAdapterError,
+  >(
+    '../../../../../agent-sdk/src/lib/provider-session/provider-session-chat-adapter-error',
+  ).ProviderSessionChatAdapterError,
   PTAH_UI_HINT_CODEX: 'PTAH-UI-HINT',
   // The contract of the real helper: no resolver fails closed (unverified, ptah kept).
   resolveSessionCapabilityPolicy: async (
     resolver: ICapabilityResolver | undefined,
     cwd: string,
-  ) => (resolver ? resolver.resolve(cwd) : mockPolicy({ status: 'unverified' })),
+  ) =>
+    resolver ? resolver.resolve(cwd) : mockPolicy({ status: 'unverified' }),
 }));
 
 const workspace = '/workspace';
 
-function mockPolicy(overrides: Partial<EffectiveCapabilitySet> = {}): EffectiveCapabilitySet {
+function mockPolicy(
+  overrides: Partial<EffectiveCapabilitySet> = {},
+): EffectiveCapabilitySet {
   return {
     physicalRoot: '/real/workspace',
     policyKey: '/real/workspace',
@@ -57,10 +61,18 @@ function harness(extra: Partial<ProviderSessionStartOptionsDeps> = {}) {
     harnessPolicySync: { apply },
     ...extra,
   };
-  return { options: createProviderSessionStartOptions(deps), logger, memory, resolve, apply };
+  return {
+    options: createProviderSessionStartOptions(deps),
+    logger,
+    memory,
+    resolve,
+    apply,
+  };
 }
 
-const start = (overrides: Partial<AgentSessionStartConfig> = {}): AgentSessionStartConfig => ({
+const start = (
+  overrides: Partial<AgentSessionStartConfig> = {},
+): AgentSessionStartConfig => ({
   tabId: 'tab-1',
   projectPath: workspace,
   ...overrides,
@@ -93,11 +105,19 @@ describe('provider-session start options', () => {
         ].join('\n\n'),
       );
       expect(h.memory.buildSessionStartBlock).toHaveBeenCalledWith(workspace);
-      expect(h.memory.buildBlock).toHaveBeenCalledWith('fix the login bug', workspace);
+      expect(h.memory.buildBlock).toHaveBeenCalledWith(
+        'fix the login bug',
+        workspace,
+      );
     });
 
     it('keeps Claude-only core prompt content out of the provider-neutral identity', () => {
-      for (const claudeOnly of ['AskUserQuestion', 'Task subagent', 'ToolSearch', 'VS Code'])
+      for (const claudeOnly of [
+        'AskUserQuestion',
+        'Task subagent',
+        'ToolSearch',
+        'VS Code',
+      ])
         expect(PROVIDER_SESSION_PTAH_IDENTITY).not.toContain(claudeOnly);
     });
 
@@ -116,7 +136,9 @@ describe('provider-session start options', () => {
     it('skips the recall block without a first prompt; an empty session-start block (toggle off) adds nothing', async () => {
       const h = harness();
       h.memory.buildSessionStartBlock.mockResolvedValueOnce('');
-      const open = await h.options.resolve(start(), { workspacePath: workspace });
+      const open = await h.options.resolve(start(), {
+        workspacePath: workspace,
+      });
       expect(h.memory.buildBlock).not.toHaveBeenCalled();
       expect(open.instructions).toBe(PROVIDER_SESSION_PTAH_IDENTITY);
     });
@@ -155,35 +177,52 @@ describe('provider-session start options', () => {
     it('attaches Ptah MCP only when the session says the server runs', async () => {
       const h = harness();
       const ctx = { workspacePath: workspace };
-      expect((await h.options.resolve(start({ mcpServerRunning: true }), ctx)).ptahMcp).toBe(true);
-      expect((await h.options.resolve(start({ mcpServerRunning: false }), ctx)).ptahMcp).toBe(false);
+      expect(
+        (await h.options.resolve(start({ mcpServerRunning: true }), ctx))
+          .ptahMcp,
+      ).toBe(true);
+      expect(
+        (await h.options.resolve(start({ mcpServerRunning: false }), ctx))
+          .ptahMcp,
+      ).toBe(false);
       expect((await h.options.resolve(start(), ctx)).ptahMcp).toBe(false);
     });
 
     it('refuses a main chat when policy enables Ptah but its server is down', async () => {
       const h = harness();
-      await expect(h.options.resolve(
-        start({ mcpServerRunning: false }),
-        { workspacePath: workspace, requirePtahMcp: true },
-      )).rejects.toMatchObject({ code: 'unavailable', operation: 'mcp-attachment' });
+      await expect(
+        h.options.resolve(start({ mcpServerRunning: false }), {
+          workspacePath: workspace,
+          requirePtahMcp: true,
+        }),
+      ).rejects.toMatchObject({
+        code: 'unavailable',
+        operation: 'mcp-attachment',
+      });
       expect(h.logger.warn).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ code: 'provider-session-ptah-mcp-unavailable' }),
+        expect.objectContaining({
+          code: 'provider-session-ptah-mcp-unavailable',
+        }),
       );
     });
 
     it('allows a main chat whose capability policy disabled Ptah', async () => {
       const h = harness();
       h.resolve.mockResolvedValueOnce(mockPolicy({ ptahEnabled: false }));
-      await expect(h.options.resolve(
-        start({ mcpServerRunning: false }),
-        { workspacePath: workspace, requirePtahMcp: true },
-      )).resolves.toMatchObject({ ptahMcp: false });
+      await expect(
+        h.options.resolve(start({ mcpServerRunning: false }), {
+          workspacePath: workspace,
+          requirePtahMcp: true,
+        }),
+      ).resolves.toMatchObject({ ptahMcp: false });
     });
 
     it('maps user servers, drops policy-denied ones and never takes ptah from the user', async () => {
       const h = harness();
-      h.resolve.mockResolvedValueOnce(mockPolicy({ deniedMcpServers: ['off'] }));
+      h.resolve.mockResolvedValueOnce(
+        mockPolicy({ deniedMcpServers: ['off'] }),
+      );
       const open = await h.options.resolve(
         start({ mcpServerRunning: true, mcpServersOverride: overrides }),
         { workspacePath: workspace },
@@ -279,10 +318,26 @@ describe('provider-session start options', () => {
   });
 
   describe('option classifier (item 5)', () => {
+    it.each([
+      { ...start(), prompt: '/fixture', userTypedSlash: true },
+      {
+        prompt: '/fixture',
+        userTypedSlash: true,
+        clientMessageId: 'resume-command',
+      },
+    ])('accepts a typed Pi command through the host option check', (config) => {
+      const h = harness();
+      h.options.check(config);
+      expect(h.logger.info).not.toHaveBeenCalled();
+    });
+
     it('refuses an unreviewed option by name', () => {
       const h = harness();
       expect(() => h.options.check({ ...start(), corpusName: 'docs' })).toThrow(
-        expect.objectContaining({ code: 'unsupported-option', option: 'corpusName' }),
+        expect.objectContaining({
+          code: 'unsupported-option',
+          option: 'corpusName',
+        }),
       );
     });
 
@@ -300,7 +355,12 @@ describe('provider-session start options', () => {
         'Provider-session chat does not apply these options.',
         {
           code: 'provider-session-options-not-applied',
-          keys: ['thinking', 'includePartialMessages', 'workflowsDisabled', 'outputStyleName'],
+          keys: [
+            'thinking',
+            'includePartialMessages',
+            'workflowsDisabled',
+            'outputStyleName',
+          ],
         },
       );
     });
@@ -332,4 +392,24 @@ describe('provider-session start options', () => {
       expect(h.logger.info).not.toHaveBeenCalled();
     });
   });
+});
+
+it('resolves Pi memory and tool policy without reading listener or user servers', async () => {
+  const h = harness();
+  h.resolve.mockResolvedValue(mockPolicy({ ptahEnabled: false }));
+  const forbidden = jest.fn(() => {
+    throw new Error('transport accessed');
+  });
+  const config = Object.defineProperties(start(), {
+    mcpServerRunning: { get: forbidden, enumerable: true },
+    mcpServersOverride: { get: forbidden, enumerable: true },
+  });
+  h.options.check(config);
+  const context = { workspacePath: workspace, builtInPi: true };
+  const open = await h.options.resolve(config, context);
+  expect(open.piToolProfile).toBe('disabled');
+  expect(open.instructions).toContain('Session start roster');
+  h.resolve.mockResolvedValue(mockPolicy({ status: 'unverified' }));
+  await expect(h.options.resolve(config, context)).rejects.toThrow();
+  expect(forbidden).not.toHaveBeenCalled();
 });
