@@ -28,8 +28,8 @@ Deliverables: `task-description.md`, `security-evidence.md`, `implementation-pla
 
 - Approval mode for document gates: `user` through the parent session (phase 1 stops for
   approval).
-- Lanes: the account limit is shared. Few subagents. Plan review by another model family if
-  `ptah_agent_list` shows one, else a reviewer subagent with only the plan and the issue.
+- Lanes: the account limit is shared. The parent later forbade lanes and subagents for phase 1.
+  The plan review waits for the parent's decision (see `decisions.md` row 7).
 
 ## Program phases
 
