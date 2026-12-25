@@ -245,11 +245,61 @@ describe('SpaceCatalogService', () => {
       key: 'secret-key',
     });
     expect(saved.ok).toBe(true);
+    // Connection is applied locally without waiting for discovery.
+    expect(service.connections()).toHaveLength(1);
+    // Flush background discovery refresh.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(service.spaces()).toHaveLength(1);
     expect(service.spaces()[0].isDevelopment).toBe(false);
 
     const removed = await service.removeConnection('conn-1');
     expect(removed).toEqual({ ok: true, warning: null });
+    // Removal prunes cached connections and spaces immediately without blocking on discovery.
+    expect(service.connections()).toEqual([]);
     expect(service.spaces()).toEqual([]);
+  });
+
+  it('prunes removed connection spaces even when space:list discovery fails', async () => {
+    const connA: SpaceConnection = {
+      id: 'conn-1',
+      name: 'Alpha',
+      serverUrl: 'https://alpha.example.com/mcp',
+      createdAt: 1,
+      keyState: 'set',
+    };
+    const connB: SpaceConnection = {
+      id: 'conn-2',
+      name: 'Beta',
+      serverUrl: 'https://beta.example.com/mcp',
+      createdAt: 2,
+      keyState: 'set',
+    };
+    let connections: SpaceConnection[] = [connA, connB];
+    let failList = false;
+    const rpcCall = jest.fn(async (method: string) => {
+      if (method === 'space:listConnections') {
+        return new RpcResult(true, { connections });
+      }
+      if (method === 'space:list') {
+        if (failList) return new RpcResult(false, undefined, 'offline');
+        return new RpcResult(true, {
+          spaces: [
+            makeSpaceItem({ spaceId: 'sp-a', connectionId: 'conn-1' }),
+            makeSpaceItem({ spaceId: 'sp-b', connectionId: 'conn-2' }),
+          ],
+          connections: [],
+        });
+      }
+      return new RpcResult(false, undefined, 'unexpected');
+    });
+
+    const { service } = setup({ callImpl: rpcCall });
+    await service.refresh('en');
+    expect(service.spaces().map((s) => s.spaceId)).toEqual(['sp-a', 'sp-b']);
+
+    connections = [connA];
+    failList = true;
+    await service.refresh('en');
+    expect(service.spaces().map((s) => s.spaceId)).toEqual(['sp-a']);
   });
 });

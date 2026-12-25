@@ -602,9 +602,12 @@ function extractActiveSpaceId(url: string): string | null {
           role="menu"
           aria-label="More Spaces"
           data-testid="spaces-overflow-menu"
-          class="fixed z-50 min-w-44 rounded-md border border-surface-border bg-surface-1 py-1 shadow-lg"
+          class="fixed z-50 min-w-44 overflow-y-auto rounded-md border border-surface-border bg-surface-1 py-1 shadow-lg"
           [style.top.px]="spacesMenuPosition().top"
           [style.left.px]="spacesMenuPosition().left"
+          [style.max-height]="
+            'calc(100vh - ' + (spacesMenuPosition().top + 8) + 'px)'
+          "
           (click)="$event.stopPropagation()"
         >
           @for (space of overflowSpaces(); track space.spaceId) {

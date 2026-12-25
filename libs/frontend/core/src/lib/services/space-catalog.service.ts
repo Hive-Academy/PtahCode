@@ -1,5 +1,5 @@
 import { DOCUMENT } from '@angular/common';
-import { Injectable, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import type {
   SpaceConnection,
   SpaceConnectionState,
@@ -13,6 +13,7 @@ import { ClaudeRpcService } from './claude-rpc.service';
 import { VSCodeService } from './vscode.service';
 
 const SPACE_LIST_RPC_TIMEOUT_MS = 360_000;
+const SPACE_CATALOG_REFRESH_INTERVAL_MS = 60_000;
 const LOOPBACK_DEV_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 /**
@@ -165,6 +166,7 @@ export class SpaceCatalogService {
   private readonly rpc = inject(ClaudeRpcService, { optional: true });
   private readonly vscode = inject(VSCodeService, { optional: true });
   private readonly document = inject(DOCUMENT, { optional: true });
+  private readonly destroyRef = inject(DestroyRef, { optional: true });
 
   private readonly _connections = signal<readonly SpaceConnection[]>([]);
   private readonly _spaces = signal<readonly SpaceNavEntry[]>([]);
@@ -172,6 +174,7 @@ export class SpaceCatalogService {
 
   private refreshGeneration = 0;
   private initialized = false;
+  private syncStarted = false;
 
   readonly connections = this._connections.asReadonly();
   readonly spaces = this._spaces.asReadonly();
@@ -197,7 +200,42 @@ export class SpaceCatalogService {
       return;
     }
     this.initialized = true;
+    this.startSyncLifecycle();
     void this.refresh();
+  }
+
+  private startSyncLifecycle(): void {
+    if (this.syncStarted) return;
+    this.syncStarted = true;
+    const doc = this.document;
+    const win = doc?.defaultView;
+    const onVisibilityChange = (): void => {
+      if (
+        doc?.visibilityState === 'visible' &&
+        this._connections().length > 0 &&
+        !this._loading()
+      ) {
+        void this.refresh();
+      }
+    };
+    doc?.addEventListener('visibilitychange', onVisibilityChange);
+    const intervalId = win
+      ? win.setInterval(() => {
+          if (
+            doc?.visibilityState !== 'hidden' &&
+            this._connections().length > 0 &&
+            !this._loading()
+          ) {
+            void this.refresh();
+          }
+        }, SPACE_CATALOG_REFRESH_INTERVAL_MS)
+      : null;
+    this.destroyRef?.onDestroy(() => {
+      doc?.removeEventListener('visibilitychange', onVisibilityChange);
+      if (intervalId !== null && win) {
+        win.clearInterval(intervalId);
+      }
+    });
   }
 
   async refresh(locale?: string): Promise<void> {
@@ -219,6 +257,10 @@ export class SpaceCatalogService {
         this._spaces.set([]);
         return;
       }
+      const activeIds = new Set(connections.map((conn) => conn.id));
+      this._spaces.update((entries) =>
+        entries.filter((entry) => activeIds.has(entry.connectionId)),
+      );
 
       const listResult = await this.rpc.call(
         'space:list',
@@ -264,7 +306,14 @@ export class SpaceCatalogService {
         };
       }
       if (result.data.ok) {
-        await this.refresh();
+        const saved = result.data.connection;
+        this._connections.update((current) => {
+          const exists = current.some((entry) => entry.id === saved.id);
+          return exists
+            ? current.map((entry) => (entry.id === saved.id ? saved : entry))
+            : [...current, saved];
+        });
+        void this.refresh();
       }
       return result.data;
     } catch {
@@ -291,7 +340,13 @@ export class SpaceCatalogService {
         return { ok: false, reason: 'not-found' };
       }
       if (result.data.ok) {
-        await this.refresh();
+        this._connections.update((current) =>
+          current.filter((entry) => entry.id !== connectionId),
+        );
+        this._spaces.update((current) =>
+          current.filter((entry) => entry.connectionId !== connectionId),
+        );
+        void this.refresh();
       }
       return result.data;
     } catch {
