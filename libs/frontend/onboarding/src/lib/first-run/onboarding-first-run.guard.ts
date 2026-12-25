@@ -18,7 +18,8 @@ import { READY_STEP_ORDER, STEP_URL } from '../ready/ready-steps';
  * connected.
  */
 export const onboardingFirstRunGuard: CanActivateFn = () => {
-  if (!inject(VSCodeService).isElectron) return true;
+  const host = inject(VSCodeService);
+  if (!host.isElectron || host.isRemoteClient) return true;
   const flags = inject(OnboardingFlagService);
   if (!flags.isFirstRunEligible()) return true;
 

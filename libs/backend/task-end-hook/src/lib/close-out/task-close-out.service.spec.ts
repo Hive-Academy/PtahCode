@@ -842,13 +842,11 @@ describe('TaskCloseOutService', () => {
       store,
       { curateEndedSession: jest.fn() },
       {
-        harvestTask: jest
-          .fn()
-          .mockResolvedValue({
-            outcome: 'harvested',
-            reconciled: 2,
-            graded: 1,
-          }),
+        harvestTask: jest.fn().mockResolvedValue({
+          outcome: 'harvested',
+          reconciled: 2,
+          graded: 1,
+        }),
       },
       {
         inspectTaskWorktree: jest.fn(),
@@ -935,13 +933,11 @@ describe('TaskCloseOutService', () => {
       store,
       { curateEndedSession: jest.fn() },
       {
-        harvestTask: jest
-          .fn()
-          .mockResolvedValue({
-            outcome: 'harvested',
-            reconciled: 2,
-            graded: 1,
-          }),
+        harvestTask: jest.fn().mockResolvedValue({
+          outcome: 'harvested',
+          reconciled: 2,
+          graded: 1,
+        }),
       },
       cleanup,
       logger(),
@@ -1136,13 +1132,11 @@ describe('TaskCloseOutService', () => {
       store,
       { curateEndedSession: jest.fn() },
       {
-        harvestTask: jest
-          .fn()
-          .mockResolvedValue({
-            outcome: 'harvested',
-            reconciled: 2,
-            graded: 1,
-          }),
+        harvestTask: jest.fn().mockResolvedValue({
+          outcome: 'harvested',
+          reconciled: 2,
+          graded: 1,
+        }),
       },
       cleanup,
       logger(),
@@ -1228,13 +1222,11 @@ describe('TaskCloseOutService', () => {
       store,
       { curateEndedSession: jest.fn() },
       {
-        harvestTask: jest
-          .fn()
-          .mockResolvedValue({
-            outcome: 'harvested',
-            reconciled: 2,
-            graded: 1,
-          }),
+        harvestTask: jest.fn().mockResolvedValue({
+          outcome: 'harvested',
+          reconciled: 2,
+          graded: 1,
+        }),
       },
       cleanup,
       logger(),
@@ -1292,13 +1284,11 @@ describe('TaskCloseOutService', () => {
       store,
       curation,
       {
-        harvestTask: jest
-          .fn()
-          .mockResolvedValue({
-            outcome: 'harvested',
-            reconciled: 2,
-            graded: 1,
-          }),
+        harvestTask: jest.fn().mockResolvedValue({
+          outcome: 'harvested',
+          reconciled: 2,
+          graded: 1,
+        }),
       },
       {
         inspectTaskWorktree: jest.fn(),
@@ -1321,13 +1311,11 @@ describe('TaskCloseOutService', () => {
       store,
       { curateEndedSession: jest.fn() },
       {
-        harvestTask: jest
-          .fn()
-          .mockResolvedValue({
-            outcome: 'harvested',
-            reconciled: 2,
-            graded: 1,
-          }),
+        harvestTask: jest.fn().mockResolvedValue({
+          outcome: 'harvested',
+          reconciled: 2,
+          graded: 1,
+        }),
       },
       {
         inspectTaskWorktree: jest.fn(),
@@ -1360,13 +1348,11 @@ describe('TaskCloseOutService', () => {
       store,
       { curateEndedSession: jest.fn() },
       {
-        harvestTask: jest
-          .fn()
-          .mockResolvedValue({
-            outcome: 'harvested',
-            reconciled: 2,
-            graded: 1,
-          }),
+        harvestTask: jest.fn().mockResolvedValue({
+          outcome: 'harvested',
+          reconciled: 2,
+          graded: 1,
+        }),
       },
       {
         inspectTaskWorktree: jest.fn(),
@@ -1433,13 +1419,11 @@ describe('TaskCloseOutService', () => {
       store,
       { curateEndedSession: jest.fn() },
       {
-        harvestTask: jest
-          .fn()
-          .mockResolvedValue({
-            outcome: 'harvested',
-            reconciled: 2,
-            graded: 1,
-          }),
+        harvestTask: jest.fn().mockResolvedValue({
+          outcome: 'harvested',
+          reconciled: 2,
+          graded: 1,
+        }),
       },
       {
         inspectTaskWorktree: jest.fn(),
@@ -1467,13 +1451,11 @@ describe('TaskCloseOutService', () => {
       store,
       { curateEndedSession: jest.fn() },
       {
-        harvestTask: jest
-          .fn()
-          .mockResolvedValue({
-            outcome: 'harvested',
-            reconciled: 2,
-            graded: 1,
-          }),
+        harvestTask: jest.fn().mockResolvedValue({
+          outcome: 'harvested',
+          reconciled: 2,
+          graded: 1,
+        }),
       },
       {
         inspectTaskWorktree: jest.fn(),
@@ -1516,13 +1498,11 @@ describe('TaskCloseOutService', () => {
         store,
         { curateEndedSession: jest.fn() },
         {
-          harvestTask: jest
-            .fn()
-            .mockResolvedValue({
-              outcome: 'harvested',
-              reconciled: 2,
-              graded: 1,
-            }),
+          harvestTask: jest.fn().mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
         },
         {
           inspectTaskWorktree: jest.fn(),
@@ -1584,13 +1564,11 @@ describe('TaskCloseOutService', () => {
         store,
         { curateEndedSession: curate } as CurationPort,
         {
-          harvestTask: jest
-            .fn()
-            .mockResolvedValue({
-              outcome: 'harvested',
-              reconciled: 2,
-              graded: 1,
-            }),
+          harvestTask: jest.fn().mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
         },
         {
           inspectTaskWorktree: jest.fn(),
@@ -1900,13 +1878,73 @@ describe('TaskCloseOutService', () => {
       await service.run({ ...input, sessionIds: ['s1', 's2', 's3'] });
       const r = (id: string) => sessionRef(id);
       expect(progress.mock.calls.map(([, , detail]) => detail)).toEqual([
-        `in-progress done= todo=${r('s1')}`,
-        `in-progress done=${r('s1')}`,
-        `in-progress done=${r('s1')} todo=${r('s2')}`,
-        `in-progress done=${r('s1')} todo=${r('s2')}`,
+        `in-progress done= queued=${r('s1')},${r('s2')},${r('s3')}`,
+        `in-progress done= todo=${r('s1')} queued=${r('s2')},${r('s3')}`,
+        `in-progress done=${r('s1')} queued=${r('s2')},${r('s3')}`,
+        `in-progress done=${r('s1')} todo=${r('s2')} queued=${r('s3')}`,
+        `in-progress done=${r('s1')} todo=${r('s2')} queued=${r('s3')}`,
         `in-progress done=${r('s1')} todo=${r('s2')},${r('s3')}`,
         `in-progress done=${r('s1')},${r('s3')} todo=${r('s2')}`,
       ]);
+    });
+
+    it('saves the sessions that no pass has started yet, apart from the failed ones', async () => {
+      const curate = jest.fn();
+      const { store, service } = memoryHost(curate);
+      const progress = jest.spyOn(store, 'recordCloseOutStepProgress');
+      // What a crash during each pass would leave in the store.
+      const stored: unknown[] = [];
+      curate.mockImplementation(async () => {
+        stored.push(progress.mock.calls.at(-1)?.[2]);
+        return ran;
+      });
+      await service.run({ ...input, sessionIds: ['s1', 's2', 's3'] });
+      const r = (id: string) => sessionRef(id);
+      expect(stored).toEqual([
+        `in-progress done= todo=${r('s1')} queued=${r('s2')},${r('s3')}`,
+        `in-progress done=${r('s1')} todo=${r('s2')} queued=${r('s3')}`,
+        `in-progress done=${r('s1')},${r('s2')} todo=${r('s3')}`,
+      ]);
+    });
+
+    it('keeps a session that a crash did not reach when its link is gone at the retry', async () => {
+      const curate = jest.fn().mockResolvedValue(ran);
+      const { store, service } = memoryHost(curate);
+      const request = { ...input, sessionIds: ['s1', 's2'] };
+      const { record } = service.recordMerge(request);
+      // The process stopped while s2 was curated: s3 was never reached.
+      store.startCloseOutStep(record.runId, 'memory');
+      store.recordCloseOutStepProgress(
+        record.runId,
+        'memory',
+        `in-progress done=${sessionRef('s1')} todo=${sessionRef('s2')} queued=${sessionRef('s3')}`,
+      );
+      const run = await service.run(request);
+      expect(curate.mock.calls.map(([id]) => id)).toEqual(['s2']);
+      expect(memoryOf(run)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+      });
+      expect(memoryOf(run)?.detail).toContain(`todo=${sessionRef('s3')}`);
+    });
+
+    it('does not fail the step for a session that a crash did not reach and a gate stops', async () => {
+      const gated = { kind: 'gated', gate: 'hourly-limit' };
+      const curate = jest.fn().mockResolvedValue(gated);
+      const { store, service } = memoryHost(curate);
+      const request = { ...input, sessionIds: ['s1'] };
+      const { record } = service.recordMerge(request);
+      store.startCloseOutStep(record.runId, 'memory');
+      store.recordCloseOutStepProgress(
+        record.runId,
+        'memory',
+        `in-progress done= queued=${sessionRef('s1')}`,
+      );
+      const run = await service.run(request);
+      expect(memoryOf(run)).toMatchObject({
+        state: 'skipped',
+        reason: 'all-sessions-gated',
+      });
     });
 
     it('does not curate a saved session again after a crash in the loop', async () => {
@@ -1991,7 +2029,8 @@ describe('TaskCloseOutService', () => {
       // Attempt 2 lists s2 before s3 and lets s3 succeed first: the progress
       // detail must still hold the failed s2 that is not processed yet.
       await service.run({ ...input, sessionIds: ['s3', 's2'] });
-      expect(progress.mock.calls[0][2]).toBe(
+      // Call 0 is the list before the first pass; call 1 follows the pass of s3.
+      expect(progress.mock.calls[1][2]).toBe(
         `in-progress done=${sessionRef('s1')},${sessionRef('s3')} todo=${sessionRef('s2')}`,
       );
     });
@@ -2028,6 +2067,7 @@ describe('TaskCloseOutService', () => {
       const progress = jest.spyOn(store, 'recordCloseOutStepProgress');
       const run = await service.run({ ...input, sessionIds: ['s1'] });
       expect(progress.mock.calls.map(([, , detail]) => detail)).toEqual([
+        `in-progress done= queued=${sessionRef('s1')}`,
         `in-progress done= todo=${sessionRef('s1')}`,
         'in-progress done=',
       ]);

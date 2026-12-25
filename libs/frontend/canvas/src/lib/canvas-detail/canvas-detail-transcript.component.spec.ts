@@ -52,6 +52,7 @@ import {
   AuthStateService,
   ClaudeRpcService,
   EffortStateService,
+  LayoutBreakpointService,
   ModelStateService,
   PlanLimitsStore,
   SURFACE_ACTIVE,
@@ -793,7 +794,8 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
     expect(destroy).toHaveBeenCalledTimes(1);
   });
 
-  it('every pane transcript provides SESSION_CONTEXT; token is 360 when splitDisplayed, null in single focus; canvas detail transcript does not provide HIDE_AGENT_SIDEBAR', () => {
+  it('keeps the split-pane width floor only in expanded layouts', () => {
+    const isExpanded = signal(true);
     @Component({
       standalone: true,
       imports: [CanvasDetailTranscriptComponent],
@@ -808,6 +810,7 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
     TestBed.configureTestingModule({
       imports: [BoardHostStub],
       providers: [
+        { provide: LayoutBreakpointService, useValue: { isExpanded } },
         { provide: CanvasStore, useValue: { startBlockReason: jest.fn() } },
         {
           provide: TabManagerService,
@@ -838,6 +841,12 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
     fixture.componentInstance.paneFocused.set(false);
     fixture.detectChanges();
     expect(injector.get(RAIL_MIN_CONTENT_WIDTH)()).toBe(360);
+    isExpanded.set(false);
+    fixture.detectChanges();
+    expect(injector.get(RAIL_MIN_CONTENT_WIDTH)()).toBeNull();
+    const host = fixture.debugElement.children[0].nativeElement as HTMLElement;
+    expect(host.classList.contains('compact:w-full')).toBe(true);
+    expect(host.classList.contains('compact:min-w-0')).toBe(true);
     expect(injector.get(SESSION_VISIBLE)()).toBe(true);
     expect(injector.get(SESSION_FOCUSED)()).toBe(false);
   });

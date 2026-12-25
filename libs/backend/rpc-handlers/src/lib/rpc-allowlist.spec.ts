@@ -272,6 +272,22 @@ describe('gitWindow methods', () => {
   });
 });
 
+describe('space methods', () => {
+  it('belong to the Electron-only Spaces entry', () => {
+    const entry = RPC_HANDLER_MANIFEST.find(
+      (candidate) => candidate.key === 'spaces',
+    );
+    expect(entry?.requires).toEqual(['spaces']);
+    expect(entry?.methods).toEqual(
+      expect.arrayContaining(['space:bindSession', 'space:navigateResult']),
+    );
+    expect([...(entry?.methods ?? [])].sort()).toEqual(
+      RPC_METHOD_NAMES.filter((method) => method.startsWith('space:')).sort(),
+    );
+    expect(ALLOWED_METHOD_PREFIXES).toContain('space:');
+  });
+});
+
 describe('provider account methods (TASK_2026_712 Batch 35)', () => {
   const accountMethods: readonly string[] = PROVIDER_ACCOUNT_RPC_METHOD_NAMES;
 

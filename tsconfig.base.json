@@ -269,6 +269,7 @@
       "@ptah-extension/mcp-apps-page/focus": [
         "./libs/frontend/mcp-apps-page/src/focus.ts"
       ],
+      "@ptah-extension/spaces": ["./libs/frontend/spaces/src/index.ts"],
       "@ptah-extension/marketplace": [
         "./libs/frontend/marketplace/src/index.ts"
       ],

@@ -208,3 +208,8 @@ export {
 
 export * from './lib/code-execution/mcp-core/native-tool-bridge';
 export { nativeToolKind } from './lib/code-execution/mcp-core/mcp-caller-policy';
+
+export {
+  SpaceStateService,
+  SPACE_STATE_SERVICE,
+} from './lib/space/space-state.service';

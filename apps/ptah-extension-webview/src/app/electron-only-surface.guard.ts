@@ -18,3 +18,8 @@ import { VSCodeService } from '@ptah-extension/core';
  */
 export const electronOnlySurface: CanMatchFn = () =>
   inject(VSCodeService).isElectron;
+
+export const desktopOnlySurface: CanMatchFn = () => {
+  const host = inject(VSCodeService);
+  return host.isElectron && !host.isRemoteClient;
+};

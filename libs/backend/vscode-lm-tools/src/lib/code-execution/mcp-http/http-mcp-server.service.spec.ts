@@ -229,6 +229,7 @@ interface BuildOptions {
   folders?: string[];
   globalState?: IStateStorage;
   gateway?: IMcpGateway;
+  delegateFirst?: ConstructorParameters<typeof CodeExecutionMCP>[19];
 }
 
 function build(opts: BuildOptions = {}): Fixture {
@@ -274,6 +275,11 @@ function build(opts: BuildOptions = {}): Fixture {
     undefined,
     undefined,
     opts.gateway,
+    undefined,
+    // The project-state file system and its notifier.
+    undefined,
+    undefined,
+    opts.delegateFirst,
   );
 
   return {
@@ -333,6 +339,32 @@ describe('CodeExecutionMCP — construction / tool registration', () => {
     expect(handleMCPRequest).toHaveBeenCalledWith(
       probe,
       expect.objectContaining({ artifactStore, notifyArtifactPublished }),
+    );
+  });
+
+  it('connects the lane availability and the spawn failures to the delegate-first gate', async () => {
+    const delegateFirst = {
+      connectAvailability: jest.fn(),
+      noteSpawnFailure: jest.fn(),
+    };
+    const { service } = build({
+      delegateFirst: delegateFirst as unknown as BuildOptions['delegateFirst'],
+    });
+    expect(delegateFirst.connectAvailability).toHaveBeenCalledTimes(1);
+    expect(delegateFirst.connectAvailability).toHaveBeenCalledWith(
+      expect.objectContaining({ whenFresh: expect.any(Function) }),
+    );
+
+    await service.start();
+    const probe: MCPRequest = { jsonrpc: '2.0', id: 11, method: 'tools/list' };
+    await startHttpServer.mock.calls[0][0].onMCPRequest(probe);
+    handleMCPRequest.mock.calls[0][1].noteSpawnFailure?.(
+      'session-1',
+      'at-limit',
+    );
+    expect(delegateFirst.noteSpawnFailure).toHaveBeenCalledWith(
+      'session-1',
+      'at-limit',
     );
   });
 
@@ -628,7 +660,10 @@ describe('CodeExecutionMCP — ensureRegisteredForSubagents (readiness only)', (
   it('leaves an existing .mcp.json ptah entry exactly as it is (D-U5 Option 1)', async () => {
     const before = JSON.stringify({
       mcpServers: {
-        ptah: { type: 'http', url: 'http://localhost:51820/auth/x/workspace/y' },
+        ptah: {
+          type: 'http',
+          url: 'http://localhost:51820/auth/x/workspace/y',
+        },
       },
     });
     fsExistsSyncMock.mockReturnValue(true);

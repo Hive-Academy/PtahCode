@@ -310,10 +310,13 @@ export class SurfaceSubmitTurnService {
         content,
         { admission: 'require-idle' },
       );
+      submission?.accept?.();
       return { status: 'applied' };
     } catch (error: unknown) {
       const outcome = classifySendFailure(error);
       if (outcome.status === 'rejected') submission?.undo();
+      // The turn may have started, and a wrong refusal is worse than extra room.
+      else submission?.accept?.();
       this.logSendFailure(routingId, outcome, error);
       return outcome;
     }

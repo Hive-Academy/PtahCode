@@ -50,6 +50,8 @@ export const EXPECTED_ABSENT_CAPABILITIES = [
   'browserProfiles',
   // The GitHub setup (`github:*`) serves the Project step of the desktop app.
   'githubSetup',
+  // Spaces (`space:*`, including dock binding and navigation acknowledgements) require a desktop window.
+  'spaces',
 ] as const;
 
 /**

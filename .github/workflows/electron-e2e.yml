@@ -158,9 +158,63 @@ jobs:
           path: dist/apps/ptah-electron-e2e/test-results/
           retention-days: 7
 
+  spaces-containment-windows:
+    name: spaces-containment-windows
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    # Match the normal shards so the summary never waits on an intentionally skipped job.
+    if: |
+      github.event_name != 'schedule' &&
+      !(github.event_name == 'workflow_dispatch' && inputs.run_perf) &&
+      (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
+      !startsWith(github.head_ref, 'chore/bump-electron-v') &&
+      !contains(github.event.head_commit.message, 'chore(release)')
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      # A fresh install avoids sharing a Node-ABI native-module cache with CI.
+      - name: Rebuild native modules for Electron
+        run: |
+          node apps/ptah-electron/scripts/rebuild-native.js
+          node apps/ptah-electron/scripts/patch-transformers-onnx-dep.js
+
+      - name: Build Electron main + preload (development)
+        run: node_modules/.bin/nx run ptah-electron:build-dev
+
+      - name: Copy renderer assets into Electron dist
+        run: node_modules/.bin/nx run ptah-electron:copy-renderer-dev
+
+      # Electron supplies Chromium; Windows needs neither browser download nor xvfb.
+      - name: Run Spaces containment on Windows
+        run: node_modules/.bin/playwright test --config=apps/ptah-electron-e2e/playwright.config.ts apps/ptah-electron-e2e/src/specs/spaces/space-containment.spec.ts
+
+      - name: Upload Windows containment evidence on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spaces-containment-windows
+          path: |
+            dist/apps/ptah-electron-e2e/playwright-report/
+            dist/apps/ptah-electron-e2e/test-results/
+          retention-days: 7
+
   electron-e2e:
     name: electron-e2e
-    needs: [electron-e2e-shard]
+    needs: [electron-e2e-shard, spaces-containment-windows]
     runs-on: ubuntu-latest
     permissions: {}
     # Nightly/manual perf runs skip both this summary and the normal shards;
@@ -174,13 +228,14 @@ jobs:
       !startsWith(github.head_ref, 'chore/bump-electron-v') &&
       !contains(github.event.head_commit.message, 'chore(release)')
     steps:
-      - name: Require all Electron E2E shards
+      - name: Require all Electron E2E shards and Windows containment
         env:
           SHARDS_RESULT: ${{ needs['electron-e2e-shard'].result }}
+          WINDOWS_RESULT: ${{ needs['spaces-containment-windows'].result }}
         shell: bash
         run: |
-          if [ "$SHARDS_RESULT" != 'success' ]; then
-            echo "electron-e2e-shard=$SHARDS_RESULT"
+          if [ "$SHARDS_RESULT" != 'success' ] || [ "$WINDOWS_RESULT" != 'success' ]; then
+            echo "electron-e2e-shard=$SHARDS_RESULT spaces-containment-windows=$WINDOWS_RESULT"
             exit 1
           fi
 

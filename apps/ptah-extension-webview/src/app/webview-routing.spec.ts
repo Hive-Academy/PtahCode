@@ -64,7 +64,10 @@ import {
 } from '@ptah-extension/onboarding/services';
 
 import { appRoutes } from './app.routes';
-import { electronOnlySurface } from './electron-only-surface.guard';
+import {
+  desktopOnlySurface,
+  electronOnlySurface,
+} from './electron-only-surface.guard';
 import { reviewOnlySurface } from './review-only-surface.guard';
 import { injectInitialNavigation } from './initial-navigation';
 
@@ -88,6 +91,7 @@ interface HostWindow {
  */
 const ELECTRON_ONLY_SURFACES: readonly string[] = [
   'apps',
+  'space',
   'command-center',
   'review-runs',
   'bots',
@@ -253,7 +257,10 @@ describe('webview routing composition', () => {
       const surfaceRouter = TestBed.inject(SurfaceRouterService);
 
       for (const id of SURFACE_ROUTE_IDS) {
-        await surfaceRouter.navigateToSurface(id);
+        await surfaceRouter.navigateToSurface(
+          id,
+          id === 'space' ? ['sample:open'] : [],
+        );
       }
       await settle();
 
@@ -269,7 +276,10 @@ describe('webview routing composition', () => {
       const surfaceRouter = TestBed.inject(SurfaceRouterService);
 
       for (const id of SURFACE_ROUTE_IDS) {
-        await surfaceRouter.navigateToSurface(id);
+        await surfaceRouter.navigateToSurface(
+          id,
+          id === 'space' ? ['sample:open'] : [],
+        );
       }
       await settle();
 
@@ -358,7 +368,7 @@ describe('webview routing composition', () => {
       },
     );
 
-    it.each([...SURFACE_ROUTE_IDS])(
+    it.each(SURFACE_ROUTE_IDS.filter((id) => id !== 'space'))(
       'lands a %s deep link on its route',
       async (id) => {
         // An Electron-only surface is only a deep link on the host that can
@@ -377,6 +387,26 @@ describe('webview routing composition', () => {
         };
         expect(TestBed.inject(Router).url).toBe(
           restoredLanding[id] ?? `/${id}`,
+        );
+      },
+    );
+
+    it.each([
+      { isElectron: true, isRemoteClient: false, surface: 'space' },
+      { isElectron: false, isRemoteClient: false, surface: 'chat' },
+      { isElectron: true, isRemoteClient: true, surface: 'chat' },
+    ])(
+      'lands a Space URL on $surface for $isElectron/$isRemoteClient',
+      async ({ isElectron, isRemoteClient, surface }) => {
+        hostIsElectron(isElectron);
+        jest
+          .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+          .mockReturnValue(isRemoteClient);
+        const surfaceRouter = TestBed.inject(SurfaceRouterService);
+        await surfaceRouter.navigateToUrl('/spaces/sample:open');
+        expect(surfaceRouter.currentSurface()).toBe(surface);
+        expect(TestBed.inject(Router).url).toBe(
+          surface === 'space' ? '/spaces/sample:open' : '/chat',
         );
       },
     );
@@ -772,7 +802,9 @@ describe('webview routing composition', () => {
         expect(surfaceNavigationLanded(await runBoot())).toBe(true);
 
         expect(TestBed.inject(Router).url).toBe('/onboarding');
-        expect(TestBed.inject(AppStateManager).currentView()).toBe('onboarding');
+        expect(TestBed.inject(AppStateManager).currentView()).toBe(
+          'onboarding',
+        );
         expect(consoleWarn).not.toHaveBeenCalledWith(
           expect.stringContaining('[App] Restored route'),
         );
@@ -1204,21 +1236,20 @@ describe('app.routes', () => {
     .map((route) => route.path)
     .filter((path): path is string => path !== '' && path !== '**');
   const paths = allPaths.filter((path) => !path.includes('/:'));
-  const canonicalPaths = paths.filter((path) =>
-    SURFACE_ROUTE_IDS.some((id) => id === path),
-  );
+  const canonicalPaths = allPaths
+    .map((path) => (path === 'spaces/:spaceId' ? 'space' : path))
+    .filter((path) => SURFACE_ROUTE_IDS.some((id) => id === path));
 
   it('declares canonical surfaces in order without old setup routes', () => {
     expect(canonicalPaths).toEqual([...SURFACE_ROUTE_IDS]);
-    expect(paths.filter((path) => !canonicalPaths.includes(path))).toEqual(['ui-gallery']);
+    expect(paths.filter((path) => !canonicalPaths.includes(path))).toEqual([
+      'ui-gallery',
+    ]);
   });
 
   it('roots every parameter route in a declared surface', () => {
     const paramRoutes = allPaths.filter((path) => path.includes('/:'));
-    expect(paramRoutes).toEqual([]);
-    for (const path of paramRoutes) {
-      expect(paths).toContain(path.split('/')[0]);
-    }
+    expect(paramRoutes).toEqual(['spaces/:spaceId']);
   });
 
   it('cannot drift from the HOST allow-list (F4)', () => {
@@ -1316,17 +1347,26 @@ describe('app.routes', () => {
       .filter((route) => route.canMatch !== undefined)
       .map((route) => route.path);
 
-    expect(guarded).toEqual([...ELECTRON_ONLY_SURFACES, 'ui-gallery']);
+    expect(guarded).toEqual([
+      ...ELECTRON_ONLY_SURFACES.map((id) =>
+        id === 'space' ? 'spaces/:spaceId' : id,
+      ),
+      'ui-gallery',
+    ]);
     for (const path of ['apps', 'command-center', 'machines']) {
       expect(routeFor(path).canMatch).toEqual([electronOnlySurface]);
     }
+    expect(routeFor('spaces/:spaceId').canMatch).toEqual([desktopOnlySurface]);
     expect(routeFor('review-runs').canMatch).toEqual([reviewOnlySurface]);
   });
 
   it('places review runs after command-center, then bots and machines, before the fallbacks', () => {
     const order = appRoutes.map((route) => route.path);
     expect(order.indexOf('apps')).toBe(order.indexOf('tasks') + 1);
-    expect(order.indexOf('command-center')).toBe(order.indexOf('apps') + 1);
+    expect(order.indexOf('spaces/:spaceId')).toBe(order.indexOf('apps') + 1);
+    expect(order.indexOf('command-center')).toBe(
+      order.indexOf('spaces/:spaceId') + 1,
+    );
     expect(order.indexOf('review-runs')).toBe(
       order.indexOf('command-center') + 1,
     );
@@ -1402,7 +1442,9 @@ describe('app.config routing wiring', () => {
     expect(provider).toMatch(
       /injector\.get\(SetupRunStore\)\.canRestoreGenerationRoute\(id,\s*workflow\)/,
     );
-    expect(provider).not.toMatch(/TabManagerService|findTabByIdAcrossWorkspaces/);
+    expect(provider).not.toMatch(
+      /TabManagerService|findTabByIdAcrossWorkspaces/,
+    );
   });
 
   it('registers HarnessChatProposalStore at bootstrap and drops HarnessWorkflowMessageHandler', () => {

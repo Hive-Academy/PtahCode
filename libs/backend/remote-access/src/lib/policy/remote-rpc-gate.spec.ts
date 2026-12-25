@@ -103,6 +103,16 @@ it.each([
   'github:checkGitAccess',
   'github:answerGitAccess',
   'github:showFolder',
+  'space:listConnections',
+  'space:saveConnection',
+  'space:removeConnection',
+  'space:list',
+  'space:open',
+  'space:appRequest',
+  'space:close',
+  'space:reportState',
+  'space:bindSession',
+  'space:navigateResult',
   'llm:setProviderBaseUrl',
   'mcpDirectory:install',
   'mcpDirectory:setStdioApproval',
@@ -253,7 +263,7 @@ it('classifies every catalog method once and preserves the expected totals', () 
     allowed: 383,
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
-    HOST_ONLY: 201,
+    HOST_ONLY: 211,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });

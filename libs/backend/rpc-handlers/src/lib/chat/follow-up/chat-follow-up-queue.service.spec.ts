@@ -22,6 +22,7 @@ import { createMockLogger } from '@ptah-extension/shared/testing';
 import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 
 import { ChatFollowUpQueueService } from './chat-follow-up-queue.service';
+import { UserLaneSubmissionRecorder } from '../session/user-lane-submission-recorder';
 import { ChatStreamDeliveryCoordinator } from '../streaming/chat-stream-delivery-coordinator.service';
 import type { WebviewManager } from '../streaming/chat-stream-broadcaster.service';
 
@@ -93,6 +94,7 @@ function build(
     adapter?: Partial<FollowUpQueueOperations>;
     registeredTab?: string;
     codexOwner?: string;
+    submissions?: UserLaneSubmissionRecorder;
   } = {},
 ) {
   const sent: Sent[] = [];
@@ -147,6 +149,7 @@ function build(
     registrations as never,
     options.codexOwner === undefined ? null : () => options.codexOwner,
     sessionIdResolved,
+    options.submissions,
   );
   const states = () =>
     sent.filter(
@@ -194,6 +197,30 @@ describe('ChatFollowUpQueueService', () => {
     expect(h.service.receipt(SESSION, TAB_A, ID_2)).toBe('pending');
     h.service.rejectAdmission(SESSION, TAB_A, ID_2, 'SESSION_CHANGED');
     expect(h.service.receipt(SESSION, TAB_A, ID_2)).toBe('rejected');
+  });
+
+  it('resets once when a native resume accepts a queued submission', () => {
+    const noteUserMessage = jest.fn();
+    const submissions = new UserLaneSubmissionRecorder(
+      undefined,
+      undefined,
+      undefined,
+      { noteUserMessage },
+    );
+    const h = build({ submissions });
+    h.service.beginAdmission(SESSION, TAB_A, ID_1);
+    h.service.commitAdmission(SESSION, ID_1);
+    submissions.noteChat(
+      { tabId: TAB_A, sessionId: SESSION, clientMessageId: ID_1 },
+      '',
+      true,
+    );
+    expect(noteUserMessage).not.toHaveBeenCalled();
+
+    h.service.acceptResumed(SESSION, TAB_A, ID_1);
+    h.service.acceptResumed(SESSION, TAB_A, ID_1);
+    expect(noteUserMessage).toHaveBeenCalledTimes(1);
+    expect(noteUserMessage).toHaveBeenCalledWith({ tabId: TAB_A, sessionId: SESSION });
   });
 
   it('removes empty per-session receipt maps after many sessions expire', () => {

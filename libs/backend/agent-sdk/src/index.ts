@@ -853,3 +853,19 @@ export {
   type KnowledgeInjectionGate,
   type KnowledgeInjectionGateOptions,
 } from './lib/helpers/knowledge-injection-gate';
+
+// Delegate-first edit gate (TASK_2026_2604): session records, the lane ports
+// that the lane runtime reports to, and the shell command classifier.
+export { DelegateFirstService } from './lib/delegate-first/delegate-first.service';
+export type {
+  DelegateFirstKind,
+  DelegateFirstMode,
+  LaneAvailabilitySnapshot,
+  LaneAvailabilitySource,
+  LaneChangesEvent,
+  LaneEndedEvent,
+  LaneTerminalPort,
+  SessionRef,
+  SpawnFailureCause,
+} from './lib/delegate-first/delegate-first.types';
+export { classifyShellCommand } from './lib/delegate-first/shell-write-classifier';

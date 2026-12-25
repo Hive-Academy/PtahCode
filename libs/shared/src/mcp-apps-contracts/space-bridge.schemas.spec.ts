@@ -105,6 +105,7 @@ describe('parseSpaceInbound notifications', () => {
       { path: 'https://evil.example/', title: 'x' },
     ],
     ['ptah/space/location-changed', { path: '/x' }],
+    ['ptah/space/host-changed', {}],
     ['ptah/space/selection-changed', { items: [{ type: 'client', id: '1' }] }],
     [
       'ptah/space/selection-changed',

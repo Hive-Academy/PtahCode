@@ -14,7 +14,10 @@ import { onboardingFirstRunGuard } from '@ptah-extension/onboarding/services';
 
 import { appRoutes } from './app.routes';
 import { reviewOnlySurface } from './review-only-surface.guard';
-import { electronOnlySurface } from './electron-only-surface.guard';
+import {
+  desktopOnlySurface,
+  electronOnlySurface,
+} from './electron-only-surface.guard';
 
 describe('Electron shell layout boundary', () => {
   it('bounds the outer row and configuration host', () => {
@@ -25,14 +28,42 @@ describe('Electron shell layout boundary', () => {
       ),
       'utf-8',
     );
-    const rowClasses = source.match(
-      /<!-- 3-Panel Content Area -->\s*<div class="([^"]+)"/,
+    const rowTag = source.match(
+      /<!-- 3-Panel Content Area -->\s*(<div\b(?:[^>"']|"[^"]*"|'[^']*')*>)/,
     )?.[1];
-    const hostClasses = source.match(
-      /data-test="configuration-surface-host"[\s\S]*?class="([^"]+)"/,
-    )?.[1];
-    expect(rowClasses?.split(' ')).toContain('min-h-0');
-    expect(hostClasses?.split(' ')).toContain('min-h-0');
+    const hostTag = source.match(
+      /<div\b(?:[^>"']|"[^"]*"|'[^']*')*\sdata-test="configuration-surface-host"(?:[^>"']|"[^"]*"|'[^']*')*>/,
+    )?.[0];
+    const rowClasses = rowTag
+      ?.match(/\sclass="([^"]+)"/)?.[1]
+      ?.trim()
+      .split(/\s+/);
+    const hostClasses = hostTag
+      ?.match(/\sclass="([^"]+)"/)?.[1]
+      ?.trim()
+      .split(/\s+/);
+
+    expect(rowClasses).toBeDefined();
+    for (const cls of [
+      'electron-shell-body',
+      'flex',
+      'flex-1',
+      'min-h-0',
+      'overflow-hidden',
+    ]) {
+      expect(rowClasses).toContain(cls);
+    }
+
+    expect(hostClasses).toBeDefined();
+    for (const cls of [
+      'flex-1',
+      'min-h-0',
+      'min-w-0',
+      'expanded:min-w-[400px]',
+      'overflow-hidden',
+    ]) {
+      expect(hostClasses).toContain(cls);
+    }
   });
 });
 
@@ -191,4 +222,32 @@ describe('onboarding route (TASK_2026_ONBOARDING)', () => {
       'blueprints',
     ]);
   });
+});
+
+describe('Space route', () => {
+  it.each([
+    { isElectron: true, isRemoteClient: false, matches: true },
+    { isElectron: false, isRemoteClient: false, matches: false },
+    { isElectron: true, isRemoteClient: true, matches: false },
+  ])(
+    'matches local Electron only for $isElectron/$isRemoteClient',
+    async ({ isElectron, isRemoteClient, matches }) => {
+      const route = routeFor('spaces/:spaceId');
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: VSCodeService, useValue: { isElectron, isRemoteClient } },
+        ],
+      });
+      expect(route.canMatch).toEqual([desktopOnlySurface]);
+      expect(
+        TestBed.runInInjectionContext(() =>
+          desktopOnlySurface(route, [], {} as Parameters<CanMatchFn>[2]),
+        ),
+      ).toBe(matches);
+      if (matches) {
+        const { SpacePageComponent } = await import('@ptah-extension/spaces');
+        expect(await route.loadComponent?.()).toBe(SpacePageComponent);
+      }
+    },
+  );
 });

@@ -74,6 +74,13 @@
   overflow: hidden;
 }
 
+@media (hover: none) {
+  .cs-user-actions,
+  :host ::ng-deep ptah-tool-call-header .group-hover\:opacity-100 {
+    opacity: 1;
+  }
+}
+
 /* Final answer (§3.4): paragraph gap 12 px (8 px in compact density) and the
    inline-code pill. Block code, lists and headings keep the prose styles. */
 :host ::ng-deep .cs-answer markdown p {

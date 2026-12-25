@@ -8,13 +8,18 @@ import {
   signal,
 } from '@angular/core';
 import { LucideAngularModule, X } from 'lucide-angular';
-import { ElectronLayoutService } from '@ptah-extension/core';
+import { ElectronLayoutService, VSCodeService } from '@ptah-extension/core';
 import { ElectronResizeHandleComponent } from '@ptah-extension/chat-ui';
 import { AppsSessionService } from '../services/apps-session.service';
 import { AppsFocusMemoryDirective } from './apps-focus-memory.directive';
 import { AppsSurfacePanelComponent } from './apps-surface-panel.component';
 import { AppsTranscriptComponent } from './apps-transcript.component';
-import { PtahButtonDirective, PtahIconButtonDirective, PtahTextareaDirective } from '@ptah-extension/ui';
+import { SpaceConnectionsPanelComponent } from './space-connections-panel.component';
+import {
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+  PtahTextareaDirective,
+} from '@ptah-extension/ui';
 
 /**
  * `AppsPageComponent` — the routed Apps page (implementation-plan.md:648-693).
@@ -125,11 +130,17 @@ export const APPS_PAGE_STYLES = `
     AppsTranscriptComponent,
     AppsSurfacePanelComponent,
     ElectronResizeHandleComponent,
-    LucideAngularModule, PtahButtonDirective, PtahIconButtonDirective, PtahTextareaDirective,],
+    SpaceConnectionsPanelComponent,
+    LucideAngularModule,
+    PtahButtonDirective,
+    PtahIconButtonDirective,
+    PtahTextareaDirective,
+  ],
   hostDirectives: [AppsFocusMemoryDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'apps-page',
+    '(document:keydown.escape)': 'onEscape($event)',
   },
   styles: [APPS_PAGE_STYLES],
   template: `
@@ -151,18 +162,36 @@ export const APPS_PAGE_STYLES = `
               Conversation for this page only. The coding chat is unaffected.
             </p>
           </div>
-          @if (hasConversation()) {
-            <button
-              type="button"
-              ptahButton variant="ghost" size="xs"
-              class="shrink-0"
-              data-apps-focus-key="apps:new-conversation"
-              data-testid="apps-new-conversation"
-              (click)="newConversation()"
-            >
-              New conversation
-            </button>
-          }
+          <div class="flex shrink-0 items-center gap-1">
+            @if (canManageSpaceConnections) {
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                class="shrink-0"
+                data-apps-focus-key="apps:manage-connections"
+                data-testid="apps-manage-connections"
+                (click)="openConnectionsDialog()"
+              >
+                App connections
+              </button>
+            }
+            @if (hasConversation()) {
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                class="shrink-0"
+                data-apps-focus-key="apps:new-conversation"
+                data-testid="apps-new-conversation"
+                (click)="newConversation()"
+              >
+                New conversation
+              </button>
+            }
+          </div>
         </header>
 
         <ptah-apps-transcript />
@@ -233,7 +262,9 @@ export const APPS_PAGE_STYLES = `
             @if (hasConversation()) {
               <button
                 type="button"
-                ptahButton variant="ghost" size="xs"
+                ptahButton
+                variant="ghost"
+                size="xs"
                 data-apps-focus-key="apps:stop"
                 [disabled]="!session.isProcessing()"
                 [attr.title]="
@@ -248,7 +279,9 @@ export const APPS_PAGE_STYLES = `
             }
             <button
               type="button"
-              ptahButton variant="primary" size="xs"
+              ptahButton
+              variant="primary"
+              size="xs"
               data-apps-focus-key="apps:send"
               data-testid="apps-send"
               [disabled]="!canSend()"
@@ -290,15 +323,121 @@ export const APPS_PAGE_STYLES = `
 
       <ptah-apps-surface-panel class="apps-surface" />
     </div>
+
+    @if (canManageSpaceConnections && connectionsOpen()) {
+      <div
+        role="presentation"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        data-testid="space-connections-backdrop"
+        (click)="closeConnectionsDialog()"
+        (keydown)="onConnectionsDialogKeydown($event)"
+      >
+        <ptah-space-connections-panel
+          (click)="$event.stopPropagation()"
+          (closed)="closeConnectionsDialog()"
+        />
+      </div>
+    }
   `,
 })
 export class AppsPageComponent {
   protected readonly session = inject(AppsSessionService);
   private readonly layout = inject(ElectronLayoutService);
+  private readonly vscode = inject(VSCodeService, { optional: true });
   private readonly host =
     inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
 
   protected readonly XIcon = X;
+  protected readonly canManageSpaceConnections = Boolean(
+    this.vscode?.isElectron && !this.vscode?.isRemoteClient,
+  );
+  protected readonly connectionsOpen = signal(false);
+  private connectionsTriggerEl: HTMLElement | null = null;
+
+  protected openConnectionsDialog(): void {
+    const active = this.host.ownerDocument?.activeElement;
+    this.connectionsTriggerEl =
+      active instanceof HTMLElement
+        ? active
+        : this.host.querySelector<HTMLElement>(
+            '[data-testid="apps-manage-connections"]',
+          );
+    this.connectionsOpen.set(true);
+    queueMicrotask(() => {
+      if (!this.connectionsOpen()) return;
+      const focusables = this.getConnectionsDialogFocusables();
+      focusables[0]?.focus();
+    });
+  }
+
+  protected closeConnectionsDialog(): void {
+    if (!this.connectionsOpen()) return;
+    this.connectionsOpen.set(false);
+    const restoreTarget =
+      this.connectionsTriggerEl && this.connectionsTriggerEl.isConnected
+        ? this.connectionsTriggerEl
+        : this.host.querySelector<HTMLElement>(
+            '[data-testid="apps-manage-connections"]',
+          );
+    this.connectionsTriggerEl = null;
+    queueMicrotask(() => {
+      restoreTarget?.focus();
+    });
+  }
+
+  protected onConnectionsDialogKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeConnectionsDialog();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const focusables = this.getConnectionsDialogFocusables();
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = this.host.ownerDocument?.activeElement;
+    if (event.shiftKey) {
+      if (
+        !(active instanceof HTMLElement) ||
+        active === first ||
+        !this.host
+          .querySelector('ptah-space-connections-panel')
+          ?.contains(active)
+      ) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (
+      !(active instanceof HTMLElement) ||
+      active === last ||
+      !this.host.querySelector('ptah-space-connections-panel')?.contains(active)
+    ) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  private getConnectionsDialogFocusables(): HTMLElement[] {
+    const panel = this.host.querySelector('ptah-space-connections-panel');
+    if (!panel) return [];
+    return Array.from(
+      panel.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+  }
+
+  protected onEscape(event: Event): void {
+    if (this.connectionsOpen() && !event.defaultPrevented) {
+      event.preventDefault();
+      this.closeConnectionsDialog();
+    }
+  }
 
   /**
    * The page's measured inline size (null until first measured). A layout

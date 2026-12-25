@@ -128,6 +128,8 @@ import {
   AgentToolDispatcher,
   PtahAPIBuilder,
   registerVsCodeLmToolsServices,
+  SPACE_STATE_SERVICE,
+  SpaceStateService,
 } from '@ptah-extension/vscode-lm-tools';
 import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import { PLUGIN_MARKETPLACE_TOKENS } from '@ptah-extension/plugin-marketplace';
@@ -183,6 +185,7 @@ import {
 import { registerPhase0Platform } from './phase-0-platform';
 import { registerPhase1Infra } from './phase-1-infra';
 import { registerPhase4Handlers } from './phase-4-handlers';
+import { registerSpaceHost } from './space-composition';
 import { registerClaudeNamedAccountBindings } from './claude-named-account-bindings';
 import { registerTaskEndHookComposition } from './task-end-hook-composition';
 import { UPDATE_MANAGER_TOKEN } from '../services/update/update-tokens';
@@ -467,6 +470,7 @@ function buildMinimalContainer({
   c.register(TOKENS.GIT_INFO_SERVICE, {
     useValue: { getWorktrees: jest.fn(async () => []) },
   });
+  registerSpaceHost(c, c.resolve<Logger>(TOKENS.LOGGER));
   // `GitWatchRpcHandlers` (in EXPECTED_RESOLVABLE) injects the lease port. The
   // real Electron container binds the pool in `phase-4-handlers.ts`; that
   // binding is pinned by the "git root watch registry" describe below.
@@ -1703,6 +1707,8 @@ describe('Electron DI — git root watch registry (TASK_2026_855)', () => {
     expect(registry).toBeInstanceOf(GitRootWatcherPool);
     expect(c.resolve(PLATFORM_TOKENS.GIT_ROOT_WATCH_REGISTRY)).toBe(registry);
     expect(c.resolve(GitWatchRpcHandlers)).toBeDefined();
+    expect(c.isRegistered(PLATFORM_TOKENS.SPACE_HOST)).toBe(true);
+    expect(c.resolve(SPACE_STATE_SERVICE)).toBeInstanceOf(SpaceStateService);
   });
 });
 

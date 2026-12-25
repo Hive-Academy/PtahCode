@@ -140,6 +140,8 @@ describe('budget tables', () => {
       'ptah_read_symbol',
       'ptah_route_decide',
       'ptah_session_read',
+      'ptah_space_get_state',
+      'ptah_space_navigate',
       'ptah_surface_get_state',
     ]);
     expect(getToolResultBudget('ptah_browser_content')).toEqual({

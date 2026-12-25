@@ -19,7 +19,10 @@
 
 import { CodexChatOptionError } from '../codex-host/codex-chat-profile-options';
 import { endCauseForAbortSource } from './abort-end-cause';
-import { UserLaneSubmissionRecorder } from './user-lane-submission-recorder';
+import {
+  UserLaneSubmissionRecorder,
+  type UserLaneSubmission,
+} from './user-lane-submission-recorder';
 import { ChatAdmissionTiming } from './chat-admission-timing';
 import {
   isNativeChildModelProfile,
@@ -58,7 +61,10 @@ import {
   type WorkspaceProviderProfileResolver,
 } from '@ptah-extension/auth-providers';
 import { piWorkingDirectory } from '@ptah-extension/provider-session-contracts';
-import { CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
+import type {
+  CodeExecutionMCP,
+  SpaceStateService,
+} from '@ptah-extension/vscode-lm-tools';
 import {
   SessionMetadataStore,
   sessionQuestionCards,
@@ -70,6 +76,7 @@ import {
   type StreamlessFollowUpAdmission,
   type SessionEndCallbackRegistry,
   type SessionLifecycleManager,
+  type DelegateFirstService,
   type SessionTurnStateRegistry,
   type SessionMcpStatusCallbackRegistry,
   type SessionBudgetService,
@@ -282,8 +289,9 @@ type ChildCheck = (route?: ChildLaunchRoute) => void;
 interface SdkSessionLaunch {
   readonly userTypedSlash?: true;
   readonly checkBeforeDispatch?: ChildCheck;
+  readonly spaceSnapshotAtDispatch?: () => void;
   readonly piConsent?: { model: string; stamp: string };
-  readonly beforeDispatch?: () => { undo(): void } | undefined;
+  readonly beforeDispatch?: () => UserLaneSubmission | undefined;
   readonly expectedRuntime?: AgentSessionStartConfig['runtime'];
   readonly preparationProviderId?: string;
   readonly admissionTiming?: ChatAdmissionTiming;
@@ -789,6 +797,13 @@ export class ChatSessionService {
       resolveLiveSessionId(tabId: string): string | undefined;
       effectiveRoute(id: string): ChildLaunchRoute | undefined;
     },
+    @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
+    private readonly delegateFirst?: Pick<
+      DelegateFirstService,
+      'begin' | 'inherit'
+    >,
+    @inject(PLATFORM_TOKENS.SPACE_STATE_SERVICE, { isOptional: true })
+    private readonly spaceState?: SpaceStateService,
   ) {
     this.subscribeToMcpStatus();
     this.subscribeToSessionEnd();
@@ -796,6 +811,7 @@ export class ChatSessionService {
       ({ tabId, realSessionId, previousSessionId }) => {
         if (!tabId) return;
         this.userLanePins?.bind(tabId, realSessionId);
+        this.spaceState?.bindAlias(realSessionId, tabId);
         for (const source of [tabId, previousSessionId]) {
           if (!source || source === realSessionId) continue;
           const role = this.appliedRoles.get(source);
@@ -1511,6 +1527,29 @@ export class ChatSessionService {
     }
   }
 
+  private spaceSnapshotAtDispatch(
+    tabId: string,
+    context: ChatStartParams['spaceTurn'],
+    sessionId?: string,
+  ): (() => void) | undefined {
+    if (!context) return undefined;
+    const state = this.spaceState;
+    const noSpace = () =>
+      new RpcUserError(
+        'No Space is open beside this session',
+        'INVALID_PARAMS',
+      );
+    if (!state || state.instanceFor(tabId) !== context.spaceInstanceId)
+      throw noSpace();
+    return () => {
+      if (sessionId) state.bindAlias(sessionId, tabId);
+      if (
+        !state.shareSnapshot(tabId, context.spaceInstanceId, context.snapshot)
+      )
+        throw noSpace();
+    };
+  }
+
   /**
    * `launch` is set only by the provider carry-over (`ChatCarryOverService`);
    * `chat:start` passes nothing and keeps its behaviour.
@@ -1526,7 +1565,7 @@ export class ChatSessionService {
     // hands any attachment this call carried to the SDK. A throw caught
     // below while this is still false never reached the SDK at all.
     let launched = false;
-    let localCommandPin: { undo(): void } | undefined;
+    let localCommandPin: UserLaneSubmission | undefined;
     this.driverLock.beginRecordAdmission(params.tabId);
     try {
       const { prompt, tabId, options, name } = params;
@@ -1603,11 +1642,13 @@ export class ChatSessionService {
             },
           );
           // No turn was started, so no terminal will ever name this request.
+          localCommandPin?.accept?.();
           return { success: true, settled: true };
         }
         this.logger.warn('[RPC] chat:start - unrecognized native command', {
           command: interceptResult.commandName,
         });
+        localCommandPin?.accept?.();
         return { success: true, settled: true };
       }
       const preparationProviderId = this.runtimeProfile
@@ -1648,14 +1689,22 @@ export class ChatSessionService {
       }
 
       const { runtime } = await this.launchSdkSession({
+        spaceSnapshotAtDispatch: this.spaceSnapshotAtDispatch(
+          tabId,
+          params.spaceTurn,
+        ),
         logLabel: 'chat:start',
         ...(!launch &&
           prompt?.trimStart().startsWith('/') && {
             userTypedSlash: true as const,
           }),
         preparationProviderId,
-        beforeDispatch: () =>
-          this.userLanePins?.noteChat(params, launch ? '' : prompt),
+        beforeDispatch: () => {
+          // Here, not earlier: a start refused before the launch must keep the
+          // record of the session that still lives in this tab.
+          this.delegateFirst?.begin(tabId, 'chat');
+          return this.userLanePins?.noteChat(params, launch ? '' : prompt);
+        },
         ...(params.surfaceMode || params.mcpToolProfile === 'apps'
           ? {}
           : { mainChat: true }),
@@ -2139,6 +2188,7 @@ export class ChatSessionService {
         permissionLevel,
       });
 
+      this.delegateFirst?.begin(tabId, 'child');
       const { toolProfileApplied } = await this.launchSdkSession({
         logLabel: 'agent child session',
         preparationProviderId,
@@ -2245,6 +2295,12 @@ export class ChatSessionService {
           error: 'Pi does not support handoff sessions.',
         };
       }
+      // Before the first await, like the role: the source id is the tab id
+      // while the SDK id is unknown, and stops matching once it resolves.
+      this.delegateFirst?.inherit(
+        { sessionId: params.sourceSessionId, tabId: params.sourceSessionId },
+        { tabId },
+      );
 
       const accountSelection = await this.gateAccount({
         workspacePath: workspaceRoot,
@@ -2573,7 +2629,14 @@ export class ChatSessionService {
       const startConfig: AgentSessionStartConfig = {
         ...config,
         ...(consent && { [PI_CHILD_SAVED_ONLY]: true }),
-        ...(checkBeforeDispatch && { checkBeforeDispatch }),
+        ...((checkBeforeDispatch || input.spaceSnapshotAtDispatch) && {
+          checkBeforeDispatch: (
+            payload?: Parameters<typeof checkNative>[0],
+          ) => {
+            checkBeforeDispatch?.(payload);
+            input.spaceSnapshotAtDispatch?.();
+          },
+        }),
         ...(input.phase ? { phase: input.phase } : {}),
         ...(input.clientMessageId
           ? { clientMessageId: input.clientMessageId }
@@ -2644,7 +2707,9 @@ export class ChatSessionService {
       const startAdapter = async () => {
         const pin = input.beforeDispatch?.();
         try {
-          return await dispatch();
+          const stream = await dispatch();
+          pin?.accept?.();
+          return stream;
         } catch (error) {
           pin?.undo();
           throw error;
@@ -2803,13 +2868,17 @@ export class ChatSessionService {
     // or by the explicit send further down.
     let promptDelivered = false;
     let sent = false;
-    let pin: { undo(): void } | undefined;
-    const record = () => {
+    let pin: UserLaneSubmission | undefined;
+    const record = (deferToQueue = false) => {
       if (!this.userLanePins || pin || params.origin === 'generated') return;
       try {
         const tabId =
           this.handoffLifecycle?.find(params.sessionId)?.tabId ?? params.tabId;
-        pin = this.userLanePins.noteChat({ ...params, tabId });
+        pin = this.userLanePins.noteChat(
+          { ...params, tabId },
+          params.prompt,
+          deferToQueue,
+        );
       } catch {
         this.userLanePins.clear(params.sessionId);
       }
@@ -2857,6 +2926,11 @@ export class ChatSessionService {
         followUpAdmissionStarted = this.followUpQueue !== undefined;
       }
       const { prompt, sessionId, tabId, name } = params;
+      const spaceSnapshotAtDispatch = this.spaceSnapshotAtDispatch(
+        tabId,
+        params.spaceTurn,
+        sessionId,
+      );
       this.logger.debug('RPC: chat:continue called', {
         sessionId,
         tabId,
@@ -3015,9 +3089,11 @@ export class ChatSessionService {
               mcpRegisteredForSubagents,
               {
                 deliversFollowUp: true,
-                beforeNativeDispatch: record,
+                beforeNativeDispatch: () => record(!!followUp),
+                spaceSnapshotAtDispatch,
                 onNativeAccepted: () => {
                   sent = true;
+                  if (!followUp) pin?.accept?.();
                 },
               },
             ),
@@ -3088,6 +3164,7 @@ export class ChatSessionService {
         );
       if (slashResult) {
         sent = slashResult.success;
+        if (sent) pin?.accept?.();
         await this.driverLock.abandonDrive(sessionId, driveAttempt);
         if (slashResult.success && slashLineage?.legacy) {
           await this.upgradeLegacyLineage(sessionId, slashLineage.roots);
@@ -3218,7 +3295,7 @@ export class ChatSessionService {
             effort: params.effort,
           });
         }
-        record();
+        record(!!followUp);
         const submission = this.sdkAdapter.sendMessageToSession(
           sessionId,
           enhancedPrompt,
@@ -3232,11 +3309,15 @@ export class ChatSessionService {
               : {}),
             ...(followUp ? { queueIntent: 'next-turn' as const } : {}),
             ...(requireIdle ? { admission: 'require-idle' as const } : {}),
+            ...(spaceSnapshotAtDispatch && {
+              checkBeforeDispatch: spaceSnapshotAtDispatch,
+            }),
           },
         );
         if (followUp) followUp.queue.trackSubmission(sessionId, submission);
         await submission;
         sent = true;
+        if (!followUp) pin?.accept?.();
         // Read at once: a turn ending during the awaits below could claim it.
         queueState = followUp?.queue.settleAccepted(
           sessionId,
@@ -3376,7 +3457,14 @@ export class ChatSessionService {
         ...neverAdmitted,
       };
     } finally {
-      if (!sent && !promptDelivered) pin?.undo();
+      // A follow-up that no queue entry accepted (a duplicate the adapter
+      // returned for) still owns a share of the pin: release it, or a failed
+      // original send cannot discard the shared pin and its pending reset.
+      if (
+        (!sent || (followUpAdmissionStarted && !followUpAccepted)) &&
+        !promptDelivered
+      )
+        pin?.undo();
       // The send has resolved (the turn now sits in a live record slot) or
       // failed; either way the pending hold has done its job.
       releasePendingAdmission?.();
@@ -4742,6 +4830,7 @@ export class ChatSessionService {
       deliversFollowUp: boolean;
       parentDeliveryCancelled?: () => boolean;
       beforeNativeDispatch?: () => void;
+      spaceSnapshotAtDispatch?: () => void;
       onNativeAccepted?: () => void;
     } = { deliversFollowUp: false },
   ): Promise<
@@ -5014,6 +5103,9 @@ export class ChatSessionService {
           : {
               model: execution.seed.model,
               // A native resume starts the turn; Claude resume ignores these.
+              ...(options.spaceSnapshotAtDispatch && {
+                checkBeforeDispatch: options.spaceSnapshotAtDispatch,
+              }),
               ...(params.files !== undefined ? { files: params.files } : {}),
               ...(params.images !== undefined ? { images: params.images } : {}),
             }),

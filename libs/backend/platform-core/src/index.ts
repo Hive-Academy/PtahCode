@@ -214,6 +214,7 @@ export type {
 export { ArtifactStoreError } from './interfaces/artifact-store.interface';
 export type { IDisplayWindowHost } from './interfaces/display-window-host.interface';
 export type { GitWindowHost } from './interfaces/git-window-host.interface';
+export type { ISpaceHost } from './interfaces/space-host.interface';
 export { DesktopOnlyDisplayWindowHost } from './display-window/desktop-only-display-window-host';
 export type { ITracer } from './interfaces/tracer.interface';
 export type {

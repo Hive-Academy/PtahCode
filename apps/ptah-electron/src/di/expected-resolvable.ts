@@ -10,6 +10,7 @@ import { GITHUB_SETUP_TOKENS } from './github-setup-composition';
 import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { SPACE_STATE_SERVICE } from '@ptah-extension/vscode-lm-tools';
 import {
   LANE_SPEND_LEDGER,
   LANE_SPEND_READER,
@@ -36,6 +37,7 @@ import {
   RecentWorkspacesService,
   DisplayWindowRpcHandlers,
   GitWindowRpcHandlers,
+  SpaceRpcHandlers,
   ReviewRpcHandlers,
   RoutingEvidenceRpcHandlers,
   UsageRpcHandlers,
@@ -93,6 +95,7 @@ export const EXPECTED_RESOLVABLE = [
   RecentWorkspacesService,
   DisplayWindowRpcHandlers,
   GitWindowRpcHandlers,
+  SpaceRpcHandlers,
   ReviewRpcHandlers,
   RoutingEvidenceRpcHandlers,
   UsageRpcHandlers,
@@ -100,6 +103,8 @@ export const EXPECTED_RESOLVABLE = [
 
 /** Lib-owned tokens composed by Electron in addition to handler classes. */
 export const EXPECTED_RESOLVABLE_TOKENS = [
+  ['SPACE_HOST', PLATFORM_TOKENS.SPACE_HOST],
+  ['SPACE_STATE_SERVICE', SPACE_STATE_SERVICE],
   ['BOTS_RPC_HANDLERS', BotsRpcHandlers],
   ['BOT_REPOSITORY', PERSISTENCE_TOKENS.BOT_REPOSITORY],
   ['BOT_APPLICATION', BOTS_TOKENS.APPLICATION],
@@ -129,6 +134,7 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
     'SDK_PLAN_APPROVED_CALLBACK_REGISTRY',
     SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY,
   ],
+  ['SDK_DELEGATE_FIRST_SERVICE', SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE],
   ['SDK_BACKGROUND_MODEL_RUNNER', SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER],
   [
     'SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY',

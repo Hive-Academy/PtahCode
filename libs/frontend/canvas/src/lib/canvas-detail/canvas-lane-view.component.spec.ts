@@ -340,6 +340,26 @@ describe('CanvasLaneViewComponent', () => {
     expect(composerSlot?.hasAttribute('sessionComposer')).toBe(true);
     expect(composerSlot?.parentElement).toBe(layout);
     expect(scroller?.contains(input)).toBe(false);
+    expect(scroller?.classList.contains('compact:min-w-0')).toBe(true);
+    expect(scroller?.classList.contains('flex-1')).toBe(true);
+    expect(composerSlot?.classList.contains('compact:w-full')).toBe(true);
+    expect(
+      composerSlot?.classList.contains(
+        'compact:pb-[env(safe-area-inset-bottom,0px)]',
+      ),
+    ).toBe(true);
+    expect(
+      composerSlot?.classList.contains(
+        'compact:[&_textarea]:!max-h-[clamp(60px,20dvh,96px)]',
+      ),
+    ).toBe(true);
+    for (const utility of [
+      'compact:[&_.ptah-composer-toolbar]:flex-wrap',
+      'compact:[&_.ptah-composer-toolbar-end]:ml-auto',
+      "compact:[&_[role='group']]:h-auto",
+    ]) {
+      expect(composerSlot?.classList.contains(utility)).toBe(true);
+    }
     expect(input?.classList.contains('mx-auto')).toBe(true);
     expect(input?.classList.contains('w-[calc(100cqw-1.5rem)]')).toBe(true);
     expect(input?.classList.contains('sticky')).toBe(false);

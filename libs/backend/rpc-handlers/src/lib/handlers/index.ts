@@ -22,6 +22,7 @@ export { LanePlanLimitsRpcHandlers } from './lane-plan-limits-rpc.handlers';
 export { CliSetupRpcHandlers } from './cli-setup-rpc.handlers';
 export { BrowserProfileRpcHandlers } from './browser-profile-rpc.handlers';
 export { GithubSetupRpcHandlers } from './github-setup-rpc.handlers';
+export { SpaceRpcHandlers } from './space-rpc.handlers';
 export {
   BROWSER_PROFILE_ADMIN_TOKEN,
   type IBrowserProfileAdmin,

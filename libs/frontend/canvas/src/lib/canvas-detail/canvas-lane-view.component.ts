@@ -104,7 +104,8 @@ const LANE_CLI_PANEL_CLASS =
     // One scroll container per lane: the transcript region scrolls inside the
     // panel height and the composer stays pinned below it. The host never
     // scrolls, so no second (outer) scrollbar can appear.
-    class: 'block h-full min-h-0 overflow-hidden',
+    class:
+      'block h-full min-h-0 overflow-hidden compact:w-full compact:min-w-0 medium:min-w-0',
     '(keydown.escape)': 'onEscape($event)',
   },
   styles: [
@@ -132,11 +133,11 @@ const LANE_CLI_PANEL_CLASS =
       role="tabpanel"
       tabindex="-1"
       [attr.aria-labelledby]="panelId() + '-tab-' + laneKey()"
-      class="flex h-full min-h-0 flex-col"
+      class="flex h-full min-h-0 flex-col compact:w-full compact:min-w-0 medium:min-w-0"
     >
       <div
         [class.hidden]="selectedKind() !== 'orchestrator'"
-        class="min-h-0 flex-1"
+        class="min-h-0 flex-1 compact:min-w-0 medium:min-w-0"
       >
         <ptah-canvas-detail-transcript
           [tabId]="tabId()"
@@ -148,7 +149,7 @@ const LANE_CLI_PANEL_CLASS =
       @for (block of laneBlocks(); track block.key) {
         <!-- Hidden for the orchestrator: an empty full-height block would take the transcript's height. -->
         <div
-          class="rail-lane-enter min-h-0 flex-1 flex-col"
+          class="rail-lane-enter min-h-0 flex-1 flex-col compact:min-w-0 medium:min-w-0"
           [class.flex]="selectedKind() !== 'orchestrator'"
           [class.hidden]="selectedKind() === 'orchestrator'"
         >
@@ -179,7 +180,7 @@ const LANE_CLI_PANEL_CLASS =
                   <ptah-chat-session-layout>
                     <div
                       sessionTranscript
-                      class="flex min-h-0 flex-1 flex-col overflow-y-auto"
+                      class="flex min-h-0 flex-1 flex-col overflow-y-auto compact:min-w-0 medium:min-w-0"
                       data-testid="lane-scroller"
                     >
                     <!-- The lane's approvals and questions, as main chat's cards (Req 5). -->
@@ -252,7 +253,10 @@ const LANE_CLI_PANEL_CLASS =
                       "
                     />
                     </div>
-                    <div sessionComposer class="flex-shrink-0 pt-2">
+                    <div
+                      sessionComposer
+                      class="flex-shrink-0 pt-2 compact:w-full compact:min-w-0 compact:pb-[env(safe-area-inset-bottom,0px)] medium:min-w-0 compact:[&_textarea]:!text-base compact:[&_textarea]:!max-h-[clamp(60px,20dvh,96px)] compact:[&_.ptah-compact-row]:h-auto compact:[&_button]:!min-h-11 compact:[&_button]:!min-w-11 compact:[&_.ptah-composer-toolbar]:flex-wrap compact:[&_.ptah-composer-toolbar-end]:ml-auto compact:[&_[role='group']]:h-auto"
+                    >
                       <ptah-agent-continue-input
                         [class]="laneColumnClass + ' block'"
                         variant="composer"
@@ -309,7 +313,7 @@ const LANE_CLI_PANEL_CLASS =
             <ptah-chat-session-layout>
               <ptah-subagent-lane
                 [showStats]="false"
-                class="min-h-0 flex-1"
+                class="min-h-0 flex-1 compact:min-w-0 medium:min-w-0"
                 presentation="flat"
                 [record]="sub"
                 [sessionId]="sessionId()"

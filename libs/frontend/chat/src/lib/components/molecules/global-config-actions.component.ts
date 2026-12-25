@@ -20,6 +20,7 @@ import {
 
 import {
   PtahBadgeDirective,
+  PtahButtonDirective,
   PtahIconButtonDirective,
 } from '@ptah-extension/ui';
 /**
@@ -38,44 +39,98 @@ import {
 @Component({
   selector: 'ptah-global-config-actions',
   standalone: true,
-  imports: [LucideAngularModule, PtahBadgeDirective, PtahIconButtonDirective],
+  imports: [
+    LucideAngularModule,
+    PtahBadgeDirective,
+    PtahButtonDirective,
+    PtahIconButtonDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @for (item of items; track item.id) {
-      <button
-        type="button"
-        [class.setup-hub-button]="item.id === 'onboarding'"
-        ptahIconButton
-        [label]="item.id === 'onboarding' ? setupLabel() : item.label"
-        [attr.data-test]="'config-menu-item-' + (item.testId ?? item.id)"
-        [selected]="openConfigurationSurface() === item.id"
-        selectedAs="current"
-        (click)="selectItem(item.id)"
-      >
-        <lucide-angular [img]="item.icon" class="w-4 h-4" aria-hidden="true" />
-        @if (item.id === 'onboarding') {
-          <!-- A hint, not a button: the button label names the count. -->
-          @if (setupAttentionCount() > 0) {
-            <span
-              ptahBadge
-              tone="warn"
-              size="xs"
-              count
-              class="setup-attention-badge"
-              data-testid="setup-tab-attention"
-              aria-hidden="true"
-              >{{ setupAttentionCount() }}</span
-            >
+    @if (presentation() === 'menu') {
+      @for (item of items; track item.id) {
+        <button
+          type="button"
+          role="menuitem"
+          ptahButton
+          variant="ghost"
+          align="row"
+          class="w-full min-h-[48px] justify-start gap-3 px-3"
+          [attr.aria-label]="item.id === 'onboarding' ? setupLabel() : null"
+          [attr.data-test]="'config-menu-item-' + (item.testId ?? item.id)"
+          [selected]="openConfigurationSurface() === item.id"
+          selectedAs="current"
+          (click)="selectItem(item.id)"
+        >
+          <lucide-angular
+            [img]="item.icon"
+            class="w-4 h-4 shrink-0"
+            aria-hidden="true"
+          />
+          <span class="flex-1 truncate text-left text-sm">{{ item.label }}</span>
+          @if (item.id === 'onboarding') {
+            @if (setupRunningCount() > 0) {
+              <span
+                class="setup-running-dot-inline"
+                data-testid="setup-tab-running"
+                aria-hidden="true"
+              ></span>
+            }
+            @if (setupAttentionCount() > 0) {
+              <span
+                ptahBadge
+                tone="warn"
+                size="xs"
+                count
+                data-testid="setup-tab-attention"
+                aria-hidden="true"
+                >{{ setupAttentionCount() }}</span
+              >
+            }
           }
-          @if (setupRunningCount() > 0) {
-            <span
-              class="setup-running-dot"
-              data-testid="setup-tab-running"
-              aria-hidden="true"
-            ></span>
+        </button>
+      }
+    } @else {
+      @for (item of items; track item.id) {
+        <button
+          type="button"
+          [class.setup-hub-button]="item.id === 'onboarding'"
+          ptahIconButton
+          [label]="item.id === 'onboarding' ? setupLabel() : item.label"
+          [attr.data-test]="'config-menu-item-' + (item.testId ?? item.id)"
+          [selected]="openConfigurationSurface() === item.id"
+          selectedAs="current"
+          (click)="selectItem(item.id)"
+        >
+          <lucide-angular
+            [img]="item.icon"
+            class="w-4 h-4"
+            aria-hidden="true"
+          />
+          @if (item.id === 'onboarding') {
+            <!-- A hint, not a button: the button label names the count. -->
+            @if (setupAttentionCount() > 0) {
+              <span
+                ptahBadge
+                tone="warn"
+                size="xs"
+                count
+                class="setup-attention-badge"
+                data-testid="setup-tab-attention"
+                aria-hidden="true"
+                >{{ setupAttentionCount() }}</span
+              >
+            }
+            @if (setupRunningCount() > 0) {
+              <span
+                class="setup-running-dot"
+                data-testid="setup-tab-running"
+                aria-hidden="true"
+              ></span>
+            }
           }
-        }
-      </button>
+        </button>
+      }
     }
   `,
   styles: `
@@ -112,10 +167,8 @@ import {
     }
     /* Setup running hint (TASK_2026_2330). Same pulse as the ptah-status run
        glyph: compositor properties only, off under reduced motion. */
-    .setup-running-dot {
-      position: absolute;
-      bottom: 0.25rem;
-      right: 0.25rem;
+    .setup-running-dot,
+    .setup-running-dot-inline {
       width: 0.375rem;
       height: 0.375rem;
       border-radius: 9999px;
@@ -124,6 +177,11 @@ import {
       animation: setup-run-pulse var(--ptah-status-pulse-duration)
         var(--ptah-ease-standard) infinite;
     }
+    .setup-running-dot {
+      position: absolute;
+      bottom: 0.25rem;
+      right: 0.25rem;
+    }
     @keyframes setup-run-pulse {
       50% {
         opacity: 0.45;
@@ -131,7 +189,8 @@ import {
       }
     }
     @media (prefers-reduced-motion: reduce) {
-      .setup-running-dot {
+      .setup-running-dot,
+      .setup-running-dot-inline {
         animation: none;
       }
     }
@@ -140,6 +199,8 @@ import {
 export class GlobalConfigActionsComponent {
   private readonly appState = inject(AppStateManager);
 
+  /** Visual presentation: 'icons' for the desktop navbar, 'menu' for the compact More menu. */
+  readonly presentation = input<'icons' | 'menu'>('icons');
   /** When true, a Setup click emits `setupOpen` instead of a view switch. */
   readonly delegateSetup = input(false);
   /** Setup runs that need attention; drives the badge. */
@@ -150,6 +211,8 @@ export class GlobalConfigActionsComponent {
   readonly setupLabel = input('Setup');
   /** Emitted for a Setup click while `delegateSetup` is true. */
   readonly setupOpen = output<void>();
+  /** Emitted whenever any configuration item is activated. */
+  readonly itemSelected = output<ConfigurationSurfaceId>();
 
   protected readonly openConfigurationSurface =
     this.appState.openConfigurationSurface;
@@ -174,11 +237,13 @@ export class GlobalConfigActionsComponent {
   protected selectItem(id: ConfigurationSurfaceId): void {
     if (id === 'onboarding' && this.delegateSetup()) {
       this.setupOpen.emit();
+      this.itemSelected.emit(id);
       return;
     }
     if (id === 'thoth' && !this.appState.thothFirstRunDismissed()) {
       this.appState.dismissThothFirstRun();
     }
     this.appState.setCurrentView(id);
+    this.itemSelected.emit(id);
   }
 }

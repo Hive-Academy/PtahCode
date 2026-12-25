@@ -204,6 +204,11 @@ export function blockProfileDebugPort(port: number): () => void {
   };
 }
 
+/** True for the DevTools port of a running real-profile Chrome. */
+export function isProfileDebugPort(port: number): boolean {
+  return profileDebugPorts.has(port);
+}
+
 /**
  * {@link hostBlockedReason} for a URL, plus the DevTools ports of the real
  * profiles. Such a port is refused on every host, because a DNS name can also

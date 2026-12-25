@@ -576,3 +576,11 @@ jobs:
       # `--testNamePattern` split.
       - name: platform-electron editor-merge real spec
         run: node_modules/.bin/nx test @ptah-extension/platform-electron --testPathPatterns=editor-merge.real --passWithNoTests=false
+
+      # Real process start of the DNS helper of the agent browser, and its
+      # sandbox session with the installed Chrome. Both depend on the operating
+      # system.
+      - name: vscode-lm-tools browser real specs
+        env:
+          PTAH_REAL_CHROME: '1'
+        run: node_modules/.bin/nx test @ptah-extension/vscode-lm-tools --testPathPatterns='(host-resolver-process|browser-connection-proxy|browser-request-guard)\.real' --passWithNoTests=false

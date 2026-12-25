@@ -4050,4 +4050,57 @@ describe('ElectronLayoutService folder activation', () => {
     expect(appState.setWorkspaceInfo).toHaveBeenLastCalledWith(null);
     expect(coordinator.clearWorkspace).toHaveBeenCalled();
   });
+
+  it('records the refusal message and keeps the current workspace when workspace:switch is refused remotely', fakeAsync(() => {
+    openFolders('/ws/a', '/ws/b');
+    override = (method) => {
+      if (method === 'workspace:switch') {
+        return Promise.resolve(
+          new RpcResult<unknown>(
+            false,
+            undefined,
+            'This workspace is unavailable remotely.',
+          ),
+        );
+      }
+      if (method === 'workspace:getInfo') {
+        return Promise.resolve(
+          rpcSuccess({ folders: ['/ws/a', '/ws/b'], activeFolder: '/ws/a' }),
+        );
+      }
+      return undefined;
+    };
+
+    expect(service.workspaceSwitchError()).toBeNull();
+    service.switchWorkspace(1);
+    tick(100);
+    tick(0);
+
+    expect(service.workspaceSwitchError()).toBe(
+      'This workspace is unavailable remotely.',
+    );
+    expect(service.activeWorkspaceIndex()).toBe(0);
+    expect(service.activeWorkspace()?.path).toBe('/ws/a');
+
+    service.clearWorkspaceSwitchError();
+    expect(service.workspaceSwitchError()).toBeNull();
+
+    // A later successful switch also clears any prior refusal error.
+    service.switchWorkspace(1);
+    tick(100);
+    tick(0);
+    expect(service.workspaceSwitchError()).toBe(
+      'This workspace is unavailable remotely.',
+    );
+
+    override = undefined;
+    activePath = '/ws/b';
+    service.switchWorkspace(1);
+    expect(service.workspaceSwitchError()).toBeNull();
+    tick(100);
+    tick(0);
+    expect(service.workspaceSwitchError()).toBeNull();
+    expect(service.activeWorkspace()?.path).toBe('/ws/b');
+    expect(coordinator.switchWorkspace).toHaveBeenLastCalledWith('/ws/b');
+  }));
 });

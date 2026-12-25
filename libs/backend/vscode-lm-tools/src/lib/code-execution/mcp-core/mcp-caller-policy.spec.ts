@@ -1,11 +1,34 @@
 import {
   isCronWriteDenied,
+  isSpaceToolDenied,
   isToolPermitted,
   MCP_LEGACY_UNTOKENED_READ_ONLY,
   toolClass,
 } from './mcp-caller-policy';
 
 describe('mcp caller policy', () => {
+  it.each(['ptah_space_get_state', 'ptah_space_navigate'])(
+    'limits %s to the authenticated chat routing identity',
+    (name) => {
+      const session = {
+        kind: 'session',
+        sessionId: 'routing',
+        capability: 'privileged',
+      } as const;
+      expect(isSpaceToolDenied(name, session, 'routing')).toBe(false);
+      expect(isSpaceToolDenied(name, session, 'other')).toBe(true);
+      expect(isSpaceToolDenied(name, session, undefined)).toBe(true);
+      const callers = [
+        undefined,
+        { ...session, capability: 'read-only' },
+        { kind: 'agent', agentId: 'lane', capability: 'privileged' },
+        { kind: 'internal-query', capability: 'privileged' },
+        { kind: 'workspace', capability: 'privileged' },
+      ] as const;
+      for (const caller of callers)
+        expect(isSpaceToolDenied(name, caller, 'routing')).toBe(true);
+    },
+  );
   // TASK_2026_2498: the grace period for untokened HTTP callers is over.
   it('requires a token from every HTTP caller', () => {
     expect(MCP_LEGACY_UNTOKENED_READ_ONLY).toBe(false);

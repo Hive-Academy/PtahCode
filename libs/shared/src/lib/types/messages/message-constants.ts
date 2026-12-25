@@ -5,13 +5,16 @@
 export const REMOTE_ACCESS_PUSH_PREFIX = 'remoteAccess:';
 /** Common prefix of the GitHub setup RPC methods and their push. */
 export const GITHUB_SETUP_PREFIX = 'github:';
+/** Common prefix of the Space RPC methods and their pushes. */
+export const SPACE_PREFIX = 'space:';
 
 /** Exclude the namespaces of the desktop window from remote pushes and replay. */
 export function isDesktopOnlyMessageType(type: unknown): boolean {
   return (
     typeof type === 'string' &&
     (type.startsWith(REMOTE_ACCESS_PUSH_PREFIX) ||
-      type.startsWith(GITHUB_SETUP_PREFIX))
+      type.startsWith(GITHUB_SETUP_PREFIX) ||
+      type.startsWith(SPACE_PREFIX))
   );
 }
 
@@ -279,6 +282,8 @@ export const MESSAGE_TYPES = {
    * included whenever the surface state service is registered.
    */
   SURFACE_UPDATED: 'surface:updated',
+  SPACE_NAVIGATE: 'space:navigate',
+  SPACE_TEARDOWN: 'space:teardown',
   ASK_USER_QUESTION_REQUEST: 'ask-user-question:request',
   ATTENTION_CHANGED: 'attention:changed',
   ATTENTION_OPEN_TARGET: 'attention:openTarget',

@@ -367,9 +367,59 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       };
       expect(launchArgs.chromeFlags).not.toContain('--headless');
       expect(launchArgs.chromeFlags).toContain('--window-size=1920,1080');
+      expect(launchArgs).toHaveProperty('prefs', {
+        net: { network_prediction_options: 2 },
+      });
+      expect(launchArgs.chromeFlags).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^--proxy-server=http:\/\/127\.0\.0\.1:\d+$/),
+          '--proxy-bypass-list=<-loopback>',
+        ]),
+      );
       expect(cdp.Emulation.setDeviceMetricsOverride).toHaveBeenCalledWith(
         expect.objectContaining({ width: 1920, height: 1080 }),
       );
+    });
+
+    it('keeps the system proxy and says so in the status', async () => {
+      const behindProxy = new ChromeLauncherBrowserCapabilities(
+        () => '',
+        async () => 'PROXY proxy.example:3128',
+      );
+
+      await behindProxy.navigate('https://example.com/');
+
+      const launchArgs = chromeLauncherMock.launch.mock.calls[0][0] as {
+        chromeFlags: string[];
+      };
+      expect(launchArgs.chromeFlags.join(' ')).not.toContain('--proxy-server');
+      await expect(behindProxy.status()).resolves.toMatchObject({
+        network: expect.stringContaining('system proxy is in use'),
+      });
+      await behindProxy.close();
+    });
+
+    it('close() during a sandbox launch also closes that browser', async () => {
+      let finishLaunch: () => void = () => undefined;
+      const launching = new Promise<void>((resolve) => {
+        chromeLauncherMock.launch.mockImplementationOnce(async () => {
+          resolve();
+          await new Promise<void>((done) => {
+            finishLaunch = done;
+          });
+          return { port: 9222, kill };
+        });
+      });
+
+      const navigation = caps.navigate('https://example.com/');
+      await launching;
+      const closing = caps.close();
+      finishLaunch();
+      await closing;
+
+      expect((await navigation).error).toMatch(/closed while it was starting/);
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(cdp.Page.navigate).not.toHaveBeenCalled();
     });
 
     it('honours configureSession() options on the first session (headless + viewport)', async () => {
@@ -822,8 +872,14 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       const fetchOrder = cdp.Fetch.enable.mock.invocationCallOrder;
       const resumeOrder =
         cdp.Runtime.runIfWaitingForDebugger.mock.invocationCallOrder;
-      expect(cdp.Fetch.enable).toHaveBeenCalledWith(
-        cdp.Fetch.enable.mock.calls[0][0],
+      // The page session pauses the requests of a worker, so only the frame
+      // session needs its own Fetch domain.
+      expect(cdp.Fetch.enable).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'worker-1',
+      );
+      expect(cdp.Target.setAutoAttach).toHaveBeenCalledWith(
+        expect.objectContaining({ waitForDebuggerOnStart: true }),
         'worker-1',
       );
       expect(cdp.Runtime.runIfWaitingForDebugger).toHaveBeenCalledWith(
@@ -834,7 +890,6 @@ describe('ChromeLauncherBrowserCapabilities', () => {
         {},
         'frame-1',
       );
-      expect(fetchOrder[fetchOrder.length - 2]).toBeLessThan(resumeOrder[0]);
       expect(fetchOrder[fetchOrder.length - 1]).toBeLessThan(resumeOrder[1]);
       expect(cdp.Target.closeTarget).not.toHaveBeenCalled();
     });

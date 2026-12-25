@@ -17,6 +17,7 @@ import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import { app } from 'electron';
 import { registerBotsComposition } from './register-bots-composition';
 import { resolveForPr } from './github-setup-composition';
+import { registerSpaceHost } from './space-composition';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -157,6 +158,7 @@ export function registerPhase4Handlers(
   container.registerSingleton(ArtifactRpcHandlers);
   container.registerSingleton(DisplayWindowRpcHandlers);
   container.registerSingleton(GitWindowRpcHandlers);
+  registerSpaceHost(container, logger);
   container.registerSingleton(ChatRpcHandlers);
   container.registerSingleton(ConfigRpcHandlers);
   container.registerSingleton(AuthRpcHandlers);

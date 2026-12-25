@@ -1,3 +1,4 @@
+import type { SpaceTurnContext } from './rpc-space.types';
 /**
  * Chat RPC Type Definitions
  *
@@ -88,6 +89,7 @@ export interface ChatPromptProvenance {
 }
 
 export interface ChatStartParams extends ChatPromptProvenance {
+  readonly spaceTurn?: SpaceTurnContext;
   /** Initial prompt to send (optional) */
   prompt?: string;
   /**
@@ -207,6 +209,7 @@ export interface ChatStartResult {
 }
 
 export interface ChatContinueParams extends ChatPromptProvenance {
+  readonly spaceTurn?: SpaceTurnContext;
   /** Opaque client id of the prompt bubble. */
   readonly clientMessageId?: string;
   /** Per-tab persona for an inactive SDK resume; ignored by an active turn. */
