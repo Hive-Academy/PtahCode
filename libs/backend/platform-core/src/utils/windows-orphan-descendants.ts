@@ -45,6 +45,16 @@ interface TimedRow {
   createdAtMs: number;
 }
 
+/** Windows keeps the parent PID of an orphan, so the identity stays comparable. */
+function isLive(row: TimedRow, live: readonly ProcessRow[]): boolean {
+  return live.some(
+    (item) =>
+      item.ProcessId === row.pid &&
+      item.ParentProcessId === row.parentPid &&
+      creationTime(item.CreationDate) === row.createdAtMs,
+  );
+}
+
 export class WindowsOrphanSurvivorError extends Error {
   constructor(readonly pid: number) {
     super(`Windows orphan process ${pid} survived cleanup`);
@@ -105,33 +115,27 @@ export class WindowsOrphanDescendants {
     if (levels.length === 0) return;
     const current = await this.snapshot();
     if (current === undefined) return;
-    const stillLive = new Set(
-      current.map(
-        (row) =>
-          `${row.ProcessId}:${row.ParentProcessId}:${creationTime(row.CreationDate)}`,
-      ),
-    );
+    const failedKills: Array<{ row: TimedRow; error: unknown }> = [];
+    // Parents go first: a shell whose child died would run its next command.
     // A race remains between this query and taskkill; a Windows job object is the complete fix.
-    for (const level of levels.reverse()) {
-      for (const row of level) {
-        if (!stillLive.has(`${row.pid}:${row.parentPid}:${row.createdAtMs}`))
-          continue;
-        try {
-          await this.kill(row.pid);
-        } catch (error: unknown) {
-          // degradation-audit: reported — log the failed kill and confirm identity before reporting a survivor.
-          this.report(error);
-          const remaining = await this.snapshot();
-          if (
-            remaining?.some(
-              (live) =>
-                live.ProcessId === row.pid &&
-                live.ParentProcessId === row.parentPid &&
-                creationTime(live.CreationDate) === row.createdAtMs,
-            )
-          )
-            this.report(new WindowsOrphanSurvivorError(row.pid));
-        }
+    for (const row of levels.flat()) {
+      if (!isLive(row, current)) continue;
+      try {
+        await this.kill(row.pid);
+      } catch (error: unknown) {
+        // degradation-audit: reported — the check below reports it unless the process is gone.
+        failedKills.push({ row, error });
+      }
+    }
+    if (failedKills.length === 0) return;
+    // The tree kill of a parent can make the kill of its child fail. Only a
+    // process that still runs, or that cannot be checked, is a failure.
+    const remaining = await this.snapshot();
+    for (const { row, error } of failedKills) {
+      if (remaining === undefined) this.report(error);
+      else if (isLive(row, remaining)) {
+        this.report(error);
+        this.report(new WindowsOrphanSurvivorError(row.pid));
       }
     }
   }

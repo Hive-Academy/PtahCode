@@ -20,6 +20,7 @@ const LSTART_LINE =
 const PLAIN_LINE = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/;
 const LSTART_VERIFY_LINE =
   /^\s*(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/;
+const MAC_STATE_LINE = /^\s*(\d+)\s+(\d+)\s+([A-Z?]\S*)\s*$/;
 
 export class WorkerShellSurvivorError extends Error {
   constructor(readonly group: number) {
@@ -125,6 +126,8 @@ export interface WorkerShellDeps {
   readonly verifyMacProcesses: (
     pids: readonly number[],
   ) => ReadonlyMap<number, { startTime?: string; args: string }>;
+  /** macOS `ps` table with one `pid pgid state` line for each process. */
+  readonly listMacProcessStates: () => string;
   readonly kill: (target: number, signal: NodeJS.Signals | 0) => void;
   readonly warn?: (message: string) => void;
   readonly recordedGroups?: ReadonlySet<number>;
@@ -345,6 +348,7 @@ function resolveDeps(overrides?: Partial<WorkerShellDeps>): WorkerShellDeps {
       ? () => undefined
       : readProcStateDefault,
     verifyMacProcesses: (pids) => verifyMacProcessesDefault(pids, warn),
+    listMacProcessStates: () => runPs(['-A', '-o', 'pid=,pgid=,state='], false),
     kill: (target, signal) => process.kill(target, signal),
     warn,
     ...overrides,
@@ -635,6 +639,34 @@ function verifyBeforeKill(
   return 'kill';
 }
 
+/** macOS answers EPERM, not ESRCH, for a group whose members are all zombies or
+ * exiting. An unknown state counts as live, so a survivor is never hidden. */
+function hasLiveMacMember(target: number, deps: WorkerShellDeps): boolean {
+  try {
+    const lines = deps
+      .listMacProcessStates()
+      .split('\n')
+      .filter((line) => line.trim());
+    if (!lines.length) throw new Error('Empty process state table');
+    return lines
+      .map((line) => {
+        const match = MAC_STATE_LINE.exec(line);
+        if (!match) throw new Error('Unexpected process state line');
+        const member =
+          target < 0
+            ? Number(match[2]) === -target
+            : Number(match[1]) === target;
+        // `Z` is a zombie; the `E` flag marks a process that is exiting.
+        return member && !/^Z|E/.test(match[3]);
+      })
+      .some(Boolean);
+  } catch (error) {
+    // degradation-audit: reported — without a state table the target counts as a survivor.
+    deps.warn?.(`PI_SHELL_MAC_STATE_FAILED ${safeShellErrorTag(error)}`);
+    return true;
+  }
+}
+
 function signalTarget(
   target: number,
   signal: NodeJS.Signals | 0,
@@ -646,8 +678,11 @@ function signalTarget(
     return true;
   } catch (error) {
     // ESRCH means the process or group already exited.
-    if ((error as NodeJS.ErrnoException).code === 'EPERM')
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+      if (deps.platform === 'darwin' && !hasLiveMacMember(target, deps))
+        return false;
       throw new WorkerShellSurvivorError(survivorId);
+    }
     if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
     return false;
   }

@@ -944,4 +944,82 @@ setTimeout(() => {}, 30000);
       ]),
     );
   });
+
+  describe('macOS EPERM on SIGCONT directly after SIGTERM', () => {
+    const lstart = 'Wed Dec 23 13:10:00 2026';
+    const args = '/bin/sleep 30 PTAH_PI_OWNER=mac-owner/call-1';
+    const stop = async (listMacProcessStates: () => string) => {
+      let terminated = false;
+      const warnings: string[] = [];
+      const signals: Array<NodeJS.Signals | 0> = [];
+      const result = await stopWorkerShellsAsync('mac-owner', {
+        platform: 'darwin',
+        hostPid: 100,
+        graceMs: 1,
+        recordedGroups: new Set([505]),
+        listProcesses: () =>
+          [
+            `    1     0     1 0 ${lstart} /sbin/launchd`,
+            `  100     1   100 0 ${lstart} /Applications/Ptah.app`,
+            `  505     1   505 0 ${lstart} ${terminated ? '<defunct>' : args}`,
+          ].join('\n'),
+        verifyMacProcesses: () =>
+          new Map([
+            [505, { startTime: lstart, args: terminated ? '<defunct>' : args }],
+          ]),
+        listMacProcessStates,
+        warn: (message) => warnings.push(message),
+        kill: (target, signal) => {
+          expect(target).toBe(-505);
+          signals.push(signal);
+          if (terminated)
+            throw Object.assign(new Error('operation not permitted'), {
+              code: 'EPERM',
+            });
+          if (signal === 'SIGTERM') terminated = true;
+        },
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(signals.slice(0, 3)).toEqual(['SIGSTOP', 'SIGTERM', 'SIGCONT']);
+      return { result, warnings };
+    };
+
+    it.each([
+      { name: 'zombie', table: '    1     1 Ss\n  505   505 Z\n' },
+      {
+        name: 'zombie or exiting',
+        table: '    1     1 Ss\n  505   505 Z+\n  506   505 ?Es\n',
+      },
+      { name: 'gone', table: '    1     1 Ss\n' },
+    ])('is no survivor when each member is $name', async ({ table }) => {
+      expect(await stop(() => table)).toEqual({
+        result: undefined,
+        warnings: [],
+      });
+    });
+
+    it('is a survivor when one member is live', async () => {
+      const { result } = await stop(
+        () => '    1     1 Ss\n  505   505 Z\n  506   505 S+\n',
+      );
+      expect(result).toBeInstanceOf(WorkerShellSurvivorError);
+    });
+
+    it.each([
+      {
+        name: 'fails',
+        read: () => {
+          throw new Error('ps failed');
+        },
+      },
+      { name: 'is empty', read: () => '' },
+      { name: 'cannot be parsed', read: () => '  505   505 Z\n  506 S\n' },
+    ])('is a survivor when the state read $name', async ({ read }) => {
+      const { result, warnings } = await stop(read);
+      expect(result).toBeInstanceOf(WorkerShellSurvivorError);
+      expect(warnings).toContain('PI_SHELL_MAC_STATE_FAILED Error');
+    });
+  });
 });

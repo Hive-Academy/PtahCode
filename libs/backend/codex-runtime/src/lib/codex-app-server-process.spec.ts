@@ -1,5 +1,8 @@
 import { mergeCodexApiProviderConfig } from './codex-mcp-config';
-import { CodexProtocolError, codexRequestSchemas } from './codex-protocol-validator';
+import {
+  CodexProtocolError,
+  codexRequestSchemas,
+} from './codex-protocol-validator';
 import { EventEmitter } from 'node:events';
 import {
   chmodSync,
@@ -225,14 +228,18 @@ describe('CodexAppServerProcess', () => {
       },
     );
 
-    await expect(runtime.start()).rejects.toThrow('Codex initialization failed');
+    await expect(runtime.start()).rejects.toThrow(
+      'Codex initialization failed',
+    );
     await expect(runtime.exited).resolves.toBeUndefined();
     expect(spawner.spawnProcess).not.toHaveBeenCalled();
   });
 
   it('settles the exit receipt when a spawner reports that no child started', async () => {
     Object.defineProperty(child, 'pid', { value: undefined });
-    Object.defineProperty(child, 'whenSpawned', { value: Promise.resolve(null) });
+    Object.defineProperty(child, 'whenSpawned', {
+      value: Promise.resolve(null),
+    });
     const starting = expect(runtime.start()).rejects.toThrow();
     child.emit('error', new Error('synthetic spawn failure'));
     await starting;
@@ -242,14 +249,24 @@ describe('CodexAppServerProcess', () => {
 
   it('immediately kills an owned Windows tree and waits for observed exit', async () => {
     useWindowsExecutableFixture();
-    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      configurable: true,
+    });
     const started = runtime.start();
-    child.send({ id: 1, result: { ...initializeResult, codexHome: activeProfile.normalizedHome } });
+    child.send({
+      id: 1,
+      result: { ...initializeResult, codexHome: activeProfile.normalizedHome },
+    });
     await started;
     const forced = runtime.forceKill();
     expect(runtime.forceKill()).toBe(forced);
     expect(killProcessTree).toHaveBeenCalledTimes(1);
-    expect(killProcessTree).toHaveBeenCalledWith(42, 'SIGKILL', expect.any(Function));
+    expect(killProcessTree).toHaveBeenCalledWith(
+      42,
+      'SIGKILL',
+      expect.any(Function),
+    );
     const observed = jest.fn();
     void forced.then(observed);
     await Promise.resolve();
@@ -349,8 +366,11 @@ describe('CodexAppServerProcess', () => {
     const key = 'SENTINEL_KEY_9f8a7b';
     const api = { ...profile, providerId: 'codex-api' };
     const guards = [
-      'app-server', '-c', 'shell_environment_policy.ignore_default_excludes=false',
-      '-c', 'features.shell_snapshot=false',
+      'app-server',
+      '-c',
+      'shell_environment_policy.ignore_default_excludes=false',
+      '-c',
+      'features.shell_snapshot=false',
     ];
     const materializeEnv = jest.fn(() => ({ PTAH_CODEX_API_KEY: key }));
     const credential = { revision: 1, materializeEnv };
@@ -359,48 +379,90 @@ describe('CodexAppServerProcess', () => {
       materializeEnv.mockClear();
     });
 
-    it.each(['installed', 'bundled'] as const)('isolates the %s child after wrapping', async (source) => {
-      const wrap = jest.fn((request: ProcessSpawnRequest) => ({ ...request, detached: true }));
-      runtime = new CodexAppServerProcess(
-        spawner, { ...executable, source, version: '0.177.3' }, api, { onNotification, onRequest },
-        logger, wrap, undefined, credential,
-      );
-      await start();
-      const spawn = jest.mocked(spawner.spawnProcess);
-      expect(wrap.mock.invocationCallOrder[0]).toBeLessThan(materializeEnv.mock.invocationCallOrder[0]);
-      expect(materializeEnv.mock.invocationCallOrder[0]).toBeLessThan(spawn.mock.invocationCallOrder[0]);
-      expect(materializeEnv).toHaveBeenCalledTimes(1);
-      expect(wrap.mock.calls[0][0].env).not.toHaveProperty('PTAH_CODEX_API_KEY');
-      expect(JSON.stringify(wrap.mock.calls)).not.toContain(key);
-      expect(spawn.mock.calls[0][0]).toMatchObject({
-        args: guards, detached: true, env: { PTAH_CODEX_API_KEY: key },
-      });
-      expect(spawn.mock.calls[0][0].env).not.toBe(wrap.mock.calls[0][0].env);
-      child.stderr.write('failure ' + key.slice(0, 6));
-      child.stderr.write(key.slice(6) + '\n');
-      expect(runtime.stderrTail()).toContain('failure [REDACTED]');
-      expect(JSON.stringify([child.frames, runtime.stderrTail(), ...Object.values(logger).map(
-        (entry) => entry.mock.calls,
-      )])).not.toContain(key);
-    });
+    it.each(['installed', 'bundled'] as const)(
+      'isolates the %s child after wrapping',
+      async (source) => {
+        const wrap = jest.fn((request: ProcessSpawnRequest) => ({
+          ...request,
+          detached: true,
+        }));
+        runtime = new CodexAppServerProcess(
+          spawner,
+          { ...executable, source, version: '0.177.3' },
+          api,
+          { onNotification, onRequest },
+          logger,
+          wrap,
+          undefined,
+          credential,
+        );
+        await start();
+        const spawn = jest.mocked(spawner.spawnProcess);
+        expect(wrap.mock.invocationCallOrder[0]).toBeLessThan(
+          materializeEnv.mock.invocationCallOrder[0],
+        );
+        expect(materializeEnv.mock.invocationCallOrder[0]).toBeLessThan(
+          spawn.mock.invocationCallOrder[0],
+        );
+        expect(materializeEnv).toHaveBeenCalledTimes(1);
+        expect(wrap.mock.calls[0][0].env).not.toHaveProperty(
+          'PTAH_CODEX_API_KEY',
+        );
+        expect(JSON.stringify(wrap.mock.calls)).not.toContain(key);
+        expect(spawn.mock.calls[0][0]).toMatchObject({
+          args: guards,
+          detached: true,
+          env: { PTAH_CODEX_API_KEY: key },
+        });
+        expect(spawn.mock.calls[0][0].env).not.toBe(wrap.mock.calls[0][0].env);
+        child.stderr.write('failure ' + key.slice(0, 6));
+        child.stderr.write(key.slice(6) + '\n');
+        expect(runtime.stderrTail()).toContain('failure [REDACTED]');
+        expect(
+          JSON.stringify([
+            child.frames,
+            runtime.stderrTail(),
+            ...Object.values(logger).map((entry) => entry.mock.calls),
+          ]),
+        ).not.toContain(key);
+      },
+    );
 
     it('sends only provider metadata in thread frames and no credential in turn frames', async () => {
       runtime = new CodexAppServerProcess(
-        spawner, executable, api, { onNotification, onRequest }, logger, undefined, undefined, credential,
+        spawner,
+        executable,
+        api,
+        { onNotification, onRequest },
+        logger,
+        undefined,
+        undefined,
+        credential,
       );
       await start();
-      const merged = mergeCodexApiProviderConfig({}, {
-        id: 'ptah-api', envKey: 'PTAH_CODEX_API_KEY', baseUrl: 'https://api.openai.com/v1',
-      });
+      const merged = mergeCodexApiProviderConfig(
+        {},
+        {
+          id: 'ptah-api',
+          envKey: 'PTAH_CODEX_API_KEY',
+          baseUrl: 'https://api.openai.com/v1',
+        },
+      );
       const params = codexRequestSchemas['thread/start'].params.parse(merged);
       expect(params).toEqual(merged);
       const requests = [
         runtime.request('thread/start', params),
         runtime.request('thread/resume', { ...params, threadId: 'thread' }),
-        runtime.request('turn/start', { threadId: 'thread', input: [{ type: 'text', text: 'hello' }] }),
+        runtime.request('turn/start', {
+          threadId: 'thread',
+          input: [{ type: 'text', text: 'hello' }],
+        }),
       ];
       for (const [index, request] of requests.entries()) {
-        child.send({ id: index + 2, error: { code: -32602, message: 'fixture refusal' } });
+        child.send({
+          id: index + 2,
+          error: { code: -32602, message: 'fixture refusal' },
+        });
         await expect(request).rejects.toMatchObject({ rpcCode: -32602 });
       }
       expect(child.frames.slice(-3)).toMatchObject([
@@ -413,24 +475,44 @@ describe('CodexAppServerProcess', () => {
 
     it('blocks a wrapper that removes isolation guards before materialization', async () => {
       runtime = new CodexAppServerProcess(
-        spawner, executable, api, { onNotification, onRequest }, logger,
-        (request) => ({ ...request, args: ['app-server'] }), undefined, credential,
+        spawner,
+        executable,
+        api,
+        { onNotification, onRequest },
+        logger,
+        (request) => ({ ...request, args: ['app-server'] }),
+        undefined,
+        credential,
       );
-      await expect(runtime.start()).rejects.toMatchObject({ code: 'codexApiProviderUnsupported' });
+      await expect(runtime.start()).rejects.toMatchObject({
+        code: 'codexApiProviderUnsupported',
+      });
       expect(materializeEnv).not.toHaveBeenCalled();
       expect(spawner.spawnProcess).not.toHaveBeenCalled();
     });
 
     it('excludes host and supplied API credentials from ChatGPT', async () => {
-      jest.replaceProperty(process, 'env', { PTAH_CODEX_API_KEY: key, LANG: 'en' });
+      jest.replaceProperty(process, 'env', {
+        PTAH_CODEX_API_KEY: key,
+        LANG: 'en',
+      });
       runtime = new CodexAppServerProcess(
-        spawner, executable, { ...profile, providerId: 'openai-codex' }, { onNotification, onRequest },
-        logger, undefined, undefined, credential,
+        spawner,
+        executable,
+        { ...profile, providerId: 'openai-codex' },
+        { onNotification, onRequest },
+        logger,
+        undefined,
+        undefined,
+        credential,
       );
       await start();
       const request = jest.mocked(spawner.spawnProcess).mock.calls[0][0];
       expect(request.args).toEqual(['app-server']);
-      expect(request.env).toEqual({ LANG: 'en', CODEX_HOME: profile.normalizedHome });
+      expect(request.env).toEqual({
+        LANG: 'en',
+        CODEX_HOME: profile.normalizedHome,
+      });
       expect(materializeEnv).not.toHaveBeenCalled();
     });
 
@@ -439,22 +521,46 @@ describe('CodexAppServerProcess', () => {
         throw new Error(key, { cause: new Error(key) });
       });
       runtime = new CodexAppServerProcess(
-        spawner, executable, api, { onNotification, onRequest }, logger, undefined, undefined, credential,
+        spawner,
+        executable,
+        api,
+        { onNotification, onRequest },
+        logger,
+        undefined,
+        undefined,
+        credential,
       );
       const starting = runtime.start();
-      await expect(starting).rejects.toMatchObject({ code: 'codexApiProviderUnsupported' });
+      await expect(starting).rejects.toMatchObject({
+        code: 'codexApiProviderUnsupported',
+      });
       await expect(starting).rejects.not.toHaveProperty('cause');
-      expect(JSON.stringify(jest.mocked(spawner.spawnProcess).mock.calls)).not.toContain(key);
-      expect(JSON.stringify(Object.values(logger).map((entry) => entry.mock.calls))).not.toContain(key);
+      expect(
+        JSON.stringify(jest.mocked(spawner.spawnProcess).mock.calls),
+      ).not.toContain(key);
+      expect(
+        JSON.stringify(Object.values(logger).map((entry) => entry.mock.calls)),
+      ).not.toContain(key);
     });
 
     it('does not resolve a credential after abort in the wrapper', async () => {
       const controller = new AbortController();
       runtime = new CodexAppServerProcess(
-        spawner, executable, api, { onNotification, onRequest }, logger,
-        (request) => { controller.abort(); return request; }, undefined, credential,
+        spawner,
+        executable,
+        api,
+        { onNotification, onRequest },
+        logger,
+        (request) => {
+          controller.abort();
+          return request;
+        },
+        undefined,
+        credential,
       );
-      await expect(runtime.start(controller.signal)).rejects.toThrow('Codex initialization failed');
+      await expect(runtime.start(controller.signal)).rejects.toThrow(
+        'Codex initialization failed',
+      );
       expect(materializeEnv).not.toHaveBeenCalled();
       expect(spawner.spawnProcess).not.toHaveBeenCalled();
     });
@@ -512,7 +618,7 @@ describe('CodexAppServerProcess', () => {
       await flush();
       await flush();
       expect(query).toHaveBeenCalledTimes(2);
-      expect(kill.mock.calls.map(([pid]) => pid)).toEqual([52, 51]);
+      expect(kill.mock.calls.map(([pid]) => pid)).toEqual([51, 52]);
       child.emit('exit', code, null);
       child.finish();
       await runtime.close();
@@ -530,7 +636,9 @@ describe('CodexAppServerProcess', () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     await start();
     let finishTreeKill!: () => void;
-    const treeKilled = new Promise<void>((resolve) => { finishTreeKill = resolve; });
+    const treeKilled = new Promise<void>((resolve) => {
+      finishTreeKill = resolve;
+    });
     jest.mocked(killProcessTree).mockImplementationOnce(() => {
       child.emit('exit', 0, null);
       return treeKilled;
@@ -690,7 +798,9 @@ describe('CodexAppServerProcess', () => {
     await flush();
     child.finish();
     await runtime.close();
-    await expect(runtime.exited).rejects.toThrow('Codex orphan descendant settlement failed');
+    await expect(runtime.exited).rejects.toThrow(
+      'Codex orphan descendant settlement failed',
+    );
     expect(kill).toHaveBeenCalledWith(51);
     expect(logger.error).toHaveBeenCalledWith(
       'Codex orphan descendant cleanup failed',
@@ -1535,10 +1645,13 @@ describe('CodexAppServerProcess', () => {
     else expect(child.kill).toHaveBeenCalledWith('SIGKILL');
     expect(child.listenerCount('error')).toBe(1);
     expect(settled).not.toHaveBeenCalled();
-    expect(logger.warn).toHaveBeenCalledWith('Codex process settlement failed', {
-      code: 'settlement-timeout',
-      pid: child.pid,
-    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      'Codex process settlement failed',
+      {
+        code: 'settlement-timeout',
+        pid: child.pid,
+      },
+    );
     expect(child.stdout.listenerCount('data')).toBe(0);
     expect(() =>
       child.emit('error', new Error('late kill secret')),

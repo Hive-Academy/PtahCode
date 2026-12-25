@@ -87,7 +87,9 @@ describe('Pi worker launch', () => {
           : expect(worker.exited).resolves.toBeUndefined();
         child.emit('exit');
         await result;
-        expect(warn).toHaveBeenCalledWith('PI_SHELL_CLEANUP_FAILED Error');
+        // A failed kill of a process that is gone is not a cleanup failure.
+        if (failure === 'raced kill') expect(warn).not.toHaveBeenCalled();
+        else expect(warn).toHaveBeenCalledWith('PI_SHELL_CLEANUP_FAILED Error');
       } finally {
         kill.mockRestore();
         query.mockRestore();

@@ -1,6 +1,7 @@
 import {
   queryWindowsProcesses,
   WindowsOrphanDescendants,
+  WindowsOrphanSurvivorError,
   type ProcessRow,
 } from './windows-orphan-descendants';
 
@@ -72,14 +73,14 @@ describe('WindowsOrphanDescendants', () => {
     expect(kill).not.toHaveBeenCalled();
   });
 
-  it('stops a grandchild of a live selected child before its parent', async () => {
+  it('stops a live selected child before its own child', async () => {
     const { orphan, query, kill } = setup([
       row(11, 10, 15_000),
       row(12, 11, 16_000),
     ]);
     await orphan.stop();
     expect(query).toHaveBeenCalledTimes(2);
-    expect(kill.mock.calls.map(([pid]) => pid)).toEqual([12, 11]);
+    expect(kill.mock.calls.map(([pid]) => pid)).toEqual([11, 12]);
   });
 
   it('does not kill a PID reused between selection and the second query', async () => {
@@ -150,35 +151,84 @@ describe('WindowsOrphanDescendants', () => {
     );
   });
 
-  it('reports a failed kill and a confirmed survivor, then continues through the tree', async () => {
-    const { orphan, kill, onError } = setup([
-      row(11, 10, 15_000),
-      row(12, 11, 16_000),
-    ]);
-    kill.mockRejectedValueOnce(new Error('denied'));
-    await orphan.stop();
-    expect(kill).toHaveBeenCalledTimes(2);
-    expect(onError).toHaveBeenCalledTimes(2);
-    expect(onError).toHaveBeenCalledWith(
-      expect.objectContaining({
-        pid: 12,
-        message: 'Windows orphan process 12 survived cleanup',
-      }),
+  it('leaves no live shell to run its next command after its child dies', async () => {
+    const live = new Map(
+      [row(11, 10, 15_000), row(12, 11, 16_000), row(13, 12, 17_000)].map(
+        (item) => [item.ProcessId, item],
+      ),
     );
+    const nextCommands: number[] = [];
+    const killTree = (pid: number) => {
+      for (const item of [...live.values()])
+        if (item.ParentProcessId === pid) killTree(item.ProcessId);
+      live.delete(pid);
+    };
+    const { orphan, query, kill, onError } = setup([]);
+    query.mockImplementation(async () => [...live.values()]);
+    kill.mockImplementation(async (pid) => {
+      const target = live.get(pid);
+      if (!target) throw new Error(`process ${pid} not found`);
+      killTree(pid);
+      if (live.has(target.ParentProcessId))
+        nextCommands.push(target.ParentProcessId);
+    });
+    await orphan.stop();
+    expect(live.size).toBe(0);
+    expect(nextCommands).toEqual([]);
+    expect(kill.mock.calls.map(([pid]) => pid)).toEqual([11, 12, 13]);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(onError).not.toHaveBeenCalled();
   });
 
-  it('does not report a survivor when taskkill races a process exit', async () => {
-    const { orphan, query, kill, onError } = setup([row(11, 10, 15_000)]);
+  it('continues through the tree, then reports each failed kill with its survivor', async () => {
+    const { orphan, query, kill, onError } = setup([
+      row(11, 10, 15_000),
+      row(12, 11, 16_000),
+      row(13, 12, 17_000),
+    ]);
+    kill
+      .mockRejectedValueOnce(new Error('denied 11'))
+      .mockRejectedValueOnce(new Error('denied 12'));
+    await orphan.stop();
+    expect(kill.mock.calls.map(([pid]) => pid)).toEqual([11, 12, 13]);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(onError.mock.calls.map(([error]) => error)).toEqual([
+      new Error('denied 11'),
+      new WindowsOrphanSurvivorError(11),
+      new Error('denied 12'),
+      new WindowsOrphanSurvivorError(12),
+    ]);
+  });
+
+  it.each([
+    { name: 'is already gone', remaining: [] },
+    { name: 'left its PID to a new process', remaining: [row(11, 10, 15_001)] },
+  ])(
+    'reports nothing when the process of a failed kill $name',
+    async ({ remaining }) => {
+      const { orphan, query, kill, onError } = setup(remaining);
+      query
+        .mockResolvedValueOnce([row(11, 10, 15_000)])
+        .mockResolvedValueOnce([row(11, 10, 15_000)]);
+      kill.mockRejectedValueOnce(new Error('not found'));
+      await orphan.stop();
+      expect(query).toHaveBeenCalledTimes(3);
+      expect(onError).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reports the kill error when the survivor query fails', async () => {
+    const { orphan, query, kill, onError } = setup([]);
     query
       .mockResolvedValueOnce([row(11, 10, 15_000)])
       .mockResolvedValueOnce([row(11, 10, 15_000)])
-      .mockResolvedValue([]);
-    kill.mockRejectedValueOnce(new Error('already exited'));
+      .mockRejectedValueOnce(new Error('third query failed'));
+    kill.mockRejectedValueOnce(new Error('denied'));
     await orphan.stop();
-    expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'already exited' }),
-    );
+    expect(onError.mock.calls.map(([error]) => error)).toEqual([
+      new Error('third query failed'),
+      new Error('denied'),
+    ]);
   });
 
   it('parses the PowerShell wire timestamp and reports query timeout', async () => {
