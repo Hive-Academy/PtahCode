@@ -409,6 +409,7 @@ describe('Electron shell permission handlers', () => {
       'sandbox: true',
       'webSecurity: true',
       'installNavigationGuard(',
+      'createSpaceFrameGuard(mainWindow.webContents, spaceDocuments)',
     ]) {
       expect(factory).toContain(setting);
     }

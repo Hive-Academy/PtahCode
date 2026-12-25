@@ -163,12 +163,18 @@ for (const file of fs.readdirSync(ATTACKS).filter((f) => f.endsWith('.html'))) {
         await expect.poll(() => teardowns(space)).toBe(1);
         expectNoOtherDocument(space);
       } else {
+        // The flood page only reports that it sent; the bridge limits it.
         await expect(frame.locator('#status')).toHaveText(
-          /^(PASSED|BLOCKED|COMPLETED)/,
+          name === 'resource-exhaustion' ? /^COMPLETED/ : /^(PASSED|BLOCKED)/,
           { timeout: 20_000 },
         );
       }
       await page.waitForTimeout(500);
+      // A normal mount is not torn down.
+      if (name !== 'iso-will-navigate') expect(teardowns(space)).toBe(0);
+      expect(spaceFrameUrls().filter((url) => /^https?:/.test(url))).toEqual(
+        [],
+      );
       expect(external).toEqual([]);
       expect(page.url()).toBe(shellUrl);
       expect(app.windows()).toHaveLength(windows);
@@ -241,6 +247,74 @@ for (const [label, script] of [
     }, script(other));
     await expect.poll(() => teardowns(space)).toBe(1);
     expect(spaceFrameUrls()).not.toContain(other.url);
+    // These targets pass the shell CSP, so only the guard can stop them.
+    if (label !== 'about:blank') {
+      expect(spaceFrameUrls()).toContain(space.url);
+    }
+  });
+}
+
+const PAYLOAD = '<p id="other">other</p>';
+const run = (code: string) =>
+  `const s = document.createElement('script'); s.textContent = ${JSON.stringify(code)}; document.body.append(s);`;
+
+for (const [label, script] of [
+  ['a data: URL', () => `location.href='data:text/html,${PAYLOAD}'`],
+  [
+    'a blob: URL',
+    () =>
+      `location.href=URL.createObjectURL(new Blob(['${PAYLOAD}'],{type:'text/html'}))`,
+  ],
+  [
+    'a meta refresh',
+    (url: string) =>
+      `document.head.insertAdjacentHTML('beforeend','<meta http-equiv="refresh" content="0;url=${url}">')`,
+  ],
+  [
+    'a form',
+    (url: string) =>
+      `const f=document.createElement('form'); f.action='${url}'; document.body.append(f); f.submit()`,
+  ],
+  [
+    'a link with a target',
+    (url: string) =>
+      `const a=document.createElement('a'); a.href='${url}'; a.target='_top'; document.body.append(a); a.click()`,
+  ],
+  [
+    'a nested frame',
+    (url: string) =>
+      `const i=document.createElement('iframe'); i.src='${url}'; document.body.append(i)`,
+  ],
+  [
+    'a nested blank frame that moves its parent',
+    (url: string) =>
+      `const i=document.createElement('iframe'); document.body.append(i); i.contentWindow.eval("parent.location.href='${url}'")`,
+  ],
+  [
+    'a nested blank frame that moves itself',
+    (url: string) =>
+      `const i=document.createElement('iframe'); document.body.append(i); i.contentWindow.location.href='${url}'`,
+  ],
+] as const) {
+  test(`no other document loads through ${label}`, async () => {
+    const other = openSpace(PAYLOAD);
+    const frame = await mount(openSpace('<p id="x">app</p>'));
+    await frame.evaluate(run(script(other.url)));
+    await page.waitForTimeout(1_000);
+    const counts = await Promise.all(
+      page.frames().map((f) =>
+        f
+          .locator('#other')
+          .count()
+          .catch(() => 0),
+      ),
+    );
+    expect(counts.reduce((sum, n) => sum + n, 0)).toBe(0);
+    // The other Space was never read, so its one-shot document is still open.
+    await mount(other);
+    await expect(
+      page.frameLocator('#space-frame').locator('#other'),
+    ).toHaveCount(1);
   });
 }
 
@@ -267,7 +341,14 @@ test('loads a module script and a font from the asset server', async () => {
         csp: { resourceDomains: [sample.assetOrigin], connectDomains: [] },
       },
     );
+    const seen: string[] = [];
+    const onFinished = (request: { url(): string }) => seen.push(request.url());
+    page.on('requestfinished', onFinished);
     const frame = await mount(space);
+    // The attack tests rely on this listener seeing the requests of a frame.
+    await expect.poll(() => seen).toContain(`${sample.assetOrigin}/app.js`);
+    page.off('requestfinished', onFinished);
+    expect(teardowns(space)).toBe(0);
     // The module script runs and speaks to the shell.
     await expect
       .poll(() =>
@@ -312,6 +393,17 @@ test('sends and stores no cookie for a frame request', async () => {
         secure: true,
       });
     }, origin);
+    // Control: a top frame of an app window does send the cookie.
+    await app.evaluate(async ({ BrowserWindow }, url) => {
+      const window = new BrowserWindow({ show: false });
+      await window.loadURL(url);
+      window.destroy();
+    }, `${origin}/control`);
+    expect(received[0]).toContain('from-shell=1');
+    await app.evaluate(async ({ session }, url) => {
+      await session.defaultSession.cookies.remove(url, 'from-frame');
+    }, origin);
+    received.length = 0;
     const space = openSpace('<p>app</p>', {
       serverUrl: `${origin}/mcp`,
       csp: { connectDomains: [origin] },

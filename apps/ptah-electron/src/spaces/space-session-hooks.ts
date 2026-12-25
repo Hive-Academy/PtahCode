@@ -25,6 +25,10 @@ function withoutCookies<T>(headers: Record<string, T>): Record<string, T> {
   );
 }
 
+/**
+ * Electron keeps one listener for each `webRequest` event, so this module owns
+ * these two events of the session.
+ */
 export function installSpaceSessionHooks(session: Session): void {
   session.webRequest.onBeforeSendHeaders((details, callback) => {
     callback(

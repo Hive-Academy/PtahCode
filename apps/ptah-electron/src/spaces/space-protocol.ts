@@ -31,6 +31,9 @@ export const SPACE_SCHEME_PRIVILEGES: CustomScheme = {
   },
 };
 
+/** Every header of `buildSpaceCsp` starts with the closed default. */
+const CSP_CLOSED_DEFAULT = "default-src 'none'";
+
 const notFound = (): Response => new Response(null, { status: 404 });
 
 export function createSpaceHandler(
@@ -44,6 +47,7 @@ export function createSpaceHandler(
       if (
         !document ||
         document.mimeType !== SPACE_APP_MIME_TYPE ||
+        !document.contentSecurityPolicy.startsWith(CSP_CLOSED_DEFAULT) ||
         document.body.byteLength > SPACE_DOCUMENT_MAX_BYTES
       ) {
         return notFound();

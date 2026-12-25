@@ -85,6 +85,11 @@ describe('ptah-space protocol handler', () => {
       'a document over the size limit',
       { ...document, body: new Uint8Array(SPACE_DOCUMENT_MAX_BYTES + 1) },
     ],
+    ['no CSP', { ...document, contentSecurityPolicy: '' }],
+    [
+      'a CSP without the closed default',
+      { ...document, contentSecurityPolicy: 'default-src *' },
+    ],
   ])('answers 404 for %s', async (_name, value) => {
     const response = await createSpaceHandler(sourceOf(value))(
       new Request(URL_OK),
