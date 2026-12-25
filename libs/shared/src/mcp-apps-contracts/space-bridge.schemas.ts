@@ -23,6 +23,7 @@ export const SPACE_BRIDGE_ERROR = {
   invalidRequest: -32600,
   methodNotFound: -32601,
   invalidParams: -32602,
+  internalError: -32603,
   rateLimited: -32000,
   superseded: -32003,
 } as const;
@@ -175,7 +176,10 @@ export type SpaceInboundParse =
       } | null;
     };
 
-const IdSchema = z.union([z.string().min(1).max(200), z.number().int().safe()]);
+export const SpaceBridgeIdSchema = z.union([
+  z.string().min(1).max(200),
+  z.number().int().safe(),
+]);
 const ErrorObjectSchema = z.looseObject({
   code: z.number().int(),
   message: z.string().max(4096),
@@ -198,7 +202,7 @@ export function parseSpaceInbound(message: unknown): SpaceInboundParse {
   const hasMethod = 'method' in message;
 
   if (!hasMethod) {
-    const id = IdSchema.safeParse(message['id']);
+    const id = SpaceBridgeIdSchema.safeParse(message['id']);
     if (!id.success) return DROP;
     const hasResult = 'result' in message;
     const hasError = 'error' in message;
@@ -232,7 +236,7 @@ export function parseSpaceInbound(message: unknown): SpaceInboundParse {
       : DROP;
   }
 
-  const id = IdSchema.safeParse(message['id']);
+  const id = SpaceBridgeIdSchema.safeParse(message['id']);
   if (!id.success) return DROP;
   const schema = hasOwn(REQUEST_PARAMS, method)
     ? REQUEST_PARAMS[method]

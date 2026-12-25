@@ -200,6 +200,38 @@ describe('launchProfileChrome', () => {
     }
   });
 
+  it.each([
+    ['no preferences file', undefined, {}],
+    [
+      'stored preferences',
+      '{"a":1,"net":{"b":2,"network_prediction_options":0}}',
+      { a: 1, net: { b: 2 } },
+    ],
+    ['a file that is not JSON', 'not json', {}],
+  ])(
+    'turns page preloading off before the launch, with %s',
+    async (_name, stored, kept: Record<string, unknown>) => {
+      const directory = path.join(profile.userDataDir, 'Default');
+      const file = path.join(directory, 'Preferences');
+      if (stored !== undefined) {
+        fs.mkdirSync(directory, { recursive: true });
+        fs.writeFileSync(file, stored);
+      }
+      const launch = jest.fn(async () => {
+        expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({
+          ...kept,
+          net: {
+            ...(kept['net'] as object | undefined),
+            network_prediction_options: 2,
+          },
+        });
+        return { port: 1, kill: jest.fn() };
+      });
+      await launchProfileChrome(profile, [], launch, lockDeps());
+      expect(launch).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('passes chromePath only when it is set', async () => {
     const launch = jest.fn().mockResolvedValue({ port: 1, kill: jest.fn() });
     await launchProfileChrome(
