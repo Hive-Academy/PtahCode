@@ -413,6 +413,81 @@ describe('CustomProviderStore.remove', () => {
 });
 
 // ---------------------------------------------------------------------------
+// hidden entries survive mutations
+// ---------------------------------------------------------------------------
+
+describe('CustomProviderStore hidden entries', () => {
+  const colliding = {
+    ...validInput({ id: 'unsloth-studio', name: 'My Unsloth' }),
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+  const malformed = { id: 'typo', name: 'Typo', baseUrl: 'not a url' };
+  const visible = validInput();
+
+  const mutations: [
+    string,
+    (store: CustomProviderStore) => Promise<unknown>,
+  ][] = [
+    ['add', (store) => store.add(validInput({ id: 'second' }))],
+    ['update', (store) => store.update('my-gateway', { name: 'Renamed' })],
+    ['remove', (store) => store.remove('my-gateway')],
+  ];
+
+  it.each(mutations)(
+    'keeps colliding and malformed entries in storage across %s',
+    async (_name, mutate) => {
+      const { store, backing } = makeStore([colliding, malformed, visible]);
+
+      await mutate(store);
+
+      const stored = backing.values.get(CUSTOM_PROVIDER_ENTRIES_KEY);
+      expect(stored).toEqual(expect.arrayContaining([colliding, malformed]));
+
+      // Checked before load() so this covers the cache the mutation published.
+      const cachedIds = getCustomProviderEntries().map((e) => e.id);
+      expect(cachedIds).not.toContain('unsloth-studio');
+      expect(cachedIds).not.toContain('typo');
+      expect(getAnthropicProvider('unsloth-studio')?.name).not.toBe(
+        'My Unsloth',
+      );
+
+      expect(store.get('unsloth-studio')).toBeUndefined();
+      expect(
+        store
+          .load()
+          .dropped.map((e) => e.id)
+          .sort(),
+      ).toEqual(['typo', 'unsloth-studio']);
+    },
+  );
+
+  it('leaves the stored entry alone when a mutation targets the reserved id', async () => {
+    const { store, backing } = makeStore([colliding, visible]);
+
+    await expect(
+      store.add(validInput({ id: 'unsloth-studio' })),
+    ).rejects.toThrow(/reserved by a built-in/);
+    await expect(store.update('unsloth-studio', { name: 'x' })).rejects.toThrow(
+      /No custom provider entry/,
+    );
+    await expect(store.remove('unsloth-studio')).resolves.toBe(false);
+
+    expect(backing.values.get(CUSTOM_PROVIDER_ENTRIES_KEY)).toEqual([
+      colliding,
+      visible,
+    ]);
+  });
+
+  it('does not let a removed id resurface from a duplicate', async () => {
+    const { store } = makeStore([visible, { ...visible, name: 'Duplicate' }]);
+
+    await store.remove('my-gateway');
+
+    expect(store.get('my-gateway')).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // gemini-api native connection id (TASK_2026_2443_4054, G-ID)
 // ---------------------------------------------------------------------------
 

@@ -26,12 +26,40 @@ let nextDetailsId = 0;
   selector: 'ptah-browser-approval-details',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block min-w-0' },
+  host: {
+    class: 'min-w-0',
+    '[class.block]': '!fillHeight()',
+    '[class.flex]': 'fillHeight()',
+    '[class.flex-col]': 'fillHeight()',
+    '[class.min-h-0]': 'fillHeight()',
+  },
+  styles: `
+    .browser-approval-fill-body {
+      max-height: clamp(6rem, calc(100dvh - 37.75rem), 38dvh);
+    }
+    @media (max-height: 650px) {
+      .browser-approval-fill-dl,
+      .browser-approval-fill-dd {
+        gap: 2px;
+      }
+    }
+  `,
   template: `
-    <dl class="flex flex-col gap-[var(--ptah-gap-label)] text-xs">
-      <dt class="font-semibold text-base-content">Site</dt>
+    <dl
+      class="flex flex-col gap-[var(--ptah-gap-label)] text-xs"
+      [class.min-h-0]="fillHeight()"
+      [class.flex-1]="fillHeight()"
+      [class.browser-approval-fill-dl]="fillHeight()"
+    >
+      <dt
+        class="font-semibold text-base-content"
+        [class.shrink-0]="fillHeight()"
+      >
+        Site
+      </dt>
       <dd
         class="font-mono text-base-content [overflow-wrap:anywhere]"
+        [class.shrink-0]="fillHeight()"
         dir="ltr"
         data-testid="browser-approval-origin"
       >
@@ -48,14 +76,24 @@ let nextDetailsId = 0;
           Not reported
         }
       </dd>
-      <dt class="font-semibold text-base-content" [id]="id + '-label'">
+      <dt
+        class="font-semibold text-base-content"
+        [class.shrink-0]="fillHeight()"
+        [id]="id + '-label'"
+      >
         What you approve
       </dt>
-      <dd class="flex min-w-0 flex-col gap-[var(--ptah-gap-label)]">
+      <dd
+        class="flex min-w-0 flex-col gap-[var(--ptah-gap-label)]"
+        [class.min-h-0]="fillHeight()"
+        [class.flex-1]="fillHeight()"
+        [class.browser-approval-fill-dd]="fillHeight()"
+      >
         @if (overflows()) {
           <p
             [id]="id + '-scroll'"
             class="font-semibold text-base-content"
+            [class.shrink-0]="fillHeight()"
             data-testid="browser-approval-scroll-hint"
           >
             Scroll to read all {{ length() }} characters.
@@ -65,6 +103,7 @@ let nextDetailsId = 0;
           <p
             [id]="id + '-hidden'"
             class="text-base-content"
+            [class.shrink-0]="fillHeight()"
             data-testid="browser-approval-hidden-hint"
           >
             Hidden characters are shown as codes, for example
@@ -79,7 +118,11 @@ let nextDetailsId = 0;
           role="region"
           tabindex="0"
           dir="ltr"
-          class="m-0 max-h-60 overflow-y-auto rounded-[var(--ptah-card-radius)] border border-surface-border bg-base-100 p-[var(--ptah-gap-controls)] font-mono text-xs text-base-content [overflow-wrap:anywhere] [white-space:break-spaces] focus-visible:outline focus-visible:outline-[length:var(--ptah-focus-ring-width)] focus-visible:outline-offset-[length:var(--ptah-focus-ring-offset)] focus-visible:outline-[color:var(--ptah-focus-ring-color)]"
+          class="m-0 overflow-y-auto rounded-[var(--ptah-card-radius)] border border-surface-border bg-base-100 p-[var(--ptah-gap-controls)] font-mono text-xs text-base-content [overflow-wrap:anywhere] [white-space:break-spaces] focus-visible:outline focus-visible:outline-[length:var(--ptah-focus-ring-width)] focus-visible:outline-offset-[length:var(--ptah-focus-ring-offset)] focus-visible:outline-[color:var(--ptah-focus-ring-color)]"
+          [class.max-h-60]="!fillHeight()"
+          [class.min-h-24]="fillHeight()"
+          [class.flex-1]="fillHeight()"
+          [class.browser-approval-fill-body]="fillHeight()"
           [attr.aria-labelledby]="id + '-label'"
           [attr.aria-describedby]="describedBy()"
           data-testid="browser-approval-text"
@@ -92,6 +135,12 @@ export class BrowserApprovalDetailsComponent {
   /** The `origin` of the tool input; not a string when the host did not report one. */
   readonly origin = input.required<unknown>();
   readonly text = input.required<string>();
+  /**
+   * When true (Command Center rail), caps `<pre>` by viewport height
+   * (`clamp(6rem, calc(100dvh - 37.75rem), 38dvh)`) instead of `max-h-60`
+   * so Deny/Approve stay visible while filling free height on taller screens.
+   */
+  readonly fillHeight = input(false);
 
   protected readonly id = `ptah-browser-approval-${++nextDetailsId}`;
 

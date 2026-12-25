@@ -55,7 +55,10 @@ export class AskUserQuestionService {
      * routed to its parent's tab. Set on the request only when present.
      */
     childLabel?: string,
+    options: { requireUserAnswer?: boolean } = {},
   ): Promise<PermissionResult> {
+    if (options.requireUserAnswer && signal?.aborted)
+      return { behavior: 'deny', message: 'Question request was aborted' };
     if (!isAskUserQuestionToolInput(input)) {
       this.logger.warn('[SdkPermissionHandler] Invalid AskUserQuestion input', {
         input,
@@ -98,6 +101,7 @@ export class AskUserQuestionService {
       agentId,
     });
 
+    let deliveryFailed = false;
     this.webviewManager
       .sendMessage(
         'ptah.main',
@@ -112,6 +116,11 @@ export class AskUserQuestionService {
           );
           return;
         }
+        if (options.requireUserAnswer) {
+          deliveryFailed = true;
+          this.registry.resolve(requestId, null);
+          return;
+        }
         this.logger.warn(
           `[SdkPermissionHandler] AskUserQuestion NOT delivered — webview "ptah.main" not found. ` +
             `Auto-picking recommended options instead of hanging until the idle timeout.`,
@@ -124,6 +133,7 @@ export class AskUserQuestionService {
         this.autoPickRecommended(requestId, input.questions);
       })
       .catch((error) => {
+        deliveryFailed = true;
         this.logger.error(
           `[SdkPermissionHandler] Failed to send AskUserQuestion request`,
           { error },
@@ -136,6 +146,7 @@ export class AskUserQuestionService {
       signal,
       sessionId,
       tabId,
+      options.requireUserAnswer,
     );
 
     if (!response) {
@@ -144,7 +155,10 @@ export class AskUserQuestionService {
       });
       return {
         behavior: 'deny' as const,
-        message: 'Question request was aborted',
+        message:
+          options.requireUserAnswer && deliveryFailed
+            ? 'Question could not be delivered to the chat'
+            : 'Question request was aborted',
       };
     }
 
@@ -178,12 +192,16 @@ export class AskUserQuestionService {
     signal?: AbortSignal,
     sessionId?: SessionId,
     tabId?: TabId,
+    requireUserAnswer = false,
   ): Promise<AskUserQuestionResponse | null> {
     const requestId = request.id;
     const questions = request.questions;
     const resolvedTabId = request.tabId;
     const resolveHostAttention = () =>
-      this.hostAttention?.resolve(attentionRequestKey('question', requestId), request.timestamp);
+      this.hostAttention?.resolve(
+        attentionRequestKey('question', requestId),
+        request.timestamp,
+      );
 
     return new Promise<AskUserQuestionResponse | null>((resolve) => {
       if (signal?.aborted) {
@@ -194,7 +212,7 @@ export class AskUserQuestionService {
       }
 
       let idleTimer: ReturnType<typeof setTimeout> | null = null;
-      if (ASK_USER_QUESTION_IDLE_TIMEOUT_MS > 0) {
+      if (!requireUserAnswer && ASK_USER_QUESTION_IDLE_TIMEOUT_MS > 0) {
         idleTimer = setTimeout(() => {
           const pending = this.registry.getPending(requestId);
           if (!pending) return;
@@ -227,6 +245,19 @@ export class AskUserQuestionService {
       }
 
       const onAbort = () => {
+        if (requireUserAnswer) {
+          void this.webviewManager
+            .sendMessage(
+              'ptah.main',
+              MESSAGE_TYPES.ASK_USER_QUESTION_AUTO_RESOLVED,
+              { id: requestId, sessionId, tabId: resolvedTabId },
+            )
+            .catch((error: unknown) =>
+              this.logger.warn('Could not dismiss cancelled question', {
+                error,
+              }),
+            );
+        }
         resolveHostAttention();
         this.registry.clear(requestId);
         resolve(null);

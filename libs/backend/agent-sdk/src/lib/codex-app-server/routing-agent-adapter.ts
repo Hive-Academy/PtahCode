@@ -180,6 +180,11 @@ export class RoutingAgentAdapter implements IAgentAdapter {
   endSession(...args: Parameters<IAgentAdapter['endSession']>): void {
     this.adapter(args[0]).endSession(...args);
   }
+  activateSessionTab(id: SessionId, tabId: string): void {
+    if (this.providerSessions?.owns(id))
+      this.providerSessions.activateSessionTab?.(id, tabId);
+  }
+
   /** A read-only hint: an unroutable session has no queued input and never throws. */
   queuedInputCount(sessionId: SessionId): number {
     try {

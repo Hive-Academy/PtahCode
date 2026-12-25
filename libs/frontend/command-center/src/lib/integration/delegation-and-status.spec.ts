@@ -31,7 +31,21 @@ describe('Command Center delegation and status integration', () => {
       ptahUiFence: true,
       prompt: 'Delegate the fix',
     });
-    expect(starts[1][1]).toEqual(starts[0][1]);
+    const firstParams = starts[0][1] as Record<string, unknown>;
+    const secondParams = starts[1][1] as Record<string, unknown>;
+    expect(firstParams?.clientMessageId).toEqual(
+      expect.stringMatching(/^msg_.+/),
+    );
+    expect(secondParams?.clientMessageId).toEqual(
+      expect.stringMatching(/^msg_.+/),
+    );
+    expect(secondParams?.clientMessageId).not.toBe(
+      firstParams?.clientMessageId,
+    );
+    expect(secondParams).toEqual({
+      ...firstParams,
+      clientMessageId: secondParams?.clientMessageId,
+    });
 
     fixture.detectChanges();
     const toggle = fixture.nativeElement.querySelector(
@@ -43,9 +57,18 @@ describe('Command Center delegation and status integration', () => {
       expect(await page.submitDraft('Delegate the fix', 'text')).toBe('sent');
       const params = rpc.call.mock.calls
         .filter(([method]) => method === 'chat:start')
-        .at(-1)?.[1];
+        .at(-1)?.[1] as Record<string, unknown>;
       if (enabled) expect(params).not.toHaveProperty('sessionRole');
-      else expect(params).toEqual(starts[0][1]);
+      else {
+        expect(params?.clientMessageId).toEqual(
+          expect.stringMatching(/^msg_.+/),
+        );
+        expect(params?.clientMessageId).not.toBe(firstParams?.clientMessageId);
+        expect(params).toEqual({
+          ...firstParams,
+          clientMessageId: params?.clientMessageId,
+        });
+      }
     }
     fixture.destroy();
   });

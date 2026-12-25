@@ -129,7 +129,12 @@ export {
 } from './lib/molecules/compact-session/compact-session-summary';
 export { CompactionMarkerComponent } from './lib/molecules/notifications/compaction-marker.component';
 export { CompactionNotificationComponent } from './lib/molecules/notifications/compaction-notification.component';
-export { needsFullApprovalText } from './lib/molecules/permissions/browser-approval';
+export {
+  approvalTextParts,
+  isPiInput,
+  needsFullApprovalCard,
+  needsFullApprovalText,
+} from './lib/molecules/permissions/browser-approval';
 export { BrowserApprovalDetailsComponent } from './lib/molecules/permissions/browser-approval-details.component';
 export { DenyMessagePopoverComponent } from './lib/molecules/permissions/deny-message-popover.component';
 export { PermissionRequestCardComponent } from './lib/molecules/permissions/permission-request-card.component';

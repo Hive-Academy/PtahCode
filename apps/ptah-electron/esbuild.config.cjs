@@ -48,6 +48,7 @@ const ELECTRON_NAMED_EXPORTS = [
   'crashReporter',
   'protocol',
   'webFrameMain',
+  'utilityProcess',
 ];
 
 const isProd = process.env.NODE_ENV === 'production';

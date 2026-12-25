@@ -23,9 +23,7 @@ import {
   DisplayDockState,
   DisplayDockRegistry,
 } from '../../services/display-dock/display-dock.state';
-import {
-  connectDisplayWindowSource,
-} from './display-window-wiring';
+import { connectDisplayWindowSource } from './display-window-wiring';
 import { ChatInputComponent } from '../molecules/chat-input/chat-input.component';
 import { BackgroundTaskTilesContainerComponent } from '../molecules/background-task-tiles/background-task-tiles-container.component';
 import { ChatSessionLayoutComponent } from './chat-session-layout.component';
@@ -115,8 +113,7 @@ import {
 import {
   SessionId,
   isLiveAgentStatus,
-  isNativeApiProviderId,
-  isProviderSessionProviderId,
+  signsInThroughProviderCli,
 } from '@ptah-extension/shared';
 import type {
   ChatSessionSummary,
@@ -358,10 +355,11 @@ export class ChatViewComponent implements OnDestroy {
     const banner = this.authRequiredBanner();
     if (!banner) return undefined;
     if (banner.errorCode === 'PROVIDER_MISMATCH') return banner.message;
-    // A native API-key id shares its CLI's profile, never its sign-in (D-12).
-    const row = isNativeApiProviderId(banner.providerId)
-      ? null
-      : this._authState.providerSessionRow(banner.providerId);
+    // Native API keys and Pi have no CLI sign-in, so their own message stays (D-12).
+    const row =
+      banner.providerId && signsInThroughProviderCli(banner.providerId)
+        ? this._authState.providerSessionRow(banner.providerId)
+        : null;
     return row?.signInHint || banner.message;
   });
 
@@ -373,8 +371,7 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly providerSessionChecking = computed(() => {
     const check = this.providerSessionCheck();
     return (
-      check?.status === 'checking' &&
-      check.banner === this.authRequiredBanner()
+      check?.status === 'checking' && check.banner === this.authRequiredBanner()
     );
   });
   protected readonly providerSessionCheckNote = computed(() => {
@@ -485,11 +482,7 @@ export class ChatViewComponent implements OnDestroy {
       this._authState.clearAuthRequiredBanner();
       return;
     }
-    if (
-      banner?.providerId &&
-      isProviderSessionProviderId(banner.providerId) &&
-      !isNativeApiProviderId(banner.providerId)
-    ) {
+    if (banner?.providerId && signsInThroughProviderCli(banner.providerId)) {
       await this.checkProviderSessionSignIn(banner);
       return;
     }
@@ -523,7 +516,11 @@ export class ChatViewComponent implements OnDestroy {
     }
     this.providerSessionCheck.set({
       banner,
-      status: !read ? 'failed' : row?.authenticationCheckedOnOpen ? 'authentication-deferred' : 'signed-out',
+      status: !read
+        ? 'failed'
+        : row?.authenticationCheckedOnOpen
+          ? 'authentication-deferred'
+          : 'signed-out',
     });
   }
 
@@ -1107,6 +1104,10 @@ export class ChatViewComponent implements OnDestroy {
   });
 
   readonly resolvedSessionIsActive = computed(() => {
+    // Pi can rewind a closed journal without a live query.
+    if (this.resolvedActiveTab()?.providerId === 'ptah-pi') {
+      return !!this.resolvedSessionId() && !this.resolvedIsStreaming();
+    }
     const ctx = this._sessionContext;
     if (ctx) {
       const tabId = ctx();
@@ -1209,9 +1210,7 @@ export class ChatViewComponent implements OnDestroy {
     const partitionedRoot = tabId
       ? this._tabManager.findTabByIdAcrossWorkspaces(tabId)?.workspacePath
       : undefined;
-    return (
-      partitionedRoot ?? this._tabManager.activeWorkspacePath ?? undefined
-    );
+    return partitionedRoot ?? this._tabManager.activeWorkspacePath ?? undefined;
   }
 
   private readonly _planLimits = inject(PlanLimitsStore);
@@ -1230,10 +1229,13 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly budgetDismissedStage = this._budgetActions.dismissedStage;
   protected readonly budgetWrapUpSent = this._budgetActions.wrapUpSent;
   protected readonly budgetHandoffLabel = this._budgetActions.handoffLabel;
-  protected readonly budgetManualWrapUpQueued = this._budgetActions.manualWrapUpQueued;
+  protected readonly budgetManualWrapUpQueued =
+    this._budgetActions.manualWrapUpQueued;
   protected readonly budgetAdvisoryWait = this._budgetActions.advisoryWait;
   protected readonly budgetHandoffNotice = this._budgetActions.handoffNotice;
-  protected onBudgetRetryHandoff(): Promise<void> { return this._budgetActions.retryHandoff(); }
+  protected onBudgetRetryHandoff(): Promise<void> {
+    return this._budgetActions.retryHandoff();
+  }
   protected readonly budgetAutoHandoffQueued =
     this._budgetActions.autoHandoffQueued;
 
@@ -1614,7 +1616,9 @@ export class ChatViewComponent implements OnDestroy {
       const sessionId = this.resolvedSessionId();
       if (
         !sessionId ||
-        (workflow !== undefined && workflow !== 'harness-new-project' && workflow !== 'harness-configure')
+        (workflow !== undefined &&
+          workflow !== 'harness-new-project' &&
+          workflow !== 'harness-configure')
       ) {
         lastHydratedProposalKey = null;
         return;
@@ -2055,6 +2059,7 @@ export class ChatViewComponent implements OnDestroy {
       return;
     }
 
+    const pi = originalTab?.providerId === 'ptah-pi';
     const dryData = dryRun.data;
     const cannotRewind = !dryData.canRewind;
     const files = dryData.filesChanged ?? [];
@@ -2077,27 +2082,42 @@ export class ChatViewComponent implements OnDestroy {
             .join('\n') +
           (files.length > 10 ? `\n…and ${files.length - 10} more` : '');
 
-    const header = checkpointsLost
-      ? 'The conversation will be rewound to this message in place.'
-      : `${files.length} file(s) will be reverted (${ins} insertions, ${del} deletions removed). The conversation will be rewound to this message in place.`;
+    const header = pi
+      ? 'This tab will open a new chat at this message. The original chat will stay in your history.'
+      : checkpointsLost
+        ? 'The conversation will be rewound to this message in place.'
+        : `${files.length} file(s) will be reverted (${ins} insertions, ${del} deletions removed). The conversation will be rewound to this message in place.`;
 
     const dialogResult = await this._confirmDialog.confirmWithCheckboxes({
       title: 'Rewind to this message?',
-      message: `${header}\n\n${fileList}`,
+      message: pi
+        ? [
+            header,
+            checkpointsLost
+              ? 'No files will be restored.'
+              : `Files to restore or remove:\n${fileList}`,
+            dryData.error,
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        : `${header}\n\n${fileList}`,
       confirmLabel: 'Rewind',
       cancelLabel: 'Cancel',
       confirmStyle: 'warning',
-      checkboxes: [
-        {
-          id: 'deleteOriginal',
-          label: 'Also delete original session',
-          defaultChecked: false,
-        },
-      ],
+      checkboxes: pi
+        ? []
+        : [
+            {
+              id: 'deleteOriginal',
+              label: 'Also delete original session',
+              defaultChecked: false,
+            },
+          ],
     });
 
     if (!dialogResult.confirmed) return;
-    const deleteOriginal = dialogResult.checkboxes['deleteOriginal'] === true;
+    const deleteOriginal =
+      !pi && dialogResult.checkboxes['deleteOriginal'] === true;
 
     // Resolve the originating tab BEFORE any irreversible operation (file
     // rollback + fork). The rewind does a transparent in-place swap of the
@@ -2129,15 +2149,20 @@ export class ChatViewComponent implements OnDestroy {
         false,
         anchorHint,
         systemPrompt,
-      sessionRole,
+        sessionRole,
       );
       if (!commit.isSuccess()) {
         const errMsg = commit.error ?? 'unknown error';
-        if (this.isHardRewindFailure(errMsg)) {
+        if (pi || this.isHardRewindFailure(errMsg)) {
           this.showActionError(`Rewind failed: ${errMsg}`);
           return;
         }
         rollbackSuffix = `file rollback skipped: ${errMsg}`;
+      } else if (pi && !commit.data.canRewind) {
+        this.showActionError(
+          `Rewind failed: ${commit.data.error ?? 'files changed'}`,
+        );
+        return;
       } else if (!commit.data.canRewind) {
         rollbackSuffix = `file rollback skipped: ${
           commit.data.error ?? 'unknown reason'
@@ -2154,6 +2179,13 @@ export class ChatViewComponent implements OnDestroy {
     );
 
     if (!forkResult.isSuccess()) {
+      if (pi) {
+        const restored = checkpointsLost ? '' : 'Files were restored. ';
+        this.showActionError(
+          `${restored}Pi could not open the rewound chat. ${forkResult.error ?? 'Try again.'}`,
+        );
+        return;
+      }
       if (this.isMessageIdNotFoundError(forkResult)) {
         this.showActionError(
           'Cannot rewind to this point — no assistant reply exists yet.',
@@ -2185,6 +2217,7 @@ export class ChatViewComponent implements OnDestroy {
     const now = Date.now();
     this.chatStore.upsertSessionSummary({
       id: newSessionId,
+      ...(pi ? { providerId: 'ptah-pi' } : {}),
       name: replacementTitle,
       messageCount: 0,
       createdAt: now,

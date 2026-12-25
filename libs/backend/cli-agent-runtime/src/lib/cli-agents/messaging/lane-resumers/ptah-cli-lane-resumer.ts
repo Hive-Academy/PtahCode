@@ -11,6 +11,7 @@ import {
 import type { SessionMetadataStore } from '@ptah-extension/agent-sdk';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { AgentProcessManager } from '../../agent-process-manager.service';
+import type { SpawnAdmission } from '../../agent-spawn-admission';
 import type { LimitedParent, ParentLaneLevel } from '../parent-lane-level';
 import { limitedChildLaneRefusal } from '../../lane-mcp-token-rule';
 import { LaneAccountResumeError } from '../../lane-resume-gate';
@@ -50,14 +51,22 @@ function isEffortLevel(value: string): value is EffortLevel {
  * Ptah CLI lanes take attached files as path text (D14): the paths follow the
  * prompt, one per line. A text with no files is returned unchanged.
  */
-export function withFileReferences(task: string, files?: readonly string[]): string {
+export function withFileReferences(
+  task: string,
+  files?: readonly string[],
+): string {
   if (!files || files.length === 0) return task;
   return `${task}\n\nAttached files:\n${files.map((file) => `- ${file}`).join('\n')}`;
 }
 
 export type PtahCliLaneResumerManager = Pick<
   AgentProcessManager,
-  'prepareSdkHandleSpawn' | 'reserveAgentId' | 'laneToolGateFor' | 'spawnFromSdkHandle'
+  | 'beginSpawn'
+  | 'assertSpawnActive'
+  | 'failSpawn'
+  | 'prepareSdkHandleSpawn'
+  | 'laneToolGateFor'
+  | 'spawnFromSdkHandle'
 >;
 
 /** Owns the registry-backed Ptah CLI resume sequence for RPC and cold sends. */
@@ -130,12 +139,25 @@ export class PtahCliLaneResumer implements LaneResumer {
     const limitedRefusal = limitedChildLaneRefusal(
       'ptah-cli',
       params.limitedByChild === true ||
-        this.limitedParent?.(parentSessionId, params.unrestrictedByChild) === true,
+        this.limitedParent?.(parentSessionId, params.unrestrictedByChild) ===
+          true,
     );
     if (limitedRefusal) {
       throw new LaneResumeError('turn-settings-refused', limitedRefusal);
     }
+    let admission: SpawnAdmission | undefined;
     try {
+      // The starting record exists before the first await, so a stop or a
+      // teardown of the parent finds this lane during its setup.
+      const ticket = this.manager.beginSpawn({
+        cli: 'ptah-cli',
+        ptahCliId: params.ptahCliId,
+        task: params.task,
+        workingDirectory: workspaceRoot,
+        parentSessionId,
+        resumeSessionId: params.cliSessionId,
+      });
+      admission = ticket;
       const prepared = await this.manager.prepareSdkHandleSpawn({
         cli: 'ptah-cli',
         task: params.task,
@@ -143,26 +165,37 @@ export class PtahCliLaneResumer implements LaneResumer {
         ...(params.model ? { model: params.model } : {}),
         resumeSessionId: params.cliSessionId,
       });
-      const agentId = this.manager.reserveAgentId();
-      const spawnResult = await this.registry.spawnAgent(
-        params.ptahCliId,
-        prepared.task,
-        {
+      const { agentId } = ticket;
+      const spawnResult = await this.registry
+        .spawnAgent(params.ptahCliId, prepared.task, {
           workingDirectory: workspaceRoot,
           resumeSessionId: prepared.resumeSessionId,
-          ...(prepared.checkResumeOwner ? { checkResumeOwner: prepared.checkResumeOwner } : {}),
+          ...(prepared.checkResumeOwner
+            ? { checkResumeOwner: prepared.checkResumeOwner }
+            : {}),
           parentSessionId,
           ...(this.parentLevel && parentSessionId
-            ? { parentLevel: this.parentLevel(parentSessionId) } : {}),
+            ? { parentLevel: this.parentLevel(parentSessionId) }
+            : {}),
           agentId,
           ...(params.model ? { model: params.model } : {}),
-          ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
+          ...(params.reasoningEffort
+            ? { reasoningEffort: params.reasoningEffort }
+            : {}),
           laneToolGate: this.manager.laneToolGateFor(agentId),
+          checkSpawnActive: () => this.manager.assertSpawnActive(ticket),
           ...(params.permission ? { permission: params.permission } : {}),
           ...(params.network ? { network: params.network } : {}),
-          ...(params.effectivePolicy ? { resumePolicy: params.effectivePolicy } : {}),
-        },
-      );
+          ...(params.effectivePolicy
+            ? { resumePolicy: params.effectivePolicy }
+            : {}),
+        })
+        .catch((error: unknown) => {
+          // Setup can issue a lane token after a stop and then fail before its
+          // own check. For a stopped lane this revokes the token and throws.
+          this.manager.assertSpawnActive(ticket);
+          throw error;
+        });
       if ('status' in spawnResult) {
         throw new LaneResumeError(
           'spawn-failed',
@@ -174,9 +207,12 @@ export class PtahCliLaneResumer implements LaneResumer {
         this.sessionMetadata
           .createChild(sessionId, workspaceRoot, spawnResult.agentName)
           .catch((error: unknown) => {
-            this.logger.warn('[PtahCliLaneResumer] Failed to save child session metadata', {
-              error: error instanceof Error ? error.message : String(error),
-            });
+            this.logger.warn(
+              '[PtahCliLaneResumer] Failed to save child session metadata',
+              {
+                error: error instanceof Error ? error.message : String(error),
+              },
+            );
           });
       });
 
@@ -197,17 +233,21 @@ export class PtahCliLaneResumer implements LaneResumer {
           ? { originalTask: prepared.originalTask }
           : {}),
         agentId,
+        admission: ticket,
         mcpPort: this.registry.getMcpPort(),
         expectsMcp: true,
         // Stored on the new record, so the next resume keeps the same policy,
         // model and effort.
         effectivePolicy: spawnResult.effectivePolicy,
         ...(params.model ? { model: params.model } : {}),
-        ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
+        ...(params.reasoningEffort
+          ? { reasoningEffort: params.reasoningEffort }
+          : {}),
       });
       spawnResult.setAgentId(result.agentId);
       return result;
     } catch (error: unknown) {
+      if (admission) this.manager.failSpawn(admission, error);
       if (error instanceof LaneTurnInputRefusal)
         throw new LaneResumeError('turn-input-refused', error.reason);
       if (

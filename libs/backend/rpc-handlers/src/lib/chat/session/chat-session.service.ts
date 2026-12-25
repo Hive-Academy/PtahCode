@@ -27,6 +27,7 @@ import {
   resolveNativeTierAlias,
 } from './child-model-admission';
 import { injectable, inject } from 'tsyringe';
+import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import {
   Logger,
@@ -38,6 +39,10 @@ import {
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import {
+  CLI_AGENT_RUNTIME_TOKENS,
+  PI_CHILD_ERRORS,
+  PI_CHILD_SAVED_ONLY,
+  type PiChildConsentLookup,
   safeErrorKind,
   withRestoredOutputLoss,
   type AgentProcessManager,
@@ -52,6 +57,7 @@ import {
   type ActiveProviderResolver,
   type WorkspaceProviderProfileResolver,
 } from '@ptah-extension/auth-providers';
+import { piWorkingDirectory } from '@ptah-extension/provider-session-contracts';
 import { CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
 import {
   SessionMetadataStore,
@@ -111,8 +117,13 @@ import type {
 } from '@ptah-extension/shared';
 import {
   MESSAGE_TYPES,
+  codexSandboxModeSchema,
+  DEFAULT_CODEX_SANDBOX_MODE,
   NAMED_ACCOUNT_ADMISSION_BUDGET_MS,
   loggableErrorName,
+  sameStoredProvider,
+  resolveNativeSessionProvider,
+  hasConsistentPiSessionPair,
   selectHistoryPage,
 } from '@ptah-extension/shared';
 
@@ -152,6 +163,7 @@ import {
   type OutputStyleSessionActivationService,
 } from '@ptah-extension/output-styles';
 import { applyLiveTurnSettings } from './live-turn-settings';
+import { piRequestedModel } from '../provider-session-host/provider-session-open-request';
 import type {
   SessionMcpStatusRecord,
   SessionMcpStatusRegistry,
@@ -175,6 +187,7 @@ import type {
  * path uses the separate `prompt` positional arg, not this field).
  */
 interface AutoResumePreflight extends MainSessionAccountSelection {
+  preparationProviderId?: string;
   clientMessageId?: ChatContinueParams['clientMessageId'];
   systemPrompt?: ChatContinueParams['systemPrompt'];
   sessionId: SessionId;
@@ -255,10 +268,24 @@ interface AgentSessionPathLabels {
   readonly cwdNoun: string;
 }
 
+export interface ChildLaunchRoute {
+  readonly childConsent?: string;
+  readonly target: string;
+  readonly model: string;
+  readonly permission: PermissionLevel;
+  readonly network: 'allow' | 'deny';
+}
+
+type ChildCheck = (route?: ChildLaunchRoute) => void;
+
 /** What {@link ChatSessionService.launchSdkSession} needs from its callers. */
 interface SdkSessionLaunch {
+  readonly userTypedSlash?: true;
+  readonly checkBeforeDispatch?: ChildCheck;
+  readonly piConsent?: { model: string; stamp: string };
   readonly beforeDispatch?: () => { undo(): void } | undefined;
   readonly expectedRuntime?: AgentSessionStartConfig['runtime'];
+  readonly preparationProviderId?: string;
   readonly admissionTiming?: ChatAdmissionTiming;
   readonly mainChat?: true;
   readonly phase?: PhaseDispatchV1;
@@ -397,7 +424,8 @@ type WatchdogRecoveryResult =
   | { readonly recovered: true }
   | {
       readonly recovered: false;
-      readonly reason: 'already-active' | 'stopped' | 'resume-failed' | 'send-failed';
+      readonly reason:
+        'already-active' | 'stopped' | 'resume-failed' | 'send-failed';
       readonly detail?: string;
     };
 
@@ -461,7 +489,10 @@ export class ChatSessionService {
    */
   private continuationRecoveryTabMap?: Map<string, Set<{ closed: boolean }>>;
 
-  private get continuationRecoveryTabs(): Map<string, Set<{ closed: boolean }>> {
+  private get continuationRecoveryTabs(): Map<
+    string,
+    Set<{ closed: boolean }>
+  > {
     return (this.continuationRecoveryTabMap ??= new Map());
   }
 
@@ -487,10 +518,18 @@ export class ChatSessionService {
     this.appliedRoles.delete(tabId);
     if (role) this.appliedRoles.set(sessionId, role);
     else this.appliedRoles.delete(sessionId);
-    this.recordRecoveryRole(sessionId, tabId, role === 'unsupported' ? undefined : role);
+    this.recordRecoveryRole(
+      sessionId,
+      tabId,
+      role === 'unsupported' ? undefined : role,
+    );
   }
 
-  private recordRecoveryRole(sessionId: string, tabId: string, role: ChatSessionRole | undefined): void {
+  private recordRecoveryRole(
+    sessionId: string,
+    tabId: string,
+    role: ChatSessionRole | undefined,
+  ): void {
     if (role) {
       (this.recoveryRoles ??= new Map()).set(sessionId, { tabId, role });
     } else {
@@ -512,8 +551,14 @@ export class ChatSessionService {
    * that is still coming never reaches this point: the caller reports
    * `sessionRolePending` for it.
    */
-  private roleEvidence(sessionId: SessionId, tabId: string, requested: ChatSessionRole) {
-    return { sessionRoleEnforced: this.appliedRole(sessionId, tabId) === requested };
+  private roleEvidence(
+    sessionId: SessionId,
+    tabId: string,
+    requested: ChatSessionRole,
+  ) {
+    return {
+      sessionRoleEnforced: this.appliedRole(sessionId, tabId) === requested,
+    };
   }
 
   private appliedRole(sessionId: string, tabId: string) {
@@ -537,7 +582,9 @@ export class ChatSessionService {
    * An `unsupported` record means the runtime never enforced the role, so
    * there is nothing to carry.
    */
-  private carriedRole(sessionId: string | undefined): ChatSessionRole | undefined {
+  private carriedRole(
+    sessionId: string | undefined,
+  ): ChatSessionRole | undefined {
     if (!sessionId) return undefined;
     const record = this.handoffLifecycle?.find(sessionId);
     const ids = [sessionId, record?.realSessionId, record?.tabId].filter(
@@ -555,16 +602,28 @@ export class ChatSessionService {
   private canRestartQuery(sessionId: SessionId): boolean {
     const record = this.handoffLifecycle?.find(sessionId);
     const hold = record?.activityHold;
-    if (!record?.query || record.ending || record.abortController.signal.aborted) return false;
+    if (
+      !record?.query ||
+      record.ending ||
+      record.abortController.signal.aborted
+    )
+      return false;
     // Match the SDK's root-quiet check even between turn and hook notifications.
-    const rootBusy = record.rootSessionState === undefined
-      ? record.nativeTurnActive
-      : record.rootSessionState !== 'idle';
-    if (hold && hold.readLiveWork?.({ includeWakeups: false })?.length !== 0) return false;
-    return !rootBusy && !record.turnInFlight && !record.messageQueue.length &&
-      !record.awaitingEcho && !record.promotingFollowUpId &&
+    const rootBusy =
+      record.rootSessionState === undefined
+        ? record.nativeTurnActive
+        : record.rootSessionState !== 'idle';
+    if (hold && hold.readLiveWork?.({ includeWakeups: false })?.length !== 0)
+      return false;
+    return (
+      !rootBusy &&
+      !record.turnInFlight &&
+      !record.messageQueue.length &&
+      !record.awaitingEcho &&
+      !record.promotingFollowUpId &&
       !(hold && 'isTurnOpen' in hold && hold.isTurnOpen === true) &&
-      this.handoffTurns?.get(sessionId)?.phase !== 'generating';
+      this.handoffTurns?.get(sessionId)?.phase !== 'generating'
+    );
   }
 
   /**
@@ -713,7 +772,8 @@ export class ChatSessionService {
     @inject(SDK_TOKENS.SDK_MODEL_SERVICE, { isOptional: true })
     private readonly childModelCatalog: SdkModelService | undefined = undefined,
     @inject(SessionChildRegistry, { isOptional: true })
-    private readonly sessionChildren: SessionChildRegistry | undefined = undefined,
+    private readonly sessionChildren:
+      SessionChildRegistry | undefined = undefined,
     @inject(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { isOptional: true })
     private readonly handoffLifecycle?: SessionLifecycleManager,
     @inject(SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY, { isOptional: true })
@@ -722,24 +782,33 @@ export class ChatSessionService {
     private readonly liveChatSessions?: LiveChatSessionResolver,
     @inject(UserLaneSubmissionRecorder, { isOptional: true })
     private readonly userLanePins?: UserLaneSubmissionRecorder,
+    @inject(CLI_AGENT_RUNTIME_TOKENS.PI_CHILD_CONSENT, { isOptional: true })
+    private readonly piChildConsent?: PiChildConsentLookup,
+    @inject(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER, { isOptional: true })
+    private readonly childProvider?: {
+      resolveLiveSessionId(tabId: string): string | undefined;
+      effectiveRoute(id: string): ChildLaunchRoute | undefined;
+    },
   ) {
     this.subscribeToMcpStatus();
     this.subscribeToSessionEnd();
-    this.sessionIdResolvedEvents?.register(({ tabId, realSessionId, previousSessionId }) => {
-      if (!tabId) return;
-      this.userLanePins?.bind(tabId, realSessionId);
-      for (const source of [tabId, previousSessionId]) {
-        if (!source || source === realSessionId) continue;
-        const role = this.appliedRoles.get(source);
-        if (role) {
-          this.appliedRoles.delete(source);
-          this.recoveryRoles?.delete(source);
-          this.recordQueryRole(realSessionId, tabId, role);
-          break;
+    this.sessionIdResolvedEvents?.register(
+      ({ tabId, realSessionId, previousSessionId }) => {
+        if (!tabId) return;
+        this.userLanePins?.bind(tabId, realSessionId);
+        for (const source of [tabId, previousSessionId]) {
+          if (!source || source === realSessionId) continue;
+          const role = this.appliedRoles.get(source);
+          if (role) {
+            this.appliedRoles.delete(source);
+            this.recoveryRoles?.delete(source);
+            this.recordQueryRole(realSessionId, tabId, role);
+            break;
+          }
         }
-      }
-      this.pendingLineage.delete(tabId);
-    });
+        this.pendingLineage.delete(tabId);
+      },
+    );
   }
 
   private canonicalRoot(root: string): string {
@@ -799,7 +868,13 @@ export class ChatSessionService {
     let sourceRoot: string;
     let ancestors: readonly string[];
     if (metadata) {
-      sourceRoot = metadata.workingDirectory || metadata.workspaceId;
+      sourceRoot =
+        metadata.providerSessionExecution?.providerSession?.profile === 'pi'
+          ? piWorkingDirectory(
+              metadata.workspaceId,
+              metadata.providerSessionThread,
+            )
+          : metadata.workingDirectory || metadata.workspaceId;
       if (!sourceRoot) {
         throw new RpcUserError(
           'Source session execution root is unavailable.',
@@ -817,9 +892,9 @@ export class ChatSessionService {
       ancestors =
         state.status === 'valid'
           ? state.roots
-          : metadata.workingDirectory &&
+          : sourceRoot &&
               metadata.workspaceId &&
-              this.canonicalRoot(metadata.workingDirectory) !==
+              this.canonicalRoot(sourceRoot) !==
                 this.canonicalRoot(metadata.workspaceId)
             ? [metadata.workspaceId]
             : [];
@@ -979,45 +1054,50 @@ export class ChatSessionService {
 
   /** Persist resume continuity whenever any SDK lifecycle path ends a session. */
   private subscribeToSessionEnd(): void {
-    this.sessionEndEvents.register(({ sessionId, workspaceRoot, cause, pendingContinuation }) => {
-      if (cause === 'tab-close' || cause === 'workspace-close') this.userLanePins?.clear(sessionId);
-      this.pendingLineage.delete(sessionId);
-      // Before ID resolution SessionControl emits the tab ID as sessionId.
-      const tabId = this.handoffLifecycle?.find(sessionId as SessionId)?.tabId ?? pendingContinuation?.tabId;
-      const role = this.appliedRole(sessionId, tabId ?? sessionId);
-      if (tabId) {
-        this.appliedRoles.delete(tabId);
-        if (role && role !== 'unsupported') {
-          this.recordRecoveryRole(sessionId, tabId, role);
+    this.sessionEndEvents.register(
+      ({ sessionId, workspaceRoot, cause, pendingContinuation }) => {
+        if (cause === 'tab-close' || cause === 'workspace-close')
+          this.userLanePins?.clear(sessionId);
+        this.pendingLineage.delete(sessionId);
+        // Before ID resolution SessionControl emits the tab ID as sessionId.
+        const tabId =
+          this.handoffLifecycle?.find(sessionId as SessionId)?.tabId ??
+          pendingContinuation?.tabId;
+        const role = this.appliedRole(sessionId, tabId ?? sessionId);
+        if (tabId) {
+          this.appliedRoles.delete(tabId);
+          if (role && role !== 'unsupported') {
+            this.recordRecoveryRole(sessionId, tabId, role);
+          }
         }
-      }
-      this.appliedRoles.delete(sessionId);
-      if (cause === 'stream-exit' && pendingContinuation) {
-        this.scheduleContinuationRecovery(
-          sessionId,
-          pendingContinuation.tabId,
-          pendingContinuation.text,
-          pendingContinuation.yieldedAt,
-          role === 'unsupported' ? undefined : role,
+        this.appliedRoles.delete(sessionId);
+        if (cause === 'stream-exit' && pendingContinuation) {
+          this.scheduleContinuationRecovery(
+            sessionId,
+            pendingContinuation.tabId,
+            pendingContinuation.text,
+            pendingContinuation.yieldedAt,
+            role === 'unsupported' ? undefined : role,
+          );
+        }
+        // `notifyAll` does not await subscribers, and shutdown flushes the
+        // metadata write queue right after it. So in the normal case (the
+        // registry already holds the session's durable state: a new session,
+        // or one chat:resume / chat:continue loaded) the write is queued
+        // synchronously, before this callback returns.
+        if (this.subagentRegistry.isResumeStateHydrated(sessionId)) {
+          return this.saveSessionEndResumeState(sessionId, workspaceRoot);
+        }
+        // Cold registry: `saveResumeState` REPLACES the durable list, so load it
+        // first. If it cannot be loaded, the stored list is left as it is rather
+        // than overwritten by a partial one.
+        return this.ensureResumeStateHydrated(sessionId).then((hydrated) =>
+          hydrated
+            ? this.saveSessionEndResumeState(sessionId, workspaceRoot)
+            : undefined,
         );
-      }
-      // `notifyAll` does not await subscribers, and shutdown flushes the
-      // metadata write queue right after it. So in the normal case (the
-      // registry already holds the session's durable state: a new session,
-      // or one chat:resume / chat:continue loaded) the write is queued
-      // synchronously, before this callback returns.
-      if (this.subagentRegistry.isResumeStateHydrated(sessionId)) {
-        return this.saveSessionEndResumeState(sessionId, workspaceRoot);
-      }
-      // Cold registry: `saveResumeState` REPLACES the durable list, so load it
-      // first. If it cannot be loaded, the stored list is left as it is rather
-      // than overwritten by a partial one.
-      return this.ensureResumeStateHydrated(sessionId).then((hydrated) =>
-        hydrated
-          ? this.saveSessionEndResumeState(sessionId, workspaceRoot)
-          : undefined,
-      );
-    });
+      },
+    );
   }
 
   /** Queue the session-end write of the durable resume state. */
@@ -1155,7 +1235,9 @@ export class ChatSessionService {
     if (error instanceof AuthRequiredError) {
       return {
         errorCode:
-          error.kind === 'provider-mismatch' ? 'PROVIDER_MISMATCH' : 'AUTH_REQUIRED',
+          error.kind === 'provider-mismatch'
+            ? 'PROVIDER_MISMATCH'
+            : 'AUTH_REQUIRED',
         ...(error.providerId ? { providerId: error.providerId } : {}),
       };
     }
@@ -1350,6 +1432,85 @@ export class ChatSessionService {
     }
   }
 
+  private async storedPreparationProvider(
+    sessionId: SessionId,
+    historyOnly = false,
+  ): Promise<string | undefined> {
+    if (!this.runtimeProfile) return undefined;
+    const metadata = await this.sessionMetadataStore.get(sessionId);
+    const native =
+      metadata?.codexExecution ?? metadata?.providerSessionExecution;
+    const restored =
+      native &&
+      resolveNativeSessionProvider({
+        identity: native,
+        credentialKind: metadata?.credentialKind,
+        originalSeed: metadata?.providerSessionSeed,
+        recordedBillingModes: metadata?.recordedBillingModes,
+      });
+    const seed = metadata?.providerSessionSeed;
+    const pi =
+      metadata?.providerId === 'ptah-pi' ||
+      native?.providerId === 'ptah-pi' ||
+      native?.providerSession?.profile === 'pi' ||
+      seed?.providerId === 'ptah-pi' ||
+      seed?.profile === 'pi';
+    if (pi) {
+      // A history read needs no live binding or Claude account.
+      if (historyOnly) return 'ptah-pi';
+      if (
+        !restored?.ok ||
+        restored.identity.providerId !== 'ptah-pi' ||
+        restored.identity.providerSession?.profile !== 'pi' ||
+        (metadata?.providerId && metadata.providerId !== 'ptah-pi') ||
+        (seed && (seed.providerId !== 'ptah-pi' || seed.profile !== 'pi'))
+      ) {
+        throw new Error(
+          'The stored Pi session binding needs repair before activation.',
+        );
+      }
+      return 'ptah-pi';
+    }
+    if (restored && !restored.ok) return undefined;
+    return restored?.identity.providerId ?? metadata?.providerId;
+  }
+
+  private assertPreparationProvider(
+    providerId: string | undefined,
+    execution: ResolvedChatExecution,
+    workspacePath: string,
+    stored: boolean,
+  ): void {
+    const profile =
+      execution.runtime === 'provider-session'
+        ? execution.seed.profile
+        : undefined;
+    // Only Pi skips launch steps, so only a change to or from Pi is unsafe.
+    if (providerId !== 'ptah-pi' && profile !== 'pi') return;
+
+    // A fresh admission can finish with a snapshot taken before a settings switch.
+    // Stored native sessions keep their original provider across such switches.
+    const workspaceProviderId =
+      !stored ||
+      (execution.runtime === 'claude-sdk' && !execution.providerProfile)
+        ? this.activeProvider?.resolveActiveAuthForPath(workspacePath)
+            .providerId
+        : undefined;
+    const admittedId =
+      execution.runtime === 'claude-sdk'
+        ? (execution.providerProfile?.providerId ?? workspaceProviderId)
+        : execution.seed.providerId;
+    const matches =
+      providerId &&
+      admittedId &&
+      (stored
+        ? sameStoredProvider(providerId, admittedId)
+        : providerId === admittedId && providerId === workspaceProviderId);
+    if (!matches || !hasConsistentPiSessionPair(providerId, profile)) {
+      throw new Error('The chat provider changed during launch preparation.');
+    }
+  }
+
   /**
    * `launch` is set only by the provider carry-over (`ChatCarryOverService`);
    * `chat:start` passes nothing and keeps its behaviour.
@@ -1449,15 +1610,24 @@ export class ChatSessionService {
         });
         return { success: true, settled: true };
       }
-      const accountSelection = await timing.measure('accountGate', () => this.gateAccount({
-        workspacePath,
-        accountSelection: params.accountSelection,
-      }));
-      let mcpServerRunning = this.sdkContext.isMcpServerRunning();
+      const preparationProviderId = this.runtimeProfile
+        ? this.activeProvider?.resolveActiveAuthForPath(workspacePath)
+            .providerId
+        : undefined;
+      const pi = preparationProviderId === 'ptah-pi';
+      const accountSelection = pi
+        ? undefined
+        : await timing.measure('accountGate', () =>
+            this.gateAccount({
+              workspacePath,
+              accountSelection: params.accountSelection,
+            }),
+          );
+      let mcpServerRunning = !pi && this.sdkContext.isMcpServerRunning();
 
       this.logger.info('[ptah.main] chat:start - session config', {
         mcpServerRunning,
-        mcpPort: this.codeExecutionMcp.getPort(),
+        mcpPort: pi ? null : this.codeExecutionMcp.getPort(),
       });
 
       if (mcpServerRunning) {
@@ -1466,7 +1636,8 @@ export class ChatSessionService {
         // session starts without Ptah's server. Subagents reach `ptah`
         // through the session's own spawn config; no `.mcp.json` is written.
         const registration = await timing.measure('mcpRegistration', () =>
-          this.codeExecutionMcp.ensureRegisteredForSubagents());
+          this.codeExecutionMcp.ensureRegisteredForSubagents(),
+        );
         if (!registration.registered) {
           mcpServerRunning = false;
           this.logger.warn(
@@ -1478,7 +1649,13 @@ export class ChatSessionService {
 
       const { runtime } = await this.launchSdkSession({
         logLabel: 'chat:start',
-        beforeDispatch: () => this.userLanePins?.noteChat(params, launch ? '' : prompt),
+        ...(!launch &&
+          prompt?.trimStart().startsWith('/') && {
+            userTypedSlash: true as const,
+          }),
+        preparationProviderId,
+        beforeDispatch: () =>
+          this.userLanePins?.noteChat(params, launch ? '' : prompt),
         ...(params.surfaceMode || params.mcpToolProfile === 'apps'
           ? {}
           : { mainChat: true }),
@@ -1492,10 +1669,12 @@ export class ChatSessionService {
         name,
         options,
         mcpServerRunning,
-        mcpServersOverride: params.mcpServersOverride,
+        mcpServersOverride: pi ? undefined : params.mcpServersOverride,
         surfaceMode: params.surfaceMode,
         ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
-        ...(params.questionCards ? { questionCards: params.questionCards } : {}),
+        ...(params.questionCards
+          ? { questionCards: params.questionCards }
+          : {}),
         mcpToolProfile: params.mcpToolProfile,
         ptahUiFence: params.ptahUiFence,
         accountSelection,
@@ -1521,16 +1700,21 @@ export class ChatSessionService {
 
       return {
         success: true,
-        ...(params.sessionRole ? { sessionRoleEnforced: runtime === 'claude-sdk' } : {}),
+        ...(params.sessionRole
+          ? { sessionRoleEnforced: runtime === 'claude-sdk' }
+          : {}),
       };
     } catch (error) {
       timingResult = 'error';
       localCommandPin?.undo();
       const neverAdmitted = !launched
-        ? ({ attachmentsNeverAdmitted: true as const })
+        ? { attachmentsNeverAdmitted: true as const }
         : {};
       if (launch)
-        return { ...this.carryOverStartFailure(error, params.tabId), ...neverAdmitted };
+        return {
+          ...this.carryOverStartFailure(error, params.tabId),
+          ...neverAdmitted,
+        };
       if (error instanceof RpcUserError)
         return {
           success: false,
@@ -1668,7 +1852,10 @@ export class ChatSessionService {
         );
       native = isNativeChildModelProfile(profile);
       profileProbe = Boolean(profile) && !native;
-      const acceptedModels = await childModelIds(this.childModelCatalog, profile);
+      const acceptedModels = await childModelIds(
+        this.childModelCatalog,
+        profile,
+      );
       if (acceptedModels.length === 0) {
         // Revision 2 S-C: the native login validates its own models, so an
         // empty catalog must not refuse every native child spawn.
@@ -1752,6 +1939,137 @@ export class ChatSessionService {
     return { accepted: true, resolvedModel: model };
   }
 
+  private prepareExecution(
+    config: AgentSessionStartConfig,
+    workspaceId: string,
+    model: string,
+    stored: boolean,
+  ) {
+    return this.runtimeProfile
+      ? this.runtimeProfile.prepare(config, undefined, stored)
+      : resolveClaudeExecution(
+          this.workspaceProviderProfileResolver,
+          workspaceId,
+          model,
+          stored,
+        );
+  }
+
+  private savedPiChildConsent(projectPath: string, sessionId?: string) {
+    const grant = this.piChildConsent?.(projectPath, sessionId);
+    if (
+      !grant?.connectionId?.trim() ||
+      !grant.sourceId?.trim() ||
+      !grant.model?.trim() ||
+      ![grant.keyRevision, grant.endpointRevision, grant.consentRevision].every(
+        (revision) => Number.isSafeInteger(revision) && revision > 0,
+      )
+    )
+      throw new Error(PI_CHILD_ERRORS.consentMissing);
+    return {
+      model: grant.model,
+      stamp: JSON.stringify([
+        grant.sourceId,
+        grant.connectionId,
+        grant.keyRevision,
+        grant.endpointRevision,
+        grant.consentRevision,
+        grant.model,
+      ]),
+    };
+  }
+
+  private childLaunchRoute(
+    execution: ResolvedChatExecution,
+    permission: PermissionLevel,
+    consent?: { model: string; stamp: string },
+  ): ChildLaunchRoute {
+    if (execution.runtime === 'provider-session') {
+      if (
+        execution.seed.profile !== 'pi' ||
+        execution.seed.providerId !== 'ptah-pi'
+      )
+        throw new Error('This child provider has no guarded dispatch.');
+      if (!consent || execution.seed.model !== consent.model)
+        throw new Error(PI_CHILD_ERRORS.consentMismatch);
+      return {
+        target: 'ptah-pi',
+        model: consent.model,
+        permission,
+        network: 'allow',
+        childConsent: consent.stamp,
+      };
+    }
+    const target =
+      execution.runtime === 'claude-sdk'
+        ? execution.providerProfile?.providerId
+        : execution.seed.providerId;
+    const model =
+      execution.runtime === 'claude-sdk'
+        ? (execution.providerProfile?.model ?? execution.model)
+        : execution.seed.model;
+    if (!target || !model || model === 'default')
+      throw new Error('Child provider or model unavailable.');
+    if (execution.runtime === 'claude-sdk')
+      return { target, model, permission, network: 'allow' };
+    const sandbox = codexSandboxModeSchema.parse(
+      this.workspaceProvider.getConfiguration(
+        'ptah',
+        'agentOrchestration.codexSandboxMode',
+        DEFAULT_CODEX_SANDBOX_MODE,
+      ),
+    );
+    return {
+      target,
+      model,
+      permission,
+      network:
+        permission !== 'plan' &&
+        (sandbox === 'danger-full-access' ||
+          sandbox === 'workspace-write-network')
+          ? 'allow'
+          : 'deny',
+    };
+  }
+
+  async prepareAgentChildSession(
+    input: Pick<
+      AgentChildSessionStartParams,
+      'workspaceRoot' | 'worktreePath' | 'permissionLevel' | 'model'
+    >,
+  ): Promise<ChildLaunchRoute> {
+    const workspaceId = this.canonicalRoot(input.workspaceRoot);
+    const projectPath = this.canonicalRoot(input.worktreePath);
+    const permissionLevel = this.childPermissionLevel(input.permissionLevel);
+    const provider =
+      this.activeProvider?.resolveActiveAuthForPath(workspaceId).providerId;
+    const consent =
+      provider === 'ptah-pi'
+        ? this.savedPiChildConsent(projectPath)
+        : undefined;
+    // An unpinned Pi child uses the model of its saved consent, not the generic chat model.
+    const model =
+      input.model ||
+      consent?.model ||
+      this.modelSettings.selectedModel.get() ||
+      'default';
+    const execution = await this.prepareExecution(
+      {
+        workspaceId,
+        projectPath,
+        model,
+        permissionLevel,
+        tabId: '',
+        prompt: '',
+      },
+      workspaceId,
+      model,
+      !input.model && !consent,
+    );
+    this.assertPreparationProvider(provider, execution, workspaceId, false);
+    return this.childLaunchRoute(execution, permissionLevel, consent);
+  }
+
   /**
    * Start a child chat session for a parent session's `ptah_session_start`
    * (TASK_2026_584). Called only by `ChildChatSessionHostAdapter`.
@@ -1770,8 +2088,10 @@ export class ChatSessionService {
    */
   async startAgentChildSession(
     params: AgentChildSessionStartParams,
+    checkBeforeDispatch?: ChildCheck,
   ): Promise<
-    (ChatStartResult & { readonly toolProfileApplied?: boolean }) | NonNullable<ReturnType<typeof mainSessionAccountFailure>>
+    | (ChatStartResult & { readonly toolProfileApplied?: boolean })
+    | NonNullable<ReturnType<typeof mainSessionAccountFailure>>
   > {
     const {
       tabId,
@@ -1790,13 +2110,20 @@ export class ChatSessionService {
         { logLabel: 'agent child session', cwdNoun: 'worktree path' },
       );
       if (refused) return refused;
-
-      const accountSelection = await this.gateAccount({
-        workspacePath: workspaceRoot,
-        sessionId: params.sourceSessionId,
-        inheritedSource: true,
-        accountSelection: params.accountSelection,
-      });
+      const preparationProviderId =
+        this.activeProvider?.resolveActiveAuthForPath(workspaceRoot).providerId;
+      const piConsent =
+        preparationProviderId === 'ptah-pi'
+          ? this.savedPiChildConsent(worktreePath)
+          : undefined;
+      const accountSelection = piConsent
+        ? undefined
+        : await this.gateAccount({
+            workspacePath: workspaceRoot,
+            sessionId: params.sourceSessionId,
+            inheritedSource: true,
+            accountSelection: params.accountSelection,
+          });
       const pluginConfigAncestorRoots = await this.captureLineage(
         params.sourceSessionId,
         workspaceRoot,
@@ -1814,6 +2141,9 @@ export class ChatSessionService {
 
       const { toolProfileApplied } = await this.launchSdkSession({
         logLabel: 'agent child session',
+        preparationProviderId,
+        piConsent,
+        checkBeforeDispatch,
         phase: params.phase,
         tabId,
         workspaceId: workspaceRoot,
@@ -1832,7 +2162,9 @@ export class ChatSessionService {
         accountSelection,
       });
 
-      return toolProfileApplied ? { success: true, toolProfileApplied } : { success: true };
+      return toolProfileApplied
+        ? { success: true, toolProfileApplied }
+        : { success: true };
     } catch (error) {
       const nativeFailure = this.nativeFailure(error);
       if (nativeFailure) return nativeFailure;
@@ -1904,6 +2236,15 @@ export class ChatSessionService {
         { logLabel: 'handoff session', cwdNoun: 'working directory' },
       );
       if (refused) return refused;
+      if (
+        this.activeProvider?.resolveActiveAuthForPath(workspaceRoot)
+          .providerId === 'ptah-pi'
+      ) {
+        return {
+          success: false,
+          error: 'Pi does not support handoff sessions.',
+        };
+      }
 
       const accountSelection = await this.gateAccount({
         workspacePath: workspaceRoot,
@@ -2037,96 +2378,108 @@ export class ChatSessionService {
     const files = options?.files ?? [];
     const images = options?.images ?? [];
 
-    const prepare = () => this.withinNamedAdmissionDeadline(
-      !!input.accountSelection,
-      input.admissionDeadline,
-      async () => {
-        const enhancedPromptsContent =
-          await this.sdkContext.resolveEnhancedPromptsContent(workspaceId);
-
-        this.logger.info(`[ptah.main] ${logLabel} - prompt config`, {
-          hasEnhancedPrompts: !!enhancedPromptsContent,
-        });
-
-        if (files.length > 0) {
-          // No `files` payload here: a remote turn's entries are the host's
-          // absolute upload paths, salted device directory included
-          // (`rewriteRemoteAttachments`), which must not land in a log file.
-          this.logger.debug(`RPC: ${logLabel} received files`, {
-            tabId,
-            fileCount: files.length,
-          });
-        }
-        const mcpServersOverride = await this.buildMcpServersOverride(
-          input.mcpServersOverride,
-        );
-        // Output-style activation, resolved fresh for THIS session (Req 5.6).
-        // Spreads to at most one field — `outputStyleName` for the flag tier or
-        // `outputStyleBody` for the user-tier-file-on-localhost fallback, never
-        // both (R3 / Req 5.3).
-        const outputStyle =
-          await this.outputStyleActivation.resolveSessionFields({
-            workspaceRoot: workspaceId,
-          });
-        // Read after the last await before prepare(), so the model and the
-        // provider profile see the same provider.
-        const modelIsStored = !options?.model;
-        const currentModel =
-          options?.model || this.modelSettings.selectedModel.get() || 'default';
-        const config: AgentSessionStartConfig = {
-          tabId,
-          workspaceId,
-          model: currentModel,
-          systemPrompt: options?.systemPrompt,
-          projectPath,
-          ...(input.pluginConfigAncestorRoots !== undefined
-            ? { pluginConfigAncestorRoots: input.pluginConfigAncestorRoots }
-            : {}),
-          name: input.name,
-          prompt: input.prompt,
-          files,
-          images, // inline pasted/dropped images
-          mcpServerRunning: input.mcpServerRunning,
-          enhancedPromptsContent,
-          thinking: options?.thinking,
-          effort: options?.effort,
-          workflowsDisabled: this.resolveWorkflowsDisabled(),
-          includePartialMessages: options?.includePartialMessages,
-          mcpServersOverride,
-          // Only agent-started sessions pass a level; `chat:start` keeps the
-          // global default.
-          ...(input.permissionLevel
-            ? { permissionLevel: input.permissionLevel }
-            : {}),
-          ...outputStyle,
-          ...(input.sessionRole ? { sessionRole: input.sessionRole } : {}),
-          ...(input.questionCards
-            ? { questionCards: input.questionCards }
-            : {}),
-          ...(input.mcpToolProfile
-            ? { mcpToolProfile: input.mcpToolProfile }
-            : {}),
-          ...(input.ptahUiFence !== undefined
-            ? { ptahUiFence: input.ptahUiFence }
-            : {}),
-        };
-        // Resolves the runtime, model and isolated per-workspace provider
-        // profile; a provider mismatch throws AuthRequiredError, which each
-        // caller result-shapes as AUTH_REQUIRED.
-        const execution = this.runtimeProfile
-          ? await this.runtimeProfile.prepare(config, undefined, modelIsStored)
-          : await resolveClaudeExecution(
-              this.workspaceProviderProfileResolver,
-              workspaceId,
-              currentModel,
-              modelIsStored,
+    const prepare = () =>
+      this.withinNamedAdmissionDeadline(
+        !!input.accountSelection,
+        input.admissionDeadline,
+        async () => {
+          const enhancedPromptsContent =
+            await this.sdkContext.resolveEnhancedPromptsContent(
+              input.preparationProviderId === 'ptah-pi'
+                ? projectPath
+                : workspaceId,
             );
-        if (input.expectedRuntime && input.expectedRuntime !== execution.runtime) {
-          throw new Error('The workspace runtime changed since the predecessor started');
-        }
-        return { config, execution };
-      },
-    );
+
+          this.logger.info(`[ptah.main] ${logLabel} - prompt config`, {
+            hasEnhancedPrompts: !!enhancedPromptsContent,
+          });
+
+          if (files.length > 0) {
+            // No `files` payload here: a remote turn's entries are the host's
+            // absolute upload paths, salted device directory included
+            // (`rewriteRemoteAttachments`), which must not land in a log file.
+            this.logger.debug(`RPC: ${logLabel} received files`, {
+              tabId,
+              fileCount: files.length,
+            });
+          }
+          const mcpServersOverride =
+            input.preparationProviderId === 'ptah-pi'
+              ? undefined
+              : await this.buildMcpServersOverride(input.mcpServersOverride);
+          // Output-style activation, resolved fresh for THIS session (Req 5.6).
+          // Spreads to at most one field — `outputStyleName` for the flag tier or
+          // `outputStyleBody` for the user-tier-file-on-localhost fallback, never
+          // both (R3 / Req 5.3).
+          const outputStyle =
+            await this.outputStyleActivation.resolveSessionFields({
+              workspaceRoot: workspaceId,
+            });
+          // Read after the last await before prepare(), so the model and the
+          // provider profile see the same provider.
+          const modelIsStored = !options?.model && !input.piConsent;
+          const currentModel =
+            options?.model ||
+            input.piConsent?.model ||
+            this.modelSettings.selectedModel.get() ||
+            'default';
+          const config: AgentSessionStartConfig = {
+            tabId,
+            workspaceId,
+            model: currentModel,
+            systemPrompt: options?.systemPrompt,
+            projectPath,
+            ...(input.pluginConfigAncestorRoots !== undefined
+              ? { pluginConfigAncestorRoots: input.pluginConfigAncestorRoots }
+              : {}),
+            name: input.name,
+            prompt: input.prompt,
+            files,
+            images, // inline pasted/dropped images
+            mcpServerRunning: input.mcpServerRunning,
+            enhancedPromptsContent,
+            thinking: options?.thinking,
+            effort: options?.effort,
+            workflowsDisabled: this.resolveWorkflowsDisabled(),
+            includePartialMessages: options?.includePartialMessages,
+            mcpServersOverride,
+            // Only agent-started sessions pass a level; `chat:start` keeps the
+            // global default.
+            ...(input.permissionLevel
+              ? { permissionLevel: input.permissionLevel }
+              : {}),
+            ...outputStyle,
+            ...(input.sessionRole ? { sessionRole: input.sessionRole } : {}),
+            ...(input.questionCards
+              ? { questionCards: input.questionCards }
+              : {}),
+            ...(input.mcpToolProfile
+              ? { mcpToolProfile: input.mcpToolProfile }
+              : {}),
+            ...(input.ptahUiFence !== undefined
+              ? { ptahUiFence: input.ptahUiFence }
+              : {}),
+          };
+          // Resolves the runtime, model and isolated per-workspace provider
+          // profile; a provider mismatch throws AuthRequiredError, which each
+          // caller result-shapes as AUTH_REQUIRED.
+          const execution = await this.prepareExecution(
+            config,
+            workspaceId,
+            currentModel,
+            modelIsStored,
+          );
+          if (
+            input.expectedRuntime &&
+            input.expectedRuntime !== execution.runtime
+          ) {
+            throw new Error(
+              'The workspace runtime changed since the predecessor started',
+            );
+          }
+          return { config, execution };
+        },
+      );
     const { config, execution } = input.admissionTiming
       ? await input.admissionTiming.measure('promptRuntime', prepare)
       : await prepare();
@@ -2138,23 +2491,105 @@ export class ChatSessionService {
         input.expectedProviderId,
       );
     }
+    this.assertPreparationProvider(
+      input.preparationProviderId,
+      execution,
+      workspaceId,
+      false,
+    );
     input.onCarryOverAdmitted?.();
     this.pendingLineage.set(tabId, {
       executionRoot: this.canonicalRoot(projectPath),
       roots: input.pluginConfigAncestorRoots ?? [],
     });
     try {
+      const check = input.checkBeforeDispatch;
+      const consent = input.piConsent;
+      const prepared =
+        (check || consent) && config.permissionLevel
+          ? this.childLaunchRoute(execution, config.permissionLevel, consent)
+          : undefined;
+      const checkPrepared = () => {
+        if (
+          !prepared ||
+          config.permissionLevel !== prepared.permission ||
+          realpathSync(projectPath) !== projectPath ||
+          config.projectPath !== projectPath ||
+          config.workspaceId !== workspaceId
+        )
+          throw new Error('Child workspace or permission changed.');
+        if (
+          this.activeProvider?.resolveActiveAuthForPath(workspaceId)
+            .providerId !== prepared.target
+        )
+          throw new Error('Child dispatch differs from the prepared route.');
+        if (
+          consent &&
+          this.savedPiChildConsent(projectPath).stamp !== consent.stamp
+        )
+          throw new Error('Pi child connection or saved consent changed.');
+        check?.(prepared);
+        return prepared;
+      };
+      const checkLivePi = () => {
+        const route = checkPrepared();
+        const id = this.childProvider?.resolveLiveSessionId(tabId);
+        const live = id && this.childProvider?.effectiveRoute(id);
+        if (
+          !live ||
+          live.target !== route.target ||
+          live.model !== route.model ||
+          live.permission !== route.permission ||
+          live.network !== route.network
+        )
+          throw new Error(
+            'Live Pi child route is missing or differs from the prepared route.',
+          );
+        if (
+          this.savedPiChildConsent(projectPath, id).stamp !== route.childConsent
+        )
+          throw new Error('Pi child connection or saved consent changed.');
+      };
+      // Claude and Codex additionally supply the final native payload at submission.
+      const checkNative = (payload?: {
+        model?: string;
+        cwd?: string;
+        target?: string;
+        permission?: string;
+        network?: boolean;
+      }) => {
+        const route = checkPrepared();
+        if (
+          payload &&
+          (payload.model !== route.model ||
+            payload.cwd !== projectPath ||
+            payload.permission !== route.permission ||
+            payload.target !== route.target ||
+            payload.network !== (route.network === 'allow'))
+        )
+          throw new Error('Child dispatch differs from the prepared route.');
+      };
+      const checkBeforeDispatch = consent ? checkLivePi : check && checkNative;
       const startConfig: AgentSessionStartConfig = {
         ...config,
+        ...(consent && { [PI_CHILD_SAVED_ONLY]: true }),
+        ...(checkBeforeDispatch && { checkBeforeDispatch }),
         ...(input.phase ? { phase: input.phase } : {}),
         ...(input.clientMessageId
           ? { clientMessageId: input.clientMessageId }
           : {}),
         ...(input.phase && execution.runtime !== 'claude-sdk'
-          ? { prompt: [config.prompt, input.phase.text,
-              ...(input.phase.skills ?? []).map(skill => skill.text
-                ? `Skill ${skill.name}:\n${skill.text}` : ''),
-            ].filter(Boolean).join('\n\n') }
+          ? {
+              prompt: [
+                config.prompt,
+                input.phase.text,
+                ...(input.phase.skills ?? []).map((skill) =>
+                  skill.text ? `Skill ${skill.name}:\n${skill.text}` : '',
+                ),
+              ]
+                .filter(Boolean)
+                .join('\n\n'),
+            }
           : {}),
         runtime: execution.runtime,
         ...(execution.runtime === 'claude-sdk'
@@ -2184,19 +2619,26 @@ export class ChatSessionService {
       // metadata write; a provider session starts with the plain config.
       const nativeStartConfig = {
         ...startConfig,
+        ...(execution.runtime === 'provider-session' &&
+          execution.seed.profile === 'pi' &&
+          input.userTypedSlash && { userTypedSlash: true as const }),
         pluginConfigAncestorRoots: undefined,
+      };
+      const startChecked = (launch: AgentSessionStartConfig) => {
+        if (checkBeforeDispatch) checkPrepared();
+        return this.sdkAdapter.startChatSession(launch);
       };
       const dispatch = () => {
         switch (execution.runtime) {
           case 'codex-app-server':
             return this.sessionMetadataStore.withCodexStartLineage(
               input.pluginConfigAncestorRoots ?? [],
-              () => this.sdkAdapter.startChatSession(nativeStartConfig),
+              () => startChecked(nativeStartConfig),
             );
           case 'provider-session':
-            return this.sdkAdapter.startChatSession(nativeStartConfig);
+            return startChecked(nativeStartConfig);
           case 'claude-sdk':
-            return this.sdkAdapter.startChatSession(startConfig);
+            return startChecked(startConfig);
         }
       };
       const startAdapter = async () => {
@@ -2209,7 +2651,12 @@ export class ChatSessionService {
         }
       };
       if (input.sessionRole) {
-        this.appliedRoles.set(tabId, execution.runtime === 'claude-sdk' ? input.sessionRole : 'unsupported');
+        this.appliedRoles.set(
+          tabId,
+          execution.runtime === 'claude-sdk'
+            ? input.sessionRole
+            : 'unsupported',
+        );
       }
       const stream = input.admissionTiming
         ? await input.admissionTiming.measure('sdkStart', startAdapter)
@@ -2235,7 +2682,10 @@ export class ChatSessionService {
         tabId,
         input.surfaceMode,
       );
-      return { toolProfileApplied: stream.toolProfileApplied, runtime: execution.runtime };
+      return {
+        toolProfileApplied: stream.toolProfileApplied,
+        runtime: execution.runtime,
+      };
     } catch (error) {
       this.appliedRoles.delete(tabId);
       this.pendingLineage.delete(tabId);
@@ -2267,15 +2717,23 @@ export class ChatSessionService {
       const role = this.appliedRole(sessionId, params.tabId);
       if (
         (params.sessionRole === undefined && role === 'command-center') ||
-        (params.sessionRole === 'command-center' && role === undefined &&
+        (params.sessionRole === 'command-center' &&
+          role === undefined &&
           this.hasLiveSessionStream(sessionId, params.tabId) &&
           this.handoffLifecycle?.find(sessionId)?.query)
       ) {
         return { ...result, sessionRolePending: true };
       }
-      if (!params.sessionRole || result.queueState === 'queued' ||
-          result.sessionRoleEnforced !== undefined) return result;
-      return { ...result, ...this.roleEvidence(sessionId, params.tabId, params.sessionRole) };
+      if (
+        !params.sessionRole ||
+        result.queueState === 'queued' ||
+        result.sessionRoleEnforced !== undefined
+      )
+        return result;
+      return {
+        ...result,
+        ...this.roleEvidence(sessionId, params.tabId, params.sessionRole),
+      };
     } finally {
       intent.end();
     }
@@ -2296,7 +2754,12 @@ export class ChatSessionService {
     clientMessageId: string,
   ): boolean {
     const sessionId = params.sessionId as SessionId;
-    if (this.handoffLifecycle?.hasLiveClientMessage(sessionId, clientMessageId) !== true)
+    if (
+      this.handoffLifecycle?.hasLiveClientMessage(
+        sessionId,
+        clientMessageId,
+      ) !== true
+    )
       return false;
     if (params.queueIntent !== 'next-turn') return true;
     // `acceptedRetry` already deduplicated queued, delivered and steered
@@ -2344,7 +2807,8 @@ export class ChatSessionService {
     const record = () => {
       if (!this.userLanePins || pin || params.origin === 'generated') return;
       try {
-        const tabId = this.handoffLifecycle?.find(params.sessionId)?.tabId ?? params.tabId;
+        const tabId =
+          this.handoffLifecycle?.find(params.sessionId)?.tabId ?? params.tabId;
         pin = this.userLanePins.noteChat({ ...params, tabId });
       } catch {
         this.userLanePins.clear(params.sessionId);
@@ -2457,10 +2921,14 @@ export class ChatSessionService {
       // the turn nor interrupts it.
       const requireIdle = !followUp && params.admission === 'require-idle';
       driveAttempt = await this.driverLock.beginDrive(sessionId, tabId);
-      await this.gateAccount({
-        sessionId,
-        accountSelection: params.accountSelection,
-      });
+      const preparationProviderId =
+        await this.storedPreparationProvider(sessionId);
+      const pi = preparationProviderId === 'ptah-pi';
+      if (!pi)
+        await this.gateAccount({
+          sessionId,
+          accountSelection: params.accountSelection,
+        });
       // The session's own folder, never `params.workspacePath` or the active
       // root: with several projects open those name another repo (PTAH-37).
       const workspacePath =
@@ -2469,7 +2937,7 @@ export class ChatSessionService {
       // re-derives `mcpServerRunning` from `isMcpServerRunning()`, which only
       // says the HTTP server is up, not whether it is being torn down.
       let mcpRegisteredForSubagents = true;
-      if (this.sdkContext.isMcpServerRunning()) {
+      if (!pi && this.sdkContext.isMcpServerRunning()) {
         const registration =
           await this.codeExecutionMcp.ensureRegisteredForSubagents();
         mcpRegisteredForSubagents = registration.registered;
@@ -2505,7 +2973,9 @@ export class ChatSessionService {
       // Every non-passthrough action of `routeFollowUpSlashCommand` is terminal,
       // so nothing downstream of it needs a live session either.
       const isSlashCommand = SlashCommandInterceptor.isSlashCommand(prompt);
-      const readHandoffBlocker = /^\/session-handoff(?:\s|$)/.test(prompt.trim())
+      const readHandoffBlocker = /^\/session-handoff(?:\s|$)/.test(
+        prompt.trim(),
+      )
         ? () => this.readHandoffSlashBlocker(sessionId, tabId)
         : undefined;
 
@@ -2541,9 +3011,15 @@ export class ChatSessionService {
               sessionId,
               tabId,
               prompt,
-              { ...params, admissionDeadline },
+              { ...params, admissionDeadline, preparationProviderId },
               mcpRegisteredForSubagents,
-              { deliversFollowUp: true, beforeNativeDispatch: record, onNativeAccepted: () => { sent = true; } },
+              {
+                deliversFollowUp: true,
+                beforeNativeDispatch: record,
+                onNativeAccepted: () => {
+                  sent = true;
+                },
+              },
             ),
         );
         if ('error' in resumeOutcome) {
@@ -2578,7 +3054,9 @@ export class ChatSessionService {
           ...(handoffBlocker.busy && { errorCode: 'HANDOFF_WORK_RUNNING' }),
           // A native resume above may have already delivered this call's
           // files/images (`promptDelivered`); only flag the ones that did not.
-          ...(!promptDelivered ? { attachmentsNeverAdmitted: true as const } : {}),
+          ...(!promptDelivered
+            ? { attachmentsNeverAdmitted: true as const }
+            : {}),
         };
       }
       if (isSlashCommand) record();
@@ -2592,13 +3070,19 @@ export class ChatSessionService {
             ? {
                 ...params,
                 pluginConfigAncestorRoots: slashLineage.roots,
-                ...(readHandoffBlocker ? {
-                  readHandoffBlocker: () => {
-                    const blocker = readHandoffBlocker();
-                    if (blocker?.busy) throw new RpcUserError(blocker.text, 'HANDOFF_WORK_RUNNING');
-                    return blocker?.text;
-                  },
-                } : {}),
+                ...(readHandoffBlocker
+                  ? {
+                      readHandoffBlocker: () => {
+                        const blocker = readHandoffBlocker();
+                        if (blocker?.busy)
+                          throw new RpcUserError(
+                            blocker.text,
+                            'HANDOFF_WORK_RUNNING',
+                          );
+                        return blocker?.text;
+                      },
+                    }
+                  : {}),
               }
             : params,
         );
@@ -2608,12 +3092,17 @@ export class ChatSessionService {
         if (slashResult.success && slashLineage?.legacy) {
           await this.upgradeLegacyLineage(sessionId, slashLineage.roots);
         }
-        const startedQuery = slashResult.success && slashResult.startedQuery === true;
+        const startedQuery =
+          slashResult.success && slashResult.startedQuery === true;
         if (startedQuery) {
           this.recordQueryRole(
             sessionId,
             tabId,
-            params.sessionRole ? (slashResult.sessionRoleEnforced ? params.sessionRole : 'unsupported') : undefined,
+            params.sessionRole
+              ? slashResult.sessionRoleEnforced
+                ? params.sessionRole
+                : 'unsupported'
+              : undefined,
           );
         }
         return { ...slashResult, startedQuery };
@@ -2725,7 +3214,7 @@ export class ChatSessionService {
         // them here. A resumed session already started with them.
         if (!justResumed && !followUp) {
           await applyLiveTurnSettings(this.sdkAdapter, this.logger, sessionId, {
-            model: params.model,
+            model: pi ? piRequestedModel(params.model) : params.model,
             effort: params.effort,
           });
         }
@@ -2734,6 +3223,7 @@ export class ChatSessionService {
           sessionId,
           enhancedPrompt,
           {
+            ...(this.sdkAdapter.activateSessionTab ? { tabId } : {}),
             files,
             images,
             clientMessageId: params.clientMessageId,
@@ -2803,7 +3293,7 @@ export class ChatSessionService {
       // True once this call's files/images actually reached the CLI, by a
       // native resume (`promptDelivered`) or the explicit send (`sent`).
       const neverAdmitted = !(promptDelivered || sent)
-        ? ({ attachmentsNeverAdmitted: true as const })
+        ? { attachmentsNeverAdmitted: true as const }
         : {};
       if (
         error instanceof SessionAdmissionRefusedError &&
@@ -2864,7 +3354,9 @@ export class ChatSessionService {
         );
         return {
           success: false,
-          ...(error.errorCode === 'HANDOFF_WORK_RUNNING' && { sessionId: params.sessionId }),
+          ...(error.errorCode === 'HANDOFF_WORK_RUNNING' && {
+            sessionId: params.sessionId,
+          }),
           error: error.message,
           errorCode: error.errorCode,
           ...neverAdmitted,
@@ -2932,21 +3424,35 @@ export class ChatSessionService {
     let driveAttempt: string | undefined;
     try {
       const { sessionId } = params;
-      if (!params.ptahCliId) {
-        await timing.measure('accountGate', () => this.gateAccount({
-          sessionId,
-          accountSelection: params.accountSelection,
-        }));
+      const preparationProviderId = params.ptahCliId
+        ? undefined
+        : await this.storedPreparationProvider(
+            sessionId,
+            !(params.activate && params.tabId),
+          );
+      if (!params.ptahCliId && preparationProviderId !== 'ptah-pi') {
+        await timing.measure('accountGate', () =>
+          this.gateAccount({
+            sessionId,
+            accountSelection: params.accountSelection,
+          }),
+        );
       }
       const metadata = await timing.measure('metadataLoad', () =>
-        this.sessionMetadataStore.get(sessionId));
-      const savedFolder = metadata?.workingDirectory;
+        this.sessionMetadataStore.get(sessionId),
+      );
+      const savedFolder =
+        metadata?.providerSessionExecution?.providerSession?.profile === 'pi'
+          ? await this.historyRead.resolveSessionFolder(sessionId)
+          : metadata?.workingDirectory;
       const fileSystemProvider = this.fileSystemProvider;
       if (savedFolder && fileSystemProvider) {
         let present = false;
         let unreadable = false;
         try {
-          await timing.measure('folderCheck', () => fileSystemProvider.stat(savedFolder));
+          await timing.measure('folderCheck', () =>
+            fileSystemProvider.stat(savedFolder),
+          );
           present = true;
         } catch (error: unknown) {
           // degradation-audit: reported - logged here; an unreadable folder is
@@ -2984,18 +3490,24 @@ export class ChatSessionService {
       const historyPromise = timing.measure('jsonlRead', () =>
         this.historyRead.readForResume(sessionId, {
           includeBlockOwners: params.historyBlockOwners === true,
-        }));
-      const cliPromise = timing.measure('cliRestore', () =>
-        this.sessionMetadataStore.getCliSessionsForRestore(sessionId)
-      ).catch((error: unknown) => {
-        // degradation-audit: reported - CLI cards are optional; history remains usable.
-        this.logger.debug('[RPC] Could not query CLI sessions', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      const cliPromise = timing
+        .measure('cliRestore', () =>
+          this.sessionMetadataStore.getCliSessionsForRestore(sessionId),
+        )
+        .catch((error: unknown) => {
+          // degradation-audit: reported - CLI cards are optional; history remains usable.
+          this.logger.debug('[RPC] Could not query CLI sessions', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return [];
         });
-        return [];
-      });
-      const [result, restoredCliSessions] = await Promise.all([historyPromise, cliPromise]);
+      const [result, restoredCliSessions] = await Promise.all([
+        historyPromise,
+        cliPromise,
+      ]);
       const resolvedWorkspacePath = result.resolvedWorkspacePath;
       this.logger.info('RPC: chat:resume called', {
         sessionId,
@@ -3075,9 +3587,11 @@ export class ChatSessionService {
           const manager = this.agentProcessManager;
           if (manager) {
             // A recovered checkpoint must be stored before the webview pages it.
-            await timing.measure('recoveredOutput', () => manager.awaitRecoveredOutput(
-              restored.map((ref) => String(ref.agentId)),
-            ));
+            await timing.measure('recoveredOutput', () =>
+              manager.awaitRecoveredOutput(
+                restored.map((ref) => String(ref.agentId)),
+              ),
+            );
             cliSessions = withRestoredOutputLoss(restored, (id) =>
               manager.findAgentInfo(id),
             );
@@ -3103,8 +3617,16 @@ export class ChatSessionService {
       // and the user opened it again). This tab now queues its follow-ups.
       // This tab shows the session now, so it may queue follow-ups for it.
       if (params.tabId) {
-        this.streamBroadcaster.invalidateStreamEndsForTab?.(params.tabId, sessionId);
-        this.userLanePins?.bind(params.tabId, sessionId, metadata?.providerSessionThread?.nativeSessionId, true);
+        this.streamBroadcaster.invalidateStreamEndsForTab?.(
+          params.tabId,
+          sessionId,
+        );
+        this.userLanePins?.bind(
+          params.tabId,
+          sessionId,
+          metadata?.providerSessionThread?.nativeSessionId,
+          true,
+        );
         this.followUpQueue?.noteTabSession(sessionId, params.tabId);
       }
       if (params.adoptFollowUps === true && params.tabId) {
@@ -3135,24 +3657,26 @@ export class ChatSessionService {
         if (!driveAttempt) {
           activated = false;
         } else if (!this.hasLiveSessionStream(sessionId, params.tabId)) {
-          const activateResult = await timing.measure('sdkActivation', () => this.withUserActivation(intent, sessionId, params.tabId, () => this.autoResumeIfInactive(
-            sessionId,
-            params.tabId,
-            '',
-            {
-              sessionId,
-              tabId: params.tabId,
-              workspacePath: resolvedWorkspacePath,
-              systemPrompt: params.systemPrompt,
-              ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
-              ...(params.questionCards
-                ? { questionCards: params.questionCards }
-                : {}),
-              ptahUiFence: params.ptahUiFence,
-              accountSelection: params.accountSelection,
-              admissionDeadline,
-            },
-          )));
+          const activateResult = await timing.measure('sdkActivation', () =>
+            this.withUserActivation(intent, sessionId, params.tabId, () =>
+              this.autoResumeIfInactive(sessionId, params.tabId, '', {
+                sessionId,
+                tabId: params.tabId,
+                workspacePath: resolvedWorkspacePath,
+                preparationProviderId,
+                systemPrompt: params.systemPrompt,
+                ...(params.sessionRole
+                  ? { sessionRole: params.sessionRole }
+                  : {}),
+                ...(params.questionCards
+                  ? { questionCards: params.questionCards }
+                  : {}),
+                ptahUiFence: params.ptahUiFence,
+                accountSelection: params.accountSelection,
+                admissionDeadline,
+              }),
+            ),
+          );
           if ('justResumed' in activateResult) {
             activated =
               activateResult.justResumed ||
@@ -3180,6 +3704,8 @@ export class ChatSessionService {
         } else {
           activated = true;
         }
+        if (activated)
+          this.sdkAdapter.activateSessionTab?.(sessionId, params.tabId);
       }
 
       // Read after every await above, so a dismiss (or an injection by a
@@ -3272,7 +3798,8 @@ export class ChatSessionService {
         cause,
       });
       this.recordSessionStop(sessionId);
-      if (cause === 'tab-close' || cause === 'workspace-close') this.userLanePins?.clear(sessionId);
+      if (cause === 'tab-close' || cause === 'workspace-close')
+        this.userLanePins?.clear(sessionId);
       const customAbortResult = await this.ptahCli.handleAbort(params);
       if (customAbortResult.error !== '__NOT_PTAH_CLI__') {
         return customAbortResult;
@@ -3347,13 +3874,19 @@ export class ChatSessionService {
    * binding and marks its own stream-end record stopped, so a later
    * parent-delivery resume cannot target the closed tab.
    */
-  async noteTabClosed(params: ChatTabClosedParams): Promise<ChatTabClosedResult> {
+  async noteTabClosed(
+    params: ChatTabClosedParams,
+  ): Promise<ChatTabClosedResult> {
     try {
       this.userLanePins?.clear(params.tabId);
       this.appliedRoles.delete(params.tabId);
       for (const [id, entry] of this.recoveryRoles ?? []) {
         if (entry.tabId !== params.tabId && id !== params.tabId) continue;
-        if (id !== params.tabId && this.sdkAdapter.isSessionActive(id as SessionId)) continue;
+        if (
+          id !== params.tabId &&
+          this.sdkAdapter.isSessionActive(id as SessionId)
+        )
+          continue;
         this.recoveryRoles?.delete(id);
         this.appliedRoles.delete(id);
       }
@@ -3461,7 +3994,15 @@ export class ChatSessionService {
     sessionRole?: ChatSessionRole,
   ): Promise<SessionActivation> {
     return this.withActivationGate([sessionId, tabId], 'user', () =>
-      this.activateSession(sessionId, tabId, workspacePath, systemPrompt, undefined, false, sessionRole),
+      this.activateSession(
+        sessionId,
+        tabId,
+        workspacePath,
+        systemPrompt,
+        undefined,
+        false,
+        sessionRole,
+      ),
     );
   }
 
@@ -3480,8 +4021,18 @@ export class ChatSessionService {
     claudeOnly = false,
     sessionRole?: ChatSessionRole,
   ): Promise<SessionActivation> {
+    let preparationProviderId: string | undefined;
     try {
-      await this.gateAccount({ sessionId });
+      preparationProviderId = await this.storedPreparationProvider(sessionId);
+    } catch (error) {
+      return {
+        resumed: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+    try {
+      if (preparationProviderId !== 'ptah-pi')
+        await this.gateAccount({ sessionId });
     } catch (error: unknown) {
       const refusal = mainSessionAccountFailure(error);
       if (!refusal) throw error;
@@ -3506,9 +4057,19 @@ export class ChatSessionService {
         sessionId,
         tabId,
         '',
-        { sessionId, tabId, workspacePath, systemPrompt, sessionRole },
+        {
+          sessionId,
+          tabId,
+          workspacePath,
+          systemPrompt,
+          sessionRole,
+          preparationProviderId,
+        },
         true,
-        { deliversFollowUp: false, ...(claudeOnly ? { parentDeliveryCancelled: cancelled } : {}) },
+        {
+          deliversFollowUp: false,
+          ...(claudeOnly ? { parentDeliveryCancelled: cancelled } : {}),
+        },
       );
 
       if ('error' in outcome) {
@@ -3540,7 +4101,9 @@ export class ChatSessionService {
     parentSessionId: string,
     deliveryId: string,
   ): Promise<ParentActivationResult> {
-    const result = await this.activateOfflineParent(parentSessionId as SessionId);
+    const result = await this.activateOfflineParent(
+      parentSessionId as SessionId,
+    );
     this.logger.info('[RPC] Parent delivery activation', {
       parentSessionId,
       deliveryId,
@@ -3550,92 +4113,136 @@ export class ChatSessionService {
     return result;
   }
 
-  private async activateOfflineParent(sessionId: SessionId): Promise<ParentActivationResult> {
+  private async activateOfflineParent(
+    sessionId: SessionId,
+  ): Promise<ParentActivationResult> {
     const end = this.streamBroadcaster.getStreamEnd(sessionId);
     const keys = end ? [sessionId, end.tabId] : [sessionId];
-    const stopped = () => end?.clean === true && (
-      end.stopped || keys.some((id) => this.followUpQueue?.stoppedSince(id, end.endedAt))
-    );
+    const stopped = () =>
+      end?.clean === true &&
+      (end.stopped ||
+        keys.some((id) => this.followUpQueue?.stoppedSince(id, end.endedAt)));
     try {
       if (stopped()) return { activated: false, reason: 'stopped' };
       if (this.sessionRuntimeRouter?.acceptsFollowUpWithoutStream(sessionId)) {
         return { activated: false, reason: 'unsupported-runtime' };
       }
-      if (!end && this.hasLiveSessionStream(sessionId, sessionId)) return { activated: true };
+      if (!end && this.hasLiveSessionStream(sessionId, sessionId))
+        return { activated: true };
       if (!end?.clean) return { activated: false, reason: 'no-clean-end' };
 
       const result = await this.withRecoveryWatch(keys, (watch) =>
-        this.withActivationGate(keys, 'recovery', async (): Promise<ParentActivationResult> => {
-          const preflight = (): ParentActivationResult | undefined => {
-            if (stopped()) return { activated: false, reason: 'stopped' };
-            if (this.hasLiveSessionStream(sessionId, end.tabId)) return { activated: true };
-            if (watch.userArrived || this.hasUserIntent(keys)) {
-              return { activated: false, reason: 'user-active' };
+        this.withActivationGate(
+          keys,
+          'recovery',
+          async (): Promise<ParentActivationResult> => {
+            const preflight = (): ParentActivationResult | undefined => {
+              if (stopped()) return { activated: false, reason: 'stopped' };
+              if (this.hasLiveSessionStream(sessionId, end.tabId))
+                return { activated: true };
+              if (watch.userArrived || this.hasUserIntent(keys)) {
+                return { activated: false, reason: 'user-active' };
+              }
+              if (
+                end.tabRebound ||
+                this.streamBroadcaster.getStreamEnd(sessionId) !== end ||
+                !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)
+              ) {
+                return { activated: false, reason: 'not-owned' };
+              }
+              return undefined;
+            };
+            const beforeRead = preflight();
+            if (beforeRead) return beforeRead;
+            const metadata = await this.sessionMetadataStore.get(sessionId);
+            const afterMetadata = preflight();
+            if (afterMetadata) return afterMetadata;
+            if (
+              metadata?.codexExecution?.runtime === 'codex-app-server' ||
+              metadata?.providerSessionExecution?.runtime === 'provider-session'
+            ) {
+              return { activated: false, reason: 'unsupported-runtime' };
             }
-            if (end.tabRebound || this.streamBroadcaster.getStreamEnd(sessionId) !== end ||
-                !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)) {
-              return { activated: false, reason: 'not-owned' };
+            const folder =
+              await this.historyRead.resolveSessionFolder(sessionId);
+            const afterFolder = preflight();
+            if (afterFolder) return afterFolder;
+            if (!folder)
+              return {
+                activated: false,
+                reason: 'resume-failed',
+                detail: 'Session folder is missing',
+              };
+            const activation = await this.activateSession(
+              sessionId,
+              end.tabId,
+              folder,
+              undefined,
+              () => preflight() !== undefined,
+              true,
+              this.recoveryRoles?.get(sessionId)?.role,
+            );
+            // Older sessions can have transcript history without metadata.
+            const deleted =
+              !stopped() &&
+              metadata != null &&
+              !(await this.sessionMetadataStore.get(sessionId));
+            if (stopped() || deleted) {
+              if ('resumed' in activation && activation.resumed)
+                await this.endRecoveredSession(sessionId);
+              return { activated: false, reason: 'stopped' };
             }
-            return undefined;
-          };
-          const beforeRead = preflight();
-          if (beforeRead) return beforeRead;
-          const metadata = await this.sessionMetadataStore.get(sessionId);
-          const afterMetadata = preflight();
-          if (afterMetadata) return afterMetadata;
-          if (metadata?.codexExecution?.runtime === 'codex-app-server' ||
-              metadata?.providerSessionExecution?.runtime === 'provider-session') {
-            return { activated: false, reason: 'unsupported-runtime' };
-          }
-          const folder = await this.historyRead.resolveSessionFolder(sessionId);
-          const afterFolder = preflight();
-          if (afterFolder) return afterFolder;
-          if (!folder) return { activated: false, reason: 'resume-failed', detail: 'Session folder is missing' };
-          const activation = await this.activateSession(
-            sessionId, end.tabId, folder, undefined, () => preflight() !== undefined, true,
-            this.recoveryRoles?.get(sessionId)?.role,
-          );
-          // Older sessions can have transcript history without metadata.
-          const deleted = !stopped() && metadata != null && !(await this.sessionMetadataStore.get(sessionId));
-          if (stopped() || deleted) {
-            if ('resumed' in activation && activation.resumed) await this.endRecoveredSession(sessionId);
-            return { activated: false, reason: 'stopped' };
-          }
-          if ('resumed' in activation && activation.resumed) {
-            // The durable signal first: a competing session's `chat:resume`
-            // already finished and rebound the tab away from this one. Report
-            // the nonretryable reason the delivery drainer expects for a lost
-            // tab.
-            if (end.tabRebound || !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)) {
-              await this.endRecoveredSession(sessionId);
-              return { activated: false, reason: 'not-owned' };
+            if ('resumed' in activation && activation.resumed) {
+              // The durable signal first: a competing session's `chat:resume`
+              // already finished and rebound the tab away from this one. Report
+              // the nonretryable reason the delivery drainer expects for a lost
+              // tab.
+              if (
+                end.tabRebound ||
+                !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)
+              ) {
+                await this.endRecoveredSession(sessionId);
+                return { activated: false, reason: 'not-owned' };
+              }
+              // A concurrent chat:resume/continue of a *different* session on
+              // this tab registers its intent (`beginUserIntent`) synchronously,
+              // before its own history read, but this SDK resume can still
+              // finish first — the tab binding above only updates once that
+              // other call's (possibly slow) history read completes. Report the
+              // retryable reason: that other call may yet fail and leave this
+              // tab free again. Scoped to a different session: `watch.userArrived`
+              // / `hasUserIntent` also trip on this same session's own open
+              // (e.g. history-only) call, which must not tear down the stream it
+              // just (successfully) brought back (#1580).
+              if (this.hasOtherSessionIntent(end.tabId, sessionId)) {
+                await this.endRecoveredSession(sessionId);
+                return { activated: false, reason: 'user-active' };
+              }
             }
-            // A concurrent chat:resume/continue of a *different* session on
-            // this tab registers its intent (`beginUserIntent`) synchronously,
-            // before its own history read, but this SDK resume can still
-            // finish first — the tab binding above only updates once that
-            // other call's (possibly slow) history read completes. Report the
-            // retryable reason: that other call may yet fail and leave this
-            // tab free again. Scoped to a different session: `watch.userArrived`
-            // / `hasUserIntent` also trip on this same session's own open
-            // (e.g. history-only) call, which must not tear down the stream it
-            // just (successfully) brought back (#1580).
-            if (this.hasOtherSessionIntent(end.tabId, sessionId)) {
-              await this.endRecoveredSession(sessionId);
-              return { activated: false, reason: 'user-active' };
-            }
-          }
-          if ('alreadyActive' in activation || activation.resumed) return { activated: true };
-          return preflight() ?? (activation.error === PARENT_RUNTIME_MISMATCH
-            ? { activated: false, reason: 'unsupported-runtime' }
-            : { activated: false, reason: 'resume-failed', detail: activation.error });
-        }),
+            if ('alreadyActive' in activation || activation.resumed)
+              return { activated: true };
+            return (
+              preflight() ??
+              (activation.error === PARENT_RUNTIME_MISMATCH
+                ? { activated: false, reason: 'unsupported-runtime' }
+                : {
+                    activated: false,
+                    reason: 'resume-failed',
+                    detail: activation.error,
+                  })
+            );
+          },
+        ),
       );
       return stopped() ? { activated: false, reason: 'stopped' } : result;
     } catch (error: unknown) {
       return stopped()
         ? { activated: false, reason: 'stopped' }
-        : { activated: false, reason: 'resume-failed', detail: error instanceof Error ? error.message : String(error) };
+        : {
+            activated: false,
+            reason: 'resume-failed',
+            detail: error instanceof Error ? error.message : String(error),
+          };
     }
   }
 
@@ -3707,7 +4314,10 @@ export class ChatSessionService {
       return await this.recoverCancelledContinuationRun(input, run);
     } finally {
       runs.delete(run);
-      if (runs.size === 0 && this.continuationRecoveryTabs.get(input.tabId) === runs) {
+      if (
+        runs.size === 0 &&
+        this.continuationRecoveryTabs.get(input.tabId) === runs
+      ) {
         this.continuationRecoveryTabs.delete(input.tabId);
       }
     }
@@ -3732,7 +4342,8 @@ export class ChatSessionService {
       [input.sessionId, input.tabId].some(
         (id) => this.followUpQueue?.stoppedSince(id, input.endedAt) === true,
       ) ||
-      this.followUpQueue?.isTabBoundToSession(input.sessionId, input.tabId) === false;
+      this.followUpQueue?.isTabBoundToSession(input.sessionId, input.tabId) ===
+        false;
     if (stoppedSinceEnd()) return { recovered: false, reason: 'stopped' };
     const keys = [...new Set([input.sessionId, input.tabId])];
     if (this.hasUserIntent(keys)) {
@@ -3741,10 +4352,12 @@ export class ChatSessionService {
     const now = Date.now();
     const cutoff = now - CONTINUATION_RECOVERY_WINDOW_MS;
     for (const [id, times] of this.continuationRecoveries) {
-      if (!times.some((at) => at > cutoff)) this.continuationRecoveries.delete(id);
+      if (!times.some((at) => at > cutoff))
+        this.continuationRecoveries.delete(id);
     }
-    const recent = (this.continuationRecoveries.get(input.sessionId) ?? [])
-      .filter((at) => at > cutoff);
+    const recent = (
+      this.continuationRecoveries.get(input.sessionId) ?? []
+    ).filter((at) => at > cutoff);
     if (recent.length >= CONTINUATION_RECOVERY_LIMIT) {
       return { recovered: false, reason: 'limit' };
     }
@@ -3765,8 +4378,10 @@ export class ChatSessionService {
     // Resume and send failures keep it, so a failing resume cannot repeat.
     // An admission refusal (busy or session-ended) is reported as
     // `already-active` WITH a detail; it is a send failure and keeps it.
-    const vetoed = !result.recovered && (result.reason === 'stopped' ||
-      (result.reason === 'already-active' && result.detail === undefined));
+    const vetoed =
+      !result.recovered &&
+      (result.reason === 'stopped' ||
+        (result.reason === 'already-active' && result.detail === undefined));
     if (vetoed) {
       // A concurrent call may have replaced the array: edit the current one.
       const current = this.continuationRecoveries.get(input.sessionId);
@@ -3791,13 +4406,22 @@ export class ChatSessionService {
     // exit was reported, owns the session: no redelivery.
     const endedAt = yieldedAt;
     setTimeout(() => {
-      this.recoverCancelledContinuation({ sessionId, tabId, prompt, endedAt, ...(sessionRole ? { sessionRole } : {}) }).then(
+      this.recoverCancelledContinuation({
+        sessionId,
+        tabId,
+        prompt,
+        endedAt,
+        ...(sessionRole ? { sessionRole } : {}),
+      }).then(
         (result) => {
-          this.logger.info('[RPC] Automatic continuation recovery after stream exit', {
-            sessionId,
-            tabId,
-            ...result,
-          });
+          this.logger.info(
+            '[RPC] Automatic continuation recovery after stream exit',
+            {
+              sessionId,
+              tabId,
+              ...result,
+            },
+          );
         },
         (error: unknown) => {
           // The session stays ended, as it did before this recovery existed;
@@ -3852,7 +4476,8 @@ export class ChatSessionService {
     if (userOwned()) return { recovered: false, reason: 'already-active' };
     let resumed: SessionActivation;
     try {
-      const workspacePath = await this.historyRead.resolveSessionFolder(sessionId);
+      const workspacePath =
+        await this.historyRead.resolveSessionFolder(sessionId);
       if (stoppedSinceEnd()) return { recovered: false, reason: 'stopped' };
       if (userOwned()) return { recovered: false, reason: 'already-active' };
       resumed = await this.activateSession(
@@ -3886,7 +4511,8 @@ export class ChatSessionService {
         : { recovered: false, reason: 'resume-failed', detail: resumed.error };
     }
     // The user's own activation waits on the gate; the session is theirs now.
-    if (watch.userArrived) return { recovered: false, reason: 'already-active' };
+    if (watch.userArrived)
+      return { recovered: false, reason: 'already-active' };
     try {
       await this.sdkAdapter.sendMessageToSession(sessionId, input.prompt, {
         origin: { kind: 'peer', from: 'ptah', name: input.senderName },
@@ -3935,9 +4561,7 @@ export class ChatSessionService {
    * the call is for — every caller passes `[sessionId, tabId]`.
    */
   private beginUserIntent(keys: readonly (string | undefined)[]): UserIntent {
-    const unique = [
-      ...new Set(keys.filter((key): key is string => !!key)),
-    ];
+    const unique = [...new Set(keys.filter((key): key is string => !!key))];
     let ended = false;
     const intent: UserIntent = {
       stopped: false,
@@ -4004,10 +4628,13 @@ export class ChatSessionService {
     const keys = [sessionId, tabId].filter((key) => key.length > 0);
     return this.withActivationGate(keys, 'user', async () => {
       if (intent.stopped) {
-        this.logger.info('[RPC] Activation cancelled by a stop after the request', {
-          sessionId,
-          tabId,
-        });
+        this.logger.info(
+          '[RPC] Activation cancelled by a stop after the request',
+          {
+            sessionId,
+            tabId,
+          },
+        );
         return { error: { success: false, cancelled: true, sessionId } };
       }
       return run();
@@ -4050,7 +4677,8 @@ export class ChatSessionService {
       return await run();
     } finally {
       for (const key of unique) {
-        if (this.activationGates.get(key) === gate) this.activationGates.delete(key);
+        if (this.activationGates.get(key) === gate)
+          this.activationGates.delete(key);
       }
       release();
     }
@@ -4110,21 +4738,31 @@ export class ChatSessionService {
      * does register, passes the real answer.
      */
     mcpRegisteredForSubagents = true,
-    options: { deliversFollowUp: boolean; parentDeliveryCancelled?: () => boolean; beforeNativeDispatch?: () => void; onNativeAccepted?: () => void } = { deliversFollowUp: false },
+    options: {
+      deliversFollowUp: boolean;
+      parentDeliveryCancelled?: () => boolean;
+      beforeNativeDispatch?: () => void;
+      onNativeAccepted?: () => void;
+    } = { deliversFollowUp: false },
   ): Promise<
     | { justResumed: boolean; promptDelivered?: boolean }
     | { error: ChatContinueResult }
   > {
+    const pi = params.preparationProviderId === 'ptah-pi';
     let accountSelection: ResolvedMainAccountSelection | undefined;
     try {
-      accountSelection = await this.gateAccount({
-        sessionId,
-        accountSelection: params.accountSelection,
-      });
+      accountSelection = pi
+        ? undefined
+        : await this.gateAccount({
+            sessionId,
+            accountSelection: params.accountSelection,
+          });
     } catch (error: unknown) {
       const refusal = mainSessionAccountFailure(error);
       if (!refusal) throw error;
-      return { error: { ...refusal, sessionId, attachmentsNeverAdmitted: true } };
+      return {
+        error: { ...refusal, sessionId, attachmentsNeverAdmitted: true },
+      };
     }
     const live = this.hasLiveSessionStream(sessionId, tabId);
     const role = this.appliedRole(sessionId, tabId);
@@ -4155,7 +4793,8 @@ export class ChatSessionService {
     // the real teardown closes that window (judge round 2).
     if (this.sdkAdapter.isSessionActive(sessionId)) {
       this.logger.warn(
-        live ? '[RPC] Restarting idle query after session role or question mode change'
+        live
+          ? '[RPC] Restarting idle query after session role or question mode change'
           : '[RPC] Session is registered but has no attached stream — ending the dead record before resume',
         { sessionId, tabId },
       );
@@ -4198,7 +4837,7 @@ export class ChatSessionService {
     }
 
     const mcpServerRunning =
-      this.sdkContext.isMcpServerRunning() && mcpRegisteredForSubagents;
+      !pi && this.sdkContext.isMcpServerRunning() && mcpRegisteredForSubagents;
 
     let lineage: { roots: readonly string[]; legacy: boolean };
     try {
@@ -4218,7 +4857,7 @@ export class ChatSessionService {
 
     this.logger.info('[ptah.main] chat:continue resume - session config', {
       mcpServerRunning,
-      mcpPort: this.codeExecutionMcp.getPort(),
+      mcpPort: pi ? null : this.codeExecutionMcp.getPort(),
       sessionId,
     });
 
@@ -4251,74 +4890,105 @@ export class ChatSessionService {
       // over from the original start: the provider or the style may have
       // changed since, and Req 5.6 forbids caching the decision across sessions.
       // Named resumes bound this preparation by the handler-entry deadline (D76).
-      const { config, execution, knownSessionChild } = await this.withinNamedAdmissionDeadline(
-        named,
-        params.admissionDeadline,
-        async () => {
-          const outputStyle =
-            await this.outputStyleActivation.resolveSessionFields({
-              workspaceRoot: workspacePath,
-            });
-          const metadata = await this.sessionMetadataStore.get(sessionId);
-          // The stored mode survives recovery, rewind and restart, which
-          // re-send no questionCards. An explicit `cards` wins for this turn: a
-          // client without the project page must get the question cards.
-          const questionCards =
-            params.questionCards ?? sessionQuestionCards(metadata);
-          const knownSessionChild =
-            !!this.sessionChildren?.get(sessionId) || metadata?.isChildSession === true;
-          const identity = this.runtimeProfile
-            ? storedChatRuntimeIdentity(
-                sessionId,
-                metadata,
-                workspacePath,
-              )
-            : undefined;
-          // Read after the last await before prepare(), so the model and the
-          // provider profile see the same provider.
-          const modelIsStored = !params.model;
-          const currentModel =
-            params.model || this.modelSettings.selectedModel.get() || 'default';
+      const { config, execution, knownSessionChild } =
+        await this.withinNamedAdmissionDeadline(
+          named,
+          params.admissionDeadline,
+          async () => {
+            const metadata = await this.sessionMetadataStore.get(sessionId);
+            const providerWorkspace =
+              pi && metadata ? metadata.workspaceId : workspacePath;
+            const outputStyle =
+              await this.outputStyleActivation.resolveSessionFields({
+                workspaceRoot: providerWorkspace,
+              });
+            // The stored mode survives recovery, rewind and restart, which
+            // re-send no questionCards. An explicit `cards` wins for this turn: a
+            // client without the project page must get the question cards.
+            const questionCards =
+              params.questionCards ?? sessionQuestionCards(metadata);
+            const knownSessionChild =
+              !!this.sessionChildren?.get(sessionId) ||
+              metadata?.isChildSession === true;
+            const identity = this.runtimeProfile
+              ? storedChatRuntimeIdentity(
+                  sessionId,
+                  metadata,
+                  providerWorkspace,
+                )
+              : undefined;
+            // Read after the last await before prepare(), so the model and the
+            // provider profile see the same provider.
+            const modelIsStored = !params.model;
+            const currentModel =
+              params.model ||
+              this.modelSettings.selectedModel.get() ||
+              'default';
 
-          const config: AgentSessionResumeConfig = {
-            projectPath: workspacePath,
-            pluginConfigAncestorRoots: lineage.roots,
-            model: currentModel,
-            mcpServerRunning,
-            enhancedPromptsContent,
-            tabId,
-            thinking: params.thinking,
-            effort: params.effort,
-            workflowsDisabled: this.resolveWorkflowsDisabled(),
-            prompt,
-            ...outputStyle,
-            ...(params.systemPrompt
-              ? { systemPrompt: params.systemPrompt }
-              : {}),
-            ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
-            ...(questionCards ? { questionCards } : {}),
-            ...(params.mcpToolProfile
-              ? { mcpToolProfile: params.mcpToolProfile }
-              : {}),
-            ...(params.ptahUiFence !== undefined
-              ? { ptahUiFence: params.ptahUiFence }
-              : {}),
-          };
-          const execution = this.runtimeProfile
-            ? await this.runtimeProfile.prepare(config, identity, modelIsStored)
-            : await resolveClaudeExecution(
-                this.workspaceProviderProfileResolver,
-                workspacePath,
-                currentModel,
-                modelIsStored,
-              );
-          return { config, execution, knownSessionChild };
-        },
+            const config: AgentSessionResumeConfig = {
+              ...(pi ? { workspaceId: providerWorkspace } : {}),
+              projectPath: workspacePath,
+              pluginConfigAncestorRoots: lineage.roots,
+              model: currentModel,
+              mcpServerRunning,
+              enhancedPromptsContent,
+              tabId,
+              thinking: params.thinking,
+              effort: params.effort,
+              workflowsDisabled: this.resolveWorkflowsDisabled(),
+              prompt,
+              ...outputStyle,
+              ...(params.systemPrompt
+                ? { systemPrompt: params.systemPrompt }
+                : {}),
+              ...(params.sessionRole
+                ? { sessionRole: params.sessionRole }
+                : {}),
+              ...(questionCards ? { questionCards } : {}),
+              ...(params.mcpToolProfile
+                ? { mcpToolProfile: params.mcpToolProfile }
+                : {}),
+              ...(params.ptahUiFence !== undefined
+                ? { ptahUiFence: params.ptahUiFence }
+                : {}),
+            };
+            const execution = this.runtimeProfile
+              ? await this.runtimeProfile.prepare(
+                  config,
+                  identity,
+                  modelIsStored,
+                )
+              : await resolveClaudeExecution(
+                  this.workspaceProviderProfileResolver,
+                  workspacePath,
+                  currentModel,
+                  modelIsStored,
+                );
+            return { config, execution, knownSessionChild };
+          },
+        );
+      this.assertPreparationProvider(
+        params.preparationProviderId,
+        execution,
+        workspacePath,
+        true,
       );
-      if (options.parentDeliveryCancelled && execution.runtime !== 'claude-sdk') {
-        return { error: { success: false, sessionId, error: PARENT_RUNTIME_MISMATCH, attachmentsNeverAdmitted: true } };
+      if (
+        options.parentDeliveryCancelled &&
+        execution.runtime !== 'claude-sdk'
+      ) {
+        return {
+          error: {
+            success: false,
+            sessionId,
+            error: PARENT_RUNTIME_MISMATCH,
+            attachmentsNeverAdmitted: true,
+          },
+        };
       }
-      const mainChat = !knownSessionChild && !params.surfaceMode &&
+      const mainChat =
+        !knownSessionChild &&
+        !params.surfaceMode &&
         params.mcpToolProfile !== 'apps';
       const resumeConfig: AgentSessionResumeConfig = {
         ...config,
@@ -4373,10 +5043,18 @@ export class ChatSessionService {
       let stream: Awaited<ReturnType<IAgentAdapter['resumeSession']>>;
       const wasActive = this.sdkAdapter.isSessionActive(sessionId);
       if (options.parentDeliveryCancelled?.()) {
-        return { error: { success: false, sessionId, cancelled: true, attachmentsNeverAdmitted: true } };
+        return {
+          error: {
+            success: false,
+            sessionId,
+            cancelled: true,
+            attachmentsNeverAdmitted: true,
+          },
+        };
       }
       try {
-        if (execution.runtime !== 'claude-sdk') options.beforeNativeDispatch?.();
+        if (execution.runtime !== 'claude-sdk')
+          options.beforeNativeDispatch?.();
         stream = await this.sdkAdapter.resumeSession(
           sessionId,
           execution.runtime !== 'claude-sdk'
@@ -4384,13 +5062,18 @@ export class ChatSessionService {
             : resumeConfig,
         );
         if (execution.runtime !== 'claude-sdk') options.onNativeAccepted?.();
-        this.recordQueryRole(sessionId, tabId,
-          params.sessionRole && execution.runtime !== 'claude-sdk' ? 'unsupported' : params.sessionRole,
+        this.recordQueryRole(
+          sessionId,
+          tabId,
+          params.sessionRole && execution.runtime !== 'claude-sdk'
+            ? 'unsupported'
+            : params.sessionRole,
         );
         nativeSucceeded = true;
         // The exact `promptDelivered` condition below, captured the moment
         // `resumeSession` actually carried this call's files/images.
-        filesDelivered = options.deliversFollowUp && execution.runtime !== 'claude-sdk';
+        filesDelivered =
+          options.deliversFollowUp && execution.runtime !== 'claude-sdk';
         const child = this.sessionChildren?.get(sessionId as string);
         if (child && !wasActive) {
           this.sessionChildren?.update(child.childSessionId, {
@@ -4437,10 +5120,11 @@ export class ChatSessionService {
       return { justResumed: true, promptDelivered: filesDelivered };
     } catch (resumeError) {
       const neverAdmitted = !filesDelivered
-        ? ({ attachmentsNeverAdmitted: true as const })
+        ? { attachmentsNeverAdmitted: true as const }
         : {};
       const nativeFailure = this.nativeFailure(resumeError);
-      if (nativeFailure) return { error: { ...nativeFailure, ...neverAdmitted } };
+      if (nativeFailure)
+        return { error: { ...nativeFailure, ...neverAdmitted } };
       // A named run's refusal keeps its typed code; the conversation is kept.
       const refusal = mainSessionAccountFailure(resumeError);
       if (refusal) {
@@ -4569,16 +5253,22 @@ export class ChatSessionService {
     }
   }
 
-  private readHandoffSlashBlocker(sessionId: SessionId, tabId: string): { text: string; busy: boolean } | undefined {
-    const status = readHandoffWorkStatus({ sessionId, tabId }, {
-      lifecycle: this.handoffLifecycle,
-      turns: this.handoffTurns,
-      subagents: this.subagentRegistry,
-      stream: this.streamBroadcaster,
-      lanes: this.agentProcessManager ?? undefined,
-      runtime: this.liveChatSessions,
-      children: this.sessionChildren,
-    });
+  private readHandoffSlashBlocker(
+    sessionId: SessionId,
+    tabId: string,
+  ): { text: string; busy: boolean } | undefined {
+    const status = readHandoffWorkStatus(
+      { sessionId, tabId },
+      {
+        lifecycle: this.handoffLifecycle,
+        turns: this.handoffTurns,
+        subagents: this.subagentRegistry,
+        stream: this.streamBroadcaster,
+        lanes: this.agentProcessManager ?? undefined,
+        runtime: this.liveChatSessions,
+        children: this.sessionChildren,
+      },
+    );
     if (status.state === 'quiet') return;
     if (status.state === 'unknown') {
       return {
@@ -4587,20 +5277,30 @@ export class ChatSessionService {
       };
     }
     const names = {
-      turn: ['turn', 'turns'], subagent: ['subagent', 'subagents'],
-      'background-task': ['background task', 'background tasks'], wakeup: ['wake-up', 'wake-ups'],
-      lane: ['lane', 'lanes'], child: ['child session', 'child sessions'],
+      turn: ['turn', 'turns'],
+      subagent: ['subagent', 'subagents'],
+      'background-task': ['background task', 'background tasks'],
+      wakeup: ['wake-up', 'wake-ups'],
+      lane: ['lane', 'lanes'],
+      child: ['child session', 'child sessions'],
       'sdk-work': ['background tool', 'background tools'],
     };
-    const work = status.work?.map(({ kind, ids, items }) => {
-      const labels = items?.filter(({ id, label }) => {
-        if (kind === 'turn') return true;
-        const prefix = label.endsWith('…') ? label.slice(0, -1) : label;
-        return ![id, `background tool ${id}`].some((fallback) =>
-          label === fallback || (label.endsWith('…') && fallback.startsWith(prefix)));
-      }).map(({ label }) => label);
-      return `${ids.length} ${names[kind][ids.length === 1 ? 0 : 1]}${labels?.length ? ` (${labels.join(', ')})` : ''}`;
-    }).join('; ');
+    const work = status.work
+      ?.map(({ kind, ids, items }) => {
+        const labels = items
+          ?.filter(({ id, label }) => {
+            if (kind === 'turn') return true;
+            const prefix = label.endsWith('…') ? label.slice(0, -1) : label;
+            return ![id, `background tool ${id}`].some(
+              (fallback) =>
+                label === fallback ||
+                (label.endsWith('…') && fallback.startsWith(prefix)),
+            );
+          })
+          .map(({ label }) => label);
+        return `${ids.length} ${names[kind][ids.length === 1 ? 0 : 1]}${labels?.length ? ` (${labels.join(', ')})` : ''}`;
+      })
+      .join('; ');
     return {
       busy: true,
       text: `Work is still running: ${work}. Wait for it to finish or stop it, then run /session-handoff again. Nothing was closed.`,

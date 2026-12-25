@@ -34,6 +34,22 @@ import {
 import { MAX_DEPTH } from '../execution-tree.constants';
 import type { BuilderDeps } from './builder-deps';
 
+/**
+ * True for a tool call that the tree shows as an agent. A streamed input can
+ * turn an ordinary call into an agent after its start event.
+ */
+export function isAgentDispatchStart(
+  toolStart: ToolStartEvent,
+  state: StreamingState,
+): boolean {
+  if (toolStart.isTaskTool || isAgentDispatchTool(toolStart.toolName)) {
+    return true;
+  }
+  const input =
+    state.toolInputAccumulators.get(`${toolStart.toolCallId}-input`) || '';
+  return input.includes('"subagent_type"') || input.includes('"subagentType"');
+}
+
 export function collectTools(
   deps: BuilderDeps,
   messageId: string,
@@ -51,21 +67,7 @@ export function collectTools(
   const usedToolCallIds = new Set<string>();
 
   for (const toolStart of toolStarts) {
-    let isAgentDispatch =
-      toolStart.isTaskTool || isAgentDispatchTool(toolStart.toolName);
-
-    if (!isAgentDispatch) {
-      const inputKey = `${toolStart.toolCallId}-input`;
-      const inputString = state.toolInputAccumulators.get(inputKey) || '';
-      if (
-        inputString.includes('"subagent_type"') ||
-        inputString.includes('"subagentType"')
-      ) {
-        isAgentDispatch = true;
-      }
-    }
-
-    if (isAgentDispatch) {
+    if (isAgentDispatchStart(toolStart, state)) {
       let agentStarts: AgentStartEvent[] = [
         ...(indexes.agentStartsByParent.get(toolStart.toolCallId) ?? []),
       ];

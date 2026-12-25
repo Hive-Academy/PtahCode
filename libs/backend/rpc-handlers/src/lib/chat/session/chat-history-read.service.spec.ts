@@ -3,13 +3,25 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import 'reflect-metadata';
 
-import { SessionId, type FlatStreamEventUnion, type SubagentRecord } from '@ptah-extension/shared';
-import { SessionHistoryRouter, type SessionMetadata } from '@ptah-extension/agent-sdk';
+import {
+  SessionId,
+  type FlatStreamEventUnion,
+  type SubagentRecord,
+} from '@ptah-extension/shared';
+import {
+  SessionHistoryRouter,
+  type SessionMetadata,
+} from '@ptah-extension/agent-sdk';
 import { PlatformType } from '@ptah-extension/platform-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 
-import { ChatHistoryReadService } from './chat-history-read.service';
+import { SessionHistoryRouteError } from '@ptah-extension/agent-sdk';
+import { createProviderSessionHistoryPort } from '../provider-session-host/provider-session-history-port';
+import {
+  ChatHistoryReadService,
+  nativeHistoryRpcError,
+} from './chat-history-read.service';
 
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'ptah-policy-fixture-'));
 afterAll(() => rmSync(TEST_ROOT, { recursive: true, force: true }));
@@ -18,14 +30,25 @@ mkdirSync(join(TEST_ROOT, 'other'), { recursive: true });
 const SESSION_ID = SessionId.from('11111111-1111-4111-8111-111111111111');
 const WORKSPACE = join(TEST_ROOT, 'repo');
 const resumableSubagent: SubagentRecord = {
-  toolCallId: 'tool-1', agentType: 'Explore', agentId: 'agent-1',
-  status: 'interrupted', startedAt: 0,
+  toolCallId: 'tool-1',
+  agentType: 'Explore',
+  agentId: 'agent-1',
+  status: 'interrupted',
+  startedAt: 0,
 };
 
-function sessionMetadata(workspaceId: string, workingDirectory?: string): SessionMetadata {
+function sessionMetadata(
+  workspaceId: string,
+  workingDirectory?: string,
+): SessionMetadata {
   return {
-    sessionId: SESSION_ID, name: 'Fixture', workspaceId, workingDirectory,
-    createdAt: 0, lastActiveAt: 0, totalCost: 0,
+    sessionId: SESSION_ID,
+    name: 'Fixture',
+    workspaceId,
+    workingDirectory,
+    createdAt: 0,
+    lastActiveAt: 0,
+    totalCost: 0,
     totalTokens: { input: 0, output: 0 },
   };
 }
@@ -45,14 +68,17 @@ function makeHarness(
     readSessionEvents: jest.fn().mockResolvedValue([]),
     readCarryOverTranscript: jest.fn(),
   };
-  const initialMetadata = options.metadata === null
-    ? null
-    : sessionMetadata(
-      options.metadata?.workspaceId ?? WORKSPACE,
-      options.metadata?.workingDirectory,
-    );
+  const initialMetadata =
+    options.metadata === null
+      ? null
+      : sessionMetadata(
+          options.metadata?.workspaceId ?? WORKSPACE,
+          options.metadata?.workingDirectory,
+        );
   const metadataStore = {
-    get: jest.fn(async (_id: string): Promise<SessionMetadata | null> => initialMetadata),
+    get: jest.fn(
+      async (_id: string): Promise<SessionMetadata | null> => initialMetadata,
+    ),
   };
   const subagentRegistry = {
     getResumableBySession: jest.fn((): SubagentRecord[] => []),
@@ -62,7 +88,11 @@ function makeHarness(
   });
   const service = new ChatHistoryReadService(
     logger,
-    new SessionHistoryRouter(() => metadataStore, () => historyReader, () => null),
+    new SessionHistoryRouter(
+      () => metadataStore,
+      () => historyReader,
+      () => null,
+    ),
     metadataStore,
     subagentRegistry,
     workspaceProvider,
@@ -83,6 +113,52 @@ function makeHarness(
 }
 
 describe('ChatHistoryReadService', () => {
+  it.each([
+    [
+      Error('PRIVATE_HISTORY_SENTINEL'),
+      'Pi history is missing, damaged, or belongs to another chat or workspace.',
+    ],
+    [
+      Object.assign(Error('PRIVATE_HISTORY_SENTINEL'), { reason: 'busy' }),
+      'Pi history is busy. Try again.',
+    ],
+  ] as const)(
+    'explains a refused Pi journal without exposing the underlying error',
+    async (failure, message) => {
+      const port = createProviderSessionHistoryPort({
+        metadata: {
+          get: async () => ({
+            ...sessionMetadata(WORKSPACE),
+            providerSessionExecution: {
+              sessionId: SESSION_ID,
+              version: 1,
+              workspaceId: WORKSPACE,
+              runtime: 'provider-session',
+              providerId: 'ptah-pi',
+              providerSession: { profile: 'pi' },
+            },
+            providerSessionThread: {
+              nativeSessionId: 'native',
+              processGeneration: 1,
+            },
+          }),
+        },
+        openRequests: { request: jest.fn() },
+        pool: { acquireForHistory: jest.fn() },
+        readPi: async () => {
+          throw failure;
+        },
+      });
+      const cause = await port
+        .read(SESSION_ID)
+        .catch((error: unknown) => error);
+      expect(
+        nativeHistoryRpcError(
+          new SessionHistoryRouteError('nativeReadFailed', cause),
+        ),
+      ).toMatchObject({ message });
+    },
+  );
   const OTHER_PROJECT = join(TEST_ROOT, 'other');
 
   it('passes the ownership option through for resume reads', async () => {
@@ -210,7 +286,10 @@ describe('ChatHistoryReadService', () => {
       const result =
         readKind === 'resume'
           ? harness.service.readForResume(SESSION_ID)
-          : harness.service.readPage({ sessionId: SESSION_ID, cursor: 'h1:u2' });
+          : harness.service.readPage({
+              sessionId: SESSION_ID,
+              cursor: 'h1:u2',
+            });
       await expect(result).rejects.toMatchObject({
         errorCode: 'HISTORY_MALFORMED',
         message: 'Saved session history has an unsupported format.',
@@ -227,7 +306,9 @@ describe('ChatHistoryReadService', () => {
     ] as FlatStreamEventUnion[];
     const harness = makeHarness();
     harness.historyReader.readSessionEvents.mockResolvedValue(events);
-    harness.subagentRegistry.getResumableBySession.mockReturnValue([resumableSubagent]);
+    harness.subagentRegistry.getResumableBySession.mockReturnValue([
+      resumableSubagent,
+    ]);
 
     await expect(
       harness.service.readPage({

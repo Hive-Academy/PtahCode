@@ -42,6 +42,7 @@ export {
   SAKANA_DEFAULT_TIERS,
 } from './entries/sakana-provider-entry';
 export { REQUESTY_PROVIDER_ENTRY } from './entries/requesty-provider-entry';
+export { UNSLOTH_PROVIDER_ENTRY } from './entries/unsloth-provider-entry';
 export {
   OPENCODE_ZEN_PROVIDER_ENTRY,
   OPENCODE_GO_PROVIDER_ENTRY,

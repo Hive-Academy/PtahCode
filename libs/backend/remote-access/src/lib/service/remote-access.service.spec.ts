@@ -639,6 +639,50 @@ it('cleans only an owned mapping while off and retains an unresolved record on m
   ]);
   expect(service['settings'].current.ownership).toBeNull();
 });
+it('keeps the permission cause of a refused add until a retry succeeds', async () => {
+  let refuse = true;
+  cli = {
+    path: '/fake',
+    async run(command) {
+      if (command.kind !== 'serve-add' || !refuse) return run(command);
+      return { exitCode: 1, stdout: '', stderr: 'Access denied' };
+    },
+  };
+  const denied = {
+    state: 'local-only',
+    exposure: null,
+    removal: null,
+    tailscale: { state: 'permission-denied' },
+  };
+  await service.enable();
+  expect(service.getStatus()).toMatchObject(denied);
+  expect(service['settings'].current.ownership).toBeNull();
+  await service.checkExposure();
+  expect(service.getStatus()).toMatchObject(denied);
+  expect(log.mock.calls.join()).not.toContain('mapping-removed');
+  await service.disable();
+  refuse = false;
+  await service.enable();
+  expect(service.getStatus()).toMatchObject({
+    state: 'tailnet-available',
+    tailscale: { state: 'ready' },
+  });
+});
+it('keeps the permission cause when a sign-out interrupts the refused add', async () => {
+  cli = {
+    path: '/fake',
+    async run(command) {
+      if (command.kind !== 'serve-add') return run(command);
+      await service.signOutAllDevices();
+      return { exitCode: 1, stdout: '', stderr: 'Access denied' };
+    },
+  };
+  await service.enable();
+  // The published view shows the cause at once, not after the next monitor tick.
+  expect(service.getStatus().tailscale.state).toBe('permission-denied');
+  await service.checkExposure();
+  expect(service.getStatus().tailscale.state).toBe('permission-denied');
+});
 it('never reuses a confirmed manual origin if its withdrawal cannot be saved', async () => {
   await service.enable();
   await service.setManualOrigin({ origin, exclusiveUse: true });

@@ -90,6 +90,7 @@ const ALL_DISABLED: HostCapabilities = {
   lanePlanLimits: false,
   providerAccounts: false,
   gitRootWatch: false,
+  piSettings: false,
   remoteMachines: false,
   remoteAccess: false,
   cliSetup: false,

@@ -23,6 +23,7 @@
  *   - 'jpeg-js' / 'gifenc'       → mocked transitively (screen-recorder.service import)
  *   - 'fs' / 'fs.promises'       → screen-recorder transitive dep
  *   - dns.promises.lookup        → public address, no spec may reach a resolver
+ *   - host-resolver-process      → the guard's lookups use dns.promises.lookup
  */
 
 import 'reflect-metadata';
@@ -50,6 +51,15 @@ jest.mock('chrome-launcher', () => ({
 jest.mock('chrome-remote-interface', () => ({
   __esModule: true,
   default: jest.fn(),
+}));
+
+// The guard's lookups go to the spied dns.promises.lookup, not to a helper
+// process.
+jest.mock('../namespace-builders/host-resolver-process', () => ({
+  resolverProcessLookup: (host: string, options: { all: true }) =>
+    jest
+      .requireActual<typeof import('node:dns')>('node:dns')
+      .promises.lookup(host, options),
 }));
 
 // Transitive deps pulled in by screen-recorder.service import.
@@ -702,7 +712,7 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       expect(cdp.Target.setAutoAttach).toHaveBeenCalledWith(autoAttach);
       expect(browserCdp.Target.setAutoAttach).toHaveBeenCalledWith({
         ...autoAttach,
-        filter: [{ type: 'page' }],
+        filter: [{ type: 'page' }, { type: 'shared_worker' }],
       });
       // The browser connection must never hold the requests of other pages.
       expect(browserCdp.Fetch.enable).not.toHaveBeenCalled();
@@ -989,30 +999,165 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       expect(cdp.Fetch.failRequest).not.toHaveBeenCalled();
     };
 
-    it('pauses documents, and every request to a host that can be private', async () => {
+    it('pauses every request of every resource type', async () => {
       await caps.navigate('https://example.com/');
-      const { patterns } = cdp.Fetch.enable.mock.calls[0][0];
-      expect(patterns).toContainEqual({
-        urlPattern: '*',
-        resourceType: 'Document',
-        requestStage: 'Request',
+      expect(cdp.Fetch.enable.mock.calls[0][0]).toEqual({
+        patterns: [
+          { urlPattern: 'file:*', requestStage: 'Request' },
+          { urlPattern: '*', requestStage: 'Request' },
+        ],
       });
-      for (const host of [
-        '0.*',
-        '10.*',
-        '100.*',
-        '127.*',
-        '169.254.*',
-        '172.*',
-        '192.168.*',
-        '[*',
-        'localhost*',
+    });
+
+    it('fails a subresource on a name with a loopback or LAN address', async () => {
+      await caps.navigate('https://example.com/');
+      dnsLookup.mockImplementation(async (host: string) => [
+        {
+          address: host === 'loop.example' ? '127.0.0.1' : '192.168.1.20',
+          family: 4,
+        },
+      ]);
+      for (const [url, type] of [
+        ['https://loop.example/app.js', 'Script'],
+        ['https://lan.example/pixel.png', 'Image'],
+        ['https://lan.example/api', 'XHR'],
       ]) {
-        expect(patterns).toContainEqual({
-          urlPattern: `*://${host}`,
-          requestStage: 'Request',
-        });
+        await pause(url, type);
+        expectFailed(url);
       }
+      expect(cdp.Fetch.continueRequest).not.toHaveBeenCalled();
+    });
+
+    it('continues a subresource on a public name', async () => {
+      await caps.navigate('https://example.com/');
+      await pause('https://cdn.example.org/lib.js', 'Script');
+      expectContinued('https://cdn.example.org/lib.js');
+    });
+
+    it('applies allowLocalhost to subresources, also when it changes', async () => {
+      await caps.navigate('https://example.com/');
+      dnsLookup.mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
+      await pause('https://dev.example/a.js', 'Script');
+      expectFailed('https://dev.example/a.js');
+      caps.configureSession({ allowLocalhost: true });
+      await pause('https://dev.example/b.js', 'Script');
+      expect(cdp.Fetch.continueRequest).toHaveBeenCalledWith({
+        requestId: 'https://dev.example/b.js',
+      });
+      caps.configureSession({ allowLocalhost: false });
+      await pause('https://dev.example/c.js', 'Script');
+      expectFailed('https://dev.example/c.js');
+      expect(
+        dnsLookup.mock.calls.filter(([host]) => host === 'dev.example'),
+      ).toHaveLength(1);
+    });
+
+    it('fails a redirect step to a name with a private address', async () => {
+      await caps.navigate('https://example.com/');
+      dnsLookup.mockImplementation(async (host: string) => [
+        {
+          address: host === 'inner.example' ? '10.0.0.9' : '93.184.216.34',
+          family: 4,
+        },
+      ]);
+      // Chrome pauses each step of a redirect as a new request.
+      await pause('https://outer.example/img', 'Image');
+      expectContinued('https://outer.example/img');
+      await pause('https://inner.example/img', 'Image');
+      expectFailed('https://inner.example/img');
+    });
+
+    it('fails a subresource of a popup on a name with a private address', async () => {
+      await caps.navigate('https://example.com/');
+      dnsLookup.mockResolvedValue([{ address: '10.0.0.9', family: 4 }]);
+      await browserCdp.Fetch.listener?.(
+        {
+          requestId: 'r1',
+          request: { url: 'https://popup.example/x.js' },
+          resourceType: 'Script',
+        },
+        'popup-1',
+      );
+      expect(browserCdp.Fetch.failRequest).toHaveBeenCalledWith(
+        { requestId: 'r1', errorReason: 'BlockedByClient' },
+        'popup-1',
+      );
+      expect(browserCdp.Fetch.continueRequest).not.toHaveBeenCalled();
+    });
+
+    it('guards a shared worker on the browser connection', async () => {
+      await caps.navigate('https://example.com/');
+      await browserCdp.Target.listener?.({
+        sessionId: 'shared-1',
+        waitingForDebugger: true,
+        targetInfo: { targetId: 'sw-target', type: 'shared_worker' },
+      });
+      expect(browserCdp.Fetch.enable).toHaveBeenCalledWith(
+        cdp.Fetch.enable.mock.calls[0][0],
+        'shared-1',
+      );
+      expect(browserCdp.Runtime.runIfWaitingForDebugger).toHaveBeenCalledWith(
+        {},
+        'shared-1',
+      );
+      expect(browserCdp.Target.detachFromTarget).not.toHaveBeenCalled();
+      dnsLookup.mockResolvedValue([{ address: '10.0.0.9', family: 4 }]);
+      await browserCdp.Fetch.listener?.(
+        {
+          requestId: 'r2',
+          request: { url: 'https://shared.example/x' },
+          resourceType: 'Fetch',
+        },
+        'shared-1',
+      );
+      expect(browserCdp.Fetch.failRequest).toHaveBeenCalledWith(
+        { requestId: 'r2', errorReason: 'BlockedByClient' },
+        'shared-1',
+      );
+    });
+
+    it('fails a request of a worker on a name with a private address', async () => {
+      await caps.navigate('https://example.com/');
+      dnsLookup.mockResolvedValue([{ address: '172.16.0.4', family: 4 }]);
+      await pause('https://worker.example/data', 'Fetch', 'worker-1');
+      expect(cdp.Fetch.failRequest).toHaveBeenCalledWith(
+        {
+          requestId: 'https://worker.example/data',
+          errorReason: 'BlockedByClient',
+        },
+        'worker-1',
+      );
+    });
+
+    it('fails a subresource when the lookup fails or times out', async () => {
+      await caps.navigate('https://example.com/');
+      dnsLookup.mockRejectedValueOnce(
+        Object.assign(new Error('again'), { code: 'EAI_AGAIN' }),
+      );
+      await pause('https://down.example/a.css', 'Stylesheet');
+      expectFailed('https://down.example/a.css');
+      jest.useFakeTimers();
+      try {
+        dnsLookup.mockReturnValueOnce(new Promise(() => undefined));
+        const held = pause('https://hang.example/a.css', 'Stylesheet');
+        await jest.advanceTimersByTimeAsync(5_000);
+        await held;
+        expectFailed('https://hang.example/a.css');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('looks up a host once for many requests', async () => {
+      await caps.navigate('https://example.com/');
+      dnsLookup.mockClear();
+      const urls = Array.from(
+        { length: 200 },
+        (_, index) => `https://assets.example/${index}.png`,
+      );
+      await Promise.all(urls.map((url) => pause(url, 'Image')));
+      expect(cdp.Fetch.continueRequest).toHaveBeenCalledTimes(200);
+      expect(dnsLookup).toHaveBeenCalledTimes(1);
     });
 
     it('fails a redirect to the metadata address', async () => {
@@ -1109,6 +1254,23 @@ describe('ChromeLauncherBrowserCapabilities', () => {
     /^Blocked: 10\.0\.0\.5 is a local or private network address/;
 
   describe('navigate() to a blocked document (sandbox mode)', () => {
+    it('reports no refusal when Chrome cancels an allowed document', async () => {
+      primeNavigation(
+        [{ url: 'https://example.com/go', frameId: 'top' }],
+        true,
+      );
+      cdp.Fetch.continueRequest.mockRejectedValueOnce(
+        new Error('Invalid InterceptionId.'),
+      );
+      const result = await caps.navigate('https://example.com/go');
+      expect(result.success).toBe(true);
+      expect(result.error).toBeUndefined();
+      expect(cdp.Fetch.failRequest).toHaveBeenCalledWith({
+        requestId: 'https://example.com/go',
+        errorReason: 'BlockedByClient',
+      });
+    });
+
     it.each([true, false])(
       'reports the private host without the URL (waitForLoad=%s)',
       async (waitForLoad) => {
@@ -1239,6 +1401,13 @@ describe('ChromeLauncherBrowserCapabilities', () => {
     }
 
     const launches = (): number => chromeLauncherMock.launch.mock.calls.length;
+
+    it('does not attach shared workers on the browser connection', async () => {
+      await start();
+      expect(browserCdp.Target.setAutoAttach).toHaveBeenCalledWith(
+        expect.objectContaining({ filter: [{ type: 'page' }] }),
+      );
+    });
 
     it('launches the profile without the launcher defaults or sandbox flags', async () => {
       await start();

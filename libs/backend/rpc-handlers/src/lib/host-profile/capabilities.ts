@@ -115,6 +115,8 @@ export const RPC_CAPABILITIES = [
    * SSH transport and the pairing tokens.
    */
   'remoteMachines',
+  /** Desktop Pi provider settings. */
+  'piSettings',
   /** Desktop administration of the remote browser host. */
   'remoteAccess',
   /**

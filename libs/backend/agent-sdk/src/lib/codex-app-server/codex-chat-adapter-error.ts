@@ -9,6 +9,7 @@ export class CodexChatAdapterError extends Error {
       | 'unavailable'
       | 'ptah-mcp-unavailable'
       | 'busy'
+      | 'approval-changed'
       | 'runtime-failed'
       | 'resume-profile-changed'
       | 'cancelled'
@@ -33,7 +34,9 @@ export function isCodexChatAdapterError(
 
 /** A host callback already delivered the visible error for this failure. */
 export function isWebviewReportedError(error: unknown): boolean {
-  return error instanceof Error &&
+  return (
+    error instanceof Error &&
     'webviewReported' in error &&
-    error.webviewReported === true;
+    error.webviewReported === true
+  );
 }

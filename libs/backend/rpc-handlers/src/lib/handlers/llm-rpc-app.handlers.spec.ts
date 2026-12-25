@@ -183,7 +183,9 @@ function makeHarness(
       ? new NativeApiKeyAccess(authSecrets as unknown as IAuthSecretsService)
       : undefined,
     opts.nativeHost ? { probe: jest.fn() } : undefined,
-    opts.nativeCodex === undefined ? undefined : { nativeCodex: opts.nativeCodex },
+    opts.nativeCodex === undefined
+      ? undefined
+      : { nativeCodex: opts.nativeCodex },
   );
 
   return {
@@ -218,11 +220,7 @@ async function call<TResult>(
 
 // Avoid leaking env-var mutations across tests — setApiKey/removeApiKey
 // mutate process.env for known providers.
-const ENV_KEYS = [
-  'ANTHROPIC_API_KEY',
-  'OPENROUTER_API_KEY',
-  'Z_AI_API_KEY',
-];
+const ENV_KEYS = ['ANTHROPIC_API_KEY', 'OPENROUTER_API_KEY', 'Z_AI_API_KEY'];
 
 let envSnapshot: Record<string, string | undefined>;
 
@@ -273,7 +271,10 @@ describe('LlmRpcHandlers', () => {
   describe('llm:getProviderStatus', () => {
     it('reports hasApiKey + isDefault for each status provider', async () => {
       const h = makeHarness({
-        configSeed: { 'llm.defaultProvider': 'openrouter', authMethod: 'apiKey' },
+        configSeed: {
+          'llm.defaultProvider': 'openrouter',
+          authMethod: 'apiKey',
+        },
         secretSeed: { 'ptah.apiKey.anthropic': 'sk-ant-abc' },
       });
       h.handlers.register();
@@ -325,12 +326,18 @@ describe('LlmRpcHandlers', () => {
       h.handlers.register();
 
       const result = await call<{
-        providers: Array<{ name: string; authType: string; hasApiKey: boolean }>;
+        providers: Array<{
+          name: string;
+          authType: string;
+          hasApiKey: boolean;
+        }>;
       }>(h, 'llm:getProviderStatus');
 
       const anthropic = result.providers.find((p) => p.name === 'anthropic');
       expect(anthropic).toMatchObject({ authType: 'apiKey', hasApiKey: true });
-      expect(result.providers.find((p) => p.name === 'claude-cli')?.authType).toBe('cli');
+      expect(
+        result.providers.find((p) => p.name === 'claude-cli')?.authType,
+      ).toBe('cli');
     });
 
     it('reports hasApiKey=true for a third-party provider via the SDK provider slot', async () => {
@@ -345,6 +352,25 @@ describe('LlmRpcHandlers', () => {
 
       const openrouter = result.providers.find((p) => p.name === 'openrouter');
       expect(openrouter?.hasApiKey).toBe(true);
+    });
+
+    it('does not report an Unsloth key that the secrets service refuses', async () => {
+      const h = makeHarness({
+        secretSeed: {
+          'ptah.apiKey.unsloth-studio': 'fake words only',
+          'ptah.apiKey.z-ai': 'fake words only',
+        },
+      });
+      h.handlers.register();
+
+      const result = await call<{
+        providers: Array<{ name: string; hasApiKey: boolean }>;
+      }>(h, 'llm:getProviderStatus');
+
+      const hasKey = (name: string) =>
+        result.providers.find((p) => p.name === name)?.hasApiKey;
+      expect(hasKey('unsloth-studio')).toBe(false);
+      expect(hasKey('z-ai')).toBe(true);
     });
 
     it('reports a stored key for key-optional Ollama Cloud, which stays authType none', async () => {
@@ -788,7 +814,9 @@ describe('LlmRpcHandlers', () => {
         h,
         'llm:getProviderStatus',
       );
-      expect(result.providers.map((p) => p.name)).not.toContain('antigravity-cli');
+      expect(result.providers.map((p) => p.name)).not.toContain(
+        'antigravity-cli',
+      );
     });
 
     it('refuse a key, a base URL and the internal default provider', async () => {
@@ -796,10 +824,15 @@ describe('LlmRpcHandlers', () => {
       h.handlers.register();
       const refused = expect.objectContaining({
         success: false,
-        error: expect.stringContaining("cannot serve Ptah's internal model calls"),
+        error: expect.stringContaining(
+          "cannot serve Ptah's internal model calls",
+        ),
       });
       await expect(
-        call(h, 'llm:setApiKey', { provider: 'antigravity-cli', apiKey: 'k'.repeat(30) }),
+        call(h, 'llm:setApiKey', {
+          provider: 'antigravity-cli',
+          apiKey: 'k'.repeat(30),
+        }),
       ).resolves.toEqual(refused);
       await expect(
         call(h, 'llm:setDefaultProvider', { provider: 'antigravity-cli' }),
@@ -879,7 +912,9 @@ describe('LlmRpcHandlers', () => {
       expect(h.authSecrets.getProviderKey.mock.calls).toEqual([['codex']]);
       for (const id of ['codex-api', 'openai-codex']) {
         expect(h.authSecrets.hasProviderKey).not.toHaveBeenCalledWith(id);
-        expect(h.secretStorage.get).not.toHaveBeenCalledWith(`ptah.apiKey.${id}`);
+        expect(h.secretStorage.get).not.toHaveBeenCalledWith(
+          `ptah.apiKey.${id}`,
+        );
       }
       expect(JSON.stringify(result)).not.toContain(SENTINEL);
     });
@@ -888,19 +923,25 @@ describe('LlmRpcHandlers', () => {
       { nativeHost: true },
       { nativeHost: true, nativeCodex: false },
       { nativeCodex: true, withoutKeyAccess: true },
-    ])('omits Codex API without both runtime and key access (%j)', async (opts) => {
-      const h = makeHarness({ ...opts, authProviderKeys: { codex: SENTINEL } });
-      h.handlers.register();
+    ])(
+      'omits Codex API without both runtime and key access (%j)',
+      async (opts) => {
+        const h = makeHarness({
+          ...opts,
+          authProviderKeys: { codex: SENTINEL },
+        });
+        h.handlers.register();
 
-      const result = await call<{ providers: Array<{ name: string }> }>(
-        h,
-        'llm:getProviderStatus',
-      );
+        const result = await call<{ providers: Array<{ name: string }> }>(
+          h,
+          'llm:getProviderStatus',
+        );
 
-      expect(result.providers.map((p) => p.name)).not.toContain('codex-api');
-      expect(h.authSecrets.getProviderKey).not.toHaveBeenCalledWith('codex');
-      expect(JSON.stringify(result)).not.toContain(SENTINEL);
-    });
+        expect(result.providers.map((p) => p.name)).not.toContain('codex-api');
+        expect(h.authSecrets.getProviderKey).not.toHaveBeenCalledWith('codex');
+        expect(JSON.stringify(result)).not.toContain(SENTINEL);
+      },
+    );
 
     it('is listed with its saved-key state on a native host', async () => {
       const h = makeHarness({

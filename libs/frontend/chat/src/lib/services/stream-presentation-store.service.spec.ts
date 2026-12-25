@@ -9,7 +9,11 @@ import { signal, type WritableSignal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ExecutionTreeBuilderService } from '@ptah-extension/chat-streaming';
 import { TabManagerService } from '@ptah-extension/chat-state';
-import { createEmptyStreamingState, type StreamingState, type TabState } from '@ptah-extension/chat-types';
+import {
+  createEmptyStreamingState,
+  type StreamingState,
+  type TabState,
+} from '@ptah-extension/chat-types';
 import type {
   ExecutionChatMessage,
   ExecutionNode,
@@ -18,18 +22,15 @@ import type {
 import { filterCompactionNoise } from '../components/organisms/transcript/transcript-filter.utils';
 import { StreamPresentationStore } from './stream-presentation-store.service';
 
-jest.mock(
-  '../components/organisms/transcript/transcript-filter.utils',
-  () => {
-    const actual = jest.requireActual(
-      '../components/organisms/transcript/transcript-filter.utils',
-    );
-    return {
-      ...actual,
-      filterCompactionNoise: jest.fn(actual.filterCompactionNoise),
-    };
-  },
-);
+jest.mock('../components/organisms/transcript/transcript-filter.utils', () => {
+  const actual = jest.requireActual(
+    '../components/organisms/transcript/transcript-filter.utils',
+  );
+  return {
+    ...actual,
+    filterCompactionNoise: jest.fn(actual.filterCompactionNoise),
+  };
+});
 
 function makeTree(id: string, startTime = 1_000): ExecutionNode {
   return {
@@ -91,7 +92,10 @@ describe('StreamPresentationStore — memoization', () => {
   afterEach(() => TestBed.resetTestingModule());
 
   it('places a late Codex follow-up receipt between the assistant bubbles while streaming', () => {
-    const messages = [makeMessage('first-prompt', 1), makeMessage('follow-up', 100)];
+    const messages = [
+      makeMessage('first-prompt', 1),
+      makeMessage('follow-up', 100),
+    ];
     const before = makeTree('before', 10);
     const after = makeTree('after', 30);
     const state = makeState();
@@ -99,24 +103,42 @@ describe('StreamPresentationStore — memoization', () => {
 
     const addStart = (id: string, extras: Partial<MessageStartEvent> = {}) => {
       state.messageEventIds.push(id);
-      state.eventsByMessage.set(id, [{
-        id, messageId: id, eventType: 'message_start', role: 'assistant',
-        timestamp: 10, source: 'stream', ...extras,
-      }]);
+      state.eventsByMessage.set(id, [
+        {
+          id,
+          messageId: id,
+          eventType: 'message_start',
+          role: 'assistant',
+          timestamp: 10,
+          source: 'stream',
+          ...extras,
+        },
+      ]);
     };
     addStart('before');
     addStart('after');
     store.sync(makeTab('a', messages, state));
-    expect(store.structureFor('a')().slots.map(({ id }) => id))
-      .toEqual(['first-prompt', 'before', 'after', 'follow-up']);
+    expect(
+      store
+        .structureFor('a')()
+        .slots.map(({ id }) => id),
+    ).toEqual(['first-prompt', 'before', 'after', 'follow-up']);
 
     state.messageEventIds.pop();
-    addStart('follow-up', { role: 'user', promptBoundary: 'steered', timestamp: 20, source: 'complete' });
+    addStart('follow-up', {
+      role: 'user',
+      promptBoundary: 'steered',
+      timestamp: 20,
+      source: 'complete',
+    });
     state.messageEventIds.push('after');
     state.structuralRevision = 1;
     store.sync(makeTab('a', messages, state));
-    expect(store.structureFor('a')().slots.map(({ id }) => id))
-      .toEqual(['first-prompt', 'before', 'follow-up', 'after']);
+    expect(
+      store
+        .structureFor('a')()
+        .slots.map(({ id }) => id),
+    ).toEqual(['first-prompt', 'before', 'follow-up', 'after']);
   });
 
   it('derives the finalized list once while only streamingState changes', () => {
@@ -158,6 +180,12 @@ describe('StreamPresentationStore — memoization', () => {
     expect(store.structureFor('a')()).toBe(structure);
   });
 
+  it('dates the live message by the start of its tree', () => {
+    buildTree.mockReturnValue([makeTree('live', 1_000)]);
+    store.sync(makeTab('a', [], makeState()));
+    expect(store.structureFor('a')().slots[0].record().timestamp).toBe(1_000);
+  });
+
   it('rebuilds the message when the pending stats change', () => {
     const tree = makeTree('live');
     buildTree.mockReturnValue([tree]);
@@ -167,7 +195,11 @@ describe('StreamPresentationStore — memoization', () => {
     const first = record();
 
     store.sync(
-      makeTab('a', [], makeState({ tokens: 5 } as StreamingState['pendingStats'])),
+      makeTab(
+        'a',
+        [],
+        makeState({ tokens: 5 } as StreamingState['pendingStats']),
+      ),
     );
     expect(record()).not.toBe(first);
     expect(record().streamingState).toBe(tree);

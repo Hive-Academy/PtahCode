@@ -59,6 +59,8 @@ export interface CommandPendingInput {
   /** Set for a browser approval: the card shows the site and all of the description. */
   readonly browserOrigin?: unknown;
   readonly needsFullText?: boolean;
+  /** Real tool inputs must be reviewed on the full chat card before approval. */
+  readonly requiresChatReview?: boolean;
 }
 
 export type CommandTheme = 'light' | 'dark';
