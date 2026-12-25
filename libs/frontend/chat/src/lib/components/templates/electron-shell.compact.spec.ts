@@ -1,0 +1,420 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  Input,
+  NgModule,
+  signal,
+} from '@angular/core';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+jest.mock('ngx-markdown', () => {
+  @Component({
+    // eslint-disable-next-line @angular-eslint/component-selector
+    selector: 'markdown',
+    standalone: true,
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    template: `<div>{{ data() }}</div>`,
+  })
+  class MarkdownStubComponent {
+    @Input() data: string | null | undefined = '';
+  }
+
+  @NgModule({
+    imports: [MarkdownStubComponent],
+    exports: [MarkdownStubComponent],
+  })
+  class MarkdownModule {}
+
+  return {
+    MarkdownModule,
+    MarkdownComponent: MarkdownStubComponent,
+    provideMarkdown: () => [],
+    MARKED_OPTIONS: 'MARKED_OPTIONS',
+    CLIPBOARD_OPTIONS: 'CLIPBOARD_OPTIONS',
+    MARKED_EXTENSIONS: 'MARKED_EXTENSIONS',
+    MERMAID_OPTIONS: 'MERMAID_OPTIONS',
+    SANITIZE: 'SANITIZE',
+  };
+});
+
+jest.mock('@ptah-extension/chat-ui/ptah-ui', () => {
+  @Component({
+    selector: 'ptah-ui-message-text',
+    standalone: true,
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    template: '',
+  })
+  class PtahUiMessageTextStubComponent {}
+
+  return { PtahUiMessageTextComponent: PtahUiMessageTextStubComponent };
+});
+
+jest.mock('@ptah-extension/git-ui', () => {
+  @Component({
+    selector: 'ptah-review-shell',
+    standalone: true,
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    template: '<div data-testid="review-shell-stub">Git Review</div>',
+  })
+  class ReviewShellStubComponent {}
+
+  return { ReviewShellComponent: ReviewShellStubComponent };
+});
+
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import {
+  AppStateManager,
+  type ConfigurationSurfaceId,
+  ElectronLayoutService,
+  LAYOUT_BREAKPOINT_QUERIES,
+  LayoutBreakpointService,
+  NavigationDrawerService,
+  SURFACE_ACTIVE,
+  SurfaceRouterService,
+  VSCodeService,
+  type ViewType,
+} from '@ptah-extension/core';
+import { MachinesStore } from '@ptah-extension/machines-ui/services';
+import { MODEL_REFRESH_CONTROL } from '@ptah-extension/chat-state';
+import { NotificationSoundService } from '@ptah-extension/notification-center';
+import { ChatFailedTurnAttentionService } from '../../services/chat-failed-turn-attention.service';
+import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
+import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
+import { AppShellComponent } from './app-shell.component';
+import { McpServersCardComponent } from '../molecules/mcp-servers-card.component';
+import { WorkspaceSidebarComponent } from '../organisms/workspace-sidebar.component';
+import { ElectronShellComponent } from './electron-shell.component';
+
+let appShellCreateCount = 0;
+
+@Component({
+  selector: 'ptah-app-shell',
+  standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: '<div data-testid="app-shell-stub">Chat</div>',
+})
+class AppShellStubComponent {
+  readonly instanceId = ++appShellCreateCount;
+}
+
+@Component({ selector: 'ptah-mcp-servers-card', template: '' })
+class McpCardStubComponent {}
+
+interface FakeMediaQueryList {
+  matches: boolean;
+  media: string;
+  addEventListener: jest.Mock;
+  removeEventListener: jest.Mock;
+  dispatch: (matches: boolean) => void;
+}
+
+function createFakeMatchMedia(initialCompact: boolean) {
+  const lists = new Map<string, FakeMediaQueryList>();
+
+  const make = (query: string, matches: boolean): FakeMediaQueryList => {
+    const set = new Set<() => void>();
+    const mql: FakeMediaQueryList = {
+      matches,
+      media: query,
+      addEventListener: jest.fn((_type: string, cb: () => void) => set.add(cb)),
+      removeEventListener: jest.fn((_type: string, cb: () => void) =>
+        set.delete(cb),
+      ),
+      dispatch: (next: boolean) => {
+        mql.matches = next;
+        for (const cb of set) cb();
+      },
+    };
+    lists.set(query, mql);
+    return mql;
+  };
+
+  make(LAYOUT_BREAKPOINT_QUERIES.compact, initialCompact);
+  make(LAYOUT_BREAKPOINT_QUERIES.medium, false);
+  make(LAYOUT_BREAKPOINT_QUERIES.expanded, !initialCompact);
+
+  const matchMedia = jest.fn(
+    (query: string) => lists.get(query) ?? make(query, false),
+  );
+
+  return {
+    matchMedia,
+    setCompact: (compact: boolean) => {
+      lists.get(LAYOUT_BREAKPOINT_QUERIES.compact)?.dispatch(compact);
+      lists.get(LAYOUT_BREAKPOINT_QUERIES.expanded)?.dispatch(!compact);
+    },
+  };
+}
+
+describe('ElectronShellComponent compact branch & state split', () => {
+  let fixture: ComponentFixture<ElectronShellComponent>;
+  let fakeMedia: ReturnType<typeof createFakeMatchMedia>;
+  let prevMatchMedia: typeof window.matchMedia | undefined;
+
+  const setStateSpy = jest.fn();
+  const layoutStub = {
+    hasWorkspaceFolders: signal(true),
+    workspaceResolved: signal(true),
+    pendingWorkspaceName: signal<string | null>(null),
+    workspaceFolders: signal([{ path: '/ws/one', name: 'one' }]),
+    activeWorkspaceIndex: signal(0),
+    activeWorkspace: signal({ path: '/ws/one', name: 'one' }),
+    workspaceSidebarVisible: signal(true),
+    workspaceSidebarWidth: signal(240),
+    editorPanelVisible: signal(true),
+    editorPanelWidth: signal(320),
+    toggleWorkspaceSidebar: jest.fn(),
+    setEditorPanelVisible: jest.fn(),
+    toggleEditorPanel: jest.fn(),
+    setSidebarDragging: jest.fn(),
+    setEditorDragging: jest.fn(),
+    setWorkspaceSidebarWidth: jest.fn(),
+    setEditorPanelWidth: jest.fn(),
+    switchWorkspace: jest.fn(),
+    removeFolder: jest.fn(),
+    addFolder: jest.fn(),
+    persistLayout: jest.fn(),
+  };
+
+  const appStateStub = {
+    currentView: signal<ViewType>('chat'),
+    openConfigurationSurface: signal<ConfigurationSurfaceId | null>(null),
+    configurationSurfaceRemountTick: signal(0),
+    thothFirstRunDismissed: signal(true),
+    canSwitchViews: signal(true),
+    setCurrentView: jest.fn((v: ViewType) => appStateStub.currentView.set(v)),
+    dismissThothFirstRun: jest.fn(),
+  };
+
+  const surfaceRouterStub = {
+    currentSurface: () => appStateStub.currentView(),
+    remountActiveSurface: jest.fn(),
+    pendingSurface: jest.fn(() => null),
+    navigateToSurface: jest.fn().mockResolvedValue('navigated'),
+  };
+
+  const gitWindowSyncStub = {
+    detached: signal(false),
+    error: signal<string | null>(null),
+    focus: jest.fn(),
+    attach: jest.fn(),
+    detach: jest.fn(),
+  };
+
+  async function mount(initialCompact: boolean) {
+    appShellCreateCount = 0;
+    fakeMedia = createFakeMatchMedia(initialCompact);
+    const win = window as unknown as { matchMedia?: typeof window.matchMedia };
+    prevMatchMedia = win.matchMedia;
+    win.matchMedia = fakeMedia.matchMedia as unknown as typeof window.matchMedia;
+
+    await TestBed.configureTestingModule({
+      imports: [ElectronShellComponent],
+      providers: [
+        provideRouter([]),
+        {
+          provide: MODEL_REFRESH_CONTROL,
+          useValue: { refreshModels: jest.fn().mockResolvedValue(undefined) },
+        },
+        { provide: SURFACE_ACTIVE, useValue: signal(true) },
+        LayoutBreakpointService,
+        NavigationDrawerService,
+        { provide: ClosedTabSessionEnderService, useValue: {} },
+        { provide: ChatFailedTurnAttentionService, useValue: {} },
+        { provide: NotificationSoundService, useValue: {} },
+        { provide: ElectronLayoutService, useValue: layoutStub },
+        { provide: AppStateManager, useValue: appStateStub },
+        { provide: SurfaceRouterService, useValue: surfaceRouterStub },
+        { provide: MachinesStore, useValue: { pendingApprovalCount: signal(0) } },
+        { provide: GitWindowSync, useValue: gitWindowSyncStub },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isElectron: true,
+            isRemoteClient: true,
+            isAvailableRemotely: () => true,
+            getPtahIconUri: () => 'icon.png',
+            config: signal({ platform: 'linux', isDevInstance: false }),
+            getState: jest.fn(() => undefined),
+            setState: setStateSpy,
+          },
+        },
+      ],
+    })
+      .overrideComponent(ElectronShellComponent, {
+        remove: { imports: [AppShellComponent] },
+        add: { imports: [AppShellStubComponent] },
+      })
+      .overrideComponent(WorkspaceSidebarComponent, {
+        remove: { imports: [McpServersCardComponent] },
+        add: { imports: [McpCardStubComponent] },
+      })
+      .compileComponents();
+
+    fixture = TestBed.createComponent(ElectronShellComponent);
+    fixture.detectChanges();
+  }
+
+  afterEach(() => {
+    fixture?.destroy();
+    TestBed.resetTestingModule();
+    const win = window as unknown as { matchMedia?: typeof window.matchMedia };
+    win.matchMedia = prevMatchMedia;
+    layoutStub.workspaceSidebarVisible.set(true);
+    layoutStub.editorPanelVisible.set(true);
+    layoutStub.toggleWorkspaceSidebar.mockReset();
+    layoutStub.setEditorPanelVisible.mockReset();
+    layoutStub.toggleEditorPanel.mockReset();
+    layoutStub.persistLayout.mockReset();
+    setStateSpy.mockReset();
+    appStateStub.currentView.set('chat');
+    appStateStub.openConfigurationSurface.set(null);
+    appStateStub.setCurrentView.mockClear();
+  });
+
+  function el(): HTMLElement {
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  it('renders compact top bar and hides tab strip, logo, vertical tabs, and inline workspace sidebar in compact', async () => {
+    await mount(true);
+
+    expect(el().querySelector('[data-testid="compact-top-bar"]')).not.toBeNull();
+    expect(el().querySelector('[role="tablist"].electron-tabs')).toBeNull();
+    expect(el().querySelector('img[alt="PtahCode"]')).toBeNull();
+    expect(el().querySelectorAll('ptah-sidebar-tab')).toHaveLength(0);
+    expect(el().querySelector('ptah-workspace-sidebar')).toBeNull();
+    expect(el().querySelector('.electron-git-dock')).toBeNull();
+
+    const host = el().querySelector('[data-test="configuration-surface-host"]');
+    expect(host?.classList.contains('min-w-0')).toBe(true);
+    expect(host?.classList.contains('expanded:min-w-[400px]')).toBe(true);
+    expect(host?.classList.contains('min-w-[400px]')).toBe(false);
+  });
+
+  it('renders unchanged desktop chrome in expanded', async () => {
+    await mount(false);
+
+    expect(el().querySelector('[data-testid="compact-top-bar"]')).toBeNull();
+    expect(el().querySelector('[role="tablist"].electron-tabs')).not.toBeNull();
+    expect(el().querySelector('img[alt="PtahCode"]')).not.toBeNull();
+    expect(el().querySelectorAll('ptah-sidebar-tab')).toHaveLength(2);
+    expect(el().querySelector('ptah-workspace-sidebar')).not.toBeNull();
+    expect(el().querySelector('.electron-git-dock')).not.toBeNull();
+  });
+
+  it('keeps one AppShell instance across compact <-> expanded transitions', async () => {
+    await mount(true);
+    expect(appShellCreateCount).toBe(1);
+
+    fakeMedia.setCompact(false);
+    fixture.detectChanges();
+    expect(appShellCreateCount).toBe(1);
+    expect(el().querySelectorAll('ptah-sidebar-tab')).toHaveLength(2);
+
+    fakeMedia.setCompact(true);
+    fixture.detectChanges();
+    expect(appShellCreateCount).toBe(1);
+    expect(el().querySelectorAll('ptah-sidebar-tab')).toHaveLength(0);
+  });
+
+  it('never calls desktop layout toggles or persists layout in compact, and closes drawers when growing to expanded', async () => {
+    await mount(true);
+    const navDrawer = TestBed.inject(NavigationDrawerService);
+
+    // Open navigation drawer via compact menu button
+    el()
+      .querySelector<HTMLButtonElement>('[data-testid="compact-nav-menu-button"]')
+      ?.click();
+    fixture.detectChanges();
+    expect(navDrawer.isOpen()).toBe(true);
+
+    // Select a surface inside the drawer
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="nav-surface-tasks"]')
+      ?.click();
+    fixture.detectChanges();
+    expect(appStateStub.setCurrentView).toHaveBeenCalledWith('tasks');
+    expect(navDrawer.isOpen()).toBe(false);
+
+    // Open More -> Git in compact
+    el()
+      .querySelector<HTMLButtonElement>('[data-testid="compact-more-menu-button"]')
+      ?.click();
+    fixture.detectChanges();
+    const gitBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="more-menu-git"]',
+    );
+    expect(gitBtn).not.toBeNull();
+    gitBtn?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    expect(
+      el().querySelector('[data-testid="compact-git-sheet"]'),
+    ).not.toBeNull();
+    expect(
+      el().querySelector('[data-testid="compact-git-back"]'),
+    ).not.toBeNull();
+
+    // Open drawer again and grow viewport back to expanded
+    navDrawer.open();
+    fixture.detectChanges();
+    fakeMedia.setCompact(false);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    fixture.detectChanges();
+
+    expect(navDrawer.isOpen()).toBe(false);
+    expect(el().querySelector('[data-testid="compact-git-sheet"]')).toBeNull();
+    expect(el().querySelector('ptah-workspace-sidebar')).not.toBeNull();
+    expect(el().querySelector('.electron-git-dock')).not.toBeNull();
+
+    // No compact interaction touched desktop layout state
+    expect(layoutStub.toggleWorkspaceSidebar).not.toHaveBeenCalled();
+    expect(layoutStub.setEditorPanelVisible).not.toHaveBeenCalled();
+    expect(layoutStub.toggleEditorPanel).not.toHaveBeenCalled();
+    expect(layoutStub.persistLayout).not.toHaveBeenCalled();
+    expect(setStateSpy).not.toHaveBeenCalled();
+  });
+
+  it('closes the compact Git sheet when Back is clicked without touching editorPanelVisible', async () => {
+    await mount(true);
+
+    el()
+      .querySelector<HTMLButtonElement>('[data-testid="compact-more-menu-button"]')
+      ?.click();
+    fixture.detectChanges();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="more-menu-git"]')
+      ?.click();
+    fixture.detectChanges();
+
+    expect(
+      el().querySelector('[data-testid="compact-git-sheet"]'),
+    ).not.toBeNull();
+
+    el()
+      .querySelector<HTMLButtonElement>('[data-testid="compact-git-back"]')
+      ?.click();
+    fixture.detectChanges();
+
+    expect(el().querySelector('[data-testid="compact-git-sheet"]')).toBeNull();
+    expect(layoutStub.setEditorPanelVisible).not.toHaveBeenCalled();
+    expect(layoutStub.toggleEditorPanel).not.toHaveBeenCalled();
+  });
+
+  it('scopes the glass 384px min-width rule to expanded (>= 1024px)', () => {
+    const source = readFileSync(
+      resolve(__dirname, 'electron-shell.component.ts'),
+      'utf8',
+    );
+    expect(source).toMatch(
+      /@media\s*\(min-width:\s*1024px\)\s*\{[\s\S]*min-width:\s*384px;/,
+    );
+  });
+});

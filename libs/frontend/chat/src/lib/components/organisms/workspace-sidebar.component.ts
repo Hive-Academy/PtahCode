@@ -12,12 +12,21 @@
 import {
   Component,
   ChangeDetectionStrategy,
+  ElementRef,
   computed,
   inject,
   input,
+  output,
+  signal,
 } from '@angular/core';
 import { Router } from '@angular/router';
-import { LucideAngularModule, FolderOpen, FolderPlus, X } from 'lucide-angular';
+import {
+  LucideAngularModule,
+  FolderOpen,
+  FolderPlus,
+  MoreVertical,
+  X,
+} from 'lucide-angular';
 import { ElectronLayoutService, VSCodeService } from '@ptah-extension/core';
 import { SessionLivenessRegistry } from '@ptah-extension/chat-state';
 import {
@@ -36,39 +45,68 @@ import { McpServersCardComponent } from '../molecules/mcp-servers-card.component
     PtahIconButtonDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '(document:click)': 'onDocumentClick($event)',
+  },
   styles: `
     :host {
       display: block;
       height: 100%;
     }
 
-    .sidebar-item:hover .remove-btn {
+    .sidebar-item:hover .remove-btn,
+    .sidebar-item:focus-within .remove-btn {
       opacity: 1;
+    }
+
+    @media (hover: none) {
+      .remove-btn {
+        opacity: 1;
+      }
     }
   `,
   template: `
-    <!-- surface-1 panel. The single edge is border-r; the sessions
-         sidebar does not add a matching border-l. Header, list and footer
-         share a 12px inset (px-3) so the label, row tiles and Add Folder
-         box start on one edge. Row type stays text-[13px]. -->
+    <!-- surface-1 panel in sidebar mode; transparent compact list in drawer mode. -->
     <div
-      class="flex flex-col h-full bg-surface-1 border-r border-surface-border"
-      [style.width.px]="width()"
+      class="flex flex-col"
+      [class.h-full]="mode() === 'sidebar'"
+      [class.bg-surface-1]="mode() === 'sidebar'"
+      [class.border-r]="mode() === 'sidebar'"
+      [class.border-surface-border]="mode() === 'sidebar'"
+      [class.w-full]="mode() === 'compact'"
+      [style.width.px]="mode() === 'sidebar' ? width() : null"
     >
-      <!-- Workspace label -->
-      <div class="px-3 pt-3 pb-2">
-        <span
-          class="text-[10px] font-semibold uppercase tracking-wider text-base-content-muted"
+      @if (mode() === 'sidebar') {
+        <!-- Workspace label -->
+        <div class="px-3 pt-3 pb-2">
+          <span
+            class="text-[10px] font-semibold uppercase tracking-wider text-base-content-muted"
+          >
+            Workspaces
+          </span>
+        </div>
+      }
+
+      @if (switchError(); as error) {
+        <p
+          role="alert"
+          data-testid="workspace-switch-error"
+          class="mx-3 mb-2 rounded-md border border-error/30 bg-error/10 px-2.5 py-1.5 text-xs text-error"
         >
-          Workspaces
-        </span>
-      </div>
+          {{ error }}
+        </p>
+      }
 
       <!-- Folder list -->
       <div
-        class="overflow-y-auto px-3 py-3"
-        style="flex: 0 1 auto"
-        data-glass-surface="plate"
+        class="overflow-y-auto"
+        [class.px-3]="mode() === 'sidebar'"
+        [class.py-3]="mode() === 'sidebar'"
+        [class.py-1]="mode() === 'compact'"
+        [style.flex]="mode() === 'sidebar' ? '0 1 auto' : null"
+        [attr.data-glass-surface]="mode() === 'sidebar' ? 'plate' : null"
+        [attr.role]="mode() === 'compact' ? 'radiogroup' : null"
+        [attr.aria-label]="mode() === 'compact' ? 'Workspaces' : null"
       >
         @for (
           folder of layout.workspaceFolders();
@@ -76,41 +114,117 @@ import { McpServersCardComponent } from '../molecules/mcp-servers-card.component
           let i = $index
         ) {
           <div
-            class="sidebar-item group relative flex items-center gap-2 px-2 py-1.5 rounded-md cursor-pointer transition-colors duration-150 mb-0.5 hover:bg-surface-2"
+            class="sidebar-item group relative flex items-center gap-1 rounded-md transition-colors duration-150 mb-0.5 hover:bg-surface-2"
             [class.sidebar-item-active]="i === layout.activeWorkspaceIndex()"
             [class.text-primary]="i === layout.activeWorkspaceIndex()"
-            (click)="layout.switchWorkspace(i)"
-            [title]="folder.path"
           >
-            <lucide-angular
-              [img]="FolderOpenIcon"
-              class="w-3.5 h-3.5 flex-shrink-0"
-              [class.text-primary]="i === layout.activeWorkspaceIndex()"
-              [class.opacity-50]="i !== layout.activeWorkspaceIndex()"
-            />
-            <span class="text-[13px] font-medium truncate flex-1">{{
-              folder.name
-            }}</span>
-            @if (liveness.liveWorkspaces().has(folder.path)) {
-              <span
-                class="w-1.5 h-1.5 rounded-full bg-primary animate-pulse flex-shrink-0"
-                [attr.data-test]="'workspace-sidebar-liveness-dot'"
-                title="Session running"
-              ></span>
-            }
-            <!-- Remove button (hover reveal) -->
             <button
-              ptahIconButton
-              label="Remove workspace"
-              variant="ghost"
-              size="xs"
-              density="compact"
-              tone="muted-danger"
-              class="remove-btn opacity-0 transition-opacity duration-200"
-              (click)="onRemoveFolder($event, i)"
+              type="button"
+              data-testid="workspace-row-button"
+              class="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              [class.px-2]="mode() === 'sidebar'"
+              [class.py-1.5]="mode() === 'sidebar'"
+              [class.min-h-[48px]]="mode() === 'compact'"
+              [class.px-3]="mode() === 'compact'"
+              [class.py-2]="mode() === 'compact'"
+              [attr.role]="mode() === 'compact' ? 'radio' : null"
+              [attr.aria-checked]="
+                mode() === 'compact'
+                  ? i === layout.activeWorkspaceIndex()
+                  : null
+              "
+              [attr.aria-current]="
+                mode() === 'sidebar' && i === layout.activeWorkspaceIndex()
+                  ? 'true'
+                  : null
+              "
+              [title]="folder.path"
+              (click)="onSelectWorkspace(i)"
             >
-              <lucide-angular [img]="XIcon" class="w-3 h-3" />
+              <lucide-angular
+                [img]="FolderOpenIcon"
+                class="w-3.5 h-3.5 flex-shrink-0"
+                [class.text-primary]="i === layout.activeWorkspaceIndex()"
+                [class.opacity-50]="i !== layout.activeWorkspaceIndex()"
+                aria-hidden="true"
+              />
+              <span class="text-[13px] font-medium truncate flex-1">{{
+                folder.name
+              }}</span>
+              @if (liveness.liveWorkspaces().has(folder.path)) {
+                <span
+                  class="w-1.5 h-1.5 rounded-full bg-primary animate-pulse flex-shrink-0"
+                  [attr.data-test]="'workspace-sidebar-liveness-dot'"
+                  title="Session running"
+                ></span>
+              }
             </button>
+
+            @if (mode() === 'compact') {
+              <div class="relative shrink-0">
+                <button
+                  type="button"
+                  ptahIconButton
+                  [label]="'Workspace actions for ' + folder.name"
+                  variant="ghost"
+                  size="lg"
+                  class="min-w-[44px] min-h-[44px]"
+                  data-testid="workspace-row-menu-trigger"
+                  aria-haspopup="menu"
+                  [attr.aria-expanded]="openMenuIndex() === i"
+                  (click)="toggleRowMenu($event, i)"
+                >
+                  <lucide-angular
+                    [img]="MoreIcon"
+                    class="w-4 h-4"
+                    aria-hidden="true"
+                  />
+                </button>
+                @if (openMenuIndex() === i) {
+                  <div
+                    role="menu"
+                    class="surface-3 absolute right-0 top-full z-20 mt-1 min-w-[11rem] rounded-lg border border-surface-border p-1 shadow-lg"
+                    (keydown.escape)="closeRowMenu($event)"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      ptahButton
+                      variant="ghost"
+                      tone="danger"
+                      align="row"
+                      class="w-full min-h-[44px] justify-start gap-2 px-3"
+                      data-testid="workspace-row-remove-menuitem"
+                      (click)="onRemoveFolder($event, i)"
+                    >
+                      <lucide-angular
+                        [img]="XIcon"
+                        class="w-4 h-4 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Remove workspace</span>
+                    </button>
+                  </div>
+                }
+              </div>
+            } @else {
+              <button
+                ptahIconButton
+                label="Remove workspace"
+                variant="ghost"
+                size="xs"
+                density="compact"
+                tone="muted-danger"
+                class="remove-btn mr-1 opacity-0 transition-opacity duration-200"
+                (click)="onRemoveFolder($event, i)"
+              >
+                <lucide-angular
+                  [img]="XIcon"
+                  class="w-3 h-3"
+                  aria-hidden="true"
+                />
+              </button>
+            }
           </div>
         } @empty {
           <div
@@ -119,6 +233,7 @@ import { McpServersCardComponent } from '../molecules/mcp-servers-card.component
             <lucide-angular
               [img]="FolderOpenIcon"
               class="w-10 h-10 opacity-15 mb-2"
+              aria-hidden="true"
             />
             <span class="text-xs opacity-40">No workspaces open</span>
             <span class="text-[10px] opacity-25 mt-1">
@@ -129,40 +244,56 @@ import { McpServersCardComponent } from '../molecules/mcp-servers-card.component
       </div>
 
       <!-- Add folder button -->
-      <div class="mt-auto px-3 py-3 border-t border-surface-border">
-        <button
-          ptahButton
-          variant="ghost"
-          size="sm"
-          density="compact"
-          align="start"
-          class="w-full gap-2 text-base-content-muted hover:text-base-content"
-          (click)="layout.addFolder()"
-          aria-label="Add workspace folder"
+      @if (canAddFolder()) {
+        <div
+          [class.mt-auto]="mode() === 'sidebar'"
+          [class.px-3]="mode() === 'sidebar'"
+          [class.py-3]="mode() === 'sidebar'"
+          [class.border-t]="mode() === 'sidebar'"
+          [class.border-surface-border]="mode() === 'sidebar'"
+          [class.pt-2]="mode() === 'compact'"
         >
-          <lucide-angular [img]="FolderPlusIcon" class="w-4 h-4" />
-          <span class="text-xs">Add Folder</span>
-        </button>
-      </div>
-      <div class="px-3 pb-3">
-        <ptah-mcp-servers-card />
-      </div>
-      @if (isDevInstance()) {
-        <!-- Dev instance only (electron:serve): link to the design-system gallery. -->
-        <div class="px-3 pb-3">
           <button
             ptahButton
             variant="ghost"
-            size="sm"
-            density="compact"
+            [size]="mode() === 'compact' ? 'lg' : 'sm'"
+            [density]="mode() === 'compact' ? 'default' : 'compact'"
             align="start"
-            class="w-full"
-            data-testid="workspace-sidebar-ui-gallery-link"
-            (click)="openUiGallery()"
+            class="w-full gap-2 text-base-content-muted hover:text-base-content"
+            [class.min-h-[44px]]="mode() === 'compact'"
+            (click)="layout.addFolder()"
+            aria-label="Add workspace folder"
           >
-            <span class="text-xs">UI gallery</span>
+            <lucide-angular
+              [img]="FolderPlusIcon"
+              class="w-4 h-4"
+              aria-hidden="true"
+            />
+            <span class="text-xs">Add Folder</span>
           </button>
         </div>
+      }
+      @if (mode() === 'sidebar') {
+        <div class="px-3 pb-3">
+          <ptah-mcp-servers-card />
+        </div>
+        @if (isDevInstance()) {
+          <!-- Dev instance only (electron:serve): link to the design-system gallery. -->
+          <div class="px-3 pb-3">
+            <button
+              ptahButton
+              variant="ghost"
+              size="sm"
+              density="compact"
+              align="start"
+              class="w-full"
+              data-testid="workspace-sidebar-ui-gallery-link"
+              (click)="openUiGallery()"
+            >
+              <span class="text-xs">UI gallery</span>
+            </button>
+          </div>
+        }
       }
     </div>
   `,
@@ -172,24 +303,69 @@ export class WorkspaceSidebarComponent {
   protected readonly liveness = inject(SessionLivenessRegistry);
   private readonly vscode = inject(VSCodeService);
   private readonly router = inject(Router);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
 
   /** True only in the unpackaged Electron dev instance. Hidden by default. */
   protected readonly isDevInstance = computed(
     () => this.vscode.config().isDevInstance === true,
   );
+  protected readonly canAddFolder = computed(() =>
+    typeof this.vscode.isAvailableRemotely === 'function'
+      ? this.vscode.isAvailableRemotely('workspace:addFolder')
+      : true,
+  );
+  protected readonly switchError = computed(() => {
+    const svc = this.layout as unknown as {
+      workspaceSwitchError?: () => string | null;
+    };
+    return typeof svc.workspaceSwitchError === 'function'
+      ? svc.workspaceSwitchError()
+      : null;
+  });
 
   /** Sidebar width in pixels (controlled by parent via resize handle) */
   readonly width = input<number>(220);
+  /** 'sidebar' for desktop docked panel, 'compact' for mobile navigation drawer. */
+  readonly mode = input<'sidebar' | 'compact'>('sidebar');
+  readonly workspaceSelected = output<number>();
+
+  protected readonly openMenuIndex = signal<number | null>(null);
   readonly FolderOpenIcon = FolderOpen;
   readonly FolderPlusIcon = FolderPlus;
+  readonly MoreIcon = MoreVertical;
   readonly XIcon = X;
 
   openUiGallery(): void {
     void this.router.navigateByUrl('/ui-gallery');
   }
 
+  protected onSelectWorkspace(index: number): void {
+    this.openMenuIndex.set(null);
+    this.layout.switchWorkspace(index);
+    this.workspaceSelected.emit(index);
+  }
+
+  protected toggleRowMenu(event: Event, index: number): void {
+    event.stopPropagation();
+    this.openMenuIndex.update((current) => (current === index ? null : index));
+  }
+
+  protected closeRowMenu(event: Event): void {
+    event.stopPropagation();
+    this.openMenuIndex.set(null);
+  }
+
+  protected onDocumentClick(event: Event): void {
+    if (this.openMenuIndex() === null) return;
+    const target = event.target as Node | null;
+    if (target && !this.hostRef.nativeElement.contains(target)) {
+      this.openMenuIndex.set(null);
+    }
+  }
+
   onRemoveFolder(event: Event, index: number): void {
     event.stopPropagation();
+    this.openMenuIndex.set(null);
     void this.layout.removeFolder(index);
   }
 }

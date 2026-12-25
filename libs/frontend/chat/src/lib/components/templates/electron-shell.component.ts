@@ -50,11 +50,14 @@ import {
 } from 'lucide-angular';
 import {
   ElectronLayoutService,
+  LayoutBreakpointService,
+  NavigationDrawerService,
   VSCodeService,
   AppStateManager,
   SETUP_RUN_ENTRY,
   SurfaceRouterService,
   NOTIFICATION_FOCUS_ROUTER,
+  type ViewType,
 } from '@ptah-extension/core';
 // Component-free entry: the Machines view loads through the route table's
 // `loadComponent`; the shell reads only the store for the tab badge.
@@ -84,6 +87,8 @@ import { NotificationFocusCoordinator } from '../../services/notification-focus-
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
 import { CommandCenterVoiceIndicatorComponent } from './command-center-voice-indicator.component';
 import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
+import { CompactTopBarComponent } from './shell/compact-top-bar.component';
+import { NavigationDrawerComponent } from './shell/navigation-drawer.component';
 
 import {
   PtahBadgeDirective,
@@ -96,7 +101,9 @@ import {
   imports: [
     AppShellComponent,
     CommandCenterVoiceIndicatorComponent,
+    CompactTopBarComponent,
     ElectronWelcomeComponent,
+    NavigationDrawerComponent,
     WorkspaceLoadingStateComponent,
     WorkspaceSidebarComponent,
     SidebarTabComponent,
@@ -178,10 +185,12 @@ import {
        The dock keeps flex-shrink so a row that still does not fit — sidebar
        open — gives the leftover to the dock (down to its 300px min) instead
        of clipping the trailing Git tab. */
-    :host-context([data-glass='on'])
-      .electron-shell-body
-      > [data-test='configuration-surface-host'] {
-      min-width: 384px;
+    @media (min-width: 1024px) {
+      :host-context([data-glass='on'])
+        .electron-shell-body
+        > [data-test='configuration-surface-host'] {
+        min-width: 384px;
+      }
     }
 
     :host-context([data-glass='on'])
@@ -226,14 +235,30 @@ import {
     <div
       class="electron-shell-root flex flex-col h-full w-full bg-surface-0"
     >
-      <!-- Global Navbar (spans full width, draggable on macOS).
-           One surface-1 plane and a single bottom edge. The canvas behind
-           the panels is the surface-0 root above. -->
-      <div
-        class="flex items-center h-10 px-3 bg-surface-1 border-b border-surface-border gap-2 flex-shrink-0"
-        data-glass-surface="bar"
-        [class.titlebar-drag]="isMac"
-      >
+      @if (breakpoints.isCompact()) {
+        <ptah-compact-top-bar
+          [title]="compactTitle()"
+          [subtitle]="compactSubtitle()"
+          [showBack]="showNoFolderBack()"
+          [titleOpensDrawer]="compactTitleOpensDrawer()"
+          [showGit]="layout.hasWorkspaceFolders()"
+          [setupAttentionCount]="setupAttentionCount()"
+          [setupRunningCount]="setupRunningCount()"
+          [setupLabel]="setupTabLabel()"
+          (backClicked)="backToWelcome()"
+          (setupOpen)="openSetupHub()"
+          (gitClicked)="openCompactGit()"
+          (notificationPanelOpenChange)="onCompactNotificationPanelChange($event)"
+        />
+      } @else {
+        <!-- Global Navbar (spans full width, draggable on macOS).
+             One surface-1 plane and a single bottom edge. The canvas behind
+             the panels is the surface-0 root above. -->
+        <div
+          class="flex items-center h-10 px-3 bg-surface-1 border-b border-surface-border gap-2 flex-shrink-0"
+          data-glass-surface="bar"
+          [class.titlebar-drag]="isMac"
+        >
         <!-- Logo + App name -->
         <div class="flex items-center gap-2 no-drag">
           <img
@@ -398,7 +423,7 @@ import {
              is the back button's place; it stays empty while folders — and
              therefore the tab strip — are showing. -->
         <div
-          class="flex min-w-[13rem] shrink-0 items-center justify-end gap-0.5 no-drag"
+          class="flex min-w-[13rem] medium:min-w-0 shrink-0 items-center justify-end gap-0.5 no-drag"
           data-testid="titlebar-global-actions"
         >
           <span
@@ -435,17 +460,18 @@ import {
           />
           <ptah-theme-toggle />
           <ptah-notification-center #notificationCenter />
-          <ptah-notification-announcer />
         </div>
-        <ptah-notification-snackbar
-          [panelOpen]="notificationPanelOpen()"
-          (openNotifications)="openNotifications()"
-        />
-        <!-- U5 (TASK_2026_2458 P1): desktop-only "New device paired" toast; never in a remote client. -->
-        @if (showRemoteAccessToast) {
-          <ptah-remote-access-toast />
-        }
       </div>
+      }
+      <ptah-notification-announcer />
+      <ptah-notification-snackbar
+        [panelOpen]="notificationPanelOpen()"
+        (openNotifications)="openNotifications()"
+      />
+      <!-- U5 (TASK_2026_2458 P1): desktop-only "New device paired" toast; never in a remote client. -->
+      @if (showRemoteAccessToast) {
+        <ptah-remote-access-toast />
+      }
 
       <!-- Content: L1 loading until the first workspace sync settles, then
            welcome, pre-workspace configuration, or workspace layout. -->
@@ -513,24 +539,29 @@ import {
         </div>
       } @else {
         <!-- 3-Panel Content Area -->
-        <div class="electron-shell-body flex flex-1 min-h-0 overflow-hidden">
-          <!-- Workspace sidebar (toggleable) -->
-          @if (layout.workspaceSidebarVisible()) {
-            <ptah-workspace-sidebar
-              class="shrink-0"
+        <div
+          class="electron-shell-body flex flex-1 min-h-0 overflow-hidden"
+          [attr.inert]="breakpoints.isCompact() && compactGitOpen() ? '' : null"
+        >
+          @if (!breakpoints.isCompact()) {
+            <!-- Workspace sidebar (toggleable) -->
+            @if (layout.workspaceSidebarVisible()) {
+              <ptah-workspace-sidebar
+                class="shrink-0"
+                data-glass-surface="chrome"
+                [width]="layout.workspaceSidebarWidth()"
+              />
+            }
+
+            <!-- Workspaces vertical tab (between sidebar and chat) -->
+            <ptah-sidebar-tab
               data-glass-surface="chrome"
-              [width]="layout.workspaceSidebarWidth()"
+              label="Workspaces"
+              side="left"
+              [isOpen]="layout.workspaceSidebarVisible()"
+              (toggled)="layout.toggleWorkspaceSidebar()"
             />
           }
-
-          <!-- Workspaces vertical tab (between sidebar and chat) -->
-          <ptah-sidebar-tab
-            data-glass-surface="chrome"
-            label="Workspaces"
-            side="left"
-            [isOpen]="layout.workspaceSidebarVisible()"
-            (toggled)="layout.toggleWorkspaceSidebar()"
-          />
 
           <!-- Chat panel (reuses entire AppShellComponent) -->
           <div
@@ -538,32 +569,144 @@ import {
             data-test="configuration-surface-host"
             data-glass-surface="chrome"
             tabindex="-1"
-            class="flex-1 min-h-0 min-w-[400px] overflow-hidden outline-none"
+            class="flex-1 min-h-0 min-w-0 expanded:min-w-[400px] overflow-hidden outline-none"
             data-shell-surface
           >
             <ptah-app-shell class="h-full w-full" />
           </div>
 
-          <!-- Git dock: git-ui's review shell, lazy-loaded to keep git-ui out of the initial Electron renderer bundle -->
-          @if (layout.editorPanelVisible() && !gitWindowSync.detached()) {
-            <!-- Resize handle: chat ↔ editor -->
-            <ptah-electron-resize-handle
-              [direction]="'right'"
-              (dragStarted)="layout.setEditorDragging(true)"
-              (dragMoved)="layout.setEditorPanelWidth($event)"
-              (dragEnded)="layout.setEditorDragging(false)"
-            />
+          @if (!breakpoints.isCompact()) {
+            <!-- Git dock: git-ui's review shell, lazy-loaded to keep git-ui out of the initial Electron renderer bundle -->
+            @if (layout.editorPanelVisible() && !gitWindowSync.detached()) {
+              <!-- Resize handle: chat ↔ editor -->
+              <ptah-electron-resize-handle
+                [direction]="'right'"
+                (dragStarted)="layout.setEditorDragging(true)"
+                (dragMoved)="layout.setEditorPanelWidth($event)"
+                (dragEnded)="layout.setEditorDragging(false)"
+              />
 
-            <div
-              class="electron-git-dock min-w-[300px] border-l border-surface-border overflow-hidden"
+              <div
+                class="electron-git-dock expanded:min-w-[300px] border-l border-surface-border overflow-hidden"
+                data-glass-surface="chrome"
+                [style.width.px]="layout.editorPanelWidth()"
+              >
+                @if (gitWindowSync.error()) {
+                  <div class="text-xs text-error p-2" role="status">
+                    {{ gitWindowSync.error() }}
+                  </div>
+                }
+                @if (dockComponent()) {
+                  <ng-container
+                    *ngComponentOutlet="
+                      dockComponent()!;
+                      injector: dockInjector()
+                    "
+                  />
+                } @else if (dockLoadFailed()) {
+                  <div
+                    class="flex flex-col items-center justify-center gap-2 h-full p-4 text-center"
+                  >
+                    <span class="text-xs text-error"
+                      >Failed to load the git panel.</span
+                    >
+                    <button
+                      type="button"
+                      ptahButton
+                      size="xs"
+                      (click)="retryDockLoad()"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                } @else {
+                  <div class="flex items-center justify-center h-full">
+                    <span class="loading loading-spinner loading-md"></span>
+                  </div>
+                }
+              </div>
+            }
+
+            @if (gitWindowSync.detached()) {
+              <div
+                class="electron-git-dock flex w-24 shrink-0 flex-col items-center gap-2 border-l border-surface-border p-2"
+                data-glass-surface="chrome"
+                data-testid="detached-git-rail"
+              >
+                <span class="text-xs text-base-content-muted">Git window</span>
+                <button
+                  type="button"
+                  ptahButton
+                  variant="ghost"
+                  size="xs"
+                  (click)="gitWindowSync.focus()"
+                >
+                  Focus
+                </button>
+                <button
+                  type="button"
+                  ptahButton
+                  variant="ghost"
+                  size="xs"
+                  (click)="gitWindowSync.attach()"
+                >
+                  Attach
+                </button>
+                @if (gitWindowSync.error()) {
+                  <span class="text-xs text-error" role="status">{{
+                    gitWindowSync.error()
+                  }}</span>
+                }
+              </div>
+            }
+
+            <!-- Git vertical tab (always visible when folders exist) -->
+            <ptah-sidebar-tab
               data-glass-surface="chrome"
-              [style.width.px]="layout.editorPanelWidth()"
+              label="Git"
+              side="right"
+              [isOpen]="layout.editorPanelVisible() || gitWindowSync.detached()"
+              (toggled)="toggleGitTab()"
+            />
+          }
+        </div>
+
+        @if (breakpoints.isCompact() && compactGitOpen()) {
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="Git"
+            data-testid="compact-git-sheet"
+            class="ptah-safe-area fixed inset-0 z-40 flex flex-col bg-surface-0"
+            (keydown.escape)="closeCompactGit()"
+          >
+            <header
+              class="flex min-h-[48px] shrink-0 items-center gap-2 border-b border-surface-border bg-surface-1 px-1.5"
+              data-glass-surface="bar"
             >
-              @if (gitWindowSync.error()) {
-                <div class="text-xs text-error p-2" role="status">
-                  {{ gitWindowSync.error() }}
-                </div>
-              }
+              <button
+                #compactGitBackBtn
+                type="button"
+                ptahIconButton
+                size="lg"
+                label="Back"
+                class="min-w-[44px] min-h-[44px]"
+                data-testid="compact-git-back"
+                (click)="closeCompactGit()"
+              >
+                <lucide-angular
+                  [img]="ArrowLeftIcon"
+                  class="h-4 w-4"
+                  aria-hidden="true"
+                />
+              </button>
+              <h2
+                class="flex-1 truncate text-sm font-semibold text-base-content"
+              >
+                Git
+              </h2>
+            </header>
+            <div class="min-h-0 flex-1 overflow-hidden">
               @if (dockComponent()) {
                 <ng-container
                   *ngComponentOutlet="
@@ -573,7 +716,7 @@ import {
                 />
               } @else if (dockLoadFailed()) {
                 <div
-                  class="flex flex-col items-center justify-center gap-2 h-full p-4 text-center"
+                  class="flex h-full flex-col items-center justify-center gap-2 p-4 text-center"
                 >
                   <span class="text-xs text-error"
                     >Failed to load the git panel.</span
@@ -581,63 +724,25 @@ import {
                   <button
                     type="button"
                     ptahButton
-                    size="xs"
+                    size="lg"
                     (click)="retryDockLoad()"
                   >
                     Retry
                   </button>
                 </div>
               } @else {
-                <div class="flex items-center justify-center h-full">
+                <div class="flex h-full items-center justify-center">
                   <span class="loading loading-spinner loading-md"></span>
                 </div>
               }
             </div>
-          }
-
-          @if (gitWindowSync.detached()) {
-            <div
-              class="electron-git-dock flex w-24 shrink-0 flex-col items-center gap-2 border-l border-surface-border p-2"
-              data-glass-surface="chrome"
-              data-testid="detached-git-rail"
-            >
-              <span class="text-xs text-base-content-muted">Git window</span>
-              <button
-                type="button"
-                ptahButton
-                variant="ghost"
-                size="xs"
-                (click)="gitWindowSync.focus()"
-              >
-                Focus
-              </button>
-              <button
-                type="button"
-                ptahButton
-                variant="ghost"
-                size="xs"
-                (click)="gitWindowSync.attach()"
-              >
-                Attach
-              </button>
-              @if (gitWindowSync.error()) {
-                <span class="text-xs text-error" role="status">{{
-                  gitWindowSync.error()
-                }}</span>
-              }
-            </div>
-          }
-
-          <!-- Git vertical tab (always visible when folders exist) -->
-          <ptah-sidebar-tab
-            data-glass-surface="chrome"
-            label="Git"
-            side="right"
-            [isOpen]="layout.editorPanelVisible() || gitWindowSync.detached()"
-            (toggled)="toggleGitTab()"
-          />
-        </div>
+          </section>
+        }
       }
+      <ptah-navigation-drawer
+        [showSurfaces]="breakpoints.isCompact()"
+        (surfaceSelected)="onDrawerSurfaceSelected($event)"
+      />
     </div>
   `,
 })
@@ -647,8 +752,25 @@ export class ElectronShellComponent {
   private readonly _notificationSound = inject(NotificationSoundService);
   private readonly pendingNotificationOpen = signal(false);
   private readonly notificationCenter = viewChild(NotificationCenterComponent);
+  private readonly compactTopBar = viewChild(CompactTopBarComponent);
+  private readonly compactGitBackBtn =
+    viewChild<ElementRef<HTMLElement>>('compactGitBackBtn');
+
+  protected readonly breakpoints = inject(LayoutBreakpointService);
+  protected readonly navDrawer = inject(NavigationDrawerService);
+  protected readonly compactGitOpen = signal(false);
+  private compactGitOpener: HTMLElement | null = null;
+
+  protected onCompactNotificationPanelChange(open: boolean): void {
+    this.notificationPanelOpen.set(open);
+  }
 
   protected openNotifications(): void {
+    if (this.breakpoints.isCompact()) {
+      if (this.compactTopBar()?.openNotificationPanel()) {
+        return;
+      }
+    }
     const bell = this.notificationCenter();
     if (bell) {
       bell.openPanel();
@@ -747,8 +869,30 @@ export class ElectronShellComponent {
     });
 
     effect(() => {
+      if (!this.breakpoints.isCompact() || !this.layout.hasWorkspaceFolders?.()) {
+        this.compactGitOpen.set(false);
+      }
+    });
+
+    let lastCompactSurfaceKey = `${this.appState.currentView()}|${this.appState.openConfigurationSurface() ?? ''}`;
+    effect(() => {
+      const nextKey = `${this.appState.currentView()}|${this.appState.openConfigurationSurface() ?? ''}`;
+      if (nextKey === lastCompactSurfaceKey) return;
+      lastCompactSurfaceKey = nextKey;
+      if (this.breakpoints.isCompact()) {
+        untracked(() => {
+          this.compactGitOpen.set(false);
+          if (this.navDrawer.isOpen()) {
+            this.navDrawer.close({ restoreFocus: false });
+          }
+        });
+      }
+    });
+
+    effect(() => {
       if (
-        this.layout.editorPanelVisible() &&
+        (this.layout.editorPanelVisible() ||
+          (this.breakpoints.isCompact() && this.compactGitOpen())) &&
         !untracked(this.dockComponent) &&
         !this.dockLoadFailed()
       ) {
@@ -782,6 +926,102 @@ export class ElectronShellComponent {
       }
     });
   }
+
+  protected openCompactGit(): void {
+    if (!this.layout.hasWorkspaceFolders?.()) return;
+    const active = this.document.activeElement;
+    this.compactGitOpener = active instanceof HTMLElement ? active : null;
+    this.compactGitOpen.set(true);
+    afterNextRender(
+      () => this.compactGitBackBtn()?.nativeElement.focus(),
+      { injector: this.injector },
+    );
+  }
+
+  protected closeCompactGit(): void {
+    this.compactGitOpen.set(false);
+    if (this.compactGitOpener?.isConnected) {
+      this.compactGitOpener.focus();
+      return;
+    }
+    this.document
+      .querySelector<HTMLElement>('[data-testid="compact-more-menu-button"]')
+      ?.focus();
+  }
+
+  protected onDrawerSurfaceSelected(view: ViewType): void {
+    this.beginShellNavigation();
+    this.appState.setCurrentView(view);
+  }
+
+  protected readonly showNoFolderBack = computed(
+    () =>
+      !(this.layout.hasWorkspaceFolders?.() ?? true) &&
+      (this.appState.openConfigurationSurface() !== null ||
+        this.appState.currentView() === 'machines' ||
+        this.appState.currentView() === 'bots'),
+  );
+
+  protected readonly compactTitleOpensDrawer = computed(
+    () =>
+      (this.layout.hasWorkspaceFolders?.() ?? false) &&
+      this.appState.openConfigurationSurface() === null &&
+      this.appState.currentView() === 'chat',
+  );
+
+  protected readonly compactTitle = computed(() => {
+    if (!(this.layout.workspaceResolved?.() ?? true)) {
+      return this.layout.pendingWorkspaceName?.() ?? 'Loading workspace...';
+    }
+    const configSurface = this.appState.openConfigurationSurface();
+    if (configSurface) {
+      switch (configSurface) {
+        case 'thoth':
+          return 'Thoth';
+        case 'marketplace':
+          return 'Marketplace';
+        case 'onboarding':
+          return 'Setup';
+        case 'settings':
+          return 'Settings';
+      }
+    }
+    const view = this.appState.currentView();
+    if (!(this.layout.hasWorkspaceFolders?.() ?? true) && view === 'chat') {
+      return 'PtahCode';
+    }
+    switch (view) {
+      case 'chat':
+        return 'Chat';
+      case 'command-center':
+        return 'Voice';
+      case 'tasks':
+        return 'Tasks';
+      case 'review-runs':
+        return 'Reviews';
+      case 'apps':
+        return 'Apps';
+      case 'bots':
+        return 'Bots';
+      case 'machines':
+        return 'Machines';
+      case 'analytics':
+        return 'Analytics';
+      default:
+        return 'Chat';
+    }
+  });
+
+  protected readonly compactSubtitle = computed(() => {
+    if (
+      !(this.layout.hasWorkspaceFolders?.() ?? false) ||
+      this.appState.openConfigurationSurface() !== null ||
+      this.appState.currentView() !== 'chat'
+    ) {
+      return null;
+    }
+    return this.layout.activeWorkspace?.()?.name ?? null;
+  });
 
   /** Manual retry for a failed git-dock chunk load (see {@link dockLoadFailed}). */
   protected retryDockLoad(): void {
