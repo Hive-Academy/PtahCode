@@ -214,6 +214,23 @@ describe('CapabilityTogglesStore', () => {
 
       expect(store.entries()).toEqual([SENTRY]);
     });
+
+    it.each([
+      ['empty object', {}],
+      ['unrelated payload shape', { jobs: [] }],
+    ])(
+      'tolerates partial or unmocked getState payloads (%s) without throwing',
+      async (_label, payload) => {
+        setResponder('capabilities:getState', () => ok(payload));
+        await createLoadedStore();
+
+        expect(store.state()).toBe('ready');
+        expect(store.entries()).toEqual([]);
+        expect(store.status()).toBeNull();
+        expect(store.policyBanner()).toBeNull();
+        expect(store.entryOf(GITHUB)).toBeUndefined();
+      },
+    );
   });
 
   // ── Fail-closed banner ─────────────────────────────────────────────────────
