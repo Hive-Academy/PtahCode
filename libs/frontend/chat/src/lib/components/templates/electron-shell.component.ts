@@ -50,8 +50,10 @@ import {
   Mic,
   RotateCw,
   Server,
+  X,
 } from 'lucide-angular';
 import {
+  AuthStateService,
   ElectronLayoutService,
   LayoutBreakpointService,
   NavigationDrawerService,
@@ -65,6 +67,11 @@ import {
   type SpaceNavEntry,
   type ViewType,
 } from '@ptah-extension/core';
+import {
+  MODEL_REFRESH_CONTROL,
+  TabManagerService,
+} from '@ptah-extension/chat-state';
+import { formatProviderDisplayName } from '../../settings/providers/provider-consumer-rows';
 import { spaceTabIcon } from './space-tab-icons';
 // Component-free entry: the Machines view loads through the route table's
 // `loadComponent`; the shell reads only the store for the tab badge.
@@ -645,6 +652,30 @@ function extractActiveSpaceId(url: string): string | null {
           }
         </div>
       }
+      @if (workspaceSwitchError(); as switchError) {
+        <div
+          role="alert"
+          data-testid="workspace-switch-error"
+          class="flex shrink-0 items-center gap-2 border-b border-error/30 bg-error/10 px-3 py-1.5 text-xs text-error"
+        >
+          <span class="min-w-0 flex-1">{{ switchError }}</span>
+          <button
+            type="button"
+            ptahIconButton
+            size="sm"
+            label="Dismiss workspace error"
+            class="compact:!min-h-[44px] compact:!min-w-[44px] shrink-0"
+            data-testid="workspace-switch-error-dismiss"
+            (click)="dismissWorkspaceSwitchError()"
+          >
+            <lucide-angular
+              [img]="XIcon"
+              class="h-3.5 w-3.5"
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      }
 
       @let showSpace =
         appState.currentView() === 'space' && layout.workspaceResolved();
@@ -986,6 +1017,22 @@ export class ElectronShellComponent {
   }
 
   protected readonly layout = inject(ElectronLayoutService);
+  // Only resolve TabManagerService when its required MODEL_REFRESH_CONTROL token
+  // is registered in the active injector (always true in app bootstrap; omitted in
+  // isolated shell unit tests that do not exercise session tab state).
+  private readonly tabManager = inject(MODEL_REFRESH_CONTROL, {
+    optional: true,
+  })
+    ? inject(TabManagerService, { optional: true })
+    : null;
+  private readonly authState = inject(AuthStateService, { optional: true });
+  protected readonly workspaceSwitchError = computed(
+    () => this.layout.workspaceSwitchError?.() ?? null,
+  );
+
+  protected dismissWorkspaceSwitchError(): void {
+    this.layout.clearWorkspaceSwitchError?.();
+  }
   protected readonly gitWindowSync = inject(GitWindowSync);
   private readonly vscodeService = inject(VSCodeService);
   /** U5 shows only in the desktop window: a remote client never renders admin data (R-P1-31). */
@@ -1328,8 +1375,10 @@ export class ElectronShellComponent {
       return 'PtahCode';
     }
     switch (view) {
-      case 'chat':
-        return 'Chat';
+      case 'chat': {
+        const activeTitle = this.tabManager?.activeTab?.()?.title?.trim();
+        return activeTitle || 'Chat';
+      }
       case 'command-center':
         return 'Voice';
       case 'tasks':
@@ -1359,8 +1408,20 @@ export class ElectronShellComponent {
     ) {
       return null;
     }
-    return this.layout.activeWorkspace?.()?.name ?? null;
+    const workspace = this.layout.activeWorkspace?.()?.name?.trim() || null;
+    const tab = this.tabManager?.activeTab?.() ?? null;
+    const providerId =
+      tab?.providerId ?? this.authState?.activeProviderId?.() ?? null;
+    const provider = providerId ? this.formatSessionProvider(providerId) : null;
+    if (workspace && provider) return `${workspace} - ${provider}`;
+    return workspace ?? provider;
   });
+
+  private formatSessionProvider(providerId: string): string {
+    if (providerId === 'ptah-cli') return 'Ptah CLI';
+    if (providerId === 'vscode-lm') return 'VS Code';
+    return formatProviderDisplayName(providerId);
+  }
 
   /** Manual retry for a failed git-dock chunk load (see {@link dockLoadFailed}). */
   protected retryDockLoad(): void {
@@ -1384,6 +1445,7 @@ export class ElectronShellComponent {
   readonly MicIcon = Mic;
   readonly RotateCwIcon = RotateCw;
   readonly ServerIcon = Server;
+  readonly XIcon = X;
 
   private readonly machines = inject(MachinesStore);
   /** Pending remote tool approvals across opened remote sessions (D11). */

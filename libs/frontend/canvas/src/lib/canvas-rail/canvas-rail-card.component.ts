@@ -51,7 +51,11 @@ import {
   PtahButtonDirective,
   PtahBadgeDirective,
 } from '@ptah-extension/ui';
-import { LoggingService, type AttentionItem } from '@ptah-extension/core';
+import {
+  LayoutBreakpointService,
+  LoggingService,
+  type AttentionItem,
+} from '@ptah-extension/core';
 import { AttentionPermissionActionsComponent } from '@ptah-extension/notification-center';
 import { CircleAlert, LucideAngularModule } from 'lucide-angular';
 import { CanvasStore } from '../canvas.store';
@@ -105,7 +109,9 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
     '[attr.data-attention-extra]': 'attentionExtra()',
     '[attr.data-state]': 'state()',
     '[style.height.px]':
-      'collapsed() ? 56 : cardHeight() + (tab()?.workflow ? 20 : 0) + attentionExtra()',
+      'breakpoints?.isCompact() ? null : (collapsed() ? 56 : cardHeight() + (tab()?.workflow ? 20 : 0) + attentionExtra())',
+    '[style.min-height.px]':
+      'breakpoints?.isCompact() ? (collapsed() ? 56 : cardHeight() + (tab()?.workflow ? 20 : 0) + attentionExtra()) : null',
     class: 'flex relative cursor-pointer',
     '[class.flex-col]':
       '!collapsed() && (!!tab()?.workflow || !!attentionItems().length)',
@@ -179,6 +185,47 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
          for it before the title, following the state dot and its gap. */
       :host(:has(.rail-origin-overlay)) ::ng-deep .rc-title > .rc-ellipsis {
         margin-inline-start: 28px;
+      }
+      @media (max-width: 639.98px),
+        (max-height: 499.98px) and (max-width: 1023.98px) {
+        .rail-actions-trigger {
+          width: 44px;
+          height: 44px;
+          min-width: 44px;
+          min-height: 44px;
+        }
+        [role='menu'] [role='menuitem'],
+        [role='dialog'] button {
+          min-height: 44px;
+          height: auto;
+        }
+        :host ::ng-deep ptah-attention-permission-actions button {
+          min-height: 44px;
+          min-width: 44px;
+          height: auto;
+        }
+        :host
+          ::ng-deep
+          ptah-compact-session-card
+          .rc-corner-reserved
+          .rc-title {
+          padding-right: 44px;
+        }
+        :host ::ng-deep ptah-compact-rail-card {
+          height: auto !important;
+          min-height: 128px;
+        }
+        :host ::ng-deep ptah-compact-rail-card .rc-body {
+          height: auto;
+          grid-template-rows: minmax(26px, auto) auto minmax(44px, auto) auto;
+        }
+        :host ::ng-deep ptah-compact-rail-card .rc-action,
+        :host ::ng-deep ptah-compact-rail-card .rc-lane-row,
+        :host ::ng-deep ptah-compact-rail-meta button {
+          min-width: 44px;
+          min-height: 44px;
+          height: auto;
+        }
       }
     `,
   ],
@@ -472,7 +519,9 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
             <ptah-native-popover
               class="[&>.popover-trigger]:block"
               [isOpen]="menuOpen()"
-              placement="right-start"
+              [placement]="
+                breakpoints?.isCompact() ? 'bottom-end' : 'right-start'
+              "
               [hasBackdrop]="true"
               backdropClass="transparent"
               [capToViewport]="false"
@@ -483,8 +532,9 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
                 #trigger
                 trigger
                 type="button"
-                class="rail-actions-trigger flex w-6 items-center justify-center rounded-md text-base-content-muted hover:bg-base-content/10 hover:text-base-content"
+                class="rail-actions-trigger flex w-6 compact:w-11 items-center justify-center rounded-md text-base-content-muted hover:bg-base-content/10 hover:text-base-content"
                 [class.h-6]="!collapsed()"
+                [class.compact:h-11]="!collapsed()"
                 [class.h-14]="collapsed()"
                 aria-label="Session actions"
                 title="Session actions"
@@ -776,6 +826,9 @@ export class CanvasRailCardComponent implements SessionCardActions {
   private readonly renameSessions = inject(CanvasRailRenameSessions);
   private readonly chatStore = inject(ChatStore);
   private readonly logger = inject(LoggingService);
+  protected readonly breakpoints = inject(LayoutBreakpointService, {
+    optional: true,
+  });
   private readonly injector = inject(Injector);
   private readonly appInjector = inject(EnvironmentInjector);
   private readonly destroyRef = inject(DestroyRef);

@@ -20,8 +20,17 @@ import {
   type ViewType,
 } from '@ptah-extension/core';
 import { MachinesStore } from '@ptah-extension/machines-ui/services';
-import { NativeDrawerComponent } from '@ptah-extension/ui';
-import { ChevronDown, ChevronRight, LucideAngularModule } from 'lucide-angular';
+import {
+  NativeDrawerComponent,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  LucideAngularModule,
+  X,
+} from 'lucide-angular';
 import { WorkspaceSidebarComponent } from '../../organisms/workspace-sidebar.component';
 import { NavigationDrawerSurfacesComponent } from './navigation-drawer-surfaces.component';
 
@@ -33,6 +42,7 @@ import { NavigationDrawerSurfacesComponent } from './navigation-drawer-surfaces.
     NativeDrawerComponent,
     NavigationDrawerSurfacesComponent,
     PortalModule,
+    PtahIconButtonDirective,
     WorkspaceSidebarComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -104,6 +114,36 @@ import { NavigationDrawerSurfacesComponent } from './navigation-drawer-surfaces.
                 />
               </div>
             }
+
+            @if (workspaceSwitchError(); as switchError) {
+              <div
+                role="alert"
+                data-testid="drawer-workspace-switch-error"
+                class="mt-1.5 flex items-center gap-2 rounded-lg border border-error/40 bg-error/10 px-3 py-2 text-xs text-error"
+              >
+                <lucide-angular
+                  [img]="AlertTriangleIcon"
+                  class="h-4 w-4 shrink-0"
+                  aria-hidden="true"
+                />
+                <span class="min-w-0 flex-1">{{ switchError }}</span>
+                <button
+                  type="button"
+                  ptahIconButton
+                  size="sm"
+                  label="Dismiss workspace switch error"
+                  class="min-h-[44px] min-w-[44px] shrink-0"
+                  data-testid="drawer-workspace-switch-error-dismiss"
+                  (click)="dismissWorkspaceSwitchError()"
+                >
+                  <lucide-angular
+                    [img]="CloseIcon"
+                    class="h-3.5 w-3.5"
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            }
           </section>
         }
 
@@ -148,12 +188,18 @@ export class NavigationDrawerComponent {
   readonly surfaceSelected = output<ViewType>();
 
   protected readonly workspacesExpanded = signal(false);
+  protected readonly AlertTriangleIcon = AlertTriangle;
   protected readonly ChevronDownIcon = ChevronDown;
   protected readonly ChevronRightIcon = ChevronRight;
+  protected readonly CloseIcon = X;
 
   private readonly drawer = viewChild(NativeDrawerComponent);
   private readonly workspaceSwitcherBtn = viewChild<ElementRef<HTMLElement>>(
     'workspaceSwitcherBtn',
+  );
+
+  protected readonly workspaceSwitchError = computed(
+    () => this.layout.workspaceSwitchError?.() ?? null,
   );
 
   protected readonly canAddFolder = computed(() =>
@@ -185,13 +231,17 @@ export class NavigationDrawerComponent {
     this.drawerService.close();
   }
 
+  protected dismissWorkspaceSwitchError(): void {
+    this.layout.clearWorkspaceSwitchError?.();
+  }
+
   protected onDrawerOpened(): void {
     const panel = this.drawer()?.panel()?.nativeElement;
     if (this.drawerService.sessionListPortal() && panel) {
       const activeSession = panel.querySelector<HTMLElement>(
         '[data-active-session="true"], [aria-current="true"]',
       );
-      if (activeSession) {
+      if (activeSession && !activeSession.closest('[hidden]')) {
         activeSession.focus();
         return;
       }

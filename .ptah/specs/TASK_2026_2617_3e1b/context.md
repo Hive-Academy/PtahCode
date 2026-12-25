@@ -35,8 +35,8 @@
 | --- | --- | --- | --- | --- |
 | 1 | Audit, design specification, implementation plan (this folder) | TASK_2026_2617_3e1b | with B1 | approved by user 2026-12-25 |
 | 2 | B1 Breakpoints, layout state split, overflow guard test | TASK_2026_2619_d42a | #2025 | merged |
-| 3 | B2 Mobile shell: top app bar and navigation drawer | TASK_2026_2620_0527 | - | in review |
-| 4 | B3 Sessions and workspaces in the navigation drawer | - | - | not started |
+| 3 | B2 Mobile shell: top app bar and navigation drawer | TASK_2026_2620_0527 | #2032 | in review |
+| 4 | B3 Sessions and workspaces in the navigation drawer | TASK_2026_2621_80a8 | - | in progress |
 | 5 | B4 Tablet and narrow window: overlay drawers, git dock as sheet | - | - | not started |
 | 6 | B5 Chat, composer, permission and question cards | - | - | implemented, coordinator verification pending |
 | 7 | B6 Canvas detail, inspector, split panes | - | - | not started |
