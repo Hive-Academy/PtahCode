@@ -62,7 +62,10 @@ import {
   NOTIFICATION_FOCUS_ROUTER,
   type ViewType,
 } from '@ptah-extension/core';
-import { TabManagerService } from '@ptah-extension/chat-state';
+import {
+  MODEL_REFRESH_CONTROL,
+  TabManagerService,
+} from '@ptah-extension/chat-state';
 import { formatProviderDisplayName } from '../../settings/providers/provider-consumer-rows';
 // Component-free entry: the Machines view loads through the route table's
 // `loadComponent`; the shell reads only the store for the tab badge.
@@ -841,7 +844,14 @@ export class ElectronShellComponent {
   }
 
   protected readonly layout = inject(ElectronLayoutService);
-  private readonly tabManager = inject(TabManagerService, { optional: true });
+  // Only resolve TabManagerService when its required MODEL_REFRESH_CONTROL token
+  // is registered in the active injector (always true in app bootstrap; omitted in
+  // isolated shell unit tests that do not exercise session tab state).
+  private readonly tabManager = inject(MODEL_REFRESH_CONTROL, {
+    optional: true,
+  })
+    ? inject(TabManagerService, { optional: true })
+    : null;
   private readonly authState = inject(AuthStateService, { optional: true });
   protected readonly workspaceSwitchError = computed(
     () => this.layout.workspaceSwitchError?.() ?? null,
