@@ -60,6 +60,7 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - The New Project decision window keeps the chosen option when the page refreshes. (#2020)
 - Remote machines: a session no longer waits for new events after a worker restores an older log with the same identity. (#2021)
 - Task close-out: all linked sessions are saved in the resume list before memory curation starts. (#2021)
+- The agent browser now applies its network address rules to page resources and worker requests, not only to page loads.
 
 ## Please read
 

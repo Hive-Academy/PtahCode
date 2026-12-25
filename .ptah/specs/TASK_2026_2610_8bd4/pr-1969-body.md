@@ -22,6 +22,7 @@ Also includes these fixes (#2020, #2021):
 - The New Project decision window keeps the chosen option when the page refreshes.
 - Remote machines: a session no longer waits for new events after a worker restores an older log with the same identity.
 - Task close-out: all linked sessions are saved in the resume list before memory curation starts.
+- The agent browser now applies its network address rules to page resources and worker requests, not only to page loads.
 
 ## Test plan
 
