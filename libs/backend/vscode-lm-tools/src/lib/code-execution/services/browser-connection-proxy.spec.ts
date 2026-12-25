@@ -179,6 +179,38 @@ describe('browser connection proxy', () => {
     expect(requests).toEqual([]);
   });
 
+  it('opens no connection for a request that the client left', async () => {
+    let answer: () => void = () => undefined;
+    const slow: HostLookup = () =>
+      new Promise((resolve) => {
+        answer = () => resolve([{ address: '127.0.0.1' }]);
+      });
+    const proxy = await start({ lookup: slow });
+    const connected = jest.fn();
+    target.on('connection', connected);
+
+    const request = http.request({
+      host: '127.0.0.1',
+      port: proxy.port,
+      path: `http://slow.example:${targetPort}/`,
+    });
+    request.on('error', () => undefined);
+    request.end();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    request.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(requests).toEqual([]);
+    // The proxy may connect, but it must close that connection at once.
+    const open = await new Promise<number>((resolve) =>
+      target.getConnections((_error, count) => resolve(count)),
+    );
+    expect(open).toBe(0);
+    target.removeListener('connection', connected);
+  });
+
   it('refuses a profile DevTools port', async () => {
     const release = blockProfileDebugPort(targetPort);
     try {

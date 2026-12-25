@@ -511,8 +511,8 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
 
   async close(): Promise<void> {
     this.closeGeneration += 1;
-    if (this.sessionPromise && (this.requestedProfile || this.sessionProfile)) {
-      // A profile browser still starts. createSession() sees the new
+    if (this.sessionPromise) {
+      // A browser still starts. createSession() sees the new
       // generation, stops, and closes what it launched.
       await Promise.allSettled([this.sessionPromise]);
     }
@@ -636,10 +636,6 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
     const closeGeneration = this.closeGeneration;
     await this.cleanup();
     this.sessionProfile = profile;
-    if (!profile) {
-      await this.startSession(pendingOptions, undefined, closeGeneration);
-      return;
-    }
     try {
       await this.startSession(pendingOptions, profile, closeGeneration);
     } catch (error) {
@@ -654,7 +650,7 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
     closeGeneration: number,
   ): Promise<void> {
     const assertStillWanted = (): void => {
-      if (profile && this.closeGeneration !== closeGeneration) {
+      if (this.closeGeneration !== closeGeneration) {
         throw new Error('The browser was closed while it was starting.');
       }
     };
@@ -855,7 +851,8 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
       (await systemProxyInUse(this.resolveSystemProxy))
     ) {
       this.networkNotice =
-        'A system proxy is in use, so the browser connects through it. ' +
+        'The browser keeps the system network settings, because a system ' +
+        'proxy is in use or could not be ruled out. ' +
         'Ptah applies its address rules to the requests that the browser reports.';
       return undefined;
     }

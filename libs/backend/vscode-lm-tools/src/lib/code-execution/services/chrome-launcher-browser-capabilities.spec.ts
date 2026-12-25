@@ -394,9 +394,32 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       };
       expect(launchArgs.chromeFlags.join(' ')).not.toContain('--proxy-server');
       await expect(behindProxy.status()).resolves.toMatchObject({
-        network: expect.stringContaining('A system proxy is in use'),
+        network: expect.stringContaining('system proxy is in use'),
       });
       await behindProxy.close();
+    });
+
+    it('close() during a sandbox launch also closes that browser', async () => {
+      let finishLaunch: () => void = () => undefined;
+      const launching = new Promise<void>((resolve) => {
+        chromeLauncherMock.launch.mockImplementationOnce(async () => {
+          resolve();
+          await new Promise<void>((done) => {
+            finishLaunch = done;
+          });
+          return { port: 9222, kill };
+        });
+      });
+
+      const navigation = caps.navigate('https://example.com/');
+      await launching;
+      const closing = caps.close();
+      finishLaunch();
+      await closing;
+
+      expect((await navigation).error).toMatch(/closed while it was starting/);
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(cdp.Page.navigate).not.toHaveBeenCalled();
     });
 
     it('honours configureSession() options on the first session (headless + viewport)', async () => {

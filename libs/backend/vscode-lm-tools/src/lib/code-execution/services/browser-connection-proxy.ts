@@ -156,8 +156,10 @@ function isThisComputer(address: string): boolean {
   if (hostClass === 'loopback' || address === '0.0.0.0' || address === '::') {
     return true;
   }
+  // A lookup can add a zone id; the interface list has none.
+  const plain = address.replace(/%.*$/, '');
   return Object.values(os.networkInterfaces()).some((entries) =>
-    entries?.some((entry) => entry.address === address),
+    entries?.some((entry) => entry.address === plain),
   );
 }
 
@@ -347,8 +349,20 @@ export async function startBrowserConnectionProxy(
       host: url.hostname.replace(/^\[|\]$/g, ''),
       port: url.port === '' ? 80 : Number(url.port),
     };
+    // Watched from the start: the client can leave during the name lookup.
+    let clientGone = false;
+    let connection: net.Socket | undefined;
+    response.on('close', () => {
+      clientGone = true;
+      connection?.destroy();
+    });
     open(target).then(
       (upstream) => {
+        if (clientGone) {
+          upstream.destroy();
+          return;
+        }
+        connection = upstream;
         const forwarded = http.request({
           createConnection: () => upstream,
           method: request.method,
@@ -371,7 +385,6 @@ export async function startBrowserConnectionProxy(
             refuse(502, 'The server closed the connection.');
           }
         });
-        response.on('close', () => upstream.destroy());
         request.pipe(forwarded);
       },
       (error: unknown) => {
