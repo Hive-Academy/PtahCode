@@ -102,6 +102,7 @@ frame-src 'none';
 object-src 'none';
 base-uri 'self';
 form-action 'none';
+worker-src 'none';
 ```
 
 Rules for each origin in `connectDomains` and `resourceDomains`:
@@ -113,9 +114,11 @@ Rules for each origin in `connectDomains` and `resourceDomains`:
      a literal loopback, private, link-local, unique-local, CGNAT or cloud-metadata address is
      rejected: `127.0.0.0/8`, `0.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
      `169.254.0.0/16`, `100.64.0.0/10`, `::1`, `::`, `fc00::/7`, `fe80::/10`, IPv4-mapped forms
-     of these, and the names `localhost`, `*.localhost`, `metadata.google.internal`.
+     of these, and the names `localhost`, `*.localhost`, `*.localdomain`, `*.lan`, `*.home`,
+     `metadata.google.internal`.
    - **Development app server** (its URL host is `127.0.0.1`, `::1` or `localhost`, question Q4):
-     in addition, `http:` and `ws:` origins on those three loopback hosts. The Space entry shows a
+     in addition, `http:` and `ws:` origins on `127.0.0.1` and `localhost`. A CSP host source
+     cannot name `::1`, so `[::1]` is rejected. The Space entry shows a
      "development" badge.
    - Remaining limit: a CSP host list holds names, not addresses. A public DNS name that resolves
      to a private address (or that changes its answer later, "DNS rebinding") passes this rule.
@@ -136,7 +139,7 @@ Rules for each origin in `connectDomains` and `resourceDomains`:
    `ws:` and `wss:` are valid only in `connectDomains`.
 7. For a public app server, every IP literal is refused, after `new URL()` normalization, so
    short and numeric forms (`127.1`, `2130706433`, `0x7f000001`) and IPv4-mapped IPv6 are caught.
-   The names `localhost`, `*.localhost`, `*.local`, `*.internal`, `*.home.arpa` and every
+   The names `localhost`, `*.localhost`, `*.local`, `*.internal`, `*.home.arpa`, `*.localdomain`, `*.lan`, `*.home` and every
    single-label host (`https://intranet`) are refused too.
 8. Each list holds at most 32 origins, each host at most 253 characters, and the whole CSP at
    most 8 KiB. The builder writes the header only from the parsed and validated parts (scheme,
@@ -208,7 +211,7 @@ automation window already has its own partition (`'ptah-browser-tool'`,
 | --- | --- | --- |
 | Cookie jar | A credentialed `fetch` from the frame to a declared `connectDomains` host carries `SameSite=None` cookies that the shell or another frame got for that host, and a `Set-Cookie` from the frame request lands in the shared jar. | One `webRequest.onBeforeSendHeaders` and one `onHeadersReceived` listener on `defaultSession` (none exists today) remove `Cookie` and `Set-Cookie` for every request whose `details.frame` (`electron.d.ts:23002`) is not the shell main frame, and for every request with no frame. Test in B3. |
 | Storage (localStorage, IndexedDB) | None across origins: storage is keyed by origin, and each connection has its own origin. | `clearData` on removal (R3). |
-| Service workers and workers | A worker could outlive the frame. | Scheme privilege `allowServiceWorkers: false`. No `worker-src`, so `default-src 'none'` blocks all workers (Gemini finding 4). Test in B3. |
+| Service workers and workers | A worker could outlive the frame. | Scheme privilege `allowServiceWorkers: false`. `worker-src 'none'`. Without it, workers fall back to `script-src`, not to `default-src` (Gemini finding 4, corrected by the B0 review). Test in B3. |
 | HTTP cache | Timing probes of what the shell loaded. | Chromium keys its HTTP cache by top-level site and frame site. No extra control. |
 | Permissions | Grants for one origin seen by another. | The shell permission policy denies every subframe request (3.3). |
 

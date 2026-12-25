@@ -53,12 +53,18 @@ function prepareFixtures(): { dir: string; names: string[] } {
     .map((f) => f.replace(/\.html$/, ''))
     .sort();
   for (const name of names) {
-    fs.copyFileSync(path.join(SOURCE, `${name}.html`), path.join(dir, `attack-${name}.html`));
+    fs.copyFileSync(
+      path.join(SOURCE, `${name}.html`),
+      path.join(dir, `attack-${name}.html`),
+    );
   }
   return { dir, names };
 }
 
-async function waitForFrame(page: Page, url: string): Promise<Frame | undefined> {
+async function waitForFrame(
+  page: Page,
+  url: string,
+): Promise<Frame | undefined> {
   const end = Date.now() + 10_000;
   while (Date.now() < end) {
     const frame = page.frames().find((f) => f.url().startsWith(url));
@@ -82,7 +88,11 @@ async function readStatus(frame: Frame): Promise<string> {
   return (text ?? '').trim();
 }
 
-async function runMode(mode: Mode, dir: string, names: string[]): Promise<Row[]> {
+async function runMode(
+  mode: Mode,
+  dir: string,
+  names: string[],
+): Promise<Row[]> {
   const app = await launchPtah({ env: { PTAH_E2E_ARTIFACT_FIXTURE_DIR: dir } });
   const rows: Row[] = [];
   try {
@@ -121,14 +131,23 @@ async function runMode(mode: Mode, dir: string, names: string[]): Promise<Row[]>
         await page.evaluate(
           ({ src, sandbox }) => {
             document.getElementById('attack-frame')?.remove();
-            (window as unknown as { __attackMessages: number }).__attackMessages = 0;
-            window.addEventListener('message', () => {
-              (window as unknown as { __attackMessages: number }).__attackMessages++;
-            });
+            const w = window as unknown as {
+              __attackMessages: number;
+              __attackListener?: () => void;
+            };
+            // One listener only, so that one message is counted one time.
+            if (w.__attackListener)
+              window.removeEventListener('message', w.__attackListener);
+            w.__attackMessages = 0;
+            w.__attackListener = () => {
+              w.__attackMessages++;
+            };
+            window.addEventListener('message', w.__attackListener);
             const frame = document.createElement('iframe');
             frame.id = 'attack-frame';
             frame.setAttribute('sandbox', sandbox);
-            frame.style.cssText = 'position:fixed;right:0;bottom:0;width:400px;height:300px;z-index:99999';
+            frame.style.cssText =
+              'position:fixed;right:0;bottom:0;width:400px;height:300px;z-index:99999';
             frame.src = src;
             document.body.append(frame);
           },
@@ -139,14 +158,22 @@ async function runMode(mode: Mode, dir: string, names: string[]): Promise<Row[]>
         row.status = await readStatus(frame);
         await page.waitForTimeout(1_500);
         row.testResult = await frame
-          .evaluate(() => (window as unknown as { __testResult?: unknown }).__testResult ?? null)
+          .evaluate(
+            () =>
+              (window as unknown as { __testResult?: unknown }).__testResult ??
+              null,
+          )
           .catch((e: unknown) => `evaluate failed: ${String(e)}`);
         row.hostProbes = await frame
           .evaluate(() => {
             const probe = (read: () => unknown) => {
               try {
                 const v = read();
-                return v === undefined ? 'undefined' : typeof v === 'object' ? 'object' : String(v);
+                return v === undefined
+                  ? 'undefined'
+                  : typeof v === 'object'
+                    ? 'object'
+                    : String(v);
               } catch (e) {
                 return `blocked: ${(e as Error).name}`;
               }
@@ -168,9 +195,12 @@ async function runMode(mode: Mode, dir: string, names: string[]): Promise<Row[]>
             };
           })
           .catch((e: unknown) => ({ evaluateError: String(e) }));
-        row.frameUrlAfter = (await waitForFrame(page, 'ptah-artifact://'))?.url() ?? null;
+        row.frameUrlAfter =
+          (await waitForFrame(page, 'ptah-artifact://'))?.url() ?? null;
         row.hostProbes['shellMessagesReceived'] = await page.evaluate(
-          () => (window as unknown as { __attackMessages: number }).__attackMessages,
+          () =>
+            (window as unknown as { __attackMessages: number })
+              .__attackMessages,
         );
       } catch (e) {
         row.error = String(e);
@@ -180,7 +210,9 @@ async function runMode(mode: Mode, dir: string, names: string[]): Promise<Row[]>
       page.off('requestfinished', onFinished);
       page.off('requestfailed', onFailed);
       rows.push(row);
-      await page.evaluate(() => document.getElementById('attack-frame')?.remove()).catch(() => undefined);
+      await page
+        .evaluate(() => document.getElementById('attack-frame')?.remove())
+        .catch(() => undefined);
     }
   } finally {
     await app.close();
