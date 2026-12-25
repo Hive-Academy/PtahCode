@@ -20,6 +20,8 @@ const LSTART_LINE =
 const PLAIN_LINE = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/;
 const LSTART_VERIFY_LINE =
   /^\s*(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/;
+/** Each `ps` run also gives an exiting process time to finish. */
+const MAC_STATE_READS = 3;
 const MAC_STATE_LINE = /^\s*(\d+)\s+(\d+)\s+([A-Z?]\S*)\s*$/;
 
 export class WorkerShellSurvivorError extends Error {
@@ -639,32 +641,32 @@ function verifyBeforeKill(
   return 'kill';
 }
 
-/** macOS answers EPERM, not ESRCH, for a group whose members are all zombies or
- * exiting. An unknown state counts as live, so a survivor is never hidden. */
+/** macOS answers EPERM, not ESRCH, for a group whose members are all zombies.
+ * An exiting member is still live, so read again for one that is about to become
+ * a zombie. An unknown state counts as live: a survivor is never hidden. */
 function hasLiveMacMember(target: number, deps: WorkerShellDeps): boolean {
   try {
-    const lines = deps
-      .listMacProcessStates()
-      .split('\n')
-      .filter((line) => line.trim());
-    if (!lines.length) throw new Error('Empty process state table');
-    return lines
-      .map((line) => {
-        const match = MAC_STATE_LINE.exec(line);
-        if (!match) throw new Error('Unexpected process state line');
-        const member =
-          target < 0
-            ? Number(match[2]) === -target
-            : Number(match[1]) === target;
-        // `Z` is a zombie; the `E` flag marks a process that is exiting.
-        return member && !/^Z|E/.test(match[3]);
-      })
-      .some(Boolean);
+    for (let read = 0; read < MAC_STATE_READS; read++)
+      if (!readLiveMacMember(target, deps.listMacProcessStates())) return false;
   } catch (error) {
     // degradation-audit: reported — without a state table the target counts as a survivor.
     deps.warn?.(`PI_SHELL_MAC_STATE_FAILED ${safeShellErrorTag(error)}`);
-    return true;
   }
+  return true;
+}
+
+function readLiveMacMember(target: number, table: string): boolean {
+  const lines = table.split('\n').filter((line) => line.trim());
+  if (!lines.length) throw new Error('Empty process state table');
+  let live = false;
+  for (const line of lines) {
+    const match = MAC_STATE_LINE.exec(line);
+    if (!match) throw new Error('Unexpected process state line');
+    const member =
+      target < 0 ? Number(match[2]) === -target : Number(match[1]) === target;
+    if (member && !match[3].startsWith('Z')) live = true;
+  }
+  return live;
 }
 
 function signalTarget(

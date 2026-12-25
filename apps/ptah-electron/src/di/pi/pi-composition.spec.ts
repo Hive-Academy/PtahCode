@@ -3172,6 +3172,7 @@ setTimeout(() => {}, 60000);
           CreationDate: string | null;
         }>
       >;
+      killImpl?: (pid: number) => Promise<void>;
       onCloseEmitExit?: (emitExit: () => void) => void;
       onWorkerExited?: (pid: number) => void;
     },
@@ -3226,6 +3227,7 @@ setTimeout(() => {}, 60000);
       .spyOn(defaultOrphanCleanupDependencies, 'kill')
       .mockImplementation(async (pid) => {
         killedPids.push(pid);
+        await options?.killImpl?.(pid);
       });
     const baseServices = g.services();
     g.services.mockImplementation(() => ({
@@ -3393,8 +3395,9 @@ setTimeout(() => {}, 60000);
 
       await g.ports.release('many-win' as never, 'tab-closed');
 
-      // 1 shared initial query + 1 separate confirmation query for all 6 preserved workers
-      expect(h.querySpy).toHaveBeenCalledTimes(2);
+      // For all 6 preserved workers: 1 shared initial query, 1 separate
+      // confirmation query and 1 sweep query after the kills.
+      expect(h.querySpy).toHaveBeenCalledTimes(3);
       expect(maxConcurrentQueries).toBe(1);
       expect(h.killedPids).toContain(6001);
       expect(h.killedPids).toContain(6003);
@@ -3402,6 +3405,57 @@ setTimeout(() => {}, 60000);
       expect(h.killedPids).not.toContain(6004);
     } finally {
       nowSpy.mockRestore();
+      await h.cleanup();
+    }
+  });
+
+  it('never sweeps a worker with a query that started before its own last kill', async () => {
+    const g = await fixture(undefined, 'ask');
+    let finishKill!: () => void;
+    const killGate = new Promise<void>((resolve) => (finishKill = resolve));
+    let finishSweep!: () => void;
+    const sweepGate = new Promise<void>((resolve) => (finishSweep = resolve));
+    let queries = 0;
+    let slowPid = 0;
+    const h = setupWin32PreservedWorkerHarness(g, {
+      queryImpl: async (currentRows) => {
+        if (++queries === 3) await sweepGate;
+        return currentRows;
+      },
+      killImpl: async (pid) => {
+        if (pid === slowPid) await killGate;
+      },
+    });
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
+    try {
+      const rows: Parameters<typeof h.setRows>[0] = [];
+      let nativeId: string | undefined;
+      for (let i = 0; i < 2; i++) {
+        const session = await h.openWin('slow-kill', nativeId);
+        nativeId ??= session.nativeSessionId;
+        const pid = h.workerRecords[h.workerRecords.length - 1]?.pid ?? 0;
+        rows.push({
+          ProcessId: pid + 6000,
+          ParentProcessId: pid,
+          CreationDate: new Date().toISOString(),
+        });
+        slowPid = pid + 6000;
+        for (let k = 0; k < 3; k++) await h.openWin(`slow-${i}-${k}`);
+      }
+      h.setRows(rows);
+      const releasing = g.ports.release('slow-kill' as never, 'tab-closed');
+      await flush();
+      expect(h.killedPids).toEqual(rows.map((row) => row.ProcessId));
+      // The sweep of the first worker runs while the second kill is pending.
+      expect(h.querySpy).toHaveBeenCalledTimes(3);
+      finishKill();
+      await flush();
+      expect(h.querySpy).toHaveBeenCalledTimes(4);
+      finishSweep();
+      await releasing;
+    } finally {
+      finishKill();
+      finishSweep();
       await h.cleanup();
     }
   });

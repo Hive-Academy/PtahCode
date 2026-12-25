@@ -507,7 +507,7 @@ describe('CliPlatformCommands', () => {
         fakeChild.emit('close', 0);
         expect((await result).success).toBe(true);
         await new Promise((resolve) => setImmediate(resolve));
-        expect(query).toHaveBeenCalledTimes(2);
+        expect(query).toHaveBeenCalledTimes(3);
         expect(kill).toHaveBeenCalledTimes(1);
         expect(kill).toHaveBeenCalledWith(43);
       } finally {
@@ -622,7 +622,7 @@ describe('CliPlatformCommands', () => {
         code: 12,
         queryFails: false,
         killFails: false,
-        queries: 2,
+        queries: 3,
         kills: 1,
         reports: 0,
       },

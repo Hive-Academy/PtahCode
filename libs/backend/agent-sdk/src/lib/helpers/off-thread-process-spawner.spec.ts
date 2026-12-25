@@ -1819,7 +1819,7 @@ describe('OffThreadProcessSpawner', () => {
       });
       await waitForCloseCode(child);
       await new Promise((resolve) => setImmediate(resolve));
-      expect(query).toHaveBeenCalledTimes(2);
+      expect(query).toHaveBeenCalledTimes(3);
       expect(kill).toHaveBeenCalledWith(5001);
       expect(kill).not.toHaveBeenCalledWith(4242);
       expect(kill).not.toHaveBeenCalledWith(5002);
@@ -1833,7 +1833,7 @@ describe('OffThreadProcessSpawner', () => {
         code: 17,
         queryFails: false,
         killFails: false,
-        expectedQueries: 2,
+        expectedQueries: 3,
         expectedKills: 1,
       },
       {
@@ -2499,7 +2499,7 @@ describe('OffThreadProcessSpawner', () => {
         code: 0,
         queryFails: false,
         killFails: false,
-        queries: 2,
+        queries: 3,
         kills: 1,
       },
       {
@@ -2509,7 +2509,7 @@ describe('OffThreadProcessSpawner', () => {
         code: 19,
         queryFails: false,
         killFails: false,
-        queries: 2,
+        queries: 3,
         kills: 1,
       },
       {

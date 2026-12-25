@@ -617,12 +617,12 @@ describe('CodexAppServerProcess', () => {
       expect(query).not.toHaveBeenCalled();
       await flush();
       await flush();
-      expect(query).toHaveBeenCalledTimes(2);
+      expect(query).toHaveBeenCalledTimes(3);
       expect(kill.mock.calls.map(([pid]) => pid)).toEqual([51, 52]);
       child.emit('exit', code, null);
       child.finish();
       await runtime.close();
-      expect(query).toHaveBeenCalledTimes(2);
+      expect(query).toHaveBeenCalledTimes(3);
       expect(killProcessTree).not.toHaveBeenCalled();
       expect(child.kill).not.toHaveBeenCalled();
       expect(now).toHaveBeenCalledTimes(3);

@@ -177,7 +177,7 @@ describe('CliWorkspaceWatchHostProcess lifecycle and stderr', () => {
       code: 13,
       queryFails: false,
       killFails: false,
-      queries: 2,
+      queries: 3,
       kills: 1,
       errors: 0,
     },
@@ -336,7 +336,7 @@ describe('CliWorkspaceWatchHostProcess lifecycle and stderr', () => {
       fakeChild.emit('close', 0);
       fakeChild.emit('close', 0);
       await new Promise((resolve) => setImmediate(resolve));
-      expect(query).toHaveBeenCalledTimes(2);
+      expect(query).toHaveBeenCalledTimes(3);
       expect(kill).toHaveBeenCalledTimes(1);
       expect(kill).toHaveBeenCalledWith(43);
       host.kill();

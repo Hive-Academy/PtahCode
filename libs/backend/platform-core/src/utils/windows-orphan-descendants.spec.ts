@@ -17,7 +17,7 @@ const row = (
   CreationDate: typeof created === 'number' ? `/Date(${created})/` : created,
 });
 
-function setup(live: ProcessRow[]) {
+function setup(live: ProcessRow[], now?: () => number) {
   const query = jest.fn(async () => live);
   const kill = jest.fn(async (_pid: number) => undefined);
   const onError = jest.fn();
@@ -28,6 +28,7 @@ function setup(live: ProcessRow[]) {
     query,
     kill,
     onError,
+    now,
   );
   return { orphan, query, kill, onError };
 }
@@ -36,7 +37,7 @@ describe('WindowsOrphanDescendants', () => {
   it('stops a direct child created within the root lifetime', async () => {
     const { orphan, query, kill } = setup([row(11, 10, 15_000)]);
     await orphan.stop();
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(3);
     expect(kill).toHaveBeenCalledWith(11);
   });
 
@@ -79,7 +80,7 @@ describe('WindowsOrphanDescendants', () => {
       row(12, 11, 16_000),
     ]);
     await orphan.stop();
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(3);
     expect(kill.mock.calls.map(([pid]) => pid)).toEqual([11, 12]);
   });
 
@@ -229,6 +230,90 @@ describe('WindowsOrphanDescendants', () => {
       new Error('third query failed'),
       new Error('denied'),
     ]);
+  });
+
+  describe('sweep for processes created during the cleanup', () => {
+    const killedAtMs = 30_000;
+    const sweep = (...swept: ProcessRow[]) => {
+      const result = setup(swept, () => killedAtMs);
+      result.query
+        .mockResolvedValueOnce([row(11, 10, 15_000)])
+        .mockResolvedValueOnce([row(11, 10, 15_000)]);
+      return result;
+    };
+    const killed = (kill: jest.Mock) => kill.mock.calls.map(([pid]) => pid);
+
+    it('kills a new child of a killed process and its descendants, parents first', async () => {
+      const { orphan, query, kill, onError } = sweep(
+        row(22, 21, 29_500),
+        row(21, 11, 29_000),
+      );
+      await orphan.stop();
+      expect(killed(kill)).toEqual([11, 21, 22]);
+      expect(query).toHaveBeenCalledTimes(3);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('kills a new child of a process that ended before its kill', async () => {
+      const { orphan, query, kill } = setup(
+        [row(21, 11, 29_000)],
+        () => killedAtMs,
+      );
+      query.mockResolvedValueOnce([row(11, 10, 15_000)]);
+      await orphan.stop();
+      expect(killed(kill)).toEqual([21]);
+      expect(query).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([
+      { name: 'made after its parent was killed', created: killedAtMs + 1 },
+      { name: 'older than its parent', created: 14_999 },
+    ])('does not kill a child $name', async ({ created }) => {
+      const { orphan, kill } = sweep(row(21, 11, created));
+      await orphan.stop();
+      expect(killed(kill)).toEqual([11]);
+    });
+
+    it('does not kill the child of a process that reused the parent PID', async () => {
+      const { orphan, kill } = sweep(row(11, 99, 28_000), row(21, 11, 29_000));
+      await orphan.stop();
+      expect(killed(kill)).toEqual([11]);
+    });
+
+    it('does not kill the child of a PID already reused at the second query', async () => {
+      const { orphan, query, kill } = setup(
+        [row(21, 11, 29_000)],
+        () => killedAtMs,
+      );
+      query
+        .mockResolvedValueOnce([row(11, 10, 15_000)])
+        .mockResolvedValueOnce([row(11, 99, 28_000)]);
+      await orphan.stop();
+      expect(kill).not.toHaveBeenCalled();
+    });
+
+    it('reports a new process that survives its kill and does not sweep again', async () => {
+      const { orphan, query, kill, onError } = sweep(row(21, 11, 29_000));
+      kill
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('denied 21'));
+      await orphan.stop();
+      expect(killed(kill)).toEqual([11, 21]);
+      expect(query).toHaveBeenCalledTimes(4);
+      expect(onError.mock.calls.map(([error]) => error)).toEqual([
+        new Error('denied 21'),
+        new WindowsOrphanSurvivorError(21),
+      ]);
+    });
+
+    it('reports a failed sweep query after successful kills', async () => {
+      const { orphan, query, onError } = sweep();
+      query.mockRejectedValueOnce(new Error('sweep failed'));
+      await orphan.stop();
+      expect(onError.mock.calls.map(([error]) => error)).toEqual([
+        new Error('sweep failed'),
+      ]);
+    });
   });
 
   it('parses the PowerShell wire timestamp and reports query timeout', async () => {

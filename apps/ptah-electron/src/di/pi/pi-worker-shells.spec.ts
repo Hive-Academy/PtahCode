@@ -989,8 +989,8 @@ setTimeout(() => {}, 30000);
     it.each([
       { name: 'zombie', table: '    1     1 Ss\n  505   505 Z\n' },
       {
-        name: 'zombie or exiting',
-        table: '    1     1 Ss\n  505   505 Z+\n  506   505 ?Es\n',
+        name: 'zombie, with flags',
+        table: '    1     1 Ss\n  505   505 Z+\n  506   505 ZE\n',
       },
       { name: 'gone', table: '    1     1 Ss\n' },
     ])('is no survivor when each member is $name', async ({ table }) => {
@@ -1000,11 +1000,35 @@ setTimeout(() => {}, 30000);
       });
     });
 
-    it('is a survivor when one member is live', async () => {
-      const { result } = await stop(
-        () => '    1     1 Ss\n  505   505 Z\n  506   505 S+\n',
+    it.each([
+      { name: 'live', state: 'S+' },
+      { name: 'exiting but not a zombie', state: '?Es' },
+    ])('is a survivor when one member stays $name', async ({ state }) => {
+      const read = jest.fn(
+        () => `    1     1 Ss\n  505   505 Z\n  506   505 ${state}\n`,
       );
+      const { result } = await stop(read);
       expect(result).toBeInstanceOf(WorkerShellSurvivorError);
+      expect(read.mock.calls.length % 3).toBe(0);
+    });
+
+    it('is no survivor when an exiting member is a zombie on a later read', async () => {
+      const read = jest
+        .fn(() => '    1     1 Ss\n  505   505 Z\n')
+        .mockReturnValueOnce('    1     1 Ss\n  505   505 ?Es\n')
+        .mockReturnValueOnce('    1     1 Ss\n  505   505 ?Es\n');
+      expect(await stop(read)).toEqual({ result: undefined, warnings: [] });
+    });
+
+    it('is a survivor when a later state read fails', async () => {
+      const read = jest
+        .fn((): string => {
+          throw new Error('ps failed');
+        })
+        .mockReturnValueOnce('    1     1 Ss\n  505   505 ?Es\n');
+      const { result, warnings } = await stop(read);
+      expect(result).toBeInstanceOf(WorkerShellSurvivorError);
+      expect(warnings).toContain('PI_SHELL_MAC_STATE_FAILED Error');
     });
 
     it.each([

@@ -378,23 +378,30 @@ export function createPiComposition(options: {
     inflightProcessQuery = entry;
     return entry;
   }
-  /** One closure for each worker, so that its confirmation query is newer. */
-  function sharedProcessQuery(
+  /** One pair for each worker, so that its confirmation query is newer than its
+   * first query, and its sweep query is newer than its last kill. */
+  function sharedProcessCleanup(
     batch: symbol,
     minAt: number,
-  ): OrphanCleanupDependencies['query'] {
+  ): Pick<OrphanCleanupDependencies, 'query' | 'kill'> {
     let after = 0;
-    return () => {
-      const current = inflightProcessQuery;
-      const entry =
-        current &&
-        current.seq > after &&
-        (current.batch === batch || current.at >= minAt)
-          ? current
-          : startProcessQuery(batch);
-      return entry.promise.finally(() => {
-        after = entry.settledSeq;
-      });
+    return {
+      query: () => {
+        const current = inflightProcessQuery;
+        const entry =
+          current &&
+          current.seq > after &&
+          (current.batch === batch || current.at >= minAt)
+            ? current
+            : startProcessQuery(batch);
+        return entry.promise.finally(() => {
+          after = entry.settledSeq;
+        });
+      },
+      kill: (pid) =>
+        defaultOrphanCleanupDependencies.kill(pid).finally(() => {
+          after = processQuerySeq;
+        }),
     };
   }
   function sweepPreservedWindowsWorkers(chat: Chat): Promise<void> | undefined {
@@ -418,8 +425,7 @@ export function createPiComposition(options: {
           false,
           reportError,
           {
-            ...defaultOrphanCleanupDependencies,
-            query: sharedProcessQuery(batch, maxExitedAt),
+            ...sharedProcessCleanup(batch, maxExitedAt),
             now: () => worker.exitedAt,
           },
         ),
