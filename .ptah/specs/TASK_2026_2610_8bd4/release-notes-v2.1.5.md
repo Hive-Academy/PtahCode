@@ -58,7 +58,6 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - Secret redaction also covers camelCase names and typed assignments. (#2020)
 - Knowledge library: if extraction did not finish, Ptah asks you to prepare the source again before it stores documents, so that only reviewed documents are stored. (#2020)
 - The New Project decision window keeps the chosen option when the page refreshes. (#2020)
-- Remote machines: a session no longer waits for new events after a worker restores an older log with the same identity. (#2021)
 - Task close-out: all linked sessions are saved in the resume list before memory curation starts. (#2021)
 - The agent browser now applies its network address rules to page resources and worker requests, not only to page loads.
 

@@ -20,7 +20,6 @@ Also includes these fixes (#2020, #2021):
 - Secret redaction also covers camelCase names and typed assignments.
 - Knowledge library: if extraction did not finish, Ptah asks to prepare the source again, so that only reviewed documents are stored.
 - The New Project decision window keeps the chosen option when the page refreshes.
-- Remote machines: a session no longer waits for new events after a worker restores an older log with the same identity.
 - Task close-out: all linked sessions are saved in the resume list before memory curation starts.
 - The agent browser now applies its network address rules to page resources and worker requests, not only to page loads.
 
