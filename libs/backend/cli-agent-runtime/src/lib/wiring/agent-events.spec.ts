@@ -472,6 +472,32 @@ describe('persistCliSessionReference — missing parent session', () => {
     );
   });
 
+  it.each([[true, true], [undefined, false]] as const)(
+    'persists the limit of a lane of a limited child (marker %s)',
+    (marker, persisted) => {
+      const addCliSession = jest.fn().mockResolvedValue(undefined);
+      const container = buildContainer([
+        [
+          SDK_TOKENS.SDK_SESSION_METADATA_STORE,
+          { addCliSession, markChildSession: jest.fn().mockResolvedValue(undefined) },
+        ],
+      ]);
+      persistCliSessionReference(
+        container,
+        createMockLogger() as unknown as Logger,
+        '[test]',
+        buildInfo({
+          parentSessionId: PARENT_SESSION,
+          cliSessionId: 'cli-sess-1',
+          ...(marker ? { limitedByChild: true } : {}),
+        }),
+        undefined,
+      );
+      const reference = addCliSession.mock.calls[0][1];
+      expect('limitedByChild' in reference).toBe(persisted);
+    },
+  );
+
   it('persists the effective and requested lane policies', () => {
     const addCliSession = jest.fn().mockResolvedValue(undefined);
     const container = buildContainer([[

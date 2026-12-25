@@ -5,6 +5,7 @@ import type { SessionId, MessageAnchorHint } from '@ptah-extension/shared';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '../di/tokens';
+import { readChildLimit } from '../permission/child-limit-record';
 import { SdkError, SessionNotActiveError } from '../errors';
 import {
   SessionMetadataStore,
@@ -101,6 +102,20 @@ export class SessionForkService {
         );
       }
 
+      // A known child whose limit record cannot be read has an unknown
+      // limit, so no copy of it is made. A source with no record at all
+      // keeps the old behavior.
+      if (
+        sourceMetadata &&
+        (sourceMetadata.isChildSession ||
+          sourceMetadata.childLimit !== undefined) &&
+        readChildLimit(sourceMetadata.childLimit).status === 'damaged'
+      ) {
+        throw new SdkError(
+          `Cannot fork session ${sessionId}: the limit record of this child session is damaged.`,
+        );
+      }
+
       let resolvedUpToMessageId: string | undefined = upToMessageId;
       if (upToMessageId !== undefined) {
         resolvedUpToMessageId = await this.historyReader.resolveNativeMessageId(
@@ -137,6 +152,10 @@ export class SessionForkService {
           : 'Forked session');
 
       const workspaceId = forkWorkspacePath;
+      // A branch of a child keeps the limit of the child. The limit goes into
+      // the same write that creates the record, so no copy of a limited child
+      // exists on disk without it, even after a crash or a failed write. A
+      // damaged record never reaches here: it is refused above.
       await this.metadataStore.create(
         result.sessionId,
         workspaceId,
@@ -146,6 +165,7 @@ export class SessionForkService {
         undefined,
         undefined,
         sourceMetadata?.phase,
+        sourceMetadata?.childLimit,
         // A fork of a wizard session is a wizard session: its resume keeps
         // the questions on the project page.
         sessionQuestionCards(sourceMetadata),

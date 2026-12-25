@@ -534,6 +534,50 @@ describe('SessionLifecycleManager', () => {
   });
 
   // -------------------------------------------------------------------------
+  // executeSlashCommandQuery: permission level of a limited child
+  // -------------------------------------------------------------------------
+
+  describe('executeSlashCommandQuery permission level', () => {
+    function spyExecute() {
+      const executeQuery = jest
+        .spyOn(
+          (harness.manager as unknown as {
+            _queryExecutor: { executeQuery: (c: unknown) => Promise<unknown> };
+          })._queryExecutor,
+          'executeQuery',
+        )
+        .mockResolvedValue({} as never);
+      return executeQuery;
+    }
+
+    it.each(['ask', 'auto-edit', 'plan'] as const)(
+      'forwards permissionLevel %s to executeQuery',
+      async (level) => {
+        const executeQuery = spyExecute();
+        await harness.manager.executeSlashCommandQuery(
+          'tab_slash_1' as SessionId,
+          '/compact',
+          { permissionLevel: level },
+        );
+        expect(executeQuery).toHaveBeenCalledWith(
+          expect.objectContaining({ permissionLevel: level }),
+        );
+      },
+    );
+
+    it('passes no permissionLevel key when none is set', async () => {
+      const executeQuery = spyExecute();
+      await harness.manager.executeSlashCommandQuery(
+        'tab_slash_2' as SessionId,
+        '/compact',
+        {},
+      );
+      const arg = executeQuery.mock.calls[0][0] as object;
+      expect('permissionLevel' in arg).toBe(false);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Concurrent sessions
   // -------------------------------------------------------------------------
 

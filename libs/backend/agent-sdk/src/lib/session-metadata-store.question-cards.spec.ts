@@ -10,6 +10,7 @@ import {
   flushSessionMetadataStores,
   type SessionMetadata,
 } from './session-metadata-store';
+import type { SessionChildLimit } from './permission/child-limit-record';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   createMockSessionRecordRepository,
@@ -45,7 +46,7 @@ describe('SessionMetadataStore question cards', () => {
   });
 
   it('stores page mode on a record, and a new store instance reads it (restart)', async () => {
-    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, 'page');
+    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, undefined, 'page');
     await store.flush();
 
     const restarted = new SessionMetadataStore(storage, logger);
@@ -58,7 +59,7 @@ describe('SessionMetadataStore question cards', () => {
   it('reads it back from a session record repository too', async () => {
     const records = createMockSessionRecordRepository();
     const first = new SessionMetadataStore(storage, logger, records);
-    await first.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, 'page');
+    await first.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, undefined, 'page');
 
     const restarted = new SessionMetadataStore(storage, logger, records);
     expect(sessionQuestionCards(await restarted.get(ID))).toBe('page');
@@ -73,23 +74,40 @@ describe('SessionMetadataStore question cards', () => {
 
   it('marks an existing record when it is created again with the mode', async () => {
     await store.create(ID, WORKSPACE, 'Wizard');
-    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, 'page');
+    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, undefined, 'page');
     expect(sessionQuestionCards(await store.get(ID))).toBe('page');
   });
 
   it('keeps the mode when the record is created again without it', async () => {
-    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, 'page');
+    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, undefined, 'page');
     await store.create(ID, WORKSPACE, 'Wizard');
     expect(sessionQuestionCards(await store.get(ID))).toBe('page');
   });
 
+  it('keeps the child limit and the mode together through later writes', async () => {
+    const limit: SessionChildLimit = {
+      version: 1,
+      level: 'ask',
+      writableRoot: '/work/tree',
+      childLabel: 'child',
+      bashAllowlist: [],
+      denyWindowMs: 0,
+    };
+    const created = await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, limit, 'page');
+    expect(created).toMatchObject({ childLimit: limit, questionCards: 'page' });
+
+    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, { ...limit, level: 'auto-edit' });
+    await store.save({ ...created, childLimit: undefined, questionCards: undefined });
+    expect(await store.get(ID)).toMatchObject({ childLimit: limit, questionCards: 'page' });
+  });
+
   it('ignores any mode other than page', async () => {
-    await store.create(ID, WORKSPACE, 'Chat', 'created', undefined, undefined, undefined, undefined, 'sidebar' as never);
+    await store.create(ID, WORKSPACE, 'Chat', 'created', undefined, undefined, undefined, undefined, undefined, 'sidebar' as never);
     expect(await store.get(ID)).not.toHaveProperty('questionCards');
   });
 
   it('survives later saves that omit it', async () => {
-    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, 'page');
+    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, undefined, 'page');
     const current = (await store.get(ID)) as SessionMetadata;
     await store.save({ ...current, questionCards: undefined, name: 'Renamed' });
     const after = await store.get(ID);
@@ -108,14 +126,14 @@ describe('SessionMetadataStore question cards', () => {
     expect(sessionQuestionCards(read)).toBeUndefined();
     // Other writes still work, and a valid value replaces the damaged one.
     await store.rename(ID, 'Still fine');
-    await store.create(ID, WORKSPACE, 'Still fine', 'created', undefined, undefined, undefined, undefined, 'page');
+    await store.create(ID, WORKSPACE, 'Still fine', 'created', undefined, undefined, undefined, undefined, undefined, 'page');
     expect(sessionQuestionCards(await store.get(ID))).toBe('page');
     expect((await store.get(ID))?.name).toBe('Still fine');
   });
 
   it('adds exactly one key to a record: every other key matches a plain record', async () => {
     const plain = (await store.create('plain', WORKSPACE, 'Wizard')) as unknown as Record<string, unknown>;
-    const page = (await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, 'page')) as unknown as Record<string, unknown>;
+    const page = (await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, undefined, 'page')) as unknown as Record<string, unknown>;
     // The record as an older build would see it after a JSON round trip:
     // the same keys as a plain record, plus one it does not know and ignores.
     const stored = JSON.parse(JSON.stringify(await store.get(ID))) as Record<string, unknown>;
