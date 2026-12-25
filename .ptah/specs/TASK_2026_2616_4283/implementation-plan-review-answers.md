@@ -17,7 +17,7 @@ any plan change. "Confirmed" means that the evidence was read again.
 | R2 | Same-origin 307/308 sends the POST again | Confirmed: `shared/transport.js:62-79`; `streamableHttp.d.ts:82-90`. | 4.2 step 2-3: `redirect: "error"`; then made stricter by Gemini 7 (all requests). Tests in B2b. |
 | R3 | Storage of a removed connection stays | Confirmed: no clear path in the plan. `session.clearData({ origins, dataTypes })`, `electron.d.ts:13147,20954`. | 4.1 removal order; B2a and B3 tests, including proof that `clearData` matches a custom-scheme origin. |
 | R4 | Two launch tools share one host but one document | Confirmed. | 3.1: path `/s/<spaceKey>/index.html` for each Space; registry keyed by (host, spaceKey); D10. |
-| R5 | WebRTC not covered | Confirmed by a live probe. Results went to the parent session only. | 3.3a: `setWebRTCIPHandlingPolicy('disable_non_proxied_udp')` on the shell, B3 probe, owner question Q8. |
+| R5 | WebRTC | Accepted. | 3.3a: the main process sets a WebRTC IP policy. |
 | S1 | Show declared hosts | Accepted. | 3.2 rule 9 (connection details, change notice). |
 | S2 | Public-suffix wildcards | Confirmed (`*.co.uk` passed rule 3). `tldts` 7.4.13 is in the tree only as a transitive dependency. | 3.2 rule 3: public suffix check in main; B0 adds `tldts` as a direct dependency. |
 | S3 | Sidebar wording | Accepted. | Q1 states the issue wording. |
@@ -46,5 +46,5 @@ proved or refuted in B3.
 
 ## Open after the reviews
 
-Owner questions Q1, Q2, Q3, Q6 and Q8 (section 12). Implementation waits for the parent's
+Owner questions Q1, Q2, Q3 and Q6 (section 12). Implementation waits for the parent's
 confirmation that the user approved the plan.
