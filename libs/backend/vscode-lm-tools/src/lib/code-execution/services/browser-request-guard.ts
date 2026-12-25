@@ -3,8 +3,9 @@
  *
  * Decides about a request while Chrome holds it, so a refused one never goes
  * out. Both modes: file: documents come only from the workspace, and no
- * http(s) request goes to a private host. Profile mode: the host also decides
- * about each document.
+ * http(s) request goes to a private host. The host of a request is judged by
+ * the addresses that it resolves to. Profile mode: the host also decides about
+ * each document.
  *
  * Two connections carry the guard. The tab connection covers the agent's tab,
  * its frames and its workers. Chrome does not attach a window that a page opens
@@ -15,45 +16,26 @@
 
 import type { BrowserProfileLaunch } from '../namespace-builders/browser-namespace.builder';
 import { readContainedWorkspaceFile } from '../namespace-builders/browser-file-url';
-import { urlBlockedReason } from '../namespace-builders/private-network';
+import { resolverProcessLookup } from '../namespace-builders/host-resolver-process';
+import {
+  createCachedLookup,
+  type HostLookup,
+  urlBlockedReason,
+} from '../namespace-builders/private-network';
 
 interface InterceptionPattern {
   urlPattern: string;
   resourceType?: string;
   requestStage: string;
 }
-const FILE_PATTERN: InterceptionPattern = {
-  urlPattern: 'file:*',
-  requestStage: 'Request',
-};
-const DOCUMENT_PATTERN: InterceptionPattern = {
-  urlPattern: '*',
-  resourceType: 'Document',
-  requestStage: 'Request',
-};
 /**
- * Cheap prefilter for hosts that can be private, for every resource type. It
- * also pauses public hosts and query strings that look alike;
- * urlBlockedReason() makes the exact decision. Chrome writes each IPv4 form
- * (hex, octal, one number) as four decimal parts before it matches.
+ * The Fetch domain pauses the requests that it reports, of all resource types.
+ * An http(s) request is decided on the addresses that its host resolves to.
+ * Each redirect step pauses again.
  */
-const PRIVATE_HOST_PATTERNS: readonly InterceptionPattern[] = [
-  '0.*',
-  '10.*',
-  '100.*',
-  '127.*',
-  '169.254.*',
-  '172.*',
-  '192.168.*',
-  '[*',
-  'localhost*',
-  '*.localhost*',
-  'metadata.google.internal*',
-].map((host) => ({ urlPattern: `*://${host}`, requestStage: 'Request' }));
 const INTERCEPTION_PATTERNS: InterceptionPattern[] = [
-  FILE_PATTERN,
-  DOCUMENT_PATTERN,
-  ...PRIVATE_HOST_PATTERNS,
+  { urlPattern: 'file:*', requestStage: 'Request' },
+  { urlPattern: '*', requestStage: 'Request' },
 ];
 
 type ContinueRequest = (
@@ -215,6 +197,15 @@ export class BrowserRequestGuard {
   /** Fixed for the session: a session that closes must not turn lenient. */
   private readonly profileMode: boolean;
   private navigationWatch: NavigationWatch | undefined;
+  /**
+   * Addresses of recent hosts, so a page with many requests to one host needs
+   * one lookup. Only addresses are kept: allowLocalhost is read per request.
+   * The lookups run in a helper process, so a slow name cannot hold threads
+   * of Ptah's own pool.
+   */
+  private readonly hostLookup: HostLookup = createCachedLookup({
+    lookup: resolverProcessLookup,
+  });
 
   constructor(
     /** Connection to the agent's tab. */
@@ -314,14 +305,19 @@ export class BrowserRequestGuard {
     let refusal: string | undefined;
     try {
       refusal = await this.networkRequestRefusal(paused);
-      if (refusal === undefined) {
-        await continueRequest({ requestId }, ...target);
-        return;
-      }
     } catch {
       refusal = CHECK_FAILED_MESSAGE; // fail closed below
     }
-    if (paused.isDocument && !paused.popup && sessionId === undefined) {
+    if (refusal === undefined) {
+      try {
+        await continueRequest({ requestId }, ...target);
+        return;
+      } catch {
+        // degradation-audit: optional-capability - Chrome cancelled the
+        // request, or it stays paused. Not a policy refusal, so no navigation
+        // reason is recorded; the request is failed below.
+      }
+    } else if (paused.isDocument && !paused.popup && sessionId === undefined) {
       // Before the request fails, so that navigate() already has the reason
       // when Chrome answers it.
       this.navigationWatch?.noteRefusal(paused.frameId, refusal);
@@ -350,10 +346,14 @@ export class BrowserRequestGuard {
   }): Promise<string | undefined> {
     const { url, isDocument, popup } = paused;
     const parsed = new URL(url);
+    if (parsed.protocol === 'file:') {
+      return CHECK_FAILED_MESSAGE; // file: URLs go to the workspace check only
+    }
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       const hostReason = await urlBlockedReason(
         parsed,
         this.context.allowLocalhost(),
+        this.hostLookup,
       );
       if (hostReason !== undefined) {
         return hostReason;
@@ -384,10 +384,14 @@ export class BrowserRequestGuard {
       // The browser reports every page. Chrome names the opener of a popup,
       // also with noopener. A page without one is the agent's tab, a restored
       // tab or a tab that the user opened, and stays outside the guard. The
-      // tab connection guards a prerendered page.
+      // tab connection guards a prerendered page. A shared worker belongs to
+      // no single page: the browser connection guards each one in the
+      // sandbox, where every page is the agent's. Profile mode does not
+      // attach them, because the user's own tabs stay outside the guard.
       const isForeignPage =
         connection === this.browser &&
         parentSessionId === undefined &&
+        params.targetInfo?.type !== 'shared_worker' &&
         (!params.targetInfo?.openerId ||
           params.targetInfo.subtype === 'prerender');
       return isForeignPage
@@ -396,7 +400,12 @@ export class BrowserRequestGuard {
     });
     await targets.setAutoAttach(
       connection === this.browser
-        ? { ...AUTO_ATTACH, filter: [{ type: 'page' }] }
+        ? {
+            ...AUTO_ATTACH,
+            filter: this.profileMode
+              ? [{ type: 'page' }]
+              : [{ type: 'page' }, { type: 'shared_worker' }],
+          }
         : AUTO_ATTACH,
     );
   }

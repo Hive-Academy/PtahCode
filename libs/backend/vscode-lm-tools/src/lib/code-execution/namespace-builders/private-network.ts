@@ -18,12 +18,16 @@ export type HostLookup = (
 ) => Promise<ReadonlyArray<{ address: string }>>;
 
 const DNS_LOOKUP_TIMEOUT_MS = 5_000;
-const METADATA_NAMES: readonly string[] = ['metadata.google.internal'];
+const METADATA_NAMES: readonly string[] = [
+  'metadata.google.internal',
+  'metadata.goog',
+];
 const METADATA_IPV4: readonly string[] = [
   '169.254.169.254', // AWS, Azure, Google Cloud and others
   '169.254.170.2', // AWS ECS task credentials
   '169.254.170.23', // AWS EKS pod identity
   '100.100.100.200', // Alibaba Cloud
+  '168.63.129.16', // Azure host services
 ];
 /** fd00:ec2::254, the IPv6 address of the AWS metadata service. */
 const METADATA_IPV6: readonly number[] = [0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254];
@@ -96,6 +100,93 @@ export async function resolveHostClass(
     // (fail closed) unless the name does not exist at all.
     return isNotFound(error) ? 'public' : 'invalid';
   }
+}
+
+export interface CachedLookupOptions {
+  /** Lifetime of a successful answer. */
+  readonly ttlMs?: number;
+  /** Lifetime of a failed or empty answer. */
+  readonly failureTtlMs?: number;
+  /** Most names kept. The oldest entry goes first. */
+  readonly maxEntries?: number;
+  readonly lookup?: HostLookup;
+  readonly now?: () => number;
+}
+
+type Addresses = ReadonlyArray<{ address: string }>;
+
+interface CachedAnswer {
+  readonly addresses: Promise<Addresses>;
+  expiresAt: number;
+}
+
+/**
+ * A {@link HostLookup} that keeps each answer for a short time and shares a
+ * lookup that is in progress. Callers that use it with {@link urlBlockedReason}
+ * still decide on the current allowLocalhost value, because only addresses are
+ * kept. Each answer fails after the lookup timeout, also for callers that
+ * joined late. A slow name does not delay other names; give a `lookup` that
+ * does not run in Ptah's thread pool (see host-resolver-process.ts) to keep
+ * that pool free.
+ */
+export function createCachedLookup(
+  options: CachedLookupOptions = {},
+): HostLookup {
+  const {
+    ttlMs = 1_000,
+    failureTtlMs = 1_000,
+    lookup = systemLookup,
+    now = Date.now,
+  } = options;
+  const maxEntries = Math.max(1, options.maxEntries ?? 256);
+  const answers = new Map<string, CachedAnswer>();
+
+  return (hostname, lookupOptions) => {
+    const host = normalizeHost(hostname);
+    const time = now();
+    const cached = answers.get(host);
+    if (cached !== undefined && cached.expiresAt > time) {
+      return cached.addresses;
+    }
+    answers.delete(host);
+    for (const oldest of answers.keys()) {
+      if (answers.size < maxEntries) {
+        break;
+      }
+      answers.delete(oldest);
+    }
+    const deadline = time + DNS_LOOKUP_TIMEOUT_MS;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error('DNS lookup timed out')),
+        DNS_LOOKUP_TIMEOUT_MS,
+      );
+      timer.unref?.();
+    });
+    const answer: CachedAnswer = {
+      addresses: Promise.race([
+        Promise.resolve().then(() => lookup(host, lookupOptions)),
+        timeout,
+      ]).finally(() => clearTimeout(timer)),
+      expiresAt: deadline,
+    };
+    answers.set(host, answer);
+    answer.addresses.then(
+      (addresses) => {
+        if (answers.get(host) === answer) {
+          answer.expiresAt =
+            now() + (addresses.length > 0 ? ttlMs : failureTtlMs);
+        }
+      },
+      () => {
+        if (answers.get(host) === answer) {
+          answer.expiresAt = now() + failureTtlMs;
+        }
+      },
+    );
+    return answer.addresses;
+  };
 }
 
 const profileDebugPorts = new Set<number>();
@@ -200,7 +291,21 @@ function classifyIPv6(groups: readonly number[]): HostClass {
   }
   if (upperZero && groups[5] === 0) {
     // ::1, or the unspecified address and the deprecated ::a.b.c.d form.
-    return groups[6] === 0 && groups[7] === 1 ? 'loopback' : 'private';
+    if (groups[6] === 0 && groups[7] === 1) {
+      return 'loopback';
+    }
+    const embedded = classifyIPv4(
+      groups.slice(6).flatMap((group) => [group >> 8, group & 0xff]),
+    );
+    return embedded === 'metadata' ? 'metadata' : 'private';
+  }
+  // 64:ff9b:1::/48 is the local-use NAT64 prefix. A /96 network in it
+  // carries the IPv4 address in the last 32 bits.
+  if (first === 0x64 && groups[1] === 0xff9b && groups[2] === 1) {
+    const embedded = classifyIPv4(
+      groups.slice(6).flatMap((group) => [group >> 8, group & 0xff]),
+    );
+    return embedded === 'metadata' ? 'metadata' : 'private';
   }
   const isPrivate =
     (first & 0xfe00) === 0xfc00 || // unique local
