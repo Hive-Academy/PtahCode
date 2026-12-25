@@ -905,6 +905,18 @@ export class PtahAPIBuilder {
               this.providerSessionChatSessions ?? undefined,
             );
           },
+          // Both the raw id and the id of a native chat tab are checked.
+          // A host without a session spawner has no child sessions.
+          isChildCaller: (tabIdOrSessionId: string) => {
+            const spawner = this.resolveSessionSpawner();
+            return (
+              spawner !== undefined &&
+              (spawner.isChildSession(tabIdOrSessionId) ||
+                spawner.isChildSession(
+                  this.resolveNativeCallerId(tabIdOrSessionId),
+                ))
+            );
+          },
           getProjectGuidance: async () => {
             if (!this.enhancedPromptsService) return undefined;
             try {

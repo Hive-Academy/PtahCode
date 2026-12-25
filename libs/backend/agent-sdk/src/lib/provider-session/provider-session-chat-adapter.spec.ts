@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { restoreChildLimit } from '../permission/restore-child-limit';
+import { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import { resolve } from 'node:path';
 import { Logger } from '@ptah-extension/vscode-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
@@ -196,7 +198,7 @@ async function promptedTurn(
 function setup(
   extra: Pick<
     ProviderSessionChatAdapterDependencies,
-    'usageSink' | 'pricing' | 'readSavedPermissionLevel'
+    'usageSink' | 'pricing' | 'readSavedPermissionLevel' | 'restoreChildLimit' | 'setChildUserLevel' | 'notifyLevelChange'
   > = {},
 ) {
   const logger: Logger = Object.assign(
@@ -1939,5 +1941,194 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     );
     expect(h.stats.mock.calls[0][0].turnCost).not.toBeNull();
     expect(ensureHydrated).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe('provider child permission restoration', () => {
+  it.each([
+    ['parent raised', 'ask', undefined, 'yolo', undefined, 'yolo'],
+    ['parent lowered', 'unlimited', undefined, 'plan', undefined, 'plan'],
+    ['user raised', 'ask', 'yolo', 'plan', undefined, 'yolo'],
+    ['user lowered', 'unlimited', 'plan', 'yolo', undefined, 'plan'],
+    ['parent unavailable', 'auto-edit', undefined, undefined, undefined, 'auto-edit'],
+    ['wider caller', 'ask', undefined, 'ask', 'yolo', 'ask'],
+    ['narrower caller', 'unlimited', undefined, 'yolo', 'plan', 'plan'],
+  ] as const)('%s after restart and retained resume', async (_name, level, userLevel, parent, caller, expected) => {
+    const registry = new UnattendedSessionPolicyRegistry();
+    registry.setParentLevelResolver(() => parent);
+    const record = { version: 1, level, userLevel, parentRoutingId: 'parent', writableRoot: '/work/tree', childLabel: 'child', bashAllowlist: [], denyWindowMs: 0 };
+    const restore = jest.fn((id: SessionId, _tab: string | undefined, callerLevel?: ProviderSessionPermission) => restoreChildLimit({ store: { get: async () => ({ childLimit: record }) }, registry, sessionId: id, routingId: id, callerLevel }));
+    const h = setup({ restoreChildLimit: restore });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab', permissionLevel: caller }));
+    expect(h.acquire.mock.calls[0][0].permission).toBe(expected);
+    expect(registry.get(id)?.limitedByChild).toBe(expected === 'yolo' ? undefined : true);
+    expect(restore.mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(h.ports.prepare).mock.invocationCallOrder[0]);
+    await h.adapter.interruptSession(id);
+    await collect(await h.adapter.resumeSession(id, { permissionLevel: caller }));
+    expect(restore).toHaveBeenCalledTimes(2);
+    expect(h.lives[0].setPermission).toHaveBeenLastCalledWith(expected);
+    await h.adapter.closeSession(id);
+    expect(registry.get(id)).toBeUndefined();
+  });
+
+  it.each(['plan', 'yolo'] as const)('persists the user choice %s across Stop and resume', async (level) => {
+    let saved: ProviderSessionPermission = 'ask';
+    const persist = jest.fn(async (_id: SessionId, value: ProviderSessionPermission) => { saved = value; });
+    const h = setup({ setChildUserLevel: persist, restoreChildLimit: async () => ({ level: saved, release: undefined }) });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    await h.adapter.setSessionPermissionLevel(id, level);
+    expect(persist).toHaveBeenCalledWith(id, level);
+    await h.adapter.interruptSession(id);
+    await collect(await h.adapter.resumeSession(id));
+    expect(h.lives[0].setPermission).toHaveBeenLastCalledWith(level);
+  });
+
+  it.each(['rollback', 'parent-follow', 'live-only'] as const)(
+    'applies a %s change and stores no user level',
+    async (source) => {
+      const persist = jest.fn().mockResolvedValue(undefined);
+      const h = setup({ setChildUserLevel: persist });
+      const id = SessionId.create();
+      await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+      await h.adapter.setSessionPermissionLevel(id, 'plan', source);
+      expect(h.lives[0].setPermission).toHaveBeenLastCalledWith('plan');
+      expect(persist).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['user', 'rollback', 'live-only', 'parent-follow'] as const)(
+    'reports a %s change once, after the provider change',
+    async (source) => {
+      const notify = jest.fn();
+      const h = setup({ notifyLevelChange: notify });
+      const id = SessionId.create();
+      await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+      expect(notify).not.toHaveBeenCalled();
+      await h.adapter.setSessionPermissionLevel(id, 'plan', source);
+      expect(notify.mock.calls).toEqual([[id, 'plan', source]]);
+      expect(
+        jest.mocked(h.lives[0].setPermission).mock.invocationCallOrder.at(-1),
+      ).toBeLessThan(notify.mock.invocationCallOrder[0]);
+    },
+  );
+
+  it('reports a user change by default and nothing for a failed or refused change', async () => {
+    const notify = jest.fn();
+    const h = setup({ notifyLevelChange: notify });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    jest.mocked(h.lives[0].setPermission).mockRejectedValueOnce(new Error('refused'));
+    await expect(h.adapter.setSessionPermissionLevel(id, 'yolo')).rejects.toThrow();
+    await expect(h.adapter.setSessionPermissionLevel(id, 'bypassPermissions')).rejects.toThrow();
+    expect(notify).not.toHaveBeenCalled();
+    await h.adapter.setSessionPermissionLevel(id, 'plan');
+    expect(notify.mock.calls).toEqual([[id, 'plan', 'user']]);
+  });
+
+  it('keeps the policy of an open restored child over a second and a third resume', async () => {
+    const registry = new UnattendedSessionPolicyRegistry();
+    const record = { version: 1, level: 'ask', parentRoutingId: 'parent', writableRoot: '/work/tree', childLabel: 'child', bashAllowlist: [], denyWindowMs: 0 };
+    const h = setup({
+      restoreChildLimit: (id, tabId) => restoreChildLimit({
+        store: { get: async () => ({ childLimit: record }) },
+        registry,
+        sessionId: id,
+        routingId: tabId ?? id,
+      }),
+    });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    const policy = registry.get('child-tab');
+    expect(policy?.limitedByChild).toBe(true);
+
+    for (let resume = 0; resume < 2; resume++) {
+      await collect(await h.adapter.resumeSession(id));
+      expect(registry.get('child-tab')?.limitedByChild).toBe(true);
+      expect(registry.get('child-tab')).toBe(policy);
+    }
+
+    // The release is kept: closing the session still removes the policy.
+    await h.adapter.closeSession(id);
+    expect(registry.get('child-tab')).toBeUndefined();
+  });
+
+  it('applies the restored level before the next turn after the resume could not apply it', async () => {
+    let level: ProviderSessionPermission = 'yolo';
+    const h = setup({ restoreChildLimit: async () => ({ level, release: undefined }) });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    const live = h.lives[0];
+    const decision = live.approvals.request(
+      { requestId: 'restore-approval', title: 'Edit file' },
+      new AbortController().signal,
+    );
+    level = 'plan';
+    live.setPermission.mockClear();
+    live.setPermission.mockRejectedValueOnce(new Error('Permission refused'));
+
+    await expect(h.adapter.resumeSession(id)).rejects.toThrow();
+    expect(live.setPermission.mock.calls).toEqual([['plan']]);
+
+    const sent = h.adapter.sendMessageToSession(id, 'continue');
+    await promptedTurn(live);
+    live.emit({ type: 'terminal', status: 'completed', disposition: 'reusable' });
+    await sent;
+    expect(h.lives).toHaveLength(1);
+    expect(live.setPermission.mock.calls).toEqual([['plan'], ['plan']]);
+    expect(live.setPermission.mock.invocationCallOrder[1]).toBeLessThan(
+      live.prompt.mock.invocationCallOrder[0],
+    );
+    expect(h.cancelled).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: 'restore-approval', reason: 'superseded' }),
+    );
+    await expect(decision).resolves.toBe('cancel');
+  });
+
+  it('reports a level that the resume could not apply as a permission failure', async () => {
+    const h = setup({ restoreChildLimit: async () => ({ level: 'plan', release: undefined }) });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    h.lives[0].setPermission.mockRejectedValueOnce(new Error('Permission refused'));
+
+    await expectCode(h.adapter.resumeSession(id), 'runtime-failed');
+  });
+
+  it.each([
+    ['closes a busy session', true],
+    ['keeps an idle session open', false],
+  ] as const)('%s when the resume could not apply the restored level', async (_name, busy) => {
+    const h = setup({ restoreChildLimit: async () => ({ level: 'plan', release: undefined }) });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    const live = h.lives[0];
+    const sent = busy ? h.adapter.sendMessageToSession(id, 'continue') : undefined;
+    if (busy) await promptedTurn(live);
+    live.setPermission.mockRejectedValueOnce(new Error('Permission refused'));
+
+    const failure = await expectCode(h.adapter.resumeSession(id), 'runtime-failed');
+
+    expect(failure.operation).toBe('permission');
+    expect(jest.mocked(h.ports.release).mock.calls).toEqual(busy ? [[id, 'broken']] : []);
+    expect(h.adapter.isSessionActive(id)).toBe(!busy);
+    await sent;
+  });
+
+  it('refuses before prepare or acquire when restoration fails', async () => {
+    const h = setup({ restoreChildLimit: async () => { throw new Error('store offline'); } });
+    await expect(h.adapter.resumeSession(SessionId.create(), { tabId: 'child-tab' })).rejects.toThrow('restore child permission limit');
+    expect(h.ports.prepare).not.toHaveBeenCalled();
+    expect(h.acquire).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for a damaged child record', async () => {
+    const registry = new UnattendedSessionPolicyRegistry();
+    const h = setup({ restoreChildLimit: (id) => restoreChildLimit({ store: { get: async () => ({ childLimit: { version: 99 }, workingDirectory: '/work/tree' }) }, registry, sessionId: id, routingId: id }) });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    expect(h.acquire.mock.calls[0][0].permission).toBe('ask');
+    expect(registry.get(id)).toMatchObject({ writableRoot: '/work/tree', bashAllowlist: [], limitedByChild: true });
   });
 });

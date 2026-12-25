@@ -28,7 +28,7 @@ interface SessionControlsDependencies {
   readonly opening: Map<string, ProviderSessionOpening>;
   readonly ports: Pick<
     ProviderSessionChatPorts,
-    'release' | 'readSavedPermissionLevel'
+    'release' | 'readSavedPermissionLevel' | 'setChildUserLevel' | 'notifyLevelChange'
   >;
   readonly logger: Logger;
   session(id: SessionId): Session;
@@ -119,6 +119,9 @@ export class ProviderSessionSessionControls {
     session.approvals.dispose();
     if (this.deps.sessions.get(session.id) === session)
       this.deps.sessions.delete(session.id);
+    const releaseLimit = session.releaseChildLimit;
+    session.releaseChildLimit = undefined;
+    releaseLimit?.();
     session.abort.abort();
     this.deps.rejectQueued(session);
     session.live = undefined;
@@ -204,7 +207,9 @@ export class ProviderSessionSessionControls {
   }
 
   async setSessionPermissionLevel(
-    ...[id, level]: Parameters<IAgentAdapter['setSessionPermissionLevel']>
+    ...[id, level, source = 'user']: Parameters<
+      IAgentAdapter['setSessionPermissionLevel']
+    >
   ): Promise<void> {
     // SDK aliases (default/acceptEdits/bypassPermissions) have no provider mode.
     if (!isProviderSessionPermission(level))
@@ -222,6 +227,43 @@ export class ProviderSessionSessionControls {
         live.setPermission(permission),
       );
       session.settings = { ...session.settings, permission };
+    });
+    this.deps.ports.notifyLevelChange?.(session.id, permission, source);
+    if (source !== 'user') return;
+    try {
+      await this.deps.ports.setChildUserLevel?.(session.id, permission);
+    } catch (error) {
+      // degradation-audit: reported - the live level applies; only its persistence failed.
+      this.deps.logger.warn(
+        'Could not store the child permission level of the user.',
+        { sessionId: session.id, error: error instanceof Error ? error.message : String(error) },
+      );
+    }
+  }
+
+  /** Applies the level a resume restored to a retained session and its process. */
+  applyRestoredPermission(
+    session: Session,
+    permission: ProviderSessionPermission,
+  ): Promise<void> {
+    return this.changePermission(session, async () => {
+      session.settings = { ...session.settings, permission };
+      const live = this.deps.current(session);
+      if (!live) return;
+      try {
+        await live.setPermission(permission);
+      } catch (error) {
+        const failure = this.deps.failure(error, 'permission');
+        if (session.busy) {
+          // A running turn must not go on at the old level: drop the process.
+          await this.close(session, 'broken');
+          throw failure;
+        }
+        // A later attach must apply the restored level before it can reuse a process.
+        session.live = undefined;
+        session.approvals.cancelAll('superseded');
+        throw failure;
+      }
     });
   }
 

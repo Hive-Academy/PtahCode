@@ -29,6 +29,7 @@ import {
   SESSION_CHILD_START_LIMIT,
   SessionChildStartStore,
 } from './session-child-start.store';
+import { ChildLevelFollower } from './session-child-level-follow';
 import { waitForChildStart } from './session-start-stop-wait';
 import type { ProviderAccountPortRefusal } from '@ptah-extension/auth-providers-tokens';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
@@ -58,6 +59,13 @@ import {
   type SessionTurnStateRegistry,
   type UnattendedSessionPolicy,
   type UnattendedSessionPolicyRegistry,
+  CHILD_LIMIT_RECORD_VERSION,
+  levelOfChildLimit,
+  narrowerChildLevel,
+  readChildLimit,
+  type ChildLimitRead,
+  type SessionChildLimit,
+  type SessionMetadataStore,
 } from '@ptah-extension/agent-sdk';
 import {
   MEMORY_CONTRACT_TOKENS,
@@ -201,6 +209,9 @@ import type {
 } from './session-spawner.port';
 
 const LOG_PREFIX = '[SessionSpawner]';
+/** Tries and delay to save the limit while the session record is created. */
+const CHILD_LIMIT_WRITE_ATTEMPTS = 3;
+const CHILD_LIMIT_WRITE_RETRY_MS = 250;
 
 /** How long an ended child session may take to re-register before it is ended. */
 export const SESSION_CHILD_GRACE_MS = 30_000;
@@ -249,9 +260,14 @@ const LANE_STOP_WAIT_MS = 10_000;
 /** Per-child state that is not part of the serialisable record. */
 interface ChildRuntime {
   readonly worktree: ChildWorktree;
-  readonly policy: UnattendedSessionPolicy;
+  policy: UnattendedSessionPolicy;
   readonly settings: SessionChildSettings;
-  readonly permissionLevel?: PermissionLevel;
+  /** The level of the start, then the level the child follows its parent to. */
+  permissionLevel?: PermissionLevel;
+  /** The level the user set in the tab of a predecessor. It wins over the parent. */
+  readonly userLevel?: PermissionLevel;
+  /** The record of the predecessor was unusable: never follow to a wider level. */
+  readonly narrowOnly?: boolean;
   readonly model?: string;
   readonly effort?: SessionChildStartRequest['effort'];
   releasePolicy?: () => void;
@@ -301,6 +317,12 @@ interface ChildRuntime {
   /** Set while the spawner itself ends the child; events are then ignored. */
   stopping: boolean;
   pendingRequestId?: string;
+}
+
+interface SuccessorLevel {
+  readonly level: PermissionLevel;
+  readonly userLevel?: PermissionLevel;
+  readonly narrowOnly?: boolean;
 }
 
 interface ChildHandoffOwner {
@@ -450,6 +472,8 @@ interface StartEligibilityPass {
 @injectable()
 export class SessionSpawnerService implements ISessionSpawner {
   private readonly runtimes = new Map<string, ChildRuntime>();
+  /** SDK ids of limited children whose limit could not be saved. */
+  private readonly unsavedLimitIds = new Set<string>();
   /** `SettledTurn.delivery` promises that have not settled yet. */
   private readonly pendingDeliveries = new WeakSet<Promise<void>>();
   private readonly retiring = new Set<string>();
@@ -488,6 +512,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (this.admissions.get(childSessionId)?.returnedQueued)
       this.queuedStartListeners.set(childSessionId, listener);
   }
+  private readonly levelFollower: ChildLevelFollower;
   private readonly memoryAdmission: SessionMemoryAdmission;
   private readonly slotAdmission: SessionSlotAdmission;
   private disposed = false;
@@ -576,6 +601,15 @@ export class SessionSpawnerService implements ISessionSpawner {
     private readonly memoryProbe: (() => number) | null = null,
     @inject(PLATFORM_TOKENS.PLATFORM_INFO, { isOptional: true })
     platformInfo: Pick<IPlatformInfo, 'globalStoragePath'> | null = null,
+    /**
+     * Keeps the limit of each child across an app restart. Absent: the
+     * limit lives in memory only, as before.
+     */
+    @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { isOptional: true })
+    private readonly metadataStore: Pick<
+      SessionMetadataStore,
+      'get' | 'setChildLimit' | 'setChildUserLevel' | 'narrowChildLevel'
+    > | null = null,
   ) {
     const admissionSettings = () => readSessionChildSettings(this.workspace);
     this.memoryAdmission = new SessionMemoryAdmission(
@@ -596,7 +630,31 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       this.restoreStartupHistory();
     }
+    this.levelFollower = new ChildLevelFollower({
+      registry: this.registry,
+      runtimes: this.runtimes,
+      policies: this.policies,
+      store: this.metadataStore,
+      adapter: this.adapter,
+      ownerIds: (id) => this.ownerIds(id),
+      activeIdOf: (child) => this.activeIdOf(child),
+      reportsTurnLevel: (id) => !this.lifecycle.find(id),
+      liveLevelOf: (id) => this.callerPermissionLevel(id),
+      isLimitUnsaved: (child) =>
+        !!child.sdkSessionId && this.unsavedLimitIds.has(child.sdkSessionId),
+      endChild: (child, reason) => this.endChildAboveParent(child, reason),
+      log: (message) => this.log(message),
+    });
+    // Every runtime reads the current level of a parent through the registry.
+    this.policies.setParentLevelResolver((id) =>
+      this.levelFollower.parentLevelOf(id),
+    );
+    // Every runtime announces a live level change; live children follow it.
+    this.policies.setLevelChangeListener((id, level, source) =>
+      this.levelFollower.onLevelChange(id, level, source),
+    );
     this.disposers.push(
+      () => this.policies.setLevelChangeListener(undefined),
       this.registry.onSlotReleased(() => this.slotAdmission.wake()),
       this.registry.onRemoved((id) => this.removeStartup(id)),
       adapterEvents.onTurnEnded((event) => this.onTurnEnded(event)),
@@ -639,6 +697,27 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (claimed === undefined) return;
     this.attachClaimByReservation.delete(reservation);
     this.attachClaims.delete(claimed);
+  }
+
+  /** True when the id belongs to a recorded child session (live or ended). */
+  isChildSession(callerSessionId: string | undefined): boolean {
+    const id = callerSessionId?.trim();
+    if (!id) return false;
+    const sdkId = this.sdkIdOf(id);
+    const tabId = this.lifecycle.find(id)?.tabId;
+    if (
+      this.registry.isChild(id) ||
+      this.registry.isChild(sdkId) ||
+      this.registry.isChild(tabId)
+    ) {
+      return true;
+    }
+    // After an app restart the registry is empty. A resumed limited child
+    // still has its stored policy under its tab id, so it counts as a child
+    // whichever of its ids the caller passes.
+    return [id, sdkId, tabId].some(
+      (key) => key !== undefined && this.policies.get(key)?.limitedByChild === true,
+    );
   }
 
   canStart(callerSessionId: string | undefined): SessionChildEligibility {
@@ -715,7 +794,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
     }
     const callerSdkId = this.sdkIdOf(caller);
-    if (this.registry.isChild(caller) || this.registry.isChild(callerSdkId)) {
+    if (this.isChildSession(caller)) {
       return {
         ok: false,
         code: 'depth-exceeded',
@@ -1279,6 +1358,15 @@ export class SessionSpawnerService implements ISessionSpawner {
     },
     admission: StartAdmission,
   ): Promise<SessionChildStartResult> {
+    // A limited child needs a saved limit, or a restart would give it the
+    // user's mode. Without a store the start is refused before any worktree
+    // or session exists. A yolo child has no limit to save.
+    if (!this.metadataStore && guard.permissionLevel !== 'yolo') {
+      return this.refuseStart(
+        'session-start-failed',
+        'this host cannot save the limit of a limited child session',
+      );
+    }
     // After the cheap argument checks, still before any git work: a refused
     // model leaves no worktree, branch or registry record behind.
     const resolution = await resolveChildSettings(
@@ -1520,6 +1608,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktree.worktreePath,
         guard.caller,
         branch,
+        guard.permissionLevel,
       ),
       settings: guard.settings,
       permissionLevel: guard.permissionLevel,
@@ -1538,10 +1627,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         return await this.failStart(childTabId, runtime, admission.cancelled);
       this.registry.add(record, guard.reservation);
       this.runtimes.set(childTabId, runtime);
-      runtime.releasePolicy = this.policies.register(
-        childTabId,
-        runtime.policy,
-      );
+      runtime.releasePolicy = this.registerPolicy(childTabId, runtime);
       await this.retainMcpRoot(childTabId, runtime, worktree.worktreePath);
       const beforeHostStart =
         admission.cancelled ??
@@ -1564,6 +1650,9 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktreePath: worktree.worktreePath,
         bashAllowlist: guard.settings.bashAllowlist,
         denyWindowMs: guard.settings.permissionDenyWindowMs,
+        ...(guard.permissionLevel
+          ? { permissionLevel: guard.permissionLevel }
+          : {}),
         ...(paths.taskFolder ? { taskFolder: paths.taskFolder } : {}),
         deliverables: paths.deliverables,
       });
@@ -1610,6 +1699,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         this.registry.update(childTabId, { toolProfileApplied: true });
       }
 
+      this.levelFollower.reconcile(childTabId, 'new');
       this.armRuntimeCap(runtime, childTabId);
       this.armFirstTurnWatchdog(runtime, childTabId);
       if (worktree.childStartId) {
@@ -1801,6 +1891,16 @@ export class SessionSpawnerService implements ISessionSpawner {
     const { child, caller } = owned;
     const runtime = this.runtimes.get(child.childSessionId);
     const target = this.activeIdOf(child);
+    if (
+      (child.sdkSessionId && this.unsavedLimitIds.has(child.sdkSessionId)) ||
+      (target && this.unsavedLimitIds.has(target))
+    ) {
+      return {
+        delivered: false,
+        reason: 'session-ended',
+        detail: `child ${child.childSessionId} was stopped because its limit was not saved; start a new child`,
+      };
+    }
     if (child.terminalStatus || runtime?.stopping || !target || !this.adapter) {
       return {
         delivered: false,
@@ -2824,6 +2924,7 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   private onSessionIdResolved(payload: SessionIdResolvedPayload): void {
     const tabId = payload.tabId;
+    this.levelFollower.forgetAnnounced(tabId, payload.realSessionId);
     if (!tabId) return;
     const child = this.registry.get(tabId);
     if (child?.childSessionId !== tabId) return;
@@ -2853,6 +2954,27 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
     }
     this.log(`${tabId} bound to SDK session ${payload.realSessionId}`);
+    if (runtime) {
+      // A resume at yolo has no limit: the policy of the start goes away. A
+      // child with no saved limit keeps it, or it would pass as top-level.
+      if (
+        runtime.releasePolicy &&
+        !this.unsavedLimitIds.has(payload.realSessionId) &&
+        this.callerPermissionLevel(tabId) === 'yolo'
+      ) {
+        runtime.releasePolicy();
+        runtime.releasePolicy = undefined;
+      }
+      void this.persistChildLimit(
+        tabId,
+        runtime,
+        payload.realSessionId,
+        child.workspaceRoot,
+        child.worktreePath,
+      );
+      // The parent can change its level while a start or a resume runs.
+      this.levelFollower.reconcile(tabId, 'resumed');
+    }
     this.recordOrganization(child, payload.realSessionId);
     if (
       runtime?.graceTimer &&
@@ -2861,6 +2983,148 @@ export class SessionSpawnerService implements ISessionSpawner {
       clearTimeout(runtime.graceTimer);
       runtime.graceTimer = undefined;
       this.log(`${tabId} re-registered; grace cancelled`);
+    }
+  }
+
+  /** The stored form of the limit of one child. */
+  private limitRecordOf(
+    runtime: ChildRuntime,
+    userLevel = runtime.userLevel,
+  ): SessionChildLimit {
+    const level = runtime.permissionLevel ?? 'ask';
+    return {
+      version: CHILD_LIMIT_RECORD_VERSION,
+      level: level === 'yolo' ? 'unlimited' : level,
+      writableRoot: runtime.policy.writableRoot,
+      ...(runtime.policy.parentRoutingId
+        ? { parentRoutingId: runtime.policy.parentRoutingId }
+        : {}),
+      childLabel: runtime.policy.childLabel,
+      bashAllowlist: runtime.policy.bashAllowlist,
+      denyWindowMs: runtime.policy.denyWindowMs,
+      ...(userLevel ? { userLevel } : {}),
+    };
+  }
+
+  /**
+   * The runtime can write the first record of a successor before the spawner
+   * does, without the level that the user set in the predecessor. A level that
+   * the user already set in the successor itself is newer and stays.
+   */
+  private async keepUserLevel(
+    sessionId: string,
+    limit: SessionChildLimit,
+  ): Promise<void> {
+    if (!this.metadataStore || !limit.userLevel) return;
+    const read = readChildLimit(
+      (await this.metadataStore.get(sessionId))?.childLimit,
+    );
+    if (read.status !== 'valid' || read.limit.userLevel) return;
+    await this.metadataStore.setChildUserLevel(sessionId, limit.userLevel);
+  }
+
+  /**
+   * The level a successor starts at. The shared rule decides it from the
+   * stored record of the child. With no stored record the limit of this run
+   * stands in, and a live level that neither the start nor the parent explains
+   * is a change by the user.
+   */
+  private async successorLevelOf(
+    child: SessionChildRecord,
+    runtime: ChildRuntime,
+  ): Promise<SuccessorLevel> {
+    const parentLevel = this.policies.parentLevelOf(child.parentSessionId);
+    let read: ChildLimitRead;
+    try {
+      const stored = child.sdkSessionId
+        ? await this.metadataStore?.get(child.sdkSessionId)
+        : undefined;
+      read = readChildLimit(stored?.childLimit);
+    } catch (error: unknown) {
+      // degradation-audit: reported - an unreadable record limits the successor at ask.
+      this.log(
+        `the limit of ${child.childSessionId} could not be read: ${errorMessage(error)}`,
+      );
+      read = { status: 'damaged' };
+    }
+    if (read.status === 'absent') {
+      const live = this.callerPermissionLevel(child.childSessionId);
+      const userLevel =
+        live !== (runtime.permissionLevel ?? 'ask') && live !== parentLevel
+          ? live
+          : undefined;
+      read = {
+        status: 'valid',
+        limit: this.limitRecordOf(runtime, userLevel ?? runtime.userLevel),
+      };
+    }
+    const userLevel =
+      read.status === 'valid' ? read.limit.userLevel : undefined;
+    return {
+      level: levelOfChildLimit(read, parentLevel) ?? 'ask',
+      ...(userLevel ? { userLevel } : {}),
+      ...(read.status === 'damaged' || runtime.narrowOnly
+        ? { narrowOnly: true }
+        : {}),
+    };
+  }
+
+  /**
+   * Writes the limit of the child to the session record once the real
+   * session id is known. Every new child gets a record, also an unlimited
+   * one, so a later restart can tell it from a session that is older than
+   * the record. The store creates the record in the same write when the chat
+   * flow has not created it yet, and the chat flow keeps the limit when it
+   * creates the same record later. A retry is only for a thrown error.
+   *
+   * A limited child with no saved record would look like an older session
+   * after a restart, and the user's own mode would apply. So the child
+   * stops (fail closed) when the write fails, and the spawner does not
+   * deliver messages to it again in this process.
+   */
+  private async persistChildLimit(
+    tabId: string,
+    runtime: ChildRuntime,
+    sessionId: string,
+    workspaceRoot: string,
+    worktreePath: string,
+  ): Promise<void> {
+    const store = this.metadataStore;
+    if (!store) return;
+    const limit = this.limitRecordOf(runtime);
+    let failure = 'the session record was not written';
+    for (let attempt = 0; attempt < CHILD_LIMIT_WRITE_ATTEMPTS; attempt += 1) {
+      try {
+        const outcome = await store.setChildLimit(sessionId, limit, {
+          workspaceId: workspaceRoot,
+          name: runtime.policy.childLabel,
+          workingDirectory: worktreePath,
+        });
+        if (outcome === 'kept') await this.keepUserLevel(sessionId, limit);
+        if (outcome !== 'missing') return;
+        // The store creates the record when it is missing, so this is a
+        // fault, not a race. No retry.
+        break;
+      } catch (error: unknown) {
+        failure = errorMessage(error);
+      }
+      await new Promise<void>((resolve) =>
+        this.armTimer(CHILD_LIMIT_WRITE_RETRY_MS, resolve),
+      );
+    }
+    this.log(`the limit of ${tabId} was not saved: ${failure}`);
+    if (limit.level !== 'unlimited') {
+      this.unsavedLimitIds.add(sessionId);
+      // No origin: an automatic stop waits for a quiet child or refuses a busy
+      // one, and a child with an unsaved limit would keep running. A restart
+      // would resume it without its limit, so it stops now.
+      void this.interruptInBackground(tabId, undefined, true).then((stopped) => {
+        if (!stopped) {
+          this.log(
+            `the child ${tabId} could not be stopped after its limit was not saved`,
+          );
+        }
+      });
     }
   }
 
@@ -2897,6 +3161,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   }
 
   private onSessionEnd(payload: SessionEndPayload): void {
+    this.levelFollower.forgetAnnounced(payload.sessionId);
     this.sessionCloser?.onTurnSettled(payload.sessionId);
     for (const [id, admission] of this.admissions) {
       const record = this.startupRecords.get(id);
@@ -4142,7 +4407,7 @@ export class SessionSpawnerService implements ISessionSpawner {
    * without this, a Full Auto parent started its child at `ask`.
    */
   private callerPermissionLevel(
-    caller: SessionId,
+    caller: string,
   ): PermissionLevel | undefined {
     const recorded = this.lifecycle.find(caller)?.permissionLevel;
     if (recorded) return recorded;
@@ -4157,7 +4422,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     return isPermissionLevel(level) ? level : undefined;
   }
 
-  private ownerIds(caller: SessionId): string[] {
+  private ownerIds(caller: string): string[] {
     const record = this.lifecycle.find(caller);
     return [
       ...new Set(
@@ -4286,11 +4551,14 @@ export class SessionSpawnerService implements ISessionSpawner {
   /**
    * Interrupt an ended child without awaiting; its budget entry is released
    * once the interrupt settles, so a result the run emits meanwhile cannot
-   * bring the entry back.
+   * bring the entry back. A stop that fails releases the entry when it has no
+   * origin, unless `keepBudgetOnFailure` is set: a child that keeps running
+   * after a failed stop still holds its slot.
    */
   private interruptInBackground(
     childSessionId: string,
     origin?: string,
+    keepBudgetOnFailure = false,
   ): Promise<boolean> {
     const id = SessionId.safeParse(childSessionId);
     if (!this.adapter || !id) {
@@ -4308,7 +4576,8 @@ export class SessionSpawnerService implements ISessionSpawner {
             `interrupt of ${childSessionId} ended the child but its adapter session is still alive (hard end did not stop it)`,
           );
         }
-        if (result.stopped || !origin) this.releaseBudget(childSessionId);
+        if (result.stopped || (!origin && !keepBudgetOnFailure))
+          this.releaseBudget(childSessionId);
         return result.stopped;
       })
       .catch((error: unknown) => {
@@ -4316,7 +4585,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         this.log(
           `interrupt of ${childSessionId} failed: ${errorMessage(error)}`,
         );
-        if (!origin) this.releaseBudget(childSessionId);
+        if (!origin && !keepBudgetOnFailure) this.releaseBudget(childSessionId);
         return false;
       });
   }
@@ -4364,12 +4633,23 @@ export class SessionSpawnerService implements ISessionSpawner {
     runtime.graceTimer = undefined;
   }
 
+  /** A yolo child has no limit, so it has no policy. */
+  private registerPolicy(
+    childSessionId: string,
+    runtime: ChildRuntime,
+  ): (() => void) | undefined {
+    return runtime.permissionLevel === 'yolo'
+      ? undefined
+      : this.policies.register(childSessionId, runtime.policy);
+  }
+
   private policyFor(
     settings: SessionChildSettings,
     label: string,
     worktreePath: string,
     parentRoutingId: string,
     branch: string,
+    permissionLevel: PermissionLevel | undefined,
   ): UnattendedSessionPolicy {
     return {
       bashAllowlist: settings.bashAllowlist,
@@ -4378,6 +4658,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       ownerLabel: `child session ${label}`,
       parentRoutingId,
       childLabel: `${label} (${branch})`,
+      // Same rule as the start guard: only a yolo child has no limit. The
+      // adapter reads this mark to store the limit in the first record.
+      ...(permissionLevel === 'yolo' ? {} : { limitedByChild: true }),
     };
   }
 
@@ -4503,6 +4786,25 @@ export class SessionSpawnerService implements ISessionSpawner {
     );
   }
 
+  /** Ends a child that would keep a wider level than its parent. */
+  private async endChildAboveParent(
+    child: SessionChildRecord,
+    reason: string,
+  ): Promise<void> {
+    // No origin: an automatic stop would wait for a quiet child.
+    const stopped = await this.interruptInBackground(
+      child.childSessionId,
+      undefined,
+      true,
+    );
+    const outcome = stopped
+      ? 'was stopped'
+      : 'could not be stopped and may still run; stop it from its tab';
+    const text = `Child session ${child.childSessionId} ${outcome}, because ${reason}. Its worktree and branch are kept.`;
+    this.log(text);
+    void this.sendParentNotice(child, text);
+  }
+
   private async sendParentNotice(
     child: SessionChildRecord,
     message: string,
@@ -4568,10 +4870,17 @@ export class SessionSpawnerService implements ISessionSpawner {
   ): Promise<SessionChildSuccessionResult> {
     const child = this.registry.get(request.callerSessionId);
     if (!child || child.terminalStatus) {
+      // After an app restart the registry is empty, but a resumed limited
+      // child still has its stored policy. It cannot hand off yet, and it must
+      // not open an unrestricted top-level session instead.
+      const restored =
+        !child && this.isChildSession(request.callerSessionId);
       return {
         ok: false,
         refusal: 'not-a-live-child',
-        detail: 'caller is not a live child',
+        detail: restored
+          ? 'this limited child session was resumed after an app restart, so it cannot hand off to a new session. Report your result to the parent session, which can start a new child session.'
+          : 'caller is not a live child',
       };
     }
     const result = await this.succeedChild(
@@ -4600,6 +4909,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       } else if (result.refusal === 'session-start-failed') {
         this.recoverDeadCaller(child.childSessionId);
       }
+    } else if (!result.ok && result.refusal === 'live-work') {
+      // The session can end while the stored limit is read.
+      this.recoverDeadCaller(child.childSessionId);
     }
     return result;
   }
@@ -4656,6 +4968,36 @@ export class SessionSpawnerService implements ISessionSpawner {
         detail: 'chat runtime unavailable',
       };
     const settings = readSessionChildSettings(this.workspace);
+    // Held during the read, so a second succession cannot start meanwhile.
+    runtime.succeeding = true;
+    let resolved: SuccessorLevel;
+    try {
+      resolved = await this.successorLevelOf(child, runtime);
+    } finally {
+      runtime.succeeding = false;
+    }
+    // The child can end or change while its record is read.
+    child = this.registry.get(child.childSessionId) ?? child;
+    if (
+      this.disposed ||
+      child.terminalStatus ||
+      runtime.stopping ||
+      this.runtimes.get(child.childSessionId) !== runtime
+    )
+      return {
+        ok: false,
+        refusal: 'not-a-live-child',
+        detail: 'child is no longer live',
+      };
+    const successorLevel = resolved.level;
+    // A limit that cannot be saved would give a restart the user's mode, so
+    // a level below yolo without a store is refused, as at the start.
+    if (!this.metadataStore && successorLevel !== 'yolo') {
+      const detail =
+        'this host cannot save the limit of a limited child session';
+      this.log(`succession refused (session-start-failed): ${detail}`);
+      return { ok: false, refusal: 'session-start-failed', detail };
+    }
     const successorId = SessionId.create();
     if (cause === 'child-handoff') {
       const caller = this.readChildHandoff(child.childSessionId);
@@ -4702,7 +5044,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       lineageId: runtime.lineageId,
       worktree: runtime.worktree,
       settings,
-      permissionLevel: runtime.permissionLevel,
+      permissionLevel: successorLevel,
+      ...(resolved.userLevel ? { userLevel: resolved.userLevel } : {}),
+      ...(resolved.narrowOnly ? { narrowOnly: true } : {}),
       model: runtime.model,
       effort: runtime.effort,
       policy: this.policyFor(
@@ -4711,6 +5055,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         successor.worktreePath,
         successor.parentSessionId,
         successor.branch,
+        successorLevel,
       ),
       stopping: false,
       succeeding: false,
@@ -4727,10 +5072,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         successionEndReason(successorId, cause),
       );
       this.runtimes.set(successorId, nextRuntime);
-      nextRuntime.releasePolicy = this.policies.register(
-        successorId,
-        nextRuntime.policy,
-      );
+      nextRuntime.releasePolicy = this.registerPolicy(successorId, nextRuntime);
       await this.retainMcpRoot(
         successorId,
         nextRuntime,
@@ -4761,6 +5103,28 @@ export class SessionSpawnerService implements ISessionSpawner {
         // degradation-audit: reported - missing handoff is explicitly described in successor prompt.
         this.log(`${child.childSessionId} handoff file absent: ${handoffPath}`);
       }
+      // The parent can go lower during the waits above. A level that the user
+      // set stays. No wait from here to the start on the host.
+      const startLevel = resolved.userLevel
+        ? successorLevel
+        : (narrowerChildLevel(
+            successorLevel,
+            this.policies.parentLevelOf(child.parentSessionId),
+          ) ?? successorLevel);
+      if (startLevel !== successorLevel) {
+        if (!this.metadataStore)
+          throw new Error(
+            'this host cannot save the limit of a limited child session',
+          );
+        nextRuntime.permissionLevel = startLevel;
+        if (!nextRuntime.policy.limitedByChild) {
+          nextRuntime.policy = { ...nextRuntime.policy, limitedByChild: true };
+          nextRuntime.releasePolicy = this.registerPolicy(
+            successorId,
+            nextRuntime,
+          );
+        }
+      }
       const contract = renderSessionChildContract({
         parentLabel: `session ${child.parentSessionId}`,
         label: successor.label,
@@ -4768,6 +5132,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktreePath: child.worktreePath,
         bashAllowlist: settings.bashAllowlist,
         denyWindowMs: settings.permissionDenyWindowMs,
+        permissionLevel: startLevel,
         ...(child.taskFolder ? { taskFolder: child.taskFolder } : {}),
         deliverables: child.deliverables,
       });
@@ -4802,13 +5167,12 @@ export class SessionSpawnerService implements ISessionSpawner {
         ),
         descriptor: this.descriptorOf(successor),
         sessionName: successor.label,
-        ...(runtime.permissionLevel
-          ? { permissionLevel: runtime.permissionLevel }
-          : {}),
+        permissionLevel: startLevel,
         ...(runtime.model ? { model: runtime.model } : {}),
         ...(runtime.effort ? { effort: runtime.effort } : {}),
       });
       if (!outcome.started) throw new Error(outcome.error);
+      this.levelFollower.reconcile(successorId, 'new');
       const undelivered = await transferHeldPeerMessages(
         this.adapter,
         child.childSessionId as SessionId,

@@ -7,6 +7,8 @@
  * the untouched `sdk-permission-handler.spec.ts`.
  */
 import 'reflect-metadata';
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { container } from 'tsyringe';
 import { TOKENS } from '@ptah-extension/vscode-core';
@@ -18,6 +20,7 @@ import {
 import { MESSAGE_TYPES, type PermissionLevel } from '@ptah-extension/shared';
 
 import { SdkPermissionHandler } from './sdk-permission-handler';
+import { LIMITED_CHILD_FREE_PTAH_TOOLS } from './permission/limited-child-ptah-tools';
 import { ASK_USER_QUESTION_IDLE_TIMEOUT_MS } from './permission/ask-user-question.service';
 import {
   UnattendedSessionPolicyRegistry,
@@ -32,7 +35,8 @@ import type {
 
 const CHILD_TAB = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const OTHER_TAB = '11111111-2222-4333-8444-555555555555';
-const WRITABLE_ROOT = path.resolve('/root/.claude-worktrees/child');
+// A directory that does not exist: nothing there can be a link.
+const WRITABLE_ROOT = path.join(os.tmpdir(), 'no-such-child-worktree', 'child');
 
 interface SentMessage {
   type: string;
@@ -162,6 +166,294 @@ describe('SdkPermissionHandler — unattended session policy', () => {
     container.clearInstances();
   });
 
+  describe('child session permission levels', () => {
+    const childPolicy = (denyWindowMs = 100) =>
+      makePolicy({ parentRoutingId: OTHER_TAB, denyWindowMs });
+    const promptTools = [
+      'mcp__ptah__execute_code',
+      'mcp__ptah__ptah_future_tool',
+      'mcp__ptah__ptah_agent_message',
+      'mcp__ptah__ptah_agent_stop',
+      'mcp__ptah__ptah_agent_message_control',
+    ];
+
+    it('allows unrestricted tools at yolo and denies cron writes without prompting', async () => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, childPolicy());
+      const callback = h.callbackFor(CHILD_TAB, 'yolo');
+      for (const tool of [
+        'execute_code',
+        'ptah_browser_navigate',
+        'ptah_browser_click',
+        'ptah_harness_install_mcp_server',
+        'ptah_harness_create_skill',
+        'ptah_git_worktree_add',
+        'ptah_git_worktree_remove',
+        'ptah_web_search',
+        'ptah_session_send',
+        'ptah_task_cleanup_completed',
+        'ptah_json_validate',
+        'ptah_future_tool',
+      ]) {
+        expect((await invoke(callback, 'mcp__ptah__' + tool, {})).behavior).toBe('allow');
+      }
+      expect((await invoke(callback, 'Write', { file_path: path.resolve(WRITABLE_ROOT, '../outside') })).behavior).toBe('allow');
+      expect((await invoke(callback, 'Bash', { command: 'node --version' })).behavior).toBe('allow');
+      for (const action of ['create', 'update', 'delete', 'toggle', 'run_now']) {
+        expect((await invoke(callback, 'mcp__ptah__ptah_cron_' + action, {})).behavior).toBe('deny');
+      }
+      expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+    });
+
+    describe.each(['ask', 'auto-edit'] as const)('%s', (level) => {
+      it('allows every free tool without a prompt', async () => {
+        const h = makeHarness();
+        h.registry.register(CHILD_TAB, { ...childPolicy(0), writableRoot: os.tmpdir() });
+        const callback = h.callbackFor(CHILD_TAB, level);
+        for (const tool of LIMITED_CHILD_FREE_PTAH_TOOLS) {
+          expect((await invoke(callback, tool, { workingDirectory: os.tmpdir(), worktreePath: os.tmpdir() })).behavior).toBe('allow');
+        }
+        expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+      });
+
+      it.each(promptTools)('bounds approval for %s', async (tool) => {
+        jest.useFakeTimers();
+        const h = makeHarness();
+        const callback = h.callbackFor(CHILD_TAB, level);
+        for (const windowMs of [0, 100]) {
+          h.registry.register(CHILD_TAB, childPolicy(windowMs));
+          const pending = invoke(callback, tool, {});
+          await flushMicrotasks();
+          if (windowMs) {
+            expect(h.permissionRequests()).toHaveLength(1);
+            expect(h.permissionRequests()[0].payload['tabId']).toBe(CHILD_TAB);
+            jest.advanceTimersByTime(windowMs);
+          } else {
+            expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+          }
+          const message = denyMessage(await pending);
+          expect(message).toContain(tool);
+          expect(message).toContain(`needs approval because the child session runs at level ${level} under its parent`);
+          expect(message).toContain('ptah_agent_report');
+          expect(message).toContain('start a new lane or ask for approval');
+        }
+      });
+
+      it('honors human approval', async () => {
+        const h = makeHarness();
+        h.registry.register(CHILD_TAB, childPolicy());
+        const pending = invoke(h.callbackFor(CHILD_TAB, level), promptTools[0], {});
+        await flushMicrotasks();
+        const id = h.permissionRequests()[0].payload['id'] as string;
+        h.handler.handleResponse(id, { id, decision: 'allow' });
+        expect((await pending).behavior).toBe('allow');
+      });
+    });
+
+    it('enforces plan mode even when the parent tab is live', async () => {
+      const h = makeHarness({ liveSessions: new Set([OTHER_TAB]) });
+      h.registry.register(CHILD_TAB, childPolicy());
+      const callback = h.callbackFor(CHILD_TAB, 'plan');
+      for (const tool of ['Read', 'Task', 'mcp__ptah__ptah_read_symbol', 'mcp__ptah__ptah_agent_report']) {
+        expect((await invoke(callback, tool, {})).behavior).toBe('allow');
+      }
+      const input = { command: 'git status', file_path: path.join(WRITABLE_ROOT, 'file') };
+      for (const tool of ['Write', 'Bash', 'ExitPlanMode', 'mcp__ptah__execute_code', 'mcp__ptah__ptah_agent_spawn']) {
+        const message = denyMessage(await invoke(callback, tool, input));
+        expect(message).toContain(tool);
+        expect(message).toContain('parent session is in plan mode');
+        expect(message).toContain('read-only');
+        expect(message).toContain('ptah_agent_report');
+      }
+      expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('keeps the handoff tools for a plan child and refuses the rest', async () => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, childPolicy());
+      const callback = h.callbackFor(CHILD_TAB, 'plan');
+      for (const tool of ['ptah_session_handoff', 'ptah_session_handoff_ack']) {
+        expect((await invoke(callback, `mcp__ptah__${tool}`, {})).behavior).toBe('allow');
+      }
+      expect((await invoke(callback, 'mcp__ptah__ptah_session_start', {})).behavior).toBe('deny');
+    });
+
+    describe('path arguments of free tools', () => {
+      let base: string;
+      let root: string;
+      let outside: string;
+
+      beforeEach(() => {
+        base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'child-path-')));
+        root = path.join(base, 'child');
+        outside = path.join(base, 'main');
+        fs.mkdirSync(root);
+        fs.mkdirSync(outside);
+        fs.symlinkSync(outside, path.join(root, 'link'));
+        fs.mkdirSync(path.join(root, 'a', 'b', 'c'), { recursive: true });
+        fs.symlinkSync(path.join(root, 'a', 'b', 'c'), path.join(root, 'lnkin'));
+        fs.symlinkSync(path.join(base, 'nowhere'), path.join(root, 'dangling'));
+      });
+
+      afterEach(() => {
+        jest.useRealTimers();
+        fs.rmSync(base, { recursive: true, force: true });
+      });
+
+      const insideCalls: Array<[string, Record<string, unknown>]> = [
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT' }],
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT/sub/dir', taskFolder: 'specs/x' }],
+        ['ptah_task_create', { worktreePath: '$ROOT' }],
+        ['ptah_task_update', { worktreePath: '$ROOT/not-yet', taskId: 'T' }],
+      ];
+      const outsideCalls: Array<[string, Record<string, unknown>]> = [
+        // A `..` segment is refused even when the result stays inside the root.
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT/sub', taskFolder: '../x' }],
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT/a/../b' }],
+        // An omitted path defaults to the main checkout, so it needs approval.
+        ['ptah_agent_spawn', {}],
+        ['ptah_task_create', { title: 'T' }],
+        ['ptah_task_update', { taskId: 'T' }],
+        ['ptah_task_update', { taskId: 'T', worktreePath: null }],
+        ['ptah_task_create', { worktreePath: '$ROOT/missing/../link/x' }],
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT/missing/../link' }],
+        ['ptah_agent_spawn', { workingDirectory: '$OUT' }],
+        ['ptah_agent_spawn', { workingDirectory: '../main' }],
+        ['ptah_agent_spawn', { workingDirectory: 'link' }],
+        ['ptah_agent_spawn', { workingDirectory: 'link/new-dir' }],
+        ['ptah_agent_spawn', { taskFolder: '$OUT/specs' }],
+        ['ptah_task_create', { worktreePath: '$OUT' }],
+        ['ptah_task_update', { worktreePath: '$OUT', taskId: 'T' }],
+        ['ptah_task_update', { worktreePath: 42 }],
+        ['ptah_task_create', { worktreePath: '' }],
+        ['ptah_task_create', { worktreePath: ' $OUT' }],
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT/link/../x' }],
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT/link/..' }],
+        ['ptah_agent_spawn', { workingDirectory: '.' }],
+        ['ptah_agent_spawn', { workingDirectory: 'sub' }],
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT/../main' }],
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT', taskFolder: '../main/specs' }],
+        ['ptah_agent_spawn', { workingDirectory: ['$OUT'] }],
+        ['ptah_task_create', { worktreePath: '$ROOT/lnkin/../../..' }],
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT', taskFolder: '$ROOT/dangling/x' }],
+      ];
+      const fill = (input: Record<string, unknown>) =>
+        Object.fromEntries(
+          Object.entries(input).map(([key, value]) => [
+            key,
+            typeof value === 'string'
+              ? value.replace('$ROOT', root).replace('$OUT', outside)
+              : value,
+          ]),
+        );
+
+      describe.each(['ask', 'auto-edit'] as const)('%s', (level) => {
+        it.each(insideCalls)('allows %s inside the worktree', async (tool, input) => {
+          const h = makeHarness();
+          h.registry.register(CHILD_TAB, makePolicy({ parentRoutingId: OTHER_TAB, denyWindowMs: 0, writableRoot: root }));
+          const result = await invoke(h.callbackFor(CHILD_TAB, level), `mcp__ptah__${tool}`, fill(input));
+          expect(result.behavior).toBe('allow');
+          expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+        });
+
+        it.each(outsideCalls)('bounds approval for %s outside the worktree', async (tool, input) => {
+          const h = makeHarness();
+          h.registry.register(CHILD_TAB, makePolicy({ parentRoutingId: OTHER_TAB, denyWindowMs: 0, writableRoot: root }));
+          const message = denyMessage(await invoke(h.callbackFor(CHILD_TAB, level), `mcp__ptah__${tool}`, fill(input)));
+          expect(message).toContain(tool);
+          expect(message).toContain('needs approval because the');
+          expect(message).toContain('ptah_agent_report');
+        });
+
+        it('sends a bounded prompt in the child tab for an outside path', async () => {
+          const h = makeHarness();
+          h.registry.register(CHILD_TAB, makePolicy({ parentRoutingId: OTHER_TAB, denyWindowMs: 100, writableRoot: root }));
+          const pending = invoke(h.callbackFor(CHILD_TAB, level), 'mcp__ptah__ptah_agent_spawn', { workingDirectory: outside });
+          await flushMicrotasks();
+          expect(h.permissionRequests()).toHaveLength(1);
+          const id = h.permissionRequests()[0].payload['id'] as string;
+          h.handler.handleResponse(id, { id, decision: 'allow' });
+          expect((await pending).behavior).toBe('allow');
+        });
+      });
+
+      it('leaves yolo children without a new limit', async () => {
+        const h = makeHarness();
+        h.registry.register(CHILD_TAB, makePolicy({ parentRoutingId: OTHER_TAB, denyWindowMs: 0, writableRoot: root }));
+        const callback = h.callbackFor(CHILD_TAB, 'yolo');
+        expect((await invoke(callback, 'mcp__ptah__ptah_agent_spawn', { workingDirectory: outside })).behavior).toBe('allow');
+        expect((await invoke(callback, 'mcp__ptah__ptah_task_create', { worktreePath: outside })).behavior).toBe('allow');
+      });
+
+      it('leaves a lane policy without a parent routing id unchanged', async () => {
+        const h = makeHarness();
+        h.registry.register(CHILD_TAB, makePolicy({ denyWindowMs: 0, writableRoot: root }));
+        const result = await invoke(h.callbackFor(CHILD_TAB), 'mcp__ptah__ptah_agent_spawn', { workingDirectory: outside });
+        expect(result.behavior).toBe('allow');
+      });
+    });
+
+    describe('lane started by a limited child', () => {
+      const lanePolicy = (denyWindowMs = 0) => makePolicy({ limitedByChild: true, denyWindowMs });
+
+      it.each(['ask', 'auto-edit'] as const)('follows the child table at %s', async (level) => {
+        const h = makeHarness();
+        h.registry.register(CHILD_TAB, { ...lanePolicy(), writableRoot: os.tmpdir() });
+        const callback = h.callbackFor(CHILD_TAB, level);
+        for (const tool of LIMITED_CHILD_FREE_PTAH_TOOLS) {
+          expect((await invoke(callback, tool, { workingDirectory: os.tmpdir(), worktreePath: os.tmpdir() })).behavior).toBe('allow');
+        }
+        for (const tool of promptTools) {
+          const message = denyMessage(await invoke(callback, tool, {}));
+          expect(message).toContain(tool);
+          expect(message).toContain(`this lane runs for a child session at level ${level}`);
+        }
+        const outside = await invoke(callback, 'mcp__ptah__ptah_agent_spawn', { workingDirectory: path.resolve(os.tmpdir(), '..') });
+        expect(outside.behavior).toBe('deny');
+        expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+      });
+
+      it('keeps worktree writes and allowlisted Bash free', async () => {
+        const h = makeHarness();
+        h.registry.register(CHILD_TAB, lanePolicy());
+        const callback = h.callbackFor(CHILD_TAB, 'ask');
+        expect((await invoke(callback, 'Write', { file_path: path.join(WRITABLE_ROOT, 'a.ts') })).behavior).toBe('allow');
+        expect((await invoke(callback, 'Bash', { command: 'git status' })).behavior).toBe('allow');
+      });
+
+      it('leaves a yolo lane without a new limit', async () => {
+        const h = makeHarness();
+        h.registry.register(CHILD_TAB, lanePolicy());
+        const callback = h.callbackFor(CHILD_TAB, 'yolo');
+        expect((await invoke(callback, 'mcp__ptah__execute_code', {})).behavior).toBe('allow');
+      });
+    });
+
+    it('treats a child whose level cannot be read as ask', async () => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, childPolicy(0));
+      const callback = h.handler.createCallback(
+        CHILD_TAB as SessionIdParam,
+        undefined,
+        CHILD_TAB as TabIdParam,
+        () => undefined as unknown as PermissionLevel,
+        CHILD_TAB,
+      );
+      expect((await invoke(callback, 'mcp__ptah__ptah_agent_report', {})).behavior).toBe('allow');
+      const message = denyMessage(await invoke(callback, 'mcp__ptah__execute_code', {}));
+      expect(message).toContain('runs at level ask');
+    });
+
+    it('allows host tools for an ask lane policy without a parent routing id', async () => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, makePolicy({ denyWindowMs: 0 }));
+      for (const tool of promptTools) {
+        expect((await invoke(h.callbackFor(CHILD_TAB), tool, {})).behavior).toBe('allow');
+      }
+      expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+    });
+  });
+
   describe('allowed without a prompt', () => {
     it.each([
       ['a safe tool', 'Read', { file_path: '/anywhere/x.ts' }],
@@ -197,6 +489,32 @@ describe('SdkPermissionHandler — unattended session policy', () => {
 
       expect(result).toEqual({ behavior: 'allow', updatedInput: input });
       expect(h.permissionRequests()).toHaveLength(0);
+    });
+  });
+
+  describe('write targets reached through a link', () => {
+    let base: string;
+    let root: string;
+    beforeAll(() => {
+      base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unattended-link-')));
+      root = path.join(base, 'worktree');
+      fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'elsewhere'));
+      fs.symlinkSync(path.join(base, 'elsewhere'), path.join(root, 'linked'));
+    });
+    afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
+
+    it.each([
+      ['a real file in the worktree', ['src', 'a.ts'], 'allow'],
+      ['a file below a link that leaves the worktree', ['linked', 'a.ts'], 'deny'],
+    ] as const)('%s', async (_label, segments, behavior) => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, makePolicy({ writableRoot: root, denyWindowMs: 0 }));
+      const result = await invoke(h.callbackFor(CHILD_TAB), 'Write', {
+        file_path: path.join(root, ...segments),
+        content: 'x',
+      });
+      expect(result.behavior).toBe(behavior);
     });
   });
 
@@ -573,14 +891,14 @@ describe('SdkPermissionHandler — unattended session policy', () => {
   describe('routed to a live parent tab', () => {
     const PARENT_TAB = OTHER_TAB;
 
-    it('AskUserQuestion: routed to the live parent, named with childLabel', async () => {
+    it.each(['ask', 'plan'] as const)('routes AskUserQuestion to the live parent at %s', async (level) => {
       const h = makeHarness({ liveSessions: new Set([PARENT_TAB]) });
       h.registry.register(
         CHILD_TAB,
         makePolicy({ parentRoutingId: PARENT_TAB, childLabel: 'fix (branch)' }),
       );
 
-      const pending = invoke(h.callbackFor(CHILD_TAB), 'AskUserQuestion', {
+      const pending = invoke(h.callbackFor(CHILD_TAB, level), 'AskUserQuestion', {
         questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }],
       });
       await flushMicrotasks();

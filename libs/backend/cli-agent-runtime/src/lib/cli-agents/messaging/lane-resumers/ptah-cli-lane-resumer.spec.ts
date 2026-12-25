@@ -10,6 +10,7 @@ import type { SdkHandle } from '../../cli-adapters';
 import type { PtahCliRegistry } from '../../../ptah-cli/ptah-cli-registry';
 import { manifestFixture } from '../../testing/manifest.fixture';
 import { AgentLaneResumeService } from '../agent-lane-resume.service';
+import { isLimitedParent } from '../parent-lane-level';
 import { LaneResumeError } from './lane-resumer.port';
 import {
   PtahCliLaneResumer,
@@ -30,7 +31,10 @@ const info: AgentProcessInfo = {
   ptahCliId: 'ptah-config',
 };
 
-function harness(parentLevel?: (id: string | undefined) => 'plan' | undefined) {
+function harness(
+  parentLevel?: (id: string | undefined) => 'plan' | undefined,
+  limitedParent?: (id: string | undefined) => boolean,
+) {
   const onSessionResolved = jest.fn();
   const handle: SdkHandle = {
     abort: new AbortController(),
@@ -83,11 +87,52 @@ function harness(parentLevel?: (id: string | undefined) => 'plan' | undefined) {
     sessionMetadata,
     logger,
     parentLevel,
+    limitedParent,
   );
   return { handle, laneToolGate, onSessionResolved, manager, registry, sessionMetadata, setAgentId, resumer, spawned };
 }
 
 describe('PtahCliLaneResumer', () => {
+  it('refuses the public resume route for a limited child, with or without a stored marker', async () => {
+    const params = {
+      cliSessionId: 'cli-session',
+      cli: 'ptah-cli' as const,
+      task: 'continue',
+      parentSessionId: 'parent-session',
+      ptahCliId: 'ptah-config',
+    };
+    const marked = harness();
+    await expect(marked.resumer.resumePtahCli({ ...params, limitedByChild: true }, '/worktree')).rejects.toThrow('limited child session');
+    expect(marked.registry.spawnAgent).not.toHaveBeenCalled();
+    const unmarked = harness(undefined, (id) => id === 'parent-session');
+    await expect(unmarked.resumer.resumePtahCli(params, '/worktree')).rejects.toThrow('limited child session');
+    expect(unmarked.registry.spawnAgent).not.toHaveBeenCalled();
+  });
+
+  it('resumes a Ptah CLI lane of an unrestricted child after a restart and keeps the mark', async () => {
+    const limitedParent = (id: string | undefined, stored?: boolean) => isLimitedParent(id === 'parent-session', undefined, stored);
+    const h = harness(undefined, limitedParent);
+    await h.resumer.resume({ ...info, unrestrictedByChild: true }, 'continue');
+    expect(h.registry.spawnAgent).toHaveBeenCalledTimes(1);
+    expect(h.manager.spawnFromSdkHandle).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ unrestrictedByChild: true }));
+    const unmarked = harness(undefined, limitedParent);
+    await expect(async () => unmarked.resumer.resume(info, 'continue')).rejects.toThrow('limited child session');
+  });
+
+  it('does not refuse a resume when the parent is not a limited child', async () => {
+    const h = harness(undefined, () => false);
+    await h.resumer.resume(info, 'continue');
+    expect(h.registry.spawnAgent).toHaveBeenCalled();
+  });
+
+  it('refuses a resume of a lane that a limited child started', async () => {
+    const h = harness();
+    await expect(async () => h.resumer.resume({ ...info, limitedByChild: true }, 'continue')).rejects.toThrow(
+      'limited child session',
+    );
+    expect(h.registry.spawnAgent).not.toHaveBeenCalled();
+    expect(h.manager.spawnFromSdkHandle).not.toHaveBeenCalled();
+  });
   it('hands the lane tool gate for the reserved agent id to the registry', async () => {
     const h = harness();
     await h.resumer.resume(info, 'continue');
