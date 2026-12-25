@@ -299,14 +299,19 @@ export class BrowserRequestGuard {
     let refusal: string | undefined;
     try {
       refusal = await this.networkRequestRefusal(paused);
-      if (refusal === undefined) {
-        await continueRequest({ requestId }, ...target);
-        return;
-      }
     } catch {
       refusal = CHECK_FAILED_MESSAGE; // fail closed below
     }
-    if (paused.isDocument && !paused.popup && sessionId === undefined) {
+    if (refusal === undefined) {
+      try {
+        await continueRequest({ requestId }, ...target);
+        return;
+      } catch {
+        // degradation-audit: optional-capability - Chrome cancelled the
+        // request, or it stays paused. Not a policy refusal, so no navigation
+        // reason is recorded; the request is failed below.
+      }
+    } else if (paused.isDocument && !paused.popup && sessionId === undefined) {
       // Before the request fails, so that navigate() already has the reason
       // when Chrome answers it.
       this.navigationWatch?.noteRefusal(paused.frameId, refusal);
@@ -335,6 +340,9 @@ export class BrowserRequestGuard {
   }): Promise<string | undefined> {
     const { url, isDocument, popup } = paused;
     const parsed = new URL(url);
+    if (parsed.protocol === 'file:') {
+      return CHECK_FAILED_MESSAGE; // file: URLs go to the workspace check only
+    }
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       const hostReason = await urlBlockedReason(
         parsed,
@@ -370,10 +378,12 @@ export class BrowserRequestGuard {
       // The browser reports every page. Chrome names the opener of a popup,
       // also with noopener. A page without one is the agent's tab, a restored
       // tab or a tab that the user opened, and stays outside the guard. The
-      // tab connection guards a prerendered page.
+      // tab connection guards a prerendered page. A shared worker belongs to
+      // no single page, so the browser connection guards each one.
       const isForeignPage =
         connection === this.browser &&
         parentSessionId === undefined &&
+        params.targetInfo?.type !== 'shared_worker' &&
         (!params.targetInfo?.openerId ||
           params.targetInfo.subtype === 'prerender');
       return isForeignPage
@@ -382,7 +392,10 @@ export class BrowserRequestGuard {
     });
     await targets.setAutoAttach(
       connection === this.browser
-        ? { ...AUTO_ATTACH, filter: [{ type: 'page' }] }
+        ? {
+            ...AUTO_ATTACH,
+            filter: [{ type: 'page' }, { type: 'shared_worker' }],
+          }
         : AUTO_ATTACH,
     );
   }

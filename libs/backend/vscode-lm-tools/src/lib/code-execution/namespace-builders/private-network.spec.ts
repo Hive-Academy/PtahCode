@@ -265,7 +265,7 @@ describe('createCachedLookup', () => {
       .mockReturnValueOnce(new Promise(() => undefined))
       .mockResolvedValue([{ address: '93.184.216.34' }]);
     const cached = createCachedLookup({ lookup, now });
-    void cached('slow.example', ALL);
+    cached('slow.example', ALL).catch(() => undefined);
     await Promise.resolve();
     time += 5_000;
     await expect(cached('slow.example', ALL)).resolves.toHaveLength(1);
@@ -286,6 +286,79 @@ describe('createCachedLookup', () => {
     expect(lookup).toHaveBeenCalledTimes(4);
   });
 
+  it('keys answers by the normalized name', async () => {
+    const lookup = lookupOf('93.184.216.34');
+    const cached = createCachedLookup({ lookup, now });
+    await cached('Example.COM.', ALL);
+    await cached('example.com', ALL);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenCalledWith('example.com', ALL);
+  });
+
+  it('keeps an empty answer only for the failure lifetime', async () => {
+    const lookup = lookupOf();
+    const cached = createCachedLookup({
+      lookup,
+      now,
+      ttlMs: 30_000,
+      failureTtlMs: 1_000,
+    });
+    await cached('empty.example', ALL);
+    time += 1_000;
+    await cached('empty.example', ALL);
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('runs at most maxConcurrent lookups and fails above the queue limit', async () => {
+    const pending: Array<() => void> = [];
+    const lookup = jest.fn<ReturnType<HostLookup>, Parameters<HostLookup>>(
+      () =>
+        new Promise((resolve) => {
+          pending.push(() => resolve([{ address: '93.184.216.34' }]));
+        }),
+    );
+    const cached = createCachedLookup({
+      lookup,
+      now,
+      maxConcurrent: 2,
+      maxQueued: 1,
+    });
+    const a = cached('a.example', ALL);
+    const b = cached('b.example', ALL);
+    const c = cached('c.example', ALL);
+    await expect(cached('d.example', ALL)).rejects.toThrow(/Too many/);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(lookup).toHaveBeenCalledTimes(2);
+    pending[0]();
+    await a;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(lookup).toHaveBeenCalledTimes(3);
+    pending[1]();
+    pending[2]();
+    await expect(Promise.all([b, c])).resolves.toHaveLength(2);
+  });
+
+  it('fails a caller that joined late at the deadline of the first lookup', async () => {
+    jest.useFakeTimers();
+    try {
+      const lookup = jest.fn<ReturnType<HostLookup>, Parameters<HostLookup>>(
+        () => new Promise(() => undefined),
+      );
+      const cached = createCachedLookup({ lookup });
+      const first = cached('hang.example', ALL);
+      const firstDone = expect(first).rejects.toThrow(/timed out/);
+      await jest.advanceTimersByTimeAsync(4_900);
+      const late = cached('hang.example', ALL);
+      const lateDone = expect(late).rejects.toThrow(/timed out/);
+      await jest.advanceTimersByTimeAsync(100);
+      await firstDone;
+      await lateDone;
+      expect(lookup).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('applies a changed allowLocalhost value at once, with the cached answer', async () => {
     const lookup = lookupOf('127.0.0.1');
     const cached = createCachedLookup({ lookup, now });
@@ -298,5 +371,27 @@ describe('createCachedLookup', () => {
       /local or private network address/,
     );
     expect(lookup).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('classifyHost: more metadata and local-use addresses', () => {
+  it.each<[string, HostClass]>([
+    ['metadata.goog', 'metadata'],
+    ['168.63.129.16', 'metadata'],
+    ['[::169.254.169.254]', 'metadata'],
+    ['[::a9fe:a9fe]', 'metadata'],
+    ['[::10.0.0.1]', 'private'],
+    ['[64:ff9b:1::a00:1]', 'private'],
+    ['[64:ff9b::808:808]', 'public'],
+  ])('%s is %s', (host, expected) => {
+    expect(classifyHost(host)).toBe(expected);
+  });
+
+  it('refuses the new metadata entries also with allowLocalhost', async () => {
+    for (const host of ['metadata.goog', '168.63.129.16']) {
+      await expect(hostBlockedReason(host, true)).resolves.toMatch(
+        /cloud metadata address/,
+      );
+    }
   });
 });

@@ -702,7 +702,7 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       expect(cdp.Target.setAutoAttach).toHaveBeenCalledWith(autoAttach);
       expect(browserCdp.Target.setAutoAttach).toHaveBeenCalledWith({
         ...autoAttach,
-        filter: [{ type: 'page' }],
+        filter: [{ type: 'page' }, { type: 'shared_worker' }],
       });
       // The browser connection must never hold the requests of other pages.
       expect(browserCdp.Fetch.enable).not.toHaveBeenCalled();
@@ -1072,6 +1072,37 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       expect(browserCdp.Fetch.continueRequest).not.toHaveBeenCalled();
     });
 
+    it('guards a shared worker on the browser connection', async () => {
+      await caps.navigate('https://example.com/');
+      await browserCdp.Target.listener?.({
+        sessionId: 'shared-1',
+        waitingForDebugger: true,
+        targetInfo: { targetId: 'sw-target', type: 'shared_worker' },
+      });
+      expect(browserCdp.Fetch.enable).toHaveBeenCalledWith(
+        cdp.Fetch.enable.mock.calls[0][0],
+        'shared-1',
+      );
+      expect(browserCdp.Runtime.runIfWaitingForDebugger).toHaveBeenCalledWith(
+        {},
+        'shared-1',
+      );
+      expect(browserCdp.Target.detachFromTarget).not.toHaveBeenCalled();
+      dnsLookup.mockResolvedValue([{ address: '10.0.0.9', family: 4 }]);
+      await browserCdp.Fetch.listener?.(
+        {
+          requestId: 'r2',
+          request: { url: 'https://shared.example/x' },
+          resourceType: 'Fetch',
+        },
+        'shared-1',
+      );
+      expect(browserCdp.Fetch.failRequest).toHaveBeenCalledWith(
+        { requestId: 'r2', errorReason: 'BlockedByClient' },
+        'shared-1',
+      );
+    });
+
     it('fails a request of a worker on a name with a private address', async () => {
       await caps.navigate('https://example.com/');
       dnsLookup.mockResolvedValue([{ address: '172.16.0.4', family: 4 }]);
@@ -1210,6 +1241,20 @@ describe('ChromeLauncherBrowserCapabilities', () => {
     /^Blocked: 10\.0\.0\.5 is a local or private network address/;
 
   describe('navigate() to a blocked document (sandbox mode)', () => {
+    it('reports no refusal when Chrome cancels an allowed document', async () => {
+      primeNavigation([{ url: 'https://example.com/go', frameId: 'top' }], true);
+      cdp.Fetch.continueRequest.mockRejectedValueOnce(
+        new Error('Invalid InterceptionId.'),
+      );
+      const result = await caps.navigate('https://example.com/go');
+      expect(result.success).toBe(true);
+      expect(result.error).toBeUndefined();
+      expect(cdp.Fetch.failRequest).toHaveBeenCalledWith({
+        requestId: 'https://example.com/go',
+        errorReason: 'BlockedByClient',
+      });
+    });
+
     it.each([true, false])(
       'reports the private host without the URL (waitForLoad=%s)',
       async (waitForLoad) => {
