@@ -1,6 +1,16 @@
 import type {
+  SpaceAppRequestParams,
+  SpaceAppRequestResult,
+  SpaceCloseParams,
+  SpaceCloseResult,
   SpaceConnection,
+  SpaceListParams,
+  SpaceListResult,
+  SpaceOpenParams,
+  SpaceOpenResult,
   SpaceRemoveConnectionResult,
+  SpaceReportStateParams,
+  SpaceReportStateResult,
   SpaceSaveConnectionParams,
   SpaceSaveConnectionResult,
 } from '@ptah-extension/shared';
@@ -21,4 +31,21 @@ export interface ISpaceHost {
 
   /** Deletes the connection, its key and all data that Ptah stored for it. */
   removeConnection(connectionId: string): Promise<SpaceRemoveConnectionResult>;
+
+  /** Discovers and lists Spaces across connections (or for one connection). */
+  listSpaces(params: SpaceListParams): Promise<SpaceListResult>;
+
+  /** Opens a Space, loads and registers its one-shot UI document. */
+  openSpace(params: SpaceOpenParams): Promise<SpaceOpenResult>;
+
+  /** Proxies an app-visible `tools/call` or `resources/read` for an open Space. */
+  appRequest(params: SpaceAppRequestParams): Promise<SpaceAppRequestResult>;
+
+  /** Closes an open Space instance and aborts its in-flight requests. */
+  closeSpace(params: SpaceCloseParams): Promise<SpaceCloseResult>;
+
+  /** Persists `spaces.lastPath.<spaceId>`, throttled to at most once per second. */
+  reportSpaceState(
+    params: SpaceReportStateParams,
+  ): Promise<SpaceReportStateResult>;
 }
