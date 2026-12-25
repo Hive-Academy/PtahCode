@@ -112,7 +112,7 @@ describe('NativePopoverComponent', () => {
   }
 
   it('projects the trigger in place and opens and focuses the portaled panel', async () => {
-    expect(trigger().textContent).toBe('Open');
+    expect(trigger().textContent?.trim()).toBe('Open');
     expect(panel()).toBeNull();
     await open();
     expect(panel()?.querySelector('ptah-select')).not.toBeNull();

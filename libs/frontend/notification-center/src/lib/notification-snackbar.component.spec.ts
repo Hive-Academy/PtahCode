@@ -62,7 +62,9 @@ describe('NotificationSnackbarComponent', () => {
     expect(card?.textContent).toContain('Fix notifications');
     expect(card?.textContent).toContain('echo approved <private>');
     expect(
-      card?.querySelector('span[title="echo approved <private>"]')?.textContent,
+      card
+        ?.querySelector('span[title="echo approved <private>"]')
+        ?.textContent?.trim(),
     ).toBe('echo approved <private>');
     expect(card?.getAttribute('aria-describedby')).toBe(
       card?.querySelector('span.sr-only[id^="snackbar-preview-"]')?.id,
@@ -85,7 +87,9 @@ describe('NotificationSnackbarComponent', () => {
       '.snackbar-card',
     );
     expect(
-      card?.querySelector('p[title="Session unavailable"]')?.textContent,
+      card
+        ?.querySelector('p[title="Session unavailable"]')
+        ?.textContent?.trim(),
     ).toBe('Session unavailable');
     expect(card?.textContent).toContain('Permission required');
   });
@@ -105,7 +109,7 @@ describe('NotificationSnackbarComponent', () => {
     );
     expect(card?.textContent).not.toContain('Session unavailable');
     expect(
-      card?.querySelector('p[title="host-routing-hooks"]')?.textContent,
+      card?.querySelector('p[title="host-routing-hooks"]')?.textContent?.trim(),
     ).toBe('host-routing-hooks');
     // The aria-label must not repeat the workspace name ("for X in X").
     expect(card?.getAttribute('aria-label')).toBe(

@@ -171,10 +171,12 @@ describe('NotificationCenterComponent', () => {
       '.notification-row',
     );
     expect(
-      row?.querySelector('span[title="Session unavailable"]')?.textContent,
+      row
+        ?.querySelector('span[title="Session unavailable"]')
+        ?.textContent?.trim(),
     ).toBe('Session unavailable');
     expect(
-      row?.querySelector('p[title="Permission required"]')?.textContent,
+      row?.querySelector('p[title="Permission required"]')?.textContent?.trim(),
     ).toBe('Permission required');
     expect(row?.textContent).toContain('Lane permission required');
   }));
@@ -196,7 +198,7 @@ describe('NotificationCenterComponent', () => {
     );
     expect(row?.textContent).not.toContain('Session unavailable');
     expect(
-      row?.querySelector('p[title="host-routing-hooks"]')?.textContent,
+      row?.querySelector('p[title="host-routing-hooks"]')?.textContent?.trim(),
     ).toBe('host-routing-hooks');
     // The dismiss label must not repeat the workspace name ("for X in X").
     expect(
