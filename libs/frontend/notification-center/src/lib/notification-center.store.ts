@@ -1,4 +1,4 @@
-import { effect, inject, Injectable, signal } from '@angular/core';
+import { DestroyRef, effect, inject, Injectable, signal } from '@angular/core';
 import {
   ATTENTION_ACTION_DISPATCHER,
   NOTIFICATION_FOCUS_ROUTER,
@@ -13,8 +13,13 @@ import {
 export class NotificationCenterStore {
   private readonly notifications = inject(NotificationService);
   private readonly logger = inject(LoggingService);
-  private readonly dispatcher = inject(ATTENTION_ACTION_DISPATCHER, { optional: true });
-  private readonly focusRouter = inject(NOTIFICATION_FOCUS_ROUTER, { optional: true });
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly dispatcher = inject(ATTENTION_ACTION_DISPATCHER, {
+    optional: true,
+  });
+  private readonly focusRouter = inject(NOTIFICATION_FOCUS_ROUTER, {
+    optional: true,
+  });
   private readonly panelOpen = signal(false);
   private readonly suppressed = new Set<string>();
   private readonly submitting = signal<ReadonlySet<string>>(new Set());
@@ -30,11 +35,28 @@ export class NotificationCenterStore {
     effect(() => {
       const open = this.panelOpen();
       const keys = open
-        ? new Set([...this.needsYou(), ...this.recentNotices()].map(item => item.key))
+        ? new Set(
+            [...this.needsYou(), ...this.recentNotices()].map(
+              (item) => item.key,
+            ),
+          )
         : new Set<string>();
-      const live = new Set([...this.needsYou(), ...this.recentNotices()].map(item => `${item.key}:${item.generation}`));
-      this.statuses.update(current => new Map([...current].filter(([key]) => live.has(key))));
-      this.unavailable.update(current => new Map([...current].filter(([key]) => [...live].some(id => key.startsWith(`${id}:`)))));
+      const live = new Set(
+        [...this.needsYou(), ...this.recentNotices()].map(
+          (item) => `${item.key}:${item.generation}`,
+        ),
+      );
+      this.statuses.update(
+        (current) => new Map([...current].filter(([key]) => live.has(key))),
+      );
+      this.unavailable.update(
+        (current) =>
+          new Map(
+            [...current].filter(([key]) =>
+              [...live].some((id) => key.startsWith(`${id}:`)),
+            ),
+          ),
+      );
       for (const key of this.suppressed) {
         if (!keys.has(key)) {
           this.notifications.setSnackbarSuppressed(key, false, 'panel');
@@ -46,6 +68,15 @@ export class NotificationCenterStore {
           this.notifications.setSnackbarSuppressed(key, true, 'panel');
           this.suppressed.add(key);
         }
+      }
+    });
+    this.destroyRef.onDestroy(() => {
+      for (const key of this.suppressed) {
+        this.notifications.setSnackbarSuppressed(key, false, 'panel');
+      }
+      this.suppressed.clear();
+      if (this.panelOpen()) {
+        this.notifications.resumeAll();
       }
     });
   }
@@ -82,44 +113,87 @@ export class NotificationCenterStore {
   }
 
   disabledReason(item: AttentionItem, actionId: string): string | undefined {
-    return item.actions.find(action => action.id === actionId)?.disabledReason
-      ?? this.unavailable().get(`${item.key}:${item.generation}:${actionId}`);
+    return (
+      item.actions.find((action) => action.id === actionId)?.disabledReason ??
+      this.unavailable().get(`${item.key}:${item.generation}:${actionId}`)
+    );
   }
 
   unavailableFor(item: AttentionItem): ReadonlyMap<string, string> {
     const prefix = `${item.key}:${item.generation}:`;
-    return new Map([...this.unavailable()].filter(([key]) => key.startsWith(prefix)));
+    return new Map(
+      [...this.unavailable()].filter(([key]) => key.startsWith(prefix)),
+    );
   }
 
-  async activate(item: AttentionItem, actionId: string, reason?: string): Promise<boolean> {
+  async activate(
+    item: AttentionItem,
+    actionId: string,
+    reason?: string,
+  ): Promise<boolean> {
     const current = [...this.needsYou(), ...this.recentNotices()].find(
-      candidate => candidate.key === item.key && candidate.generation === item.generation,
+      (candidate) =>
+        candidate.key === item.key && candidate.generation === item.generation,
     );
-    const action = current?.actions.find(candidate => candidate.id === actionId);
-    if (!current || !action || this.disabledReason(current, actionId) || this.isStale(current)) return false;
+    const action = current?.actions.find(
+      (candidate) => candidate.id === actionId,
+    );
+    if (
+      !current ||
+      !action ||
+      this.disabledReason(current, actionId) ||
+      this.isStale(current)
+    )
+      return false;
     const request = `${item.key}:${item.generation}`;
     if (this.submitting().has(request)) return false;
-    this.submitting.update(current => new Set([...current, request]));
+    this.submitting.update((current) => new Set([...current, request]));
     try {
       if (item.kind === 'failure' && actionId.toLowerCase() === 'open') {
         const result = await this.focus(item);
-        if (!result.success) this.statuses.update(current => new Map(current).set(request, 'Session unavailable'));
+        if (!result.success)
+          this.statuses.update((current) =>
+            new Map(current).set(request, 'Session unavailable'),
+          );
         return result.success;
       }
       if (this.dispatcher?.dispatchOutcome) {
-        const outcome = reason === undefined
-          ? await this.dispatcher.dispatchOutcome(item.key, item.generation, actionId)
-          : await this.dispatcher.dispatchOutcome(item.key, item.generation, actionId, reason);
-        if (outcome.kind === 'stale') this.statuses.update(current => new Map(current).set(request, 'Already answered'));
+        const outcome =
+          reason === undefined
+            ? await this.dispatcher.dispatchOutcome(
+                item.key,
+                item.generation,
+                actionId,
+              )
+            : await this.dispatcher.dispatchOutcome(
+                item.key,
+                item.generation,
+                actionId,
+                reason,
+              );
+        if (outcome.kind === 'stale')
+          this.statuses.update((current) =>
+            new Map(current).set(request, 'Already answered'),
+          );
         if (outcome.kind === 'unavailable') {
-          this.statuses.update(current => new Map(current).set(request, outcome.reason));
-          this.unavailable.update(current => new Map(current).set(`${request}:${actionId}`, outcome.reason));
+          this.statuses.update((current) =>
+            new Map(current).set(request, outcome.reason),
+          );
+          this.unavailable.update((current) =>
+            new Map(current).set(`${request}:${actionId}`, outcome.reason),
+          );
         }
         return outcome.kind === 'completed';
       }
-      if (this.dispatcher) return reason === undefined
-        ? await this.dispatcher.dispatch(item.key, item.generation, actionId)
-        : await this.dispatcher.dispatch(item.key, item.generation, actionId, reason);
+      if (this.dispatcher)
+        return reason === undefined
+          ? await this.dispatcher.dispatch(item.key, item.generation, actionId)
+          : await this.dispatcher.dispatch(
+              item.key,
+              item.generation,
+              actionId,
+              reason,
+            );
       if (actionId.toLowerCase() === 'open') {
         return (await this.focus(item)).success;
       }
@@ -127,10 +201,14 @@ export class NotificationCenterStore {
     } catch (error: unknown) {
       // degradation-audit: reported - log the failed action and show a fixed row status.
       this.logger.error('NotificationCenterStore', 'Action unavailable', error);
-      this.statuses.update(current => new Map(current).set(request, 'Action unavailable'));
+      this.statuses.update((current) =>
+        new Map(current).set(request, 'Action unavailable'),
+      );
       return false;
     } finally {
-      this.submitting.update(current => new Set([...current].filter(key => key !== request)));
+      this.submitting.update(
+        (current) => new Set([...current].filter((key) => key !== request)),
+      );
     }
   }
 

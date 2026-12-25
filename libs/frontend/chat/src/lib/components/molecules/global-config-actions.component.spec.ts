@@ -169,4 +169,51 @@ describe('GlobalConfigActionsComponent', () => {
       });
     }
   });
+
+  describe('menu presentation', () => {
+    it('renders 48px menuitem rows with visible labels, badges, and emits itemSelected', () => {
+      const selected = jest.fn();
+      fixture.componentInstance.itemSelected.subscribe(selected);
+      fixture.componentRef.setInput('presentation', 'menu');
+      fixture.componentRef.setInput('setupAttentionCount', 2);
+      fixture.componentRef.setInput('setupRunningCount', 1);
+      fixture.componentRef.setInput(
+        'setupLabel',
+        'Setup: 2 runs need attention',
+      );
+      fixture.detectChanges();
+
+      const items = buttons();
+      expect(items).toHaveLength(4);
+      expect(items.every((b) => b.getAttribute('role') === 'menuitem')).toBe(
+        true,
+      );
+      expect(items.every((b) => b.classList.contains('min-h-[48px]'))).toBe(
+        true,
+      );
+      expect(items.map((b) => b.textContent?.trim())).toEqual([
+        'Thoth',
+        'Marketplace',
+        expect.stringContaining('Setup'),
+        'Settings',
+      ]);
+
+      const setup = items[ids.indexOf('onboarding')];
+      expect(
+        setup
+          .querySelector('[data-testid="setup-tab-attention"]')
+          ?.textContent?.trim(),
+      ).toBe('2');
+      expect(
+        setup.querySelector('[data-testid="setup-tab-running"]'),
+      ).not.toBeNull();
+      expect(setup.getAttribute('aria-label')).toBe(
+        'Setup: 2 runs need attention',
+      );
+
+      items[ids.indexOf('settings')].click();
+      expect(appState.setCurrentView).toHaveBeenCalledWith('settings');
+      expect(selected).toHaveBeenCalledWith('settings');
+    });
+  });
 });
