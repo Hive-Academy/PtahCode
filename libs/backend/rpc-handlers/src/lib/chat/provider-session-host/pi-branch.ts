@@ -141,6 +141,7 @@ export function piBranchActions(
           params.title ??
             metadata.name +
               (params.kind === 'rewind' ? ' (rewind)' : ' (fork)'),
+          metadata.questionCards,
         );
         return { newSessionId };
       } catch (error) {

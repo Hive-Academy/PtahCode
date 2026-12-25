@@ -117,6 +117,8 @@ export class ProviderSessionSessionControls {
     Session,
     { readonly error: unknown; readonly lowers: boolean }
   >();
+  /** The turn that ran when the process refused a lower level. */
+  private readonly oldPermissionTurns = new WeakMap<Session, string>();
   /** What the last process said about its model, for a chat without one. */
   private readonly effortSupport = new WeakMap<
     Session,
@@ -394,6 +396,7 @@ export class ProviderSessionSessionControls {
           live.setPermission(permission),
         );
         this.refusedPermissions.delete(session);
+        this.oldPermissionTurns.delete(session);
         session.settings = { ...session.settings, permission };
       } catch (error) {
         if (unsaved) {
@@ -401,6 +404,8 @@ export class ProviderSessionSessionControls {
           if (this.unsavedUserLevels.get(session) === unsaved)
             this.unsavedUserLevels.delete(session);
         }
+        if (lowers && session.turnId)
+          this.oldPermissionTurns.set(session, session.turnId);
         const starting = session.busy && session.turnId === undefined;
         const told = this.deps.onPermissionRefused?.(session, error) === true;
         // The user already knows, and no other turn waits for this change.
@@ -550,6 +555,15 @@ export class ProviderSessionSessionControls {
   /** The last change that the provider has not answered yet. */
   pendingChange(session: Session): Promise<void> | undefined {
     return this.permissionChanges.get(session);
+  }
+
+  /** No message may join a turn that still has a level the user lowered. */
+  turnKeepsOldPermission(session: Session): boolean {
+    return (
+      this.refusedPermissions.get(session)?.lowers === true ||
+      (session.turnId !== undefined &&
+        this.oldPermissionTurns.get(session) === session.turnId)
+    );
   }
 
   /** The attached process has the level of the session and its model. */

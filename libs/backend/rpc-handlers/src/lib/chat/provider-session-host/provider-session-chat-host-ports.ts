@@ -273,12 +273,13 @@ export function createProviderSessionChatHostPorts(
       }
     },
     identity: {
-      save: (sessionId, binding, title) =>
+      save: (sessionId, binding, title, questionCards) =>
         deps.metadata.updateProviderSessionExecution(
           sessionId,
           () => binding.execution,
           () => ({ ...binding.thread }),
           title,
+          questionCards,
         ),
     },
     presentation: approval.presentation,

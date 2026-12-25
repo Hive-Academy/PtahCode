@@ -37,14 +37,18 @@ import {
   defaultOrphanCleanupDependencies,
   scheduleWindowsOrphanCleanup,
   WindowsOrphanSurvivorError,
+  type WindowsJobHandle,
 } from '@ptah-extension/platform-core';
 import type { UtilityProcess } from 'electron';
 import { hostEnvAllowlist } from '@ptah-extension/agent-sdk';
+import type { PiWorkerJobs } from './pi-worker-job';
 
 export interface PiPreservedWindowsWorker {
   readonly pid: number;
   readonly startedAt: number;
   readonly exitedAt: number;
+  /** Close it with the chat: it ends the background shells of this worker. */
+  readonly job?: WindowsJobHandle;
 }
 
 export interface PiSpawnOptions {
@@ -142,6 +146,7 @@ export function piUserEnvironment(
 export function piProcessFactory(
   bundleDir: string,
   utility: Pick<typeof import('electron').utilityProcess, 'fork'>,
+  assignJob?: PiWorkerJobs,
 ): (spawnOptions?: PiSpawnOptions) => PiProcess {
   const file = join(bundleDir, 'pi-worker.mjs');
   return (spawnOptions) => {
@@ -190,8 +195,11 @@ export function piProcessFactory(
     let pid = child.pid;
     let hasExited = false;
     let killedWithKeepBackground = false;
+    let job: WindowsJobHandle | undefined;
+    // The worker can start a shell only after a later host message.
     child.once('spawn', () => {
       pid = child.pid;
+      if (pid !== undefined && !hasExited) job = assignJob?.(pid);
     });
     const exited = new Promise<void>((resolve, reject) => {
       const cleanupFailed = (error: unknown) => {
@@ -219,16 +227,21 @@ export function piProcessFactory(
             Number.isSafeInteger(pid) &&
             pid > 0
           ) {
-            spawnOptions.onPreserveWindowsWorker?.({
-              pid,
-              startedAt,
-              exitedAt: Date.now(),
-            });
+            // Without a chat that owns the shells, nothing else can end them.
+            if (spawnOptions.onPreserveWindowsWorker)
+              spawnOptions.onPreserveWindowsWorker({
+                pid,
+                startedAt,
+                exitedAt: Date.now(),
+                ...(job ? { job } : {}),
+              });
+            else job?.close();
           }
           clean();
           resolve();
           return;
         }
+        job?.close();
         const windowsCleanup =
           process.platform === 'win32'
             ? scheduleWindowsOrphanCleanup(

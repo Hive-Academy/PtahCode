@@ -593,6 +593,7 @@ describe('ProviderSessionChatAdapter', () => {
         thread: { nativeSessionId: 'native-1', processGeneration: 1 },
       },
       undefined,
+      undefined,
     );
     expect(live.prompt).toHaveBeenCalledWith({
       text: 'hello',
@@ -1022,6 +1023,7 @@ describe('ProviderSessionChatAdapter', () => {
       expect.objectContaining({
         thread: { nativeSessionId: 'native-1', processGeneration: 2 },
       }),
+      undefined,
       undefined,
     );
     const second = h.lives[1];
@@ -1727,6 +1729,7 @@ describe('ProviderSessionChatAdapter', () => {
         thread: { nativeSessionId: 'native-1', processGeneration: 2 },
       }),
       undefined,
+      undefined,
     );
     // An adopted (history-loaded) process gets the session's model.
     expect(second.setModel).toHaveBeenCalledWith('gemini-flash');
@@ -1861,6 +1864,75 @@ describe('ProviderSessionChatAdapter', () => {
       await events;
     },
   );
+
+  it.each([
+    ['with an earlier message', true],
+    ['without another message', false],
+  ])(
+    'keeps a later steer queued after a refused lower level %s',
+    async (_name, earlier) => {
+      const h = setup();
+      const events = collect(
+        await h.adapter.startChatSession({
+          tabId: 'tab',
+          prompt: 'first',
+          permissionLevel: 'yolo',
+        }),
+      );
+      const live = h.lives[0];
+      await promptedTurn(live);
+      const id = h.resolved.mock.calls[0][1] as SessionId;
+      live.caps = { ...live.caps, steer: true };
+      live.steer = jest.fn(async () => ({ turnId: 'turn-1' }));
+      const queue = (clientMessageId: string) =>
+        h.adapter.sendMessageToSession(id, clientMessageId, {
+          clientMessageId,
+          queueIntent: 'next-turn',
+        });
+      if (earlier) await queue('c2');
+      live.setPermission.mockRejectedValueOnce(new Error('refused'));
+      await expect(
+        h.adapter.setSessionPermissionLevel(id, 'ask'),
+      ).rejects.toThrow();
+
+      await queue('c3');
+      await expect(h.adapter.steerQueuedFollowUp(id, 'c3')).resolves.toEqual({
+        ok: false,
+        code: 'TURN_CHANGED',
+      });
+      expect(live.steer).not.toHaveBeenCalled();
+      expect(h.adapter.listQueuedFollowUps(id)).toMatchObject([
+        { clientMessageId: 'c3' },
+      ]);
+
+      // A lower level that applies lets the message join the turn.
+      await h.adapter.setSessionPermissionLevel(id, 'ask');
+      await expect(h.adapter.steerQueuedFollowUp(id, 'c3')).resolves.toEqual({
+        ok: true,
+      });
+      h.adapter.endSession(id);
+      live.exit();
+      await events;
+    },
+  );
+
+  it('keeps the page question mode of a chat and stores it with the identity', async () => {
+    const h = setup();
+    const stream = await h.adapter.startChatSession({
+      tabId: 'tab',
+      questionCards: 'page',
+    });
+    await collect(stream);
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    expect(h.adapter.asksOnPage(id)).toBe(true);
+    expect(jest.mocked(h.ports.identity.save).mock.calls[0][3]).toBe('page');
+    await h.adapter.resumeSession(id);
+    expect(h.adapter.asksOnPage(id)).toBe(true);
+    await h.adapter.resumeSession(id, { questionCards: 'cards' });
+    expect(h.adapter.asksOnPage(id)).toBe(false);
+    h.adapter.endSession(id);
+    expect(h.adapter.asksOnPage(id)).toBe(false);
+  });
 
   it.each(['stop', 'close', 'withdraw'])(
     'sends no steer after a %s during a permission wait',
@@ -2216,6 +2288,7 @@ describe('ProviderSessionChatAdapter', () => {
           }),
           thread: { nativeSessionId: 'native-1', processGeneration: 2, piCwd },
         }),
+        undefined,
         undefined,
       );
     });

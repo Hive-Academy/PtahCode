@@ -146,6 +146,8 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       failure: (error, operation) => this.failure(error, operation),
       drainIfIdle: (session) => this.drain(session),
       pendingPermission: (session) => this.controls.pendingChange(session),
+      keepsOldPermission: (session) =>
+        this.controls.turnKeepsOldPermission(session),
     });
     this.turnDeps = {
       turnState,
@@ -345,6 +347,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       await this.controls.applyRestoredPermission(session, restored.level);
       config = { ...config, permissionLevel: undefined };
     }
+    if (config.questionCards) session.questionCards = config.questionCards;
     const changed = (['model', 'effort', 'permissionLevel'] as const).filter(
       (key) => config[key] !== undefined,
     );
@@ -596,6 +599,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         session.id,
         providerSessionBinding(session, live),
         session.title,
+        session.questionCards,
       );
       check?.();
       if (seed.profile !== 'pi' && session.settings.effort !== undefined)
@@ -864,6 +868,11 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     } catch (error) {
       throw this.failure(error, 'listModels');
     }
+  }
+
+  /** The questions of this session go to the project page, not to cards. */
+  asksOnPage(id: SessionId): boolean {
+    return this.sessions.get(id)?.questionCards === 'page';
   }
 
   owns(id: SessionId): boolean {

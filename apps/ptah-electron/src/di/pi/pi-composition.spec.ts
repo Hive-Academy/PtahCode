@@ -1,6 +1,7 @@
 import type { PiDiscoverCommands } from './pi-command';
 import 'reflect-metadata';
 import {
+  PAGE_QUESTION_DENY_MESSAGE,
   SessionMetadataStore,
   type UnattendedSessionPolicy,
 } from '@ptah-extension/agent-sdk';
@@ -53,6 +54,7 @@ import {
 } from '@ptah-extension/cli-agent-runtime';
 import * as connections from './pi-connection';
 import { piProcessFactory, type PiSpawnOptions } from './pi-isolation';
+import { createPiWorkerJobs } from './pi-worker-job';
 import { PiLiveSession, PiChatRuntime } from './pi-runtime';
 import {
   createPiComposition,
@@ -302,6 +304,7 @@ async function fixture(
       previewPiLane: jest.fn().mockResolvedValue(card),
     },
     askQuestion: jest.fn(),
+    asksOnPage: jest.fn(() => false),
     askPlan: jest.fn(),
     childPolicy: jest.fn<
       UnattendedSessionPolicy | undefined,
@@ -856,6 +859,28 @@ describe('Pi Electron host', () => {
       id,
     );
     expect(live.request).not.toHaveBeenCalled();
+  });
+  it('refuses a question with the page text when the chat asks on the page', async () => {
+    const services = f.services();
+    f.services.mockReturnValue(services);
+    const id = SessionId.create();
+    const live = await f.open(id);
+    const input = {
+      questions: [
+        {
+          question: 'Choice?',
+          header: 'Choice',
+          multiSelect: false,
+          options: ['A', 'B'].map((label) => ({ label, description: label })),
+        },
+      ],
+    };
+    services.asksOnPage.mockReturnValue(true);
+    expect(await live.invoke('AskUserQuestion', input)).toEqual({
+      error: PAGE_QUESTION_DENY_MESSAGE,
+    });
+    expect(services.asksOnPage).toHaveBeenCalledWith(id);
+    expect(services.askQuestion).not.toHaveBeenCalled();
   });
   it('leaves plan mode only after the user approves the plan', async () => {
     const services = f.services();
@@ -2983,7 +3008,12 @@ setTimeout(() => {}, 60000);
     writeFileSync(join(bundle, 'pi-worker.mjs'), '');
     let nextPid = 300;
     const workerRecords: Array<{ pid: number; child: EventEmitter }> = [];
-    const realFactory = piProcessFactory(bundle, {
+    const closedJobs: number[] = [];
+    const jobs = createPiWorkerJobs(
+      { assignToNewJob: (pid) => ({ close: () => closedJobs.push(pid) }) },
+      jest.fn(),
+    );
+    const utility = {
       fork: () => {
         const pid = ++nextPid;
         const child = Object.assign(new EventEmitter(), {
@@ -2994,9 +3024,11 @@ setTimeout(() => {}, 60000);
           postMessage: jest.fn(),
         });
         workerRecords.push({ pid, child });
+        queueMicrotask(() => child.emit('spawn'));
         return child as unknown as import('electron').UtilityProcess;
       },
-    });
+    };
+    const realFactory = piProcessFactory(bundle, utility, jobs);
     const killedPids: number[] = [];
     let rows: Array<{
       ProcessId: number;
@@ -3087,6 +3119,8 @@ setTimeout(() => {}, 60000);
       await openWin('ev-3');
       const w1Exit = Date.now();
       expect(querySpy).not.toHaveBeenCalled();
+      // The background shells of an idle chat live in the job of its old worker.
+      expect(closedJobs).toEqual([]);
 
       // Reopen win-idle (worker pid 305) then close while live: must sweep both 305 AND preserved 301!
       await openWin('win-idle', s1.nativeSessionId);
@@ -3124,6 +3158,7 @@ setTimeout(() => {}, 60000);
         },
       ];
       await g.ports.release('win-idle' as never, 'tab-closed');
+      expect([...closedJobs].sort()).toEqual([301, 305]);
       expect(killedPids).toContain(4001);
       expect(killedPids).toContain(4005);
       expect(killedPids).not.toContain(4002);

@@ -60,6 +60,7 @@ export function createProviderSessionChatSession(
     projector: createSessionProjector(id),
     abort: new AbortController(),
     ...(title ? { title } : {}),
+    ...(config.questionCards ? { questionCards: config.questionCards } : {}),
     nativeSessionId: prepared.resume?.nativeSessionId ?? '',
     contextId: '',
     settings: {

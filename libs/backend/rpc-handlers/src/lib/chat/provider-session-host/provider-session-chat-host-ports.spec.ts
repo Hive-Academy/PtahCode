@@ -564,14 +564,16 @@ describe('provider-session chat host ports', () => {
         .providerSessionExecution as ProviderSessionChatBinding['execution'],
       thread: { nativeSessionId: 'native-1', processGeneration: 2 },
     };
-    await h.ports.identity.save(id, binding, 'Title');
-    const [sessionId, updater, thread, title] = h.metadata
+    await h.ports.identity.save(id, binding, 'Title', 'page');
+    const [sessionId, updater, thread, title, questionCards] = h.metadata
       .updateProviderSessionExecution.mock.calls[0] as unknown as [
       SessionId,
       () => unknown,
       () => unknown,
       string,
+      string,
     ];
+    expect(questionCards).toBe('page');
     expect(sessionId).toBe(id);
     expect(updater()).toBe(binding.execution);
     expect(thread()).toEqual(binding.thread);

@@ -12,6 +12,7 @@ import {
 } from '@ptah-extension/provider-session-contracts';
 import {
   resolveContextCapacity,
+  type ChatQuestionCards,
   type EffortLevel,
   type FlatStreamEventUnion,
   type ResultStatsPayload,
@@ -49,6 +50,8 @@ export interface ProviderSessionChatSession {
   /** Aborted when the session closes; cancels a re-acquire in flight. */
   readonly abort: AbortController;
   readonly title?: string;
+  /** `page`: a question tool refuses and points to the project page. */
+  questionCards?: ChatQuestionCards;
   /** Stable across re-acquires: a re-acquire attaches to the same native id. */
   nativeSessionId: string;
   /** Absent after a broken process; the next turn re-acquires. */

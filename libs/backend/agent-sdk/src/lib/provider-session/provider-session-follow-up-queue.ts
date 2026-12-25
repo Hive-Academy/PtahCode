@@ -49,6 +49,8 @@ interface FollowUpQueueDependencies {
   drainIfIdle(session: Session): void;
   /** The last permission change that the provider has not answered yet. */
   pendingPermission(session: Session): Promise<void> | undefined;
+  /** The provider refused a lower level, so the running turn has the old one. */
+  keepsOldPermission(session: Session): boolean;
 }
 
 interface PendingSteer {
@@ -273,6 +275,9 @@ export class ProviderSessionFollowUpQueue {
       return { ok: false, code: 'UNSUPPORTED' };
     const turnId = session.turnId;
     if (!session.busy || !turnId || session.stopRequested)
+      return { ok: false, code: 'TURN_CHANGED' };
+    // The message stays queued. The user sees that it waits for the next turn.
+    if (this.deps.keepsOldPermission(session))
       return { ok: false, code: 'TURN_CHANGED' };
     const stopGeneration = this.stopGeneration(session);
     const [item] = queue.splice(index, 1);
