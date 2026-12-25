@@ -1024,7 +1024,7 @@ export class AppStateManager implements MessageHandler {
    * received one would leak a global surface into per-workspace memory.
    */
   private openViewInActiveSlice(view: ViewType): void {
-    if (isConfigurationSurface(view)) return;
+    if (isConfigurationSurface(view) || view === 'space') return;
     this.updateActiveViewSlice((slice) => ({
       ...slice,
       currentView: view,

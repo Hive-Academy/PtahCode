@@ -67,6 +67,10 @@ it('returns a closed offline error when the app request RPC fails', async () => 
     ),
   ).resolves.toEqual({
     ok: false,
-    error: { code: -32002, message: 'App server unreachable' },
+    error: {
+      code: -32002,
+      message: 'App server unreachable',
+      data: { reason: 'network' },
+    },
   });
 });

@@ -464,6 +464,7 @@ export class AppConnectionManager {
   private readonly removingConnections = new Set<string>();
   private readonly connectionGenerations = new Map<string, number>();
   private readonly allowedHostWrites = new Map<string, Promise<boolean>>();
+  private readonly pendingHostDisclosures = new Set<string>();
   private readonly pendingStateWrites = new Map<
     string,
     Set<Promise<unknown>>
@@ -823,19 +824,36 @@ export class AppConnectionManager {
         [...connectDomains].sort(),
         [...resourceDomains].sort(),
       ]);
-      const hostsChanged = await this.persistAllowedHosts(
+      const persistedHostsChanged = await this.persistAllowedHosts(
         connection.id,
         space.spaceId,
         signature,
         isOpenSessionCurrent,
       );
+      const hostsChanged =
+        persistedHostsChanged ||
+        this.pendingHostDisclosures.has(space.spaceId);
       if (!isOpenSessionCurrent() || instanceAbort.signal.aborted) {
-        return {
-          ok: false,
-          reason: 'not-found',
-          message: 'This connection is no longer available.',
-        };
+        if (hostsChanged && !this.isConnectionUnavailable(connection.id)) {
+          this.pendingHostDisclosures.add(space.spaceId);
+        }
+        if (this.isConnectionUnavailable(connection.id)) {
+          return {
+            ok: false,
+            reason: 'not-found',
+            message: 'This connection is no longer available.',
+          };
+        }
+        return this.toOpenFailure(
+          session,
+          new StreamableHTTPError(
+            session.state === 'unauthorized' ? 401 : 404,
+            'Session closed',
+          ),
+          false,
+        );
       }
+      this.pendingHostDisclosures.delete(space.spaceId);
 
       const host = spaceConnectionHost(connection.id, connection.serverUrl);
       this.deps.registry.register(host, space.spaceKey, {
@@ -1182,6 +1200,11 @@ export class AppConnectionManager {
     this.nextConnectionGeneration(connectionId);
     try {
       this.clearConnectionThrottles(connectionId);
+      for (const spaceId of [...this.pendingHostDisclosures]) {
+        if (spaceId.startsWith(`${connectionId}:`)) {
+          this.pendingHostDisclosures.delete(spaceId);
+        }
+      }
 
       for (const [instanceId, instance] of [...this.instances.entries()]) {
         if (instance.connectionId !== connectionId) continue;
