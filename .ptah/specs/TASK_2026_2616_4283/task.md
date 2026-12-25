@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2616_4283
-status: backlog
+status: in_review
 type: FEATURE
 title: "Spaces: run a connected server's dashboard as an MCP App (milestone 1)"
 depends_on: []
