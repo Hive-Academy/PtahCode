@@ -27,6 +27,8 @@ On Linux, install and unlock a keyring before saving the API key. If Electron ca
 
 In the Ptah desktop app on Linux, macOS, or Windows, open the Pi model settings. Choose your Unsloth connection under **Runs on**, select **Load models**, choose a model, then select **Save Pi model**. Pi uses the saved Unsloth key. Ptah asks for your permission before it sends the key to load the model list, and again before the first chat.
 
+On Windows arm64, a program that Pi started can continue to run after you close the chat. If this occurs, close the program in Task Manager.
+
 ## Cost
 
 Local models have no provider fee.
