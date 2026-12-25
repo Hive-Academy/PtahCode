@@ -155,6 +155,7 @@ describe('remote access contracts', () => {
       MESSAGE_TYPES.REMOTE_ACCESS_DEVICE_PAIRED,
       MESSAGE_TYPES.REMOTE_ACCESS_PAIRING_CODE_ENDED,
       'remoteAccess:future',
+      'space:future',
     ]) {
       expect(isDesktopOnlyMessageType(type)).toBe(true);
     }

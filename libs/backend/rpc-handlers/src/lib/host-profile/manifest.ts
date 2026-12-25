@@ -61,6 +61,7 @@ import {
   CliSetupRpcHandlers,
   BrowserProfileRpcHandlers,
   GithubSetupRpcHandlers,
+  SpaceRpcHandlers,
   FilePickerRpcHandlers,
   FileSystemRpcHandlers,
   FileViewRpcHandlers,
@@ -660,6 +661,14 @@ export const RPC_HANDLER_MANIFEST = [
     methods: GithubSetupRpcHandlers.METHODS,
     requires: ['githubSetup'],
     handler: GithubSetupRpcHandlers,
+  },
+  {
+    // App connections of the Spaces. Electron-only: it is the only host that
+    // binds `PLATFORM_TOKENS.SPACE_HOST`.
+    key: 'spaces',
+    methods: SpaceRpcHandlers.METHODS,
+    requires: ['spaces'],
+    handler: SpaceRpcHandlers,
   },
 
   // --- host-owned (unification pending) -------------------------------------

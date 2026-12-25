@@ -26,6 +26,7 @@ import type { ITracer } from '@ptah-extension/platform-core';
 import {
   BACKGROUND_PIN_SAVE_REFUSAL,
   REMOTE_ACCESS_RPC_PREFIX,
+  SPACE_PREFIX,
   parseBackgroundAdmissionCause,
   parseBackgroundRoleCell,
   type BackgroundPinSaveRefusal,
@@ -108,8 +109,14 @@ export const ALLOWED_METHOD_PREFIXES = [
   'machines:', // Remote Ptah workers over SSH (list, pair, readiness, session.*) — TASK_2026_858
   'browserProfile:', // Real browser profile policy (desktop only)
   'github:', // GitHub setup of the Project step (desktop main window only)
+  SPACE_PREFIX, // App connections of the Spaces (desktop only)
   REMOTE_ACCESS_RPC_PREFIX,
 ] as const;
+
+/** A `space:` call can carry an app key, so these calls are always redacted. */
+function isPrivateMethod(method: string): boolean {
+  return method.startsWith(SPACE_PREFIX);
+}
 
 /** Keep the call site without forwarding the message, cause or custom fields. */
 function remoteHandlerError(error: Error, method: string): Error {
@@ -251,8 +258,9 @@ export class RpcHandler {
     message: RpcMessage,
     options?: { diagnostics?: 'default' | 'redacted' },
   ): Promise<RpcResponse> {
-    const redacted = options?.diagnostics === 'redacted';
     const { method, params, correlationId } = message;
+    const isPrivate = isPrivateMethod(method);
+    const redacted = isPrivate || options?.diagnostics === 'redacted';
 
     this.logger.debug(`RpcHandler: Handling method "${method}"`, {
       correlationId,
@@ -322,10 +330,24 @@ export class RpcHandler {
         const blockingCell = parseBackgroundRoleCell(refusal?.blockingCell);
         return {
           success: false,
-          error: redacted ? 'Remote RPC refused' : error.message,
+          error: isPrivate
+            ? 'RPC refused'
+            : redacted
+              ? 'Remote RPC refused'
+              : error.message,
           errorCode: error.errorCode,
           ...(cause !== undefined ? { cause } : {}),
           ...(blockingCell !== undefined ? { blockingCell } : {}),
+          correlationId,
+        };
+      }
+      if (isPrivate) {
+        this.logger.error(`RpcHandler: Method "${method}" failed`, {
+          correlationId,
+        });
+        return {
+          success: false,
+          error: `RPC handler failed: ${method}`,
           correlationId,
         };
       }

@@ -68,6 +68,19 @@ describe('remote capability registry', () => {
     expect(remotePolicyOf(method).policy).toBe('host-only');
   });
 
+  it('keeps every Space method host-only', () => {
+    const methods = RPC_METHOD_NAMES.filter((method) =>
+      method.startsWith('space:'),
+    );
+    expect(methods).toEqual([
+      'space:listConnections',
+      'space:saveConnection',
+      'space:removeConnection',
+    ]);
+    for (const method of methods)
+      expect(remotePolicyOf(method).policy).toBe('host-only');
+  });
+
   it('contains exactly the shared RPC catalog and is frozen', () => {
     expect(Object.keys(REMOTE_METHOD_POLICIES).sort()).toEqual(
       [...RPC_METHOD_NAMES].sort(),

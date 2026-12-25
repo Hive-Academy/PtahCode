@@ -355,6 +355,8 @@ describe('ReplayRecorder and gate (B4)', () => {
         'remoteAccess:createPairingCode',
         'agent:permissionResponse',
         'embedder:key',
+        'space:saveConnection',
+        'space:future',
       ]) {
         expect(isReplayExcludedRpc(method)).toBe(true);
         for (const success of [true, false]) {
@@ -386,10 +388,11 @@ describe('ReplayRecorder and gate (B4)', () => {
         type: MESSAGE_TYPES.BATCH,
         payload: { events: [admin, { type: 'public' }] },
       });
+      recorder.recordPush({ type: 'space:future', payload: 'private' });
       recorder.flush();
       expect(written).toContain('public');
       expect(written).not.toMatch(
-        /private|remoteAccess:|agent:permissionResponse|settings:get/,
+        /private|remoteAccess:|space:|agent:permissionResponse|settings:get/,
       );
     });
 
