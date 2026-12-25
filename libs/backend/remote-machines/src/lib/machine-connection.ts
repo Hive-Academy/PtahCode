@@ -895,6 +895,7 @@ export class MachineConnection {
               startCursor,
               track,
               attachGen,
+              true,
             );
           });
         } catch (error) {
@@ -1216,16 +1217,23 @@ export class MachineConnection {
     cursor: SessionCursor,
     track: SessionTrack,
     attachGen: number,
+    resume = false,
   ): Promise<WorkerMethodResult<'session.attach'>> {
-    // A new attach replaces a restart that is still pending.
-    track.restartEpoch = undefined;
+    // A new attach replaces a restart that is still pending. A reconnect
+    // resumes it: no frame of the restarted log reached the app, so the first
+    // one must still carry the flag.
+    if (!resume) track.restartEpoch = undefined;
     const result = await this.callCurrent(attempt, 'session.attach', {
       sessionId,
       afterSeq: cursor.seq,
       ...(cursor.epoch ? { epoch: cursor.epoch } : {}),
     });
     this.requireCurrent(attempt);
-    if (result.mode !== 'log') return result;
+    if (result.mode !== 'log') {
+      // A snapshot has no replay start to wait for.
+      if (track.generation === attachGen) track.restartEpoch = undefined;
+      return result;
+    }
     if (
       this.sessions.get(sessionId) !== track ||
       track.generation !== attachGen ||

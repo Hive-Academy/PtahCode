@@ -250,7 +250,9 @@ it('restarts from the log start when the real Transcript answers a cursor past t
     onEvent(frame: EventFrame): void;
     onClose(code: number): void;
   }> = [];
+  const forwarded: Array<{ seq: number; restart?: true }> = [];
   connection = new MachineConnection({
+    onEvent: ({ seq, restart }) => forwarded.push({ seq, restart }),
     machineId: 'local',
     alias: 'host',
     token: 'secret',
@@ -312,5 +314,11 @@ it('restarts from the log start when the real Transcript answers a cursor past t
     0,
     0,
   ]);
+  // No frame of the restarted log came before the second close, so the first
+  // frame after it still tells the renderer to restart its view.
+  const replayed = log.replay();
+  forwarded.length = 0;
+  for (const frame of replayed.slice(0, 1)) wires[2].onEvent(frame);
+  expect(forwarded).toEqual([{ seq: 1, restart: true }]);
   await log.close();
 }, 15000);
