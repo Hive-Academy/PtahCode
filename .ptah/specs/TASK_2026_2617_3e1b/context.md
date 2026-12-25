@@ -34,7 +34,7 @@
 | Phase | Batch / scope | Task ID | Pull request | State |
 | --- | --- | --- | --- | --- |
 | 1 | Audit, design specification, implementation plan (this folder) | TASK_2026_2617_3e1b | with B1 | approved by user 2026-12-25 |
-| 2 | B1 Breakpoints, layout state split, overflow guard test | TASK_2026_2619_d42a | pending | approved by review, push in progress |
+| 2 | B1 Breakpoints, layout state split, overflow guard test | TASK_2026_2619_d42a | #2025 | in review, stays open until PR 1969 merges |
 | 3 | B2 Mobile shell: top app bar and navigation drawer | - | - | not started |
 | 4 | B3 Sessions and workspaces in the navigation drawer | - | - | not started |
 | 5 | B4 Tablet and narrow window: overlay drawers, git dock as sheet | - | - | not started |
