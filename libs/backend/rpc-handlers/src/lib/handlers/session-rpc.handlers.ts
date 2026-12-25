@@ -58,6 +58,7 @@ import {
   SessionTitleService,
   nativeExecutionOf,
   parseProviderSessionThreadRecord,
+  type DelegateFirstService,
   type JsonlReaderService,
   type SessionMetadata,
 } from '@ptah-extension/agent-sdk';
@@ -421,6 +422,8 @@ export class SessionRpcHandlers {
     private readonly childTabCloser: ChildTabCloseCoordinator | null = null,
     @inject(UserLaneSubmissionRecorder, { isOptional: true })
     private readonly submissions?: UserLaneSubmissionRecorder,
+    @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
+    private readonly delegateFirst?: Pick<DelegateFirstService, 'inherit'>,
   ) {
     this.messageCounter = new SessionMessageCounter(jsonlReader, logger);
   }
@@ -2112,6 +2115,10 @@ export class SessionRpcHandlers {
           title,
           kind,
           anchorHint,
+        );
+        this.delegateFirst?.inherit(
+          { sessionId },
+          { sessionId: result.sessionId },
         );
         return { newSessionId: result.sessionId as SessionId };
       } catch (error) {

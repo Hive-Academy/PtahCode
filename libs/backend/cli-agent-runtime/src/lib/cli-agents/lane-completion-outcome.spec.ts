@@ -641,3 +641,63 @@ describe('enqueueLaneCompletionOutcome limit window and reset', () => {
     });
   });
 });
+
+describe('enqueueLaneCompletionOutcome onChanges', () => {
+  const info: AgentProcessInfo = {
+    agentId: AgentId.create(), cli: 'claude', task: 'test',
+    workingDirectory: '/workspace', status: 'completed',
+    startedAt: '2026-11-08T00:00:00.000Z',
+  };
+  const signal: LaneCompletionSignal = {
+    agentId: info.agentId, cli: info.cli, agentLabel: 'Claude',
+    status: info.status, startedAt: info.startedAt, completedAt: '2026-11-08T00:01:00.000Z',
+    durationMs: 60_000, taskHeadline: 'test', deliverables: [], verdict: 'delivered', reportsDelivered: 0,
+  };
+
+  it('passes onChanges to recordLaneCompletion and calls it once via the recorder', async () => {
+    const logger = Object.create(Logger.prototype) as Logger;
+    jest.spyOn(logger, 'warn').mockImplementation();
+    const store = new InMemoryLaneOutcomeStore();
+    const pipeline = new OutcomeWritePipeline(store, logger);
+    const recorder = new LaneOutcomeRecorder(pipeline, store, logger);
+    const onChanges = jest.fn();
+    try {
+      enqueueLaneCompletionOutcome(
+        () => recorder,
+        logger,
+        info,
+        'run-on-changes',
+        signal,
+        { authMatched: false },
+        null,
+        undefined,
+        onChanges,
+      );
+      await pipeline.flush();
+      expect(onChanges).toHaveBeenCalledTimes(1);
+      expect(onChanges).toHaveBeenCalledWith(null);
+      expect(await store.get('run-on-changes')).not.toBeNull();
+    } finally {
+      await pipeline.dispose();
+    }
+  });
+
+  it('does not call onChanges when no recorder exists', () => {
+    const logger = Object.create(Logger.prototype) as Logger;
+    jest.spyOn(logger, 'warn').mockImplementation();
+    jest.spyOn(logger, 'debug').mockImplementation();
+    const onChanges = jest.fn();
+    enqueueLaneCompletionOutcome(
+      () => null,
+      logger,
+      info,
+      'run-no-recorder',
+      signal,
+      { authMatched: false },
+      null,
+      undefined,
+      onChanges,
+    );
+    expect(onChanges).not.toHaveBeenCalled();
+  });
+});
