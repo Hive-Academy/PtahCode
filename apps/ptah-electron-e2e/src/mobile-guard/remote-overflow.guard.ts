@@ -31,7 +31,6 @@ type MobileSurfaceId =
  */
 const KNOWN_OVERFLOW: Partial<Record<MobileSurfaceId, string>> = {
   'chat-empty': 'B2',
-  'chat-session': 'B5',
   tasks: 'B7',
   reviews: 'B7',
   apps: 'B8',
