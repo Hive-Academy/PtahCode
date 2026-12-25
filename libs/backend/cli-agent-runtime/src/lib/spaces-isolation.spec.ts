@@ -255,6 +255,9 @@ describe('Spaces isolation: CLI lane config', () => {
         createCallback: () => async () => ({ behavior: 'deny', message: 'no' }),
       },
       logger,
+      processSpawner: {} as Parameters<
+        typeof buildClaudeSdkLaneOptions
+      >[0]['processSpawner'],
     });
 
     expect(Object.keys(laneOptions.mcpServers ?? {})).toEqual(['ptah']);
@@ -328,7 +331,9 @@ describe('Spaces isolation: CLI lane config', () => {
       agentId: 'acp-lane-1',
     });
     expect(attachments.map((entry) => entry.name)).toEqual(['ptah']);
-    expect(attachments[0].url).toContain('localhost:51820');
+    expect('url' in attachments[0] ? attachments[0].url : '').toContain(
+      'localhost:51820',
+    );
 
     const agent = createFakeAcpAgent();
     const sessionNewParams: unknown[] = [];
@@ -409,6 +414,10 @@ describe('Spaces isolation: CLI lane config', () => {
       },
       config: {
         variant: 'first-turn',
+        autoCompactTokens: 0,
+        toolOutputTokenLimit: 0,
+        webSearch: false,
+        userMcpServerNames: [],
         workingDirectory: '/workspace',
         mcpPort: 51820,
         agentId: 'codex-lane-1',
@@ -419,11 +428,11 @@ describe('Spaces isolation: CLI lane config', () => {
         codexProfile.requirements,
       ) as (keyof typeof codexProfile.requirements)[],
     );
-    expect(codexProfile.settings.mcpServers.map((s) => s.name)).toEqual([
-      'ptah',
-    ]);
-    expect(codexProfile.settings.lane.appsEnabled).toBe(false);
-    expect(codexProfile.settings.lane.suppressedTools).toContain('apps');
+    expect(
+      (codexProfile.settings.mcpServers ?? []).map((s) => s.name),
+    ).toEqual(['ptah']);
+    expect(codexProfile.settings.lane?.appsEnabled).toBe(false);
+    expect(codexProfile.settings.lane?.suppressedTools).toContain('apps');
 
     const piAdapter = new PiCliAdapter();
     expect(piAdapter.supportsMcp).toBe(false);

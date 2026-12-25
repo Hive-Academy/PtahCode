@@ -137,8 +137,8 @@ function createTwoConnectionHarness() {
       }
       const created: SpaceConnection = {
         id: '4d6a0f3c-8e11-4033-8c44-3e6b1c4d5e6f',
-        name: params.name,
-        serverUrl: params.serverUrl,
+        name: params.name ?? 'App',
+        serverUrl: params.serverUrl ?? 'https://app.example/mcp',
         createdAt: 3,
         keyState: params.key ? 'set' : 'missing',
       };
