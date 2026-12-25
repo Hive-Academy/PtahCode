@@ -60,13 +60,21 @@ const WIDE_KEY = `(?:(?<![A-Za-z0-9])|${CAMEL_START})(?:${WIDE_NAMES})${KEY_END}
 const QUOTED_VALUE = `(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`;
 
 /**
- * A typed or `:=` assignment with a quoted value:
- * `password: string = 'x'`, `Map<K, V> = "x"`, `stripeSecret := "x"`. The type
- * is up to 80 characters that are not quotes, line breaks, `=` or `;`, so
- * the scan is bounded. The rules after it still run on the result, so an
- * ambiguous input is redacted more, not less.
+ * A `:=` assignment with a quoted value: `stripeSecret := "x"`. It runs before
+ * the original rules, which would take the `=` for the value. It has no type
+ * span, so it cannot reach into other text.
  */
-const TYPED_ASSIGNMENT = `(${WIDE_KEY}["']?(?:\\s*:[^"'\\r\\n=;]{1,80}=|\\s*:=)\\s*)${QUOTED_VALUE}`;
+const WALRUS_ASSIGNMENT = `(${WIDE_KEY}["']?\\s*:=\\s*)${QUOTED_VALUE}`;
+
+/**
+ * A typed assignment with a quoted value: `password: string = 'x'`,
+ * `Map<K, V> = "x"`, `&str = "x"`. The type is up to 80 characters that are
+ * not quotes, line breaks, `=` or `;`, so the scan is bounded. It runs after
+ * the original rules, so it only adds redactions: a value those rules redact
+ * is already gone when it runs. The original rules may already have replaced
+ * the type name, which is acceptable.
+ */
+const TYPED_ASSIGNMENT = `(${WIDE_KEY}["']?\\s*:[^"'\\r\\n=;]{1,80}=\\s*)${QUOTED_VALUE}`;
 
 /** Ordered: the structural rules run before the token-shape rules. */
 const RULES: ReadonlyArray<{
@@ -90,10 +98,10 @@ const RULES: ReadonlyArray<{
     pattern: /\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
     replace: `$1${REDACTED}`,
   },
-  // A typed or `:=` assignment with a quoted value. It runs first, so the
-  // rules after it cannot take the type name for the value.
+  // A `:=` assignment with a quoted value. It runs before the original rules,
+  // which take the `=` for the value.
   {
-    pattern: new RegExp(TYPED_ASSIGNMENT, 'g'),
+    pattern: new RegExp(WALRUS_ASSIGNMENT, 'g'),
     replace: `$1$2${REDACTED}$2`,
   },
   // A quoted value, through its closing quote (it may hold spaces or escaped
@@ -127,6 +135,12 @@ const RULES: ReadonlyArray<{
       'g',
     ),
     replace: `$1${REDACTED}`,
+  },
+  // A typed assignment with a quoted value. It runs after the rules above, so it
+  // cannot hide a key from them; it only redacts a value they did not reach.
+  {
+    pattern: new RegExp(TYPED_ASSIGNMENT, 'g'),
+    replace: `$1$2${REDACTED}$2`,
   },
   // Provider token prefixes (OpenAI/Anthropic, GitHub, Slack, AWS, Google, GitLab).
   {
