@@ -1305,6 +1305,7 @@ export class ChatConnection {
 
     try {
       let attachResult: ChatAttachResult;
+      let restartedPastHead = false;
       if (attempt.profile === 2) {
         const result = await client.callV2('session.attach', {
           workspaceId: owner.workspaceId,
@@ -1320,6 +1321,9 @@ export class ChatConnection {
         });
         this.requireCurrent(attempt);
         if (result.mode === 'log' && result.fromSeq > result.headSeq) {
+          // The cursor is past the head: the log lost its tail. Its old
+          // cursor must not survive the restart, also when fromSeq is 0.
+          restartedPastHead = true;
           if (owner.disposed || owner.generation !== targetGen) {
             throw new WorkerClientError('NOT_CONNECTED');
           }
@@ -1383,7 +1387,8 @@ export class ChatConnection {
           owner.applied === null ||
           owner.applied.epoch !== epoch ||
           startCursor === null ||
-          startCursor.afterSeq === 0
+          startCursor.afterSeq === 0 ||
+          restartedPastHead
         ) {
           owner.applied = null;
         }

@@ -72,6 +72,30 @@ it('A3 / R-K fixture JSONL refreshes after an intervening desktop turn and repla
   await log.close();
 });
 
+it('answers a profile 1 cursor past the log head with that cursor so the controller restarts', async () => {
+  const log = await SessionEventLog.open(workerPaths(home), 'session_1');
+  const writer = new SessionLogWriter(log, new SessionFanOut(), {
+    onAppendFailed: jest.fn(),
+  });
+  const transcript = new Transcript(
+    { readForResume: jest.fn().mockResolvedValue({ events: [] }) },
+    inProcessLock().lock as unknown as ISessionDriverLock,
+    owner,
+  );
+  await transcript.baseline('session_1', writer);
+  const head = log.head;
+  // The controllers detect a cursor of a lost log tail by fromSeq > headSeq.
+  expect(
+    await transcript.attach('session_1', log, writer, head + 5, true),
+  ).toMatchObject({
+    mode: 'log',
+    epoch: log.epoch,
+    fromSeq: head + 5,
+    headSeq: head,
+  });
+  await log.close();
+});
+
 it('returns a labelled snapshot while another process holds the lock and fails closed when unavailable', async () => {
   const log = await SessionEventLog.open(workerPaths(home), 'session_1');
   const writer = new SessionLogWriter(log, new SessionFanOut(), {

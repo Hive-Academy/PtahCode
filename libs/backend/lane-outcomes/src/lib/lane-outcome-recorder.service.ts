@@ -76,6 +76,7 @@ export type LaneCompletionOutcomeInput = Omit<
 export interface LaneCompletionTransient {
   readonly brief?: string;
   readonly turnSeq?: number;
+  readonly onChanges?: (filesChanged: number | null) => void;
 }
 
 /** Most pending classification briefs and remembered subagent runs. */
@@ -243,7 +244,12 @@ export class LaneOutcomeRecorder {
       } catch {
         this.logger.warn('Lane change capture unavailable', { runId });
       }
-      return { hostVersion: await version, headSha, baseCommit: await base, overlapped: registration.overlapped };
+      const overlapped = registration.overlapped;
+      const rawCount = changes.filesChanged ?? null;
+      return {
+        facts: { hostVersion: await version, headSha, baseCommit: await base, overlapped },
+        filesChanged: overlapped && rawCount !== 0 ? null : rawCount,
+      };
     };
     return { settle, finish };
   }
@@ -348,16 +354,42 @@ export class LaneOutcomeRecorder {
   ): void {
     const key = JSON.stringify([input.agentId, transient.turnSeq ?? 1]);
     const run = this.starts.get(key);
-    if (!run) return this.enqueueCompletion(input, transient);
+    if (!run) {
+      this.notifyChanges(transient.onChanges, null, input.runId);
+      return this.enqueueCompletion(input, transient);
+    }
     this.starts.delete(key);
-    const enqueue = (facts: Partial<LaneCompletionOutcomeInput> = {}) => {
+    const enqueue = (
+      facts: Partial<LaneCompletionOutcomeInput> = {},
+      filesChanged: number | null = null,
+    ) => {
       if (!this.pending.delete(pending)) return;
+      this.notifyChanges(transient.onChanges, filesChanged, input.runId);
       this.enqueueCompletion({ ...input, ...facts }, transient);
     };
     const pending: Promise<void> = run.finish(input.runId)
-      .then(enqueue, () => enqueue())
+      .then(
+        ({ facts, filesChanged }) => enqueue(facts, filesChanged),
+        () => enqueue(),
+      )
       .catch(() => this.logger.warn('Lane completion capture failed', { runId: input.runId }));
     this.pending.set(pending, () => enqueue());
+  }
+
+  private notifyChanges(
+    onChanges: LaneCompletionTransient['onChanges'],
+    filesChanged: number | null,
+    runId: string,
+  ): void {
+    if (!onChanges) return;
+    try {
+      onChanges(filesChanged);
+    } catch (error: unknown) {
+      this.logger.warn('Lane change callback failed', {
+        runId,
+        code: errorCode(error),
+      });
+    }
   }
 
   private enqueueCompletion(input: LaneCompletionOutcomeInput, transient: LaneCompletionTransient): void {

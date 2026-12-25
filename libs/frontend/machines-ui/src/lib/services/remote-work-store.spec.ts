@@ -537,6 +537,90 @@ describe('RemoteWorkStore & services entry', () => {
     ).toBe(true);
   });
 
+  it('drops committed, staged, and confirmed data of a workspace that the same worker no longer grants', () => {
+    const target = (workspaceId: string, sessionId: string) => ({
+      machineId: 'm1',
+      workerId: 'worker-1',
+      workspaceId,
+      sessionId,
+    });
+    const workA = makeWork({
+      workspaceId: 'proj-a',
+      workId: 'wa',
+      sessionId: 'sa',
+    });
+    const workB = makeWork({
+      workspaceId: 'proj-b',
+      workId: 'wb',
+      sessionId: 'sb',
+    });
+    store.registerConnection(CONNECTION_1, ['proj-a', 'proj-b']);
+    store.reconcilePage(CONNECTION_1, {
+      epoch: 'ep-1',
+      revision: 1,
+      items: [workA, workB],
+      next: null,
+    });
+    store.setSessionCaughtUp(
+      CONNECTION_1,
+      { workspaceId: 'proj-b', sessionId: 'sb' },
+      true,
+    );
+    // A staged page that holds both workspaces is not committed yet.
+    store.reconcilePage(CONNECTION_1, {
+      epoch: 'ep-1',
+      revision: 2,
+      items: [
+        makeWork({ workspaceId: 'proj-a', workId: 'wa2', sessionId: 'sa' }),
+        makeWork({ workspaceId: 'proj-b', workId: 'wb2', sessionId: 'sb' }),
+      ],
+      next: 'cursor-2',
+    });
+    const viewB = store.workView({ ...target('proj-b', 'sb'), work: workB });
+    expect(viewB().confirmed).toEqual(LIVE_V1);
+
+    // The same worker and generation now grants only proj-a.
+    store.registerConnection(CONNECTION_1, ['proj-a']);
+
+    expect(viewB().pages.flatMap((page) => page.items)).toEqual([]);
+    expect(viewB().confirmed).toBeNull();
+    expect(
+      store.workView({ ...target('proj-b', 'sb') })().confirmed,
+    ).toBeNull();
+    expect(store.workItems(target('proj-b', 'sb'))()).toEqual([]);
+    expect(
+      store
+        .backgroundWork('m1', 'worker-1')()
+        .map((e) => e.work.workId),
+    ).toEqual(['wa']);
+    expect(
+      store.workView({ ...target('proj-a', 'sa'), work: workA })().confirmed,
+    ).toEqual(LIVE_V1);
+
+    // Completing the staged snapshot replaces the items and never commits the
+    // revoked workspace (wb2).
+    expect(
+      store.reconcilePage(CONNECTION_1, {
+        epoch: 'ep-1',
+        revision: 2,
+        items: [],
+        next: null,
+      }),
+    ).toBe(true);
+    expect(
+      store
+        .backgroundWork('m1', 'worker-1')()
+        .map((e) => e.work.workId)
+        .sort(),
+    ).toEqual(['wa2']);
+
+    // A later grant of proj-b starts without its old caught-up flag.
+    store.registerConnection(CONNECTION_1, ['proj-a', 'proj-b']);
+    expect(
+      store.isEnabled({ ...CONNECTION_1, workspaceId: 'proj-b' }, 'sb'),
+    ).toBe(false);
+  });
+
   it('rejects stale connection generations, wrong workers, and regressing live updates', () => {
     store.registerConnection(CONNECTION_1, ['proj-a']);
     store.reconcilePage(CONNECTION_1, {

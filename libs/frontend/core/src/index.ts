@@ -88,6 +88,7 @@ export {
 export { ORCHESTRA_CANVAS_COMPONENT } from './lib/tokens/lazy-view-components.token';
 
 export * from './lib/routing';
+export * from './lib/layout';
 export {
   UnavailableGitRootsStore,
   UNAVAILABLE_GIT_ROOT_MS,

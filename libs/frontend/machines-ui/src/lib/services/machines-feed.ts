@@ -110,7 +110,16 @@ export function parseMachinesEvent(
   ) {
     return null;
   }
-  return { machineId, sessionId, epoch, seq, type, payload: raw['payload'] };
+  return {
+    machineId,
+    sessionId,
+    epoch,
+    seq,
+    type,
+    payload: raw['payload'],
+    // Only main sets it, on the first frame of a restarted replay.
+    ...(raw['restart'] === true ? { restart: true as const } : {}),
+  };
 }
 
 function parseVersionInfo(value: unknown): MachineVersionInfo | null {

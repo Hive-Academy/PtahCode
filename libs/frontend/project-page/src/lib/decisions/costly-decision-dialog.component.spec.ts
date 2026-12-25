@@ -36,7 +36,7 @@ const DECISION = {
   template: `
     <button id="opener" type="button" (click)="show($event)">Decide now</button>
     <ptah-costly-decision-dialog
-      [decision]="decision"
+      [decision]="decision()"
       [isOpen]="open()"
       [opener]="opener()"
       [initialOptionId]="initial()"
@@ -46,7 +46,7 @@ const DECISION = {
   `,
 })
 class HostComponent {
-  public readonly decision = DECISION;
+  public readonly decision = signal<ProjectDecision>(DECISION);
   public readonly open = signal(false);
   public readonly opener = signal<HTMLElement | null>(null);
   public readonly initial = signal<string | null>(null);
@@ -237,5 +237,60 @@ describe('CostlyDecisionDialogComponent', () => {
     button('Save answer')?.click();
     await settle();
     expect(host.savedWith).toEqual(['doc']);
+  });
+
+  describe('a refresh while the dialog is open', () => {
+    const checkedIds = (): string[] =>
+      Array.from(
+        container()?.querySelectorAll<HTMLInputElement>(
+          'input[type="radio"]',
+        ) ?? [],
+      )
+        .map((radio, index) => (radio.checked ? ['sql', 'doc'][index] : ''))
+        .filter(Boolean);
+
+    async function pick(index: number): Promise<void> {
+      (
+        container()?.querySelectorAll('input[type="radio"]')[
+          index
+        ] as HTMLInputElement
+      ).click();
+      await settle();
+    }
+
+    it('keeps the user choice when the decision gets a new object with the same id', async () => {
+      host.initial.set('sql');
+      await openDialog();
+      await pick(1);
+      host.decision.set({ ...DECISION, options: [...DECISION.options] });
+      await settle();
+      expect(checkedIds()).toEqual(['doc']);
+      button('Save answer')?.click();
+      await settle();
+      expect(host.savedWith).toEqual(['doc']);
+    });
+
+    it('starts again when another decision replaces it', async () => {
+      host.initial.set('sql');
+      await openDialog();
+      await pick(1);
+      host.decision.set({ ...DECISION, id: 'other' });
+      await settle();
+      expect(checkedIds()).toEqual(['sql']);
+    });
+
+    it('clears the choice when the refresh removes that option', async () => {
+      await openDialog();
+      await pick(1);
+      host.decision.set({
+        ...DECISION,
+        options: DECISION.options.filter((option) => option.id !== 'doc'),
+      });
+      await settle();
+      expect(checkedIds()).toEqual([]);
+      button('Save answer')?.click();
+      await settle();
+      expect(host.savedWith).toEqual([]);
+    });
   });
 });

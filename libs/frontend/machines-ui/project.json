@@ -7,6 +7,14 @@
   "tags": ["scope:webview", "type:feature", "platform:angular"],
   "targets": {
     "test": {
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/libs/backend/platform-core/src/**/*",
+        "{workspaceRoot}/libs/backend/remote-machines/src/**/*",
+        "{workspaceRoot}/libs/backend/worker-runtime/src/**/*"
+      ],
       "options": {
         "passWithNoTests": true
       }
