@@ -29,6 +29,9 @@ jobs:
       - name: Rebuild native modules for runner Node ABI
         run: npm rebuild better-sqlite3
 
+      - name: Build the Windows job module
+        run: node node_modules/node-gyp/bin/node-gyp.js rebuild --directory libs/backend/windows-job-native --arch=x64
+
       - name: Crash case, five runs
         env:
           NODE_OPTIONS: --max-old-space-size=4096
