@@ -42,7 +42,9 @@ import type {
   SpaceTransportErrorReason,
 } from '@ptah-extension/shared';
 import {
+  buildSpaceCsp,
   buildSpaceDocumentUrl,
+  classifySpaceServer,
   isAppVisibleTool,
   isValidSpacePath,
   parseSpaceLaunchTool,
@@ -53,6 +55,7 @@ import {
 } from '@ptah-extension/shared/mcp-apps-contracts';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
+  spaceAllowedHostsKey,
   spaceConnectionHost,
   spaceLastPathKey,
   spaceManifestKey,
@@ -63,6 +66,7 @@ import {
   type SpaceDocumentRegistry,
 } from './space-document-registry';
 import { createSpaceFetch, runWithSpaceFetchSignal } from './space-fetch';
+import { isPublicSuffixHost } from './space-public-suffix';
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_MANIFEST_POLL_MS = 60_000;
@@ -459,6 +463,8 @@ export class AppConnectionManager {
   private readonly reportThrottles = new Map<string, ThrottleState>();
   private readonly removingConnections = new Set<string>();
   private readonly connectionGenerations = new Map<string, number>();
+  private readonly allowedHostWrites = new Map<string, Promise<boolean>>();
+  private readonly pendingHostDisclosures = new Set<string>();
   private readonly pendingStateWrites = new Map<
     string,
     Set<Promise<unknown>>
@@ -801,12 +807,60 @@ export class AppConnectionManager {
         };
       }
 
+      const csp = extractCspMeta(firstContent);
+      const serverClass = classifySpaceServer(connection.serverUrl);
+      if (!serverClass) {
+        return {
+          ok: false,
+          reason: 'invalid-resource',
+          message: 'The app server address is invalid.',
+        };
+      }
+      const { connectDomains, resourceDomains } = buildSpaceCsp(csp, {
+        serverClass,
+        isPublicSuffix: isPublicSuffixHost,
+      });
+      const signature = JSON.stringify([
+        [...connectDomains].sort(),
+        [...resourceDomains].sort(),
+      ]);
+      const persistedHostsChanged = await this.persistAllowedHosts(
+        connection.id,
+        space.spaceId,
+        signature,
+        isOpenSessionCurrent,
+      );
+      const hostsChanged =
+        persistedHostsChanged ||
+        this.pendingHostDisclosures.has(space.spaceId);
+      if (!isOpenSessionCurrent() || instanceAbort.signal.aborted) {
+        if (hostsChanged && !this.isConnectionUnavailable(connection.id)) {
+          this.pendingHostDisclosures.add(space.spaceId);
+        }
+        if (this.isConnectionUnavailable(connection.id)) {
+          return {
+            ok: false,
+            reason: 'not-found',
+            message: 'This connection is no longer available.',
+          };
+        }
+        return this.toOpenFailure(
+          session,
+          new StreamableHTTPError(
+            session.state === 'unauthorized' ? 401 : 404,
+            'Session closed',
+          ),
+          false,
+        );
+      }
+      this.pendingHostDisclosures.delete(space.spaceId);
+
       const host = spaceConnectionHost(connection.id, connection.serverUrl);
       this.deps.registry.register(host, space.spaceKey, {
         body,
         mimeType: SPACE_APP_MIME_TYPE,
         serverUrl: connection.serverUrl,
-        csp: extractCspMeta(firstContent),
+        csp,
       });
 
       const instanceId = randomUUID();
@@ -828,6 +882,8 @@ export class AppConnectionManager {
         host,
         spaceKey: space.spaceKey,
         documentUrl: buildSpaceDocumentUrl(host, space.spaceKey),
+        path: resolvedPath,
+        ...(hostsChanged ? { hostsChanged } : {}),
         manifest: manifestState.manifest as SpaceManifestSnapshot | null,
         manifestWarning: manifestState.warning,
         launchResult: launchResult as Record<string, unknown>,
@@ -1016,6 +1072,9 @@ export class AppConnectionManager {
   async reportSpaceState(
     params: SpaceReportStateParams,
   ): Promise<SpaceReportStateResult> {
+    if ('menuChanged' in params) {
+      return this.refreshManifest(params.spaceId);
+    }
     const parsedId = parseSpaceId(params.spaceId);
     if (!parsedId || !isValidSpacePath(params.path)) {
       return { ok: false };
@@ -1090,19 +1149,35 @@ export class AppConnectionManager {
   }
 
   /** Triggered by `ptah/space/menu-changed`: max 1 in-flight + 1 queued per Space. */
-  async refreshManifest(spaceId: string): Promise<void> {
+  async refreshManifest(spaceId: string): Promise<SpaceReportStateResult> {
     const parsedId = parseSpaceId(spaceId);
-    if (!parsedId || this.isConnectionUnavailable(parsedId.connectionId))
-      return;
+    if (!parsedId || this.isConnectionUnavailable(parsedId.connectionId)) {
+      return { ok: false };
+    }
     const connection = await this.findConnection(parsedId.connectionId);
-    if (!connection || this.isConnectionUnavailable(connection.id)) return;
+    if (!connection || this.isConnectionUnavailable(connection.id)) {
+      return { ok: false };
+    }
     const session = this.getOrCreateSession(connection);
-    if (session.state === 'unauthorized') return;
-
     const space = session.launchSpaces.get(spaceId);
-    if (!space) return;
+    if (!space || session.state === 'unauthorized') return { ok: false };
 
-    await this.enqueueManifestRefresh(connection, session, space);
+    const generation = session.generation;
+    const connGen = this.getConnectionGeneration(connection.id);
+    const error = await this.enqueueManifestRefresh(connection, session, space);
+    if (
+      error !== null ||
+      !this.isSessionCurrent(connection.id, session, generation, connGen)
+    ) {
+      return { ok: false };
+    }
+
+    const state = this.getManifestState(session, spaceId);
+    return {
+      ok: true,
+      manifest: state.manifest,
+      manifestWarning: state.warning,
+    };
   }
 
   /** Called when a connection is updated (e.g. key rotation) to drop stale credentials. */
@@ -1125,6 +1200,11 @@ export class AppConnectionManager {
     this.nextConnectionGeneration(connectionId);
     try {
       this.clearConnectionThrottles(connectionId);
+      for (const spaceId of [...this.pendingHostDisclosures]) {
+        if (spaceId.startsWith(`${connectionId}:`)) {
+          this.pendingHostDisclosures.delete(spaceId);
+        }
+      }
 
       for (const [instanceId, instance] of [...this.instances.entries()]) {
         if (instance.connectionId !== connectionId) continue;
@@ -1200,6 +1280,33 @@ export class AppConnectionManager {
       session.generation === sessionGeneration &&
       this.getConnectionGeneration(connectionId) === connGeneration
     );
+  }
+
+  private async persistAllowedHosts(
+    connectionId: string,
+    spaceId: string,
+    signature: string,
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    const key = spaceAllowedHostsKey(spaceId);
+    const write = async () => {
+      if (!isCurrent()) return false;
+      const previous = this.deps.state.get<string>(key);
+      if (previous === signature) return false;
+      await this.deps.state.update(key, signature);
+      return previous !== undefined;
+    };
+    const previousWrite = this.allowedHostWrites.get(spaceId);
+    const pending = previousWrite ? previousWrite.then(write, write) : write();
+    this.allowedHostWrites.set(spaceId, pending);
+    try {
+      await this.trackStateWrite(connectionId, pending);
+      return await pending;
+    } finally {
+      if (this.allowedHostWrites.get(spaceId) === pending) {
+        this.allowedHostWrites.delete(spaceId);
+      }
+    }
   }
 
   private async trackStateWrite(

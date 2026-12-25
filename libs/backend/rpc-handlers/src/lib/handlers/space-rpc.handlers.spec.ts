@@ -158,6 +158,12 @@ describe('SpaceRpcHandlers', () => {
       spaceId: SPACE_ID,
       path: '/records',
     });
+
+    await call('space:reportState', { spaceId: SPACE_ID, menuChanged: true });
+    expect(host.reportSpaceState).toHaveBeenLastCalledWith({
+      spaceId: SPACE_ID,
+      menuChanged: true,
+    });
   });
 
   it.each([
@@ -211,6 +217,11 @@ describe('SpaceRpcHandlers', () => {
     ['space:close', { instanceId: 'bad', extra: 1 }],
     ['space:reportState', {}],
     ['space:reportState', { spaceId: SPACE_ID, path: 'relative' }],
+    ['space:reportState', { spaceId: SPACE_ID, menuChanged: false }],
+    [
+      'space:reportState',
+      { spaceId: SPACE_ID, path: '/ok', menuChanged: true },
+    ],
     ['space:reportState', { spaceId: SPACE_ID, path: '/ok', extra: 1 }],
   ])('refuses invalid params of %s: %j', async (method, params) => {
     const { call, host, output } = setup();

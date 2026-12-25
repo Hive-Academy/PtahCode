@@ -33,6 +33,7 @@ describe('webview surface ids', () => {
       'marketplace',
       'tasks',
       'apps',
+      'space',
       'command-center',
       'review-runs',
       'bots',

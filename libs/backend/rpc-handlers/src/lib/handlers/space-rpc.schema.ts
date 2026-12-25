@@ -101,7 +101,7 @@ export const SpaceCloseParamsSchema: z.ZodType<SpaceCloseParams> =
   });
 
 export const SpaceReportStateParamsSchema: z.ZodType<SpaceReportStateParams> =
-  z.strictObject({
-    spaceId: SpaceIdSchema,
-    path: SpacePathSchema,
-  });
+  z.union([
+    z.strictObject({ spaceId: SpaceIdSchema, path: SpacePathSchema }),
+    z.strictObject({ spaceId: SpaceIdSchema, menuChanged: z.literal(true) }),
+  ]);

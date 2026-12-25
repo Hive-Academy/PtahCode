@@ -1,4 +1,11 @@
 import type {
+  SpaceConnection,
+  SpaceListResult,
+  SpaceOpenResult,
+  SpaceReportStateResult,
+  SpaceSaveConnectionResult,
+} from '@ptah-extension/shared';
+import type {
   SpaceAppOutcome,
   SpaceAppRequest,
   SpaceHostPort,
@@ -37,6 +44,23 @@ export function makeLaunch(overrides: Partial<SpaceLaunch> = {}): SpaceLaunch {
 
 /** Records what the renderer asks of the main process. */
 export class FakeSpaceHostPort implements SpaceHostPort {
+  public readonly list = jest
+    .fn<Promise<SpaceListResult>, [string]>()
+    .mockResolvedValue({ spaces: [], connections: [] });
+  public readonly connection = jest
+    .fn<Promise<SpaceConnection | undefined>, [string]>()
+    .mockResolvedValue(undefined);
+  public readonly open = jest.fn<Promise<SpaceOpenResult>, [string, string?]>();
+  public readonly refreshManifest = jest
+    .fn<Promise<SpaceReportStateResult>, [string]>()
+    .mockResolvedValue({ ok: true });
+  public readonly close = jest
+    .fn<Promise<void>, [string]>()
+    .mockResolvedValue(undefined);
+  public readonly saveConnection = jest.fn<
+    Promise<SpaceSaveConnectionResult>,
+    [string, string]
+  >();
   readonly requests: SpaceAppRequest[] = [];
   readonly links: string[] = [];
   readonly reports: SpaceReport[] = [];

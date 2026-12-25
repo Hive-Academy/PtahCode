@@ -16,6 +16,7 @@ import {
 import { ThemeService } from '@ptah-extension/core';
 import {
   buildSpaceDocumentUrl,
+  type SpaceBridgeErrorObject,
   type SpaceNavigateParams,
   type SpaceNavigateResult,
 } from '@ptah-extension/shared/mcp-apps-contracts';
@@ -29,7 +30,11 @@ import {
   readSpaceStyleVariables,
   type SpaceHostContext,
 } from '../bridge/space-host-context';
-import { SPACE_HOST_PORT, type SpaceLaunch } from '../bridge/space-host-port';
+import {
+  SPACE_HOST_PORT,
+  type SpaceLaunch,
+  type SpaceReport,
+} from '../bridge/space-host-port';
 
 const TEARDOWN_TEXT: Readonly<Record<SpaceTeardownReason, string>> = {
   reloaded: 'The app reloaded.',
@@ -39,7 +44,7 @@ const TEARDOWN_TEXT: Readonly<Record<SpaceTeardownReason, string>> = {
 interface MountedSpace {
   readonly frame: HTMLIFrameElement;
   readonly bridge: SpaceBridge;
-  readonly stopNotice: () => void;
+  readonly stopNotice?: () => void;
 }
 
 /**
@@ -91,6 +96,8 @@ export class SpaceFrameHostComponent {
   readonly visible = input(true);
   /** The user asks for a new launch after a teardown. */
   readonly retry = output<void>();
+  public readonly reported = output<SpaceReport>();
+  public readonly appError = output<SpaceBridgeErrorObject>();
 
   private readonly slot = viewChild.required<ElementRef<HTMLElement>>('slot');
   private readonly teardown = signal<SpaceTeardownReason | null>(null);
@@ -168,8 +175,14 @@ export class SpaceFrameHostComponent {
         context: this.readContext(),
         visible: this.shown(),
         onTeardown: (reason) => this.tearDown(mounted, reason),
+        onReport: (report) => this.reported.emit(report),
+        onAppError: (error) => {
+          this.document.defaultView?.setTimeout(() => {
+            if (this.mounted === mounted) this.appError.emit(error);
+          }, 0);
+        },
       }),
-      stopNotice: this.port.onTeardown(launch, () =>
+      stopNotice: this.port.onTeardown?.(launch, () =>
         this.tearDown(mounted, 'reloaded'),
       ),
     };
@@ -193,7 +206,7 @@ export class SpaceFrameHostComponent {
     const mounted = this.mounted;
     if (!mounted) return;
     this.mounted = null;
-    mounted.stopNotice();
+    mounted.stopNotice?.();
     mounted.bridge.dispose();
     mounted.frame.remove();
   }

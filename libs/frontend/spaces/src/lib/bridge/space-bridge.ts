@@ -35,6 +35,7 @@ import type {
   SpaceHostPort,
   SpaceLaunch,
   SpaceRef,
+  SpaceReport,
 } from './space-host-port';
 import { fitsJsonBytes } from './space-message-size';
 
@@ -73,6 +74,8 @@ export interface SpaceBridgeOptions {
   /** The bridge is already disposed when it calls this. */
   readonly onTeardown: (reason: SpaceTeardownReason) => void;
   readonly now?: () => number;
+  readonly onReport?: (report: SpaceReport) => void;
+  readonly onAppError?: (error: SpaceBridgeErrorObject) => void;
 }
 
 interface PendingRequest {
@@ -107,6 +110,8 @@ export class SpaceBridge {
   private readonly launch: SpaceLaunch;
   private readonly space: SpaceRef;
   private readonly port: SpaceHostPort;
+  private readonly onReport: SpaceBridgeOptions['onReport'];
+  private readonly onAppError: SpaceBridgeOptions['onAppError'];
   private readonly onTeardown: (reason: SpaceTeardownReason) => void;
   private readonly origin: string;
   private readonly bucket: SpaceTokenBucket;
@@ -127,7 +132,10 @@ export class SpaceBridge {
     this.frame = options.frame;
     this.launch = options.launch;
     const { host, spaceKey } = options.launch;
-    this.space = { host, spaceKey };
+    const { instanceId, spaceId } = options.launch;
+    this.space = { host, spaceKey, instanceId, spaceId };
+    this.onReport = options.onReport;
+    this.onAppError = options.onAppError;
     this.port = options.port;
     this.onTeardown = options.onTeardown;
     this.origin = spaceOrigin(host);
@@ -281,21 +289,26 @@ export class SpaceBridge {
         const { path, title } = params as SpaceLocationChangedParams;
         if (path === this.currentPath) return;
         this.currentPath = path;
-        this.port.report(this.space, { kind: 'location', path, title });
+        this.report({ kind: 'location', path, title });
         return;
       }
       case 'ptah/space/selection-changed': {
         const { items } = params as { items: SpaceSelectionItem[] };
-        this.port.report(this.space, {
+        this.report({
           kind: 'selection',
           items: items.map(({ type, id, label }) => ({ type, id, label })),
         });
         return;
       }
       case 'ptah/space/menu-changed':
-        this.port.report(this.space, { kind: 'menu' });
+        this.report({ kind: 'menu' });
         return;
     }
+  }
+
+  private report(report: SpaceReport): void {
+    this.port.report(this.space, report);
+    this.onReport?.(report);
   }
 
   private initialize(id: SpaceBridgeId): void {
@@ -313,7 +326,7 @@ export class SpaceBridge {
       hostCapabilities: {
         serverTools: {},
         serverResources: {},
-        openLinks: {},
+        ...(this.port.supportsOpenLink !== false ? { openLinks: {} } : {}),
         experimental: SPACE_HOST_EXTENSION,
       },
       hostContext: {
@@ -374,8 +387,12 @@ export class SpaceBridge {
     const outcome = await this.ask(() =>
       this.port.appRequest(this.space, request),
     );
-    if (outcome.ok) this.reply(id, outcome.result);
-    else this.replyError(id, outcome.error);
+    if (outcome.ok) {
+      this.reply(id, outcome.result);
+    } else {
+      this.replyError(id, outcome.error);
+      this.onAppError?.(outcome.error);
+    }
   }
 
   private async openLink(id: SpaceBridgeId, url: string): Promise<void> {

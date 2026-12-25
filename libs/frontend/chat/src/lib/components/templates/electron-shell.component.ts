@@ -57,6 +57,7 @@ import {
   AppStateManager,
   SETUP_RUN_ENTRY,
   SurfaceRouterService,
+  SpaceSurfaceOutletDirective,
   NOTIFICATION_FOCUS_ROUTER,
   type ViewType,
 } from '@ptah-extension/core';
@@ -112,6 +113,7 @@ import {
     ElectronResizeHandleComponent,
     NgComponentOutlet,
     RouterOutlet,
+    SpaceSurfaceOutletDirective,
     GlobalConfigActionsComponent,
     ThemeToggleComponent,
     LucideAngularModule,
@@ -138,6 +140,10 @@ import {
       display: block;
       height: 100%;
       width: 100%;
+    }
+
+    .electron-shell-body[hidden] {
+      display: none;
     }
 
     :host-context([data-glass='on']) > .bg-surface-0 {
@@ -489,6 +495,15 @@ import {
         <ptah-remote-access-toast />
       }
 
+      @let showSpace =
+        appState.currentView() === 'space' && layout.workspaceResolved();
+      <div
+        class="flex-1 min-h-0 overflow-hidden"
+        [hidden]="!showSpace"
+        [attr.data-shell-surface]="showSpace ? '' : null"
+      >
+        <ng-container ptahSpaceSurfaceOutlet />
+      </div>
       <!-- Content: L1 loading until the first workspace sync settles, then
            welcome, pre-workspace configuration, or workspace layout. -->
       @if (!layout.workspaceResolved()) {
@@ -501,7 +516,9 @@ import {
         !layout.hasWorkspaceFolders() &&
         appState.openConfigurationSurface() === null &&
         appState.currentView() !== 'machines' &&
-        appState.currentView() !== 'bots'
+        appState.currentView() !== 'bots' &&
+        appState.currentView() !== 'space' &&
+        appState.currentView() !== 'apps'
       ) {
         <!-- Deferred so the welcome, its vitals stores and the
              @ptah-extension/chat-ui/vitals molecules load as a lazy chunk,
@@ -549,14 +566,19 @@ import {
           </div>
         }
       } @else if (!layout.hasWorkspaceFolders()) {
-        <!-- A configuration surface or Machines (D12) without a folder. -->
-        <div class="flex-1 min-h-0 overflow-hidden" data-shell-surface>
+        <!-- The router remains attached while the persistent Space view is visible. -->
+        <div
+          class="flex-1 min-h-0 overflow-hidden"
+          [hidden]="showSpace"
+          [attr.data-shell-surface]="showSpace ? null : ''"
+        >
           <router-outlet />
         </div>
       } @else {
         <!-- 3-Panel Content Area -->
         <div
           class="electron-shell-body flex flex-1 min-h-0 overflow-hidden"
+          [hidden]="showSpace"
           [attr.inert]="breakpoints.isCompact() && compactGitOpen() ? '' : null"
         >
           @if (!breakpoints.isCompact()) {
@@ -586,7 +608,7 @@ import {
             data-glass-surface="chrome"
             tabindex="-1"
             class="flex-1 min-h-0 min-w-0 expanded:min-w-[400px] overflow-hidden outline-none"
-            data-shell-surface
+            [attr.data-shell-surface]="showSpace ? null : ''"
           >
             <ptah-app-shell class="h-full w-full" />
           </div>

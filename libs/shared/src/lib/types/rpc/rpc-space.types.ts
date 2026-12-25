@@ -137,6 +137,10 @@ export type SpaceOpenResult =
       readonly host: string;
       readonly spaceKey: string;
       readonly documentUrl: string;
+      readonly path?: string;
+      readonly hostVersion?: string;
+      readonly hostLocale?: string;
+      readonly hostsChanged?: boolean;
       readonly manifest: SpaceManifestSnapshot | null;
       readonly manifestWarning: string | null;
       readonly launchResult: Record<string, unknown>;
@@ -190,13 +194,14 @@ export interface SpaceCloseResult {
   readonly closed: boolean;
 }
 
-export interface SpaceReportStateParams {
-  readonly spaceId: string;
-  readonly path: string;
-}
+export type SpaceReportStateParams =
+  | { readonly spaceId: string; readonly path: string }
+  | { readonly spaceId: string; readonly menuChanged: true };
 
 export interface SpaceReportStateResult {
   readonly ok: boolean;
+  readonly manifest?: SpaceManifestSnapshot | null;
+  readonly manifestWarning?: string | null;
 }
 
 /** Merged into `RpcMethodRegistry` through `extends`. */

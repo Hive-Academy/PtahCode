@@ -35,6 +35,10 @@ export function spaceManifestKey(spaceId: string): string {
   return `spaces.manifest.${spaceId}`;
 }
 
+export function spaceAllowedHostsKey(spaceId: string): string {
+  return `spaces.allowedHosts.${spaceId}`;
+}
+
 export function spaceLastPathKey(spaceId: string): string {
   return `spaces.lastPath.${spaceId}`;
 }
@@ -253,12 +257,13 @@ export class SpaceConnectionStore implements SpaceConnectionStoreHost {
     // Step 1: notify open Spaces, close active instances, stop timers, close transport.
     await onBeforeRemove?.(connectionId, host);
 
-    // Step 2: delete key, cached manifests, last paths and connection record.
+    // Step 2: delete key, cached manifests, last paths, allowed hosts and connection record.
     // The record goes last, so the user can try again after a failed step.
     await secrets.delete(spaceKeySlot(connectionId));
     const prefixes = [
       spaceManifestKey(`${connectionId}:`),
       spaceLastPathKey(`${connectionId}:`),
+      spaceAllowedHostsKey(`${connectionId}:`),
     ];
     for (const key of [...state.keys()]) {
       if (prefixes.some((prefix) => key.startsWith(prefix))) {

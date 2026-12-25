@@ -1,6 +1,6 @@
 /** Spaces (issue 2016): binds the host of `space:*`, desktop app only. */
 
-import { session } from 'electron';
+import { app, session } from 'electron';
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import {
   PLATFORM_TOKENS,
@@ -87,7 +87,17 @@ export function registerSpaceHost(
         removeConnection: (connectionId) =>
           store.removeConnection(connectionId),
         listSpaces: (params) => manager.listSpaces(params),
-        openSpace: (params) => manager.openSpace(params),
+        openSpace: async (params) => {
+          const result = await manager.openSpace(params);
+          return result.ok
+            ? {
+                ...result,
+                hostVersion: app.getVersion(),
+                hostLocale:
+                  app.getPreferredSystemLanguages?.()[0] || app.getLocale?.(),
+              }
+            : result;
+        },
         appRequest: (params) => manager.appRequest(params),
         closeSpace: (params) => manager.closeSpace(params),
         reportSpaceState: (params) => manager.reportSpaceState(params),
