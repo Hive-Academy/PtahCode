@@ -23,6 +23,11 @@ Also includes these fixes (#2020, #2021):
 - Task close-out: all linked sessions are saved in the resume list before memory curation starts.
 - The agent browser now applies its network address rules to page resources and worker requests, not only to page loads.
 
+Known limits of Pi (#1974):
+
+- With Pi, a message that you send after a refused lower permission level waits for the next turn.
+- On Windows arm64, a program that Pi started can continue to run after you close the chat, or after the Pi process stops unexpectedly. If this occurs, close the program in Task Manager.
+
 ## Test plan
 
 - CI of the final main SHA: `<RESULT>`

@@ -2,7 +2,7 @@
 
 <!--
 Draft, not published. First check: main c28b156795 and the PR branches. PRs 1985, 2000,
-2015 and 2017 are now in main. PR 1974, PR 2020 (head 825929c12a) and PR 2021 (head 133d10d58a) are not merged, and
+2015 and 2017 are now in main. PR 1974 (head 18d2be6377), PR 2020 (head 825929c12a) and PR 2021 (head 133d10d58a) are not merged, and
 more fix PRs can follow. Check the lines of the merged PRs again before the last push.
 Check their lines again after the merge. Remove the lines of a PR that does not ship.
 The release workflow writes the Windows notice and the generated PR list.
@@ -120,7 +120,8 @@ If Git uses your sign-in through that copy, the Git sign-in fails until you inst
 - Live voice was not tested with a real microphone or a real speech provider.
 - New Project rejects a whole agent change if the change touches an item that you set.
 - Files that you attach on the New Project start screen are lost if you go to the blueprints.
-- With Pi, the questions of New Project can show in the chat and not only on the project page.
+- With Pi, a message that you send after a refused lower permission level waits for the next turn.
+- On Windows arm64, a program that Pi started can continue to run after you close the chat, or after the Pi process stops unexpectedly. If this occurs, close the program in Task Manager.
 - A Pi rewind does not undo shell commands. After a rewind or a fork, the **Worked for** time can be too long.
 - The full app with Pi chat was not tested on macOS or Windows.
 

@@ -31,7 +31,8 @@ In Auto-edit mode, a change in a configuration folder still shows a card, for ex
 
 ## Limits
 
-- With Pi, the question cards of **New project** can show in the chat and not only on the project page.
+- If Ptah refuses a lower permission level, a message that you send then waits for the next turn.
+- On Windows arm64, a program that Pi started can continue to run after you close the chat, or after the Pi process stops unexpectedly. If this occurs, close the program in Task Manager.
 - A rewind restores the files that Pi changed with its edit and write tools. It does not undo shell commands.
 - After a rewind or a fork, the **Worked for** time of an older turn can be too long.
 - If a Pi child session stops while Ptah creates its copy of the repository, start it again with a new branch name.
