@@ -14,8 +14,13 @@
  * Ptah's process with a small limit (see {@link limitConcurrency}).
  */
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import {
+  spawn,
+  type ChildProcess,
+  type SpawnOptions,
+} from 'node:child_process';
 import { promises as dnsPromises } from 'node:dns';
+import { tmpdir } from 'node:os';
 import { buildSandboxEnv } from '../mcp-core/sandbox-process';
 import type { HostLookup } from './private-network';
 
@@ -27,8 +32,12 @@ const HELPER_THREADS = 64;
 const MAX_OUTSTANDING = 1_024;
 /** The helper stops after this time without a lookup. */
 const IDLE_STOP_MS = 60_000;
-/** Starts that end before any answer, after which the helper is not used. */
+/** Starts that end before any answer, after which the helper pauses. */
 const MAX_FAILED_STARTS = 3;
+/** Time after the last failed start before the helper is tried again. */
+const RETRY_AFTER_MS = 60_000;
+/** A fallback lookup that waited longer than the caller's deadline is not run. */
+const FALLBACK_MAX_WAIT_MS = 5_000;
 
 /**
  * Variables that change how the system resolver (glibc getaddrinfo) answers.
@@ -66,20 +75,33 @@ export function buildResolverHelperEnv(
 export const RESOLVER_HELPER_SOURCE = `
 const dns = require('node:dns');
 process.on('disconnect', () => process.exit(0));
+const reply = (answer) => {
+  if (!process.connected) {
+    return;
+  }
+  try {
+    process.send(answer, () => undefined);
+  } catch {
+    // The parent is gone; the disconnect handler ends this process.
+  }
+};
 process.on('message', (message) => {
   if (!message || typeof message.id !== 'number' || typeof message.host !== 'string') {
     return;
   }
-  dns.lookup(message.host, { all: true }, (error, addresses) => {
-    if (!process.connected) {
-      return;
-    }
-    process.send(
-      error
-        ? { id: message.id, code: String(error.code || 'EFAIL') }
-        : { id: message.id, addresses: addresses.map((entry) => entry.address) },
-    );
-  });
+  const failed = (error) =>
+    reply({ id: message.id, code: String((error && error.code) || 'EFAIL') });
+  try {
+    dns.lookup(message.host, { all: true }, (error, addresses) => {
+      if (error) {
+        failed(error);
+        return;
+      }
+      reply({ id: message.id, addresses: addresses.map((entry) => entry.address) });
+    });
+  } catch (error) {
+    failed(error);
+  }
 });
 `;
 
@@ -89,6 +111,9 @@ export interface ResolverProcessOptions {
   /** Used when the helper cannot start. */
   readonly fallback?: HostLookup;
   readonly idleStopMs?: number;
+  /** Time after the last failed start before the helper is tried again. */
+  readonly retryAfterMs?: number;
+  readonly now?: () => number;
 }
 
 interface HelperAnswer {
@@ -97,33 +122,66 @@ interface HelperAnswer {
   readonly addresses?: unknown;
 }
 
+/**
+ * Start options of the helper. Its working folder is the temporary folder, as
+ * for the sandbox, so it never holds a folder of the user open.
+ */
+export function buildResolverHelperSpawnOptions(): SpawnOptions {
+  return {
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    env: buildResolverHelperEnv(),
+    cwd: tmpdir(),
+    shell: false,
+    windowsHide: true,
+  };
+}
+
 function spawnResolverHelper(): ChildProcess {
   return spawn(
     process.execPath,
     ['--no-warnings', '-e', RESOLVER_HELPER_SOURCE],
-    {
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-      env: buildResolverHelperEnv(),
-      windowsHide: true,
-    },
+    buildResolverHelperSpawnOptions(),
   );
+}
+
+type ChannelHandle =
+  { ref?: () => void; unref?: () => void } | null | undefined;
+
+/** Keeps Ptah's event loop alive while the helper has open questions. */
+function holdHelper(child: ChildProcess): void {
+  child.ref();
+  (child.channel as ChannelHandle)?.ref?.();
+}
+
+function releaseHelper(child: ChildProcess): void {
+  child.unref();
+  (child.channel as ChannelHandle)?.unref?.();
 }
 
 /**
  * A {@link HostLookup} that runs at most `maxConcurrent` lookups at the same
- * time and queues up to `maxQueued` more. It keeps threads of Ptah's own pool
- * free when the helper process is not available.
+ * time and queues up to `maxQueued` more. A lookup that waited `maxWaitMs`
+ * fails without a run. It keeps threads of Ptah's own pool free when the
+ * helper process is not available.
  */
 export function limitConcurrency(
   lookup: HostLookup,
   maxConcurrent: number,
   maxQueued: number,
+  maxWaitMs = Number.POSITIVE_INFINITY,
+  now: () => number = Date.now,
 ): HostLookup {
   let running = 0;
   const queue: Array<() => void> = [];
   return (host, options) =>
     new Promise<Addresses>((resolve, reject) => {
+      const queuedAt = now();
       const start = (): void => {
+        if (now() - queuedAt >= maxWaitMs) {
+          reject(new Error('DNS lookup timed out'));
+          queue.shift()?.();
+          return;
+        }
         running++;
         Promise.resolve()
           .then(() => lookup(host, options))
@@ -152,14 +210,18 @@ export function createResolverProcessLookup(
   options: ResolverProcessOptions = {},
 ): HostLookup {
   const spawnHelper = options.spawnHelper ?? spawnResolverHelper;
+  const now = options.now ?? Date.now;
   const fallback =
     options.fallback ??
     limitConcurrency(
       (host, lookupOptions) => dnsPromises.lookup(host, lookupOptions),
       2,
       256,
+      FALLBACK_MAX_WAIT_MS,
+      now,
     );
   const idleStopMs = options.idleStopMs ?? IDLE_STOP_MS;
+  const retryAfterMs = options.retryAfterMs ?? RETRY_AFTER_MS;
   const pending = new Map<
     number,
     {
@@ -172,8 +234,25 @@ export function createResolverProcessLookup(
   let helper: ChildProcess | undefined;
   let answered = false;
   let failedStarts = 0;
+  let startsPausedUntil = 0;
   let nextId = 0;
   let idleTimer: NodeJS.Timeout | undefined;
+
+  const hasQuestions = (child: ChildProcess): boolean => {
+    for (const waiter of pending.values()) {
+      if (waiter.child === child) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  /** Lets Ptah's event loop end when the helper has no open question. */
+  const releaseIfIdle = (child: ChildProcess): void => {
+    if (!hasQuestions(child)) {
+      releaseHelper(child);
+    }
+  };
 
   /** Fails the open questions of one helper only. */
   const rejectQuestionsOf = (child: ChildProcess, reason: string): void => {
@@ -182,6 +261,14 @@ export function createResolverProcessLookup(
         pending.delete(id);
         waiter.reject(new Error(reason));
       }
+    }
+    releaseHelper(child);
+  };
+
+  const noteFailedStart = (): void => {
+    failedStarts++;
+    if (failedStarts >= MAX_FAILED_STARTS) {
+      startsPausedUntil = now() + retryAfterMs;
     }
   };
 
@@ -201,12 +288,12 @@ export function createResolverProcessLookup(
     idleTimer.unref?.();
   };
 
-  const onMessage = (message: HelperAnswer): void => {
+  const onMessage = (child: ChildProcess, message: HelperAnswer): void => {
     if (typeof message?.id !== 'number') {
       return;
     }
     const waiter = pending.get(message.id);
-    if (waiter === undefined) {
+    if (waiter === undefined || waiter.child !== child) {
       return;
     }
     pending.delete(message.id);
@@ -226,6 +313,7 @@ export function createResolverProcessLookup(
         Object.assign(new Error(`DNS lookup failed: ${code}`), { code }),
       );
     }
+    releaseIfIdle(child);
     scheduleIdleStop();
   };
 
@@ -234,33 +322,47 @@ export function createResolverProcessLookup(
       return helper;
     }
     if (failedStarts >= MAX_FAILED_STARTS) {
-      return undefined;
+      if (now() < startsPausedUntil) {
+        return undefined;
+      }
+      failedStarts = 0; // the pause is over: try the helper again
     }
     let child: ChildProcess;
     try {
       child = spawnHelper();
     } catch {
-      failedStarts++;
+      noteFailedStart();
       return undefined;
     }
     helper = child;
     answered = false;
+    let closed = false;
     const stopped = (): void => {
+      if (closed) {
+        return;
+      }
+      closed = true;
       // Fail closed: a question without an answer blocks its request.
       rejectQuestionsOf(child, 'The DNS helper stopped.');
+      try {
+        child.kill();
+      } catch {
+        // degradation-audit: optional-capability - the helper is gone already.
+      }
       if (helper !== child) {
         return; // stopped when idle, or replaced
       }
       helper = undefined;
+      clearTimeout(idleTimer);
       if (!answered) {
-        failedStarts++;
+        noteFailedStart();
       }
     };
-    child.on('message', onMessage);
+    child.on('message', (message: HelperAnswer) => onMessage(child, message));
     child.once('exit', stopped);
     child.once('error', stopped);
-    child.unref();
-    (child.channel as { unref?: () => void } | null | undefined)?.unref?.();
+    child.once('disconnect', stopped);
+    releaseHelper(child);
     return child;
   };
 
@@ -269,15 +371,23 @@ export function createResolverProcessLookup(
       const id = ++nextId;
       pending.set(id, { child, resolve, reject });
       clearTimeout(idleTimer);
+      holdHelper(child);
+      const sendFailed = (error: unknown): void => {
+        if (!pending.delete(id)) {
+          return;
+        }
+        reject(error instanceof Error ? error : new Error(String(error)));
+        releaseIfIdle(child);
+        scheduleIdleStop();
+      };
       try {
         child.send({ id, host }, (error) => {
-          if (error && pending.delete(id)) {
-            reject(error);
+          if (error) {
+            sendFailed(error);
           }
         });
       } catch (error: unknown) {
-        pending.delete(id);
-        reject(error instanceof Error ? error : new Error(String(error)));
+        sendFailed(error);
       }
     });
 
@@ -290,12 +400,10 @@ export function createResolverProcessLookup(
       return Promise.reject(new Error('Too many DNS lookups are waiting.'));
     }
     const child = startHelper();
-    if (child === undefined) {
-      // degradation-audit: optional-capability - without the helper, lookups
-      // run in Ptah's process with a small limit; results still fail closed.
-      return fallback(host, lookupOptions);
-    }
-    const answer = ask(child, host);
+    // degradation-audit: optional-capability - without the helper, lookups
+    // run in Ptah's process with a small limit; results still fail closed.
+    const answer =
+      child === undefined ? fallback(host, lookupOptions) : ask(child, host);
     outstanding.set(host, answer);
     const forget = (): void => {
       if (outstanding.get(host) === answer) {

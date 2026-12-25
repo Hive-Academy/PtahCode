@@ -1,7 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { tmpdir } from 'node:os';
 import {
   buildResolverHelperEnv,
+  buildResolverHelperSpawnOptions,
   createResolverProcessLookup,
   limitConcurrency,
   RESOLVER_HELPER_SOURCE,
@@ -72,8 +74,19 @@ class FakeHelper extends EventEmitter {
     return true;
   }
 
+  refs = 0;
+
+  ref(): void {
+    this.refs++;
+  }
+
   unref(): void {
-    // nothing to release
+    this.refs = 0;
+  }
+
+  disconnect(): void {
+    this.connected = false;
+    this.emit('disconnect');
   }
 
   exit(): void {
@@ -130,6 +143,18 @@ describe('buildResolverHelperEnv', () => {
       ELECTRON_RUN_AS_NODE: '1',
       UV_THREADPOOL_SIZE: '64',
       SystemRoot: 'C:\\Windows',
+    });
+  });
+});
+
+describe('buildResolverHelperSpawnOptions', () => {
+  it('starts in the temporary folder, without a shell, hidden, with IPC', () => {
+    expect(buildResolverHelperSpawnOptions()).toEqual({
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      env: buildResolverHelperEnv(),
+      cwd: tmpdir(),
+      shell: false,
+      windowsHide: true,
     });
   });
 });
@@ -278,6 +303,92 @@ describe('createResolverProcessLookup', () => {
     expect(fallback).not.toHaveBeenCalled();
   });
 
+  it('answers after a host that the system resolver refuses, with the same helper', async () => {
+    const lookup = createResolverProcessLookup({
+      spawnHelper: spawnWith(RESOLVER_HELPER_SOURCE),
+    });
+    await expect(lookup('bad\u0000host', ALL)).rejects.toThrow();
+    await expect(lookup('localhost', ALL)).resolves.not.toHaveLength(0);
+    expect(children).toHaveLength(1);
+  });
+
+  it('tries the helper again after the pause that follows failed starts', async () => {
+    let time = 0;
+    const fallback = jest.fn<ReturnType<HostLookup>, Parameters<HostLookup>>(
+      async () => [{ address: '93.184.216.34' }],
+    );
+    let fail = true;
+    const { spawnHelper: answering } = fakeSpawner('answer');
+    const spawnHelper = jest.fn((): ChildProcess => {
+      if (fail) {
+        throw new Error('busy');
+      }
+      return answering();
+    });
+    const lookup = createResolverProcessLookup({
+      spawnHelper,
+      fallback,
+      retryAfterMs: 60_000,
+      now: () => time,
+    });
+    for (let index = 0; index < 4; index++) {
+      await lookup(`p${index}.example`, ALL);
+    }
+    expect(spawnHelper).toHaveBeenCalledTimes(3);
+    fail = false;
+    time += 59_999;
+    await lookup('p4.example', ALL);
+    expect(spawnHelper).toHaveBeenCalledTimes(3);
+    time += 1;
+    await lookup('p5.example', ALL);
+    expect(spawnHelper).toHaveBeenCalledTimes(4);
+    expect(fallback).toHaveBeenCalledTimes(5);
+  });
+
+  it('fails open questions and starts a new helper when the channel closes before the exit', async () => {
+    const { spawnHelper, helpers } = fakeSpawner('hold', 'answer');
+    const lookup = createResolverProcessLookup({ spawnHelper });
+    const open = lookup('x.example', ALL);
+    helpers[0].disconnect();
+    await expect(open).rejects.toThrow(/stopped/);
+    expect(helpers[0].killed).toBe(true);
+    await expect(lookup('y.example', ALL)).resolves.toHaveLength(1);
+    expect(spawnHelper).toHaveBeenCalledTimes(2);
+  });
+
+  it('holds the event loop only while a question is open', async () => {
+    const { spawnHelper, helpers } = fakeSpawner('hold');
+    const lookup = createResolverProcessLookup({ spawnHelper });
+    const open = lookup('z.example', ALL);
+    expect(helpers[0].refs).toBe(1);
+    helpers[0].answer(0);
+    await open;
+    expect(helpers[0].refs).toBe(0);
+  });
+
+  it('shares one fallback lookup per open name', async () => {
+    let release: (() => void) | undefined;
+    const fallback = jest.fn<ReturnType<HostLookup>, Parameters<HostLookup>>(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve([{ address: '93.184.216.34' }]);
+        }),
+    );
+    const lookup = createResolverProcessLookup({
+      spawnHelper: () => {
+        throw new Error('no executable');
+      },
+      fallback,
+    });
+    const both = Promise.all([
+      lookup('s.example', ALL),
+      lookup('s.example', ALL),
+    ]);
+    release?.();
+    await both;
+    expect(fallback).toHaveBeenCalledTimes(1);
+  });
+
   it('stops the helper after the idle time', async () => {
     const lookup = createResolverProcessLookup({
       spawnHelper: spawnWith(FAKE_HELPER_SOURCE),
@@ -291,6 +402,26 @@ describe('createResolverProcessLookup', () => {
 });
 
 describe('limitConcurrency', () => {
+  it('fails a queued lookup that waited longer than maxWaitMs, without a run', async () => {
+    let time = 0;
+    const pending: Array<() => void> = [];
+    const lookup = jest.fn<ReturnType<HostLookup>, Parameters<HostLookup>>(
+      () =>
+        new Promise((resolve) => {
+          pending.push(() => resolve([{ address: '93.184.216.34' }]));
+        }),
+    );
+    const limited = limitConcurrency(lookup, 1, 4, 5_000, () => time);
+    const first = limited('a.example', ALL);
+    const late = limited('b.example', ALL);
+    await new Promise((resolve) => setImmediate(resolve));
+    time += 5_000;
+    pending[0]();
+    await first;
+    await expect(late).rejects.toThrow(/timed out/);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
   it('runs at most maxConcurrent lookups and fails above the queue limit', async () => {
     const pending: Array<() => void> = [];
     const lookup = jest.fn<ReturnType<HostLookup>, Parameters<HostLookup>>(
