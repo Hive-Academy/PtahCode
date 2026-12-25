@@ -1,10 +1,10 @@
 # PtahCode v2.1.5 release notes
 
 <!--
-Draft, not published. First check: main c28b156795 and the PR branches. PRs 1985, 2000,
-2015 and 2017 are now in main. PR 1974 (head 18d2be6377), PR 2020 (head 825929c12a) and PR 2021 (head 133d10d58a) are not merged, and
-more fix PRs can follow. Check the lines of the merged PRs again before the last push.
-Check their lines again after the merge. Remove the lines of a PR that does not ship.
+Draft, not published. Reconciled against merged main through #2030 (including
+#1974, #1985, #2000, #2005, #2008, #2015, #2017, #2020, #2021, #2022, #2027,
+Mobile #2025/#2032/#2035/#2037, Spaces #2023/#2026/#2028/#2031/#2034/#2036/#2038/#2039/#2040/#2041/#2042,
+and #2030).
 The release workflow writes the Windows notice and the generated PR list.
 Put the text below between the two. Start at "Ptah Desktop v2.1.5".
 -->
@@ -20,6 +20,8 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - Chat through the Pi coding agent with a model that you connect. (#1974)
 - Talk to a chat session with live voice. (#1979)
 - See all plan limits on a full-width Analytics page. (#1947, #1941)
+- Connect MCP Apps as isolated desktop **Spaces** tabs with OS secure key storage and a dedicated Space chat dock. (#2023, #2038, #2039, #2042)
+- Use PtahCode comfortably on phones and tablets through a responsive remote mobile shell, drawer, and compact rail board. (#2025, #2032, #2035, #2037)
 
 ## New features
 
@@ -33,6 +35,9 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - **Live voice.** A microphone button in the chat box turns voice on for one session. Ptah asks before it uses a cloud speech provider. (#1979, #1999)
 - **Browser.** A persistent profile of real Chrome, with controls. (#1946)
 - **Canvas limit.** You can set the number of running sessions, from 0 to 50. The default is 15. The value 0 means no limit. (#2007)
+- **Spaces (desktop app only).** Connect external or local MCP Apps from **Apps → App connections** as dedicated tabs beside **Apps**. App keys stay in OS protected secure storage, frames run under isolated `ptah-space://` origins and strict CSP, and the optional Space chat dock shares only a frozen per-turn snapshot you control while keeping app tools isolated from the model. (#2023, #2026, #2028, #2031, #2034, #2036, #2038, #2039, #2040, #2041, #2042)
+- **Responsive mobile remote UI.** Remote browser clients on compact screens get a touch-friendly top bar, slide-out navigation drawer with workspace sessions, compact rail board, and overflow-safe chat cards, composer, and dock. (#2025, #2032, #2035, #2037)
+- **Delegate-first mode.** Support delegate-first execution workflows for agent sessions. (#2008)
 
 ## Improvements
 
@@ -43,6 +48,7 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - **Agent lanes.** Ollama Cloud lanes run without a local Ollama. Ptah reads Antigravity limits and slow limit sources better. (#1991, #1993)
 - **Lane routing** records real run results and fallback causes. It follows a lane that you name only when you named it in your latest message. (#1949, #1955, #1958, #1968)
 - **Tooltips** draw inside the window. This corrects tooltips that opened at a window corner on Linux with Wayland. (#1978, #2010)
+- **Review canvas scrolling.** Improves scroll smoothness on large multi-file diffs under software compositing by removing unguarded sticky backdrop blur and using binary search for active-file tracking. (#2030)
 
 ## Bug fixes
 
@@ -59,7 +65,9 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - Knowledge library: if extraction did not finish, Ptah asks you to prepare the source again before it stores documents, so that only reviewed documents are stored. (#2020)
 - The New Project decision window keeps the chosen option when the page refreshes. (#2020)
 - Task close-out: all linked sessions are saved in the resume list before memory curation starts. (#2021)
-- The agent browser now applies its network address rules to page resources and worker requests, not only to page loads.
+- Remote access keeps remote browser client permissions properly scoped. (#2005)
+- The agent browser enforces its network address rules on page loads, page resources, WebSockets, and downloads through a local connection proxy, with an option to use the system proxy when needed. (#2022, #2027)
+- Partial or unmocked marketplace RPC payloads no longer stall Angular change detection when removing a marketplace source. (#2030)
 
 ## Please read
 
