@@ -140,7 +140,7 @@ function spawnResolverHelper(): ChildProcess {
   return spawn(
     process.execPath,
     ['--no-warnings', '-e', RESOLVER_HELPER_SOURCE],
-    buildResolverHelperSpawnOptions(),
+    { ...buildResolverHelperSpawnOptions(), windowsHide: true },
   );
 }
 
@@ -331,6 +331,8 @@ export function createResolverProcessLookup(
     try {
       child = spawnHelper();
     } catch {
+      // degradation-audit: optional-capability - without the helper, lookups
+      // run in Ptah's process with a small limit; results still fail closed.
       noteFailedStart();
       return undefined;
     }
@@ -400,8 +402,7 @@ export function createResolverProcessLookup(
       return Promise.reject(new Error('Too many DNS lookups are waiting.'));
     }
     const child = startHelper();
-    // degradation-audit: optional-capability - without the helper, lookups
-    // run in Ptah's process with a small limit; results still fail closed.
+    // Without a helper, the fallback answers in Ptah's process.
     const answer =
       child === undefined ? fallback(host, lookupOptions) : ask(child, host);
     outstanding.set(host, answer);
