@@ -122,8 +122,8 @@ describe('LayoutBreakpointService', () => {
     });
 
     expect(matchMedia).toHaveBeenCalledWith(LAYOUT_BREAKPOINT_QUERIES.compact);
-    expect(matchMedia).toHaveBeenCalledWith(LAYOUT_BREAKPOINT_QUERIES.medium);
     expect(matchMedia).toHaveBeenCalledWith(LAYOUT_BREAKPOINT_QUERIES.expanded);
+    expect(matchMedia).toHaveBeenCalledTimes(2);
     expect(service.breakpoint()).toBe('compact');
     expect(service.isCompact()).toBe(true);
     expect(service.isMedium()).toBe(false);
@@ -131,10 +131,9 @@ describe('LayoutBreakpointService', () => {
     expect(service.isBelowExpanded()).toBe(true);
   });
 
-  it('reports medium initially when medium query matches', () => {
+  it('reports medium initially when neither compact nor expanded matches', () => {
     const { service } = setupService({
       [LAYOUT_BREAKPOINT_QUERIES.compact]: false,
-      [LAYOUT_BREAKPOINT_QUERIES.medium]: true,
       [LAYOUT_BREAKPOINT_QUERIES.expanded]: false,
     });
 
@@ -148,7 +147,6 @@ describe('LayoutBreakpointService', () => {
   it('reports expanded initially when expanded query matches', () => {
     const { service } = setupService({
       [LAYOUT_BREAKPOINT_QUERIES.compact]: false,
-      [LAYOUT_BREAKPOINT_QUERIES.medium]: false,
       [LAYOUT_BREAKPOINT_QUERIES.expanded]: true,
     });
 
@@ -159,28 +157,30 @@ describe('LayoutBreakpointService', () => {
     expect(service.isBelowExpanded()).toBe(false);
   });
 
-  it('updates signals when media query change events fire', () => {
+  it('updates signals when media query change events fire, including neither matching -> medium', () => {
     const { service, lists } = setupService({
       [LAYOUT_BREAKPOINT_QUERIES.compact]: false,
-      [LAYOUT_BREAKPOINT_QUERIES.medium]: false,
       [LAYOUT_BREAKPOINT_QUERIES.expanded]: true,
     });
 
     expect(service.breakpoint()).toBe('expanded');
 
+    // Sub-pixel gap or medium viewport: neither expanded nor compact matches -> medium
     lists.get(LAYOUT_BREAKPOINT_QUERIES.expanded)?.setMatches(false);
-    lists.get(LAYOUT_BREAKPOINT_QUERIES.medium)?.setMatches(true);
     expect(service.breakpoint()).toBe('medium');
     expect(service.isMedium()).toBe(true);
     expect(service.isBelowExpanded()).toBe(true);
 
-    lists.get(LAYOUT_BREAKPOINT_QUERIES.medium)?.setMatches(false);
     lists.get(LAYOUT_BREAKPOINT_QUERIES.compact)?.setMatches(true);
     expect(service.breakpoint()).toBe('compact');
     expect(service.isCompact()).toBe(true);
     expect(service.isBelowExpanded()).toBe(true);
 
+    // Compact turns off without expanded matching -> medium
     lists.get(LAYOUT_BREAKPOINT_QUERIES.compact)?.setMatches(false);
+    expect(service.breakpoint()).toBe('medium');
+    expect(service.isMedium()).toBe(true);
+
     lists.get(LAYOUT_BREAKPOINT_QUERIES.expanded)?.setMatches(true);
     expect(service.breakpoint()).toBe('expanded');
     expect(service.isExpanded()).toBe(true);
@@ -190,23 +190,19 @@ describe('LayoutBreakpointService', () => {
   it('removes all change listeners on destroy', () => {
     const { service, lists } = setupService({
       [LAYOUT_BREAKPOINT_QUERIES.compact]: true,
-      [LAYOUT_BREAKPOINT_QUERIES.medium]: false,
       [LAYOUT_BREAKPOINT_QUERIES.expanded]: false,
     });
 
     const compactMql = lists.get(LAYOUT_BREAKPOINT_QUERIES.compact);
-    const mediumMql = lists.get(LAYOUT_BREAKPOINT_QUERIES.medium);
     const expandedMql = lists.get(LAYOUT_BREAKPOINT_QUERIES.expanded);
-    if (!compactMql || !mediumMql || !expandedMql) {
-      throw new Error('Expected all breakpoint MediaQueryLists to be created');
+    if (!compactMql || !expandedMql) {
+      throw new Error('Expected compact and expanded MediaQueryLists to be created');
     }
 
     expect(compactMql.addEventListener).toHaveBeenCalledTimes(1);
-    expect(mediumMql.addEventListener).toHaveBeenCalledTimes(1);
     expect(expandedMql.addEventListener).toHaveBeenCalledTimes(1);
 
     const compactListener = compactMql.addEventListener.mock.calls[0][1];
-    const mediumListener = mediumMql.addEventListener.mock.calls[0][1];
     const expandedListener = expandedMql.addEventListener.mock.calls[0][1];
 
     TestBed.resetTestingModule();
@@ -214,10 +210,6 @@ describe('LayoutBreakpointService', () => {
     expect(compactMql.removeEventListener).toHaveBeenCalledWith(
       'change',
       compactListener,
-    );
-    expect(mediumMql.removeEventListener).toHaveBeenCalledWith(
-      'change',
-      mediumListener,
     );
     expect(expandedMql.removeEventListener).toHaveBeenCalledWith(
       'change',

@@ -47,18 +47,13 @@ export class LayoutBreakpointService {
     }
 
     const compactMql = matchMedia.call(win, LAYOUT_BREAKPOINT_QUERIES.compact);
-    const mediumMql = matchMedia.call(win, LAYOUT_BREAKPOINT_QUERIES.medium);
     const expandedMql = matchMedia.call(
       win,
       LAYOUT_BREAKPOINT_QUERIES.expanded,
     );
 
-    const resolve = (): LayoutBreakpoint => {
-      if (compactMql.matches) return 'compact';
-      if (mediumMql.matches) return 'medium';
-      if (expandedMql.matches) return 'expanded';
-      return 'expanded';
-    };
+    const resolve = (): LayoutBreakpoint =>
+      expandedMql.matches ? 'expanded' : compactMql.matches ? 'compact' : 'medium';
 
     this._breakpoint.set(resolve());
 
@@ -68,7 +63,7 @@ export class LayoutBreakpointService {
       this._breakpoint.set(resolve());
     };
 
-    const lists = [compactMql, mediumMql, expandedMql];
+    const lists = [compactMql, expandedMql];
     for (const mql of lists) {
       mql.addEventListener('change', onChange);
     }

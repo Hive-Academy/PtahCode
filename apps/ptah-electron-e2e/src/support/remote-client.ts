@@ -219,67 +219,67 @@ function writeSeededSession(
  */
 export function seedWorkspace(): SeededRemoteWorkspace {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-mob-'));
-  const home = path.join(base, 'home');
-  const userDataDir = path.join(base, 'udd');
-  const dbPath = path.join(base, 'ptah.db');
-  fs.mkdirSync(path.join(home, '.config'), { recursive: true });
-  fs.mkdirSync(userDataDir, { recursive: true });
+  let repo: ScratchRepo | undefined;
+  try {
+    const home = path.join(base, 'home');
+    const userDataDir = path.join(base, 'udd');
+    const dbPath = path.join(base, 'ptah.db');
+    fs.mkdirSync(path.join(home, '.config'), { recursive: true });
+    fs.mkdirSync(userDataDir, { recursive: true });
 
-  const repo: ScratchRepo = createScratchRepo();
-  const longFile =
-    'src/features/checkout/components/payment-method-selector/payment-method-selector.component.ts';
-  repo.write(longFile, 'export const a = 1;\nexport const b = 2;\n');
-  repo.write('README.md', '# Acme storefront\n');
-  repo.write('src/index.ts', 'console.log("hello");\n');
-  repo.git('add', '-A');
-  repo.git(
-    'commit',
-    '-m',
-    'feat: initial storefront with checkout and payment method selector',
-  );
-  repo.git(
-    'branch',
-    'feature/very-long-branch-name-for-checkout-redesign-2026',
-  );
-  repo.write(
-    longFile,
-    'export const a = 10;\nexport const b = 2;\nexport const reallyLongIdentifierNameForTheSelectedPaymentMethod = "card_visa_debit_international";\n',
-  );
-  repo.write('src/index.ts', 'console.log("hello world");\n');
-  repo.write('docs/new-notes.md', 'notes\n');
-  repo.git('add', 'src/index.ts');
+    repo = createScratchRepo();
+    const longFile =
+      'src/features/checkout/components/payment-method-selector/payment-method-selector.component.ts';
+    repo.write(longFile, 'export const a = 1;\nexport const b = 2;\n');
+    repo.write('README.md', '# Acme storefront\n');
+    repo.write('src/index.ts', 'console.log("hello");\n');
+    repo.git('add', '-A');
+    repo.git('commit', '-m', 'feat: initial storefront with checkout and payment method selector');
+    repo.git('branch', 'feature/very-long-branch-name-for-checkout-redesign-2026');
+    repo.write(
+      longFile,
+      'export const a = 10;\nexport const b = 2;\nexport const reallyLongIdentifierNameForTheSelectedPaymentMethod = "card_visa_debit_international";\n',
+    );
+    repo.write('src/index.ts', 'console.log("hello world");\n');
+    repo.write('docs/new-notes.md', 'notes\n');
+    repo.git('add', 'src/index.ts');
 
-  const workspaceRoot = path.resolve(repo.root);
-  const sessionsDir = path.join(
-    home,
-    '.claude',
-    'projects',
-    escapeWorkspacePath(workspaceRoot),
-  );
-  fs.mkdirSync(sessionsDir, { recursive: true });
+    const workspaceRoot = path.resolve(repo.root);
+    const sessionsDir = path.join(home, '.claude', 'projects', escapeWorkspacePath(workspaceRoot));
+    fs.mkdirSync(sessionsDir, { recursive: true });
 
-  const sessionIds = SEEDED_SESSION_TITLES.map((title, index) =>
-    writeSeededSession(sessionsDir, workspaceRoot, title, index, longFile),
-  );
+    const sessionIds = SEEDED_SESSION_TITLES.map((title, index) =>
+      writeSeededSession(sessionsDir, workspaceRoot, title, index, longFile),
+    );
 
-  return {
-    base,
-    home,
-    workspaceRoot,
-    userDataDir,
-    dbPath,
-    sessionsDir,
-    sessionIds,
-    sessionTitles: SEEDED_SESSION_TITLES,
-    cleanup: () => {
-      repo.cleanup();
-      try {
-        fs.rmSync(base, { recursive: true, force: true });
-      } catch {
-        // Best-effort cleanup of temp directories.
-      }
-    },
-  };
+    const activeRepo = repo;
+    return {
+      base,
+      home,
+      workspaceRoot,
+      userDataDir,
+      dbPath,
+      sessionsDir,
+      sessionIds,
+      sessionTitles: SEEDED_SESSION_TITLES,
+      cleanup: () => {
+        activeRepo.cleanup();
+        try {
+          fs.rmSync(base, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup of temp directories.
+        }
+      },
+    };
+  } catch (error) {
+    repo?.cleanup();
+    try {
+      fs.rmSync(base, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of temp directories on failure.
+    }
+    throw error;
+  }
 }
 
 /**
@@ -296,8 +296,21 @@ export async function launchIsolated(
     );
   }
 
-  const env: Record<string, string | undefined> = {
-    ...process.env,
+  const env: Record<string, string | undefined> = { ...process.env };
+  delete env['ELECTRON_RUN_AS_NODE'];
+
+  // Strip inherited PTAH_* path/mode overrides (e.g. PTAH_SETTINGS_DIR,
+  // PTAH_SESSIONS_DB_PATH, PTAH_CONFIG_PATH, PTAH_MCP_INTENT_PATH) and provider
+  // home overrides so the isolated guard Electron process cannot read or mutate
+  // real user config/sessions outside the temp HOME and bwrap tmpfs mounts.
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('PTAH_')) delete env[key];
+  }
+  for (const key of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GROK_HOME', 'KIMI_CODE_HOME']) {
+    delete env[key];
+  }
+
+  Object.assign(env, {
     NODE_ENV: 'development',
     PTAH_NO_DEVTOOLS: '1',
     PTAH_E2E: '1',
@@ -307,8 +320,7 @@ export async function launchIsolated(
     XDG_CACHE_HOME: path.join(seed.home, '.cache'),
     XDG_DATA_HOME: path.join(seed.home, '.local', 'share'),
     PTAH_DB_PATH: seed.dbPath,
-  };
-  delete env['ELECTRON_RUN_AS_NODE'];
+  });
 
   // A real window by default: Electron exits at launch under
   // `--ozone-platform=headless` on Linux (TASK_2026_2617 audit). Opt in with
@@ -330,13 +342,15 @@ export async function launchIsolated(
     timeout: 120_000,
   });
 
-  const win = await app.firstWindow({ timeout: 120_000 });
-  await win.waitForURL(
-    (url) => url.pathname.endsWith('/renderer/index.html'),
-    { timeout: 120_000 },
-  );
-  await win.waitForSelector('ptah-electron-shell', { timeout: 120_000 });
-  return { app, win };
+  try {
+    const win = await app.firstWindow({ timeout: 120_000 });
+    await win.waitForURL((url) => url.pathname.endsWith('/renderer/index.html'), { timeout: 120_000 });
+    await win.waitForSelector('ptah-electron-shell', { timeout: 120_000 });
+    return { app, win };
+  } catch (error) {
+    await app.close().catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Dispatch a renderer-to-main RPC through `window.vscode.postMessage`. */
@@ -398,6 +412,17 @@ export async function pairRemoteClient(
     state?: string;
     urls?: { tailnet?: string | null };
   }>(win, 'remoteAccess:getStatus');
+
+  // Loopback safety check before minting a pairing code or opening Chromium:
+  // the guard must never run against a non-local or Tailscale-exposed host.
+  const state = status.data?.state ?? null;
+  const exposure = status.data?.exposure ?? null;
+  const tailnetUrl = status.data?.urls?.tailnet ?? null;
+  if (state !== 'local-only' || exposure !== null || tailnetUrl !== null) {
+    throw new Error(
+      `Refusing to pair non-loopback remote access (state=${String(state)}, exposure=${JSON.stringify(exposure)}, tailnet=${String(tailnetUrl)})`,
+    );
+  }
 
   const port = status.data?.ports?.local;
   if (typeof port !== 'number' || port <= 0) {
@@ -497,10 +522,24 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
       return `${el.tagName.toLowerCase()}${id ? `[${id.slice(0, 40)}]` : ''}${cls ? `.${cls.slice(0, 70)}` : ''}`;
     };
 
+    // Exempt only intentional horizontal scrollers that lie inside the viewport:
+    //   1. `pre`, `[role="tablist"]`, or a table scroll wrapper marked `[data-guard-scroll-x]`
+    //      with computed `overflow-x` in `auto|scroll`, OR
+    //   2. an ancestor whose computed `overflow-x` is `auto|scroll` AND `overflow-y` is
+    //      `hidden|clip`.
+    // Vertical panels (`overflow-y: auto|scroll`) compute `overflow-x: auto` per CSS
+    // rules, so they intentionally receive NO exemption here.
     const nearestHorizontalScroller = (el: Element): Element | null => {
       for (let p = el.parentElement; p; p = p.parentElement) {
-        const ox = getComputedStyle(p).overflowX;
-        if (ox === 'auto' || ox === 'scroll') return p;
+        const style = getComputedStyle(p);
+        const ox = style.overflowX;
+        const oy = style.overflowY;
+        if (ox !== 'auto' && ox !== 'scroll') continue;
+        const isIntentionalMarker = p.matches(
+          'pre, [role="tablist"], [data-guard-scroll-x]',
+        );
+        const isHorizontalOnly = oy === 'hidden' || oy === 'clip';
+        if (isIntentionalMarker || isHorizontalOnly) return p;
       }
       return null;
     };

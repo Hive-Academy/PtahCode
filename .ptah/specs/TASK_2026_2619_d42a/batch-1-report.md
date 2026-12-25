@@ -81,3 +81,61 @@ All checks below ran after the final edit (logged under `.ptah/tmp/b1-*.log`):
 
 - None in the closed write set.
 - `run-mobile-guard.sh` also guards `--tmpfs` mount points (`/run/tailscale`, `$HOME/.ptah`, `$HOME/.ptah-dev`) alongside `--ro-bind /dev/null /usr/bin/tailscale` with existence checks so `bwrap` does not fail if those directories do not yet exist on a host.
+
+
+## Fix round 1
+
+### Changes Made per Finding
+
+- **B1 (`apps/ptah-extension-webview/tailwind.config.js:11-15,168-180`)**: Removed `theme.extend.screens` (`compact`, `medium`, `expanded`) completely so Tailwind 3.4 preserves all arbitrary `min-[...]` / `max-[...]` variants. Registered `compact`, `medium`, and `expanded` via `addVariant(...)` inside the existing plugin alongside `row-split`, `cq-narrow`, and `cq-wide` using the exact `@media <LAYOUT_BREAKPOINT_QUERIES.*>` strings.
+- **Parity / compile spec (`apps/ptah-extension-webview/src/app/layout-breakpoints.parity.spec.ts:1-69`)**: Rewrote with `/** @jest-environment node */` to compile `@tailwind utilities;` through `postcss` + `tailwindcss` against the real `tailwind.config.js` (keeping all plugins including `daisyui` — `daisyui` compiled cleanly and fast in Jest without needing to be filtered out) with `content` overridden to the test markup snippet. Asserts `theme.extend.screens` is `undefined`, normalized `@media` blocks for `compact`/`medium`/`expanded` match `LAYOUT_BREAKPOINT_QUERIES`, `min-[600px]:flex`, `max-[700px]:hidden`, `md:flex`, and `lg:grid` still emit, `cq-narrow`/`cq-wide` emit `@container` rules, and `styles.css` contains `LAYOUT_BREAKPOINT_QUERIES.compact` verbatim.
+- **M1 (`apps/ptah-extension-webview/src/styles.css:4432-4442`)**: Wrapped the 16 px input/textarea/select rule inside `@media (pointer: coarse) { @media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) { ... } }` so narrow desktop child windows are unaffected, and added `:not([type='hidden']):not([type='submit']):not([type='button']):not([type='reset']):not([type='file'])` exclusions.
+- **M2 (`libs/frontend/core/src/lib/layout/layout-breakpoint.service.ts:49-69`, `libs/frontend/core/src/lib/layout/layout-breakpoint.service.spec.ts:117-231`)**: Updated the service to query and listen only to `compact` and `expanded` `MediaQueryList`s and derive `resolve()` as `expandedMql.matches ? 'expanded' : compactMql.matches ? 'compact' : 'medium'` so sub-pixel gaps resolve to `medium` (keeping the no-`matchMedia` fallback as `expanded`). Updated the spec to assert 2 `matchMedia` calls and added cases for initial and transitioned "neither matches -> medium".
+- **M3 (`apps/ptah-extension-webview/src/styles.css:4435`, `apps/ptah-extension-webview/src/app/layout-breakpoints.parity.spec.ts:65-68`)**: Kept `LAYOUT_BREAKPOINT_QUERIES.compact` verbatim on a single line in `styles.css` and pinned it in `layout-breakpoints.parity.spec.ts`.
+- **M4 (`apps/ptah-extension-webview/src/styles.css:4444-4454`)**: Added `.pointer-events-none.group-hover\:pointer-events-auto { pointer-events: auto; }` inside `@media (hover: none)`.
+- **M5 (`libs/frontend/chat/src/lib/components/templates/electron-shell.component.ts:227`)**: Changed `.electron-shell-root` class `w-screen` to `w-full` (line 227 only).
+- **M6 (Deferred)**: Deferred to B2 (top bar and drawer insets) and B9 (fixed overlays, toasts, update dialog); no code change in this round.
+- **M7 (`apps/ptah-electron-e2e/src/support/remote-client.ts:299-323`)**: Stripped `ELECTRON_RUN_AS_NODE`, every inherited `PTAH_*` environment key, and `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `KIMI_CODE_HOME` before applying the guard's own `NODE_ENV`, `PTAH_NO_DEVTOOLS`, `PTAH_E2E`, `HOME`, `USERPROFILE`, `XDG_*`, and `PTAH_DB_PATH` values, with an explanatory comment.
+- **M8 (`apps/ptah-electron-e2e/tsconfig.spec.json:12,17`)**: Added `"src/mobile-guard/**/*.ts"` and `"mobile-guard.config.ts"` to `include`.
+- **S1 (`apps/ptah-electron-e2e/src/mobile-guard/remote-overflow.guard.ts:90-112,153-246`)**: Added hard assertions after every navigation (`aria-selected="true"` on the clicked tab plus surface component selector presence/visibility) and moved `!measurement.mainHost.found` into a hard assertion before the `KNOWN_OVERFLOW` ratchet so only overflow failures (`(a)`, `(b)`, `(c)` bounds) are ratcheted.
+- **S2 (`apps/ptah-electron-e2e/src/support/remote-client.ts:525-549`, `apps/ptah-electron-e2e/README.md:115-129`)**: Restricted `nearestHorizontalScroller` / `inLegitimateScroller` so only intentional horizontal scrollers (`pre`, `[role="tablist"]`, `[data-guard-scroll-x]`, or computed `overflow-x: auto|scroll` paired with `overflow-y: hidden|clip`) lying within `[−1, vw + 1]` grant an exemption; vertical panels (`overflow-y: auto|scroll`) give no exemption. Documented the rule in both a code comment and `README.md`.
+- **m1 (`apps/ptah-electron-e2e/src/support/remote-client.ts:416-425`)**: Moved the loopback safety check (`state === 'local-only'`, `exposure === null`, `urls.tailnet === null`) into `pairRemoteClient` right after `remoteAccess:getStatus` and before `remoteAccess:createPairingCode`.
+- **m2 (`apps/ptah-electron-e2e/src/support/remote-client.ts:221-283`)**: Wrapped `seedWorkspace` setup in `try/catch` to clean up `repo` and remove `base` before rethrowing on error.
+- **m3 (`apps/ptah-electron-e2e/src/support/remote-client.ts:345-353`)**: Wrapped post-launch steps in `launchIsolated` with `try/catch` to close `app` before rethrowing on error.
+
+### Tests Added/Updated First (TDD Failure Output)
+
+1. `libs/frontend/core/src/lib/layout/layout-breakpoint.service.spec.ts`
+   - Command: `node scripts/verify.mjs --exec --task b1-fix -- npx jest --config libs/frontend/core/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/core/src/lib/layout/layout-breakpoint.service.spec.ts > .ptah/tmp/b1-fix-core-tdd.log 2>&1`
+   - First failing output lines:
+     `FAIL core libs/frontend/core/src/lib/layout/layout-breakpoint.service.spec.ts`
+     `Expected number of calls: 2` / `Received number of calls: 3` and `Expected: "medium"` / `Received: "expanded"`
+2. `apps/ptah-extension-webview/src/app/layout-breakpoints.parity.spec.ts`
+   - Command: `node scripts/verify.mjs --exec --task b1-fix -- npx jest --config apps/ptah-extension-webview/jest.config.ts --runInBand --coverage=false --runTestsByPath apps/ptah-extension-webview/src/app/layout-breakpoints.parity.spec.ts > .ptah/tmp/b1-fix-parity-tdd.log 2>&1`
+   - First failing output lines:
+     `FAIL ptah-extension-webview apps/ptah-extension-webview/src/app/layout-breakpoints.parity.spec.ts`
+     `Expected substring: ".min-\\[600px\\]\\:flex { display: flex }"`
+
+### Final Check Results (Post-Final-Edit)
+
+1. **Core breakpoint Jest suite** (`.ptah/tmp/b1-fix-core-jest.log`)
+   - `node scripts/verify.mjs --exec --task b1-fix -- npx jest --config libs/frontend/core/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/core/src/lib/layout/layout-breakpoint.service.spec.ts`
+   - Result: `Test Suites: 1 passed, 1 total` / `Tests: 7 passed, 7 total` (`exit code 0`).
+2. **Webview parity, styles, design-tokens, theme-boot, and app Jest suites** (`.ptah/tmp/b1-fix-webview-jest.log`)
+   - `node scripts/verify.mjs --exec --task b1-fix -- npx jest --config apps/ptah-extension-webview/jest.config.ts --runInBand --coverage=false --runTestsByPath apps/ptah-extension-webview/src/app/layout-breakpoints.parity.spec.ts apps/ptah-extension-webview/src/app/settings-shared-styles.spec.ts apps/ptah-extension-webview/src/app/design-tokens.spec.ts apps/ptah-extension-webview/src/app/theme-boot-lists.spec.ts apps/ptah-extension-webview/src/app/app.spec.ts`
+   - Result: `Test Suites: 5 passed, 5 total` / `Tests: 122 passed, 122 total` (`exit code 0`).
+3. **Electron shell Jest suites** (`.ptah/tmp/b1-fix-chat-jest.log`)
+   - `node scripts/verify.mjs --exec --task b1-fix -- npx jest --config libs/frontend/chat/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/chat/src/lib/components/templates/electron-shell.config-gate.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.view-transition.spec.ts`
+   - Result: `Test Suites: 2 passed, 2 total` / `Tests: 26 passed, 26 total` (`exit code 0`).
+4. **Focused TypeScript checks**
+   - `node scripts/verify.mjs --exec --task b1-fix -- npx tsc --noEmit --project apps/ptah-electron-e2e/tsconfig.spec.json` (`.ptah/tmp/b1-fix-tsc-e2e.log`) -> `exit code 0` (now includes `src/mobile-guard/**/*.ts` and `mobile-guard.config.ts`).
+   - `node scripts/verify.mjs --exec --task b1-fix -- npx tsc --noEmit --project libs/frontend/core/tsconfig.lib.json` (`.ptah/tmp/b1-fix-tsc-core.log`) -> `exit code 0`.
+   - `node scripts/verify.mjs --exec --task b1-fix -- npx tsc --noEmit --project libs/frontend/chat/tsconfig.lib.json` (`.ptah/tmp/b1-fix-tsc-chat.log`) -> `exit code 0`.
+   - `ptah_get_diagnostics` on all changed `.ts` files -> `No diagnostics in the requested files.`
+5. **ESLint on changed files** (`.ptah/tmp/b1-fix-eslint.log`)
+   - `node scripts/verify.mjs --exec --task b1-fix -- npx eslint apps/ptah-extension-webview/tailwind.config.js apps/ptah-extension-webview/src/app/layout-breakpoints.parity.spec.ts libs/frontend/core/src/lib/layout/layout-breakpoint.service.ts libs/frontend/core/src/lib/layout/layout-breakpoint.service.spec.ts libs/frontend/chat/src/lib/components/templates/electron-shell.component.ts apps/ptah-electron-e2e/src/mobile-guard/remote-overflow.guard.ts apps/ptah-electron-e2e/src/support/remote-client.ts apps/ptah-electron-e2e/mobile-guard.config.ts`
+   - Result: `✖ 1 problem (0 errors, 1 warning)` (`exit code 0`; the 1 warning is pre-existing `max-lines` at line 773 of `electron-shell.component.ts`).
+
+### Deferred
+
+- **M6**: Safe-area padding for top bar, drawer, and fixed overlays (`ptah-update-dialog`, snackbars, toasts) is deferred to **B2** (top bar and drawer get insets) and **B9** (fixed overlays, toasts, update dialog).

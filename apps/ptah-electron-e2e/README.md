@@ -114,6 +114,16 @@ horizontal scroller, and the main surface host sits within `[0, innerWidth + 1]`
   `bash apps/ptah-electron-e2e/scripts/run-mobile-guard.sh`
 - **Ratchet rule**: `KNOWN_OVERFLOW` in `remote-overflow.guard.ts` maps
   surfaces with known mobile overflow to the batch scheduled to fix them. A
-  listed surface that fails emits a `known-overflow` annotation; a listed
-  surface that passes fails the run with `remove <surface> from KNOWN_OVERFLOW`
-  so entries are removed as each batch lands.
+  listed surface that fails overflow checks `(a)`, `(b)`, or `(c)` bounds emits
+  a `known-overflow` annotation; a listed surface that passes fails the run with
+  `remove <surface> from KNOWN_OVERFLOW` so entries are removed as each batch
+  lands. Navigation/activation failures (tab `aria-selected="true"` or surface
+  root missing) and missing main surface hosts (`mainHost.found === false`)
+  always fail hard outside the ratchet.
+- **Horizontal-scroller exemption rule**: check `(b)` exempts an overflowing
+  interactive element only when its nearest intentional horizontal-scroll
+  ancestor lies inside `[−1, innerWidth + 1]` and has computed `overflow-x` in
+  `auto|scroll` with either: (1) tag/role/marker `pre`, `[role="tablist"]`, or
+  `[data-guard-scroll-x]` (e.g. a `table` scroll wrapper), or (2) computed
+  `overflow-y` in `hidden|clip`. Vertical panels with `overflow-y: auto|scroll`
+  never grant an exemption.

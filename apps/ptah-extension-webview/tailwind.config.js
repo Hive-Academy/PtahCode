@@ -10,17 +10,6 @@ module.exports = {
   ],
   theme: {
     extend: {
-      // Single source of truth: libs/frontend/core/src/lib/layout/layout-breakpoints.ts
-      // Pinned by apps/ptah-extension-webview/src/app/layout-breakpoints.parity.spec.ts
-      screens: {
-        compact: {
-          raw: '(max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px)',
-        },
-        medium: {
-          raw: '(min-width: 640px) and (max-width: 1023.98px) and (min-height: 500px)',
-        },
-        expanded: { raw: '(min-width: 1024px)' },
-      },
       colors: {
         /**
          * `base-content-muted` — the secondary tier of the text ladder.
@@ -176,6 +165,18 @@ module.exports = {
       addVariant('row-split', '@container (min-width: 26rem)');
       addVariant('cq-narrow', '@container (max-width: 479.98px)');
       addVariant('cq-wide', '@container (min-width: 720px)');
+      // Single source of truth: libs/frontend/core/src/lib/layout/layout-breakpoints.ts
+      // Registered as variants (not theme.extend.screens) so Tailwind preserves min-[...] / max-[...] utilities.
+      // Pinned by apps/ptah-extension-webview/src/app/layout-breakpoints.parity.spec.ts
+      addVariant(
+        'compact',
+        '@media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px)',
+      );
+      addVariant(
+        'medium',
+        '@media (min-width: 640px) and (max-width: 1023.98px) and (min-height: 500px)',
+      );
+      addVariant('expanded', '@media (min-width: 1024px)');
     }),
   ],
   daisyui: {

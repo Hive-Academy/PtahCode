@@ -1,51 +1,70 @@
+/** @jest-environment node */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { LAYOUT_BREAKPOINT_QUERIES } from '@ptah-extension/core';
+import postcss from 'postcss';
+import tailwindcss from 'tailwindcss';
+import type { Config } from 'tailwindcss';
 
-interface TailwindConfigShape {
-  theme?: {
-    extend?: {
-      screens?: Record<string, { raw?: string }>;
-    };
-  };
-  plugins?: Array<{
-    handler?: (api: {
-      addVariant: (name: string, definition: string) => void;
-    }) => void;
-  }>;
+const tailwindConfig = require('../../tailwind.config.js') as Config;
+
+const TEST_MARKUP =
+  '<div class="compact:hidden medium:flex expanded:block cq-narrow:hidden cq-wide:flex min-[600px]:flex max-[700px]:hidden md:flex lg:grid">';
+
+function normalizeCss(css: string): string {
+  return css.replace(/\s+/g, ' ').trim();
 }
 
-const tailwindConfig = require('../../tailwind.config.js') as TailwindConfigShape;
+describe('Tailwind layout breakpoints parity and compile', () => {
+  let compiledCss = '';
 
-describe('Tailwind layout breakpoints parity', () => {
-  it('matches LAYOUT_BREAKPOINT_QUERIES from @ptah-extension/core', () => {
-    const screens = tailwindConfig.theme?.extend?.screens;
-    expect(screens).toBeDefined();
-    expect(screens?.['compact']).toEqual({
-      raw: LAYOUT_BREAKPOINT_QUERIES.compact,
-    });
-    expect(screens?.['medium']).toEqual({
-      raw: LAYOUT_BREAKPOINT_QUERIES.medium,
-    });
-    expect(screens?.['expanded']).toEqual({
-      raw: LAYOUT_BREAKPOINT_QUERIES.expanded,
-    });
-  });
-
-  it('registers cq-narrow and cq-wide container query variants', () => {
-    const variants = new Map<string, string>();
-    const addVariant = (name: string, definition: string): void => {
-      variants.set(name, definition);
+  beforeAll(async () => {
+    const configWithContentOverride: Config = {
+      ...tailwindConfig,
+      content: [{ raw: TEST_MARKUP, extension: 'html' }],
     };
 
-    for (const entry of tailwindConfig.plugins ?? []) {
-      if (typeof entry?.handler !== 'function') continue;
-      try {
-        entry.handler({ addVariant });
-      } catch {
-        // Other plugins (e.g. daisyui) require full Tailwind plugin helpers; skip safely.
-      }
-    }
+    const result = await postcss([tailwindcss(configWithContentOverride)]).process(
+      '@tailwind utilities;',
+      { from: undefined },
+    );
+    compiledCss = normalizeCss(result.css);
+  });
 
-    expect(variants.get('cq-narrow')).toBe('@container (max-width: 479.98px)');
-    expect(variants.get('cq-wide')).toBe('@container (min-width: 720px)');
+  it('does not define theme.extend.screens (keeps arbitrary min/max variants working)', () => {
+    expect(tailwindConfig.theme?.extend?.screens).toBeUndefined();
+  });
+
+  it('compiles compact, medium, and expanded blocks matching LAYOUT_BREAKPOINT_QUERIES', () => {
+    expect(compiledCss).toContain(
+      `@media ${LAYOUT_BREAKPOINT_QUERIES.compact} { .compact\\:hidden { display: none } }`,
+    );
+    expect(compiledCss).toContain(
+      `@media ${LAYOUT_BREAKPOINT_QUERIES.medium} { .medium\\:flex { display: flex } }`,
+    );
+    expect(compiledCss).toContain(
+      `@media ${LAYOUT_BREAKPOINT_QUERIES.expanded} { .expanded\\:block { display: block } }`,
+    );
+  });
+
+  it('still generates arbitrary min-[...], max-[...], and default screen utilities (B1 regression pin)', () => {
+    expect(compiledCss).toContain('.min-\\[600px\\]\\:flex { display: flex }');
+    expect(compiledCss).toContain('.max-\\[700px\\]\\:hidden { display: none }');
+    expect(compiledCss).toContain('.md\\:flex { display: flex }');
+    expect(compiledCss).toContain('.lg\\:grid { display: grid }');
+  });
+
+  it('generates @container rules for cq-narrow and cq-wide', () => {
+    expect(compiledCss).toContain(
+      '@container (max-width: 479.98px) { .cq-narrow\\:hidden { display: none } }',
+    );
+    expect(compiledCss).toContain(
+      '@container (min-width: 720px) { .cq-wide\\:flex { display: flex } }',
+    );
+  });
+
+  it('pins the compact media query verbatim in styles.css (M3)', () => {
+    const stylesCss = readFileSync(join(__dirname, '..', 'styles.css'), 'utf8');
+    expect(stylesCss).toContain(LAYOUT_BREAKPOINT_QUERIES.compact);
   });
 });

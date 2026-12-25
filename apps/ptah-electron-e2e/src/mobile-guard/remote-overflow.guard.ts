@@ -87,11 +87,7 @@ function formatOverflowFailures(
     );
   }
 
-  if (!m.mainHost.found) {
-    failures.push(
-      `(c) main surface host (${m.mainHost.selector}) not found on ${surface}`,
-    );
-  } else if (m.mainHost.left < 0 || m.mainHost.right > m.vw + 1) {
+  if (m.mainHost.found && (m.mainHost.left < 0 || m.mainHost.right > m.vw + 1)) {
     failures.push(
       `(c) main area ${m.mainHost.selector} bounds [${m.mainHost.left}, ${m.mainHost.right}] exceed [0, ${m.vw + 1}]`,
     );
@@ -105,6 +101,13 @@ async function checkSurface(
   surface: MobileSurfaceId,
 ): Promise<void> {
   const measurement = await measureLayout(page);
+
+  // Missing main host is a structural/navigation failure and is never ratcheted.
+  expect(
+    measurement.mainHost.found,
+    `[${surface}] (c) main surface host (${measurement.mainHost.selector}) not found`,
+  ).toBe(true);
+
   const failures = formatOverflowFailures(surface, measurement);
   const expectedBatch = KNOWN_OVERFLOW[surface];
 
@@ -148,7 +151,19 @@ test('remote phone client 390x844 overflow guard across all surfaces', async () 
     await page.waitForTimeout(3_000);
 
     // 1. Canvas (Chat, empty)
-    expect(await domClick(page, '[role=tab][aria-label=Chat]')).toBe(true);
+    const chatTabSelector = '[role=tab][aria-label=Chat]';
+    expect(
+      await domClick(page, chatTabSelector),
+      'chat tab selector not found',
+    ).toBe(true);
+    await expect(
+      page.locator(chatTabSelector),
+      'chat-empty tab did not become active',
+    ).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+    await page.waitForSelector('ptah-orchestra-canvas', {
+      state: 'attached',
+      timeout: 15_000,
+    });
     await page.waitForTimeout(1_000);
     await domClick(page, '[aria-label^="Dismiss Embedding"]');
     await checkSurface(page, 'chat-empty');
@@ -156,11 +171,16 @@ test('remote phone client 390x844 overflow guard across all surfaces', async () 
     // 2. Canvas (Chat, with a seeded session open)
     expect(
       await domClick(page, '[data-testid=canvas-empty-board-history]'),
+      'canvas history button not found',
     ).toBe(true);
     await page.waitForTimeout(1_200);
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.waitForTimeout(500);
     await page.getByText('Refactor the checkout').last().click();
+    await page.waitForSelector('ptah-chat-view', {
+      state: 'visible',
+      timeout: 15_000,
+    });
     await page.waitForTimeout(2_500);
     if (
       (await page.locator('[data-testid=previous-sessions-close]').count()) > 0
@@ -169,26 +189,42 @@ test('remote phone client 390x844 overflow guard across all surfaces', async () 
     }
     await page.setViewportSize(PHONE_VIEWPORT);
     await page.waitForTimeout(1_000);
+    await expect(
+      page.locator(chatTabSelector),
+      'chat-session tab did not stay active',
+    ).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+    await expect(
+      page.locator('ptah-chat-view'),
+      'chat-session view is not visible',
+    ).toBeVisible();
     await checkSurface(page, 'chat-session');
 
     // 3-9. Main workspace surfaces (tab strip is squeezed at 390px, so dispatch DOM clicks)
     const tabSurfaces: ReadonlyArray<
-      readonly [MobileSurfaceId, string]
+      readonly [MobileSurfaceId, string, string]
     > = [
-      ['tasks', '[role=tab][aria-label=Tasks]'],
-      ['reviews', '[role=tab][aria-label=Reviews]'],
-      ['apps', '[role=tab][aria-label=Apps]'],
-      ['bots', '[role=tab][aria-label=Bots]'],
-      ['machines', '[data-testid=machines-tab]'],
-      ['analytics', '[role=tab][aria-label=Analytics]'],
-      ['voice', '[role=tab][aria-label=Voice]'],
+      ['tasks', '[role=tab][aria-label=Tasks]', 'ptah-tasks-view'],
+      ['reviews', '[role=tab][aria-label=Reviews]', 'ptah-review-runs-page'],
+      ['apps', '[role=tab][aria-label=Apps]', 'ptah-apps-page'],
+      ['bots', '[role=tab][aria-label=Bots]', 'ptah-bots-page'],
+      ['machines', '[data-testid=machines-tab]', 'ptah-machines-view'],
+      ['analytics', '[role=tab][aria-label=Analytics]', 'ptah-dashboard-grid'],
+      ['voice', '[role=tab][aria-label=Voice]', 'ptah-command-center-page'],
     ];
 
-    for (const [surfaceId, selector] of tabSurfaces) {
+    for (const [surfaceId, tabSelector, surfaceSelector] of tabSurfaces) {
       expect(
-        await domClick(page, selector),
-        `tab selector not found for ${surfaceId}: ${selector}`,
+        await domClick(page, tabSelector),
+        `tab selector not found for ${surfaceId}: ${tabSelector}`,
       ).toBe(true);
+      await expect(
+        page.locator(tabSelector),
+        `${surfaceId} tab did not become active`,
+      ).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+      await page.waitForSelector(surfaceSelector, {
+        state: 'attached',
+        timeout: 15_000,
+      });
       await page.waitForTimeout(2_500);
       await checkSurface(page, surfaceId);
     }
@@ -198,6 +234,14 @@ test('remote phone client 390x844 overflow guard across all surfaces', async () 
       await domClick(page, '[data-test=config-menu-item-settings]'),
       'settings config menu item not found',
     ).toBe(true);
+    await page.waitForSelector('ptah-settings', {
+      state: 'attached',
+      timeout: 15_000,
+    });
+    await page.waitForSelector('ptah-settings-layout', {
+      state: 'visible',
+      timeout: 15_000,
+    });
     await page.waitForTimeout(2_500);
     await checkSurface(page, 'settings');
   } finally {
