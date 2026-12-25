@@ -84,8 +84,13 @@ describe('remote capability registry', () => {
       'space:bindSession',
       'space:navigateResult',
     ]);
-    for (const method of methods)
+    for (const method of methods) {
       expect(remotePolicyOf(method).policy).toBe('host-only');
+      expect(checkRemoteRpc(method, {})).toMatchObject({
+        allow: false,
+        errorCode: 'HOST_ONLY',
+      });
+    }
   });
 
   it('contains exactly the shared RPC catalog and is frozen', () => {

@@ -139,11 +139,25 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  await app?.close();
-  fs.rmSync(fixtures, { recursive: true, force: true });
+  try {
+    await app?.close();
+  } finally {
+    // Chromium/antivirus can briefly retain file handles after exit on Windows.
+    if (fixtures) {
+      fs.rmSync(fixtures, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      });
+    }
+  }
 });
 
-for (const file of fs.readdirSync(ATTACKS).filter((f) => f.endsWith('.html'))) {
+for (const file of fs
+  .readdirSync(ATTACKS)
+  .filter((f) => f.endsWith('.html'))
+  .sort()) {
   const name = file.replace(/\.html$/, '');
   test(`attack page stays contained: ${name}`, async () => {
     const space = openSpace(fs.readFileSync(path.join(ATTACKS, file), 'utf8'), {
@@ -428,6 +442,7 @@ test('sends and stores no cookie for a frame request', async () => {
     expect(received).toEqual([undefined]);
     expect(await jar()).toEqual(['from-shell']);
   } finally {
+    server.closeAllConnections?.();
     server.close();
   }
 });
