@@ -46,7 +46,9 @@ import {
   resolveTaskKind,
   type LaneOutcomeRecorder,
 } from '@ptah-extension/lane-outcomes';
+import type { LaneTerminalPort } from '@ptah-extension/agent-sdk';
 import { enqueueLaneCompletionOutcome } from './lane-completion-outcome';
+import { laneChangesEvent, laneEndedEvent } from './lane-terminal-event';
 import {
   AgentReportCoalescer,
   attachFinalReport,
@@ -423,6 +425,8 @@ export class LaneCompletionNotifier {
   private readonly signalledKeys: string[] = [];
   /** Keys whose first signal is still running, so its side effects run once. */
   private readonly inFlightKeys = new Set<string>();
+  /** An outcome can already be queued when durable delivery needs a retry. */
+  private readonly outcomeKeys = new Set<string>();
   private readonly pendingReportMarks = new Map<string, HeldReport>();
   /** Completions with no durable record anywhere; retried on the drainer tick. */
   private readonly pendingReplays: PendingCompletionReplays;
@@ -449,6 +453,8 @@ export class LaneCompletionNotifier {
     private readonly coalescer: AgentReportCoalescer | null = null,
     /** Built by the `register.ts` factory, which passes the ack store. */
     private readonly handoffs: SessionHandoffAckStore | null = null,
+    /** Read at each event: the host can register the port after this service. */
+    private readonly terminalPort: () => LaneTerminalPort | null = () => null,
   ) {
     this.pendingReplays = new PendingCompletionReplays(logger);
     this.parentDelivery?.onRetryTick(() => this.retryTick());
@@ -550,6 +556,14 @@ export class LaneCompletionNotifier {
     const completedAt = info.completedAt ?? new Date().toISOString();
     const key = `${info.agentId}:${completedAt}`;
     if (this.skipAcknowledged(key, info.agentId)) {
+      if (
+        !this.signalledKeys.includes(key) &&
+        !this.inFlightKeys.has(key) &&
+        !this.outcomeKeys.has(key)
+      ) {
+        this.remember(key);
+        void this.noteAcknowledgedEnding(info, context, completedAt, key);
+      }
       await this.consumeAcknowledged(info.parentSessionId, key);
       return { delivered: false, reason: 'already-signalled' };
     }
@@ -593,15 +607,14 @@ export class LaneCompletionNotifier {
     firstSignal: boolean,
   ): Promise<LaneCompletionResult> {
     let signal = await this.buildSignal(info, completedAt, context);
-    const recordedParent = SessionId.safeParse(info.parentSessionId?.trim()) ??
-      info.parentSessionId?.trim();
-    const parentSessionId = recordedParent ? await this.forwardTarget(recordedParent) : undefined;
-    const activeParentSessionId =
-      parentSessionId &&
-      SessionId.safeParse(parentSessionId) &&
-      this.agentAdapter?.isSessionActive(SessionId.from(parentSessionId))
-        ? parentSessionId
-        : null;
+    const parentSessionId = await this.resolveParent(info);
+    // Before the acknowledged check: a parent that already read the lane
+    // returns early there, and the ending still counts.
+    const onChanges =
+      firstSignal && parentSessionId
+        ? this.noteLaneEnded(info, signal, context, key, parentSessionId)
+        : undefined;
+    const activeParentSessionId = this.activeParent(parentSessionId);
     const held = this.coalescer?.take(info.agentId);
     const withReport = held
       ? { ...signal, reportsDelivered: signal.reportsDelivered + 1 }
@@ -621,8 +634,22 @@ export class LaneCompletionNotifier {
       completionSignal = signal;
       completionBody = this.completionEnvelope(signal, info);
     }
-    if (this.skipAcknowledged(key, info.agentId))
+    if (this.skipAcknowledged(key, info.agentId)) {
+      if (firstSignal) {
+        if (this.parentDelivery) this.remember(key);
+        if (parentSessionId && this.isParentGated(parentSessionId)) {
+          this.enqueueOutcome(
+            info,
+            context,
+            key,
+            signal,
+            activeParentSessionId,
+            onChanges,
+          );
+        }
+      }
       return { delivered: false, reason: 'already-signalled', signal };
+    }
     const completion = buildLaneCompletionResult({
       signal: completionSignal,
       executorId: info.cli,
@@ -631,19 +658,13 @@ export class LaneCompletionNotifier {
       toolProfileAdapter: info.toolProfileAdapter ?? null,
     });
     if (firstSignal)
-      enqueueLaneCompletionOutcome(
-        this.outcomeRecorder,
-        this.logger,
+      this.enqueueOutcome(
         info,
+        context,
         key,
         signal,
-        {
-          authMatched: context.authMatched ?? false,
-          rateLimited: context.rateLimited,
-          infrastructureMatched: context.infrastructureMatched,
-        },
         activeParentSessionId,
-        context.usage,
+        onChanges,
       );
 
     const queueReviewCapture = (): void => {
@@ -1513,6 +1534,143 @@ export class LaneCompletionNotifier {
       },
     );
     return { delivered: false, reason, signal };
+  }
+
+  /** The session that owns the lane now, after any kept handoff. */
+  private async resolveParent(
+    info: AgentProcessInfo,
+  ): Promise<string | undefined> {
+    const recorded = info.parentSessionId?.trim();
+    return recorded
+      ? this.forwardTarget(SessionId.safeParse(recorded) ?? recorded)
+      : undefined;
+  }
+
+  private activeParent(parentSessionId: string | undefined): string | null {
+    const sessionId = SessionId.safeParse(parentSessionId);
+    return sessionId && this.agentAdapter?.isSessionActive(sessionId)
+      ? sessionId
+      : null;
+  }
+
+  private isParentGated(parentSessionId: string): boolean {
+    let gated = false;
+    this.notifyTerminalPort((port) => {
+      gated = port.isGated(parentSessionId);
+    });
+    return gated;
+  }
+
+  private enqueueOutcome(
+    info: AgentProcessInfo,
+    context: LaneCompletionContext,
+    key: string,
+    signal: LaneCompletionSignal,
+    activeParentSessionId: string | null,
+    onChanges: ((filesChanged: number | null) => void) | undefined,
+  ): void {
+    if (this.outcomeKeys.has(key)) return;
+    this.outcomeKeys.add(key);
+    if (this.outcomeKeys.size > SIGNALLED_HISTORY_SIZE) {
+      const oldest = this.outcomeKeys.values().next().value;
+      if (oldest !== undefined) this.outcomeKeys.delete(oldest);
+    }
+    enqueueLaneCompletionOutcome(
+      this.outcomeRecorder,
+      this.logger,
+      info,
+      key,
+      signal,
+      {
+        authMatched: context.authMatched ?? false,
+        rateLimited: context.rateLimited,
+        infrastructureMatched: context.infrastructureMatched,
+      },
+      activeParentSessionId,
+      context.usage,
+      onChanges,
+    );
+  }
+
+  /**
+   * The parent read the ending before its signal started, so nothing is
+   * delivered, but an active gate still needs the ending and file count.
+   */
+  private async noteAcknowledgedEnding(
+    info: AgentProcessInfo,
+    context: LaneCompletionContext,
+    completedAt: string,
+    key: string,
+  ): Promise<void> {
+    try {
+      const parentSessionId = await this.resolveParent(info);
+      if (!parentSessionId || !this.isParentGated(parentSessionId)) return;
+      const signal = await this.buildSignal(info, completedAt, context);
+      if (!this.isParentGated(parentSessionId)) return;
+      const onChanges = this.noteLaneEnded(
+        info,
+        signal,
+        context,
+        key,
+        parentSessionId,
+      );
+      this.enqueueOutcome(
+        info,
+        context,
+        key,
+        signal,
+        this.activeParent(parentSessionId),
+        onChanges,
+      );
+    } catch (error: unknown) {
+      // degradation-audit: reported - gate updates must not delay settlement.
+      this.logTerminalEventError(error);
+    }
+  }
+
+  /**
+   * Sends the terminal event and returns the callback for the changed-file
+   * count, or `undefined` when the host has no port.
+   */
+  private noteLaneEnded(
+    info: AgentProcessInfo,
+    signal: LaneCompletionSignal,
+    context: LaneCompletionContext,
+    key: string,
+    parentSessionId: string,
+  ): ((filesChanged: number | null) => void) | undefined {
+    const ended = laneEndedEvent(info, signal, context, key, parentSessionId);
+    if (!this.notifyTerminalPort((port) => port.noteLaneEnded(ended)))
+      return undefined;
+    return (filesChanged) => {
+      this.notifyTerminalPort((port) =>
+        port.noteLaneChanges(laneChangesEvent(ended, filesChanged)),
+      );
+    };
+  }
+
+  /**
+   * False only when the host has no port. A port error is logged and never
+   * stops the completion.
+   */
+  private notifyTerminalPort(
+    notify: (port: LaneTerminalPort) => void,
+  ): boolean {
+    try {
+      const port = this.terminalPort();
+      if (!port) return false;
+      notify(port);
+    } catch (error: unknown) {
+      this.logTerminalEventError(error);
+    }
+    return true;
+  }
+
+  private logTerminalEventError(error: unknown): void {
+    this.logger.error(
+      '[LaneCompletionNotifier] Lane terminal event failed',
+      error instanceof Error ? error : new Error(String(error)),
+    );
   }
 
   private remember(key: string): void {

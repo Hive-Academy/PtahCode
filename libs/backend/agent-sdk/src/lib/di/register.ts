@@ -195,6 +195,7 @@ import {
   MODEL_DISPATCH_PROVENANCE_TAP,
   type ModelDispatchProvenanceTap,
 } from '../curator-llm-adapter/model-dispatch-provenance';
+import { DelegateFirstService } from '../delegate-first/delegate-first.service';
 import { SDK_TOKENS } from './tokens';
 import {
   SessionHistoryRouter,
@@ -476,6 +477,11 @@ export function registerSdkServices(
   container.register(
     SDK_TOKENS.SDK_POST_TOOL_USE_CALLBACK_REGISTRY,
     { useClass: PostToolUseCallbackRegistry },
+    { lifecycle: Lifecycle.Singleton },
+  );
+  container.register(
+    SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE,
+    { useClass: DelegateFirstService },
     { lifecycle: Lifecycle.Singleton },
   );
   container.register(

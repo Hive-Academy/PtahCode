@@ -4419,3 +4419,36 @@ ptah-lane-transcript .cs-own-user-bubble {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ============================================================================
+   TASK_2026_2619 B1 — Phone viewport, safe areas, iOS zoom & touch hover guards
+   ============================================================================ */
+.ptah-safe-area {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
+  box-sizing: border-box;
+}
+
+/* iOS zooms on focus below 16 px; touch devices in compact only, desktop keeps its sizes.
+   Keep the compact query string verbatim in sync with LAYOUT_BREAKPOINT_QUERIES.compact. */
+@media (pointer: coarse) {
+  @media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
+    input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='hidden']):not([type='submit']):not([type='button']):not([type='reset']):not([type='file']),
+    textarea,
+    select {
+      font-size: 16px !important;
+    }
+  }
+}
+
+/* Touch devices have no hover, so hover-revealed controls stay visible and tappable. */
+@media (hover: none) {
+  .opacity-0.group-hover\:opacity-100,
+  .opacity-0.group-focus-within\:opacity-100 {
+    opacity: 1;
+  }
+
+  .pointer-events-none.group-hover\:pointer-events-auto {
+    pointer-events: auto;
+  }
+}

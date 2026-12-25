@@ -47,12 +47,18 @@ import type {
   McpSubagentRootRetention,
 } from '@ptah-extension/platform-core';
 import {
+  SDK_TOKENS,
+  type DelegateFirstService,
+} from '@ptah-extension/agent-sdk';
+import {
   PtahAPIBuilder,
   IDE_CAPABILITIES_TOKEN,
 } from '../ptah-api-builder.service';
 import { type IIDECapabilities } from '../namespace-builders';
 import { PermissionPromptService } from '../../permission/permission-prompt.service';
 import { PtahAPI } from '../types';
+import { LaneAvailabilitySnapshotStore } from '../lane-availability-snapshot';
+import type { NoteSpawnFailure } from '../mcp-core/spawn-failure-cause';
 import { handleMCPRequest, type ToolResultCallback } from '../mcp-core';
 import {
   NativeToolBridge,
@@ -275,6 +281,9 @@ export class CodeExecutionMCP
     private readonly projectStateFileSystem?: IFileSystemProvider,
     @inject(PROJECT_STATE_NOTIFICATION_TOKEN, { isOptional: true })
     private readonly notifyProjectStateChanged?: ProjectStateNotification,
+    /** The delegate-first gate. Absent in a host without it. */
+    @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
+    private readonly delegateFirst?: DelegateFirstService,
   ) {
     this.codeOutliner =
       treeSitterParser === undefined
@@ -283,6 +292,9 @@ export class CodeExecutionMCP
     this.hasIDECapabilities = ideCapabilities !== undefined;
     this.hasSqliteLayer = this.apiBuilder.hasSymbolAndMemoryLayer();
     this.ptahAPI = this.apiBuilder.build();
+    this.delegateFirst?.connectAvailability(
+      new LaneAvailabilitySnapshotStore(this.ptahAPI.agent, this.logger),
+    );
     this.callerCredentials = new McpCallerTokenRegistry({
       ...(globalState === undefined ? {} : { state: globalState }),
       logger: this.logger,
@@ -365,6 +377,16 @@ export class CodeExecutionMCP
           : undefined,
       hangBreadcrumbs,
       gateway: transport === 'http' ? this.gateway : undefined,
+      // The stdio transport reports no spawn failure (a known gap).
+      ...(transport === 'http'
+        ? {
+            noteSpawnFailure: ((callerSessionId, cause) =>
+              this.delegateFirst?.noteSpawnFailure(
+                callerSessionId,
+                cause,
+              )) satisfies NoteSpawnFailure,
+          }
+        : {}),
     };
   }
 
