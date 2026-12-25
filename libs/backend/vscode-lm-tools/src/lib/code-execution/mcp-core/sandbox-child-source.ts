@@ -57,11 +57,37 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
   var shape = _parse(shapeJson);
 
   function inContext(cb) { return function () { cb(); }; }
-  function setTimeoutCtx(cb, ms) { return hostTimers.setTimeout(inContext(cb), ms); }
-  function clearTimeoutCtx(id) { hostTimers.clearTimeout(id); }
-  function setIntervalCtx(cb, ms) { return hostTimers.setInterval(inContext(cb), ms); }
-  function clearIntervalCtx(id) { hostTimers.clearInterval(id); }
-  function queueMicrotaskCtx(cb) { hostTimers.queueMicrotask(inContext(cb)); }
+
+  // A call into a host function can fail with an error of the HOST realm. This
+  // happens when the stack is full at the moment of the call: V8 makes the
+  // error in the realm of the function that it tries to enter. Such an error
+  // would lead to the host process object. Every call goes through a catch
+  // clause, and only the text of the failure is used to make a new error
+  // inside the context. The host error is never handed to the code.
+  var _RangeError = RangeError;
+  function hostFailure(failure) {
+    var message;
+    try { message = _String(failure && failure.message); } catch (e) { message = 'The host call failed'; }
+    return message === 'Maximum call stack size exceeded' ? new _RangeError(message) : new _Error(message);
+  }
+  function setTimeoutCtx(cb, ms) {
+    try { return hostTimers.setTimeout(inContext(cb), ms); } catch (e) { throw hostFailure(e); }
+  }
+  function clearTimeoutCtx(id) {
+    try { hostTimers.clearTimeout(id); } catch (e) { throw hostFailure(e); }
+  }
+  function setIntervalCtx(cb, ms) {
+    try { return hostTimers.setInterval(inContext(cb), ms); } catch (e) { throw hostFailure(e); }
+  }
+  function clearIntervalCtx(id) {
+    try { hostTimers.clearInterval(id); } catch (e) { throw hostFailure(e); }
+  }
+  function queueMicrotaskCtx(cb) {
+    try { hostTimers.queueMicrotask(inContext(cb)); } catch (e) { throw hostFailure(e); }
+  }
+  function log(level, args) {
+    try { logConsole(level, argsToText(args)); } catch (e) { throw hostFailure(e); }
+  }
 
   function argsToText(args) {
     try {
@@ -70,11 +96,11 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     } catch (e) { return ''; }
   }
   var console = {
-    log: function () { logConsole('log', argsToText(arguments)); },
-    info: function () { logConsole('info', argsToText(arguments)); },
-    warn: function () { logConsole('warn', argsToText(arguments)); },
-    error: function () { logConsole('error', argsToText(arguments)); },
-    debug: function () { logConsole('debug', argsToText(arguments)); },
+    log: function () { log('log', arguments); },
+    info: function () { log('info', arguments); },
+    warn: function () { log('warn', arguments); },
+    error: function () { log('error', arguments); },
+    debug: function () { log('debug', arguments); },
   };
 
   function requireStub(moduleName) {
@@ -85,6 +111,17 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     );
   }
 
+  // A namespace that could not start: every member reports that failure.
+  function buildUnavailable(path) {
+    var report = makeMethod(path + '.unavailable');
+    return new Proxy({ unavailable: report }, {
+      get: function (target, prop) {
+        if (typeof prop === 'symbol' || prop === 'then' || prop === 'help' || prop === 'toJSON') return undefined;
+        return report;
+      },
+    });
+  }
+
   function build(node, prefix) {
     var base = {};
     var keys = _keys(node);
@@ -93,6 +130,8 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
       var path = prefix ? prefix + '.' + key : key;
       if (node[key] === 1) {
         base[key] = makeMethod(path);
+      } else if (node[key] === 2) {
+        base[key] = buildUnavailable(path);
       } else {
         base[key] = build(node[key], path);
       }
@@ -188,7 +227,9 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
   function makeMethod(path) {
     return async function () {
       var argsJson = encodeArgs(path, _slice.call(arguments));
-      var envelope = _parse(await bridge(path, argsJson));
+      var reply;
+      try { reply = await bridge(path, argsJson); } catch (e) { throw hostFailure(e); }
+      var envelope = _parse(reply);
       if (!envelope.ok) {
         var error = new _Error(envelope.error);
         if (typeof envelope.code === 'string') error.code = envelope.code;
@@ -198,6 +239,8 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
       return envelope.value;
     };
   }
+
+  var FALLBACK_OUTCOME = _stringify({ k: 'e', m: 'The result could not be sent' });
 
   function pack(value) {
     try {
@@ -217,7 +260,7 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
       try { text = _String(value); } catch (e) { text = undefined; }
       return _stringify({ k: 't', v: typeof text === 'string' ? text : '[unprintable value]' });
     } catch (e) {
-      return _stringify({ k: 'e', m: 'The result could not be converted' });
+      return FALLBACK_OUTCOME;
     }
   }
 
@@ -255,9 +298,11 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
         );
         outcome = pack(value);
       } catch (thrown) {
-        outcome = packError(thrown);
+        try { outcome = packError(thrown); } catch (e) { outcome = FALLBACK_OUTCOME; }
       }
-      done(outcome);
+      // A run always ends with a result or an error: when the host call
+      // fails, the fixed error is sent instead.
+      try { done(outcome); } catch (e) { try { done(FALLBACK_OUTCOME); } catch (e2) {} }
     })();
   };
 })`;
@@ -268,14 +313,20 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
  * this text in a plain process to check each limit. Needs `wt` (the
  * `worker_threads` module) in scope.
  */
-export const WORKER_LOCK_SOURCE = String.raw`
+const WORKER_LOCK_SOURCE = String.raw`
+// Names of the limits that could not be set. The worker refuses to run the
+// code when the list is not empty.
+var lockFailures = [];
 function disarm(p) {
   ['kill', '_kill', '_debugProcess', '_debugEnd'].forEach(function (k) {
     try { p[k] = undefined; } catch (e) {}
+    if (p[k] !== undefined) lockFailures.push('process.' + k);
   });
 }
 disarm(process);
 try { Object.defineProperty(process, 'ppid', { value: 0, configurable: false }); } catch (e) {}
+var ppidDescriptor = Object.getOwnPropertyDescriptor(process, 'ppid');
+if (!ppidDescriptor || ppidDescriptor.value !== 0 || ppidDescriptor.configurable) lockFailures.push('process.ppid');
 process.on('unhandledRejection', function () {});
 process.on('uncaughtException', function () {});
 function unavailable() {
@@ -286,6 +337,8 @@ function seal(target, names) {
     try {
       Object.defineProperty(target, name, { value: unavailable, writable: false, configurable: false });
     } catch (e) {}
+    var d = Object.getOwnPropertyDescriptor(target, name);
+    if (!d || d.value !== unavailable || d.writable || d.configurable) lockFailures.push(name);
   });
 }
 (function lockHost() {
@@ -296,14 +349,159 @@ function seal(target, names) {
   var dgram = require('node:dgram');
   seal(dgram.Socket.prototype, ['bind', 'connect', 'send']);
   seal(dgram, ['createSocket']);
+  // Every function of the name-resolution modules is sealed, not a list of
+  // names: a name that is missing from a list stays open (resolveMx, reverse,
+  // setServers, a resolver class and so on).
+  function sealAll(target) {
+    Object.getOwnPropertyNames(target).forEach(function (name) {
+      var descriptor = Object.getOwnPropertyDescriptor(target, name);
+      if (descriptor && typeof descriptor.value === 'function') seal(target, [name]);
+    });
+  }
   var dns = require('node:dns');
-  seal(dns, ['lookup', 'lookupService', 'resolve', 'resolve4', 'resolve6', 'resolveAny', 'Resolver']);
-  seal(dns.promises, ['lookup', 'lookupService', 'resolve', 'resolve4', 'resolve6', 'resolveAny', 'Resolver']);
+  sealAll(dns);
+  sealAll(dns.promises);
+  sealAll(require('node:dns/promises'));
+  seal(require('node:http'), ['request', 'get', 'createServer']);
+  seal(require('node:https'), ['request', 'get', 'createServer']);
+  seal(require('node:tls'), ['connect', 'createServer']);
+  seal(require('node:http2'), ['connect', 'createServer', 'createSecureServer']);
   seal(wt, ['Worker']);
   var os = require('node:os');
   seal(os, ['userInfo', 'homedir', 'hostname', 'networkInterfaces']);
+  // Second layer: the agent code has no route to a host object, but the host
+  // objects that exist in this thread must not offer a loader, a native
+  // binding, a network client or host data, if a route is ever found.
+  // A warning builds an error object and sets its name; after the freeze that
+  // set would throw inside Node. The worker has no use for warnings.
+  var noWarning = function () {};
+  try {
+    Object.defineProperty(process, 'emitWarning', { value: noWarning, writable: false, configurable: false });
+  } catch (e) {}
+  var warningDescriptor = Object.getOwnPropertyDescriptor(process, 'emitWarning');
+  if (!warningDescriptor || warningDescriptor.value !== noWarning || warningDescriptor.writable || warningDescriptor.configurable) lockFailures.push('process.emitWarning');
+  seal(process, [
+    'getBuiltinModule', 'binding', '_linkedBinding', 'dlopen', 'mainModule',
+    '_rawDebug',
+  ]);
+  if (process.report) seal(process.report, ['getReport', 'writeReport']);
+  // Third layer: if an error of the host realm ever reaches the code (the
+  // engine hands one out when a dynamic import() meets a full stack, because
+  // Node itself fails before the callback of the import runs), the way from
+  // that error to a new function or to the stack frames of the host is
+  // closed. The code of the sandbox makes its functions in its own context.
+  seal(Function.prototype, ['constructor']);
+  seal(Object.getPrototypeOf(async function () {}), ['constructor']);
+  seal(Object.getPrototypeOf(function* () {}), ['constructor']);
+  seal(Object.getPrototypeOf(async function* () {}), ['constructor']);
+  ['prepareStackTrace', 'captureStackTrace'].forEach(function (name) {
+    try {
+      Object.defineProperty(Error, name, { value: name === 'prepareStackTrace' ? undefined : unavailable, writable: false, configurable: false });
+    } catch (e) {}
+    var d = Object.getOwnPropertyDescriptor(Error, name);
+    var expected = name === 'prepareStackTrace' ? undefined : unavailable;
+    if (!d || !('value' in d) || d.value !== expected || d.writable || d.configurable) lockFailures.push('Error.' + name);
+  });
+  // A delete does not run the lazy getter that loads the client library.
+  ['fetch', 'WebSocket', 'EventSource'].forEach(function (name) {
+    try { delete globalThis[name]; } catch (e) {}
+    if (name in globalThis) lockFailures.push(name);
+  });
 })();
 `;
+
+/**
+ * Runs BEFORE the lock. The lock replaces some properties (for example the
+ * `constructor` of a function prototype), so the built-in objects that have no
+ * global name are collected first and frozen later by
+ * {@link WORKER_FREEZE_SOURCE}. An object that cannot be collected is a
+ * failure, not a silent skip.
+ */
+const WORKER_COLLECT_SOURCE = String.raw`
+var collectFailures = [];
+var hiddenIntrinsics = (function () {
+  var list = [];
+  function take(label, get) {
+    try {
+      var value = get();
+      if (value === undefined || value === null) throw new Error('missing');
+      list.push([label, value]);
+    } catch (e) { collectFailures.push('collect:' + label); }
+  }
+  var proto = Object.getPrototypeOf;
+  var arrayIterator = proto([][Symbol.iterator]());
+  take('TypedArray', function () { return proto(Int8Array); });
+  take('AsyncFunction', function () { return proto(async function () {}).constructor; });
+  take('GeneratorFunction', function () { return proto(function* () {}).constructor; });
+  take('AsyncGeneratorFunction', function () { return proto(async function* () {}).constructor; });
+  take('GeneratorPrototype', function () { return proto(function* () {}).prototype; });
+  take('AsyncGeneratorPrototype', function () { return proto(async function* () {}).prototype; });
+  take('IteratorPrototype', function () { return proto(arrayIterator); });
+  take('ArrayIterator', function () { return arrayIterator; });
+  take('MapIterator', function () { return proto(new Map()[Symbol.iterator]()); });
+  take('SetIterator', function () { return proto(new Set()[Symbol.iterator]()); });
+  take('StringIterator', function () { return proto(''[Symbol.iterator]()); });
+  take('RegExpStringIterator', function () { return proto(/x/[Symbol.matchAll]('x')); });
+  take('AsyncIteratorPrototype', function () { return proto(proto(async function* () {}.prototype)); });
+  ['caller', 'arguments'].forEach(function (name) {
+    var d = Object.getOwnPropertyDescriptor(Function.prototype, name);
+    take('Function.' + name + '.get', function () { return d.get; });
+    take('Function.' + name + '.set', function () { return d.set; });
+  });
+  if (typeof Iterator === 'function') {
+    take('IteratorHelper', function () { return proto([].values().map(function (x) { return x; })); });
+    take('WrapForValidIterator', function () { return proto(Iterator.from({ next: function () { return { done: true }; } })); });
+  }
+  if (typeof Intl === 'object' && typeof Intl.Segmenter === 'function') {
+    take('SegmentIterator', function () { return proto(new Intl.Segmenter().segment('a')[Symbol.iterator]()); });
+  }
+  return list;
+})();
+`;
+
+/**
+ * Freezes the built-in objects of the worker realm: every standard global of a
+ * fresh context, with its prototype and the members of a namespace object, and
+ * the objects collected by {@link WORKER_COLLECT_SOURCE}. An object of this
+ * realm that reaches the code can then change nothing that is shared. A name
+ * that does not freeze goes to `lockFailures`. Needs the collect and the lock
+ * text before it: use {@link WORKER_PRELUDE_SOURCE}.
+ */
+const WORKER_FREEZE_SOURCE = String.raw`
+(function freezeRealm() {
+  var seen = new Set();
+  function freezeOne(o, label) {
+    if (o === null || (typeof o !== 'object' && typeof o !== 'function') || seen.has(o)) return;
+    seen.add(o);
+    try { Object.freeze(o); } catch (e) {}
+    if (!Object.isFrozen(o)) lockFailures.push('freeze:' + label);
+    if (typeof o === 'function') freezeOne(o.prototype, label + '.prototype');
+  }
+  collectFailures.forEach(function (name) { lockFailures.push(name); });
+  var names = [];
+  try {
+    require('node:vm').runInNewContext('Object.getOwnPropertyNames(globalThis)').forEach(function (n) {
+      if (n !== 'globalThis' && n !== 'console') names.push(n);
+    });
+  } catch (e) {}
+  if (names.indexOf('Object') < 0 || names.indexOf('Map') < 0) lockFailures.push('freeze:list');
+  names.forEach(function (n) {
+    var value = globalThis[n];
+    freezeOne(value, n);
+    // The members of a namespace object (Intl, Temporal, WebAssembly, Math...).
+    if (value !== null && typeof value === 'object') {
+      Object.getOwnPropertyNames(value).forEach(function (m) {
+        try { freezeOne(value[m], n + '.' + m); } catch (e) {}
+      });
+    }
+  });
+  hiddenIntrinsics.forEach(function (entry) { freezeOne(entry[1], entry[0]); });
+})();
+`;
+
+/** The text that the worker runs first, in this exact order. Specs use it too. */
+export const WORKER_PRELUDE_SOURCE =
+  WORKER_COLLECT_SOURCE + WORKER_LOCK_SOURCE + WORKER_FREEZE_SOURCE;
 
 /** Runs on the worker thread: builds the context and the host functions. */
 const WORKER_BODY = String.raw`
@@ -311,7 +509,12 @@ var wt = require('node:worker_threads');
 var vm = require('node:vm');
 var parentPort = wt.parentPort;
 var data = wt.workerData;
-${WORKER_LOCK_SOURCE}var stringify = JSON.stringify;
+${WORKER_PRELUDE_SOURCE}var stringify = JSON.stringify;
+if (lockFailures.length > 0) {
+  // A limit is not in force: the code does not run.
+  parentPort.postMessage('D\t' + stringify({ k: 'e', m: 'execute_code is unavailable: a limit of the execution process could not be set' }));
+  process.exit(0);
+}
 var nextId = 1;
 var pending = new Map();
 var logged = 0;
@@ -392,11 +595,26 @@ var hostTimers = {
  hostTimers.setInterval, hostTimers.clearInterval, hostTimers.queueMicrotask]
   .forEach(function (f) { Object.setPrototypeOf(f, null); });
 Object.setPrototypeOf(hostTimers, null);
+var makeImportError;
+function importModuleDynamically() {
+  throw makeImportError('Dynamic import is not available in the Ptah sandbox');
+}
 var context = vm.createContext(Object.create(null), {
   codeGeneration: { strings: true, wasm: false },
+  importModuleDynamically: importModuleDynamically,
 });
+// A dynamic import() that the code starts has no loader. Without a callback
+// Node rejects it with an error of the HOST realm, and that error leads to the
+// host process object. The callback throws an error that is made inside the
+// context, so the rejection holds no host object.
+makeImportError = vm.runInContext(
+  '(function () { var _TypeError = TypeError; return function (message) { var e = new _TypeError(message); e.code = "ERR_SANDBOX_IMPORT"; return e; }; })()',
+  context,
+  { filename: 'ptah-sandbox-import.js' }
+);
 var makeRunner = vm.runInContext(BOOTSTRAP, context, {
   filename: 'ptah-sandbox-bootstrap.js',
+  importModuleDynamically: importModuleDynamically,
 });
 makeRunner(bridge, logConsole, hostTimers, done, data.shape)(data.src);
 `;
@@ -421,9 +639,11 @@ setInterval(function () {
 }, 20);`;
 
 /** Source of the process main thread (the `-e` argument). */
-export function buildSandboxMainSource(): string {
+export function buildSandboxMainSource(
+  maxLineBytes: number = 64 * 1024 * 1024 + 4096,
+): string {
   return (
-    `var MAX_LINE = ${64 * 1024 * 1024 + 4096};` +
+    `var MAX_LINE = ${maxLineBytes};` +
     `var HEAP_MB = ${WORKER_HEAP_MB};` +
     `var RSS_BYTES = ${PROCESS_RSS_MB * 1024 * 1024};` +
     `var HARD_RSS_BYTES = ${PROCESS_HARD_RSS_MB * 1024 * 1024};` +
@@ -533,12 +753,13 @@ process.stdin.on('data', function (text) {
     parts = [];
     partsLength = 0;
     text = text.slice(at + 1);
+    if (Buffer.byteLength(line, 'utf8') > MAX_LINE) { die(); return; }
     onLine(line);
     at = text.indexOf('\n');
   }
   if (text.length > 0) {
     parts.push(text);
-    partsLength += text.length;
+    partsLength += Buffer.byteLength(text, 'utf8');
     if (partsLength > MAX_LINE) die();
   }
 });

@@ -70,12 +70,19 @@ import {
   BackgroundEligibilityService,
   BackgroundModelRouter,
   SDK_TOKENS,
+  type UnattendedSessionPolicyRegistry,
   registerSdkServices,
   type IBackgroundNativeRunnerRegistry,
   type PostToolUseCallbackRegistry,
 } from '@ptah-extension/agent-sdk';
-import { PERSISTENCE_TOKENS, SessionStatsRepository } from '@ptah-extension/persistence-sqlite';
-import { REVIEW_CORE_TOKENS, ReviewPolicyService } from '@ptah-extension/review-core';
+import {
+  PERSISTENCE_TOKENS,
+  SessionStatsRepository,
+} from '@ptah-extension/persistence-sqlite';
+import {
+  REVIEW_CORE_TOKENS,
+  ReviewPolicyService,
+} from '@ptah-extension/review-core';
 import { REVIEW_GITHUB_TOKENS } from '@ptah-extension/review-github';
 import {
   LANE_OUTCOME_TOKENS,
@@ -83,7 +90,10 @@ import {
   startAndRegisterLaneOutcomes,
   type LaneOutcomesDisposer,
 } from '@ptah-extension/lane-outcomes';
-import { registerSkillSynthesisServices, SKILL_SYNTHESIS_TOKENS } from '@ptah-extension/skill-synthesis';
+import {
+  registerSkillSynthesisServices,
+  SKILL_SYNTHESIS_TOKENS,
+} from '@ptah-extension/skill-synthesis';
 import {
   registerTaskSpecsServices,
   TASK_SPECS_TOKENS,
@@ -106,6 +116,10 @@ import {
 import { registerElectronCodexLaneFactory } from './codex-lane-composition';
 import { registerElectronCliSetup } from './cli-setup-composition';
 import {
+  registerElectronGithubSetup,
+  GITHUB_SETUP_TOKENS,
+} from './github-setup-composition';
+import {
   SESSION_ORGANIZATION_TOKENS,
   registerSessionOrganizationServices,
   startSessionOrganization,
@@ -118,7 +132,10 @@ import {
 import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import { PLUGIN_MARKETPLACE_TOKENS } from '@ptah-extension/plugin-marketplace';
 import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
-import { AGENT_GENERATION_TOKENS, registerAgentGenerationServices } from '@ptah-extension/agent-generation';
+import {
+  AGENT_GENERATION_TOKENS,
+  registerAgentGenerationServices,
+} from '@ptah-extension/agent-generation';
 import { USER_LAYER_COMPOSITION_TOKENS } from '@ptah-extension/user-layer-composition';
 
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
@@ -176,7 +193,10 @@ import { createElectronRpcHostProfile } from '../rpc-host-profile';
 import { registerSkillServices } from '../../../../libs/backend/rpc-handlers/src/lib/di/register';
 import { bindElectronCodexChat } from './codex-runtime-composition';
 import { bindElectronProviderSessionChat } from './provider-session-composition';
-import { disposeElectronCodexBindings, hasElectronCodexBindings } from './codex-binding-registry';
+import {
+  disposeElectronCodexBindings,
+  hasElectronCodexBindings,
+} from './codex-binding-registry';
 import { disposeElectronProviderSessionBindings } from './provider-session-binding-registry';
 import { createElectronBackgroundMcpAttachmentFactory } from './background-mcp-attachment-factory';
 import { ElectronDIContainer } from './container';
@@ -191,13 +211,21 @@ it('shares the user-layer mirror token with the existing Electron binding', () =
 
 describe('Electron DI — usage reconciliation guard', () => {
   it('expects the trigger, worker client and backfill registrations', () => {
-    for (const name of ['USAGE_RECONCILIATION_TRIGGER', 'USAGE_IMPORT_WORKER_CLIENT', 'REPOSITORY_IDENTITY_BACKFILL']) {
-      expect(EXPECTED_RESOLVABLE_TOKENS.some(([entry]) => entry === name)).toBe(true);
+    for (const name of [
+      'USAGE_RECONCILIATION_TRIGGER',
+      'USAGE_IMPORT_WORKER_CLIENT',
+      'REPOSITORY_IDENTITY_BACKFILL',
+    ]) {
+      expect(EXPECTED_RESOLVABLE_TOKENS.some(([entry]) => entry === name)).toBe(
+        true,
+      );
     }
   });
 
   it('does not expect the in-process reconciliation service, which Electron never starts', () => {
-    expect(EXPECTED_RESOLVABLE_TOKENS.map(([entry]) => entry)).not.toContain('USAGE_RECONCILIATION_SERVICE');
+    expect(EXPECTED_RESOLVABLE_TOKENS.map(([entry]) => entry)).not.toContain(
+      'USAGE_RECONCILIATION_SERVICE',
+    );
   });
 });
 
@@ -243,11 +271,16 @@ describe('Electron DI — skill telemetry seam', () => {
 
 describe('Electron DI WAL checkpoint worker registration', () => {
   it('binds the worker factory before the persistence registration', () => {
-    const phase = fs.readFileSync(path.join(__dirname, 'phase-2-libraries.ts'), 'utf8');
+    const phase = fs.readFileSync(
+      path.join(__dirname, 'phase-2-libraries.ts'),
+      'utf8',
+    );
     const factory = phase.indexOf(
       'container.register(PERSISTENCE_TOKENS.WAL_CHECKPOINT_WORKER_FACTORY, {',
     );
-    const sqlite = phase.indexOf('registerPersistenceSqliteServices(container, logger);');
+    const sqlite = phase.indexOf(
+      'registerPersistenceSqliteServices(container, logger);',
+    );
     expect(factory).toBeGreaterThan(-1);
     expect(factory).toBeLessThan(sqlite);
     expect(phase).toContain('new ElectronWalCheckpointWorkerFactory(');
@@ -256,17 +289,26 @@ describe('Electron DI WAL checkpoint worker registration', () => {
       'WAL_CHECKPOINT_SCHEDULER',
       'SQLITE_EXCLUSIVE_ACCESS',
     ]) {
-      expect(EXPECTED_RESOLVABLE_TOKENS.some(([entry]) => entry === name)).toBe(true);
+      expect(EXPECTED_RESOLVABLE_TOKENS.some(([entry]) => entry === name)).toBe(
+        true,
+      );
     }
   });
 });
 
 describe('Electron DI search worker registration', () => {
   it('includes the host worker port in the resolvable census', () => {
-    const entry = EXPECTED_RESOLVABLE_TOKENS.find(([name]) => name === 'SQLITE_SEARCH_WORKER');
+    const entry = EXPECTED_RESOLVABLE_TOKENS.find(
+      ([name]) => name === 'SQLITE_SEARCH_WORKER',
+    );
     expect(entry).toBeDefined();
-    const phase = fs.readFileSync(path.join(__dirname, 'phase-2-libraries.ts'), 'utf8');
-    expect(phase).toContain('container.register(MEMORY_TOKENS.SQLITE_SEARCH_WORKER, {');
+    const phase = fs.readFileSync(
+      path.join(__dirname, 'phase-2-libraries.ts'),
+      'utf8',
+    );
+    expect(phase).toContain(
+      'container.register(MEMORY_TOKENS.SQLITE_SEARCH_WORKER, {',
+    );
     expect(phase).toContain('new ElectronSearchWorkerFactory(');
   });
 });
@@ -274,24 +316,43 @@ describe('Electron DI search worker registration', () => {
 describe('Electron DI review sync schedule registration (TASK_2026_901)', () => {
   it('lists the schedule and its hooks in the census and builds one cached schedule', () => {
     for (const name of ['REVIEW_SYNC_SCHEDULE', 'REVIEW_SYNC_HOOKS']) {
-      expect(EXPECTED_RESOLVABLE_TOKENS.some(([entry]) => entry === name)).toBe(true);
+      expect(EXPECTED_RESOLVABLE_TOKENS.some(([entry]) => entry === name)).toBe(
+        true,
+      );
     }
-    const phase = fs.readFileSync(path.join(__dirname, 'phase-2-libraries.ts'), 'utf8');
-    expect(phase).toContain('useFactory: instanceCachingFactory((provider) => new ReviewSyncScheduleService({');
-    expect(phase).toContain('container.register<ReviewSyncHooks>(REVIEW_SYNC_TOKENS.HOOKS,');
+    const phase = fs.readFileSync(
+      path.join(__dirname, 'phase-2-libraries.ts'),
+      'utf8',
+    );
+    expect(phase).toContain(
+      'useFactory: instanceCachingFactory((provider) => new ReviewSyncScheduleService({',
+    );
+    expect(phase).toContain(
+      'container.register<ReviewSyncHooks>(REVIEW_SYNC_TOKENS.HOOKS,',
+    );
   });
 });
 
-function buildMinimalContainer({ sharedHandlers = true } = {}): DependencyContainer {
+function buildMinimalContainer({
+  sharedHandlers = true,
+} = {}): DependencyContainer {
   const c = rootContainer.createChildContainer();
   for (const token of [
-    REVIEW_CORE_TOKENS.QUERY_REPOSITORY, REVIEW_CORE_TOKENS.SETTINGS_STORE,
-    REVIEW_CORE_TOKENS.ARTIFACT_READER, REVIEW_CORE_TOKENS.SECRET_PRESENCE,
-    REVIEW_CORE_TOKENS.QUEUE_SERVICE, REVIEW_CORE_TOKENS.ORCHESTRATOR,
-    REVIEW_CORE_TOKENS.GITHUB, REVIEW_CORE_TOKENS.LANE_SETTINGS_STORE, REVIEW_CORE_TOKENS.LANE_LISTING,
-    REVIEW_CORE_TOKENS.ENVIRONMENT, REVIEW_GITHUB_TOKENS.FETCH,
-    REVIEW_GITHUB_TOKENS.PUBLICATION_PORT, REVIEW_GITHUB_TOKENS.REVIEW_PORT,
-  ]) c.register(token, { useValue: {} });
+    REVIEW_CORE_TOKENS.QUERY_REPOSITORY,
+    REVIEW_CORE_TOKENS.SETTINGS_STORE,
+    REVIEW_CORE_TOKENS.ARTIFACT_READER,
+    REVIEW_CORE_TOKENS.SECRET_PRESENCE,
+    REVIEW_CORE_TOKENS.QUEUE_SERVICE,
+    REVIEW_CORE_TOKENS.ORCHESTRATOR,
+    REVIEW_CORE_TOKENS.GITHUB,
+    REVIEW_CORE_TOKENS.LANE_SETTINGS_STORE,
+    REVIEW_CORE_TOKENS.LANE_LISTING,
+    REVIEW_CORE_TOKENS.ENVIRONMENT,
+    REVIEW_GITHUB_TOKENS.FETCH,
+    REVIEW_GITHUB_TOKENS.PUBLICATION_PORT,
+    REVIEW_GITHUB_TOKENS.REVIEW_PORT,
+  ])
+    c.register(token, { useValue: {} });
   c.register(ReviewPolicyService, { useValue: new ReviewPolicyService() });
 
   c.register(PLATFORM_TOKENS.DI_CONTAINER, { useValue: c });
@@ -370,7 +431,9 @@ function buildMinimalContainer({ sharedHandlers = true } = {}): DependencyContai
   c.register(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
     useValue: {
       getWorkspaceFolders: jest.fn(() => []),
-      getConfiguration: jest.fn((_section: string, _key: string, fallback: unknown) => fallback),
+      getConfiguration: jest.fn(
+        (_section: string, _key: string, fallback: unknown) => fallback,
+      ),
       onDidChangeConfiguration: jest.fn(() => ({ dispose: jest.fn() })),
       onDidChangeWorkspaceFolders: jest.fn(() => ({ dispose: jest.fn() })),
     },
@@ -464,14 +527,19 @@ function buildMinimalContainer({ sharedHandlers = true } = {}): DependencyContai
     },
   );
 
-  const fakePricing: Pick<OpenRouterPricingService, 'getPricing' | 'ensureHydrated'> = {
+  const fakePricing: Pick<
+    OpenRouterPricingService,
+    'getPricing' | 'ensureHydrated'
+  > = {
     getPricing: jest.fn(),
     ensureHydrated: jest.fn(async () => false),
   };
   c.register(OpenRouterPricingService, { useValue: fakePricing });
   // Production registers this singleton in registerAuthProvidersServices;
   // usage analytics prices through it.
-  c.register(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_PRICING, { useValue: fakePricing });
+  c.register(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_PRICING, {
+    useValue: fakePricing,
+  });
   c.register<Pick<SessionStatsReaderService, 'scanDatedUsage'>>(
     SessionStatsReaderService,
     { useValue: { scanDatedUsage: jest.fn() } },
@@ -489,7 +557,10 @@ function buildMinimalContainer({ sharedHandlers = true } = {}): DependencyContai
 const BACKGROUND_CONSUMERS: ReadonlyArray<readonly [string, InjectionToken]> = [
   ['curator LLM', SDK_TOKENS.SDK_CURATOR_LLM_ADAPTER],
   ['skill enhancer', SKILL_SYNTHESIS_TOKENS.SKILL_ENHANCER_SERVICE],
-  ['multi-phase analysis', AGENT_GENERATION_TOKENS.MULTI_PHASE_ANALYSIS_SERVICE],
+  [
+    'multi-phase analysis',
+    AGENT_GENERATION_TOKENS.MULTI_PHASE_ANALYSIS_SERVICE,
+  ],
   ['content generation', AGENT_GENERATION_TOKENS.CONTENT_GENERATION_SERVICE],
   ['agentic analysis', AGENT_GENERATION_TOKENS.AGENTIC_ANALYSIS_SERVICE],
   ['enhanced prompts', AGENT_GENERATION_TOKENS.ENHANCED_PROMPTS_SERVICE],
@@ -501,7 +572,9 @@ const BACKGROUND_CONSUMERS: ReadonlyArray<readonly [string, InjectionToken]> = [
   ['guidance RPC', EnhancedPromptsRpcHandlers],
 ];
 
-function buildBackgroundContainer(sharedHandlers: boolean): DependencyContainer {
+function buildBackgroundContainer(
+  sharedHandlers: boolean,
+): DependencyContainer {
   const c = buildMinimalContainer({ sharedHandlers: false });
   const logger = c.resolve<Logger>(TOKENS.LOGGER);
   const pluginLoader = c.resolve(SDK_TOKENS.SDK_PLUGIN_LOADER);
@@ -517,15 +590,22 @@ function buildBackgroundContainer(sharedHandlers: boolean): DependencyContainer 
 
   // These host boundaries are unrelated to background routing. Construct the
   // consumers and their routing dependencies through the real registrations.
-  c.registerInstance(SDK_TOKENS.SDK_INTERNAL_QUERY_SERVICE, { execute: jest.fn() });
+  c.registerInstance(SDK_TOKENS.SDK_INTERNAL_QUERY_SERVICE, {
+    execute: jest.fn(),
+  });
   c.registerInstance(SDK_TOKENS.SDK_PLUGIN_LOADER, pluginLoader);
   c.registerInstance(TOKENS.CLI_DETECTION_SERVICE, { getAdapter: jest.fn() });
   c.registerInstance(TOKENS.WEBVIEW_MANAGER, { broadcastMessage: jest.fn() });
   c.registerInstance(TOKENS.EXTENSION_CONTEXT, {});
   c.registerInstance(TOKENS.FILE_SYSTEM_MANAGER, {});
   c.registerInstance(TOKENS.WORKSPACE_ANALYZER_SERVICE, {});
-  c.registerInstance(PLATFORM_TOKENS.CONTENT_DOWNLOAD, { getTemplatesPath: () => '/fixtures/templates' });
-  c.registerInstance(USER_LAYER_COMPOSITION_TOKENS.USER_LAYER_MIRROR_SERVICE, {});
+  c.registerInstance(PLATFORM_TOKENS.CONTENT_DOWNLOAD, {
+    getTemplatesPath: () => '/fixtures/templates',
+  });
+  c.registerInstance(
+    USER_LAYER_COMPOSITION_TOKENS.USER_LAYER_MIRROR_SERVICE,
+    {},
+  );
   c.registerInstance(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {});
   c.registerInstance(SKILL_SYNTHESIS_TOKENS.LANE_RUNNER_SERVICE, {});
   c.registerInstance(SKILL_SYNTHESIS_TOKENS.SKILL_TASK_GRADE_STORE, {});
@@ -550,7 +630,9 @@ describe.each([
       SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER,
       BackgroundEligibilityService,
     ]) {
-      expect(EXPECTED_RESOLVABLE_TOKENS.some(([, entry]) => entry === token)).toBe(true);
+      expect(
+        EXPECTED_RESOLVABLE_TOKENS.some(([, entry]) => entry === token),
+      ).toBe(true);
       expect(c.resolve(token as InjectionToken)).toBeDefined();
     }
   });
@@ -563,30 +645,55 @@ describe.each([
 describe('Background role admission without native runners', () => {
   it('refuses native providers and leaves SDK authentication to the SDK when facts are absent', async () => {
     const c = buildBackgroundContainer(false);
-    const registry = c.resolve<IBackgroundNativeRunnerRegistry>(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY);
+    const registry = c.resolve<IBackgroundNativeRunnerRegistry>(
+      SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
+    );
     const eligibility = c.resolve(BackgroundEligibilityService);
     expect(c.isRegistered(BackgroundEligibilityFactsBinding, true)).toBe(false);
     expect(registry.get('codex-app-server')).toBeUndefined();
     expect(registry.get('provider-session')).toBeUndefined();
-    for (const providerId of ['openai-codex', 'kimi-cli', 'antigravity-cli', 'copilot-cli']) {
-      for (const role of ['setup-tools', 'setup-tools-off', 'memory-curator', 'enhancement'] as const) {
-        await expect(eligibility.decideCell(role, providerId)).resolves.toMatchObject({
+    for (const providerId of [
+      'openai-codex',
+      'kimi-cli',
+      'antigravity-cli',
+      'copilot-cli',
+    ]) {
+      for (const role of [
+        'setup-tools',
+        'setup-tools-off',
+        'memory-curator',
+        'enhancement',
+      ] as const) {
+        await expect(
+          eligibility.decideCell(role, providerId),
+        ).resolves.toMatchObject({
           dispatchable: false,
           cause: 'unsupported-on-host',
         });
       }
     }
-    await expect(eligibility.decideCell('memory-curator', 'claude-cli')).resolves.toMatchObject({
+    await expect(
+      eligibility.decideCell('memory-curator', 'claude-cli'),
+    ).resolves.toMatchObject({
       dispatchable: true,
       disclosures: expect.arrayContaining(['checked-on-open']),
     });
 
-    c.registerInstance(BackgroundEligibilityFactsBinding, new BackgroundEligibilityFactsBinding({
-      readProviderFacts: async () => new Map([
-        ['claude-cli', { connection: 'connected', authenticated: true, stale: false }],
-      ]),
-    }));
-    await expect(eligibility.decideCell('memory-curator', 'claude-cli')).resolves.toMatchObject({
+    c.registerInstance(
+      BackgroundEligibilityFactsBinding,
+      new BackgroundEligibilityFactsBinding({
+        readProviderFacts: async () =>
+          new Map([
+            [
+              'claude-cli',
+              { connection: 'connected', authenticated: true, stale: false },
+            ],
+          ]),
+      }),
+    );
+    await expect(
+      eligibility.decideCell('memory-curator', 'claude-cli'),
+    ).resolves.toMatchObject({
       dispatchable: true,
       disclosures: [],
     });
@@ -595,19 +702,30 @@ describe('Background role admission without native runners', () => {
 
 it('registers both native runners in the router registry and removes them through the tracked bindings', async () => {
   const c = buildBackgroundContainer(true);
-  const registry = c.resolve<IBackgroundNativeRunnerRegistry>(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY);
-  const router = c.resolve<BackgroundModelRouter>(SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER);
+  const registry = c.resolve<IBackgroundNativeRunnerRegistry>(
+    SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
+  );
+  const router = c.resolve<BackgroundModelRouter>(
+    SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER,
+  );
   expect(router).toBeInstanceOf(BackgroundModelRouter);
   expect(router['registry']).toBe(registry);
-  expect(c.resolve(BackgroundEligibilityFactsBinding)).toBeInstanceOf(BackgroundEligibilityFactsBinding);
+  expect(c.resolve(BackgroundEligibilityFactsBinding)).toBeInstanceOf(
+    BackgroundEligibilityFactsBinding,
+  );
 
   const spawn = jest.fn();
   c.registerInstance(SDK_TOKENS.SDK_PROCESS_SPAWNER, { spawn });
   c.registerInstance(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { get: jest.fn() });
-  c.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER, {});
+  c.registerInstance(
+    AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER,
+    {},
+  );
   c.registerInstance(PLATFORM_TOKENS.PLATFORM_INFO, {});
   c.registerInstance(TOKENS.WEBVIEW_MANAGER, { broadcastMessage: jest.fn() });
-  c.registerInstance(SDK_TOKENS.HOST_ATTENTION_COORDINATOR, { resolve: jest.fn() });
+  c.registerInstance(SDK_TOKENS.HOST_ATTENTION_COORDINATOR, {
+    resolve: jest.fn(),
+  });
 
   const lookup = {
     lookup: jest.fn(),
@@ -621,45 +739,90 @@ it('registers both native runners in the router registry and removes them throug
     settingsStore: { readGlobal: jest.fn(), writeGlobal: jest.fn() } as never,
   };
   try {
-    const codex = await bindElectronCodexChat(c, {
-      ...common,
-      isPackaged: false,
-      env: {},
-      platform: { platform: process.platform, arch: process.arch },
-      bundledRoot: '/app',
-      selectionSnapshot: {
-        selectForOpen: jest.fn(),
-        current: jest.fn(),
-        markUnsupported: jest.fn(),
-        activateFallback: jest.fn(),
+    const codex = await bindElectronCodexChat(
+      c,
+      {
+        ...common,
+        isPackaged: false,
+        env: {},
+        platform: { platform: process.platform, arch: process.arch },
+        bundledRoot: '/app',
+        selectionSnapshot: {
+          selectForOpen: jest.fn(),
+          current: jest.fn(),
+          markUnsupported: jest.fn(),
+          activateFallback: jest.fn(),
+        },
       },
-    }, lookup);
-    const sessions = bindElectronProviderSessionChat(c, { lookup }, {
-      ...common,
-      pidLedger: { record: jest.fn(), remove: jest.fn() },
-    });
+      lookup,
+    );
+    const sessions = bindElectronProviderSessionChat(
+      c,
+      { lookup },
+      {
+        ...common,
+        pidLedger: { record: jest.fn(), remove: jest.fn() },
+      },
+    );
     expect(registry.get('codex-app-server')).toBeUndefined();
     expect(registry.get('provider-session')).toBeUndefined();
     codex.register();
     sessions.register();
     expect(hasElectronCodexBindings()).toBe(true);
-    expect(registry.get('codex-app-server')).toMatchObject({ kind: 'codex-app-server' });
-    expect(registry.get('provider-session')).toMatchObject({ kind: 'provider-session' });
+    expect(registry.get('codex-app-server')).toMatchObject({
+      kind: 'codex-app-server',
+    });
+    expect(registry.get('provider-session')).toMatchObject({
+      kind: 'provider-session',
+    });
+    // A level change of either native runtime reaches the shared policy registry.
+    const notifyLevelChange = jest
+      .spyOn(
+        c.resolve<UnattendedSessionPolicyRegistry>(
+          SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+        ),
+        'notifyLevelChange',
+      )
+      .mockImplementation(() => undefined);
+    for (const token of [
+      SDK_TOKENS.CODEX_CHAT_ADAPTER_PORTS,
+      SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS,
+    ]) {
+      c.resolve<Pick<UnattendedSessionPolicyRegistry, 'notifyLevelChange'>>(
+        token,
+      ).notifyLevelChange('session-1', 'plan', 'rollback');
+      expect(notifyLevelChange).toHaveBeenLastCalledWith(
+        'session-1',
+        'plan',
+        'rollback',
+      );
+    }
+    expect(notifyLevelChange).toHaveBeenCalledTimes(2);
+    notifyLevelChange.mockRestore();
 
     const shutdownAll = registry.shutdownAll.bind(registry);
     const lifecycle: string[] = [];
     const unregister = registry.unregister.bind(registry);
-    const remove = jest.spyOn(registry, 'unregister').mockImplementation(kind => {
-      lifecycle.push(kind);
-      unregister(kind);
-    });
-    const shutdown = jest.spyOn(registry, 'shutdownAll').mockImplementation(async (budgetMs) => {
-      await shutdownAll(budgetMs);
-      lifecycle.push('background shutdown complete');
-    });
-    const isRegistered = jest.spyOn(ElectronDIContainer, 'isRegistered')
-      .mockImplementation(token => token === SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY);
-    const resolve = jest.spyOn(ElectronDIContainer, 'resolve').mockReturnValue(registry);
+    const remove = jest
+      .spyOn(registry, 'unregister')
+      .mockImplementation((kind) => {
+        lifecycle.push(kind);
+        unregister(kind);
+      });
+    const shutdown = jest
+      .spyOn(registry, 'shutdownAll')
+      .mockImplementation(async (budgetMs) => {
+        await shutdownAll(budgetMs);
+        lifecycle.push('background shutdown complete');
+      });
+    const isRegistered = jest
+      .spyOn(ElectronDIContainer, 'isRegistered')
+      .mockImplementation(
+        (token) => token === SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
+      );
+    const resolve = jest
+      .spyOn(ElectronDIContainer, 'resolve')
+      .mockReturnValue(registry);
     try {
       await disposeBootRefs({
         refs: createEmptyBootRefs(),
@@ -670,7 +833,11 @@ it('registers both native runners in the router registry and removes them throug
         codexSignIn: { isActive: () => false, stop: jest.fn() } as never,
       });
       expect(shutdown).toHaveBeenCalledWith(2000);
-      expect(lifecycle).toEqual(['background shutdown complete', 'codex-app-server', 'provider-session']);
+      expect(lifecycle).toEqual([
+        'background shutdown complete',
+        'codex-app-server',
+        'provider-session',
+      ]);
       expect(registry.get('codex-app-server')).toBeUndefined();
       expect(registry.get('provider-session')).toBeUndefined();
     } finally {
@@ -680,7 +847,10 @@ it('registers both native runners in the router registry and removes them throug
       resolve.mockRestore();
     }
   } finally {
-    await Promise.all([disposeElectronCodexBindings(), disposeElectronProviderSessionBindings()]);
+    await Promise.all([
+      disposeElectronCodexBindings(),
+      disposeElectronProviderSessionBindings(),
+    ]);
   }
   expect(registry.get('codex-app-server')).toBeUndefined();
   expect(registry.get('provider-session')).toBeUndefined();
@@ -693,19 +863,38 @@ it('builds a job-scoped MCP attachment from the Electron host ports', async () =
   const issue = jest.fn(() => 'fixture-bearer');
   const revokeSubject = jest.fn();
   c.registerInstance(PLATFORM_TOKENS.MCP_SERVER_STATUS, { getPort });
-  c.registerInstance(PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS, { issue, revokeSubject });
+  c.registerInstance(PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS, {
+    issue,
+    revokeSubject,
+  });
   const factory = createElectronBackgroundMcpAttachmentFactory(c);
-  const request = { jobId: 'smoke-job', workspaceRoot: '/workspace/smoke', signal: new AbortController().signal };
+  const request = {
+    jobId: 'smoke-job',
+    workspaceRoot: '/workspace/smoke',
+    signal: new AbortController().signal,
+  };
   const attachment = await factory.acquire(request);
-  if (!attachment) throw new Error('Expected a scoped background MCP attachment');
+  if (!attachment)
+    throw new Error('Expected a scoped background MCP attachment');
   const url = new URL(attachment.url);
   expect(url.origin).toBe('http://localhost:51820');
   expect(url.pathname.split('/').map(decodeURIComponent)).toEqual([
-    '', 'agent', request.jobId, 'workspace', request.workspaceRoot,
+    '',
+    'agent',
+    request.jobId,
+    'workspace',
+    request.workspaceRoot,
   ]);
-  expect(issue).toHaveBeenCalledWith({
-    kind: 'agent', agentId: request.jobId, workspaceRoot: request.workspaceRoot, capability: 'privileged',
-  }, request.jobId, expect.any(Number));
+  expect(issue).toHaveBeenCalledWith(
+    {
+      kind: 'agent',
+      agentId: request.jobId,
+      workspaceRoot: request.workspaceRoot,
+      capability: 'privileged',
+    },
+    request.jobId,
+    expect.any(Number),
+  );
   expect(JSON.stringify(attachment)).not.toContain('fixture-bearer');
   await attachment.release();
   await attachment.release();
@@ -728,7 +917,9 @@ describe('Electron DI — shared RPC handler resolution', () => {
       getStatus: jest.fn(),
     });
     if (!c.isRegistered(TOKENS.CLI_DETECTION_SERVICE)) {
-      c.registerInstance(TOKENS.CLI_DETECTION_SERVICE, { detectAll: jest.fn().mockResolvedValue([]) });
+      c.registerInstance(TOKENS.CLI_DETECTION_SERVICE, {
+        detectAll: jest.fn().mockResolvedValue([]),
+      });
     }
   });
 
@@ -763,10 +954,14 @@ describe('Electron DI — shared RPC handler resolution', () => {
 
   it('registers exactly the Git window RPC family from a resolved handler', () => {
     const handlers = c.resolve(GitWindowRpcHandlers);
-    const rpcHandler = c.resolve<{ registerMethod: jest.Mock }>(TOKENS.RPC_HANDLER);
+    const rpcHandler = c.resolve<{ registerMethod: jest.Mock }>(
+      TOKENS.RPC_HANDLER,
+    );
     rpcHandler.registerMethod.mockClear();
     handlers.register();
-    const registered = rpcHandler.registerMethod.mock.calls.map(([method]) => method as string);
+    const registered = rpcHandler.registerMethod.mock.calls.map(
+      ([method]) => method as string,
+    );
     expect(registered.sort()).toEqual([...GitWindowRpcHandlers.METHODS].sort());
   });
 });
@@ -892,8 +1087,9 @@ describe('Electron DI — named Claude account persistence (TASK_2026_719 B17)',
     c.register(AUTH_PROVIDERS_TOKENS.PLAN_CREDENTIAL_SOURCE, { useValue: {} });
     c.register(SDK_TOKENS.SDK_SESSION_QUOTA_PROBE, { useValue: {} });
     c.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_ACCOUNT_USAGE, { useValue: {} });
-    expect(c.resolve<PlanUsageService>(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE))
-      .toBeInstanceOf(PlanUsageService);
+    expect(
+      c.resolve<PlanUsageService>(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE),
+    ).toBeInstanceOf(PlanUsageService);
   });
 
   it('binds the three tokens to one adapter and the query runner holds it', () => {
@@ -1099,7 +1295,9 @@ describe('Electron DI — decision model config (TL-59)', () => {
     );
     expect(phase2.match(/registerLaneRoutingServices\(/g)).toHaveLength(1);
     expect(phase2).toContain('registerLaneRoutingServices(container, logger);');
-    expect(phase2.indexOf('LANE_ROUTING_TOKENS.PHASE_DEFINITION_READER')).toBeLessThan(
+    expect(
+      phase2.indexOf('LANE_ROUTING_TOKENS.PHASE_DEFINITION_READER'),
+    ).toBeLessThan(
       phase2.indexOf('registerLaneRoutingServices(container, logger);'),
     );
     expect(phase2).toContain('SKILL_FILE_WRITER_TOKEN');
@@ -1180,8 +1378,12 @@ describe('Electron DI — lane outcomes', () => {
     expect(source).toMatch(
       /container\.register\(CLI_AGENT_RUNTIME_TOKENS\.MCP_ATTACHMENT_PROBE,\s*\{\s*useValue: mcpAttachmentObserver,\s*\}\);/,
     );
-    expect(source).toMatch(/container\.register<IAgentSpawnTrustedRoots>\(CLI_AGENT_RUNTIME_TOKENS\.AGENT_SPAWN_TRUSTED_ROOTS/);
-    expect(source).toContain("resolve(app.getPath('userData'), 'review', 'attempts')");
+    expect(source).toMatch(
+      /container\.register<IAgentSpawnTrustedRoots>\(CLI_AGENT_RUNTIME_TOKENS\.AGENT_SPAWN_TRUSTED_ROOTS/,
+    );
+    expect(source).toContain(
+      "resolve(app.getPath('userData'), 'review', 'attempts')",
+    );
     const reader = source.indexOf('useToken: LANE_OUTCOME_TOKENS.READER');
     const classifier = source.indexOf(
       'useToken: LANE_ROUTING_TOKENS.FAILURE_CLASSIFIER',
@@ -1467,9 +1669,13 @@ describe('Electron DI — offline parent delivery activation', () => {
     const { c, logger } = buildPhase4Container();
     c.register(TOKENS.LOGGER, { useValue: logger });
     registerPhase4Handlers(c, logger);
-    const entry = EXPECTED_RESOLVABLE_TOKENS.find(([name]) => name === 'PARENT_ACTIVATION_HOST');
+    const entry = EXPECTED_RESOLVABLE_TOKENS.find(
+      ([name]) => name === 'PARENT_ACTIVATION_HOST',
+    );
     expect(entry?.[1]).toBe(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST);
-    expect(c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST)).toBe(true);
+    expect(
+      c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST),
+    ).toBe(true);
   });
 });
 
@@ -1669,9 +1875,9 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
     expect(at('startTaskSpecsIndex(container, logger);')).toBeLessThan(
       register,
     );
-    expect(at('registerTaskEndHookComposition(container, logger);')).toBeLessThan(
-      at('startTaskSpecsIndex(container, logger);'),
-    );
+    expect(
+      at('registerTaskEndHookComposition(container, logger);'),
+    ).toBeLessThan(at('startTaskSpecsIndex(container, logger);'));
     expect(register).toBeLessThan(at('startSessionOrganization(container);'));
     // Phase 2 itself never resolves a producer early.
     expect(phase2).not.toMatch(
@@ -1724,16 +1930,21 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
     let detection: { getAdapter(cli: 'codex'): unknown } | undefined;
     if (withCliAgentRuntime) {
       registerElectronCodexLaneFactory(c, logger, {
-        isPackaged, resourcesPath: process.cwd(), appPath: process.cwd(),
-        env: process.env, platform: hostPlatform,
+        isPackaged,
+        resourcesPath: process.cwd(),
+        appPath: process.cwd(),
+        env: process.env,
+        platform: hostPlatform,
       });
       registerCliAgentRuntimeServices(c, logger);
       if (realPermissionOwner) registerElectronSdkLaneOwnerLookup(c);
-    if (realPermissionOwner) registerElectronSdkSessionLivenessLookup(c);
+      if (realPermissionOwner) registerElectronSdkSessionLivenessLookup(c);
       if (realPermissionOwner) {
         c.register(TOKENS.SUBAGENT_REGISTRY_SERVICE, { useValue: {} });
         c.register(TOKENS.WEBVIEW_MANAGER, { useValue: {} });
-        c.register(CLI_AGENT_RUNTIME_TOKENS.LANE_OWNER_RESOLVER, { useValue: {} });
+        c.register(CLI_AGENT_RUNTIME_TOKENS.LANE_OWNER_RESOLVER, {
+          useValue: {},
+        });
         c.register(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER, { useValue: {} });
         c.register<object>(LaneCompletionNotifier, {
           useValue: { replayOutbox: jest.fn(async () => undefined) },
@@ -1749,15 +1960,18 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
         MEMORY_CONTRACT_TOKENS.TRANSCRIPT_READER,
       ] as InjectionToken[]) {
         // A captured detector is the real one, resolved below.
-        if (captureDetection && token === TOKENS.CLI_DETECTION_SERVICE) continue;
-        if (realPermissionOwner && token === TOKENS.AGENT_PROCESS_MANAGER) continue;
+        if (captureDetection && token === TOKENS.CLI_DETECTION_SERVICE)
+          continue;
+        if (realPermissionOwner && token === TOKENS.AGENT_PROCESS_MANAGER)
+          continue;
         if (realPermissionOwner && token === LaneCompletionNotifier) continue;
         c.register(token, { useValue: {} });
       }
       // The constructor subscribes to prompt lifecycle events.
-      if (!realPermissionOwner) c.register(SDK_TOKENS.SDK_PERMISSION_HANDLER, {
-        useValue: { onPromptLifecycle: () => () => undefined },
-      });
+      if (!realPermissionOwner)
+        c.register(SDK_TOKENS.SDK_PERMISSION_HANDLER, {
+          useValue: { onPromptLifecycle: () => () => undefined },
+        });
       // `AgentSpawnEnvironment` (not exported) is built for real; these two of
       // its dependencies are bound by other phase-2 libraries in production.
       for (const token of [
@@ -1849,54 +2063,92 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
   it('composes the Electron route and policy ports for MCP lane dispatch', async () => {
     const { c, logger } = composePhase2(false);
     composePhase3(c, logger);
-    const workspace = c.resolve<{ getConfiguration: jest.Mock }>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
+    const workspace = c.resolve<{ getConfiguration: jest.Mock }>(
+      PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+    );
     workspace.getConfiguration.mockImplementation((section, key, fallback) =>
-      section === 'ptah' && key === 'agentOrchestration.spawnRoutingPolicy' ? 'enforce' : fallback,
+      section === 'ptah' && key === 'agentOrchestration.spawnRoutingPolicy'
+        ? 'enforce'
+        : fallback,
     );
     const facts = {
-      routeId: 'electron', phaseId: 'implement', laneId: 'claude', model: 'default',
-      effort: 'medium', source: 'ranking', decisionModel: null, proposalConfidence: null,
+      routeId: 'electron',
+      phaseId: 'implement',
+      laneId: 'claude',
+      model: 'default',
+      effort: 'medium',
+      source: 'ranking',
+      decisionModel: null,
+      proposalConfidence: null,
     };
-    const rankForSpawn = jest.fn().mockResolvedValue({ kind: 'unavailable', reason: 'no eligible lane' });
+    const rankForSpawn = jest
+      .fn()
+      .mockResolvedValue({ kind: 'unavailable', reason: 'no eligible lane' });
     const decide = jest.fn().mockResolvedValue({
-      stage: 'gate-0.1', routeId: 'electron-gate', phases: [], unavailable: [], lanes: [],
-      learn: 'none', expiresAt: '', refreshIf: [],
+      stage: 'gate-0.1',
+      routeId: 'electron-gate',
+      phases: [],
+      unavailable: [],
+      lanes: [],
+      learn: 'none',
+      expiresAt: '',
+      refreshIf: [],
     });
     c.registerInstance(LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE, {
-      decide, rankForSpawn, spawnFacts: () => facts, spawnContext: () => null,
+      decide,
+      rankForSpawn,
+      spawnFacts: () => facts,
+      spawnContext: () => null,
     });
     const api = c.resolve<PtahAPIBuilder>(TOKENS.PTAH_API_BUILDER).build();
     expect(api.route.readSpawnRoutingPolicy?.()).toBe('enforce');
     // Electron-wired readSpawnRoutingPolicy enforces gate pins at RouteNamespace.decide
     // and direct pins at Code Mode api.agent.spawn.
-    await expect(api.route.decide({
-      stage: 'gate-0.1',
-      request: 'pin without reason',
-      taskType: 'FEATURE',
-      depth: 'Minimal',
-      phases: [{ id: 'build', kind: 'implement' }],
-      pins: [{ phaseId: 'build', executor: 'codex' }],
-    })).rejects.toThrow(/requires a pinReason under enforce/);
+    await expect(
+      api.route.decide({
+        stage: 'gate-0.1',
+        request: 'pin without reason',
+        taskType: 'FEATURE',
+        depth: 'Minimal',
+        phases: [{ id: 'build', kind: 'implement' }],
+        pins: [{ phaseId: 'build', executor: 'codex' }],
+      }),
+    ).rejects.toThrow(/requires a pinReason under enforce/);
     expect(decide).not.toHaveBeenCalled();
-    await expect(api.agent.spawn({ task: 'code mode pin', cli: 'codex' })).rejects.toThrow(/pinReason/);
+    await expect(
+      api.agent.spawn({ task: 'code mode pin', cli: 'codex' }),
+    ).rejects.toThrow(/pinReason/);
     const startedAt = '2026-12-02T00:00:00Z';
-    const agentId = 'child' as Awaited<ReturnType<typeof api.agent.spawn>>['agentId'];
+    const agentId = 'child' as Awaited<
+      ReturnType<typeof api.agent.spawn>
+    >['agentId'];
     const spawn = jest.spyOn(api.agent, 'executeSpawn').mockResolvedValue({
-      agentId, cli: 'codex', status: 'running', startedAt,
+      agentId,
+      cli: 'codex',
+      status: 'running',
+      startedAt,
     });
     jest.spyOn(api.agent, 'beginSpawn').mockReturnValue({ agentId, startedAt });
     jest.spyOn(api.agent, 'list').mockResolvedValue([]);
     api.agent.spawnLimitModel = (request) => request.model;
     const dispatcher = new AgentToolDispatcher(api, logger, 'electron-session');
     const request = { jsonrpc: '2.0', id: 1, method: 'tools/call' } as const;
-    await dispatcher.dispatch('agent_spawn', request, { task: 'named', cli: 'codex', pinReason: 'lane required' });
     await dispatcher.dispatch('agent_spawn', request, {
-      task: 'override', cli: 'codex', pinReason: 'override lane required',
+      task: 'named',
+      cli: 'codex',
+      pinReason: 'lane required',
+    });
+    await dispatcher.dispatch('agent_spawn', request, {
+      task: 'override',
+      cli: 'codex',
+      pinReason: 'override lane required',
       route: { routeId: facts.routeId, phaseId: facts.phaseId },
     });
     expect(spawn).toHaveBeenCalledTimes(2);
     expect(spawn.mock.calls[1]?.[1]).toMatchObject({
-      parentSessionId: 'electron-session', cli: 'codex', routingSource: 'pin',
+      parentSessionId: 'electron-session',
+      cli: 'codex',
+      routingSource: 'pin',
       route: { routeId: facts.routeId, phaseId: facts.phaseId },
     });
   });
@@ -1957,29 +2209,62 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
   });
 
   it('binds the production SDK lane owner port to the resolved process manager', () => {
-    const { c } = composePhase2(true, false, false, { platform: 'linux', arch: 'x64' }, true);
-    const owner = c.resolve<SdkCliAgentOwnerLookup>(SDK_TOKENS.SDK_CLI_AGENT_OWNER_LOOKUP);
-    const handler = c.resolve<SdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER);
+    const { c } = composePhase2(
+      true,
+      false,
+      false,
+      { platform: 'linux', arch: 'x64' },
+      true,
+    );
+    const owner = c.resolve<SdkCliAgentOwnerLookup>(
+      SDK_TOKENS.SDK_CLI_AGENT_OWNER_LOOKUP,
+    );
+    const handler = c.resolve<SdkPermissionHandler>(
+      SDK_TOKENS.SDK_PERMISSION_HANDLER,
+    );
     expect(Reflect.get(handler, 'agentOwnerLookup')).toBe(owner);
     expect(owner.findAgentInfo('lane-1')).toBeUndefined();
 
-    const manager = c.resolve<AgentProcessManager>(TOKENS.AGENT_PROCESS_MANAGER);
+    const manager = c.resolve<AgentProcessManager>(
+      TOKENS.AGENT_PROCESS_MANAGER,
+    );
     const parentSessionId = '11111111-2222-4333-8444-555555555555';
-    manager.restoreAgents([{
-      cliSessionId: 'cli-session-1',
-      cli: 'codex',
-      agentId: 'lane-1' as Parameters<AgentProcessManager['restoreAgents']>[0][number]['agentId'],
-      task: 'Review changes',
-      startedAt: '2026-11-07T10:00:00.000Z',
+    manager.restoreAgents(
+      [
+        {
+          cliSessionId: 'cli-session-1',
+          cli: 'codex',
+          agentId: 'lane-1' as Parameters<
+            AgentProcessManager['restoreAgents']
+          >[0][number]['agentId'],
+          task: 'Review changes',
+          startedAt: '2026-11-07T10:00:00.000Z',
+          status: 'stopped',
+        },
+      ],
+      '/workspace/root',
+      parentSessionId,
+    );
+    expect(owner.findAgentInfo('lane-1')).toMatchObject({
+      parentSessionId,
       status: 'stopped',
-    }], '/workspace/root', parentSessionId);
-    expect(owner.findAgentInfo('lane-1')).toMatchObject({ parentSessionId, status: 'stopped' });
+    });
   });
 
   it('binds the production SDK session-liveness port, fail-closed for an unknown session', () => {
-    const { c } = composePhase2(true, false, false, { platform: 'linux', arch: 'x64' }, true);
-    const liveness = c.resolve<SdkSessionLivenessLookup>(SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP);
-    expect(liveness.isSessionLive('11111111-2222-4333-8444-555555555555')).toBe(false);
+    const { c } = composePhase2(
+      true,
+      false,
+      false,
+      { platform: 'linux', arch: 'x64' },
+      true,
+    );
+    const liveness = c.resolve<SdkSessionLivenessLookup>(
+      SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP,
+    );
+    expect(liveness.isSessionLive('11111111-2222-4333-8444-555555555555')).toBe(
+      false,
+    );
   });
 
   it('registers the lane message services once in phase 2', () => {
@@ -1993,21 +2278,31 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
 
   it('resolves native Codex through phase 2 when unpackaged', () => {
     const { detection } = composePhase2(true, true);
-    expect(detection?.getAdapter('codex')).toBeInstanceOf(CodexAppServerLaneAdapter);
+    expect(detection?.getAdapter('codex')).toBeInstanceOf(
+      CodexAppServerLaneAdapter,
+    );
   });
 
   it('binds native Codex when packaged on linux/x64', () => {
     const { c, detection } = composePhase2(true, true, true);
-    expect(c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY)).toBe(true);
+    expect(c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY)).toBe(
+      true,
+    );
     const codex = detection?.getAdapter('codex');
     expect(codex).toBeInstanceOf(CodexAppServerLaneAdapter);
   });
 
   it('binds native Codex through phase 2 when packaged on win32/x64', () => {
-    const { c, detection } = composePhase2(true, true, true,
-      { platform: 'win32', arch: 'x64' });
-    expect(c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY)).toBe(true);
-    expect(detection?.getAdapter('codex')).toBeInstanceOf(CodexAppServerLaneAdapter);
+    const { c, detection } = composePhase2(true, true, true, {
+      platform: 'win32',
+      arch: 'x64',
+    });
+    expect(c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY)).toBe(
+      true,
+    );
+    expect(detection?.getAdapter('codex')).toBeInstanceOf(
+      CodexAppServerLaneAdapter,
+    );
   });
 
   it('the bound recorder reaches the child-session spawner (R-TL8)', () => {
@@ -2062,17 +2357,19 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
     const { c, logger } = composePhase2(true);
     registerElectronCliSetup(c, logger);
     if (!c.isRegistered(TOKENS.WEBVIEW_MANAGER, true)) {
-      c.register(TOKENS.WEBVIEW_MANAGER, { useValue: { broadcastMessage: jest.fn() } });
+      c.register(TOKENS.WEBVIEW_MANAGER, {
+        useValue: { broadcastMessage: jest.fn() },
+      });
     }
 
     const handlers = c.resolve(CliSetupRpcHandlers);
     expect(handlers).toBeInstanceOf(CliSetupRpcHandlers);
-    expect(
-      (handlers as unknown as { runner: unknown }).runner,
-    ).toBe(c.resolve(CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER));
-    expect(
-      (handlers as unknown as { launcher: unknown }).launcher,
-    ).toBe(c.resolve(CLI_AGENT_RUNTIME_TOKENS.CLI_SIGN_IN_LAUNCHER));
+    expect((handlers as unknown as { runner: unknown }).runner).toBe(
+      c.resolve(CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER),
+    );
+    expect((handlers as unknown as { launcher: unknown }).launcher).toBe(
+      c.resolve(CLI_AGENT_RUNTIME_TOKENS.CLI_SIGN_IN_LAUNCHER),
+    );
 
     const rpcHandler = c.resolve<{ registerMethod: jest.Mock }>(
       TOKENS.RPC_HANDLER,
@@ -2088,7 +2385,10 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
       'agent:getCliInstallState',
       'agent:openCliSignIn',
     ]);
-    const phase2 = fs.readFileSync(path.join(__dirname, 'phase-2-libraries.ts'), 'utf8');
+    const phase2 = fs.readFileSync(
+      path.join(__dirname, 'phase-2-libraries.ts'),
+      'utf8',
+    );
     expect(phase2.match(/registerElectronCliSetup\(/g)).toHaveLength(1);
   });
 
@@ -2129,17 +2429,29 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
     const { c, logger } = composePhase2(false);
     registerTaskSpecsServices(c, logger);
     registerLaneRoutingServices(c, logger);
-    c.registerInstance(LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE, { decideHostGate: jest.fn() });
+    c.registerInstance(LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE, {
+      decideHostGate: jest.fn(),
+    });
     composePhase3(c, logger);
     registerHostRouting(c);
 
-    const transitions = c.resolve<TaskStatusTransitionRegistry>(TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY);
+    const transitions = c.resolve<TaskStatusTransitionRegistry>(
+      TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY,
+    );
     const subscribe = jest.spyOn(transitions, 'register');
-    const builder = c.resolve<{ taskTransitions: unknown }>(TOKENS.PTAH_API_BUILDER);
-    const coordinator = c.resolve<{ dispose(): void }>(CHAT_TOKENS.HOST_ROUTING_COORDINATOR);
+    const builder = c.resolve<{ taskTransitions: unknown }>(
+      TOKENS.PTAH_API_BUILDER,
+    );
+    const coordinator = c.resolve<{ dispose(): void }>(
+      CHAT_TOKENS.HOST_ROUTING_COORDINATOR,
+    );
     expect(builder.taskTransitions).toBe(transitions);
     expect(subscribe).toHaveBeenCalledTimes(1);
-    expect(c.resolve<{ size: number }>(SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY).size).toBe(1);
+    expect(
+      c.resolve<{ size: number }>(
+        SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY,
+      ).size,
+    ).toBe(1);
     coordinator.dispose();
   });
 });
@@ -2231,5 +2543,35 @@ describe('Electron DI — cron model cap (TASK_2026_2430)', () => {
         capped: false,
       },
     );
+  });
+});
+
+describe('Electron GitHub DI smoke', () => {
+  it('resolves singleton setup without publishing renderer methods', async () => {
+    const c = rootContainer.createChildContainer();
+    const spawnProcess = jest.fn();
+    c.register(SDK_TOKENS.SDK_PROCESS_SPAWNER, { useValue: { spawnProcess } });
+    registerElectronGithubSetup(c, { warn: jest.fn() } as unknown as Logger, {
+      cwd: process.cwd(),
+      mainWindow: {
+        mainWindowId: () => null,
+        captureDelivery: () => () => undefined,
+        onReload: () => () => undefined,
+        onDestroyed: () => () => undefined,
+      },
+    });
+    const service = c.resolve<{ terminateAll(): Promise<string> }>(
+      GITHUB_SETUP_TOKENS.GITHUB_SETUP_SERVICE,
+    );
+    expect(service).toBe(c.resolve(GITHUB_SETUP_TOKENS.GITHUB_SETUP_SERVICE));
+    for (const token of [
+      GITHUB_SETUP_TOKENS.GITHUB_SETUP_SERVICE,
+      GITHUB_SETUP_TOKENS.GH_RESOLVER,
+    ])
+      expect(
+        EXPECTED_RESOLVABLE_TOKENS.some(([, value]) => value === token),
+      ).toBe(true);
+    expect(spawnProcess).not.toHaveBeenCalled();
+    await service.terminateAll();
   });
 });

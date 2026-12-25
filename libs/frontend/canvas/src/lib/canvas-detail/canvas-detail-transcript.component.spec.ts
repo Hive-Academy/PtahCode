@@ -457,13 +457,18 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
             startBlockReason: jest
               .fn()
               .mockReturnValue(
-                '9 sessions are running. Wait for one to finish to start another.',
+                '15 sessions are running. Wait for one to finish to start another.',
               ),
           },
         },
         {
           provide: TabManagerService,
-          useValue: { visibleTabIds, registerVisibleTab, unregisterVisibleTab },
+          useValue: {
+            visibleTabIds,
+            registerVisibleTab,
+            unregisterVisibleTab,
+            findTabByIdAcrossWorkspaces: () => null,
+          },
         },
       ],
     });
@@ -480,7 +485,7 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
     const guard =
       fixture.componentInstance.childInjector.get(SESSION_START_GUARD);
     expect(guard()).toBe(
-      '9 sessions are running. Wait for one to finish to start another.',
+      '15 sessions are running. Wait for one to finish to start another.',
     );
 
     fixture.destroy();
@@ -513,7 +518,12 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
         },
         {
           provide: TabManagerService,
-          useValue: { visibleTabIds, registerVisibleTab, unregisterVisibleTab },
+          useValue: {
+            visibleTabIds,
+            registerVisibleTab,
+            unregisterVisibleTab,
+            findTabByIdAcrossWorkspaces: () => null,
+          },
         },
       ],
     });
@@ -547,7 +557,12 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
         { provide: CanvasStore, useValue: { startBlockReason: jest.fn() } },
         {
           provide: TabManagerService,
-          useValue: { visibleTabIds, registerVisibleTab, unregisterVisibleTab },
+          useValue: {
+            visibleTabIds,
+            registerVisibleTab,
+            unregisterVisibleTab,
+            findTabByIdAcrossWorkspaces: () => null,
+          },
         },
       ],
     });
@@ -598,7 +613,12 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
         { provide: CanvasStore, useValue: { startBlockReason: jest.fn() } },
         {
           provide: TabManagerService,
-          useValue: { visibleTabIds, registerVisibleTab, unregisterVisibleTab },
+          useValue: {
+            visibleTabIds,
+            registerVisibleTab,
+            unregisterVisibleTab,
+            findTabByIdAcrossWorkspaces: () => null,
+          },
         },
       ],
     });
@@ -641,7 +661,12 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
         { provide: CanvasStore, useValue: { startBlockReason: jest.fn() } },
         {
           provide: TabManagerService,
-          useValue: { visibleTabIds, registerVisibleTab, unregisterVisibleTab },
+          useValue: {
+            visibleTabIds,
+            registerVisibleTab,
+            unregisterVisibleTab,
+            findTabByIdAcrossWorkspaces: () => null,
+          },
         },
       ],
     });
@@ -708,6 +733,7 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
             unregisterVisibleTab: jest.fn(),
             setOverrideEffort,
             setOverrideModel,
+            findTabByIdAcrossWorkspaces: () => null,
           },
         },
       ],
@@ -748,6 +774,7 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
             visibleTabIds: signal<ReadonlySet<string>>(new Set()),
             registerVisibleTab: jest.fn(),
             unregisterVisibleTab: jest.fn(),
+            findTabByIdAcrossWorkspaces: () => null,
           },
         },
       ],
@@ -788,6 +815,7 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
             visibleTabIds: signal<ReadonlySet<string>>(new Set()),
             registerVisibleTab: jest.fn(),
             unregisterVisibleTab: jest.fn(),
+            findTabByIdAcrossWorkspaces: () => null,
           },
         },
       ],

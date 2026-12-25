@@ -61,9 +61,23 @@ import {
   isPlanLaneAllowedPtahTool,
 } from './permission/plan-lane-tool-policy';
 import {
+  isLimitedChildFreePtahTool,
+  isPlanChildHandoffTool,
+} from './permission/limited-child-ptah-tools';
+import {
+  checkLimitedChildPathArgs,
+  checkPhysicalWriteTarget,
+  isProtectedSettingsPath,
+  PROTECTED_SETTINGS_REFUSAL,
+} from './permission/limited-child-path-args';
+import {
   CRON_UNATTENDED_DENY_MESSAGE,
   isCronMutatingTool,
 } from './permission/cron-tool-policy';
+import {
+  PAGE_QUESTION_DENY_MESSAGE,
+  PageQuestionPolicy,
+} from './permission/page-question-policy';
 import type {
   UnattendedSessionPolicy,
   UnattendedSessionPolicyRegistry,
@@ -108,6 +122,11 @@ const PAUSED_SESSION_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   `${PTAH_MCP_TOOL_PREFIX}ptah_session_handoff_ack`,
   `${PTAH_MCP_TOOL_PREFIX}ptah_agent_report`,
 ]);
+
+/** Child sessions carry a parent routing id even while the parent tab is closed. */
+function isChildSessionPolicy(policy: UnattendedSessionPolicy): boolean {
+  return policy.parentRoutingId !== undefined || policy.limitedByChild === true;
+}
 
 /** Used when a paused disposition carries no notice. */
 const GENERIC_PAUSED_DENY =
@@ -338,6 +357,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
    */
   private readonly unattendedRequestIds = new Set<string>();
 
+  private readonly pageQuestions = new PageQuestionPolicy();
+
   private readonly askUserQuestion: AskUserQuestionService;
   private readonly exitPlanMode: ExitPlanModeService;
 
@@ -381,7 +402,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     // unattended prompt instead of routing to the parent's tab.
     @inject(SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP, { isOptional: true })
     private readonly sessionLiveness?: SdkSessionLivenessLookup,
-    @inject(SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY, { isOptional: true })
+    @inject(SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY, {
+      isOptional: true,
+    })
     planApprovals?: PlanApprovedCallbackRegistry,
     @inject(PERMISSION_ID_REFERENCE, { isOptional: true })
     private readonly referenceId?: (id: string) => string,
@@ -407,6 +430,15 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     );
 
     this.initializePermissionEmitter();
+  }
+
+  /**
+   * Mark `tabId` as a session whose questions go to the project page:
+   * `AskUserQuestion` is denied there. Returns the release function; the
+   * query builder calls it when the query ends.
+   */
+  holdPageQuestions(tabId: string): () => void {
+    return this.pageQuestions.hold(tabId);
   }
 
   setPermissionLevel(level: PermissionLevel): void {
@@ -546,12 +578,15 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       return this.sendCliAgentPermissionRequest(payload, cliAgentId);
     }
 
-    this.logger.debug(`[SdkPermissionHandler] Permission event emitter called`, {
-      payloadId: payload.id,
-      payloadToolName: payload.toolName,
-      payloadToolUseId: payload.toolUseId,
-      payloadAgentToolCallId: payload.agentToolCallId,
-    });
+    this.logger.debug(
+      `[SdkPermissionHandler] Permission event emitter called`,
+      {
+        payloadId: payload.id,
+        payloadToolName: payload.toolName,
+        payloadToolUseId: payload.toolUseId,
+        payloadAgentToolCallId: payload.agentToolCallId,
+      },
+    );
 
     const delivered = await this.webviewManager.sendMessage(
       'ptah.main',
@@ -567,7 +602,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     }
     this.logger.warn(
       '[SdkPermissionHandler] Permission event not delivered to webview',
-      { requestId: payload.id, toolName: payload.toolName, sessionId: payload.sessionId },
+      {
+        requestId: payload.id,
+        toolName: payload.toolName,
+        sessionId: payload.sessionId,
+      },
     );
     this.cancelRequest(
       payload.id,
@@ -606,7 +645,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       !Number.isFinite(Date.parse(owner.startedAt)) ||
       owner.status !== 'running'
     ) {
-      this.cancelRequest(payload.id, 'host-delivery-failed', 'Permission lane owner unavailable');
+      this.cancelRequest(
+        payload.id,
+        'host-delivery-failed',
+        'Permission lane owner unavailable',
+      );
       return;
     }
     let toolArgs: string;
@@ -694,6 +737,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
      * prompt. Omitted by callers with no record; those behave as before.
      */
     sessionIdResolver?: () => string | undefined,
+    /**
+     * Raw tab id scoped exclusively to page-question hold checks when a
+     * non-UUID tab cannot pass `tabId` and must not feed `unattendedPolicies`.
+     */
+    pageQuestionHint?: string,
   ): CanUseTool {
     let prompted = false;
     const resolveSessionId = (): SessionId | undefined => {
@@ -864,6 +912,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       if (unattendedPolicy) {
         return await this.decideUnattendedToolCall(
           unattendedPolicy,
+          levelResolver,
           toolName,
           input,
           options.signal,
@@ -898,6 +947,10 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (toolName === 'AskUserQuestion') {
+        const denial = this.pageQuestionDenial(
+          pageQuestionHint ?? routingHint ?? tabId,
+        );
+        if (denial) return denial;
         this.logger.debug(
           `[SdkPermissionHandler] Handling AskUserQuestion tool request (bypasses all auto-approval)`,
         );
@@ -1127,7 +1180,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
    * policy cannot prove safe is prompted, never allowed.
    *
    * `AskUserQuestion` and `ExitPlanMode` (plan approval) are the two
-   * exceptions that park waiting for a human. When `policy.parentRoutingId`
+   * exceptions that park waiting for a human. A plan child refuses
+   * `ExitPlanMode` immediately. Otherwise, when `policy.parentRoutingId`
    * names a live parent tab, both are routed there instead, named with
    * `policy.childLabel`; the user answers in the tab they actually work in.
    * The routed `ExitPlanMode` card is bounded by
@@ -1146,6 +1200,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
    */
   private async decideUnattendedToolCall(
     policy: UnattendedSessionPolicy,
+    levelResolver: (() => PermissionLevel) | undefined,
     toolName: string,
     input: Record<string, unknown>,
     signal: AbortSignal,
@@ -1160,6 +1215,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     if (toolName === 'AskUserQuestion') {
       const parentTabId = this.liveParentTabId(policy);
       if (parentTabId) {
+        const denial = this.pageQuestionDenial(parentTabId);
+        if (denial) return denial;
         this.logger.debug(
           `[SdkPermissionHandler] Routing child AskUserQuestion to its live parent tab`,
           { parentRoutingId: policy.parentRoutingId },
@@ -1180,6 +1237,32 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           toolName,
           `nobody is watching this unattended agent session started by ${policy.ownerLabel}`,
           'Make the decision yourself, then tell the parent session what you decided and why with ptah_agent_report.',
+        ),
+        interrupt: false,
+      };
+    }
+    const isChild = isChildSessionPolicy(policy);
+    // A child whose level cannot be read is limited, never unrestricted.
+    const childLevel = isChild
+      ? ((levelResolver ? levelResolver() : this._permissionLevel) ?? 'ask')
+      : undefined;
+    if (childLevel === 'plan') {
+      if (
+        SAFE_TOOLS.includes(toolName) ||
+        toolName === 'Task' ||
+        (isPlanLaneAllowedPtahTool(toolName) &&
+          !this.isGatewayTool(toolName)) ||
+        // The successor of a plan child keeps plan, so a handoff gives no more.
+        (isPlanChildHandoffTool(toolName) && !this.isGatewayTool(toolName))
+      ) {
+        return allow;
+      }
+      return {
+        behavior: 'deny',
+        message: formatHostPermissionDenial(
+          toolName,
+          'the parent session is in plan mode, which is read-only',
+          'Continue with reads. Put the plan or findings in the final message and report with ptah_agent_report. Do not retry.',
         ),
         interrupt: false,
       };
@@ -1209,11 +1292,21 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       );
       return allow;
     }
+    const hostPtahTool =
+      toolName.startsWith(PTAH_MCP_TOOL_PREFIX) &&
+      !this.isGatewayTool(toolName);
+    // A free tool of a limited child stays free only while its path arguments
+    // point inside the child worktree. An omitted path defaults to that worktree.
+    const childPathCheck =
+      hostPtahTool && isChild && isLimitedChildFreePtahTool(toolName)
+        ? checkLimitedChildPathArgs(toolName, input, policy.writableRoot)
+        : undefined;
     if (
       SAFE_TOOLS.includes(toolName) ||
       SUBAGENT_TOOLS.includes(toolName) ||
-      (toolName.startsWith(PTAH_MCP_TOOL_PREFIX) &&
-        !this.isGatewayTool(toolName))
+      (hostPtahTool &&
+        (!isChild ||
+          (isLimitedChildFreePtahTool(toolName) && childPathCheck?.inside)))
     ) {
       this.logger.debug(
         `[SdkPermissionHandler] Unattended policy allowed: ${toolName}`,
@@ -1227,6 +1320,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         policy.writableRoot,
         toolName,
         input,
+        isChild,
       );
       if (target.inside) {
         return allow;
@@ -1243,15 +1337,22 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       outOfPolicyReason =
         decision.reason ??
         'the command does not start with an allowlisted command';
+    } else if (childPathCheck && !childPathCheck.inside) {
+      outOfPolicyReason = childPathCheck.reason;
     } else {
       outOfPolicyReason = `the tool "${toolName}" is not covered by the unattended policy`;
     }
 
-    const policyDenyMessage = this.buildUnattendedDenyMessage(
-      policy,
-      toolName,
-      outOfPolicyReason,
-    );
+    const policyDenyMessage =
+      hostPtahTool && isChild
+        ? formatHostPermissionDenial(
+            toolName,
+            childPathCheck && !childPathCheck.inside
+              ? `this call needs approval because ${childPathCheck.reason}`
+              : `this call needs approval because ${policy.parentRoutingId === undefined ? 'this lane runs for a child session at' : 'the child session runs at'} level ${childLevel} under its parent`,
+            'Reads, status tools, ptah_agent_report, ptah_agent_spawn, ptah_task_create and ptah_task_update are available without approval when their path arguments stay inside the child worktree. To steer a lane, give it a complete brief at the start, read its result, and start a new lane or ask for approval. Do not retry. Report the blocker with ptah_agent_report and continue with other work.',
+          )
+        : this.buildUnattendedDenyMessage(policy, toolName, outOfPolicyReason);
 
     if (policy.denyWindowMs === 0) {
       this.logger.debug(
@@ -1282,6 +1383,20 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     };
   }
 
+  private pageQuestionDenial(
+    tabId: string | undefined,
+  ): PermissionResult | undefined {
+    if (!this.pageQuestions.has(tabId)) return undefined;
+    this.logger.debug(
+      '[SdkPermissionHandler] Denied AskUserQuestion: this session asks on the project page',
+    );
+    return {
+      behavior: 'deny',
+      message: PAGE_QUESTION_DENY_MESSAGE,
+      interrupt: false,
+    };
+  }
+
   /**
    * The policy's parent tab id, only when it is set AND the liveness port
    * reports it live right now. Fails closed (no routing) on a missing port,
@@ -1306,13 +1421,15 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
   }
 
   /**
-   * Is the Write/Edit/NotebookEdit target inside `writableRoot`? Lexical
-   * containment only (no realpath). Any failure counts as "not inside".
+   * Is the Write/Edit/NotebookEdit target inside `writableRoot`? The lexical
+   * result and the result after symbolic links are followed must both be
+   * inside. Any failure counts as "not inside".
    */
   private checkUnattendedWriteTarget(
     writableRoot: string,
     toolName: string,
     input: Record<string, unknown>,
+    protectSettings = false,
   ): { readonly inside: true } | { readonly inside: false; reason: string } {
     const key = toolName === 'NotebookEdit' ? 'notebook_path' : 'file_path';
     try {
@@ -1330,12 +1447,27 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         relative !== '..' &&
         !relative.startsWith(`..${path.sep}`) &&
         !path.isAbsolute(relative);
-      return inside
-        ? { inside: true }
-        : {
-            inside: false,
-            reason: `the target ${target} is outside the writable root`,
-          };
+      if (!inside) {
+        return {
+          inside: false,
+          reason: `the target ${target} is outside the writable root`,
+        };
+      }
+      // A limited child never writes the files that hold permission rules,
+      // because the SDK reads them before it asks for approval. The check
+      // runs on the lexical path and on the real path after links.
+      if (protectSettings && isProtectedSettingsPath(relative)) {
+        return {
+          inside: false,
+          reason: `the target ${target} ${PROTECTED_SETTINGS_REFUSAL}`,
+        };
+      }
+      return checkPhysicalWriteTarget(
+        writableRoot,
+        // The raw target: a `..` segment must reach the check before it is collapsed.
+        target,
+        protectSettings,
+      );
     } catch (error: unknown) {
       return {
         inside: false,
@@ -1539,13 +1671,19 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         !cliAgentId,
       );
       if (this.pendingRequests.has(requestId)) {
-        void this.sendPermissionRequest(request, cliAgentId).catch((error: unknown) => {
-          this.logger.error(
-            '[SdkPermissionHandler] Failed to send permission request',
-            { error, requestId, agentId: cliAgentId },
-          );
-          this.cancelRequest(requestId, 'host-delivery-failed', 'Failed to send permission request to UI');
-        });
+        void this.sendPermissionRequest(request, cliAgentId).catch(
+          (error: unknown) => {
+            this.logger.error(
+              '[SdkPermissionHandler] Failed to send permission request',
+              { error, requestId, agentId: cliAgentId },
+            );
+            this.cancelRequest(
+              requestId,
+              'host-delivery-failed',
+              'Failed to send permission request to UI',
+            );
+          },
+        );
 
         this.logger.debug(`[SdkPermissionHandler] Permission request emitted`, {
           requestId,
@@ -1611,12 +1749,23 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
             toolName,
           })
           .catch((error) => {
-            this.logger.error('[SdkPermissionHandler] Failed to dismiss expired permission', { error, requestId });
+            this.logger.error(
+              '[SdkPermissionHandler] Failed to dismiss expired permission',
+              { error, requestId },
+            );
           });
       }
-      const denial = hostPermissionDenial(toolName, response.origin, isUnattended);
+      const denial = hostPermissionDenial(
+        toolName,
+        response.origin,
+        isUnattended,
+      );
       return signal?.aborted && response.origin === 'host-teardown'
-        ? { ...denial, message: 'Ptah closed the permission request because the tool call was interrupted.' }
+        ? {
+            ...denial,
+            message:
+              'Ptah closed the permission request because the tool call was interrupted.',
+          }
         : denial;
     }
 
@@ -1798,7 +1947,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       };
 
       const onAbort = () => {
-        this.cancelRequest(requestId, 'host-teardown', 'Permission signal aborted');
+        this.cancelRequest(
+          requestId,
+          'host-teardown',
+          'Permission signal aborted',
+        );
       };
       signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -1864,11 +2017,14 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       return;
     }
 
-    this.logger.debug(`[SdkPermissionHandler] Cleaning up pending permissions`, {
-      sessionId: sessionId ?? 'all',
-      pendingPermissionCount: this.pendingRequests.size,
-      pendingQuestionCount: this.askUserQuestion.pendingCount,
-    });
+    this.logger.debug(
+      `[SdkPermissionHandler] Cleaning up pending permissions`,
+      {
+        sessionId: sessionId ?? 'all',
+        pendingPermissionCount: this.pendingRequests.size,
+        pendingQuestionCount: this.askUserQuestion.pendingCount,
+      },
+    );
 
     if (sessionId) {
       for (const [requestId, pending] of this.pendingRequests.entries()) {

@@ -130,6 +130,36 @@ describe('SessionSpawnerService succession', () => {
     );
   });
 
+  it('writes the limit of a successor under the successor session id', async () => {
+    const metadataStore = { get: jest.fn().mockResolvedValue(null), setChildLimit: jest.fn().mockResolvedValue('written') };
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+    h.markRan(child.childSessionId);
+    h.phases.set(child.childSessionId, 'idle');
+    jest.advanceTimersByTime(5 * 60_000);
+    await flush();
+    await requestHandoff(h, child.childSessionId);
+    h.turnEnded(child.childSessionId);
+    await flush();
+    const successor = h.registry.resolveLatest(child.childSessionId);
+    expect(successor?.childSessionId).not.toBe(child.childSessionId);
+    metadataStore.setChildLimit.mockClear();
+    const successorSdkId = 'bbbbbbbb-1111-4222-8333-cccccccccccc';
+
+    h.idResolved.notifyAll({
+      tabId: successor?.childSessionId as string,
+      realSessionId: successorSdkId,
+      timestamp: 2,
+    });
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(1);
+    const [sessionId, limit] = metadataStore.setChildLimit.mock.calls[0];
+    expect(sessionId).toBe(successorSdkId);
+    expect(limit).toMatchObject({ version: 1, level: 'ask' });
+  });
+
   it.each([{ kind: 'blocked', code: 'unsent-input' }, { kind: 'absent' }])(
     'keeps succession when close returns $kind',
     async (result) => {
@@ -1201,4 +1231,154 @@ it('keeps reminders advisory when the succession allowance is exhausted', async 
   expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
   expect(h.adapter.sendMessageToSession).toHaveBeenCalledWith(child.childSessionId,
     expect.stringContaining('This is advice, not a stop'), expect.anything());
+});
+
+describe('SessionSpawnerService succession level', () => {
+  type Level = 'plan' | 'ask' | 'auto-edit' | 'yolo';
+  /** A parent level that differs from both levels under test. */
+  const decoy = (a: Level, b: Level): Level =>
+    (['yolo', 'plan', 'ask', 'auto-edit'] as const).find(
+      (l) => l !== a && l !== b,
+    ) as Level;
+  /** The child's live level lives in its own holder, apart from the parent's. */
+  const withChildLevels = (h: ReturnType<typeof makeHarness>) => {
+    const levels = new Map<string, Level>();
+    const base = h.lifecycle.find.getMockImplementation();
+    if (!base) throw new Error('lifecycle.find has no implementation');
+    h.lifecycle.find.mockImplementation((id: string) => {
+      const record = base(id);
+      const own = levels.get(id);
+      if (record && own) Object.assign(record, { permissionLevel: own });
+      return record;
+    });
+    return levels;
+  };
+  const succeedAt = async (
+    startLevel: Level,
+    liveLevel: Level,
+    options: Parameters<typeof makeHarness>[0] = {},
+  ) => {
+    const h = makeHarness(options);
+    h.parentLevel.value = startLevel;
+    const child = await h.startChild();
+    // A changed child has a parent at a third level: a read of it gives a wrong answer.
+    if (startLevel !== liveLevel)
+      h.parentLevel.value = decoy(startLevel, liveLevel);
+    withChildLevels(h).set(child.childSessionId, liveLevel);
+    const result = await requestHandoff(h, child.childSessionId);
+    return { h, result, child };
+  };
+  const succeeded = async (start: Level, live: Level) => {
+    const { h, result } = await succeedAt(start, live);
+    if (!result.ok) throw new Error('handoff should start');
+    const input = h.host.startChildSession.mock.calls.at(-1)?.[0];
+    return { h, input, successorId: result.successor.childSessionId };
+  };
+
+  it.each([
+    ['auto-edit', 'ask', 'ask'],
+    ['auto-edit', 'plan', 'plan'],
+    ['ask', 'yolo', 'yolo'],
+    ['yolo', 'plan', 'plan'],
+  ] as const)('starts at %s, live %s: successor is %s', async (start, live, want) => {
+    const { input } = await succeeded(start, live);
+    expect(input?.permissionLevel).toBe(want);
+  });
+
+  it('marks the policy of a successor lowered from yolo as limited', async () => {
+    const { h, successorId } = await succeeded('yolo', 'plan');
+    expect(h.policies.get(successorId)?.limitedByChild).toBe(true);
+  });
+
+  it.each([
+    ['yolo', 'ask'],
+    ['ask', 'plan'],
+  ] as const)(
+    'starts at the lower level when the parent goes from %s to %s during the read',
+    async (before, after) => {
+      const records = new Map<string, unknown>();
+      const metadataStore = {
+        get: jest.fn(async (id: string) => records.get(id) ?? null),
+        setChildLimit: jest.fn(async (id: string, childLimit: unknown) => {
+          records.set(id, { childLimit });
+          return 'written';
+        }),
+      };
+      const h = makeHarness({ metadataStore });
+      h.parentLevel.value = before;
+      const child = await h.startChild();
+      const id = child.childSessionId;
+      const sdkId = '66666666-6666-4777-8888-999999999999';
+      withChildLevels(h).set(id, before);
+      h.idResolved.notifyAll({ tabId: id, realSessionId: sdkId, timestamp: 1 });
+      await flush();
+      expect(records.has(sdkId)).toBe(true);
+      metadataStore.get.mockClear();
+
+      let release: () => void = () => undefined;
+      metadataStore.get.mockImplementationOnce(async (key: string) => {
+        await new Promise<void>((resolve) => (release = resolve));
+        return records.get(key) ?? null;
+      });
+      let limitedAtStart: boolean | undefined;
+      const startHost = h.host.startChildSession.getMockImplementation();
+      h.host.startChildSession.mockImplementationOnce(async (input) => {
+        limitedAtStart = h.policies.get(input.tabId)?.limitedByChild;
+        const outcome = await startHost?.(input);
+        if (!outcome) throw new Error('no host');
+        return outcome;
+      });
+
+      const pending = requestHandoff(h, id);
+      await flush();
+      expect(metadataStore.get).toHaveBeenCalledTimes(1);
+      expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
+      h.parentLevel.value = after;
+      release();
+      const result = await pending;
+
+      expect(result.ok).toBe(true);
+      const input = h.host.startChildSession.mock.calls[1][0];
+      expect(input.permissionLevel).toBe(after);
+      expect(input.prompt).toContain('Your permission mode limits file and command rights');
+      expect(limitedAtStart).toBe(true);
+      h.spawner.dispose();
+    },
+  );
+
+  describe('without a metadata store', () => {
+    it('refuses a yolo child that was lowered to plan', async () => {
+      const { h, result, child } = await succeedAt('yolo', 'plan', {
+        metadataStore: null,
+      });
+      expect(result).toEqual({
+        ok: false,
+        refusal: 'session-start-failed',
+        detail: 'this host cannot save the limit of a limited child session',
+      });
+      expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
+      expect(h.registry.get(child.childSessionId)?.terminalStatus).toBeUndefined();
+    });
+
+    it('refuses a yolo child whose parent goes lower while the successor is prepared', async () => {
+      const h = makeHarness({ metadataStore: null });
+      h.parentLevel.value = 'yolo';
+      const child = await h.startChild();
+      withChildLevels(h).set(child.childSessionId, 'yolo');
+      const pending = requestHandoff(h, child.childSessionId);
+      h.parentLevel.value = 'ask';
+      expect(await pending).toEqual({
+        ok: false,
+        refusal: 'session-start-failed',
+        detail: 'this host cannot save the limit of a limited child session',
+      });
+      expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
+      expect(h.registry.get(child.childSessionId)?.terminalStatus).toBeUndefined();
+    });
+
+    it('still hands off a yolo child that stays yolo', async () => {
+      const { result } = await succeedAt('yolo', 'yolo', { metadataStore: null });
+      expect(result.ok).toBe(true);
+    });
+  });
 });

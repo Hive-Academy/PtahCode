@@ -20,3 +20,11 @@ export { CliOrchestrationMatrixComponent } from './lib/settings/ptah-ai/cli-orch
 export { SettingsSaveFeedbackService } from './lib/settings/feedback/settings-save-feedback.service';
 export { ProvidersModelsLoader } from './lib/settings/providers/providers-models-loader.service';
 export { SettingsToastComponent } from './lib/settings/feedback/settings-toast.component';
+export {
+  CliSetupGuideComponent,
+  type CliSetupGuidePhase,
+} from './lib/settings/providers/cli-setup/cli-setup-guide.component';
+export {
+  CliInstallStateStore,
+  CliSetupActionComponent,
+} from './lib/settings/providers/cli-setup/cli-setup-action.component';

@@ -21,7 +21,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getHeapStatistics, writeHeapSnapshot } from 'node:v8';
-import { app, ipcMain, type IpcMainEvent } from 'electron';
+import { app, ipcMain, webContents, type IpcMainEvent } from 'electron';
 import type { DependencyContainer } from 'tsyringe';
 import {
   runWithRpcSource,
@@ -180,6 +180,11 @@ export class IpcBridge {
   readonly dispatcher: RendererMessageDispatcher;
   private remoteSink: RemotePushSink | null = null;
 
+  private readonly documentSenders = new WeakMap<
+    Electron.WebContents,
+    (message: unknown) => boolean
+  >();
+
   private readonly stateStorage: IStateStorage;
   // Synchronous get-state must see a route received before the worker-backed
   // storage update commits, including when the renderer reloads immediately.
@@ -235,6 +240,48 @@ export class IpcBridge {
         : __PTAH_REPLAY_RECORDER__
           ? createReplayRecorderIfEnabled()
           : null;
+  }
+
+  mainWindowId(): number | null {
+    const contents = this.getWindow()?.webContents;
+    return contents && !contents.isDestroyed?.() ? contents.id : null;
+  }
+
+  private ownerContents(windowId: number): Electron.WebContents | null {
+    if (windowId !== this.mainWindowId()) return null;
+    const contents = webContents.fromId(windowId);
+    return contents && !contents.isDestroyed() ? contents : null;
+  }
+
+  /** Subscribe while the owner is current, even if its replacement appears first. */
+  onWindowDestroyed(windowId: number, callback: () => void): boolean {
+    const contents = this.ownerContents(windowId);
+    if (!contents) return false;
+    contents.once('destroyed', callback);
+    return true;
+  }
+
+  /** Capture before queuing work. A reload requires a new document sender. */
+  captureWindowSender(windowId: number): ((message: unknown) => boolean) | null {
+    const contents = this.ownerContents(windowId);
+    if (!contents) return null;
+    const existing = this.documentSenders.get(contents);
+    if (existing) return existing;
+
+    const send = (message: unknown): boolean => {
+      if (
+        this.documentSenders.get(contents) !== send ||
+        this.mainWindowId() !== windowId ||
+        contents.isDestroyed()
+      ) {
+        return false;
+      }
+      contents.send('to-renderer', message);
+      return true;
+    };
+    this.documentSenders.set(contents, send);
+    contents.once('did-navigate', () => this.documentSenders.delete(contents));
+    return send;
   }
 
   setRemotePushSink(sink: RemotePushSink | null): void {
@@ -566,6 +613,7 @@ export class IpcBridge {
           return;
         }
 
+        const source = { kind: 'desktop', windowId: event.sender.id } as const;
         const msg = message as Record<string, unknown>;
         const rpcData = (msg['payload'] || msg) as Record<string, unknown>;
 
@@ -586,7 +634,7 @@ export class IpcBridge {
           const messageType = msg['type'] as string | undefined;
           if (messageType) {
             // The IPC listener must not wait for fire-and-forget work.
-            void runWithRpcSource({ kind: 'desktop' }, () =>
+            void runWithRpcSource(source, () =>
               this.handleFireAndForgetMessage(messageType, msg),
             ).catch((error: unknown) => {
               console.error('[IpcBridge] Fire-and-forget message failed', {
@@ -621,10 +669,10 @@ export class IpcBridge {
             r.recordRpcCall(method, params, reference),
           );
         }
-        const response = await runWithRpcSource({ kind: 'desktop' }, () =>
+        const response = await runWithRpcSource(source, () =>
           this.dispatcher.dispatchRpc(
             { method, params, correlationId: reference },
-            { source: { kind: 'desktop' }, diagnostics: 'default' },
+            { source, diagnostics: 'default' },
           ),
         );
         if (role !== 'main') {

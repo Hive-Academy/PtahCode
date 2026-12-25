@@ -1,0 +1,162 @@
+:host {
+  display: block;
+}
+.empty {
+  margin: 0;
+  color: var(--sec-muted);
+}
+/* Each gauge gets its own column, wide enough for its label lines. */
+.gauges {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: var(--np-space-item, 1rem);
+  margin-bottom: var(--np-space-item, 1rem);
+}
+.gauge {
+  min-width: 0;
+  margin: 0;
+  display: grid;
+  justify-items: center;
+  gap: var(--np-space-group, 0.5rem);
+  padding: var(--np-card-pad, 1rem);
+  border: 1px solid var(--sec-line);
+  border-radius: 0.75rem;
+  background: var(--sec-surface);
+}
+.gauge-dial {
+  width: 100%;
+  max-width: 8rem;
+  height: auto;
+}
+.band {
+  stroke: var(--sec-muted);
+  opacity: 0.35;
+}
+.band[data-band='low'] {
+  stroke: var(--sec-done);
+}
+.band[data-band='medium'] {
+  stroke: var(--sec-need);
+}
+.band[data-band='high'] {
+  stroke: var(--sec-err);
+}
+.band-on {
+  opacity: 1;
+}
+.needle {
+  stroke: var(--sec-text);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.hub {
+  fill: var(--sec-text);
+}
+/* The labels sit under the dial in their own block, so they never meet it. */
+.gauge-caption {
+  display: grid;
+  justify-items: center;
+  gap: 0.125rem;
+  width: 100%;
+  max-width: 100%;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.gauge-title,
+.risk-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: var(--np-text-meta, 0.75rem);
+  color: var(--sec-muted);
+}
+.gauge-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+.gauge-word {
+  font-size: var(--np-text-body, 0.8125rem);
+  font-weight: 600;
+}
+.gauge-count {
+  font-size: var(--np-text-meta, 0.75rem);
+  color: var(--sec-muted);
+}
+.risk-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--np-space-group, 0.5rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.risk {
+  min-width: 0;
+  padding: var(--np-space-group, 0.5rem) var(--np-card-pad, 1rem);
+  border: 1px solid var(--sec-line);
+  border-left-width: 4px;
+  border-radius: 0.5rem;
+  font-size: var(--np-text-body, 0.8125rem);
+  line-height: var(--np-leading-body, 1.55);
+}
+.risk[data-level='high'] {
+  border-left-color: var(--sec-err);
+}
+.risk[data-level='medium'] {
+  border-left-color: var(--sec-need);
+}
+.risk[data-level='low'] {
+  border-left-color: var(--sec-done);
+}
+.risk-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  min-width: 0;
+  gap: 0.125rem var(--np-space-group, 0.5rem);
+}
+.risk-label {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.risk-kind,
+.risk-level {
+  /* One first line height for all three head parts, so icon labels sit on the title's line. */
+  min-height: calc(var(--np-text-body, 0.8125rem) * var(--np-leading-body, 1.55));
+}
+.risk-level {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--np-text-meta, 0.75rem);
+  font-weight: 600;
+}
+.risk-why {
+  margin: 0.25rem 0 0;
+  font-size: var(--np-text-body, 0.8125rem);
+  color: var(--sec-muted);
+  overflow-wrap: anywhere;
+}
+.risk-link {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ptah-link, oklch(var(--p)));
+  font: inherit;
+  font-size: var(--np-text-meta, 0.75rem);
+  line-height: var(--np-leading-meta, 1.45);
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.risk-link:hover {
+  text-decoration-thickness: 2px;
+}

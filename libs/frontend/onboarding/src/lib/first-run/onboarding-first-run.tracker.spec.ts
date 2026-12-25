@@ -70,13 +70,16 @@ describe('OnboardingFirstRunTracker', () => {
     expect(markShown).toHaveBeenCalledTimes(1);
   });
 
-  it('commits when the redirect lands on the Get ready stage /onboarding/ready', () => {
-    tracker.recordRedirect(ORIGIN);
-    cancel(ORIGIN, NavigationCancellationCode.Redirect);
-    start(REPLACEMENT, '/onboarding/ready');
-    end(REPLACEMENT, '/onboarding/ready');
-    expect(markShown).toHaveBeenCalledTimes(1);
-  });
+  it.each(['/onboarding/ready', '/onboarding/ready/settings?area=cli'])(
+    'commits when the redirect lands on %s',
+    (url) => {
+      tracker.recordRedirect(ORIGIN);
+      cancel(ORIGIN, NavigationCancellationCode.Redirect);
+      start(REPLACEMENT, url);
+      end(REPLACEMENT, url);
+      expect(markShown).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('commits when the onboarding URL carries a child path and query', () => {
     tracker.recordRedirect(ORIGIN);

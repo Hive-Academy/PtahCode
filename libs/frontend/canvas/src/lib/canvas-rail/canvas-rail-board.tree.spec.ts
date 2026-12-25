@@ -912,7 +912,7 @@ describe('CanvasRailBoardComponent with the real Rail tree', () => {
     store.removeTileOnly('Untiled');
     agents.set([{ parentSessionId: 'sdk-Agent', status: 'running' }]);
     await settle();
-    expect(query('ptah-canvas-rail')?.textContent).toContain('3 / 9 running');
+    expect(query('ptah-canvas-rail')?.textContent).toContain('3 / 15 running');
     expect(store.runningSessionCount()).toBe(3);
     expect(row('Untiled')).toBeNull();
     expect(row('Agent').getAttribute('aria-level')).toBe('1');

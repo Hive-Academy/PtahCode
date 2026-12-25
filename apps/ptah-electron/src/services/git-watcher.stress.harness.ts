@@ -201,7 +201,7 @@ class CountingProcessSpawner implements IProcessSpawner {
   }
 
   statusSpawns(): ReadonlyArray<{ readonly at: number }> {
-    return this.calls.filter((call) => call.args[0] === 'status');
+    return this.calls.filter((call) => gitVerb(call.args) === 'status');
   }
 
   /**
@@ -212,6 +212,16 @@ class CountingProcessSpawner implements IProcessSpawner {
   refreshCycles(): ReadonlyArray<{ readonly at: number }> {
     return this.statusSpawns();
   }
+}
+
+/**
+ * The git subcommand of an argv. `execGit` puts `-c <key>=<value>` pairs
+ * before it, so those leading pairs are skipped.
+ */
+function gitVerb(args: readonly string[]): string | undefined {
+  let index = 0;
+  while (args[index] === '-c') index += 2;
+  return args[index];
 }
 
 /** The built watch host as a forked Node child behind the adapter's process port. */

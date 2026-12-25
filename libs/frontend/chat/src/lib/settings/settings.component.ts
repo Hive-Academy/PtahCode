@@ -6,6 +6,7 @@ import {
   signal,
   OnInit,
   effect,
+  ElementRef,
   untracked,
 } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
@@ -25,6 +26,7 @@ import {
 import {
   MotionStageDirective,
   PROVIDER_MODELS_LOADER,
+  PtahAlertComponent,
   PtahButtonDirective,
   PtahIconButtonDirective,
   PtahSettingsLayoutComponent,
@@ -50,13 +52,23 @@ import { DecisionMatrixPageComponent } from './ptah-ai/decision-matrix-page.comp
 import { AdvancedSettingsComponent } from './advanced-settings.component';
 import { BrowserProfilesPageComponent } from './advanced/browser-profiles/browser-profiles-page.component';
 import { SearchVoiceSettingsComponent } from './search-voice-settings.component';
+import { restoreSetupFocus } from './restore-setup-focus';
 import {
   AppStateManager,
   AuthStateService,
   ProvidersSettingsStateService,
   VSCodeService,
+  type PendingSettingsDrawer,
   type PendingSettingsTab,
+  type RequestedDrawerSettled,
 } from '@ptah-extension/core';
+
+const DRAWER_REQUESTS: Readonly<
+  Record<PendingSettingsDrawer, ProvidersSettingsDrawerRequest>
+> = {
+  'claude-accounts': { connection: 'claude-cli', tab: 'accounts' },
+  'codex-credentials': { providerId: 'openai-codex', tab: 'credentials' },
+};
 
 type PendingSection = NonNullable<PendingSettingsTab['section']>;
 
@@ -137,6 +149,7 @@ const isAgentsRoutingSection = (
     SettingsToastComponent,
     LucideAngularModule,
     MotionStageDirective,
+    PtahAlertComponent,
     PtahButtonDirective,
     PtahIconButtonDirective,
     PtahSettingsLayoutComponent,
@@ -166,6 +179,14 @@ export class SettingsComponent implements OnInit {
   private readonly providersState = inject(ProvidersSettingsStateService);
   readonly authState = inject(AuthStateService);
   private readonly document = inject(DOCUMENT);
+  private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
+  /** Set only while Settings was opened from a setup step. */
+  readonly setupReturn = this.appState.settingsReturn;
+  /** The pending drawer link; it stays pending in core until the drawer opens, so a remount repeats it. */
+  private drawerLink: PendingSettingsTab | null = null;
+  /** The linked Claude accounts could not be shown. */
+  readonly accountsUnavailable = signal(false);
+  private retryingAccounts = false;
   readonly ArrowLeftIcon = ArrowLeft;
   readonly SecurityIcon = ShieldCheck;
   /** Section icon of Setup: the icon map entry for the other Advanced sections. */
@@ -285,6 +306,7 @@ export class SettingsComponent implements OnInit {
 
   openCodexSettings(): void {
     this.setActiveTab('providers');
+    this.endDrawerLink();
     this.requestedDrawer.set(
       this.isElectron
         ? { providerId: 'openai-codex', tab: 'credentials' }
@@ -327,6 +349,80 @@ export class SettingsComponent implements OnInit {
     });
   }
 
+  /** The Providers page reports how the drawer request ended. */
+  settleRequestedDrawer(result: RequestedDrawerSettled): void {
+    const link = this.drawerLink;
+    if (link) this.appState.settleRequestedDrawer(link, result);
+    if (result === 'opened') {
+      this.requestedDrawer.set(null);
+      this.drawerLink = null;
+      this.accountsUnavailable.set(false);
+      return;
+    }
+    // A missing Codex connection has its own "Connect Codex" button on the page.
+    if (link?.drawer !== 'claude-accounts' || this.accountsUnavailable()) return;
+    this.accountsUnavailable.set(true);
+    const heading = this.element.nativeElement.querySelector('h1');
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+  }
+
+  consumeRequestedDrawer(): void {
+    this.requestedDrawer.set(null);
+    this.endDrawerLink();
+  }
+
+  async retryAccounts(): Promise<void> {
+    if (this.retryingAccounts) return;
+    const link = this.drawerLink;
+    this.retryingAccounts = true;
+    try {
+      await this.providersState.refreshConnections();
+    } finally {
+      this.retryingAccounts = false;
+    }
+    // The drawer can be open already, or the user can have left the tab.
+    if (link && this.drawerLink === link)
+      this.requestedDrawer.set({ ...DRAWER_REQUESTS['claude-accounts'] });
+  }
+
+  async backToSetup(): Promise<void> {
+    const origin = await this.appState.returnToSetup();
+    if (origin?.focusKey) restoreSetupFocus(this.document, origin.focusKey);
+  }
+
+  /** Ends a link that no longer applies, so a later visit does not open its drawer. */
+  private endDrawerLink(): void {
+    if (this.drawerLink && this.appState.pendingSettingsTab() === this.drawerLink)
+      this.appState.consumePendingSettingsTab();
+    this.drawerLink = null;
+    this.accountsUnavailable.set(false);
+  }
+
+  private applyDrawerLink(
+    link: PendingSettingsTab,
+    drawer: PendingSettingsDrawer,
+  ): void {
+    // ngOnInit and the constructor effect both see the same pending link.
+    if (link === this.drawerLink) return;
+    this.setActiveTab('providers');
+    this.requestedProviderId.set(undefined);
+    this.agentsRoutingTarget.set(null);
+    this.accountsUnavailable.set(false);
+    if (!this.isElectron) {
+      this.appState.consumePendingSettingsTab();
+      this.drawerLink = null;
+      this.requestedDrawer.set(null);
+      this.providersTarget.set('connections');
+      return;
+    }
+    this.drawerLink = link;
+    this.providersTarget.set(null);
+    this.requestedDrawer.set({ ...DRAWER_REQUESTS[drawer] });
+  }
+
   async ngOnInit(): Promise<void> {
     this.applyPendingTab();
     await this.authState.loadAuthStatus();
@@ -351,8 +447,15 @@ export class SettingsComponent implements OnInit {
    * those sections keep working unchanged.
    */
   private applyPendingTab(): void {
+    const link = this.appState.pendingSettingsTab();
+    if (link?.drawer) {
+      this.applyDrawerLink(link, link.drawer);
+      return;
+    }
     const pending = this.appState.consumePendingSettingsTab();
     if (!pending) return;
+    // A newer link replaces a drawer request that is still waiting.
+    if (this.drawerLink) this.consumeRequestedDrawer();
     const { section, providerId } = pending;
     if (providerId === 'gemini-api') {
       this.setActiveTab('providers');
@@ -412,7 +515,7 @@ export class SettingsComponent implements OnInit {
       | 'tools',
   ): void {
     const next = tab === 'providers' ? 'claude-auth' : tab;
-    if (next !== 'claude-auth') this.requestedDrawer.set(null);
+    if (next !== 'claude-auth') this.consumeRequestedDrawer();
     if (next !== this.activeSettingsTab()) {
       // A deep-link target belongs to the visit it opened: a tab is torn down when left and rebuilt on return, and a
       // kept target would re-open the roles (or a role's popover) and take focus again (Batch 35 revise, R3).

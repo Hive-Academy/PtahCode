@@ -6,6 +6,7 @@ import type {
 import {
   agentSetConfigRule,
   permissionResponseRule,
+  settingsGetRule,
   type RemoteParamRule,
 } from './remote-param-rules';
 import {
@@ -107,8 +108,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'workspace:registerFolder': HOST_ONLY,
   'workspace:removeFolder': HOST_ONLY,
 
-  /** Secrets: readable settings values, or redirecting a stored key to a new endpoint. */
-  'settings:get': HOST_ONLY,
+  /** Secrets: redirecting a stored key to a new endpoint. */
   'llm:setProviderBaseUrl': HOST_ONLY,
 
   /**
@@ -167,6 +167,8 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'harness:initialize': HOST_ONLY,
   'harness:load-presets': HOST_ONLY,
   'harness:start-new-project': HOST_ONLY,
+  'harness:extract-facts': HOST_ONLY,
+  'harness:get-project-state': HOST_ONLY,
   'skillSynthesis:applyProposal': HOST_ONLY,
   'skillSynthesis:rebaseClone': HOST_ONLY,
   'skillSynthesis:revertEnhancement': HOST_ONLY,
@@ -216,6 +218,24 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'browserProfile:revoke': HOST_ONLY,
   'browserProfile:signIn': HOST_ONLY,
   'browserProfile:erase': HOST_ONLY,
+  'github:getState': HOST_ONLY,
+  'github:getReadiness': HOST_ONLY,
+  'github:installCli': HOST_ONLY,
+  'github:cancelInstall': HOST_ONLY,
+  'github:startSignIn': HOST_ONLY,
+  'github:cancelSignIn': HOST_ONLY,
+  'github:signOut': HOST_ONLY,
+  'github:openPage': HOST_ONLY,
+  'github:listRepositories': HOST_ONLY,
+  'github:listOwners': HOST_ONLY,
+  'github:chooseDestination': HOST_ONLY,
+  'github:startOperation': HOST_ONLY,
+  'github:cancelOperation': HOST_ONLY,
+  'github:dismissOperation': HOST_ONLY,
+  'github:checkCreated': HOST_ONLY,
+  'github:checkGitAccess': HOST_ONLY,
+  'github:answerGitAccess': HOST_ONLY,
+  'github:showFolder': HOST_ONLY,
   'mcpDirectory:install': HOST_ONLY,
   'mcpDirectory:setStdioApproval': HOST_ONLY,
   'mcpDirectory:makeGlobal': HOST_ONLY,
@@ -588,6 +608,14 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'session:status': SHARED,
   'session:unlinkTask': SHARED,
   'session:validate': SHARED,
+  /**
+   * Settings values can hold secrets, so a remote caller may read only the keys
+   * in `REMOTE_READABLE_SETTING_KEYS`; any other key is refused.
+   */
+  'settings:get': Object.freeze({
+    policy: 'shared',
+    params: settingsGetRule,
+  } as const),
   'settings:getMotion': SHARED,
   'settings:setMotion': SHARED,
   'setup-status:get-status': SHARED,

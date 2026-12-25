@@ -14,6 +14,7 @@ import type { ExternalCompletionRecorder } from './external-delivery';
 import { SpawnStepTiming } from './spawn-step-timing';
 import {
   laneMcpTokenCapability,
+  limitedChildLaneRefusal,
   laneMcpUsesSdkAssembly,
 } from './lane-mcp-token-rule';
 import { worktreeMainRoot } from './git-main-checkout-root';
@@ -977,6 +978,14 @@ export class AgentProcessManager {
     if (!adapter) {
       throw new Error(`No adapter registered for CLI: ${cli}`);
     }
+    const limitedLaneRefusal = limitedChildLaneRefusal(
+      cli,
+      request.limitedByChild === true ||
+        previousResumeRecord(this.agents.values(), cli, request.resumeSessionId)
+          ?.limitedByChild === true,
+      request.permission,
+    );
+    if (limitedLaneRefusal) throw new Error(limitedLaneRefusal);
     // Images reach a resumed first turn only where the adapter declares it;
     // any other adapter would drop them silently.
     if (request.turnImages?.length && adapter.capabilities().turnInput?.images.onResume !== true) {
@@ -1037,6 +1046,12 @@ export class AgentProcessManager {
         ? await this.spawnEnvironment.mcpPort()
         : undefined;
     timing.mark('mcpPortMs');
+    // A gate that turns the resume into a fresh handoff drops the session id, so
+    // the mark of the previous lane is read first and travels with the request.
+    const previousLimited = request.resumeSessionId
+      ? previousResumeRecord(this.agents.values(), cli, request.resumeSessionId)
+          ?.limitedByChild === true
+      : false;
     const gated = request.resumeSessionId
       ? await this.gateResume(request.task, request.resumeSessionId, cli)
       : undefined;
@@ -1060,6 +1075,7 @@ export class AgentProcessManager {
         ...request,
         ...(nativeConnectionId && { nativeConnectionId }),
         ...(gated ? { resumeSessionId: gated.resumeSessionId } : {}),
+        ...(previousLimited ? { limitedByChild: true as const } : {}),
         permission: effectivePolicy.requested?.permission,
         network: effectivePolicy.requested?.network,
       },
@@ -1259,6 +1275,8 @@ export class AgentProcessManager {
       cli: latest.cli,
       ...(latest.nativeConnectionId && { nativeConnectionId: latest.nativeConnectionId }),
       ...(latest.ptahCliId && { ptahCliId: latest.ptahCliId }),
+      ...(latest.limitedByChild && { limitedByChild: true as const }),
+      ...(latest.unrestrictedByChild && { unrestrictedByChild: true as const }),
       ...(latest.model && { model: latest.model }),
       routeFacts: latest.routeFacts ?? null,
     } : null;
@@ -1531,6 +1549,9 @@ export class AgentProcessManager {
       },
       ...(routeFacts && { routeFacts }),
     };
+    // A resume keeps the limit of the lane record it continues.
+    const limitedByChild =
+      request.limitedByChild === true || previous?.limitedByChild === true;
     const laneBudgets =
       isCodexLane(cli) ? this.spawnEnvironment.resolveLaneBudgets() : undefined;
     const roleStamp: AgentRoleStamp | undefined = roleDefinition
@@ -1553,6 +1574,11 @@ export class AgentProcessManager {
         cli,
         agentId,
       ),
+      ...(limitedByChild ? { limitedByChild: true } : {}),
+      ...(!limitedByChild &&
+      (request.unrestrictedByChild === true || previous?.unrestrictedByChild === true)
+        ? { unrestrictedByChild: true }
+        : {}),
       ...this.resumedFromField(request.resumedFromAgentId, cli, previous),
       displayName,
       ...spawnSettings,
@@ -1623,7 +1649,11 @@ export class AgentProcessManager {
     let admittedSdkSessionId: string | undefined;
     let sdkHandle: SdkHandle;
     let issuedMcpToken: string | undefined;
-    const laneMcpCapability = laneMcpTokenCapability(cli);
+    const laneMcpCapability = laneMcpTokenCapability(
+      cli,
+      options.effectivePolicy?.requested?.permission,
+      limitedByChild,
+    );
     const startupAbort = new AbortController();
     try {
       if (ticket) {
@@ -1665,6 +1695,8 @@ export class AgentProcessManager {
         ...(options.accountAdmission
           ? { accountAdmission: options.accountAdmission }
           : {}),
+        // Claude adapter field: a lane that a limited child starts follows its table.
+        ...(limitedByChild ? { limitedByChild: true } : {}),
         // Claude adapter field: images of a cold resume's first turn.
         ...(request.turnImages?.length
           ? { turnImages: request.turnImages }
@@ -1839,6 +1871,8 @@ export class AgentProcessManager {
        */
       deliverables?: readonly string[];
       parentSessionId?: string;
+      /** The caller is a child session at yolo; the record keeps that. */
+      unrestrictedByChild?: boolean;
       externalOwner?: ExternalOwnerKey;
       ptahCliName?: string;
       ptahCliId?: string;
@@ -1949,6 +1983,7 @@ export class AgentProcessManager {
           meta.cli,
           agentId,
         ),
+        ...(meta.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
         displayName: meta.ptahCliName,
         ptahCliName: meta.ptahCliName,
         ptahCliId: meta.ptahCliId,

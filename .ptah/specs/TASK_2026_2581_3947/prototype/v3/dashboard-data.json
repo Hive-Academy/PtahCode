@@ -1,0 +1,1576 @@
+{
+  "schemaVersion": 1,
+  "stateId": "3b1f6c52-7a0e-4d8b-9c41-5e2a8f90d6b7",
+  "revision": 7,
+  "updatedAt": "2026-12-22T09:00:00.000Z",
+  "title": "Paid community platform",
+  "summary": "Sample data for the design check. A place where members pay to join and creators get paid. The plan targets up to about 50,000 members.",
+  "stage": {
+    "index": 3,
+    "total": 6,
+    "label": "Choosing how to build it"
+  },
+  "status": "waiting",
+  "gate": {
+    "briefConfirmed": true,
+    "created": false
+  },
+  "deadline": {
+    "label": "Launch in about three months",
+    "weeks": 12,
+    "source": "text"
+  },
+  "risks": [
+    {
+      "id": "risk-tax",
+      "label": "Tax and invoices are not settled",
+      "kind": "money",
+      "level": "high",
+      "why": "Nobody has chosen who sells to the member. That party owes the tax. Rules differ by country. Ask a tax adviser or a lawyer.",
+      "decisionId": "legal-seller"
+    },
+    {
+      "id": "risk-deadline",
+      "label": "The 12 weeks are tight",
+      "kind": "time",
+      "level": "medium",
+      "why": "The core plan fills all 12 weeks (estimate). Each optional feature adds weeks and moves the launch.",
+      "decisionId": "build-path"
+    },
+    {
+      "id": "risk-cost",
+      "label": "Platform cost grows with members",
+      "kind": "money",
+      "level": "medium",
+      "why": "Free plans do not fit a live community. Cost grows with members, files and traffic (estimate). Check current terms.",
+      "decisionId": "build-path"
+    },
+    {
+      "id": "risk-signin",
+      "label": "Sign-in can still change cheaply",
+      "kind": "time",
+      "level": "low",
+      "why": "Sign-in is not chosen yet. Changing it before launch is cheap. Changing it after launch moves every member.",
+      "decisionId": "auth"
+    }
+  ],
+  "facts": [
+    {
+      "id": "f-name",
+      "label": "Project name",
+      "value": "Paid community platform",
+      "source": "text",
+      "quote": "I want to build a paid community platform."
+    },
+    {
+      "id": "f-audience",
+      "label": "Who it is for",
+      "value": "Creators who run paid communities, and the members who join them",
+      "source": "text",
+      "quote": "Creators run communities. Members pay a monthly fee."
+    },
+    {
+      "id": "f-scale",
+      "label": "Members in year one",
+      "value": "Up to about 50,000 (estimate)",
+      "source": "agent",
+      "why": "The plan is sized for this. It changes hosting and cost.",
+      "simple": {
+        "what": "How many people you expect in the first year.",
+        "meaning": "More members mean a higher bill and more care for speed.",
+        "example": "A free plan that works for 50 members will not work for 50,000."
+      }
+    },
+    {
+      "id": "f-deadline",
+      "label": "Deadline",
+      "value": "12 weeks",
+      "source": "text",
+      "quote": "Launch in about three months.",
+      "simple": {
+        "what": "When you want the product live.",
+        "meaning": "Every optional feature moves the date later."
+      }
+    },
+    {
+      "id": "f-countries",
+      "label": "Countries",
+      "value": "Members in the EU and the US. Creators in the EU.",
+      "source": "text",
+      "why": "Decides tax, privacy rules and which payment providers can work."
+    },
+    {
+      "id": "f-pricing",
+      "label": "Pricing and platform fee",
+      "value": null,
+      "source": "unknown",
+      "why": "The fee changes how creator payouts are built."
+    },
+    {
+      "id": "f-first-version",
+      "label": "Smaller first version",
+      "value": "Courses, events, member directory and leaderboard are off",
+      "source": "agent",
+      "simple": {
+        "what": "Start with the core and add extras later.",
+        "meaning": "A smaller first version reaches the launch date sooner."
+      }
+    }
+  ],
+  "groups": [
+    {
+      "id": "members",
+      "label": "Members",
+      "description": "People who pay to join and take part.",
+      "source": "agent"
+    },
+    {
+      "id": "creators",
+      "label": "Creators",
+      "description": "People who run a community and get paid.",
+      "source": "agent"
+    },
+    {
+      "id": "staff",
+      "label": "Platform staff",
+      "description": "Your own team.",
+      "source": "agent"
+    }
+  ],
+  "parts": [
+    {
+      "id": "identity",
+      "name": "Identity and access",
+      "class": "adopt",
+      "vendorClass": "managed sign-in service",
+      "role": "Accounts, sign-in, password and device safety. Roles per community are kept in Community.",
+      "talksTo": [
+        "community"
+      ],
+      "removable": false,
+      "included": true,
+      "color": "c1",
+      "glyph": "I",
+      "grid": {
+        "col": 1,
+        "row": 1
+      },
+      "source": "agent",
+      "simple": {
+        "what": "How people create an account and sign in.",
+        "meaning": "Members join with little effort. Staff get stronger checks.",
+        "why": "A ready-made sign-in service is safer than a home-made one.",
+        "example": "A member signs in with an email link or a social account."
+      },
+      "learn": {
+        "explain": "Sign-in checks who a person is. Safe sign-in needs limits on tries, reset steps and device checks. Staff and creators should also confirm with a second step.",
+        "mistakes": [
+          "Storing passwords yourself.",
+          "Letting staff sign in without a second step."
+        ],
+        "ask": "Explain what sign-in must cover for a paid community and what I can buy ready-made."
+      },
+      "pathMap": {
+        "supabase": {
+          "how": "covered",
+          "note": "Built in: email, social and phone-code sign-in, a second step, and company single sign-on."
+        },
+        "convex": {
+          "how": "partly",
+          "note": "Built-in sign-in has no second step or company sign-in yet. A third-party sign-in adds them."
+        },
+        "custom": {
+          "how": "custom",
+          "note": "You build and secure every part of sign-in yourself."
+        }
+      }
+    },
+    {
+      "id": "community",
+      "name": "Community",
+      "class": "build",
+      "role": "Communities, memberships and roles. This is the product. Every row carries a community id.",
+      "talksTo": [
+        "identity",
+        "content",
+        "billing",
+        "notify",
+        "events",
+        "staff"
+      ],
+      "removable": false,
+      "included": true,
+      "color": "c2",
+      "glyph": "C",
+      "grid": {
+        "col": 2,
+        "row": 1
+      },
+      "source": "agent",
+      "simple": {
+        "what": "The communities, who belongs to each and what each person may do.",
+        "meaning": "This is what members pay for. It also keeps one community apart from the others.",
+        "why": "Every record carries a community id and one check enforces it.",
+        "example": "A member of community A cannot open community B."
+      },
+      "learn": {
+        "explain": "A community has an owner, moderators and members. The state of each membership (active, past due, ended) decides access.",
+        "ask": "Explain how roles and membership states should work in a paid community."
+      },
+      "pathMap": {
+        "supabase": {
+          "how": "covered",
+          "note": "Tables plus access rules inside the database."
+        },
+        "convex": {
+          "how": "covered",
+          "note": "Tables plus checks written in each function."
+        },
+        "custom": {
+          "how": "custom",
+          "note": "You design and test the data and the rules."
+        }
+      }
+    },
+    {
+      "id": "content",
+      "name": "Posts and comments",
+      "class": "build",
+      "role": "Posts, comments, reactions and pinned items.",
+      "talksTo": [
+        "community",
+        "files"
+      ],
+      "removable": false,
+      "included": true,
+      "color": "c3",
+      "glyph": "P",
+      "grid": {
+        "col": 3,
+        "row": 1
+      },
+      "source": "agent",
+      "simple": {
+        "what": "Posts, comments and reactions.",
+        "meaning": "This is why members stay and keep paying.",
+        "why": "Moderators can hide a post without deleting it.",
+        "example": "A member replies to a post and the author is notified."
+      },
+      "learn": {
+        "explain": "Posts are the daily life of the community. Moderation needs a hide state, a report flow and a record of who hid what.",
+        "ask": "Explain the minimum moderation tools a paid community needs at launch."
+      },
+      "pathMap": {
+        "supabase": {
+          "how": "covered",
+          "note": "Tables plus access rules; live updates are built in."
+        },
+        "convex": {
+          "how": "covered",
+          "note": "Tables plus checks; screens update live by default."
+        },
+        "custom": {
+          "how": "custom",
+          "note": "You build the feed, the rules and the live updates."
+        }
+      }
+    },
+    {
+      "id": "billing",
+      "name": "Billing and payouts",
+      "class": "adopt",
+      "vendorClass": "payment provider with split payouts",
+      "role": "Plans, subscriptions, invoices, refunds, chargebacks and creator payouts. Keeps only the provider ids and the state of each subscription.",
+      "talksTo": [
+        "community",
+        "notify",
+        "staff",
+        "payment"
+      ],
+      "removable": false,
+      "included": true,
+      "color": "c4",
+      "glyph": "B",
+      "grid": {
+        "col": 1,
+        "row": 2
+      },
+      "source": "agent",
+      "simple": {
+        "what": "Plans, payments, refunds and creator payouts.",
+        "meaning": "This is where your money moves. A mistake here costs real money.",
+        "why": "The payment provider holds card data. Your product keeps only ids and the state of each subscription.",
+        "example": "A member cancels. Access ends when the paid period ends."
+      },
+      "learn": {
+        "explain": "Billing has more states than it seems: trial, active, past due, cancelled, refunded, disputed. Each needs a rule and a test.",
+        "mistakes": [
+          "Trusting a payment event twice.",
+          "Keeping card numbers."
+        ],
+        "ask": "List the billing states a paid community must handle and what each should do."
+      },
+      "pathMap": {
+        "supabase": {
+          "how": "partly",
+          "note": "A secure endpoint for payment events. Split payouts and the money records stay custom."
+        },
+        "convex": {
+          "how": "partly",
+          "note": "A ready-made payments add-on covers checkout and subscriptions. Payouts are not mentioned there."
+        },
+        "custom": {
+          "how": "custom",
+          "note": "You build subscriptions, payouts, refunds and records."
+        }
+      }
+    },
+    {
+      "id": "notify",
+      "name": "Notifications",
+      "class": "adopt",
+      "vendorClass": "email service",
+      "role": "Receipts, welcome and reset notices, event reminders.",
+      "talksTo": [
+        "community",
+        "billing",
+        "events"
+      ],
+      "removable": false,
+      "included": true,
+      "color": "c5",
+      "glyph": "N",
+      "grid": {
+        "col": 2,
+        "row": 2
+      },
+      "source": "agent",
+      "simple": {
+        "what": "Receipts, welcome notes and reminders by email.",
+        "meaning": "Members know that a payment worked and when an event starts.",
+        "why": "Start with notices that are needed. Add digests later.",
+        "example": "A receipt arrives a minute after a payment."
+      },
+      "learn": {
+        "explain": "Transactional notices (receipts, resets) must arrive. Marketing digests need an unsubscribe link and a record of consent.",
+        "ask": "Explain the difference between needed notices and optional digests."
+      },
+      "pathMap": {
+        "supabase": {
+          "how": "partly",
+          "note": "Sign-in emails and your own mail sender work. Other notices run in functions."
+        },
+        "convex": {
+          "how": "partly",
+          "note": "Functions can send email. A sender product is not confirmed yet."
+        },
+        "custom": {
+          "how": "custom",
+          "note": "You wire an email service and write the templates."
+        }
+      }
+    },
+    {
+      "id": "files",
+      "name": "File storage",
+      "class": "outside",
+      "vendorClass": "file storage service",
+      "role": "Stores uploaded files outside the main data.",
+      "talksTo": [
+        "content"
+      ],
+      "removable": false,
+      "included": true,
+      "color": "outside",
+      "glyph": "F",
+      "grid": {
+        "col": 3,
+        "row": 2
+      },
+      "source": "agent",
+      "simple": {
+        "what": "Where uploaded files are kept.",
+        "meaning": "Members can attach files. Files must stay private to the community.",
+        "why": "A link to a file works only for a short time.",
+        "example": "A member opens a shared PDF. The link expires after a few minutes."
+      },
+      "learn": {
+        "explain": "Files live outside the main records. Private folders and expiring links keep them inside the community.",
+        "mistakes": [
+          "Using a public folder for member files."
+        ],
+        "ask": "Explain how private file sharing with expiring links works."
+      },
+      "pathMap": {
+        "supabase": {
+          "how": "covered",
+          "note": "Private folders, expiring links and a size cap that depends on the plan."
+        },
+        "convex": {
+          "how": "partly",
+          "note": "Links cannot expire. Serve files through a function to apply rules."
+        },
+        "custom": {
+          "how": "custom",
+          "note": "You run the storage service, file checks and delivery."
+        }
+      }
+    },
+    {
+      "id": "payment",
+      "name": "Payment provider",
+      "class": "outside",
+      "role": "Moves card money, checks creator identity and pays out.",
+      "talksTo": [
+        "billing"
+      ],
+      "removable": false,
+      "included": true,
+      "color": "outside",
+      "glyph": "Y",
+      "grid": {
+        "col": 1,
+        "row": 3
+      },
+      "source": "agent",
+      "simple": {
+        "what": "A company that moves card money and pays creators.",
+        "meaning": "You never hold card data. The provider checks who each creator is.",
+        "example": "A member pays 20. The provider keeps its fee, you keep yours and the creator gets what is left."
+      },
+      "learn": {
+        "explain": "A provider with split payouts divides each payment between you and the creator. Countries and fees differ by provider.",
+        "ask": "Which payment providers support split payouts for creators in the EU?"
+      }
+    },
+    {
+      "id": "staff",
+      "name": "Staff tools",
+      "class": "build",
+      "role": "Find a member or community, refund, suspend, restore. Every action goes into the audit log with a reason.",
+      "talksTo": [
+        "community",
+        "billing",
+        "audit"
+      ],
+      "removable": false,
+      "included": true,
+      "color": "c7",
+      "glyph": "S",
+      "grid": {
+        "col": 2,
+        "row": 3
+      },
+      "source": "agent",
+      "simple": {
+        "what": "Screens for your team to find a member, refund, suspend or restore.",
+        "meaning": "Support can fix problems without asking a developer.",
+        "why": "Every staff action goes into the audit log with a reason.",
+        "example": "Staff refunds a payment and notes why."
+      },
+      "learn": {
+        "explain": "Staff tools are a second product with its own roles. Give each role the least power it needs.",
+        "ask": "Explain which staff roles a paid community needs and what each may do."
+      },
+      "pathMap": {
+        "supabase": {
+          "how": "partly",
+          "note": "The platform dashboard is for developers, not for staff. Roles come from access rules."
+        },
+        "convex": {
+          "how": "partly",
+          "note": "The platform dashboard is for developers. Roles come from checks you write."
+        },
+        "custom": {
+          "how": "custom",
+          "note": "You build the staff screens and roles."
+        }
+      }
+    },
+    {
+      "id": "events",
+      "name": "Events calendar",
+      "class": "build",
+      "role": "Create an event, sign up and remind. No video hosting: a link to an outside tool.",
+      "talksTo": [
+        "community",
+        "notify"
+      ],
+      "removable": true,
+      "included": false,
+      "color": "c6",
+      "glyph": "E",
+      "grid": {
+        "col": 3,
+        "row": 3
+      },
+      "source": "agent",
+      "simple": {
+        "what": "Create an event, sign up and get a reminder.",
+        "meaning": "Adds about 2 weeks to the plan (estimate). It is off in the smaller first version.",
+        "example": "A creator posts a live talk. Members sign up and get a reminder."
+      },
+      "learn": {
+        "explain": "Events need a time zone rule, a capacity and reminders. Video stays in an outside tool.",
+        "ask": "Explain what a minimal events calendar must include."
+      },
+      "pathMap": {
+        "supabase": {
+          "how": "covered",
+          "note": "Tables and scheduled jobs. The queue tool is in alpha and the schedule tool is in beta."
+        },
+        "convex": {
+          "how": "covered",
+          "note": "Tables and scheduled functions cover reminders."
+        },
+        "custom": {
+          "how": "custom",
+          "note": "You build the calendar and the reminder jobs."
+        }
+      }
+    },
+    {
+      "id": "audit",
+      "name": "Audit log",
+      "class": "build",
+      "role": "Append-only record of money, role and staff actions.",
+      "talksTo": [
+        "staff"
+      ],
+      "removable": false,
+      "included": true,
+      "color": "c8",
+      "glyph": "A",
+      "grid": {
+        "col": 2,
+        "row": 4
+      },
+      "source": "agent",
+      "simple": {
+        "what": "A record of who did what and when.",
+        "meaning": "It helps with disputes, refunds and legal questions.",
+        "why": "Entries are added and never changed.",
+        "example": "Staff refunds a payment. The log keeps who, when and why."
+      },
+      "learn": {
+        "explain": "An audit log is append only. Keep it for as long as your country requires.",
+        "ask": "How long must a paid community keep an audit log in the EU?"
+      },
+      "pathMap": {
+        "supabase": {
+          "how": "gap",
+          "note": "Platform logs exist. You write the log of app actions yourself."
+        },
+        "convex": {
+          "how": "gap",
+          "note": "The team log of the platform covers actions of its own team, not of the app. You write the app log."
+        },
+        "custom": {
+          "how": "custom",
+          "note": "You build and protect the log."
+        }
+      }
+    }
+  ],
+  "decisions": [
+    {
+      "id": "build-path",
+      "title": "How do you want to build it?",
+      "explain": "Pick what the product stands on. A ready-made platform gives you sign-in, a database and file storage on day one. Your own code gives full control but takes longer. Prices and limits were read on 2026-12-22. Check current terms before you pay. Scores are estimates.",
+      "expensive": true,
+      "blocksStage": true,
+      "affects": [
+        "identity",
+        "community",
+        "content",
+        "billing",
+        "files"
+      ],
+      "options": [
+        {
+          "id": "supabase",
+          "label": "Supabase",
+          "recommended": true,
+          "description": "Hosted Postgres database with sign-in, file storage, live updates and access rules inside the database. Payouts and subscription logic stay custom.",
+          "costNow": "Low to medium (estimate). Pro starts at $25 a month, as read on 2026-12-22. Check current terms.",
+          "costLater": "Medium (estimate). Cost grows with members, files and traffic. You can self-host if you leave.",
+          "simple": {
+            "label": "Ready-made data platform",
+            "meaning": "Sign-in, data and files come ready. Your team writes the rules for who may see what, and the money logic."
+          },
+          "scoreNow": 2,
+          "scoreLater": 3,
+          "profile": {
+            "cost": "Free: 500 MB data, no backups, paused after 1 week idle. Pro from $25 a month, 100,000 monthly active users, daily backups for 7 days. Read 2026-12-22; check current terms.",
+            "limits": "Upload cap 50 MB on Free. Queues is in public alpha and Cron is in beta. Edge functions stop after 150 s (Free) or 400 s (Pro). Pro includes 500 peak live connections.",
+            "lockIn": "The repository is Apache-2.0. Self-hosting with Docker Compose is supported, without branching, managed backups or official support.",
+            "leave": "Download a copy with a database dump. Backups cannot be downloaded and do not include stored files."
+          },
+          "examples": [
+            {
+              "name": "Supabase",
+              "type": "Hosted database platform"
+            }
+          ]
+        },
+        {
+          "id": "convex",
+          "label": "Convex",
+          "description": "Hosted live-data platform. The data model and the server code are TypeScript. Screens update live by default.",
+          "costNow": "Low to medium (estimate). Professional starts at $25 per developer a month, as read on 2026-12-22. Check current terms.",
+          "costLater": "Medium to high (estimate). Extra calls cost about $2 per million calls. Leaving means a large rewrite.",
+          "simple": {
+            "label": "Ready-made live-data platform",
+            "meaning": "Screens update live without extra work. Your team writes everything in one programming language. Leaving later takes a rewrite."
+          },
+          "scoreNow": 2,
+          "scoreLater": 4,
+          "profile": {
+            "cost": "Free and Starter from $0. Professional $25 per developer a month. Extra calls about $2 per million calls. Read 2026-12-22; check current terms.",
+            "limits": "Free: 1M calls, 0.5 GB data, 1 GB files. Queries run up to 1 s and read up to 16 MiB. Built-in sign-in v2 has no second step and no company sign-in.",
+            "lockIn": "Open source with self-hosting. The licence is described as fair source (FSL Apache 2.0); the licence file was not read.",
+            "leave": "Export a zip from the dashboard or by command line. Whether the zip holds files is not confirmed. Streaming export needs Professional."
+          },
+          "examples": [
+            {
+              "name": "Convex",
+              "type": "Hosted live-data platform"
+            }
+          ]
+        },
+        {
+          "id": "custom",
+          "label": "Custom application",
+          "description": "Your own services for sign-in, data, files, payments and hosting. Nothing is limited by a platform. Not researched.",
+          "costNow": "High (estimate). Build time for every part. The slowest to a first version.",
+          "costLater": "Medium (estimate). The lowest cost to leave, but you run and secure every part.",
+          "simple": {
+            "label": "Build it all yourself",
+            "meaning": "Full control and the lowest cost to leave. The longest time to a first version."
+          },
+          "scoreNow": 5,
+          "scoreLater": 3,
+          "profile": {
+            "cost": "No platform fee. You pay for hosting and build time (estimate). Not researched.",
+            "limits": "No platform limits. Your own team sets and meets them. Not researched.",
+            "lockIn": "The lowest lock-in. Not researched.",
+            "leave": "You hold all code and data. Not researched."
+          },
+          "examples": [
+            {
+              "name": "Your own services",
+              "type": "Built and run by your team"
+            }
+          ]
+        }
+      ],
+      "status": "open",
+      "source": "agent",
+      "simple": {
+        "what": "Choose what your product stands on.",
+        "meaning": "A ready-made platform gets you to a first version sooner. Moving to another base later means rewriting much of the code.",
+        "why": "Ptah suggests Supabase for data made of members, plans and posts. This is a suggestion and an estimate.",
+        "example": "Like renting a furnished flat or building a house: the flat is ready sooner, the house is all yours."
+      },
+      "learn": {
+        "explain": "Each platform gives you sign-in, data storage, files and access rules. They differ in how you write the rules, how you leave and what each part costs. Your own code has no platform limits and takes the longest to start.",
+        "compare": [
+          "Supabase: tables you query with SQL, access rules in the data, a plain Postgres exit.",
+          "Convex: TypeScript only, live screens by default, a rewrite to leave.",
+          "Custom: full control, the longest build, the lowest exit cost."
+        ],
+        "mistakes": [
+          "Choosing on price alone. Check the limits at 50,000 members.",
+          "Skipping the test that a member of one community cannot read another."
+        ],
+        "ask": "Compare Supabase, Convex and a custom build for my paid community. Which fits best and why?",
+        "sources": [
+          {
+            "title": "Supabase pricing",
+            "url": "https://supabase.com/pricing"
+          },
+          {
+            "title": "Supabase self-hosting",
+            "url": "https://supabase.com/docs/guides/self-hosting"
+          },
+          {
+            "title": "Convex pricing",
+            "url": "https://www.convex.dev/pricing"
+          },
+          {
+            "title": "Convex limits",
+            "url": "https://docs.convex.dev/production/state/limits"
+          }
+        ]
+      },
+      "kind": "build-path"
+    },
+    {
+      "id": "tenancy",
+      "title": "How are communities kept apart?",
+      "explain": "A tenant is one community. This choice sets how the data of different communities is separated. Changing it later means moving data.",
+      "expensive": true,
+      "blocksStage": true,
+      "affects": [
+        "community",
+        "identity"
+      ],
+      "options": [
+        {
+          "id": "shared",
+          "label": "Shared tables, a community id on every row",
+          "recommended": true,
+          "description": "All communities share the same tables. Every row carries a community id.",
+          "costNow": "Low.",
+          "costLater": "High. Changing the model means moving data.",
+          "simple": {
+            "label": "One shared store, each community labelled",
+            "meaning": "Everything sits in one place and every item says which community it belongs to. Cheaper and easier to run."
+          },
+          "scoreNow": 1,
+          "scoreLater": 4
+        },
+        {
+          "id": "separate",
+          "label": "A separate database for each community",
+          "description": "Each community gets its own data store.",
+          "costNow": "High: set-up and updates for each community.",
+          "costLater": "High.",
+          "simple": {
+            "label": "A separate store for each community",
+            "meaning": "Each community gets its own place for data. Stronger walls, but much more work and cost."
+          },
+          "scoreNow": 5,
+          "scoreLater": 4
+        }
+      ],
+      "status": "open",
+      "source": "agent",
+      "simple": {
+        "what": "Decide how one community stays out of reach of the others.",
+        "meaning": "A mistake here can show one community to another. That hurts trust and may break privacy rules.",
+        "why": "Each community's data must stay apart. Keeping everything in one shared place, with every item labelled by community, is the usual choice.",
+        "example": "Like one building with a lock on each flat, instead of one building for each flat."
+      },
+      "learn": {
+        "explain": "Shared tables are cheaper and simpler. They need one tested check that adds the community id to every query.",
+        "mistakes": [
+          "Forgetting the community id in one query.",
+          "No test that proves a member of A cannot read B."
+        ],
+        "ask": "Explain how to keep communities apart in shared tables and how to test it."
+      }
+    },
+    {
+      "id": "auth",
+      "title": "How do members sign in?",
+      "explain": "A sign-in service checks who a person is, resets passwords and blocks attacks. Changing it after launch is costly, because every member must move.",
+      "expensive": false,
+      "expensiveAfter": "first-users",
+      "affects": [
+        "identity"
+      ],
+      "options": [
+        {
+          "id": "hosted",
+          "label": "A ready-made sign-in service",
+          "recommended": true,
+          "description": "Email link and social sign-in. A second step for staff and creators.",
+          "costNow": "About 2 days (estimate).",
+          "costLater": "Low before launch. High after.",
+          "simple": {
+            "label": "Ready-made sign-in",
+            "meaning": "Safe, quick to set up. Members sign in with email or a social account."
+          },
+          "scoreNow": 1,
+          "scoreLater": 2
+        },
+        {
+          "id": "own",
+          "label": "Your own login",
+          "description": "You build accounts, resets and attack blocking.",
+          "costNow": "About 2 to 3 weeks (estimate).",
+          "costLater": "Medium before launch. High after.",
+          "simple": {
+            "label": "Your own login",
+            "meaning": "Full control, but weeks of work and more risk."
+          },
+          "scoreNow": 4,
+          "scoreLater": 3
+        }
+      ],
+      "status": "deferred",
+      "source": "agent",
+      "simple": {
+        "what": "Decide how members prove who they are.",
+        "meaning": "A ready-made service saves days and keeps passwords safe. Changing it after launch means every member must move.",
+        "why": "Wait for the build path. Some platforms bring their own sign-in.",
+        "example": "Like using a hotel key card system instead of cutting your own keys."
+      },
+      "learn": {
+        "explain": "Sign-in is not a good place to save money. Use a proven service and add a second step for staff.",
+        "ask": "What should I check before choosing a sign-in service for a paid community?"
+      }
+    },
+    {
+      "id": "deployment",
+      "title": "One program or separate services?",
+      "explain": "A program is one thing you ship. Separate services are many programs that ship on their own. One program with internal parts is simpler to run.",
+      "expensive": true,
+      "affects": [
+        "community",
+        "billing",
+        "notify"
+      ],
+      "options": [
+        {
+          "id": "one",
+          "label": "One program with internal modules",
+          "recommended": true,
+          "description": "One thing to ship, watch and pay for.",
+          "costNow": "Low.",
+          "costLater": "High. Splitting a live system takes weeks.",
+          "simple": {
+            "label": "One program, split into parts inside",
+            "meaning": "One thing to put online, watch and pay for. The parts inside are marked, so you can split them later."
+          },
+          "scoreNow": 1,
+          "scoreLater": 4
+        },
+        {
+          "id": "many",
+          "label": "Separate services from day one",
+          "description": "Many programs that ship on their own.",
+          "costNow": "About twice the set-up. Needs someone to run it (estimate).",
+          "costLater": "High.",
+          "simple": {
+            "label": "Many small programs from day one",
+            "meaning": "Each part goes online on its own. More freedom for a large team, too much for a first version."
+          },
+          "scoreNow": 4,
+          "scoreLater": 4
+        }
+      ],
+      "status": "decided",
+      "answer": "one",
+      "source": "agent",
+      "simple": {
+        "what": "Choose to ship the product as one piece or as many small pieces.",
+        "meaning": "One piece is cheaper and faster for a team this size.",
+        "why": "You can split it later, but splitting a live system takes weeks.",
+        "example": "Like one shop with several counters instead of five separate shops."
+      },
+      "learn": {
+        "explain": "A single program with clear internal modules keeps options open. Split only when one part needs its own scale.",
+        "ask": "When does it make sense to split a product into services?"
+      }
+    },
+    {
+      "id": "payments",
+      "title": "How does money reach creators?",
+      "explain": "Split payouts mean the provider divides each payment between the platform and the creator. Payout accounts are costly to change after launch. Every creator must connect a new account and subscriptions must move.",
+      "expensive": false,
+      "expensiveAfter": "first-users",
+      "affects": [
+        "billing"
+      ],
+      "options": [
+        {
+          "id": "split",
+          "label": "A payment provider with split payouts",
+          "recommended": true,
+          "description": "The provider takes the payment, checks the creator and pays out.",
+          "costNow": "About 1 week (estimate).",
+          "costLater": "Low before launch. High after: creators connect new accounts.",
+          "simple": {
+            "label": "Provider splits the money",
+            "meaning": "The provider checks creators and pays them. You keep the payout rules."
+          },
+          "scoreNow": 2,
+          "scoreLater": 4
+        },
+        {
+          "id": "own-ledger",
+          "label": "The platform collects and pays creators itself",
+          "description": "You hold the money and pay each creator.",
+          "costNow": "Weeks, plus legal advice (estimate).",
+          "costLater": "High before and after launch.",
+          "simple": {
+            "label": "You pay creators yourself",
+            "meaning": "Full control. Heavy legal and money duties."
+          },
+          "scoreNow": 5,
+          "scoreLater": 5
+        }
+      ],
+      "status": "deferred",
+      "source": "agent",
+      "simple": {
+        "what": "Decide who holds the money and who pays creators.",
+        "meaning": "A payment provider can split each payment between you and the creator. Changing it after launch means every creator connects a new account.",
+        "why": "The provider checks creator identity and pays out. Your team keeps the payout rules.",
+        "example": "Like a marketplace where the cashier splits the bill."
+      },
+      "learn": {
+        "explain": "Split payouts are the usual choice. Check which countries your provider supports for creators.",
+        "ask": "Which payment providers support split payouts for creators, and in which countries?"
+      }
+    },
+    {
+      "id": "legal-seller",
+      "title": "Who is the legal seller to the member?",
+      "explain": "The legal seller is the party that sells the membership to the member. It owes the sales tax or VAT, issues the invoice and carries refunds and chargebacks. It is costly to change after launch, because subscriptions, invoices and payout accounts must move. Rules differ by country. Ptah gives no tax or legal advice. Confirm this with a tax adviser or a lawyer before you decide.",
+      "expensive": false,
+      "expensiveAfter": "first-users",
+      "affects": [
+        "billing",
+        "staff"
+      ],
+      "options": [
+        {
+          "id": "merchant-of-record",
+          "label": "A merchant-of-record service",
+          "description": "A service sells in its own name. It handles tax and invoices. It takes a higher fee. Check that it can pay creators.",
+          "costNow": "Medium: a higher fee on each sale (estimate).",
+          "costLater": "Low before launch. High after: subscriptions and invoices must move.",
+          "simple": {
+            "label": "A service sells for you",
+            "meaning": "It handles tax and invoices for you. It keeps a bigger fee."
+          },
+          "scoreNow": 3,
+          "scoreLater": 4
+        },
+        {
+          "id": "platform",
+          "label": "The platform",
+          "description": "You sell to the member. You register for tax, issue invoices and pay creators their share.",
+          "costNow": "Medium to high: tax registration, invoice set-up and advice (estimate).",
+          "costLater": "Low before launch. High after.",
+          "simple": {
+            "label": "You sell to members",
+            "meaning": "You carry tax, invoices and refunds. Most work for you."
+          },
+          "scoreNow": 4,
+          "scoreLater": 4
+        },
+        {
+          "id": "creator",
+          "label": "Each creator",
+          "description": "The creator sells in their own name and carries tax and invoices.",
+          "costNow": "Medium: each creator needs tax details and an identity check (estimate).",
+          "costLater": "Low before launch. High after.",
+          "simple": {
+            "label": "Each creator sells",
+            "meaning": "Fits creators who run a business. Hard for small creators."
+          },
+          "scoreNow": 3,
+          "scoreLater": 4
+        }
+      ],
+      "status": "open",
+      "source": "agent",
+      "simple": {
+        "what": "Decide who legally sells the membership to the member.",
+        "meaning": "That party owes sales tax or VAT, writes the invoice and carries refunds and chargebacks. Rules differ by country.",
+        "why": "Ptah gives no tax or legal advice. Ask a tax adviser or a lawyer before you decide.",
+        "example": "A merchant-of-record service sells in its own name and handles tax for you. It keeps a higher fee."
+      },
+      "learn": {
+        "explain": "This choice is about law and tax, not only about code. Know who registers, who collects and who files in each country.",
+        "mistakes": [
+          "Deciding by fee alone.",
+          "Assuming the payment provider handles tax for you."
+        ],
+        "ask": "What questions should I ask a tax adviser about selling memberships in the EU and the US?"
+      }
+    },
+    {
+      "id": "datastore",
+      "title": "Where do the main records live?",
+      "explain": "The data store keeps accounts, memberships, posts and money records. Moving it later means moving every record. The build path may already answer this.",
+      "expensive": true,
+      "affects": [
+        "community",
+        "billing",
+        "content"
+      ],
+      "options": [
+        {
+          "id": "relational",
+          "label": "One relational database",
+          "recommended": true,
+          "description": "Tables with links between them. Good for members, plans and posts.",
+          "costNow": "Low.",
+          "costLater": "High. Moving it means moving every record.",
+          "simple": {
+            "label": "One well-organised store",
+            "meaning": "Simple and well known. One place for the main records, with clear links between them."
+          },
+          "scoreNow": 1,
+          "scoreLater": 4
+        },
+        {
+          "id": "relational-search",
+          "label": "A relational database plus a search service",
+          "description": "A second system for fast search.",
+          "costNow": "Medium: a second system to run (estimate).",
+          "costLater": "Medium: it can be added later without moving records.",
+          "simple": {
+            "label": "A store plus a search tool",
+            "meaning": "Faster search, one more thing to run."
+          },
+          "scoreNow": 3,
+          "scoreLater": 3
+        }
+      ],
+      "status": "deferred",
+      "source": "agent",
+      "simple": {
+        "what": "Decide where accounts, memberships, posts and money records are kept.",
+        "meaning": "Moving them later means moving every record.",
+        "why": "The build path you pick may already answer this.",
+        "example": "Like one filing cabinet or two."
+      },
+      "learn": {
+        "explain": "Start with one relational database. Add a search service only when search becomes slow.",
+        "ask": "When does a community platform need a separate search service?"
+      }
+    }
+  ],
+  "questions": [
+    {
+      "id": "q-refund",
+      "label": "How long is the refund window?",
+      "why": "Sets the refund steps and how disputes are handled.",
+      "answer": "14 days",
+      "source": "text",
+      "simple": {
+        "what": "How many days a member can ask for money back.",
+        "meaning": "A longer window is friendlier and costs more in refunds."
+      }
+    },
+    {
+      "id": "q-payout-countries",
+      "label": "In which countries do creators get paid?",
+      "why": "Decides which payment providers can work.",
+      "answer": "EU only at first",
+      "source": "text"
+    },
+    {
+      "id": "q-fee",
+      "label": "What fee does the platform keep from each sale?",
+      "why": "The fee changes how payouts are built.",
+      "answer": null,
+      "source": "unknown",
+      "simple": {
+        "what": "The share of each payment that you keep.",
+        "meaning": "It decides your income and how big the creator payout is."
+      }
+    }
+  ],
+  "roadmap": [
+    {
+      "id": "r1",
+      "label": "Foundation",
+      "weeks": "Weeks 1 to 2",
+      "items": [
+        "Sign-in and accounts",
+        "Create a community, roles"
+      ],
+      "dependsOnDecisions": [
+        "auth",
+        "tenancy",
+        "deployment"
+      ],
+      "dependsOnParts": [
+        "identity",
+        "community"
+      ],
+      "startWeek": 1,
+      "endWeek": 2
+    },
+    {
+      "id": "r1-access-rules",
+      "label": "Access rules and tests",
+      "weeks": "Weeks 2 to 3",
+      "items": [
+        "Write access rules for every table",
+        "Test that one community cannot read another"
+      ],
+      "dependsOnDecisions": [
+        "tenancy"
+      ],
+      "dependsOnParts": [
+        "community"
+      ],
+      "paths": [
+        "supabase"
+      ],
+      "startWeek": 2,
+      "endWeek": 3
+    },
+    {
+      "id": "r1-function-checks",
+      "label": "Checks in each function",
+      "weeks": "Weeks 2 to 3",
+      "items": [
+        "Add the community check to every function",
+        "Test that one community cannot read another"
+      ],
+      "dependsOnDecisions": [
+        "tenancy"
+      ],
+      "dependsOnParts": [
+        "community"
+      ],
+      "paths": [
+        "convex"
+      ],
+      "startWeek": 2,
+      "endWeek": 3
+    },
+    {
+      "id": "r1-custom",
+      "label": "Own sign-in, files and hosting",
+      "weeks": "Weeks 1 to 4 (estimate)",
+      "items": [
+        "Build sign-in and resets",
+        "Set up file storage and hosting"
+      ],
+      "dependsOnDecisions": [
+        "build-path",
+        "auth"
+      ],
+      "dependsOnParts": [
+        "identity",
+        "files"
+      ],
+      "paths": [
+        "custom"
+      ],
+      "startWeek": 1,
+      "endWeek": 4
+    },
+    {
+      "id": "r2",
+      "label": "Membership and billing",
+      "weeks": "Weeks 3 to 5",
+      "items": [
+        "Plans, join and pay",
+        "Payment events, receipts, invoices",
+        "Cancel, refund and chargebacks"
+      ],
+      "dependsOnDecisions": [
+        "payments",
+        "legal-seller"
+      ],
+      "dependsOnParts": [
+        "billing",
+        "notify"
+      ],
+      "startWeek": 3,
+      "endWeek": 5
+    },
+    {
+      "id": "r3",
+      "label": "Content",
+      "weeks": "Weeks 6 to 8",
+      "items": [
+        "Posts, comments, reactions",
+        "Files"
+      ],
+      "dependsOnDecisions": [
+        "datastore"
+      ],
+      "dependsOnParts": [
+        "content",
+        "files"
+      ],
+      "startWeek": 6,
+      "endWeek": 8
+    },
+    {
+      "id": "r5",
+      "label": "Payouts and staff tools",
+      "weeks": "Weeks 9 to 10",
+      "items": [
+        "Creator payouts",
+        "Staff tools, audit log"
+      ],
+      "dependsOnDecisions": [
+        "payments"
+      ],
+      "dependsOnParts": [
+        "billing",
+        "staff",
+        "audit"
+      ],
+      "startWeek": 9,
+      "endWeek": 10
+    },
+    {
+      "id": "r6",
+      "label": "Hardening and launch",
+      "weeks": "Weeks 11 to 12",
+      "items": [
+        "Backup restore test",
+        "Alerts, privacy export",
+        "Launch checklist"
+      ],
+      "dependsOnDecisions": [],
+      "dependsOnParts": [],
+      "startWeek": 11,
+      "endWeek": 12
+    },
+    {
+      "id": "r4",
+      "label": "Events calendar",
+      "weeks": "Adds about 2 weeks (estimate)",
+      "items": [
+        "Events, sign-up, reminders"
+      ],
+      "dependsOnDecisions": [],
+      "dependsOnParts": [
+        "events",
+        "notify"
+      ],
+      "startWeek": 13,
+      "endWeek": 14
+    },
+    {
+      "id": "r7",
+      "label": "Courses",
+      "weeks": "Adds about 4 weeks (estimate)",
+      "items": [
+        "Sections and lessons",
+        "Progress for each member",
+        "Lock a lesson by plan"
+      ],
+      "dependsOnDecisions": [],
+      "dependsOnParts": [
+        "community",
+        "content"
+      ],
+      "paths": [
+        "supabase",
+        "custom"
+      ],
+      "startWeek": 15,
+      "endWeek": 18
+    },
+    {
+      "id": "r7-function-files",
+      "label": "Courses (files served by a function)",
+      "weeks": "Adds about 4 weeks (estimate)",
+      "items": [
+        "Sections and lessons",
+        "Progress for each member",
+        "Serve lesson files through a function"
+      ],
+      "dependsOnDecisions": [],
+      "dependsOnParts": [
+        "community",
+        "content"
+      ],
+      "paths": [
+        "convex"
+      ],
+      "startWeek": 15,
+      "endWeek": 18
+    },
+    {
+      "id": "r8",
+      "label": "Member directory",
+      "weeks": "Adds about 1 week (estimate)",
+      "items": [
+        "Opt-in profiles",
+        "Search and hide profile"
+      ],
+      "dependsOnDecisions": [],
+      "dependsOnParts": [
+        "community",
+        "identity"
+      ],
+      "startWeek": 19,
+      "endWeek": 19
+    },
+    {
+      "id": "r9",
+      "label": "Leaderboard",
+      "weeks": "Adds about 1 week (estimate)",
+      "items": [
+        "Points rules",
+        "Ranked list, opt out"
+      ],
+      "dependsOnDecisions": [],
+      "dependsOnParts": [
+        "community"
+      ],
+      "startWeek": 20,
+      "endWeek": 20
+    }
+  ],
+  "journeys": [
+    {
+      "id": "j-join",
+      "label": "A member joins and pays",
+      "steps": [
+        {
+          "label": "Find a community",
+          "partId": "community"
+        },
+        {
+          "label": "Create an account or sign in",
+          "partId": "identity"
+        },
+        {
+          "label": "Choose a plan and pay",
+          "partId": "billing"
+        },
+        {
+          "label": "Receive a receipt and a welcome note",
+          "partId": "notify"
+        },
+        {
+          "label": "Land in the community",
+          "partId": "community"
+        }
+      ]
+    },
+    {
+      "id": "j-creator",
+      "label": "A creator gets paid",
+      "steps": [
+        {
+          "label": "Open a community and set a price",
+          "partId": "community"
+        },
+        {
+          "label": "Members join and pay",
+          "partId": "billing"
+        },
+        {
+          "label": "The provider splits each payment",
+          "partId": "payment"
+        },
+        {
+          "label": "The creator sees the payout",
+          "partId": "billing"
+        },
+        {
+          "label": "Staff can refund or fix a problem",
+          "partId": "staff"
+        }
+      ]
+    }
+  ],
+  "entities": [
+    {
+      "id": "e-account",
+      "name": "Account",
+      "ownerPartId": "identity",
+      "relatesTo": [
+        "e-membership"
+      ],
+      "note": "One person. Email and display name."
+    },
+    {
+      "id": "e-community",
+      "name": "Community",
+      "ownerPartId": "community",
+      "relatesTo": [
+        "e-membership",
+        "e-post"
+      ],
+      "note": "Name, creator and rules. Every other record points to it."
+    },
+    {
+      "id": "e-membership",
+      "name": "Membership",
+      "ownerPartId": "community",
+      "relatesTo": [
+        "e-account",
+        "e-community",
+        "e-subscription"
+      ],
+      "note": "A person in a community, with a role and a state."
+    },
+    {
+      "id": "e-post",
+      "name": "Post and comment",
+      "ownerPartId": "content",
+      "relatesTo": [
+        "e-community",
+        "e-file"
+      ],
+      "note": "Author, community, text and state."
+    },
+    {
+      "id": "e-file",
+      "name": "File",
+      "ownerPartId": "files",
+      "relatesTo": [
+        "e-post"
+      ],
+      "note": "Where it is kept, its size and who uploaded it."
+    },
+    {
+      "id": "e-subscription",
+      "name": "Subscription",
+      "ownerPartId": "billing",
+      "relatesTo": [
+        "e-membership",
+        "e-payout"
+      ],
+      "note": "Plan, state and period end. Provider ids only, never a card number."
+    },
+    {
+      "id": "e-payout",
+      "name": "Payout and refund",
+      "ownerPartId": "billing",
+      "relatesTo": [
+        "e-subscription"
+      ],
+      "note": "Amount, state and reason for each payout or refund."
+    },
+    {
+      "id": "e-audit",
+      "name": "Audit entry",
+      "ownerPartId": "audit",
+      "relatesTo": [
+        "e-account"
+      ],
+      "note": "Who, what, when and why. Added only, never changed."
+    }
+  ],
+  "features": [
+    {
+      "id": "courses",
+      "label": "Courses",
+      "description": "Lessons in sections, with progress for each member. Adds about 4 weeks (estimate).",
+      "partIds": [
+        "community",
+        "content",
+        "files"
+      ],
+      "roadmapItemIds": [
+        "r7",
+        "r7-function-files"
+      ],
+      "included": false,
+      "recommended": false,
+      "source": "agent"
+    },
+    {
+      "id": "events",
+      "label": "Events calendar",
+      "description": "Events with sign-up and reminders. Adds about 2 weeks (estimate).",
+      "partIds": [
+        "events",
+        "notify"
+      ],
+      "roadmapItemIds": [
+        "r4"
+      ],
+      "included": false,
+      "recommended": false,
+      "source": "agent"
+    },
+    {
+      "id": "directory",
+      "label": "Member directory",
+      "description": "Members who opt in can find each other. Adds about 1 week (estimate).",
+      "partIds": [
+        "community",
+        "identity"
+      ],
+      "roadmapItemIds": [
+        "r8"
+      ],
+      "included": false,
+      "recommended": false,
+      "source": "agent"
+    },
+    {
+      "id": "leaderboard",
+      "label": "Leaderboard",
+      "description": "Points and a ranked list for each community. Adds about 1 week (estimate).",
+      "partIds": [
+        "community"
+      ],
+      "roadmapItemIds": [
+        "r9"
+      ],
+      "included": false,
+      "recommended": false,
+      "source": "agent"
+    }
+  ],
+  "terms": [
+    {
+      "id": "t-tenant",
+      "term": "tenant",
+      "plain": "One community on the platform. Its data is kept apart from the others."
+    },
+    {
+      "id": "t-database",
+      "term": "database",
+      "plain": "The place where the product keeps its records, such as members and posts."
+    },
+    {
+      "id": "t-backup",
+      "term": "backup",
+      "plain": "A saved copy of your data that you can restore if something breaks."
+    },
+    {
+      "id": "t-deployment",
+      "term": "deployment",
+      "plain": "Putting a new version of the product live."
+    },
+    {
+      "id": "t-vendor-lock-in",
+      "term": "vendor lock-in",
+      "plain": "When leaving a supplier would take a large rewrite."
+    },
+    {
+      "id": "t-merchant",
+      "term": "merchant-of-record",
+      "plain": "A service that sells in its own name for you and handles tax and invoices."
+    },
+    {
+      "id": "t-vat",
+      "term": "VAT",
+      "plain": "Value added tax, a sales tax charged in many countries."
+    },
+    {
+      "id": "t-chargeback",
+      "term": "chargeback",
+      "plain": "When a bank takes a payment back at the request of the card holder."
+    },
+    {
+      "id": "t-payout",
+      "term": "payout",
+      "plain": "Money paid out to a creator."
+    },
+    {
+      "id": "t-audit-log",
+      "term": "audit log",
+      "plain": "A record of who did what and when. Entries are never changed."
+    },
+    {
+      "id": "t-provider",
+      "term": "payment provider",
+      "plain": "A company that moves card money and pays creators."
+    },
+    {
+      "id": "t-typescript",
+      "term": "TypeScript",
+      "plain": "A programming language used to build web products."
+    },
+    {
+      "id": "t-access-rules",
+      "term": "access rules",
+      "plain": "Rules that say who may see or change which record."
+    }
+  ]
+}

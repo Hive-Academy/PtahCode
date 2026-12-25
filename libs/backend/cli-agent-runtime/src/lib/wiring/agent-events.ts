@@ -738,6 +738,8 @@ export function persistCliSessionReference(
         ? { potentialCapabilities: info.potentialCapabilities }
         : {}),
       ...(info.workspaceKey ? { workspaceKey: info.workspaceKey } : {}),
+      ...(info.limitedByChild ? { limitedByChild: true } : {}),
+      ...(info.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
       ...(sdkSessionId ? { sdkSessionId } : {}),
       // The full non-secret owner reference, so a restored run still names the
       // owner it ran on even when the ledger holds nothing for it (Gate 2 G3).

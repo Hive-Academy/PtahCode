@@ -113,7 +113,14 @@ export function parseFrontMatter(text: string): {
   const data: Record<string, string> = {};
   for (const line of match[1].split('\n')) {
     const pair = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line.trim());
-    if (pair) data[pair[1].toLowerCase()] = pair[2].trim().replace(/^["']|["']$/g, '');
+    if (!pair) continue;
+    const raw = pair[2].trim();
+    // An unquoted YAML null (`null`, `~` or no value) means "no value". Keeping
+    // it as the text "null" made citations show "null" as a source URL, and
+    // stopped the `?? data['url']` fallbacks from running. A quoted "null" is a
+    // real string and is kept.
+    if (/^(?:null|~)?$/i.test(raw)) continue;
+    data[pair[1].toLowerCase()] = raw.replace(/^["']|["']$/g, '');
   }
   return { data, body: text.slice(match[0].length) };
 }

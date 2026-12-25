@@ -15,7 +15,50 @@ import { z } from 'zod';
 import {
   NEW_PROJECT_PLATFORM_VALUES,
   NEW_PROJECT_STACK_VALUES,
+  PROJECT_STATE_LIMITS,
 } from '@ptah-extension/shared';
+import {
+  ProjectBlueprintRefSchema,
+  ProjectFactSchema,
+  ProjectGroupSchema,
+} from '@ptah-extension/shared/schemas';
+
+/** A fact the start screen could not fill from the text. */
+const NewProjectUnknownFactSchema = z.strictObject({
+  id: z.string().min(1).max(PROJECT_STATE_LIMITS.maxId),
+  label: z.string().trim().min(1).max(PROJECT_STATE_LIMITS.maxText),
+  why: z.string().max(PROJECT_STATE_LIMITS.maxText).optional(),
+});
+
+/** The user's inputs for a blueprint start: strict, bounded like the state file. */
+const NewProjectBlueprintInputSchema = z.strictObject({
+  name: z.string().trim().min(1).max(PROJECT_STATE_LIMITS.maxText),
+  groups: z
+    .array(z.string().max(PROJECT_STATE_LIMITS.maxText))
+    .max(PROJECT_STATE_LIMITS.maxItems)
+    .optional(),
+  featureChoices: z
+    .record(z.string().max(PROJECT_STATE_LIMITS.maxId), z.boolean())
+    .refine(
+      (choices) => Object.keys(choices).length <= PROJECT_STATE_LIMITS.maxItems,
+    )
+    .optional(),
+  gapAnswers: z
+    .record(
+      z.string().max(PROJECT_STATE_LIMITS.maxId),
+      z.union([
+        z.string().max(PROJECT_STATE_LIMITS.maxText),
+        z
+          .array(z.string().max(PROJECT_STATE_LIMITS.maxText))
+          .max(PROJECT_STATE_LIMITS.maxItems),
+      ]),
+    )
+    .refine(
+      (answers) => Object.keys(answers).length <= PROJECT_STATE_LIMITS.maxItems,
+    )
+    .optional(),
+  deadlineWeeks: z.number().int().min(1).max(520).optional(),
+});
 
 /**
  * Intake answers behind the New Project flow. `what` is the only required
@@ -38,21 +81,34 @@ import {
 export const NewProjectIntakeSchema = z
   .object({
     what: z.string().trim().min(1).max(4000),
-    audience: z.enum(['b2b', 'b2c', 'internal', 'unsure']),
+    // `audience` and `stack` are optional: the text start screen leaves them
+    // out when the user did not say, and the seed records an unknown fact
+    // instead of a default.
+    audience: z.enum(['b2b', 'b2c', 'internal', 'unsure']).optional(),
     constraints: z.string().trim().max(4000).optional(),
     platform: z.enum(NEW_PROJECT_PLATFORM_VALUES).optional(),
-    stack: z.enum(NEW_PROJECT_STACK_VALUES),
+    stack: z.enum(NEW_PROJECT_STACK_VALUES).optional(),
     stackOther: z.string().trim().max(500).optional(),
+    facts: z
+      .array(ProjectFactSchema)
+      .max(PROJECT_STATE_LIMITS.maxItems)
+      .optional(),
+    groups: z
+      .array(ProjectGroupSchema)
+      .max(PROJECT_STATE_LIMITS.maxItems)
+      .optional(),
+    unknown: z
+      .array(NewProjectUnknownFactSchema)
+      .max(PROJECT_STATE_LIMITS.maxItems)
+      .optional(),
+    blueprint: ProjectBlueprintRefSchema.optional(),
+    blueprintInput: NewProjectBlueprintInputSchema.optional(),
   })
   .transform((intake) =>
     intake.stack === 'other'
       ? intake
       : { ...intake, stackOther: undefined as string | undefined },
   );
-
-export const HarnessStartNewProjectParamsSchema = z.object({
-  intake: NewProjectIntakeSchema,
-});
 
 /**
  * Boundary schema for the workspace-pinning param shared by file-mutating
@@ -88,6 +144,37 @@ export const HarnessWorkspacePinParamsSchema = z
       .optional(),
   })
   .passthrough();
+
+/**
+ * `harness:start-new-project`. `workspaceRoot` pins the folder the project is
+ * created in (the same rule as `harness:initialize`); an old caller that omits
+ * it keeps the active workspace.
+ */
+export const HarnessStartNewProjectParamsSchema = z.object({
+  intake: NewProjectIntakeSchema,
+  workspaceRoot: HarnessWorkspacePinParamsSchema.shape.workspaceRoot.transform(
+    (root) =>
+      root === undefined
+        ? undefined
+        : (process.platform === 'win32' ? path.win32 : path).normalize(root),
+  ),
+});
+
+/** `harness:get-project-state`: the folder is required and checked at the handler. */
+export const HarnessGetProjectStateParamsSchema = z
+  .object({
+    workspaceRoot: HarnessWorkspacePinParamsSchema.shape.workspaceRoot
+      .unwrap()
+      .transform((root) =>
+        (process.platform === 'win32' ? path.win32 : path).normalize(root),
+      ),
+  })
+  .strict();
+
+/** `harness:extract-facts`: free text, at most 4,000 characters. */
+export const HarnessExtractFactsParamsSchema = z
+  .object({ text: z.string().trim().min(1).max(4000) })
+  .strict();
 
 export const HarnessWorkflowPromptParamsSchema = z.union([
   z.object({

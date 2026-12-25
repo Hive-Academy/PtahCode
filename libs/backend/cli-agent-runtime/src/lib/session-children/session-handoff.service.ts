@@ -351,10 +351,10 @@ export class SessionHandoffService
       status: 'retryable-failure',
       reason,
     });
-    if (request.callerSessionId && this.registry.isChild(request.callerSessionId)) {
+    if (this.isChildCaller(request.callerSessionId)) {
       // The spawner owns child succession: an idle predecessor is retired now,
       // one whose turn still runs retires at its turn end.
-      if (this.spawner?.retireAcknowledgedPredecessor?.(request.callerSessionId) === 'awaiting-work')
+      if (this.spawner?.retireAcknowledgedPredecessor?.(request.callerSessionId ?? '') === 'awaiting-work')
         return retry('predecessor retirement deferred while its work settles');
       return {
         status: 'already-closed',
@@ -608,6 +608,18 @@ export class SessionHandoffService
     }
   }
 
+  /**
+   * True for a live child and for a resumed limited child (its limit mark is
+   * restored after a restart, while the child registry is empty). Either one
+   * must never open an ordinary top-level session.
+   */
+  private isChildCaller(...ids: Array<string | null | undefined>): boolean {
+    return ids.some((id) => {
+      if (!id) return false;
+      return this.registry.isChild(id) || this.spawner?.isChildSession(id) === true;
+    });
+  }
+
   private async succeedChild(
     request: SessionHandoffRequest,
   ): Promise<SessionHandoffResult> {
@@ -671,10 +683,7 @@ export class SessionHandoffService
     }
     const record = { ...callerRecord };
     const predecessorRuntime = record.runtime ?? 'claude-sdk';
-    if (
-      this.registry.isChild(caller) ||
-      this.registry.isChild(record.realSessionId ?? undefined)
-    ) {
+    if (this.isChildCaller(caller, record.tabId, record.realSessionId)) {
       return this.succeedChild(request);
     }
     const host = this.lookupHost();

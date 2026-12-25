@@ -23,6 +23,7 @@ import type { SessionApprovalRouter } from '../codex-app-server/session-approval
 import type { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
 import type { SessionIdResolvedCallbackRegistry } from '../helpers/session-id-resolved-callback-registry';
 import { SessionAdmissionRefusedError } from '../errors/session-admission-refused.error';
+import type { RestoredChildLimit } from '../permission/restore-child-limit';
 import { ProviderSessionChatAdapterError } from './provider-session-chat-adapter-error';
 import { toProviderSessionChatAdapterError } from './provider-session-error-mapping';
 import type {
@@ -275,6 +276,21 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     if (!session) return this.open(config, id);
     if (session.closing)
       throw new ProviderSessionChatAdapterError('unavailable', 'resume');
+    const restored = await this.restoreLimit(
+      id,
+      session.tabId,
+      config.permissionLevel,
+    );
+    if (restored) {
+      // The new registration replaces the old one; the old release is then a no-op.
+      // Without a new one the current policy still applies, so its release stays.
+      if (restored.release) {
+        session.releaseChildLimit?.();
+        session.releaseChildLimit = restored.release;
+      }
+      await this.controls.applyRestoredPermission(session, restored.level);
+      config = { ...config, permissionLevel: undefined };
+    }
     const changed = (['model', 'effort', 'permissionLevel'] as const).filter(
       (key) => config[key] !== undefined,
     );
@@ -297,6 +313,28 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         });
   }
 
+  /** Fail closed: a restore error refuses the resume. */
+  private async restoreLimit(
+    sessionId: SessionId,
+    tabId: string | undefined,
+    callerLevel: AgentSessionResumeConfig['permissionLevel'],
+  ): Promise<RestoredChildLimit | undefined> {
+    if (!this.ports.restoreChildLimit) return undefined;
+    try {
+      return await this.ports.restoreChildLimit(
+        sessionId,
+        tabId,
+        isChildLevel(callerLevel) ? callerLevel : undefined,
+      );
+    } catch (error) {
+      throw new ProviderSessionChatAdapterError(
+        'unavailable',
+        'restore child permission limit',
+        { cause: error },
+      );
+    }
+  }
+
   private async open(
     config: AgentSessionStartConfig | AgentSessionResumeConfig,
     resumeId?: SessionId,
@@ -314,18 +352,29 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     if (resumeId) this.opening.set(resumeId, opening);
     const generation = this.generation;
     let prepared: ProviderSessionChatPrepared | undefined;
+    let releaseLimit: (() => void) | undefined;
     try {
       const clientMessageId = this.parseClientMessageId(
         'clientMessageId' in config ? config.clientMessageId : undefined,
       );
       // Refused before anything spawns.
       const input = this.turnInput(config.prompt, config.files, config.images);
-      prepared = await this.ports.prepare(config, resumeId);
+      // A resumed child takes its resolved level and limit before the profile
+      // is built and before the admission, so no turn can start without them.
+      const restored = resumeId
+        ? await this.restoreLimit(resumeId, config.tabId, config.permissionLevel)
+        : undefined;
+      releaseLimit = restored?.release;
+      this.checkOpening(opening, generation);
+      const profileConfig = restored
+        ? { ...config, permissionLevel: restored.level }
+        : config;
+      prepared = await this.ports.prepare(profileConfig, resumeId);
       this.checkOpening(opening, generation);
       if (resumeId && !prepared.resume)
         throw new ProviderSessionChatAdapterError('resume-failed', 'open');
       const id = resumeId ?? SessionId.create();
-      const session = createProviderSessionChatSession(id, prepared, config, {
+      const session = createProviderSessionChatSession(id, prepared, profileConfig, {
         router: this.ports.approvals,
         presentation: this.ports.presentation,
       });
@@ -348,6 +397,8 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         throw new ProviderSessionChatAdapterError('busy', 'open');
       }
       this.sessions.set(id, session);
+      session.releaseChildLimit = releaseLimit;
+      releaseLimit = undefined;
       this.resolved?.(config.tabId, id);
       this.sessionIdResolvedRegistry?.notifyAll({
         tabId: config.tabId,
@@ -359,6 +410,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         ? emptyStream()
         : this.turn(session, input, { clientMessageId });
     } catch (error) {
+      releaseLimit?.();
       throw this.failure(error, 'open', prepared);
     } finally {
       this.opening.delete(key);
@@ -901,6 +953,17 @@ const turnImagesSchema = z
   )
   .max(PROVIDER_SESSION_MAX_TURN_IMAGES);
 const turnFilesSchema = z.array(z.string().trim().min(1));
+
+function isChildLevel(
+  level: unknown,
+): level is RestoredChildLimit['level'] {
+  return (
+    level === 'ask' ||
+    level === 'auto-edit' ||
+    level === 'yolo' ||
+    level === 'plan'
+  );
+}
 
 /** Nothing to send: an open without a first prompt. */
 function isEmptyTurn(input: ProviderSessionTurnInput): boolean {

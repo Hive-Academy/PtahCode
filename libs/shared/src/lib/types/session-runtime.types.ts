@@ -1,7 +1,10 @@
 import type { CodexConnectionId } from '../providers/native-connection-ids';
 import type { EffortLevel } from './ai-provider.types';
 import type { SessionId } from './branded.types';
-import type { PermissionLevel } from './model-autopilot.types';
+import type {
+  PermissionChangeSource,
+  PermissionLevel,
+} from './model-autopilot.types';
 import type { ProviderSessionProfileId } from './provider-session-profile.types';
 
 export type SessionRuntimeKind =
@@ -139,6 +142,8 @@ export interface SessionRuntimeControlOptions {
   readonly applyTo?: 'global' | 'app' | 'workspace';
   /** Preserve the configured level when autopilot is disabled (live level is ask). */
   readonly autopilot?: { readonly enabled: boolean; readonly permissionLevel: PermissionLevel };
+  /** Why a permission level changes; `user` when absent. */
+  readonly source?: PermissionChangeSource;
 }
 
 export interface SessionRuntimeControls {

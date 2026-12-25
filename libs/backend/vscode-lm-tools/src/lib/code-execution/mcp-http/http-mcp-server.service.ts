@@ -33,6 +33,7 @@ import type { WebviewManager } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type {
   IArtifactStore,
+  IFileSystemProvider,
   IWorkspaceProvider,
   IStateStorage,
   IDisposable,
@@ -54,6 +55,7 @@ import { PermissionPromptService } from '../../permission/permission-prompt.serv
 import { PtahAPI } from '../types';
 import { handleMCPRequest, type ToolResultCallback } from '../mcp-core';
 import type { ArtifactNotification } from '../mcp-core/artifact-tool-handlers';
+import type { ProjectStateNotification } from '../mcp-core/project-state-tool-handlers';
 import { killRunningChecks } from '../mcp-core/run-check.tool';
 import {
   TreeSitterCodeOutliner,
@@ -81,6 +83,11 @@ import {
 
 /** Host callback for metadata-only artifact pushes. Registered by Electron. */
 export const ARTIFACT_NOTIFICATION_TOKEN = Symbol('ArtifactNotification');
+
+/** Host callback for `project-state:changed` pushes. Registered by Electron. */
+export const PROJECT_STATE_NOTIFICATION_TOKEN = Symbol(
+  'ProjectStateNotification',
+);
 
 /** Why a session cannot be told that Ptah's server is reachable. */
 export type McpRegistrationFailure =
@@ -253,6 +260,11 @@ export class CodeExecutionMCP
     private readonly gateway?: IMcpGateway,
     @inject(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, { isOptional: true })
     private readonly liveChatSessions?: LiveChatSessionResolver,
+    /** Host file system for `.ptah/project-state.json`. */
+    @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER, { isOptional: true })
+    private readonly projectStateFileSystem?: IFileSystemProvider,
+    @inject(PROJECT_STATE_NOTIFICATION_TOKEN, { isOptional: true })
+    private readonly notifyProjectStateChanged?: ProjectStateNotification,
   ) {
     this.codeOutliner =
       treeSitterParser === undefined
@@ -335,6 +347,8 @@ export class CodeExecutionMCP
           ptahAPI: this.ptahAPI,
           artifactStore: this.artifactStore,
           notifyArtifactPublished: this.notifyArtifactPublished,
+          projectStateFileSystem: this.projectStateFileSystem,
+          notifyProjectStateChanged: this.notifyProjectStateChanged,
           liveChatSessions: this.liveChatSessions,
           getSessionWorkspace: (id) =>
             this.sessionWorkspaces?.getSessionWorkspace(id),
