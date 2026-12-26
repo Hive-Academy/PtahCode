@@ -504,11 +504,17 @@ function usageOnly(
   owner: PlanLimitOwnerSnapshot,
   title: string,
 ): PlanLimitUsageOnlyVm {
+  // A signed-out CLI is a no-usage-source owner, but the card must still say how to fix it.
+  const signedOut =
+    owner.status === 'no-usage-source' && owner.statusReason === 'cli-not-signed-in'
+      ? planLimitReasonLabel(owner.statusReason, owner.owner.providerId)
+      : undefined;
   const reason =
-    owner.status === 'no-usage-source'
+    signedOut ??
+    (owner.status === 'no-usage-source'
       ? `${title} does not report plan limits.${owner.localUsage ? ' Showing local usage.' : ' Its use appears in the cost and token panels.'}`
       : (planLimitReasonLabel(owner.statusReason ?? owner.unavailableReason, owner.owner.providerId) ??
-        `${title} reports no plan limits for this account.`);
+        `${title} reports no plan limits for this account.`));
   const usage = owner.localUsage;
   const cells: PlanLimitUsageCell[] = [];
   if (usage?.requests !== undefined) {

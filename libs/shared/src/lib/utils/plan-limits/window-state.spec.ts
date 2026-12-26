@@ -53,6 +53,32 @@ const hit = (
   ...overrides,
 });
 
+describe('overage-allowed full windows', () => {
+  it('shows a full paid-overage window as not blocking', () => {
+    const full = win({
+      used: { kind: 'percent', percent: 100 },
+      exhaustion: undefined,
+      overageAllowed: true,
+    });
+    expect(activeWindowExhaustion(full, NOW, ctx())).toBeUndefined();
+    expect(classifyWindow(full, ctx())).not.toBe('limit-reached');
+  });
+  it('still blocks a full window without overage', () => {
+    const full = win({ used: { kind: 'percent', percent: 100 }, exhaustion: undefined });
+    expect(activeWindowExhaustion(full, NOW, ctx())).toMatchObject({ source: 'provider-api' });
+    expect(classifyWindow(full, ctx())).toBe('limit-reached');
+  });
+  it('keeps the percent at 100 for paid-overage windows past their reset', () => {
+    const past = win({
+      used: { kind: 'percent', percent: 100 },
+      exhaustion: undefined,
+      overageAllowed: true,
+      resetsAt: NOW - 1,
+    });
+    expect(activeWindowExhaustion(past, NOW, ctx())).toBeUndefined();
+  });
+});
+
 describe('unofficial model pool thresholds', () => {
   const poolWindow = (percent: number, overrides: Partial<PlanLimitWindow> = {}) =>
     win({

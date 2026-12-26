@@ -588,6 +588,7 @@ export function windowDetail(
         ? formatted
         : `${formatted} used`,
     ...(percent !== undefined && { percent }),
+    ...(shown.overageAllowed === true && { overageAllowed: true }),
     ...(shown.used?.kind === 'amount' && { amount: { value: shown.used.amount, max: shown.used.limit } }),
     resetFacts: windowResetFacts(entry, snapshot, ctx),
     ...(note && { note }),
