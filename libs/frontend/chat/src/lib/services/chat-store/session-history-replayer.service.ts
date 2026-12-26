@@ -145,6 +145,37 @@ function providerHistory(
   return history;
 }
 
+/**
+ * Whether the journal holds a last root reply that the cached messages lack.
+ * An open reply is never in the cache. A finished one is cached under its
+ * `message_start` id, which the journal shares with the live stream.
+ */
+export function providerReplyMissing(
+  events: readonly FlatStreamEventUnion[],
+  sessionId: string,
+  messages: readonly { readonly id: string }[],
+): boolean {
+  const history = providerHistory(events, sessionId);
+  if (!history) return false;
+  if (history.liveStart !== undefined) return true;
+  const starts = events.filter(
+    (event) =>
+      event.eventType === 'message_start' &&
+      event.role === 'assistant' &&
+      !event.parentToolUseId &&
+      history.ids.has(event.id),
+  );
+  const last = starts.at(-1);
+  if (!last) return false;
+  // One reply can open more than once under the same message id.
+  const ids = new Set(
+    starts
+      .filter((event) => event.messageId === last.messageId)
+      .map((event) => event.id),
+  );
+  return !messages.some((message) => ids.has(message.id));
+}
+
 interface HistoryIndex {
   readonly history: Map<string, BlockSignature[]>;
   readonly toolResults: Map<

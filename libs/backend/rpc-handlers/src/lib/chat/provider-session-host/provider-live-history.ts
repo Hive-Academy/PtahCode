@@ -17,13 +17,16 @@ const TRUNCATION_NOTICE = '… [Provider history truncated]';
 interface Turn {
   readonly rows: FlatStreamEventUnion[];
   chars: number;
-  truncated: boolean;
+  readonly timestamp: number;
+  readonly promptLength: number;
 }
 
 /** One journal per pool entry. No process or credential survives its entry. */
 export class ProviderLiveHistory {
   private readonly turns: Turn[] = [];
   private gapTimestamp?: number;
+  private warned = false;
+  private inputShortened = false;
   private count = 0;
   private chars = 0;
   private readonly lifetime = new AbortController();
@@ -73,6 +76,17 @@ export class ProviderLiveHistory {
     this.turns.length = 0;
   }
 
+  get incomplete(): boolean {
+    return this.gapTimestamp !== undefined || this.inputShortened;
+  }
+
+  private markTruncated(timestamp: number): void {
+    this.gapTimestamp ??= timestamp;
+    if (this.warned) return;
+    this.warned = true;
+    this.logger.warn('Provider live history truncated.');
+  }
+
   snapshot(): FlatStreamEventUnion[] {
     const projector = createFlatStreamProjector({ sessionId: this.sessionId });
     const rows = this.missingPrefix
@@ -94,7 +108,12 @@ export class ProviderLiveHistory {
     signal: AbortSignal,
   ): Promise<void> {
     if (signal.aborted) return;
-    const turn: Turn = { rows: [], chars: 0, truncated: false };
+    const turn: Turn = {
+      rows: [],
+      chars: 0,
+      timestamp: prompt[0].timestamp,
+      promptLength: prompt.length,
+    };
     this.turns.push(turn);
     for (const row of prompt) this.append(turn, row);
     // Release any oversized prompt rows before awaiting the rest of the turn.
@@ -105,12 +124,14 @@ export class ProviderLiveHistory {
       if (next.done || signal.aborted) return;
       const event = next.value;
       if (event.turnId !== undefined && event.turnId !== turnId) continue;
-      if (turn.truncated && event.type !== 'terminal' && event.type !== 'usage')
-        continue;
       // Project as the adapter does. Stream deltas append, whereas history
       // deltas replace a block. The ids must also match delayed live chunks.
+      const bounded = boundedToolEvent(event);
+      // No row is lost, so there is no visible gap. An idle read still
+      // reloads the native history to restore the full input.
+      if (bounded !== event) this.inputShortened = true;
       for (const row of projector.project({
-        ...boundedToolEvent(event),
+        ...bounded,
         sessionId: this.sessionId,
       })) {
         this.append(turn, row);
@@ -120,43 +141,67 @@ export class ProviderLiveHistory {
   }
 
   private append(turn: Turn, row: FlatStreamEventUnion): void {
-    if (turn.truncated && row.eventType !== 'message_complete') return;
     let chars = JSON.stringify(row).length;
-    // Discard complete old turns first. Reserve space for a notice and
-    // terminal so even an oversized current turn can still settle.
-    while (
-      this.turns.length > 1 &&
-      (this.count >= MAX_EVENTS - 2 || this.chars + chars > MAX_CHARS - 2048)
-    ) {
-      const removed = this.turns.shift();
-      if (!removed) break;
-      // Anchor the gap at the first missing prompt, even after later evictions.
-      this.gapTimestamp ??= removed.rows[0]?.timestamp ?? row.timestamp;
-      this.chars -= removed.chars;
-      this.count -= removed.rows.length;
+    // Even a single oversized chunk must not prevent later chunks arriving.
+    if (chars > MAX_CHARS) {
+      this.markTruncated(turn.timestamp);
+      if (row.eventType !== 'text_delta' && row.eventType !== 'thinking_delta')
+        return;
+      row = { ...row, delta: row.delta.slice(-MAX_INPUT) };
+      chars = JSON.stringify(row).length;
+      if (chars > MAX_CHARS) return;
     }
-    if (
-      row.eventType !== 'message_complete' &&
-      (this.count >= MAX_EVENTS - 2 || this.chars + chars > MAX_CHARS - 2048)
-    ) {
-      turn.truncated = true;
-      row = {
-        id: row.id + ':truncated',
-        sessionId: this.sessionId,
-        messageId: row.messageId,
-        timestamp: row.timestamp,
-        source: 'stream',
-        eventType: 'text_delta',
-        blockIndex: 0,
-        delta: TRUNCATION_NOTICE,
-      };
+    while (this.count >= MAX_EVENTS || this.chars + chars > MAX_CHARS) {
+      const oldest = this.turns[0];
+      this.markTruncated(oldest.timestamp);
+      if (oldest !== turn) {
+        this.turns.shift();
+        this.chars -= oldest.chars;
+        this.count -= oldest.rows.length;
+        continue;
+      }
+      if (this.trimTurn(turn)) continue;
+      // Only the anchors remain. A single near-limit chunk may not fit
+      // alongside them, even with the rest of the journal empty.
+      if (
+        (row.eventType !== 'text_delta' &&
+          row.eventType !== 'thinking_delta') ||
+        row.delta.length <= MAX_INPUT
+      )
+        return;
+      row = { ...row, delta: row.delta.slice(-MAX_INPUT) };
       chars = JSON.stringify(row).length;
     }
-    if (this.count >= MAX_EVENTS || this.chars + chars > MAX_CHARS) return;
     turn.rows.push(row);
     turn.chars += chars;
     this.count++;
     this.chars += chars;
+  }
+
+  private trimTurn(turn: Turn): boolean {
+    // The renderer starts its id fence at the user echo and tracks the
+    // open reply from the assistant start. Keep both anchors and leave
+    // individual live delta ids intact.
+    const first = turn.rows[turn.promptLength];
+    const keepStart =
+      first?.eventType === 'message_start' && first.role === 'assistant';
+    const index = turn.promptLength + (keepStart ? 1 : 0);
+    const [removed] = turn.rows.splice(index, 1);
+    let size: number;
+    if (removed) {
+      size = JSON.stringify(removed).length;
+      this.count--;
+    } else {
+      const input = turn.rows[1];
+      if (input?.eventType !== 'text_delta' || input.delta.length <= MAX_INPUT)
+        return false;
+      const clipped = { ...input, delta: input.delta.slice(-MAX_INPUT) };
+      size = JSON.stringify(input).length - JSON.stringify(clipped).length;
+      turn.rows[1] = clipped;
+    }
+    turn.chars -= size;
+    this.chars -= size;
+    return true;
   }
 }
 

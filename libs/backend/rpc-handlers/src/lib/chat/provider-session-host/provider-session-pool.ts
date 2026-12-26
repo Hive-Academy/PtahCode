@@ -412,7 +412,7 @@ export class ProviderSessionPool {
         live?.history &&
         sameConnection(live, request) &&
         request.nativeSessionId === live.session.nativeSessionId &&
-        (!live.history.missingPrefix || live.session.isTurnRunning())
+        (!live.history.incomplete || live.session.isTurnRunning())
       ) {
         this.touch(live);
         return { events: live.history.snapshot() };
@@ -715,7 +715,9 @@ export class ProviderSessionPool {
         keyRevision: request.keyRevision,
         session,
         history:
-          binding.load && request.profile !== 'pi'
+          binding.load &&
+          request.profile !== 'pi' &&
+          (request.profile === 'antigravity' || attach?.method === 'load')
             ? new ProviderLiveHistory(
                 sessionId,
                 session,
@@ -773,16 +775,25 @@ export class ProviderSessionPool {
         signal.throwIfAborted();
         if (!canRetryLoad(error, deadline.signal.aborted)) throw error;
         deadline.abort();
-        await row.exited;
+        await this.confirmLoadExit(row);
         throw new SendLoadFailed();
       }
       if (!deadline.signal.aborted) return session;
       if (!(await this.closeProcess(session)))
         throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
-      await row.exited;
+      await this.confirmLoadExit(row);
       throw new SendLoadFailed();
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  private async confirmLoadExit(row: LedgerRow): Promise<void> {
+    // A failure before spawn has no process to wait for. A watched PID
+    // stays in the ledger until its real exit, including after timeout.
+    const exit = row.exited;
+    if (exit && !(await this.waitForClose(() => exit))) {
+      throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
     }
   }
 
@@ -944,10 +955,16 @@ export class ProviderSessionPool {
     session: ProviderSession,
     idle = false,
   ): Promise<boolean> {
+    return this.waitForClose(() =>
+      idle ? session.close({ idle: true }) : session.close(),
+    );
+  }
+
+  private async waitForClose(close: () => Promise<void>): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        idle ? session.close({ idle: true }) : session.close(),
+        close(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
             () => reject(new Error('Provider-session close timed out')),

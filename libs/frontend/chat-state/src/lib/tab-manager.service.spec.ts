@@ -1405,6 +1405,26 @@ describe('TabManagerService background tab lookup reactivity', () => {
     localStorage.clear();
   });
 
+  it('resolves a closing background tab and excludes it from the viewer count', () => {
+    const sessionId = SessionId.create();
+    service.switchWorkspace('/ws/a');
+    const closing = service.createTab('background');
+    service.attachSession(closing, sessionId);
+    service.switchWorkspace('/ws/b');
+    const reader = service.createTab('reader');
+    service.attachSession(reader, SessionId.create());
+
+    const view = () => service.sessionViewOnClose(closing, closing as SessionId);
+    expect(view()).toEqual({ sessionId, tabId: closing, stillDisplayed: false });
+    service.attachSession(reader, sessionId);
+    expect(view()).toEqual({ sessionId, tabId: closing, stillDisplayed: true });
+    expect(service.sessionViewOnClose(reader, sessionId)).toEqual({
+      sessionId,
+      tabId: reader,
+      stillDisplayed: true,
+    });
+  });
+
   it('re-evaluates after a background update and resolves null after removal', () => {
     service.switchWorkspace('/ws/a');
     const tabId = service.createTab('background');

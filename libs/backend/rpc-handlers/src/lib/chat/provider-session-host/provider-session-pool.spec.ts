@@ -84,7 +84,10 @@ const subjectOf = (sessionId: string) =>
   expect.stringMatching(new RegExp(`^${sessionId}#[0-9]+$`));
 
 function harness(
-  options: { load?: boolean; profile?: 'copilot' | 'grok' } = {},
+  options: {
+    load?: boolean;
+    profile?: 'copilot' | 'grok' | 'kimi' | 'opencode';
+  } = {},
 ) {
   const opened: {
     request: ProviderSessionOpenRequest;
@@ -404,12 +407,66 @@ describe('ProviderSessionPool acquire', () => {
 });
 
 describe('send-first native attach', () => {
-  it.each(['copilot', 'grok'] as const)(
+  it.each(['copilot', 'grok', 'kimi', 'opencode'] as const)(
+    'loads native history for an idle fresh %s entry instead of substituting a journal',
+    async (profile) => {
+      const h = harness({ profile });
+      const first = await h.pool.acquire('s', h.request());
+      await first.prompt({ text: 'sent' });
+      const replay = fakeSession('native-1', replayEvents('native-1'));
+      h.open.mockResolvedValueOnce(replay);
+      const { events } = await h.pool.acquireForHistory(
+        's',
+        h.request('native-1'),
+      );
+      expect(h.contexts[1]?.attach?.method).toBe('load');
+      expect(
+        events.some(
+          (row) => row.eventType === 'text_delta' && row.delta === 'hello',
+        ),
+      ).toBe(true);
+      await h.pool.dispose();
+    },
+  );
+
+  it.each(['rejection', 'late success'])(
+    'refuses fallback without a confirmed exit after %s',
+    async (mode) => {
+      const h = harness();
+      const exit = deferred<void>();
+      h.open.mockImplementationOnce(async (request) => {
+        request.onSpawn?.({ pid: 201, exited: exit.promise });
+        if (mode === 'rejection') throw new Error('termination failed');
+        await new Promise((resolve) => setTimeout(resolve, 20_001));
+        return fakeSession('native');
+      });
+      const rejected = jest.fn();
+      const send = h.pool.acquire('s', h.request('native')).catch(rejected);
+      await jest.advanceTimersByTimeAsync(
+        (mode === 'rejection' ? 0 : 20_001) + PROVIDER_SESSION_CLOSE_TIMEOUT_MS,
+      );
+      expect(rejected).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'unavailable' }),
+      );
+      await send;
+      expect(h.open).toHaveBeenCalledTimes(1);
+      expect(h.pidLedger.remove).not.toHaveBeenCalled();
+      expect(h.credentials.revokeSubject).toHaveBeenCalledTimes(1);
+      exit.resolve();
+      await h.pool.acquire('s', h.request());
+      expect(h.pidLedger.remove).toHaveBeenCalledWith(201);
+      await h.pool.dispose();
+    },
+  );
+
+  it.each(['copilot', 'grok', 'kimi', 'opencode'] as const)(
     'keeps resume for %s even with load support',
     async (profile) => {
       const h = harness({ profile });
       await h.pool.acquire('s', h.request('native'));
       expect(h.contexts[0].attach?.method).toBe('resume');
+      await h.pool.acquireForHistory('s', h.request('native'));
+      expect(h.contexts[1]?.attach?.method).toBe('load');
       await h.pool.dispose();
     },
   );
@@ -1131,6 +1188,103 @@ describe('ProviderSessionPool history', () => {
     },
   );
 
+  it.each(['tail', 'warning', 'idle'])(
+    'handles row overflow: %s',
+    async (check) => {
+      const h = harness();
+      const session = fakeSession('native');
+      session.running = true;
+      session.events = async function* () {
+        for (let sequence = 1; sequence <= 5010; sequence++)
+          yield {
+            contextId: 'c',
+            processGeneration: 1,
+            turnId: 't',
+            sequence,
+            type: 'textDelta',
+            itemId: 'answer',
+            delta: 'private' + sequence,
+          };
+      };
+      h.open.mockResolvedValueOnce(session);
+      const live = await h.pool.acquire('s1', h.request());
+      await live.prompt({ text: 'secret' });
+      await jest.advanceTimersByTimeAsync(0);
+      const read = () => h.pool.acquireForHistory('s1', h.request('native'));
+      const { events } = await read();
+      if (check === 'tail') {
+        expect(events[3]).toMatchObject({
+          eventType: 'message_start',
+          role: 'user',
+          id: 'provider-session-user:s1:t',
+        });
+        expect(events[6]).toMatchObject({
+          eventType: 'message_start',
+          role: 'assistant',
+        });
+        expect(events.at(-1)).toMatchObject({
+          delta: 'private5010',
+          id: 't:1:5010:text',
+        });
+        expect(
+          events.some(
+            (row) =>
+              row.eventType === 'message_start' && row.role === 'assistant',
+          ),
+        ).toBe(true);
+        expect(
+          events.some(
+            (row) => row.eventType === 'text_delta' && row.delta === 'private1',
+          ),
+        ).toBe(false);
+        expect(events.length).toBeLessThanOrEqual(5003);
+      } else if (check === 'warning') {
+        await read();
+        expect(h.logger.warn.mock.calls).toEqual([
+          ['Provider live history truncated.'],
+        ]);
+      } else {
+        session.running = false;
+        await read();
+        expect(h.contexts[1]?.attach?.method).toBe('load');
+      }
+      await h.pool.dispose();
+    },
+  );
+
+  it('retains both anchors and the newest delta across the character limit', async () => {
+    const h = harness();
+    const session = fakeSession('native');
+    session.running = true;
+    session.events = async function* () {
+      const base = {
+        contextId: 'c',
+        processGeneration: 1,
+        turnId: 't',
+        type: 'textDelta' as const,
+        itemId: 'answer',
+      };
+      yield { ...base, sequence: 1, delta: 'old'.repeat(500_000) };
+      yield { ...base, sequence: 2, delta: 'new'.repeat(200_000) };
+    };
+    h.open.mockResolvedValueOnce(session);
+    const live = await h.pool.acquire('s1', h.request());
+    await live.prompt({ text: 'go' });
+    await jest.advanceTimersByTimeAsync(0);
+    const { events } = await h.pool.acquireForHistory(
+      's1',
+      h.request('native'),
+    );
+    expect(events.slice(3).map((row) => row.id)).toEqual([
+      'provider-session-user:s1:t',
+      'provider-session-user:s1:t:text',
+      'provider-session-user:s1:t:complete',
+      't:1:1:start',
+      't:1:2:text',
+    ]);
+    await h.pool.dispose();
+  });
+
   it('bounds retained tool inputs and oversized output, preserving the terminal', async () => {
     const h = harness();
     const session = fakeSession('native');
@@ -1155,11 +1309,26 @@ describe('ProviderSessionPool history', () => {
       yield {
         ...base,
         sequence: 3,
+        type: 'textDelta',
+        itemId: 'answer',
+        delta: 'newest',
+      };
+      yield {
+        ...base,
+        sequence: 4,
+        type: 'textDelta',
+        itemId: 'answer',
+        delta: 'tail',
+      };
+      yield {
+        ...base,
+        sequence: 5,
         type: 'terminal',
         status: 'completed',
         disposition: 'reusable',
       };
     };
+    session.running = true;
     const gate = deferred<FakeSession>();
     h.pending.push(gate);
     gate.resolve(session);
@@ -1171,8 +1340,48 @@ describe('ProviderSessionPool history', () => {
       h.request('native'),
     );
     expect(JSON.stringify(events)).toContain('history truncated');
+    expect(events.at(-2)).toMatchObject({ delta: 'tail' });
     expect(JSON.stringify(events).length).toBeLessThan(10000);
     expect(events.at(-1)?.eventType).toBe('message_complete');
+    await h.pool.dispose();
+  });
+
+  it('keeps a shortened tool input out of the visible notice, and reloads it when idle', async () => {
+    const h = harness();
+    const session = fakeSession('native');
+    session.running = true;
+    session.events = async function* () {
+      const base = { contextId: 'c', processGeneration: 1, turnId: 't' };
+      yield {
+        ...base,
+        sequence: 1,
+        type: 'toolStarted',
+        toolId: 'write',
+        toolName: 'Write',
+        isTaskTool: false,
+        input: { content: 'x'.repeat(20000) },
+      };
+      yield {
+        ...base,
+        sequence: 2,
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+      };
+    };
+    h.open.mockResolvedValueOnce(session);
+    const live = await h.pool.acquire('s1', h.request());
+    await live.prompt({ text: 'go' });
+    await jest.advanceTimersByTimeAsync(0);
+    const { events } = await h.pool.acquireForHistory(
+      's1',
+      h.request('native'),
+    );
+    expect(JSON.stringify(events)).not.toContain('history truncated');
+    expect(h.logger.warn).not.toHaveBeenCalled();
+    session.running = false;
+    await h.pool.acquireForHistory('s1', h.request('native'));
+    expect(h.contexts[1]?.attach?.method).toBe('load');
     await h.pool.dispose();
   });
 

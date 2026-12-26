@@ -403,7 +403,6 @@ type ChatFollowUpQueue = Pick<
   | 'adoptTab'
   | 'noteTabSession'
   | 'isTabBoundToSession'
-  | 'hasOtherBoundTab'
   | 'beginProviderReplay'
   | 'providerStreamTab'
   | 'clearTabBinding'
@@ -3925,17 +3924,25 @@ export class ChatSessionService {
         source: params.source ?? 'unspecified',
         cause,
       });
-      // A streaming tab closes via chat:abort, which carries only a session
-      // id. Other views close via chat:tab-closed with their explicit tab id.
-      if (cause === 'tab-close') {
-        const tabId = this.followUpQueue?.providerStreamTab?.(sessionId);
-        if (
-          tabId &&
-          this.followUpQueue?.isTabBoundToSession(sessionId, tabId) &&
-          this.followUpQueue.hasOtherBoundTab(sessionId, tabId)
-        ) {
-          return this.noteTabClosed({ sessionId, tabId });
+      // During cold admission the stream can still point at the previous
+      // tab. Only the renderer knows which view closed and which remain.
+      if (
+        (cause === 'tab-close' || params.source === 'tab-reset') &&
+        params.tabId &&
+        this.followUpQueue?.providerStreamTab?.(sessionId) !== undefined
+      ) {
+        if (params.stillDisplayed === true) {
+          const metadata = await this.sessionMetadataStore.get(sessionId);
+          if (
+            metadata?.providerSessionExecution?.providerSession?.profile !==
+              'pi' &&
+            metadata?.providerId !== 'ptah-pi' &&
+            metadata?.providerSessionExecution?.providerId !== 'ptah-pi'
+          ) {
+            return this.noteTabClosed({ sessionId, tabId: params.tabId });
+          }
         }
+        this.followUpQueue.clearTabBinding(params.tabId, sessionId);
       }
       this.recordSessionStop(sessionId);
       if (cause === 'tab-close' || cause === 'workspace-close')

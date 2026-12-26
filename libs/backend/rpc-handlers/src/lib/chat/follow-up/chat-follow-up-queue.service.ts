@@ -86,7 +86,10 @@ export class ChatFollowUpQueueService {
    * another tab restarted the session and took the stream. A tab leaves only
    * when it binds another session or the bound is reached.
    */
-  private readonly tabSessions = new Map<string, string>();
+  private readonly tabSessions = new Map<
+    string,
+    { sessionId: string; resyncRequired?: boolean }
+  >();
   private readonly providerReplays = new Map<string, { sessionId: string }>();
   private readonly unsubscribe: (() => void) | null;
   private readonly unsubscribeResolved: (() => void) | null;
@@ -124,9 +127,9 @@ export class ChatFollowUpQueueService {
             previousSessionId !== undefined &&
             previousSessionId !== realSessionId
           ) {
-            for (const [boundTab, boundSession] of this.tabSessions) {
-              if (boundSession === previousSessionId)
-                this.tabSessions.set(boundTab, realSessionId);
+            for (const binding of this.tabSessions.values()) {
+              if (binding.sessionId === previousSessionId)
+                binding.sessionId = realSessionId;
             }
           }
           if (tabId) this.noteTabSession(realSessionId, tabId);
@@ -214,7 +217,7 @@ export class ChatFollowUpQueueService {
     this.submissions.delete(sessionId);
     this.adopted.delete(sessionId);
     for (const [tabId, boundSession] of this.tabSessions) {
-      if (boundSession === sessionId) this.tabSessions.delete(tabId);
+      if (boundSession.sessionId === sessionId) this.tabSessions.delete(tabId);
     }
   }
 
@@ -298,11 +301,21 @@ export class ChatFollowUpQueueService {
     return undefined;
   }
 
-  hasOtherBoundTab(sessionId: string, tabId: string): boolean {
-    for (const [tab, session] of this.tabSessions) {
-      if (tab !== tabId && session === sessionId) return true;
+  // A history resync only repairs the receiving tab. Tie each pending
+  // reload to its binding so reset, retirement and rebind discard it.
+  markProviderOverflow(sessionId: string, owner: string): void {
+    if (this.providerStreamTab(sessionId) !== owner) return;
+    for (const [tab, binding] of this.tabSessions) {
+      if (tab !== owner && binding.sessionId === sessionId)
+        binding.resyncRequired = true;
     }
-    return false;
+  }
+
+  takeProviderResync(tabId: string): string | undefined {
+    const binding = this.tabSessions.get(tabId);
+    if (!binding?.resyncRequired) return undefined;
+    binding.resyncRequired = false;
+    return binding.sessionId;
   }
 
   // Route chunks to the renderer's fence while history is in flight. Only
@@ -329,11 +342,11 @@ export class ChatFollowUpQueueService {
   }
 
   assertTabOwnsSession(sessionId: string, tabId: string): void {
-    // Provider sessions have no Claude registration. Require a binding from
-    // start or successful resume even before anyone has queued the first item.
+    // Prompt admission can move the stream even after history failed.
+    // The host's current stream tab proves ownership in that case.
     const providerTab = this.providerStreamTab(sessionId);
     const owner = providerTab ?? this.ownerTab(sessionId);
-    if (providerTab === undefined && (owner === undefined || owner === tabId)) {
+    if (owner === undefined || owner === tabId) {
       if (owner !== undefined) this.noteTabSession(sessionId, tabId);
       return;
     }
@@ -365,8 +378,12 @@ export class ChatFollowUpQueueService {
    * binding replaces the old one. Bounded: the oldest binding leaves first.
    */
   noteTabSession(sessionId: string, tabId: string): void {
+    const binding = this.tabSessions.get(tabId);
     this.tabSessions.delete(tabId);
-    this.tabSessions.set(tabId, sessionId);
+    this.tabSessions.set(
+      tabId,
+      binding?.sessionId === sessionId ? binding : { sessionId },
+    );
     while (this.tabSessions.size > MAX_TAB_BINDINGS) {
       const oldest = this.tabSessions.keys().next().value;
       if (oldest === undefined) break;
@@ -375,7 +392,7 @@ export class ChatFollowUpQueueService {
   }
 
   isTabBoundToSession(sessionId: string, tabId: string): boolean {
-    return this.tabSessions.get(tabId) === sessionId;
+    return this.tabSessions.get(tabId)?.sessionId === sessionId;
   }
 
   /**
@@ -387,7 +404,7 @@ export class ChatFollowUpQueueService {
   clearTabBinding(tabId: string, sessionId: string): void {
     if (this.providerReplays.get(tabId)?.sessionId === sessionId)
       this.providerReplays.delete(tabId);
-    if (this.tabSessions.get(tabId) === sessionId)
+    if (this.tabSessions.get(tabId)?.sessionId === sessionId)
       this.tabSessions.delete(tabId);
   }
 

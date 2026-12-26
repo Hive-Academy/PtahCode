@@ -52,12 +52,21 @@ const WORKTREE_TOTALS_BUDGET_MS = 2_000;
 const SOURCE_ABORT_GRACE_MS = 1_000;
 const MAX_FACTS = 100_000;
 const MAX_CACHED_SUMMARIES = 16;
+const SUMMARY_CACHE_TTL_MS = 60_000;
+
+function isSnapshotContentionError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as { code?: unknown }).code === 'USAGE_SNAPSHOT_CONTENTION'
+  );
+}
 
 interface CachedSummary {
   readonly utcDay: number;
   readonly ledgerToken: string;
   readonly importHealth: string;
   readonly codexWarmVersion: number;
+  readonly storedAtMs: number;
   readonly summary: UsageSummary;
 }
 
@@ -100,6 +109,8 @@ export class UsageAnalyticsService {
   private codexWarmVersion = 0;
   /** Unchanged-ledger summary cache (LRU capped at MAX_CACHED_SUMMARIES). */
   private readonly summaryCache = new Map<string, CachedSummary>();
+  /** Last complete summary per `(range, workspacePath)` for contention fallback. */
+  private readonly lastCompleteSummaries = new Map<string, UsageSummary>();
   /** Shared in-flight summary computations keyed by `[range, workspace, utcDay]`. */
   private readonly inFlight = new Map<string, InFlightSummary>();
 
@@ -147,17 +158,20 @@ export class UsageAnalyticsService {
     const ledgerTokenBefore = await this.readLedgerChangeToken();
     if (ledgerTokenBefore !== null) {
       const cached = this.summaryCache.get(cacheKey);
-      if (
-        cached !== undefined &&
-        cached.utcDay === utcDay &&
-        cached.ledgerToken === ledgerTokenBefore &&
-        cached.importHealth === health &&
-        cached.codexWarmVersion === this.codexWarmVersion
-      ) {
-        // Refresh LRU order.
+      if (cached !== undefined) {
+        if (
+          now - cached.storedAtMs < SUMMARY_CACHE_TTL_MS &&
+          cached.utcDay === utcDay &&
+          cached.ledgerToken === ledgerTokenBefore &&
+          cached.importHealth === health &&
+          cached.codexWarmVersion === this.codexWarmVersion
+        ) {
+          // Refresh LRU order.
+          this.summaryCache.delete(cacheKey);
+          this.summaryCache.set(cacheKey, cached);
+          return cached.summary;
+        }
         this.summaryCache.delete(cacheKey);
-        this.summaryCache.set(cacheKey, cached);
-        return cached.summary;
       }
     }
 
@@ -184,6 +198,9 @@ export class UsageAnalyticsService {
       entry.activeCallers--;
       if (aborted && entry.activeCallers === 0) {
         abortedShared = true;
+        if (this.inFlight.get(flightKey) === entry) {
+          this.inFlight.delete(flightKey);
+        }
         entry.controller.abort();
       }
     };
@@ -223,14 +240,25 @@ export class UsageAnalyticsService {
     ledgerToken: string,
     importHealth: string,
     codexWarmVersion: number,
+    storedAtMs: number,
     summary: UsageSummary,
   ): void {
     this.summaryCache.delete(cacheKey);
-    this.summaryCache.set(cacheKey, { utcDay, ledgerToken, importHealth, codexWarmVersion, summary });
+    this.summaryCache.set(cacheKey, { utcDay, ledgerToken, importHealth, codexWarmVersion, storedAtMs, summary });
     while (this.summaryCache.size > MAX_CACHED_SUMMARIES) {
       const oldest = this.summaryCache.keys().next().value;
       if (oldest === undefined) break;
       this.summaryCache.delete(oldest);
+    }
+  }
+
+  private storeLastCompleteSummary(cacheKey: string, summary: UsageSummary): void {
+    this.lastCompleteSummaries.delete(cacheKey);
+    this.lastCompleteSummaries.set(cacheKey, summary);
+    while (this.lastCompleteSummaries.size > MAX_CACHED_SUMMARIES) {
+      const oldest = this.lastCompleteSummaries.keys().next().value;
+      if (oldest === undefined) break;
+      this.lastCompleteSummaries.delete(oldest);
     }
   }
 
@@ -437,7 +465,14 @@ export class UsageAnalyticsService {
           await yieldImmediate();
           // One snapshot for the whole range: the totals and the Codex suppression inputs come
           // from one consistent ledger state.
-          const snapshot = await this.statsRepository.readWorkspaceUsageSnapshot(workspaceKey, since, until, overrides, readFilter);
+          const snapshot = await this.statsRepository.readWorkspaceUsageSnapshot(
+            workspaceKey,
+            since,
+            until,
+            overrides,
+            readFilter,
+            signal,
+          );
           codexOwnership.value = snapshot.codexThreads;
           let lastLedgerYield = performance.now();
           for (const row of snapshot.groups) {
@@ -519,6 +554,32 @@ export class UsageAnalyticsService {
       } catch (error: unknown) {
         if (signal?.aborted) {
           statuses.push({ sourceId: 'claude-ledger', status: 'partial', reason: 'time-budget' });
+        } else if (isSnapshotContentionError(error)) {
+          const previous = this.lastCompleteSummaries.get(JSON.stringify([validated.range, workspacePath]));
+          if (
+            previous !== undefined &&
+            previous.fromDay === new Date(since).toISOString().slice(0, 10) &&
+            previous.untilDayExclusive === new Date(until).toISOString().slice(0, 10)
+          ) {
+            sourceBudgets.forEach((budget) => budget.abort());
+            return UsageSummarySchema.parse({
+              ...previous,
+              generatedAt: new Date(now).toISOString(),
+              sources: previous.sources.map((s) =>
+                s.sourceId === 'claude-ledger'
+                  ? {
+                      ...s,
+                      status: 'partial' as const,
+                      severity: 'actionable' as const,
+                      reasonCode: 'importing' as const,
+                      reason: 'Ledger updated concurrently during summary read; showing previous complete snapshot',
+                    }
+                  : s,
+              ),
+            });
+          }
+          this.logger.warn('[UsageAnalytics] Session ledger contended across retries', { reason: error instanceof Error ? error.name : 'unknown' });
+          statuses.push({ sourceId: 'claude-ledger', status: 'unavailable', reason: 'Session ledger unavailable', reasonCode: 'source-failed', severity: 'actionable' });
         } else {
         this.logger.warn('[UsageAnalytics] Session ledger unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
         statuses.push({ sourceId: 'claude-ledger', status: 'unavailable', reason: 'Session ledger unavailable', reasonCode: 'source-failed', severity: 'actionable' });
@@ -692,14 +753,24 @@ export class UsageAnalyticsService {
     };
     await yieldImmediate();
     const checked = UsageSummarySchema.parse(summary);
-    if (!signal?.aborted && ledgerTokenBefore !== null) {
-      const hasTransientDegradation = checked.sources.some(
+    const cacheKey = JSON.stringify([validated.range, workspacePath]);
+    const hasPartialOrFailedSource =
+      checked.sources.some(
         (s) =>
           s.reason === 'time-budget' ||
           s.reasonCode === 'time-budget' ||
-          s.reasonCode === 'source-failed',
-      );
-      if (!hasTransientDegradation) {
+          s.reasonCode === 'source-failed' ||
+          s.reasonCode === 'valuation-partial',
+      ) ||
+      (checked.repositories?.some(
+        (r) =>
+          r.valuationPartialReason !== undefined ||
+          r.worktreeTotalsUnavailableReason !== undefined,
+      ) ??
+        false);
+    if (!signal?.aborted && !hasPartialOrFailedSource) {
+      this.storeLastCompleteSummary(cacheKey, checked);
+      if (checked.pricing.source !== 'unavailable' && ledgerTokenBefore !== null) {
         const ledgerTokenAfter = await this.readLedgerChangeToken();
         if (
           ledgerTokenAfter === ledgerTokenBefore &&
@@ -707,11 +778,12 @@ export class UsageAnalyticsService {
           (this.importHealth?.getImportHealth() ?? 'stopped') === healthAtStart
         ) {
           this.storeCachedSummary(
-            JSON.stringify([validated.range, workspacePath]),
+            cacheKey,
             utcDay,
             ledgerTokenAfter,
             healthAtStart,
             codexWarmVersionAtStart,
+            now,
             checked,
           );
         }

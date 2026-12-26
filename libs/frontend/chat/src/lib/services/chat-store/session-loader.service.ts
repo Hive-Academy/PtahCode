@@ -35,6 +35,7 @@ import {
   type SessionOrganizationSummary,
   normalizeModelKey,
   trustedContextWindow,
+  isProviderSessionProviderId,
 } from '@ptah-extension/shared';
 import {
   SessionManager,
@@ -54,6 +55,7 @@ import {
   type FenceReservation,
   type ReplayClaim,
   type ReplayLiveSeed,
+  providerReplyMissing,
 } from './session-history-replayer.service';
 import { SessionLivenessReconcilerService } from './session-liveness-reconciler.service';
 import { StreamViewportController } from '../stream-viewport-controller.service';
@@ -529,6 +531,10 @@ export class SessionLoaderService {
   private readonly staleRestoredTabs = new Set<string>();
   /** Stale restored tabs already reloaded once on this page (no reload loops). */
   private readonly reloadedRestoredTabs = new Set<string>();
+  /** Bindings that were already bound and `loaded` when their tab first appeared. */
+  private readonly restoredBindings = new Set<string>();
+  /** Restored bindings first shown during a turn while their provider was unknown. */
+  private readonly unidentifiedRestoredTabs = new Set<string>();
 
   /**
    * `tabId|sessionId|status` of every canvas-visible tab bound to a session.
@@ -584,8 +590,14 @@ export class SessionLoaderService {
       const bindings = this.tabManager.tabs().map((tab) => ({
         tabId: tab.id,
         sessionId: tab.claudeSessionId,
+        status: tab.status,
       }));
       untracked(() => {
+        for (const { tabId, sessionId, status } of bindings) {
+          // A tab made on this page appears before it has a session.
+          if (sessionId && status === 'loaded' && !this.previousTabBindings.has(tabId))
+            this.restoredBindings.add(`${tabId}|${sessionId}`);
+        }
         const current = new Map<TabId, string | null>(bindings.map(({ tabId, sessionId }) => [tabId, sessionId]));
         for (const [tabId, sessionId] of this.previousTabBindings) {
           if (current.get(tabId) !== sessionId) this.historyReplayer.retirePersistedFilter(tabId);
@@ -1104,6 +1116,9 @@ export class SessionLoaderService {
     const isCurrentSwitch = () =>
       (targetTabId !== undefined || this.switchGeneration === switchGeneration) &&
       (replayClaim === null || this.historyReplayer.isCurrent(replayClaim));
+    // The banner belongs to the active tab, and a resync can target a tile.
+    const ownsBanner = () =>
+      !isResync || this.tabManager.activeTabSessionId() === sessionId;
     const startedAt = performance.now();
     let loadMs = 0;
     let resumeMs = 0;
@@ -1462,10 +1477,12 @@ export class SessionLoaderService {
         }
         if (!isCurrentSwitch()) return { staleSnapshot: false };
         this.sessionManager.setStatus('loaded');
-        this._resumableSubagents.set(
-          this.withoutDismissed(resumableSubagents ?? []),
-        );
-        this._resumableSubagentsSessionId = sessionId;
+        if (ownsBanner()) {
+          this._resumableSubagents.set(
+            this.withoutDismissed(resumableSubagents ?? []),
+          );
+          this._resumableSubagentsSessionId = sessionId;
+        }
         this.showResumeActivationFailure(
           resolvedTabId,
           opts,
@@ -1476,8 +1493,10 @@ export class SessionLoaderService {
         this.tabManager.applyResumeFailure(resolvedTabId);
         if (isCurrentSwitch()) {
           this.sessionManager.setStatus('loaded');
-          this._resumableSubagents.set([]);
-          this._resumableSubagentsSessionId = sessionId;
+          if (ownsBanner()) {
+            this._resumableSubagents.set([]);
+            this._resumableSubagentsSessionId = sessionId;
+          }
         }
         throw new Error(
           `[SessionLoaderService] chat:resume failed for ${sessionId}: ${
@@ -1497,7 +1516,7 @@ export class SessionLoaderService {
       if (isResync && targetTabId && replayClaim && !loadCompleted && this.historyReplayer.isCurrent(replayClaim)) {
         this.resetResyncTabBeforeSeed(targetTabId, sessionId, targetedTab?.name);
       }
-      if (isCurrentSwitch()) {
+      if (isCurrentSwitch() && ownsBanner()) {
         this._resumableSubagents.set([]);
         this._resumableSubagentsSessionId = null;
       }
@@ -2146,9 +2165,11 @@ export class SessionLoaderService {
   /**
    * Called for the active tab and each canvas-visible tab bound to a session.
    * A binding first seen while `loaded` was restored from storage: queue its
-   * one transcript check. A binding first seen in any other status is live on
-   * this page (restore coerces every in-flight status to `loaded`), so its
-   * cache is current and it is never checked.
+   * one transcript check. Restore coerces every in-flight status to `loaded`,
+   * but a liveness probe can mark a hidden restored tab as streaming before it
+   * is first shown. A provider-session tab is checked then too, because its
+   * journal holds the running reply. Any other binding first seen in another
+   * status is never checked.
    */
   private observeSessionTab(
     sessionId: SessionId,
@@ -2164,10 +2185,35 @@ export class SessionLoaderService {
     }
     if (this.checkedRestoredTabs.has(key)) return;
     if (status === 'fresh' || status === 'draft') return;
+    if (status !== 'loaded' || this.unidentifiedRestoredTabs.has(key)) {
+      const restored = this.restoredBindings.has(key);
+      const providerId = restored
+        ? this.restoredProvider(sessionId, tabId)
+        : undefined;
+      if (restored && providerId === undefined) {
+        // The session list can still be loading. Decide at the next status.
+        this.unidentifiedRestoredTabs.add(key);
+        return;
+      }
+      if (providerId === undefined || !isProviderSessionProviderId(providerId)) {
+        this.checkedRestoredTabs.add(key);
+        return;
+      }
+    }
     this.checkedRestoredTabs.add(key);
-    if (status !== 'loaded') return;
     this.restoredCheckQueue.push({ sessionId, tabId: TabId.from(tabId) });
     void this.drainRestoredTabChecks();
+  }
+
+  /** A tab gets its own provider id only from a resume, so ask the list too. */
+  private restoredProvider(
+    sessionId: SessionId,
+    tabId: string,
+  ): string | undefined {
+    return (
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.providerId ??
+      this._sessions().find((session) => session.id === sessionId)?.providerId
+    );
   }
 
   private async drainRestoredTabChecks(): Promise<void> {
@@ -2191,6 +2237,10 @@ export class SessionLoaderService {
           continue;
         }
         if (!stale) continue;
+        if (stale === 'live') {
+          await this.reloadStaleRestoredTab(next.sessionId, next.tabId, true);
+          continue;
+        }
         if (
           this.tabManager.activeTabId() === next.tabId &&
           !this.anyTabStreaming()
@@ -2216,26 +2266,55 @@ export class SessionLoaderService {
   /**
    * Replay the transcript into a restored tab whose cached messages are older
    * than the transcript on disk, in place and without `activate`. At most once
-   * per tab binding per page, and never while the tab is busy.
+   * per tab binding per page, and never while the tab is busy, except for a
+   * provider journal (`live`). That journal holds the running reply, and later
+   * chunks have no message to join without it. The resync path fences those
+   * chunks and accepts a tab with a live session.
    */
   private async reloadStaleRestoredTab(
     sessionId: SessionId,
     tabId: TabId,
+    live = false,
   ): Promise<void> {
     const key = `${tabId}|${sessionId}`;
     if (this.reloadedRestoredTabs.has(key)) return;
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
-    if (!tab || tab.claudeSessionId !== sessionId || tab.status !== 'loaded') {
+    if (!tab || tab.claudeSessionId !== sessionId) return;
+    if (live) {
+      // Replay writes active-workspace tabs only. Check again on return.
+      if (!this.tabManager.tabs().some((candidate) => candidate.id === tabId)) {
+        this.checkedRestoredTabs.delete(key);
+        return;
+      }
+    } else if (tab.status !== 'loaded') {
       return;
     }
     this.reloadedRestoredTabs.add(key);
     try {
-      await this.switchSession(sessionId, { targetTabId: tabId });
+      await this.switchSession(sessionId, {
+        targetTabId: tabId,
+        ...(live ? { reason: 'resync' as const } : {}),
+      });
     } catch (error) {
       console.warn(
         '[SessionLoaderService] Reloading a stale restored tab failed; it keeps its cached messages',
         { sessionId, error },
       );
+    }
+    if (!live) return;
+    // A failed resync, or one that ended in another workspace, leaves the tab
+    // cleared. Put the cached messages back.
+    const after = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (after?.claudeSessionId !== sessionId) return;
+    // A newer resync owns the tab until it settles.
+    if (!this.latestResync.has(`${sessionId}:${tabId}`)) {
+      if (after.messages.length === 0 && tab.messages.length > 0)
+        this.tabManager.setMessages(tabId, tab.messages);
+      if (after.status === 'resuming') this.tabManager.applyResumeFailure(tabId);
+    }
+    if (!this.tabManager.tabs().some((candidate) => candidate.id === tabId)) {
+      this.reloadedRestoredTabs.delete(key);
+      this.checkedRestoredTabs.delete(key);
     }
   }
 
@@ -2243,17 +2322,18 @@ export class SessionLoaderService {
    * Transcript check for a tab restored from storage. Calls chat:resume to
    * populate the backend registry and recover resumable subagents, stats and
    * CLI sessions, and compares the transcript tail with the cached messages.
-   * Resolves `true` only when the tail proves the cache is behind, and
+   * Resolves `true` only when the tail proves the cache is behind, `'live'`
+   * when a provider journal holds a reply that the cache lacks, and
    * `null` when the check was skipped or failed and may run again.
    */
   private async refreshResumableSubagentsForSession(
     sessionId: SessionId,
     tabId: TabId,
-  ): Promise<boolean | null> {
+  ): Promise<boolean | 'live' | null> {
     if (this._inFlightSessions.has(sessionId)) {
       return null;
     }
-    let stale: boolean | null = false;
+    let stale: boolean | 'live' | null = false;
 
     try {
       let resolveSettled: () => void = () => undefined;
@@ -2285,10 +2365,11 @@ export class SessionLoaderService {
       if (!restoredTab || restoredTab.claudeSessionId !== sessionId) {
         return false;
       }
-      stale = cachedMessagesBehindTail(
-        restoredTab.messages ?? [],
-        result.data?.events ?? [],
-      );
+      const cached = restoredTab.messages ?? [];
+      const tail = result.data?.events ?? [];
+      stale = providerReplyMissing(tail, sessionId, cached)
+        ? 'live'
+        : cachedMessagesBehindTail(cached, tail);
 
       // Cached tabs already have their parent messages, but the monitor and
       // child execution stores are new after a renderer or app restart.
@@ -2350,7 +2431,7 @@ export class SessionLoaderService {
         error,
       );
       // A proven stale tab still reloads; anything else may be checked again.
-      if (stale !== true) stale = null;
+      if (!stale) stale = null;
     } finally {
       const entry = this._inFlightSessions.get(sessionId);
       this._inFlightSessions.delete(sessionId);

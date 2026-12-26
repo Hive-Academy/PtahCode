@@ -74,7 +74,7 @@ const ID_1 = '33333333-4444-4555-8666-777777777777';
 const ID_2 = '44444444-5555-4666-8777-888888888888';
 
 interface HarnessOptions {
-  provider?: boolean;
+  provider?: boolean | 'pi';
   pins?: ReturnType<typeof createPinFixture>;
   /** A turn runs: a queued send is held instead of admitted. */
   busy?: boolean;
@@ -241,7 +241,7 @@ function makeHarness(opts: HarnessOptions = {}) {
               providerId: 'antigravity-cli',
               providerSessionExecution: {
                 runtime: 'provider-session',
-                providerSession: { profile: 'antigravity' },
+                providerSession: { profile: opts.provider === 'pi' ? 'pi' : 'antigravity' },
               },
             }
           : null,
@@ -735,6 +735,94 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
   });
 
   describe('chat:tab-closed (#1577)', () => {
+    it('keeps the Pi streaming close path', async () => {
+      const h = makeHarness({ busy: true, provider: 'pi' });
+      await h.service.abortSession({
+        sessionId: SESSION_ID,
+        source: 'tab-close',
+        tabId: TAB_ID,
+        stillDisplayed: true,
+      });
+      expect(h.interruptSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('forgets pending reader resync on a tab reset or rebind', () => {
+      const h = makeHarness({ busy: true, provider: true });
+      for (const tabId of [TAB_ID, OTHER_TAB, 'reset', 'rebound']) {
+        h.followUpQueue.noteTabSession(SESSION_ID, tabId);
+      }
+      h.followUpQueue.markProviderOverflow(SESSION_ID, TAB_ID);
+      h.followUpQueue.clearTabBinding('reset', SESSION_ID);
+      h.followUpQueue.noteTabSession('other', 'rebound');
+      expect(h.followUpQueue.takeProviderResync('reset')).toBeUndefined();
+      expect(h.followUpQueue.takeProviderResync('rebound')).toBeUndefined();
+      expect(h.followUpQueue.takeProviderResync(TAB_ID)).toBeUndefined();
+      expect(h.followUpQueue.takeProviderResync(OTHER_TAB)).toBe(SESSION_ID);
+      expect(h.followUpQueue.takeProviderResync(OTHER_TAB)).toBeUndefined();
+    });
+
+  it('binds the admitted provider tab even after a failed history read', () => {
+    const h = makeHarness({ busy: true, provider: true });
+    h.followUpQueue.noteTabSession('old', TAB_ID);
+    h.followUpQueue.assertTabOwnsSession(SESSION_ID, TAB_ID);
+    expect(h.followUpQueue.isTabBoundToSession(SESSION_ID, TAB_ID)).toBe(true);
+    expect(() =>
+      h.followUpQueue.assertTabOwnsSession(SESSION_ID, OTHER_TAB),
+    ).toThrow();
+  });
+
+  it.each(['tab-close', 'tab-reset'] as const)(
+    'releases the actual tab before admission on %s',
+    async (source) => {
+      const h = makeHarness({ busy: true, provider: true });
+      h.followUpQueue.noteTabSession(SESSION_ID, TAB_ID);
+      h.followUpQueue.noteTabSession(SESSION_ID, OTHER_TAB);
+      await h.service.abortSession({
+        sessionId: SESSION_ID,
+        source,
+        tabId: OTHER_TAB,
+        stillDisplayed: true,
+      });
+      expect(h.interruptSession).not.toHaveBeenCalled();
+      expect(h.followUpQueue.isTabBoundToSession(SESSION_ID, TAB_ID)).toBe(
+        true,
+      );
+      expect(h.followUpQueue.isTabBoundToSession(SESSION_ID, OTHER_TAB)).toBe(
+        false,
+      );
+    },
+  );
+
+  it.each([true, false])(
+    'stops despite a stale binding (legacy caller %s)',
+    async (legacy) => {
+      const h = makeHarness({ busy: true, provider: true });
+      h.followUpQueue.noteTabSession(SESSION_ID, TAB_ID);
+      h.followUpQueue.noteTabSession(SESSION_ID, OTHER_TAB);
+      await h.service.abortSession({
+        sessionId: SESSION_ID,
+        source: 'tab-close',
+        ...(legacy ? {} : { tabId: TAB_ID, stillDisplayed: false }),
+      });
+      expect(h.interruptSession).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('ends the session on a carry-over abort without a tab id, and keeps other sessions bound', async () => {
+    const h = makeHarness({ busy: true, provider: true });
+    const otherSession = '7f0c2f0e-5a53-4a0b-9a51-0d5b8b6f3c11';
+    h.followUpQueue.noteTabSession(SESSION_ID, TAB_ID);
+    h.followUpQueue.noteTabSession(otherSession, OTHER_TAB);
+    await h.service.abortSession({
+      sessionId: SESSION_ID,
+      source: 'carry-over',
+    });
+    expect(h.interruptSession).toHaveBeenCalledTimes(1);
+    expect(h.followUpQueue.isTabBoundToSession(otherSession, OTHER_TAB)).toBe(
+      true,
+    );
+  });
+
   it('queues only for tabs that opened a running provider session, even before the first item', async () => {
     const h = makeHarness({ busy: true, provider: true });
     h.followUpQueue.noteTabSession(SESSION_ID, TAB_ID);
@@ -782,6 +870,8 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
     await h.service.abortSession({
       sessionId: SESSION_ID,
       source: 'tab-close',
+      tabId: TAB_ID,
+      stillDisplayed: true,
     });
     expect(h.interruptSession).not.toHaveBeenCalled();
     expect(h.withdrawAll).not.toHaveBeenCalled();
@@ -798,6 +888,8 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
     await h.service.abortSession({
       sessionId: SESSION_ID,
       source: 'tab-close',
+      tabId: OTHER_TAB,
+      stillDisplayed: false,
     });
     expect(h.interruptSession).toHaveBeenCalledTimes(1);
   });
@@ -820,6 +912,32 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
         h.service.noteTabClosed({ tabId: OTHER_TAB, sessionId: SESSION_ID }),
       ).resolves.toEqual({ success: true });
     });
+  });
+
+  it.each([
+    ['carry-over', 'internal-abort'],
+    ['tab-close', 'tab-close'],
+    ['tab-reset', 'internal-abort'],
+  ] as const)('never infers a tab for %s without a tab id', async (source, cause) => {
+    const h = makeHarness({ busy: true, provider: true });
+    h.followUpQueue.noteTabSession(SESSION_ID, TAB_ID);
+    h.followUpQueue.noteTabSession(SESSION_ID, 'stale');
+    const lookup = jest.spyOn(h.followUpQueue, 'providerStreamTab');
+    const clear = jest.spyOn(h.followUpQueue, 'clearTabBinding');
+
+    await expect(
+      h.service.abortSession({
+        sessionId: SESSION_ID,
+        source,
+        ...(source === 'carry-over' ? {} : { stillDisplayed: true }),
+      }),
+    ).resolves.toEqual({ success: true });
+
+    expect(lookup).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+    expect(h.withdrawAll).toHaveBeenCalledWith(SESSION_ID);
+    expect(h.interruptSession).toHaveBeenCalledTimes(1);
+    expect(h.interruptSession).toHaveBeenCalledWith(SESSION_ID, cause);
   });
 });
 
