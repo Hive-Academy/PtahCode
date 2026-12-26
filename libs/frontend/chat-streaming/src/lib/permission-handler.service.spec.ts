@@ -14,7 +14,7 @@
  *   - `unmatchedPermissions` computed — fallback display for orphan perms
  */
 
-import { TestBed, ApplicationRef } from '@angular/core/testing';
+import { TestBed } from '@angular/core/testing';
 import { signal, computed } from '@angular/core';
 import {
   MESSAGE_TYPES,

@@ -41,7 +41,6 @@ test.describe('webview > marketplace > blocked row lock badge', () => {
     await installRpcAutoResponder(page, baseMarketplaceFixtures());
 
     // Happy path: a working clipboard.
-    let clipboardText = '';
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
@@ -66,7 +65,7 @@ test.describe('webview > marketplace > blocked row lock badge', () => {
       'claude mcp remove sonarqube',
     );
     await page.locator('[data-testid="copy-command-button"]').click();
-    clipboardText = await page.evaluate(
+    const clipboardText = await page.evaluate(
       () => (window as unknown as { __copied?: string }).__copied ?? '',
     );
     expect(clipboardText).toBe('claude mcp remove sonarqube');

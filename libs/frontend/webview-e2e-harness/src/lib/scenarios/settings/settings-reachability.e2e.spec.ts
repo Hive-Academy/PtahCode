@@ -12,14 +12,8 @@
  * backend batches included — a red run here blocks the commit even when the
  * batch's own tests are green.
  */
-import type { Page } from '@playwright/test';
 import { test, expect } from '../../test-fixtures';
-import {
-  bootSettings,
-  gotoSettingsTab,
-  SETTINGS_TAB_LABELS,
-  waitForSettled,
-} from './settings.fixtures';
+import { bootSettings, gotoSettingsTab, waitForSettled } from './settings.fixtures';
 import {
   BASELINE_PRESENT_IDS,
   EXPECTED_CAPABILITY_COUNT,
@@ -71,19 +65,6 @@ test.describe('webview > settings > reachability > guards', () => {
   });
 });
 
-/** The Settings tab that is active now (`tab-active`), or `undefined` when none reads as active. Never throws. */
-async function activeTab(
-  page: Page,
-): Promise<(typeof SETTINGS_TAB_LABELS)[number] | undefined> {
-  for (const label of SETTINGS_TAB_LABELS) {
-    const active = await page
-      .getByRole('button', { name: label, exact: true })
-      .evaluate((node) => node.classList.contains('tab-active'))
-      .catch(() => false);
-    if (active) return label;
-  }
-  return undefined;
-}
 
 for (const host of HOSTS) {
   test.describe(`webview > settings > reachability (${host})`, () => {
