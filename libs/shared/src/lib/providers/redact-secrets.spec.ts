@@ -143,6 +143,54 @@ describe('redactSecrets', () => {
     });
   });
 
+  describe('compound credential names', () => {
+    it.each([
+      'secretKey',
+      'clientSecretKey',
+      'stripeSecretKey',
+      'jwtSecretKey',
+      'secretAccessKey',
+      'accessKeyId',
+      'awsAccessKeyId',
+      'signingKey',
+      'dataEncryptionKey',
+      'sshPassphrase',
+      'dbPass',
+      'myDbPass',
+      'dbpassword',
+      'smtpPass',
+      'SECRET_KEY',
+      'AWS_ACCESS_KEY_ID',
+      'DB_PASS',
+      'secret_key',
+    ])('redacts every assignment form of %s', (name) => {
+      for (const input of [
+        `${name} = "hunter2value"`,
+        `${name}: 'hunter2value'`,
+        `"${name}": "hunter2value"`,
+        `${name}=hunter2value`,
+        `const ${name}: string = "hunter2value"`,
+        `${name} := "hunter2value"`,
+      ]) {
+        expect(redactSecrets(input)).not.toContain('hunter2value');
+      }
+    });
+
+    it.each([
+      'pass = 3',
+      'firstPass = true',
+      'bypass: "x"',
+      'compass = "north"',
+      'userPassed = true',
+      'keyboard = "qwerty"',
+      'primaryKey: "id"',
+      'secretKeys = 4',
+      'accessKeyIdentifierLength = 20',
+    ])('keeps %s unchanged', (input) => {
+      expect(redactSecrets(input)).toBe(input);
+    });
+  });
+
   describe('ordinary words', () => {
     it.each([
       'author = "ada"',
@@ -233,6 +281,8 @@ describe('redactSecrets', () => {
       `password: ${'a|'.repeat(50_000)}`,
       `${'AB'.repeat(50_000)}Password`,
       `x${'Secret_'.repeat(20_000)}`,
+      `x${'DbPass'.repeat(20_000)}`,
+      `x${'AccessKeyId'.repeat(20_000)}`,
       `password: ${'a '.repeat(50_000)}`,
       `dbPassword: ${'<K, V>'.repeat(20_000)}`,
       `${'dbPassword: T '.repeat(10_000)}`,

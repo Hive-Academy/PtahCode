@@ -23,6 +23,14 @@ const KEY_NAME_LIST = [
   'passwd',
   'pwd',
   'private[_-]?key',
+  'secret[_-]?key',
+  'access[_-]?key(?:[_-]?id)?',
+  'signing[_-]?key',
+  'encryption[_-]?key',
+  'passphrase',
+  // `pass` alone is an ordinary word (`pass: 3`), so it counts only after a
+  // service name: `dbPass`, `DB_PASS`, `smtp_password`, `dbpassword`.
+  '(?:db|database|smtp|mail|email|ftp|ssh|redis|mysql|postgres|pg|mongo|admin|root|user)[_-]?pass(?:word|wd)?',
 ];
 const KEY_NAMES = KEY_NAME_LIST.join('|');
 
