@@ -15,11 +15,25 @@ on:
       - '.claude/**'
       - 'LICENSE.md'
       - '.do/**'
+  # A run on main saves the Nx task cache under refs/heads/main. PR runs can
+  # restore only caches from their own ref or from main, so without this push
+  # every new PR starts cold. Same paths-ignore as above.
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - '.vscode/**'
+      - '.claude/**'
+      - 'LICENSE.md'
+      - '.do/**'
 
-# Cancel in-progress runs for the same branch/PR — only the latest push matters
+# Cancel in-progress runs for the same PR only. A main run is never cancelled,
+# so a merge cannot cut off the cache save that later PRs depend on.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # 24, not 22: node 22 ships npm 10, which cannot resolve our npm-11 lockfile
@@ -235,9 +249,6 @@ jobs:
             nx-${{ runner.os }}-
 
       - name: Typecheck affected projects and specs
-        env:
-          # Match setup-ci's cache path even when Nx shares a per-user cache.
-          NX_CACHE_DIRECTORY: .nx/cache
         run: node_modules/.bin/nx affected -t typecheck typecheck-spec --parallel=3
 
   test-shard:
