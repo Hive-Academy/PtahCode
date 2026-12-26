@@ -88,7 +88,8 @@ import {
   type AcpVendorProfile,
 } from '@ptah-extension/acp-runtime';
 import {
-  type AutocompleteRpcHandlers,
+  AUTOCOMPLETE_ANTIGRAVITY_LOOKUP,
+  type AntigravityCommandLookup,
   PI_SETTINGS_PORT,
   CHAT_TOKENS,
   ConnectionCheckRecorder,
@@ -1289,10 +1290,7 @@ export function bindElectronProviderSessionChat(
           .registerDynamicFetcher('ptah-pi', () => piPickerModels(settings));
         container.register(PI_SETTINGS_PORT, { useValue: settings });
       }
-      // The handler's optional lookup token is not re-exported by rpc-handlers.
-      const lookup: NonNullable<
-        ConstructorParameters<typeof AutocompleteRpcHandlers>[7]
-      > = {
+      const lookup: AntigravityCommandLookup = {
         peekAvailableCommands: ({ sessionId, providerId, workspaceRoot }) =>
           sessionId
             ? pool.peekAvailableCommands({
@@ -1304,7 +1302,7 @@ export function bindElectronProviderSessionChat(
             : undefined,
         listTemplates: (scope) => commandTemplates.list(scope),
       };
-      container.register(Symbol.for('AutocompleteAntigravityLookup'), {
+      container.register(AUTOCOMPLETE_ANTIGRAVITY_LOOKUP, {
         useValue: lookup,
       });
       container.register(SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS, {
