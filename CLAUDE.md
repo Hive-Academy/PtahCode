@@ -180,11 +180,19 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   (`gh pr merge <n> --merge --admin --match-head-commit <sha>`; `--admin` is needed because
   the `main` ruleset wants an approval that the author account cannot give). All of these
   must be true for that `<sha>`:
-  - The CI workflow ran for `<sha>`, and every one of its jobs passed.
+  - Every check run and every workflow job on `<sha>` ended and passed, in all workflows
+    (CI, privacy, task carrier, Semgrep, e2e, GitGuardian and the others). Only the cases
+    under "CI results that do not block" are exceptions. A cancelled job is not a pass. A
+    job that its workflow skips by its own `if` or path condition is not a failure.
+  - The CI workflow ran for `<sha>`. If `paths-ignore` stops CI for a docs-only head, the
+    other checks must pass, and the review must confirm that the diff changes only ignored
+    paths.
   - The independent review covered the change up to `<sha>`. A later commit needs a review
     of its own diff.
-  - The bot findings for `<sha>` are read. A bot run that ended in failure does not block. A
-    bot run that is still running blocks for at most 30 minutes after CI for `<sha>` ends.
+  - The findings of the review bots (PtahCode Review, CodeRabbit) for `<sha>` are read. A
+    review bot run that ended in failure does not block. A review bot run that is still
+    running blocks for at most 30 minutes after CI for `<sha>` ends. This bot rule does not
+    apply to GitGuardian or to any other check run.
   - No confirmed defect is open.
   Follow a merge order that the user or a program task set.
 - It does not permit force pushes, history rewrites, branch deletion, or worktree removal.
@@ -212,7 +220,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 - The coordinating session of each worktree decides normal workflow steps without a
   question: corrections, reviews, commits, pushes, new CI attempts, and merges under the rule
   above. No coordinating session asks the user to repeat these authorizations. Lanes and
-  subagents keep their limits: they do not commit, push or merge.
+  subagents keep their limits: they never merge, and they commit or push only when the
+  coordinator delegates that step to them explicitly.
 - Ask the user for a public release or store submission, a destructive action from the list
   above, a real secret, a cost in money, an action outside the repository that other people
   see, a security or privacy trade-off, or a change of the agreed scope. Put all open
