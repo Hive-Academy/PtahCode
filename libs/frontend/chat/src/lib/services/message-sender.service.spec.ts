@@ -69,6 +69,7 @@ import { MessageValidationService } from './message-validation.service';
 import type { TabState } from '@ptah-extension/chat-types';
 import {
   CHAT_ADMISSION_RPC_MARGIN_MS,
+  CLIENT_MESSAGE_ID_PATTERN,
   type ExecutionChatMessage,
   type SessionId,
 } from '@ptah-extension/shared';
@@ -108,6 +109,7 @@ describe('MessageSenderService', () => {
     markTabIdle: jest.Mock;
     isTabStreaming: jest.Mock;
     // AbortController plumbing for tab-close → stream-cancel.
+    sessionViewOnClose: jest.Mock;
     createAbortController: jest.Mock;
     getAbortSignal: jest.Mock;
     applyNewConversationStreaming: jest.Mock;
@@ -196,6 +198,11 @@ describe('MessageSenderService', () => {
       setFirstMessagePreamble: jest.fn(),
       // Stub returns a real AbortSignal so the wireAbortDispatch listener
       // can attach without throwing.
+      sessionViewOnClose: jest.fn((tabId: string, sessionId: string) => ({
+        tabId,
+        sessionId,
+        stillDisplayed: false,
+      })),
       createAbortController: jest.fn(() => new AbortController().signal),
       // No existing controller tracked by default; individual tests override
       // this to simulate an in-flight (still-tracked) AbortController.
@@ -378,7 +385,8 @@ describe('MessageSenderService', () => {
         tabManager.appendUserMessageAndResetStreaming.mock.calls[0]?.[1]?.at(
           -1,
         ) as ExecutionChatMessage;
-      expect(message.id).toEqual(expect.any(String));
+      // The host refuses the first turn if this id leaves the shared format.
+      expect(message.id).toMatch(CLIENT_MESSAGE_ID_PATTERN);
       expect(rpcCall).toHaveBeenCalledWith(
         'chat:start',
         expect.objectContaining({
@@ -1742,7 +1750,12 @@ describe('MessageSenderService', () => {
 
       const aborts = rpcCall.mock.calls.filter((c) => c[0] === 'chat:abort');
       expect(aborts).toHaveLength(1);
-      expect(aborts[0][1]).toEqual({ sessionId: tabId, source: 'tab-close' });
+      expect(aborts[0][1]).toEqual({
+        sessionId: tabId,
+        source: 'tab-close',
+        tabId,
+        stillDisplayed: false,
+      });
     });
 
     it('with a bound session id it still sends the session id', () => {
@@ -1755,6 +1768,25 @@ describe('MessageSenderService', () => {
       expect(aborts[0][1]).toEqual({
         sessionId: 'sess-X',
         source: 'tab-close',
+        tabId: 'tab-1',
+        stillDisplayed: false,
+      });
+    });
+
+    it('reports a surviving viewer in a background workspace', () => {
+      tabsSignal.set([makeTab({ id: 'tab-1', claudeSessionId: 'sess-X' })]);
+      tabManager.sessionViewOnClose.mockReturnValueOnce({
+        tabId: 'tab-1',
+        sessionId: 'sess-X',
+        stillDisplayed: true,
+      });
+      wireAndAbort('tab-1');
+      expect(tabManager.sessionViewOnClose).toHaveBeenCalledWith('tab-1', 'sess-X');
+      expect(rpcCall).toHaveBeenCalledWith('chat:abort', {
+        source: 'tab-close',
+        sessionId: 'sess-X',
+        tabId: 'tab-1',
+        stillDisplayed: true,
       });
     });
 
@@ -1768,6 +1800,8 @@ describe('MessageSenderService', () => {
       expect(aborts[0][1]).toEqual({
         sessionId: 'sess-X',
         source: 'tab-reset',
+        tabId: 'tab-1',
+        stillDisplayed: false,
       });
     });
   });

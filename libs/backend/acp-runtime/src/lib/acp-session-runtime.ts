@@ -816,7 +816,31 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
             ? { contextWindow: size }
             : {}),
         };
-        emit({ type: 'sessionUsage', usage: evidence });
+        if (profile.vendor === 'antigravity' && options.consumer === 'chat') {
+          const model = sessionModel();
+          const context = {
+            ...(model ? { model } : {}),
+            contextTokens: used,
+            ...(typeof size === 'number' ? { contextWindow: size } : {}),
+          };
+          const meta = _meta?.['antigravity'];
+          // agy 1.6.4 sends the same disjoint counters as PromptResponse.usage.
+          // Input excludes cache, output includes thoughts. Each frame replaces
+          // the previous one. Never promote a session notification to turnUsage.
+          const progress = isRecord(meta) && readAcpStandardUsage(meta['turnUsage']);
+          if (progress && promptInFlight && currentTurnId) {
+            emit({
+              type: 'usageProgress',
+              provider: name,
+              turnId: currentTurnId,
+              cumulative: true,
+              usage: { ...progress, ...context },
+            });
+          }
+          emit({ type: 'sessionUsage', usage: { ...evidence, ...context } });
+        } else {
+          emit({ type: 'sessionUsage', usage: evidence });
+        }
       }
       for (const body of mapper.map(notification.update)) emit(body);
     },

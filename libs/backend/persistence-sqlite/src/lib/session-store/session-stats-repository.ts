@@ -1,3 +1,4 @@
+import { setImmediate as yieldImmediate, setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { subscriptionUsageProvider, canonicalUsageModelId, canonicalUsageProviderId, PHASE_KINDS, SessionCostBasisSchema, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
 import { FIRST_CALL_FIELDS, firstCallBindings, type FirstCallMetrics } from '@ptah-extension/platform-core';
@@ -9,7 +10,8 @@ import * as providerTurns from './provider-turn-queries';
 import * as repositoryUsage from './repository-usage-queries';
 import {
   billableAnalyticsUsageSql, canonicalProviderSql, costAuthoritySchema, NATIVE_ID_LIVE_PRODUCERS, NATIVE_ID_REPLAY_PROVIDERS,
-  overlappingLiveUsageSql, safeInteger, text, turnAccountRefSql, workspaceKeyInput, type AnalyticsUsageOverride, type UsageReadFilter, type UsageStore,
+  overlappingLiveUsageSql, readLedgerChangeToken, safeInteger, text, timeChunks, turnAccountRefSql, workspaceKeyInput,
+  type AnalyticsUsageOverride, type ReadOnlyUsageConnection, type UsageReadFilter, type UsageStore,
 } from './usage-analytics-sql';
 import { importStatusRowSchema, type UsageImportStatus } from './usage-import-status';
 import * as workspaceUsage from './workspace-usage-queries';
@@ -132,6 +134,16 @@ const coverageRowSchema = z.object({
 });
 export type SessionUsageCoverage = z.infer<typeof coverageRowSchema>;
 
+/** Thrown when a fallback store cannot observe a consistent multi-slice state after bounded retries. */
+export class UsageSnapshotContentionError extends Error {
+  readonly code = 'USAGE_SNAPSHOT_CONTENTION';
+
+  constructor() {
+    super('Usage snapshot could not observe a consistent state under concurrent writes');
+    this.name = 'UsageSnapshotContentionError';
+  }
+}
+
 /** One SQLite transaction per accepted contribution. Duplicate and older revisions are ignored. */
 export class SessionStatsRepository {
   constructor(
@@ -181,20 +193,177 @@ export class SessionStatsRepository {
   }
 
   /**
+   * Monotonic token (`PRAGMA data_version` + `total_changes()`) that changes
+   * whenever any connection commits a write to the session store. Returns
+   * `null` if the backing store does not support those probes.
+   */
+  async getLedgerChangeToken(): Promise<string | null> {
+    const db = await this.store.ready();
+    return readLedgerChangeToken(db);
+  }
+
+  /**
    * The workspace usage groups and the Codex ownership evidence (checkpoint
    * membership, lane windows, replay multiplicities) for the whole range, from
-   * ONE database state. The connection is awaited once, outside; the reads then
-   * run synchronously inside one deferred read transaction, so no write can
-   * land between the totals and any suppression input, including a later write
-   * that changes an existing row's billable flag in place.
+   * ONE database state. Short ranges run in one deferred read transaction;
+   * longer ranges prefer a separate read-only WAL connection holding one
+   * deferred read transaction across `setImmediate` yields (never blocking
+   * writers and never running a synchronous full-range fallback). When the
+   * backing store cannot open a WAL read-only connection, bounded chunked
+   * retries with a short delay run instead and throw
+   * {@link UsageSnapshotContentionError} if concurrent writes persist.
    */
-  async readWorkspaceUsageSnapshot(workspaceKey: string, fromMs: number, untilMs: number,
-    overrides?: readonly AnalyticsUsageOverride[], filter?: UsageReadFilter): Promise<WorkspaceUsageSnapshot> {
+  async readWorkspaceUsageSnapshot(
+    workspaceKey: string,
+    fromMs: number,
+    untilMs: number,
+    overrides?: readonly AnalyticsUsageOverride[],
+    filter?: UsageReadFilter,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceUsageSnapshot> {
+    const from = safeInteger.parse(fromMs);
+    const until = safeInteger.parse(untilMs);
+    if (until <= from) throw new Error('Usage range must be increasing');
+    signal?.throwIfAborted();
+    const chunks = timeChunks(from, until);
+    if (chunks.length === 1) {
+      const db = await this.store.ready();
+      signal?.throwIfAborted();
+      return this.readInTransaction(db, () => ({
+        groups: workspaceUsage.readWorkspaceUsageGroups(db, workspaceKey, from, until, overrides, filter),
+        codexThreads: providerTurns.readCodexOwnershipEvidence(db, workspaceKey, from, until),
+      }));
+    }
+
+    // A second connection is an optimization. If it cannot open, the
+    // bounded reads on the primary connection still work.
+    const roConn =
+      (await this.store.openReadOnlyConnection?.().catch(() => null)) ?? null;
+    signal?.throwIfAborted();
+    if (roConn !== null) {
+      return this.readSnapshotOnReadOnlyConnection(
+        roConn,
+        workspaceKey,
+        chunks,
+        overrides,
+        filter,
+        signal,
+      );
+    }
+
     const db = await this.store.ready();
-    return this.readInTransaction(db, () => ({
-      groups: workspaceUsage.readWorkspaceUsageGroups(db, workspaceKey, fromMs, untilMs, overrides, filter),
-      codexThreads: providerTurns.readCodexOwnershipEvidence(db, workspaceKey, fromMs, untilMs),
-    }));
+    signal?.throwIfAborted();
+    const MAX_CHUNKED_ATTEMPTS = 3;
+    const RETRY_DELAY_MS = 25;
+    for (let attempt = 0; attempt < MAX_CHUNKED_ATTEMPTS; attempt++) {
+      signal?.throwIfAborted();
+      const tokenBefore = readLedgerChangeToken(db);
+      if (tokenBefore === null) {
+        return this.readUnsynchronizedSlices(db, workspaceKey, chunks, overrides, filter, signal);
+      }
+      const groups: workspaceUsage.SessionUsageGroup[] = [];
+      const codexThreads: providerTurns.MutableCodexOwnershipEvidence = new Map();
+      let consistent = true;
+      for (let i = 0; i < chunks.length; i++) {
+        signal?.throwIfAborted();
+        const [chunkFrom, chunkUntil] = chunks[i];
+        const part = this.readInTransaction(db, () => {
+          const currentToken = readLedgerChangeToken(db);
+          if (currentToken !== tokenBefore) return null;
+          return {
+            groups: workspaceUsage.readWorkspaceUsageGroups(db, workspaceKey, chunkFrom, chunkUntil, overrides, filter),
+            codexThreads: providerTurns.readCodexOwnershipEvidence(db, workspaceKey, chunkFrom, chunkUntil),
+          };
+        });
+        if (part === null) {
+          consistent = false;
+          break;
+        }
+        for (const row of part.groups) {
+          if (groups.length < 100_001) groups.push(row);
+        }
+        providerTurns.mergeCodexOwnershipEvidence(codexThreads, part.codexThreads);
+        if (i + 1 < chunks.length) await yieldImmediate();
+      }
+      if (consistent && readLedgerChangeToken(db) === tokenBefore) {
+        return { groups, codexThreads };
+      }
+      if (attempt + 1 < MAX_CHUNKED_ATTEMPTS) {
+        await delay(RETRY_DELAY_MS * (attempt + 1), undefined, { signal });
+      }
+    }
+    throw new UsageSnapshotContentionError();
+  }
+
+  private async readSnapshotOnReadOnlyConnection(
+    roConn: ReadOnlyUsageConnection,
+    workspaceKey: string,
+    chunks: readonly [number, number][],
+    overrides: readonly AnalyticsUsageOverride[] | undefined,
+    filter: UsageReadFilter | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<WorkspaceUsageSnapshot> {
+    let inTxn = false;
+    try {
+      signal?.throwIfAborted();
+      if (!roConn.isOpen) throw new Error('Session store is closed');
+      roConn.exec('BEGIN DEFERRED');
+      inTxn = true;
+      const groups: workspaceUsage.SessionUsageGroup[] = [];
+      const codexThreads: providerTurns.MutableCodexOwnershipEvidence = new Map();
+      for (let i = 0; i < chunks.length; i++) {
+        signal?.throwIfAborted();
+        if (!roConn.isOpen) throw new Error('Session store is closed');
+        const [chunkFrom, chunkUntil] = chunks[i];
+        const sliceGroups = workspaceUsage.readWorkspaceUsageGroups(
+          roConn, workspaceKey, chunkFrom, chunkUntil, overrides, filter,
+        );
+        const sliceThreads = providerTurns.readCodexOwnershipEvidence(
+          roConn, workspaceKey, chunkFrom, chunkUntil,
+        );
+        for (const row of sliceGroups) {
+          if (groups.length < 100_001) groups.push(row);
+        }
+        providerTurns.mergeCodexOwnershipEvidence(codexThreads, sliceThreads);
+        if (i + 1 < chunks.length) await yieldImmediate();
+      }
+      signal?.throwIfAborted();
+      if (!roConn.isOpen) throw new Error('Session store is closed');
+      return { groups, codexThreads };
+    } finally {
+      if (inTxn && roConn.isOpen) {
+        this.rollbackTransaction(roConn, 'usage snapshot read');
+      }
+      if (roConn.isOpen) {
+        roConn.close();
+      }
+    }
+  }
+
+  private async readUnsynchronizedSlices(
+    db: Pick<SqliteDatabase, 'exec' | 'prepare'>,
+    workspaceKey: string,
+    chunks: readonly [number, number][],
+    overrides: readonly AnalyticsUsageOverride[] | undefined,
+    filter: UsageReadFilter | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<WorkspaceUsageSnapshot> {
+    const groups: workspaceUsage.SessionUsageGroup[] = [];
+    const codexThreads: providerTurns.MutableCodexOwnershipEvidence = new Map();
+    for (let i = 0; i < chunks.length; i++) {
+      signal?.throwIfAborted();
+      const [chunkFrom, chunkUntil] = chunks[i];
+      const part = this.readInTransaction(db, () => ({
+        groups: workspaceUsage.readWorkspaceUsageGroups(db, workspaceKey, chunkFrom, chunkUntil, overrides, filter),
+        codexThreads: providerTurns.readCodexOwnershipEvidence(db, workspaceKey, chunkFrom, chunkUntil),
+      }));
+      for (const row of part.groups) {
+        if (groups.length < 100_001) groups.push(row);
+      }
+      providerTurns.mergeCodexOwnershipEvidence(codexThreads, part.codexThreads);
+      if (i + 1 < chunks.length) await yieldImmediate();
+    }
+    return { groups, codexThreads };
   }
 
   /**
