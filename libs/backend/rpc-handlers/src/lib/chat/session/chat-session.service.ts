@@ -345,6 +345,7 @@ export interface CarryOverLaunch {
    * Called synchronously once the provider pin passed, right before the
    * adapter starts the session, so the next resolution of the tab can be
    * attributed to this launch. Not called when the start is refused first.
+   * It refuses the start itself when it throws {@link CarryOverSessionBusyError}.
    */
   readonly onAdmitted?: () => void;
 }
@@ -355,6 +356,17 @@ export const CARRY_OVER_PROVIDER_CHANGED =
 
 /** A carry-over start that failed for any other reason. Fixed text, never the cause. */
 export const CARRY_OVER_START_FAILED = "Couldn't start the new chat.";
+
+/** A carry-over start refused because the tab's old session took a turn meanwhile. */
+export const CARRY_OVER_SESSION_BUSY = 'The old chat is running a turn.';
+
+/** Thrown by {@link CarryOverLaunch.onAdmitted}; it refuses the start. */
+export class CarryOverSessionBusyError extends Error {
+  constructor() {
+    super(CARRY_OVER_SESSION_BUSY);
+    this.name = 'CarryOverSessionBusyError';
+  }
+}
 
 /** Thrown by the provider pin; it never leaves {@link ChatSessionService.startSession}. */
 class CarryOverProviderChangedError extends Error {
@@ -1398,6 +1410,8 @@ export class ChatSessionService {
     error: unknown,
     tabId: string,
   ): ChatStartResult {
+    if (error instanceof CarryOverSessionBusyError)
+      return { success: false, error: CARRY_OVER_SESSION_BUSY };
     if (error instanceof CarryOverProviderChangedError) {
       this.logger.debug('[carry-over] start refused: active provider changed', {
         tabId,

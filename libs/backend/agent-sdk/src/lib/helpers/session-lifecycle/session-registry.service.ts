@@ -167,6 +167,11 @@ export interface SessionRecord {
    */
   activityHold: ActivityHold | null;
   ending?: boolean;
+  /**
+   * Another session owns the tab now (provider carry-over), so the end of this
+   * one must not clean up what is keyed by the tab id.
+   */
+  tabHandedOver?: boolean;
   /** Ownership of an explicit interrupt or Ptah provider recovery. */
   pendingStopContext?: { readonly text: string };
   lastActivityAt: number;

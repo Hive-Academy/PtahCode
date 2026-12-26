@@ -162,6 +162,19 @@ function makeCredentialBuilder() {
 }
 
 describe('SessionControl provider end ownership', () => {
+  it('cleans up by the old session id only when another session has the tab', async () => {
+    const h = makeHarness();
+    const record = h.registry.register(KEY, makeConfig(), new AbortController());
+    h.registry.bindRealSessionId(KEY, 'old-session-id');
+    record.tabHandedOver = true;
+    await expect(
+      h.control.endSessionIfTokenMatches('old-session-id' as SessionId, record.token, 'internal-abort'),
+    ).resolves.toBe(true);
+    expect(h.cleanupPendingPermissions.mock.calls).toEqual([
+      ['old-session-id', { keepPlanMode: true }],
+    ]);
+  });
+
   it('keeps the live query and MCP subject during config refresh until a root result', async () => {
     const revoke = jest.fn();
     const h = makeHarness(null, null, revoke);

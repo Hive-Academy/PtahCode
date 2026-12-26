@@ -105,6 +105,29 @@ export interface TurnStateObservation {
   readonly event: TurnStateEvent;
 }
 
+/** While active, no loop of this session sends anything to this tab. */
+interface TabDetachment {
+  readonly tabId: string;
+  readonly sessionId: string;
+  active: boolean;
+}
+
+/** What {@link ChatStreamBroadcaster.detachTab} returns; call one of the two. */
+export interface DetachedTab {
+  /** The tab stays with the session: its loops send to the tab again. */
+  reattach(): void;
+  /** The session ended: only a loop that starts later is attached again. */
+  ended(): void;
+}
+
+/** One stream loop. */
+interface StreamRun {
+  sessionId: string;
+  readonly tabId: string;
+  stopped: boolean;
+  detachment?: TabDetachment;
+}
+
 export type TurnStateListener = (observation: TurnStateObservation) => void;
 
 @injectable()
@@ -131,8 +154,9 @@ export class ChatStreamBroadcaster {
     private readonly handoffTurnFlush: HandoffTurnFlushHook | null = null,
   ) {}
 
-  private readonly streamingSessionIds = new Map<string, object>();
-  private readonly streamRunsByTab = new Map<string, { sessionId: string; stopped: boolean }>();
+  private readonly streamingSessionIds = new Map<string, StreamRun>();
+  private readonly streamRunsByTab = new Map<string, StreamRun>();
+  private readonly tabDetachments = new Set<TabDetachment>();
   private readonly streamEnds = new Map<string, {
     readonly tabId: string;
     readonly endedAt: number;
@@ -218,6 +242,31 @@ export class ChatStreamBroadcaster {
   }
 
   /**
+   * The tab continues with another session (provider carry-over) and this one
+   * is about to end. Its loops then send nothing more to the tab: a late idle
+   * state, completion or error would settle the new chat's turn. Call it
+   * before the new session starts: that start can abort this one, and it
+   * replaces the loop registered under the tab id. A loop this session starts
+   * later is covered too, because a native runtime opens one for each turn.
+   */
+  detachTab(tabId: string, sessionId: string): DetachedTab {
+    const detachment: TabDetachment = { tabId, sessionId, active: true };
+    this.tabDetachments.add(detachment);
+    for (const run of this.streamingSessionIds.values()) {
+      if (run.tabId === tabId && run.sessionId === sessionId) run.detachment = detachment;
+    }
+    return {
+      reattach: () => {
+        detachment.active = false;
+        this.tabDetachments.delete(detachment);
+      },
+      ended: () => {
+        this.tabDetachments.delete(detachment);
+      },
+    };
+  }
+
+  /**
    * True while a broadcast loop is attached to this id — the liveness signal
    * that registry presence (`isSessionActive`) is NOT. Callers deciding
    * "continue into the live session vs. resume it" must consult this, since a
@@ -264,8 +313,17 @@ export class ChatStreamBroadcaster {
     // fresh session; the events carry the real SDK UUID once known, and the
     // registry's alias (`rekey`) covers the gap either way (TASK_2026_360).
     let turnSessionId: string = sessionId;
-    const run = { sessionId: turnSessionId, stopped: false };
-    this.streamRunsByTab.set(tabId, run);
+    const run: StreamRun = {
+      sessionId: turnSessionId,
+      tabId,
+      stopped: false,
+      detachment: [...this.tabDetachments].find(
+        (entry) => entry.tabId === tabId && entry.sessionId === sessionId,
+      ),
+    };
+    const isDetached = (): boolean => run.detachment?.active === true;
+    // A detached loop never takes the tab from the loop of its new session.
+    if (!isDetached() || !this.streamRunsByTab.has(tabId)) this.streamRunsByTab.set(tabId, run);
     for (const [id, end] of this.streamEnds) {
       if (id === sessionId || end.tabId === tabId) this.streamEnds.delete(id);
     }
@@ -289,6 +347,7 @@ export class ChatStreamBroadcaster {
       event: FlatStreamEventUnion,
       eventSessionId: string | undefined,
     ): void | Promise<void> => {
+      if (isDetached()) return;
       // Ahead of the coordinator: its visibility routing drops non-terminal
       // and retirement-only turn states of hidden tabs.
       if (event.eventType === 'turn_state') {
@@ -319,13 +378,15 @@ export class ChatStreamBroadcaster {
       this.deliveryCoordinator
         ? this.deliveryCoordinator.settle()
         : (batch?.settle() ?? Promise.resolve());
-    const publishTerminal = (type: string, payload: unknown): Promise<void> =>
-      this.deliveryCoordinator
+    const publishTerminal = async (type: string, payload: unknown): Promise<void> => {
+      if (isDetached()) return;
+      await (this.deliveryCoordinator
         ? this.deliveryCoordinator.publishTerminal(tabId, type, payload)
-        : this.webviewManager.broadcastMessage(type, payload);
+        : this.webviewManager.broadcastMessage(type, payload));
+    };
     const notifyHandoffFlushed = (): void => {
       const hook = this.handoffTurnFlush;
-      if (!hook) return;
+      if (!hook || isDetached()) return;
       try {
         hook.onCallerTurnFlushed({
           tabId,
@@ -606,7 +667,12 @@ export class ChatStreamBroadcaster {
             // registration (`randomUUID`), so a value that is present and
             // different is a genuine replacement, and `null` is an id nobody
             // holds.
-            const currentToken = this.sdkAdapter.getSessionToken(sessionId);
+            //
+            // A detached loop can be keyed by the tab id, which names the new
+            // chat now, so it asks for its own session.
+            const currentToken = this.sdkAdapter.getSessionToken(
+              isDetached() ? (turnSessionId as SessionId) : sessionId,
+            );
             recordReplaced =
               currentToken !== null && currentToken !== recordToken;
             sessionConfirmedEnded = currentToken === null;
@@ -628,6 +694,7 @@ export class ChatStreamBroadcaster {
       }
       // The turn state dies with the session — but not when a newer record
       // under the same id is already streaming its own (slash follow-up race).
+      const stopped = run.stopped || isDetached();
       if (this.streamRunsByTab.get(tabId) === run) {
         this.streamRunsByTab.delete(tabId);
         if (!recordReplaced && this.sdkAdapter.getSessionToken(sessionId) === null) {
@@ -635,8 +702,8 @@ export class ChatStreamBroadcaster {
           this.streamEnds.set(turnSessionId, {
             tabId,
             endedAt,
-            clean: streamExitedNormally && endedByThisLoop && !run.stopped,
-            stopped: run.stopped,
+            clean: streamExitedNormally && endedByThisLoop && !stopped,
+            stopped,
           });
           if (this.streamEnds.size > 128) {
             const oldest = this.streamEnds.keys().next();
@@ -646,13 +713,15 @@ export class ChatStreamBroadcaster {
       }
       if (!recordReplaced) {
         this.turnState.clear(turnSessionId);
-        this.turnState.clear(sessionId);
+        // The tab id of a detached loop names the new chat's state.
+        if (!isDetached()) this.turnState.clear(sessionId);
         if (sessionConfirmedEnded) {
           try {
             await this.webviewManager.broadcastMessage(
               MESSAGE_TYPES.CHAT_SESSION_ENDED,
               {
-                tabId,
+                // The tab id would mark the tab's new chat as idle.
+                ...(isDetached() ? {} : { tabId }),
                 sessionId: turnSessionId,
               },
             );

@@ -101,6 +101,19 @@ const nativeMetadata = (providerId = 'openai-codex'): Record<string, unknown> =>
   },
 });
 
+/** Stored metadata of a Gemini (API) chat, with its credential-bound seed. */
+const geminiApiMetadata = (providerId = 'gemini-api'): Record<string, unknown> => ({
+  providerSessionExecution: {
+    version: 1,
+    sessionId: SESSION_ID,
+    workspaceId: FOLDER,
+    providerId,
+    runtime: 'provider-session',
+    providerSession: { profile: 'antigravity' },
+  },
+  providerSessionSeed: { providerId, profile: 'antigravity', billingBasis: 'api-key' },
+});
+
 const transcript = (
   turns: CarryOverTranscript['turns'] = [
     { role: 'user', text: `Plan the uploader retries. ${SENTINEL}`, compactionSummary: false },
@@ -208,6 +221,11 @@ function makeHarness(opts: HarnessOptions = {}) {
     logger as never,
     session as never,
     { resolveSessionFolder } as never,
+    {
+      isBusy: () => false,
+      detach: () => ({ reattach: () => undefined, ended: () => undefined }),
+      release: async () => undefined,
+    } as never,
     metadataStore as never,
     { readCarryOverTranscript } as never,
     profileResolver as never,
@@ -288,6 +306,43 @@ describe('ChatCarryOverService', () => {
     expect(h.prepare).not.toHaveBeenCalled();
   });
 
+  describe('check with sourceOnly: the old chat alone', () => {
+    const sourceOnly = { ...checkParams(), sourceOnly: true as const };
+
+    it.each([
+      ['Claude', { providerId: 'claude-cli', workspaceId: FOLDER }, 'claude-cli', 'Claude'],
+      ['native Codex', nativeMetadata(), 'openai-codex', 'Codex'],
+    ])('names the own provider of a %s chat, though it is active', async (_label, metadata, id, name) => {
+      const h = makeHarness({ metadata, active: id, prepareError: new Error('no target') });
+      await expect(h.service.check(sourceOnly)).resolves.toEqual({
+        eligible: true,
+        providerId: id,
+        providerName: name,
+      });
+      expect(h.prepare).not.toHaveBeenCalled();
+      // The launch still runs the full check.
+      await expect(h.service.carryOver(carryParams())).resolves.toMatchObject({
+        reason: 'NOT_ELIGIBLE',
+      });
+    });
+
+    it('still refuses a proxy-era Codex Claude chat', async () => {
+      const h = makeHarness({
+        metadata: { providerId: 'openai-codex', workspaceId: FOLDER },
+        active: 'anthropic',
+        execution: claudeExecution(undefined),
+      });
+      await expect(h.service.check(sourceOnly)).resolves.toEqual({ eligible: false });
+    });
+
+    it('still refuses another folder', async () => {
+      const h = makeHarness({ active: 'openai-codex', execution: codexExecution() });
+      await expect(
+        h.service.check({ ...sourceOnly, workspacePath: tmpdir() }),
+      ).resolves.toEqual({ eligible: false });
+    });
+  });
+
   describe('check: eligible on a provider mismatch (AC 1.1)', () => {
     it('Claude -> Codex', async () => {
       const h = makeHarness({ active: 'openai-codex', execution: codexExecution() });
@@ -341,21 +396,11 @@ describe('ChatCarryOverService', () => {
   });
 
   describe('check: not eligible', () => {
-    it.each([
-      ['antigravity-cli', 'gemini-api'],
-      ['gemini-api', 'antigravity-cli'],
-      ['openai-codex', 'anthropic'],
-    ])('never transfers a provider-session thread from %s to %s', async (providerId, active) => {
+    it('a provider-session identity stored for a Codex connection', async () => {
       const h = makeHarness({
-        metadata: Object.freeze({
-          providerSessionExecution: {
-            version: 1, sessionId: SESSION_ID, workspaceId: FOLDER, providerId,
-            runtime: 'provider-session', providerSession: { profile: 'antigravity' },
-          },
-          providerSessionSeed: { providerId, profile: 'antigravity', billingBasis: 'api-key' },
-        }),
-        active,
-        execution: claudeExecution(active),
+        metadata: geminiApiMetadata('openai-codex'),
+        active: 'anthropic',
+        execution: claudeExecution('anthropic'),
       });
       await expect(h.service.check(checkParams())).resolves.toEqual({ eligible: false });
       await expect(h.service.carryOver(carryParams())).resolves.toMatchObject({
@@ -565,6 +610,7 @@ describe('ChatCarryOverService', () => {
       expect(h.prepare).toHaveBeenCalledTimes(1);
       expect(h.startSession).toHaveBeenCalledWith(expect.anything(), {
         expectedProviderId: 'lm-studio',
+        onAdmitted: expect.any(Function),
       });
     });
 
@@ -585,7 +631,7 @@ describe('ChatCarryOverService', () => {
 
       const result = await h.service.carryOver(carryParams());
 
-      expect(result).toEqual({ success: true, providerId: 'openai-codex', providerName: 'Codex' });
+      expect(result).toEqual({ success: true, providerId: 'openai-codex', providerName: 'Codex', historyComplete: true });
       // The probe is a NEW-session resolution: never the stored identity.
       expect(h.prepare).toHaveBeenCalledTimes(1);
       expect(h.prepare).toHaveBeenCalledWith(
@@ -609,7 +655,10 @@ describe('ChatCarryOverService', () => {
       });
       expect(startParams).not.toHaveProperty('options');
       expect(startParams.prompt.startsWith(CARRY_OVER_INSTRUCTION)).toBe(true);
-      expect(launch).toEqual({ expectedProviderId: 'openai-codex' });
+      expect(launch).toEqual({
+        expectedProviderId: 'openai-codex',
+        onAdmitted: expect.any(Function),
+      });
 
       expect(h.logger.info).toHaveBeenCalledWith('[carry-over] started', {
         sessionId: SESSION_ID,
@@ -618,6 +667,7 @@ describe('ChatCarryOverService', () => {
         source: 'claude-jsonl',
         keptTurns: 2,
         omittedTurns: 0,
+        historyComplete: true,
       });
       expectAbsent(h, result, SENTINEL);
     });
@@ -784,13 +834,16 @@ describe('ChatCarryOverService', () => {
         });
       });
 
-      it('a launch without a request ID passes no admission hook', async () => {
+      it('a launch without a request ID issues no tag', async () => {
         const h = makeHarness({ execution: codexExecution() });
 
+        h.startSession.mockImplementationOnce(
+          async (_params: unknown, launch: { onAdmitted?: () => void }) => {
+            launch.onAdmitted?.();
+            return { success: true };
+          },
+        );
         await h.service.carryOver(carryParams());
-        expect(h.startSession.mock.calls[0][1]).toEqual({
-          expectedProviderId: 'openai-codex',
-        });
         expect(h.service.claimResolutionRequestId(TAB_ID)).toBeUndefined();
       });
     });
@@ -830,7 +883,7 @@ describe('ChatCarryOverService', () => {
 
       const result = await h.service.carryOver(carryParams());
 
-      expect(result).toEqual({ success: true, providerId: 'anthropic', providerName: 'Claude' });
+      expect(result).toEqual({ success: true, providerId: 'anthropic', providerName: 'Claude', historyComplete: true });
       // The probe resolves a NEW Claude session, never the stored native identity.
       expect(h.prepare).toHaveBeenCalledTimes(1);
       expect(h.prepare).toHaveBeenCalledWith(expect.anything(), undefined, true);
@@ -842,7 +895,10 @@ describe('ChatCarryOverService', () => {
       expect(h.startSession).toHaveBeenCalledTimes(1);
       const [startParams, launch] = h.startSession.mock.calls[0];
       expect(startParams.prompt.startsWith(CARRY_OVER_INSTRUCTION)).toBe(true);
-      expect(launch).toEqual({ expectedProviderId: 'anthropic' });
+      expect(launch).toEqual({
+        expectedProviderId: 'anthropic',
+        onAdmitted: expect.any(Function),
+      });
       expect(h.logger.info).toHaveBeenCalledWith('[carry-over] started', {
         sessionId: SESSION_ID,
         tabId: TAB_ID,
@@ -850,8 +906,25 @@ describe('ChatCarryOverService', () => {
         source: 'codex-native',
         keptTurns: 2,
         omittedTurns: 0,
+        historyComplete: true,
       });
       expectAbsent(h, result, SENTINEL);
+    });
+
+    it('never transfers a Gemini (API) thread to the subscription: a new session starts', async () => {
+      const h = makeHarness({
+        metadata: Object.freeze(geminiApiMetadata()),
+        active: 'antigravity-cli',
+        execution: claudeExecution('antigravity-cli'),
+      });
+
+      await expect(h.service.carryOver(carryParams())).resolves.toMatchObject({ success: true });
+      // Neither the stored identity nor its API-key seed reaches the new session.
+      expect(h.prepare).toHaveBeenCalledWith(expect.anything(), undefined, true);
+      expect(JSON.stringify(h.startSession.mock.calls)).not.toContain('gemini-api');
+      expect(h.session.resumeSession).not.toHaveBeenCalled();
+      expect(h.session.continueSession).not.toHaveBeenCalled();
+      expect(h.metadataWrites).toEqual([]);
     });
 
     it('a provider switch during the read: NOT_ELIGIBLE, no start (AC 1.7, 2.5)', async () => {

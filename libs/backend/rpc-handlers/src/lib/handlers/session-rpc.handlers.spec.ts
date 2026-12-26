@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 /**
@@ -2385,6 +2385,78 @@ describe('SessionRpcHandlers', () => {
         VALID_SESSION_ID,
       );
       expect(h.metadataStore.delete).toHaveBeenCalledWith(VALID_SESSION_ID);
+    });
+
+    it('removes the carry-over copy after the metadata; a failure never fails the delete', async () => {
+      const folder = realpathSync(mkdtempSync(path.join(tmpdir(), 'ptah-delete-copy-')));
+      try {
+        const directory = path.join(folder, '.ptah', 'carry-over');
+        const copy = path.join(directory, `${VALID_SESSION_ID}.md`);
+        const h = makeHarness();
+        h.workspace.getWorkspaceFolders.mockReturnValue([folder]);
+        // The folder is named by the metadata, which is gone after the delete.
+        let row: unknown = makeMetadata({ sessionId: VALID_SESSION_ID, workspaceId: folder });
+        const stored = row;
+        h.metadataStore.get.mockImplementation(async () => row as never);
+        h.metadataStore.delete.mockImplementation(async () => {
+          expect(existsSync(copy)).toBe(true);
+          row = null;
+        });
+        h.handlers.register();
+
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(copy, 'text');
+        await expect(
+          call(h, 'session:delete', { sessionId: VALID_SESSION_ID }),
+        ).resolves.toMatchObject({ success: true });
+        expect(existsSync(copy)).toBe(false);
+
+        // A directory in the copy's place cannot be removed as a file.
+        row = stored;
+        mkdirSync(copy);
+        await expect(
+          call(h, 'session:delete', { sessionId: VALID_SESSION_ID }),
+        ).resolves.toMatchObject({ success: true });
+        expect(h.logger.warn).toHaveBeenCalledWith(
+          'RPC: session:delete - carry-over copy not removed',
+          expect.objectContaining({ sessionId: VALID_SESSION_ID }),
+        );
+      } finally {
+        rmSync(folder, { recursive: true, force: true });
+      }
+    });
+
+    it('removes the carry-over copy of a worktree that is not open, but not through a link', async () => {
+      const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'ptah-delete-copy-')));
+      try {
+        const worktree = path.join(root, 'worktree');
+        const directory = path.join(worktree, '.ptah', 'carry-over');
+        const name = `${VALID_SESSION_ID}.md`;
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(path.join(directory, name), 'text');
+        const h = makeHarness();
+        h.metadataStore.get.mockResolvedValue(
+          makeMetadata({
+            sessionId: VALID_SESSION_ID,
+            workspaceId: WORKSPACE,
+            workingDirectory: worktree,
+          }) as never,
+        );
+        h.handlers.register();
+        const remove = () => call(h, 'session:delete', { sessionId: VALID_SESSION_ID });
+        await expect(remove()).resolves.toMatchObject({ success: true });
+        expect(existsSync(path.join(directory, name))).toBe(false);
+
+        const outside = path.join(root, 'outside');
+        mkdirSync(outside);
+        writeFileSync(path.join(outside, name), 'text');
+        rmSync(directory, { recursive: true });
+        symlinkSync(outside, directory, 'junction');
+        await expect(remove()).resolves.toMatchObject({ success: true });
+        expect(existsSync(path.join(outside, name))).toBe(true);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
 
     it('stops a provider session before its metadata is deleted; Claude rows skip it', async () => {

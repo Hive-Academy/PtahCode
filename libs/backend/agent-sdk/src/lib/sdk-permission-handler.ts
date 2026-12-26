@@ -1931,7 +1931,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     this.ruleStore.clearAll();
   }
 
-  cleanupPendingPermissions(sessionId?: string): void {
+  /** `keepPlanMode`: the plan-mode signal names no session, so do not reset it. */
+  cleanupPendingPermissions(
+    sessionId?: string,
+    { keepPlanMode = false }: { readonly keepPlanMode?: boolean } = {},
+  ): void {
     // `undefined` means "all sessions" and is a deliberate call. `''` is not a
     // third mode — it is a caller that lost an id. Without this guard it fell
     // through to the global branch and resolved EVERY pending permission in the
@@ -1984,16 +1988,18 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       this.askUserQuestion.disposeAll();
     }
 
-    this.webviewManager
-      .sendMessage('ptah.main', MESSAGE_TYPES.PLAN_MODE_CHANGED, {
-        active: false,
-      })
-      .catch((error) => {
-        this.logger.error(
-          `[SdkPermissionHandler] Failed to send plan mode reset`,
-          { error },
-        );
-      });
+    if (!keepPlanMode) {
+      this.webviewManager
+        .sendMessage('ptah.main', MESSAGE_TYPES.PLAN_MODE_CHANGED, {
+          active: false,
+        })
+        .catch((error) => {
+          this.logger.error(
+            `[SdkPermissionHandler] Failed to send plan mode reset`,
+            { error },
+          );
+        });
+    }
 
     this.logger.debug(
       `[SdkPermissionHandler] Pending permissions cleanup complete`,
