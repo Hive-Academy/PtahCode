@@ -74,8 +74,12 @@ import {
               @if (imagesBlocked()) {
                 <!-- The target cannot take images: the chip stays, flagged in text (Req 1.6). -->
                 <span
-                  class="absolute top-1 left-1 rounded bg-base-100 px-1 text-[9px] font-semibold text-state-need border border-current"
-                  data-testid="attachment-image-blocked"
+                  class="absolute top-1 left-1 whitespace-nowrap rounded bg-base-100 px-1 text-[9px] font-semibold text-state-need border border-current compact:px-0.5 compact:text-[8px]"
+                  aria-hidden="true"
+                  ><span class="compact:hidden">Can't send</span
+                  ><span class="hidden compact:inline">Blocked</span></span
+                >
+                <span class="sr-only" data-testid="attachment-image-blocked"
                   >Can't send</span
                 >
               }
