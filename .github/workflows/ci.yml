@@ -155,6 +155,16 @@ jobs:
       - name: Electron dependency gate (validate-deps)
         run: node_modules/.bin/nx affected -t validate-deps
 
+      # Records the per-chunk webview bundle table (raw + gzip) that Nx's
+      # dynamic output style does not inline into CI logs, and appends the
+      # Markdown table to the job summary. Not a gate: the Angular budgets in
+      # apps/ptah-extension-webview/project.json remain the only size limit.
+      # Kept BEFORE the eager-closure gate so a failing gate still leaves the
+      # sizes recorded.
+      - name: Record webview bundle size table
+        if: hashFiles('dist/apps/ptah-extension-webview/browser-stats.json') != ''
+        run: npm run report:bundle-size -- --summary-file "$GITHUB_STEP_SUMMARY"
+
       - name: Enforce eager-closure bundle gate
         if: hashFiles('dist/apps/ptah-extension-webview/browser-stats.json') != ''
         run: npm run gate:eager-closure
