@@ -21,15 +21,21 @@ import {
   providerRuntimeFor,
 } from '@ptah-extension/shared';
 import type { RpcMethodName } from '@ptah-extension/shared';
-import { PLATFORM_TOKENS, type IWorkspaceProvider } from '@ptah-extension/platform-core';
-import { CODEX_RUNTIME_TOKENS, type CodexActiveSkillCatalog } from '@ptah-extension/codex-runtime';
+import {
+  PLATFORM_TOKENS,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
+import {
+  CODEX_RUNTIME_TOKENS,
+  type CodexActiveSkillCatalog,
+} from '@ptah-extension/codex-runtime';
 import {
   ANTIGRAVITY_COLD_START_CHAT_COMMANDS,
   resolveAntigravitySlashCommand,
   type AntigravitySlashTemplateRef,
   type ProviderAvailableCommand,
 } from '@ptah-extension/provider-session-contracts';
-import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
+import { isAuthorizedRealWorkspace } from '../utils/workspace-authorization';
 import {
   parseAutocompleteAgentsParams,
   parseAutocompleteCommandsParams,
@@ -200,11 +206,13 @@ export class AutocompleteRpcHandlers {
               maxResults,
             });
           }
-          const runtime = providerId === 'ptah-cli'
-            ? 'ptah-cli'
-            : providerRuntimeFor(providerId ?? 'anthropic');
+          const runtime =
+            providerId === 'ptah-cli'
+              ? 'ptah-cli'
+              : providerRuntimeFor(providerId ?? 'anthropic');
           if (runtime === 'codex-app-server') {
-            const codexWorkspaceRoot = workspaceRoot ?? this.workspaceProvider?.getWorkspaceRoot();
+            const codexWorkspaceRoot =
+              workspaceRoot ?? this.workspaceProvider?.getWorkspaceRoot();
             const names =
               codexWorkspaceRoot && this.codexCatalog
                 ? await this.codexCatalog.list(codexWorkspaceRoot)
@@ -270,10 +278,10 @@ export class AutocompleteRpcHandlers {
         typeof this.workspaceProvider.getWorkspaceFolders === 'function';
       if (
         !hasFolderPolicy ||
-        !isAuthorizedWorkspace(
+        !(await isAuthorizedRealWorkspace(
           input.workspaceRoot,
           this.workspaceProvider as IWorkspaceProvider,
-        )
+        ))
       ) {
         throw new RpcUserError(
           'Access denied: workspace path is not an open folder.',
