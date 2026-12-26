@@ -83,3 +83,11 @@ The review approved the commit. None of these points blocks the release. Points 
 1. `chat-stream-broadcaster.service.spec.ts`: no test covers the `!isDetached()` rule, three overlapping turns, or an overlap with a closed session.
 2. `chat-stream-broadcaster.service.ts` (teardown): the loop of a queued turn that is rejected at admission sees no `generating` event. It can force idle and clear the state of the next queued turn if that turn starts at the same time.
 3. `chat-stream-broadcaster.service.ts` (`detachTab`): it does not find an old loop that a newer loop replaced in `streamingSessionIds`. A provider change during the overlap can let a late event reach the tab.
+
+## Follow-ups from the independent review of the hidden-tab correction in #2052 (0d93c05099)
+
+The review approved the commit. All three points existed before it. None blocks the release.
+
+1. `tab-manager.service.ts` (`applyHiddenTurnStateStatus`): a turn that ends in a hidden tab does not mark the session idle in `SessionLivenessRegistry`. The status dot in the sidebar can stay active until the tab shows again.
+2. `chat-message-handler.service.ts` (`handleChatChunk`): a queued `generating` event can run after the hidden terminal state. The tiles then come back until the tab shows again.
+3. `chat-message-handler.service.ts` (`handleChatChunk`): the `statusOnly` branch returns before the surface check, so the tiles of a hidden surface stay.
