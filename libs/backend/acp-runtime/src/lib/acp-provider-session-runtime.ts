@@ -370,7 +370,14 @@ async function openAcpProviderSession(
         throw unsupported('Send a regular message before running a command.');
     };
     check();
-    const send = await acp.prepareSlashMode(abort);
+    let send: Awaited<ReturnType<typeof acp.prepareSlashMode>>;
+    try {
+      send = await acp.prepareSlashMode(abort);
+    } catch (error) {
+      // An exited process must report `process-exited`, so the host drops it.
+      requireOpen('slash');
+      throw error;
+    }
     check();
     const turn = Object.freeze({ kind, resolvedSnapshotVersion, dispatchText });
     prepared.set(turn, (original) => {

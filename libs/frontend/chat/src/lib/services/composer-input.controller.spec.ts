@@ -43,17 +43,23 @@ describe('ComposerInputController', () => {
     clearRemoteResults: jest.fn(),
     ensureFilesLoaded: jest.fn().mockResolvedValue(undefined),
   };
-  let invalidationCallbacks: Array<(payload: { sessionId: string; providerId?: string }) => void>;
+  let invalidationCallbacks: Array<
+    (payload: { sessionId: string; providerId?: string }) => void
+  >;
   const discovery = {
     searchCommands: jest.fn(() => [command('compact'), command('review')]),
     fetchCommands: jest.fn().mockResolvedValue(undefined),
     clearCache: jest.fn(),
-    onInvalidated: jest.fn((cb: (payload: { sessionId: string; providerId?: string }) => void) => {
-      invalidationCallbacks.push(cb);
-      return () => {
-        invalidationCallbacks = invalidationCallbacks.filter((item) => item !== cb);
-      };
-    }),
+    onInvalidated: jest.fn(
+      (cb: (payload: { sessionId: string; providerId?: string }) => void) => {
+        invalidationCallbacks.push(cb);
+        return () => {
+          invalidationCallbacks = invalidationCallbacks.filter(
+            (item) => item !== cb,
+          );
+        };
+      },
+    ),
   };
   const attachments = {
     files: signal<Array<{ path: string }>>([]),
@@ -73,7 +79,10 @@ describe('ComposerInputController', () => {
   let submitNow: jest.Mock | undefined;
 
   let commandScope: ReturnType<
-    typeof signal<{ sessionId?: string; workspaceRoot?: string; providerId?: string } | undefined>
+    typeof signal<
+      | { sessionId?: string; workspaceRoot?: string; providerId?: string }
+      | undefined
+    >
   >;
 
   function setup(
@@ -93,7 +102,10 @@ describe('ComposerInputController', () => {
         { provide: FilePickerService, useValue: filePicker },
         { provide: CommandDiscoveryFacade, useValue: discovery },
         { provide: ComposerAttachmentsService, useValue: attachments },
-        { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: opts.cache ?? false },
+        {
+          provide: COMPOSER_TRIGGER_CACHE_ENABLED,
+          useValue: opts.cache ?? false,
+        },
       ],
     });
     controller = TestBed.inject(ComposerInputController);
@@ -161,7 +173,9 @@ describe('ComposerInputController', () => {
       setup({ prompts: false });
       controller.handleSlashActivated({ query: '', cursorPosition: 1 });
       expect(
-        controller.filteredSuggestions().every((item) => item.type === 'command'),
+        controller
+          .filteredSuggestions()
+          .every((item) => item.type === 'command'),
       ).toBe(true);
     });
 
@@ -210,6 +224,25 @@ describe('ComposerInputController', () => {
       expect(discovery.fetchCommands).not.toHaveBeenCalled();
     });
 
+    it.each(['closeSuggestions', 'handleSlashClosed'] as const)(
+      'stops the loading state when %s runs during a fetch',
+      async (close) => {
+        let finish!: () => void;
+        discovery.fetchCommands.mockReturnValueOnce(
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+        );
+        controller.handleSlashActivated({ query: '', cursorPosition: 1 });
+        expect(controller.isLoadingSuggestions()).toBe(true);
+        controller[close]();
+        expect(controller.isLoadingSuggestions()).toBe(false);
+        finish();
+        await Promise.resolve();
+        expect(controller.isLoadingSuggestions()).toBe(false);
+      },
+    );
+
     it('drops an older list while the source is loading', async () => {
       controller.handleSlashActivated({ query: '', cursorPosition: 1 });
       await Promise.resolve();
@@ -234,16 +267,19 @@ describe('ComposerInputController', () => {
       controller.handleSlashActivated({ query: '', cursorPosition: 1 });
       controller.handleQueryChanged('rev');
       expect(
-        controller.filteredSuggestions().map((item) =>
-          item.type === 'command' ? item.name : item.type,
-        ),
+        controller
+          .filteredSuggestions()
+          .map((item) => (item.type === 'command' ? item.name : item.type)),
       ).toEqual(['review']);
     });
 
     it('replaces the trigger with the chosen command', () => {
       typeText('/rev');
       controller.handleSlashActivated({ query: 'rev', cursorPosition: 4 });
-      controller.handleSuggestionSelected({ type: 'command', ...command('review') });
+      controller.handleSuggestionSelected({
+        type: 'command',
+        ...command('review'),
+      });
 
       expect(text()).toBe('/review ');
       expect(controller.showSuggestions()).toBe(false);
@@ -352,7 +388,9 @@ describe('ComposerInputController', () => {
 
     it('ignores an Enter that commits IME composition, open dropdown or not', () => {
       controller.handleKeyDown(key({ key: 'Enter', isComposing: true }));
-      controller.handleKeyDown(key({ key: 'Enter', keyCode: 229 } as KeyboardEventInit));
+      controller.handleKeyDown(
+        key({ key: 'Enter', keyCode: 229 } as KeyboardEventInit),
+      );
       expect(submit).not.toHaveBeenCalled();
 
       const onKeyDown = jest.fn(() => true);
@@ -500,13 +538,23 @@ describe('rankCommandMatches (F4)', () => {
   ];
 
   it('puts the exact name first, so /context + Enter picks context, not compact', () => {
-    expect(rankCommandMatches(list, 'context').map((item) => item.name)).toEqual(['context', 'clear-context', 'compact']);
+    expect(
+      rankCommandMatches(list, 'context').map((item) => item.name),
+    ).toEqual(['context', 'clear-context', 'compact']);
     expect(rankCommandMatches(list, '/context')[0].name).toBe('context');
   });
 
   it('ranks prefix matches before contains, description and fuzzy matches', () => {
-    expect(rankCommandMatches(list, 'co').map((item) => item.name)).toEqual(['compact', 'cost', 'context', 'clear-context']);
-    expect(rankCommandMatches(list, 'cntx').map((item) => item.name)).toEqual(['context', 'clear-context']);
+    expect(rankCommandMatches(list, 'co').map((item) => item.name)).toEqual([
+      'compact',
+      'cost',
+      'context',
+      'clear-context',
+    ]);
+    expect(rankCommandMatches(list, 'cntx').map((item) => item.name)).toEqual([
+      'context',
+      'clear-context',
+    ]);
   });
 
   it('keeps every command for an empty query', () => {
