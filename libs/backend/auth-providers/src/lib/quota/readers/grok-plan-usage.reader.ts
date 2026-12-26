@@ -213,7 +213,8 @@ export function createGrokPlanUsageReader(
       const stdout = await Promise.race([run.result, stopped]);
       return toReading(RawSchema.safeParse(JSON.parse(stdout)), now(), logger);
     } catch (error: unknown) {
-      return unavailable(failureReason(error));
+      const reason = failureReason(error);
+      return reason === 'cli-not-signed-in' ? noUsageSource(reason) : unavailable(reason);
     } finally {
       if (timer) clearTimeout(timer);
       // A run that is being killed leaves liveRuns when its kill completes.
@@ -370,6 +371,9 @@ export function createGrokPlanRunner(
   };
 }
 
+/** The JSON status values that mean signed out. Any other status is a failure. */
+const SIGNED_OUT_STATUS = /^(not[-_ ]?signed[-_ ]?in|signed[-_ ]?out|login[-_ ]?required|auth[-_ ]?required|unauthenticated)$/i;
+
 function toReading(
   parsed: ReturnType<typeof RawSchema.safeParse>,
   observedAt: number,
@@ -384,7 +388,10 @@ function toReading(
   }
   const value = parsed.data;
   if (value.status !== 'ok') {
-    return unavailable(/auth|login|sign/i.test(value.status) ? 'cli-not-signed-in' : 'cli-exit-error');
+    // A signed-out CLI has no plan window to read: it is an absence of usage
+    // source, not a failure, so lane routing does not penalise it.
+    if (SIGNED_OUT_STATUS.test(value.status)) return noUsageSource('cli-not-signed-in');
+    return unavailable('cli-exit-error');
   }
   const period = value.period;
   if (
@@ -433,6 +440,8 @@ function failureReason(error: unknown): UnavailableReason {
   if (code === 'ENOENT') return 'cli-not-found';
   const stderr =
     typeof error === 'object' && error !== null ? (error as { stderr?: unknown }).stderr : undefined;
+  // A signed-out grok exits 1 with "Error: Not signed in" on stderr and no JSON.
+  if (typeof stderr === 'string' && /not signed in/i.test(stderr)) return 'cli-not-signed-in';
   if (typeof stderr === 'string' && /not recognized|not found|cannot find/i.test(stderr)) {
     return 'cli-not-found';
   }
@@ -454,6 +463,16 @@ const RawSchema = z
 function unavailable(statusReason: UnavailableReason): PlanUsageReading {
   return {
     status: 'service-unavailable',
+    statusReason,
+    windowSetEstablished: false,
+    windows: [],
+  };
+}
+
+/** A signed-out CLI: no usage source for this account, with the sign-in reason kept for the card. */
+function noUsageSource(statusReason: 'cli-not-signed-in'): PlanUsageReading {
+  return {
+    status: 'no-usage-source',
     statusReason,
     windowSetEstablished: false,
     windows: [],

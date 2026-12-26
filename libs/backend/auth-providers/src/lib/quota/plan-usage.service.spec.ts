@@ -781,6 +781,48 @@ describe('PlanUsageService', () => {
       return reader;
     };
 
+    describe('Grok account read through the real reader', () => {
+      function grokAccountWithOutput(output: { status: string }) {
+        const h = harness();
+        const ownerRef = quotaOwnerRefFromKey(accountOwnerKey('grok', 'account'));
+        const run = {
+          pid: 1,
+          result: Promise.resolve(JSON.stringify(output)),
+          closed: Promise.resolve(),
+          exited: () => true,
+          kill: () => undefined,
+        };
+        const logger = createMockLogger() as unknown as Logger;
+        const reader = grokPlanUsageReader.createGrokPlanUsageReader(logger, () => T0, {
+          runner: () => run,
+          treeKill: async () => undefined,
+          resolveExecutable: () => '/usr/bin/grok',
+          tempDir: { create: () => '/tmp/grok-signed-out', remove: async () => undefined },
+        });
+        const readers = h.service as unknown as { readers: Record<string, jest.Mock> };
+        readers.readers.grok = jest.fn(reader);
+        return h.service.getOwnerSnapshot({ providerId: 'grok', ownerRef });
+      }
+
+      it('shows a signed-out Grok account as no usage source, with the sign-in reason', async () => {
+        const snapshot = await grokAccountWithOutput({ status: 'login-required' });
+
+        expect(snapshot).toMatchObject({
+          status: 'no-usage-source',
+          statusReason: 'cli-not-signed-in',
+        });
+      });
+
+      it('keeps a failed Grok read as service-unavailable', async () => {
+        const snapshot = await grokAccountWithOutput({ status: 'rate-limited' });
+
+        expect(snapshot).toMatchObject({
+          status: 'service-unavailable',
+          statusReason: 'cli-exit-error',
+        });
+      });
+    });
+
     it.each(['opencode-go', 'grok'] as const)(
       '%s combines account windows and local usage when either source fails',
       async (providerId) => {

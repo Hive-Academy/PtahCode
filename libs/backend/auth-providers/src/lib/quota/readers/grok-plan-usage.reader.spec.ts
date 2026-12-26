@@ -166,12 +166,56 @@ describe('createGrokPlanUsageReader: reading', () => {
     expect(await pending).toMatchObject({ statusReason: 'cli-parse-failed' });
   });
 
-  it('maps a signed-out status to cli-not-signed-in', async () => {
+  it('maps a signed-out status to no usage source with the cli-not-signed-in reason', async () => {
     const { runner, runs } = fakeRunner();
     const pending = readerWith(runner)({ target, refresh: true });
     runs[0]?.settle(JSON.stringify({ status: 'login-required' }));
 
-    expect(await pending).toMatchObject({ statusReason: 'cli-not-signed-in' });
+    expect(await pending).toMatchObject({
+      status: 'no-usage-source',
+      statusReason: 'cli-not-signed-in',
+      windowSetEstablished: false,
+      windows: [],
+    });
+  });
+
+  it('maps the real signed-out exit (code 1, "Not signed in" on stderr) to no usage source', async () => {
+    const { runner, runs } = fakeRunner();
+    const pending = readerWith(runner)({ target, refresh: true });
+    runs[0]?.fail(
+      Object.assign(new Error('exit 1'), {
+        code: 'EXIT',
+        exitCode: 1,
+        stderr: 'Error: Not signed in. To authenticate without a browser, run:\n  grok login --device-code\n',
+      }),
+    );
+
+    expect(await pending).toMatchObject({
+      status: 'no-usage-source',
+      statusReason: 'cli-not-signed-in',
+    });
+  });
+
+  it('keeps a failed exit without the sign-in text as a service failure', async () => {
+    const { runner, runs } = fakeRunner();
+    const pending = readerWith(runner)({ target, refresh: true });
+    runs[0]?.fail(Object.assign(new Error('exit 1'), { code: 'EXIT', exitCode: 1, stderr: 'segfault' }));
+
+    expect(await pending).toMatchObject({
+      status: 'service-unavailable',
+      statusReason: 'cli-exit-error',
+    });
+  });
+
+  it('keeps a non-auth error status as a service failure', async () => {
+    const { runner, runs } = fakeRunner();
+    const pending = readerWith(runner)({ target, refresh: true });
+    runs[0]?.settle(JSON.stringify({ status: 'rate-limited' }));
+
+    expect(await pending).toMatchObject({
+      status: 'service-unavailable',
+      statusReason: 'cli-exit-error',
+    });
   });
 
   it('maps a non-ok status without a sign-in cause to cli-exit-error', async () => {
