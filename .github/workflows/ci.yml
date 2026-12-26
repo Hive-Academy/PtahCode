@@ -29,10 +29,12 @@ on:
       - 'LICENSE.md'
       - '.do/**'
 
-# Cancel in-progress runs for the same PR only. A main run is never cancelled,
-# so a merge cannot cut off the cache save that later PRs depend on.
+# PR runs: a new push cancels the older run for the same PR.
+# main runs: one group per commit. GitHub keeps only one pending run per
+# group, so a shared group would silently drop a queued run of an earlier merge.
+# A run on main is never cancelled.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -77,10 +79,10 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           NODE_VERSION: ${{ env.NODE_VERSION }}
-          NX_CACHE_KEY: nx-${{ runner.os }}-checks-${{ github.sha }}
+          NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-checks-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
-            nx-${{ runner.os }}-checks-
-            nx-${{ runner.os }}-
+            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-checks-
+            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-
 
       # Privacy guard: the repository is public, so no tracked text file may
       # hold a home path with a real user name. Its own test runs first.
@@ -173,7 +175,7 @@ jobs:
 
       # Lint affected projects to catch boundary violations and style issues.
       - name: Lint affected projects
-        run: node_modules/.bin/nx affected -t lint --parallel=2
+        run: node_modules/.bin/nx affected -t lint --skip-nx-cache --parallel=2
 
       # Electron runtime-dependency gate: every external import in the main
       # bundle must be declared in apps/ptah-electron/package.json, or the
@@ -216,9 +218,9 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           NODE_VERSION: ${{ env.NODE_VERSION }}
-          NX_CACHE_KEY: nx-${{ runner.os }}-docs-${{ github.sha }}
+          NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-docs-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
-            nx-${{ runner.os }}-docs-
+            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-docs-
 
       - name: Build docs when affected
         shell: bash
@@ -257,10 +259,10 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           NODE_VERSION: ${{ env.NODE_VERSION }}
-          NX_CACHE_KEY: nx-${{ runner.os }}-typecheck-${{ github.sha }}
+          NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
-            nx-${{ runner.os }}-typecheck-
-            nx-${{ runner.os }}-
+            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-
+            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-
 
       - name: Typecheck affected projects and specs
         run: node_modules/.bin/nx affected -t typecheck typecheck-spec --parallel=3
@@ -289,10 +291,10 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           NODE_VERSION: ${{ env.NODE_VERSION }}
-          NX_CACHE_KEY: nx-${{ runner.os }}-test-${{ matrix.shard }}-${{ github.sha }}
+          NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-test-${{ matrix.shard }}-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
-            nx-${{ runner.os }}-test-${{ matrix.shard }}-
-            nx-${{ runner.os }}-
+            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-test-${{ matrix.shard }}-
+            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-
 
       - name: Assign affected test projects to this shard
         id: bucket
@@ -366,7 +368,7 @@ jobs:
             echo "No affected test projects assigned to shard ${{ matrix.shard }}/4."
             exit 0
           fi
-          node_modules/.bin/nx run-many -t test -p "${{ steps.bucket.outputs.projects }}" --coverage --parallel=2 --maxWorkers=2
+          node_modules/.bin/nx run-many -t test -p "${{ steps.bucket.outputs.projects }}" --coverage --skip-nx-cache --parallel=2 --maxWorkers=2
 
   main:
     name: main
@@ -487,14 +489,6 @@ jobs:
       - name: Rebuild native modules for runner Node ABI
         run: npm rebuild better-sqlite3
 
-      - name: Cache Nx task results
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .nx/cache
-          key: nx-realgit-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            nx-realgit-${{ runner.os }}-
-
       # `nx test ptah-electron` already declares build-main,
       # build-embedder-worker, build-integrity-worker,
       # build-state-storage-worker, build-voice-worker and
@@ -553,17 +547,17 @@ jobs:
       - name: vscode-core real-git specs
         run: |
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
-            node_modules/.bin/nx run @ptah-extension/vscode-core:test-real-git
+            node_modules/.bin/nx run @ptah-extension/vscode-core:test-real-git --skip-nx-cache
           else
-            node_modules/.bin/nx run @ptah-extension/vscode-core:test-real-git --testNamePattern='^(?!.*\[slow\]).*$'
+            node_modules/.bin/nx run @ptah-extension/vscode-core:test-real-git --skip-nx-cache --testNamePattern='^(?!.*\[slow\]).*$'
           fi
 
       - name: ptah-electron real-git specs
         run: |
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
-            node_modules/.bin/nx test ptah-electron --testPathPatterns=real-git --passWithNoTests=false
+            node_modules/.bin/nx test ptah-electron --testPathPatterns=real-git --passWithNoTests=false --skip-nx-cache
           else
-            node_modules/.bin/nx test ptah-electron --testPathPatterns=real-git --passWithNoTests=false --testNamePattern='^(?!.*\[slow\]).*$'
+            node_modules/.bin/nx test ptah-electron --testPathPatterns=real-git --passWithNoTests=false --skip-nx-cache --testNamePattern='^(?!.*\[slow\]).*$'
           fi
 
       # Pi chat: real worker, real shell and real files on each system. A Pi
