@@ -4,9 +4,7 @@ import {
   NativeApiKeyAccess,
   type CodexHomeAuthService,
 } from '@ptah-extension/auth-providers';
-import {
-  type CodexConnectionId,
-} from '@ptah-extension/shared';
+import { type CodexConnectionId } from '@ptah-extension/shared';
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -97,19 +95,26 @@ function paths(home: string, cwd: string): CodexExecutionProfileInput['paths'] {
   };
 }
 
-type ApiSource = NonNullable<ConstructorParameters<typeof CodexAppServerLaneAdapter>[10]>;
+type ApiSource = NonNullable<
+  ConstructorParameters<typeof CodexAppServerLaneAdapter>[10]
+>;
 
-function hostApiCredentials(container: DependencyContainer): ApiSource & { issuedHere(handle: object): boolean } {
+function hostApiCredentials(
+  container: DependencyContainer,
+): ApiSource & { issuedHere(handle: object): boolean } {
   const keys = () => {
-    if (!container.isRegistered(TOKENS.AUTH_SECRETS_SERVICE, true)) return undefined;
+    if (!container.isRegistered(TOKENS.AUTH_SECRETS_SERVICE, true))
+      return undefined;
     if (!container.isRegistered(NativeApiKeyAccess, true))
       container.registerSingleton(NativeApiKeyAccess);
     return container.resolve(NativeApiKeyAccess);
   };
-  type Handle = NonNullable<Awaited<ReturnType<NativeApiKeyAccess['forCodexApiLaunch']>>>;
+  type Handle = NonNullable<
+    Awaited<ReturnType<NativeApiKeyAccess['forCodexApiLaunch']>>
+  >;
   const issued = new WeakMap<object, Handle>();
   return {
-    issuedHere: handle => issued.has(handle),
+    issuedHere: (handle) => issued.has(handle),
     async status() {
       return (await keys()?.status('codex-api'))?.status ?? 'disabled';
     },
@@ -194,7 +199,9 @@ export function registerCliCodexLaneFactory(
     },
   };
   const apiCredentials = hostApiCredentials(container);
-  const profilesFor = (providerId: CodexConnectionId): CodexLaneProfileResolver => ({
+  const profilesFor = (
+    providerId: CodexConnectionId,
+  ): CodexLaneProfileResolver => ({
     // SQLite may register after lane composition. Resolve ownership at launch.
     // The default engine tier leaves that database closed, so open it first:
     // without it even a valid ambient account has no readable ownership.
@@ -245,18 +252,15 @@ export function registerCliCodexLaneFactory(
     },
   });
   const binary: CodexLaneBinaryProbe = {
-    resolve: async (explicitPath) => {
+    resolve: async () => {
       const selection = await selectionSnapshot().selectForOpen();
-      const selected = selection.selected;
-      if (explicitPath && canonical(explicitPath) !== selected.path)
-        throw new Error(
-          'Codex executable does not match the selected executable',
-        );
-      return { ...selected, selection };
+      return { ...selection.selected, selection };
     },
   };
   let accountProbe: CodexAccountProbe | undefined;
-  const runtimeFor = (providerId: CodexConnectionId): CodexLaneRuntimeProvider => ({
+  const runtimeFor = (
+    providerId: CodexConnectionId,
+  ): CodexLaneRuntimeProvider => ({
     probeAccount: async (binaryPath, accountHome, selection) => {
       const executable =
         selection?.selected ??
@@ -292,28 +296,46 @@ export function registerCliCodexLaneFactory(
     ) => {
       if (profile.consumer !== 'lane' || profile.providerId !== providerId)
         throw new Error('Codex lane identity mismatch');
-      return open(profile, resume, approvals, binaryPath, selection, secrets, options);
+      return open(
+        profile,
+        resume,
+        approvals,
+        binaryPath,
+        selection,
+        secrets,
+        options,
+      );
     },
     openCatalog: async (binaryPath, selectedHome, selection) => {
       const accountHome = selectedHome ? canonical(selectedHome) : await home();
       const cwd = canonical(tmpdir());
-      const current = selection ?? await selectionSnapshot().selectForOpen();
+      const current = selection ?? (await selectionSnapshot().selectForOpen());
       if (current.selected.path !== binaryPath)
-        throw new Error('Codex executable does not match the selected executable');
+        throw new Error(
+          'Codex executable does not match the selected executable',
+        );
       let options: CodexOpenOptions | undefined;
       let disabledUserMcpServers: string[] | undefined;
       if (providerId === 'codex-api') {
-        await assertCodexApiExecutableSupported(current.selected, current.bundledFallback);
+        await assertCodexApiExecutableSupported(
+          current.selected,
+          current.bundledFallback,
+        );
         const discovery = await readCodexUserMcpServerNames(cwd, {
-          codexHome: accountHome, includePtah: true,
+          codexHome: accountHome,
+          includePtah: true,
         });
         if (!discovery.complete || discovery.names.includes('ptah'))
           throw new Error('codexApiConfigRejected');
         disabledUserMcpServers = discovery.names;
         try {
           const revision = apiCredentials.revision();
-          const apiCredential = revision === undefined ? undefined : await apiCredentials.launch(revision);
-          if (!apiCredential || apiCredential.revision !== revision) throw new Error();
+          const apiCredential =
+            revision === undefined
+              ? undefined
+              : await apiCredentials.launch(revision);
+          if (!apiCredential || apiCredential.revision !== revision)
+            throw new Error();
           options = { apiCredential };
         } catch {
           throw new Error('codexApiKeyUnavailable');
@@ -334,19 +356,37 @@ export function registerCliCodexLaneFactory(
           cwd,
           model: undefined,
           permissionLevel: 'ask',
-          lane: { suppressedTools: [], explicitFullAccess: false, disabledUserMcpServers },
+          lane: {
+            suppressedTools: [],
+            explicitFullAccess: false,
+            disabledUserMcpServers,
+          },
         },
         paths: paths(accountHome, cwd),
       });
       const decline: ApprovalSink = { request: async () => 'decline' };
       const credential = options?.apiCredential;
-      const bound = credential ? Object.freeze({
-        ...profile,
-        admitChatDispatch: async (requestedHome: string, connection: string) =>
-          requestedHome === profile.normalizedHome && connection === providerId &&
-          apiCredentials.isCurrent(credential),
-      }) : profile;
-      return open(bound, undefined, decline, binaryPath, current, undefined, options);
+      const bound = credential
+        ? Object.freeze({
+            ...profile,
+            admitChatDispatch: async (
+              requestedHome: string,
+              connection: string,
+            ) =>
+              requestedHome === profile.normalizedHome &&
+              connection === providerId &&
+              apiCredentials.isCurrent(credential),
+          })
+        : profile;
+      return open(
+        bound,
+        undefined,
+        decline,
+        binaryPath,
+        current,
+        undefined,
+        options,
+      );
     },
     openFallback: async (
       profile,
@@ -407,19 +447,38 @@ export function registerCliCodexLaneFactory(
       );
     const { normalizedHome, providerId } = profile;
     const api = providerId === 'codex-api';
-    if (api) await assertCodexApiExecutableSupported(openedSelection.selected, openedSelection.bundledFallback);
-    const admitChatDispatch = api ? profile.admitChatDispatch :
-      async (accountHome: string, connection: string) =>
-        accountHome === normalizedHome && connection === 'openai-codex' &&
-        container.resolve<CodexHomeAuthService>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH)
-          .admit(accountHome, 'openai-codex');
-    if ((api && (!options?.apiCredential || !apiCredentials.issuedHere(options.apiCredential))) ||
-        (!api && options?.apiCredential) || !admitChatDispatch ||
-        // degradation-audit: reported - a failed admission read is a refusal, reported by the thrown fixed message.
-        !await admitChatDispatch(normalizedHome, providerId).catch(() => false))
-      throw new Error(api ? 'codexApiKeyUnavailable' :
-        'Codex lane account unavailable. Sign in to Codex with ChatGPT before starting a lane.');
-    const guardedProfile = api ? profile : Object.freeze({ ...profile, admitChatDispatch });
+    if (api)
+      await assertCodexApiExecutableSupported(
+        openedSelection.selected,
+        openedSelection.bundledFallback,
+      );
+    const admitChatDispatch = api
+      ? profile.admitChatDispatch
+      : async (accountHome: string, connection: string) =>
+          accountHome === normalizedHome &&
+          connection === 'openai-codex' &&
+          container
+            .resolve<CodexHomeAuthService>(
+              AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH,
+            )
+            .admit(accountHome, 'openai-codex');
+    if (
+      (api &&
+        (!options?.apiCredential ||
+          !apiCredentials.issuedHere(options.apiCredential))) ||
+      (!api && options?.apiCredential) ||
+      !admitChatDispatch ||
+      // degradation-audit: reported - a failed admission read is a refusal, reported by the thrown fixed message.
+      !(await admitChatDispatch(normalizedHome, providerId).catch(() => false))
+    )
+      throw new Error(
+        api
+          ? 'codexApiKeyUnavailable'
+          : 'Codex lane account unavailable. Sign in to Codex with ChatGPT before starting a lane.',
+      );
+    const guardedProfile = api
+      ? profile
+      : Object.freeze({ ...profile, admitChatDispatch });
     const boundSnapshot: CodexSelectionSnapshotPort = {
       selectForOpen: async () => openedSelection,
       current: () => openedSelection.selected,
@@ -516,19 +575,19 @@ export function registerCliCodexLaneFactory(
   // One preflight per host, so its WRITE_DAC cache outlives each per-spawn adapter.
   const writeDac = new CodexLaneWriteDacPreflight(logger);
   const create = (providerId: CodexConnectionId) =>
-      new CodexAppServerLaneAdapter(
-        runtimeFor(providerId),
-        profilesFor(providerId),
-        identities,
-        logger,
-        binary,
-        undefined,
-        home,
-        writers,
-        writeDac,
-        providerId,
-        providerId === 'codex-api' ? apiCredentials : undefined,
-      );
+    new CodexAppServerLaneAdapter(
+      runtimeFor(providerId),
+      profilesFor(providerId),
+      identities,
+      logger,
+      binary,
+      undefined,
+      home,
+      writers,
+      writeDac,
+      providerId,
+      providerId === 'codex-api' ? apiCredentials : undefined,
+    );
   const factory: CodexAdapterFactory = {
     create: () => create('openai-codex'),
     createApi: () => create('codex-api'),
