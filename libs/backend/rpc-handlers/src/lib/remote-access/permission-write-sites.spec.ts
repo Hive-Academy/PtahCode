@@ -609,8 +609,11 @@ const reviewed: Record<string, Review> = {
       count: 1,
       nonRpcCaller: 'createNativeSessionControls.setPermission.apply',
     },
-  'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.constructor › set:dynamic':
-    { count: 1, nonRpcCaller: 'ChatFollowUpQueueService.constructor' },
+  'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.beginProviderReplay › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'ChatFollowUpQueueService.beginProviderReplay',
+    },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.trackSubmission › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatFollowUpQueueService.trackSubmission' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.advanceStopGeneration › set:dynamic':
