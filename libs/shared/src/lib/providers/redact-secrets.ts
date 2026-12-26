@@ -32,15 +32,6 @@ const KEY_NAME_LIST = [
   // service name: `dbPass`, `DB_PASS`, `smtp_password`, `dbpassword`.
   '(?:db|database|smtp|mail|email|ftp|ssh|redis|mysql|postgres|pg|mongo|admin|root|user)[_-]?pass(?:word|wd)?',
 ];
-const KEY_NAMES = KEY_NAME_LIST.join('|');
-
-/**
- * A credential name inside a longer identifier: `GITHUB_TOKEN`,
- * `OPENAI_API_KEY`, `client_secret_value`. Extra segments are allowed only
- * when `_` or `-` separates them, so `author` and `tokens` stay ordinary
- * words. The look-around keeps the match linear, and the suffix is bounded.
- */
-const KEY_PATTERN = `(?<![A-Za-z0-9])(?:${KEY_NAMES})(?:[_-][A-Za-z0-9_-]{0,64})?(?![A-Za-z0-9])`;
 
 /** Matches each letter in either case, for the case-sensitive rules below. */
 const anyCase = (name: string): string =>
@@ -63,6 +54,22 @@ const CAMEL_START = '(?:(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))';
 const KEY_END = '(?:[_-][A-Za-z0-9_-]{0,64})?(?![A-Za-z0-9])';
 const CAMEL_KEY = `${CAMEL_START}(?:${WIDE_NAMES})${KEY_END}`;
 const WIDE_KEY = `(?:(?<![A-Za-z0-9])|${CAMEL_START})(?:${WIDE_NAMES})${KEY_END}`;
+
+/**
+ * A credential name inside a longer identifier: `GITHUB_TOKEN`,
+ * `OPENAI_API_KEY`, `client_secret_value`. Extra segments are allowed only
+ * when `_` or `-` separates them, so `author` and `tokens` stay ordinary
+ * words. The look-around keeps the match linear, and the suffix is bounded.
+ */
+const KEY_PATTERN = `(?<![A-Za-z0-9])(?:${WIDE_NAMES})${KEY_END}`;
+
+/**
+ * The space between `=` or `:` and the value. It may cross a line break
+ * (`password:\n  hunter2`), but not when the next line is another credential
+ * assignment: for `secretKey=\npassword = x`, taking `password` as the value
+ * would leave `x` in the text. The rules that use it have no `i` flag.
+ */
+const VALUE_GAP = `(?:[^\\S\\r\\n]*|\\s*(?!["']?[A-Za-z0-9_-]{0,64}${WIDE_KEY}["']?\\s*[:=]))`;
 
 /** A quoted value through its closing quote; the two branches are disjoint. */
 const QUOTED_VALUE = `(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`;
@@ -105,28 +112,31 @@ const RULES: ReadonlyArray<{
   // the repetition is linear.
   {
     pattern: new RegExp(
-      `(${KEY_PATTERN}["']?\\s*[:=]\\s*)(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`,
-      'gi',
+      `(${KEY_PATTERN}["']?\\s*[:=]${VALUE_GAP})${QUOTED_VALUE}`,
+      'g',
     ),
     replace: `$1$2${REDACTED}$2`,
   },
   // An unquoted value: `api_key=abc`, `token: abc`.
   {
     pattern: new RegExp(
-      `(${KEY_PATTERN}["']?\\s*[:=]\\s*)(?!["'])[^\\s&,;'"]+`,
-      'gi',
+      `(${KEY_PATTERN}["']?\\s*[:=]${VALUE_GAP})(?!["'])[^\\s&,;'"]+`,
+      'g',
     ),
     replace: `$1${REDACTED}`,
   },
   // The same two rules for names that start at a camelCase boundary or after
   // an upper-case abbreviation: `dbPassword = 'x'`, `DBPassword: x`.
   {
-    pattern: new RegExp(`(${CAMEL_KEY}["']?\\s*[:=]\\s*)${QUOTED_VALUE}`, 'g'),
+    pattern: new RegExp(
+      `(${CAMEL_KEY}["']?\\s*[:=]${VALUE_GAP})${QUOTED_VALUE}`,
+      'g',
+    ),
     replace: `$1$2${REDACTED}$2`,
   },
   {
     pattern: new RegExp(
-      `(${CAMEL_KEY}["']?\\s*[:=]\\s*)(?!["'])[^\\s&,;'"]+`,
+      `(${CAMEL_KEY}["']?\\s*[:=]${VALUE_GAP})(?!["'])[^\\s&,;'"]+`,
       'g',
     ),
     replace: `$1${REDACTED}`,

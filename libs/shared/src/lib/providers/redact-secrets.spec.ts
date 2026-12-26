@@ -294,4 +294,31 @@ describe('redactSecrets', () => {
     }
     expect(Date.now() - start).toBeLessThan(2000);
   });
+
+  it.each([
+    'secretKey=\npassword = SENTINEL',
+    'token:\n  password: SENTINEL',
+    'dbPassword=\r\nstripeSecret = SENTINEL',
+    'SECRET_KEY=\nGITHUB_TOKEN=SENTINEL',
+    '"secretKey":\n"password": "SENTINEL"',
+    'accessKey=\n\npassphrase=\napiKey=SENTINEL',
+  ])('redacts the assignment after an empty one: %j', (input) => {
+    expect(redactSecrets(input)).not.toContain('SENTINEL');
+  });
+
+  it.each([
+    'password:\n  SENTINEL',
+    'password:\n  SENTINEL==',
+    'secretKey:\n  "SENTINEL"',
+  ])('still redacts a value on the next line: %j', (input) => {
+    expect(redactSecrets(input)).not.toContain('SENTINEL');
+  });
+
+  it('stays linear on repeated empty assignments', () => {
+    const start = Date.now();
+    redactSecrets('secretKey=\n'.repeat(20_000));
+    redactSecrets(`password=${'\n'.repeat(50_000)}`);
+    redactSecrets(`password=\n${'a_'.repeat(50_000)}`);
+    expect(Date.now() - start).toBeLessThan(2000);
+  });
 });
