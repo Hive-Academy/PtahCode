@@ -8,6 +8,12 @@
 
 export const REDACTED = '[REDACTED]';
 
+/**
+ * Replaces a credential name, not a value. It differs from `REDACTED` because
+ * callers count that marker to report how many values were found.
+ */
+const REDACTED_NAME = '[REDACTED-NAME]';
+
 const KEY_NAME_LIST = [
   'api[_-]?key',
   'x-api-key',
@@ -23,16 +29,15 @@ const KEY_NAME_LIST = [
   'passwd',
   'pwd',
   'private[_-]?key',
+  'secret[_-]?key',
+  'access[_-]?key(?:[_-]?id)?',
+  'signing[_-]?key',
+  'encryption[_-]?key',
+  'passphrase',
+  // `pass` alone is an ordinary word (`pass: 3`), so it counts only after a
+  // service name: `dbPass`, `DB_PASS`, `smtp_password`, `dbpassword`.
+  '(?:db|database|smtp|mail|email|ftp|ssh|redis|mysql|postgres|pg|mongo|admin|root|user)[_-]?pass(?:word|wd)?',
 ];
-const KEY_NAMES = KEY_NAME_LIST.join('|');
-
-/**
- * A credential name inside a longer identifier: `GITHUB_TOKEN`,
- * `OPENAI_API_KEY`, `client_secret_value`. Extra segments are allowed only
- * when `_` or `-` separates them, so `author` and `tokens` stay ordinary
- * words. The look-around keeps the match linear, and the suffix is bounded.
- */
-const KEY_PATTERN = `(?<![A-Za-z0-9])(?:${KEY_NAMES})(?:[_-][A-Za-z0-9_-]{0,64})?(?![A-Za-z0-9])`;
 
 /** Matches each letter in either case, for the case-sensitive rules below. */
 const anyCase = (name: string): string =>
@@ -55,6 +60,57 @@ const CAMEL_START = '(?:(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))';
 const KEY_END = '(?:[_-][A-Za-z0-9_-]{0,64})?(?![A-Za-z0-9])';
 const CAMEL_KEY = `${CAMEL_START}(?:${WIDE_NAMES})${KEY_END}`;
 const WIDE_KEY = `(?:(?<![A-Za-z0-9])|${CAMEL_START})(?:${WIDE_NAMES})${KEY_END}`;
+
+/**
+ * A credential name inside a longer identifier: `GITHUB_TOKEN`,
+ * `OPENAI_API_KEY`, `client_secret_value`. Extra segments are allowed only
+ * when `_` or `-` separates them, so `author` and `tokens` stay ordinary
+ * words. The look-around keeps the match linear, and the suffix is bounded.
+ */
+const KEY_PATTERN = `(?<![A-Za-z0-9])(?:${WIDE_NAMES})${KEY_END}`;
+
+/**
+ * The space between `=` or `:` and the value. It may cross a line break
+ * (`password:\n  hunter2`), but not when the next line is another credential
+ * assignment: for `secretKey=\npassword = x`, taking `password` as the value
+ * would leave `x` in the text. That name may have a prefix, such as `config.`
+ * or `/app/`. The rules that use this gap have no `i` flag.
+ */
+const VALUE_GAP = `(?:[^\\S\\r\\n]*|\\s*(?![^\\s=]{0,64}${WIDE_KEY}["']?\\s*[:=]))`;
+
+/**
+ * The same space before a quoted value. The quoted text on the next line is a
+ * name only when its quote closes before the `=` or `:`. `"abc.token=xyz"` is
+ * a value and must be redacted as a whole.
+ */
+const QUOTED_NAME = `(?:"[^\\s="]{0,64}${WIDE_KEY}"|'[^\\s=']{0,64}${WIDE_KEY}')`;
+const QUOTED_GAP = `(?:[^\\S\\r\\n]*|\\s*(?!${QUOTED_NAME}\\s*[:=]))`;
+
+/**
+ * Assignments that follow an empty one. `password:\nabc.token=xyz` can be two
+ * assignments or one password with a credential name in it, and the text does
+ * not tell which. The value rules redact `xyz`; this also redacts the name.
+ * Each line is consumed once and the name is bounded, so the scan is linear.
+ */
+const NAME_AFTER_EMPTY = `([^\\S\\r\\n]*[\\r\\n]\\s*)[^\\s=]{0,64}${WIDE_KEY}(["']?\\s*[:=])`;
+const NAMES_AFTER_EMPTY = new RegExp(
+  `(${WIDE_KEY}["']?\\s*[:=])((?:${NAME_AFTER_EMPTY})+)`,
+  'g',
+);
+const NAME_AFTER_EMPTY_EACH = new RegExp(NAME_AFTER_EMPTY, 'g');
+
+/**
+ * A masked text that reads as an ordinary variable name: `api_key`,
+ * `DB_PASSWORD`. Any other text (`x9.token`, `/app/password`) can be the value
+ * of the empty assignment before it, so it counts as a value. A false count
+ * only asks the user to check; a missed one hides a credential.
+ */
+const PLAIN_NAME = /^["']?[A-Za-z_-]+$/;
+
+const maskName = (match: string, gap: string, end: string): string => {
+  const name = match.slice(gap.length, match.length - end.length);
+  return gap + (PLAIN_NAME.test(name) ? REDACTED_NAME : REDACTED) + end;
+};
 
 /** A quoted value through its closing quote; the two branches are disjoint. */
 const QUOTED_VALUE = `(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`;
@@ -97,28 +153,31 @@ const RULES: ReadonlyArray<{
   // the repetition is linear.
   {
     pattern: new RegExp(
-      `(${KEY_PATTERN}["']?\\s*[:=]\\s*)(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`,
-      'gi',
+      `(${KEY_PATTERN}["']?\\s*[:=]${QUOTED_GAP})${QUOTED_VALUE}`,
+      'g',
     ),
     replace: `$1$2${REDACTED}$2`,
   },
   // An unquoted value: `api_key=abc`, `token: abc`.
   {
     pattern: new RegExp(
-      `(${KEY_PATTERN}["']?\\s*[:=]\\s*)(?!["'])[^\\s&,;'"]+`,
-      'gi',
+      `(${KEY_PATTERN}["']?\\s*[:=]${VALUE_GAP})(?!["'])[^\\s&,;'"]+`,
+      'g',
     ),
     replace: `$1${REDACTED}`,
   },
   // The same two rules for names that start at a camelCase boundary or after
   // an upper-case abbreviation: `dbPassword = 'x'`, `DBPassword: x`.
   {
-    pattern: new RegExp(`(${CAMEL_KEY}["']?\\s*[:=]\\s*)${QUOTED_VALUE}`, 'g'),
+    pattern: new RegExp(
+      `(${CAMEL_KEY}["']?\\s*[:=]${QUOTED_GAP})${QUOTED_VALUE}`,
+      'g',
+    ),
     replace: `$1$2${REDACTED}$2`,
   },
   {
     pattern: new RegExp(
-      `(${CAMEL_KEY}["']?\\s*[:=]\\s*)(?!["'])[^\\s&,;'"]+`,
+      `(${CAMEL_KEY}["']?\\s*[:=]${VALUE_GAP})(?!["'])[^\\s&,;'"]+`,
       'g',
     ),
     replace: `$1${REDACTED}`,
@@ -167,5 +226,10 @@ export function redactSecrets(text: string): string {
   for (const rule of RULES) {
     result = result.replace(rule.pattern, rule.replace);
   }
-  return result;
+  // Last, because the rules above find a value by its name.
+  return result.replace(
+    NAMES_AFTER_EMPTY,
+    (_match, first: string, names: string) =>
+      first + names.replace(NAME_AFTER_EMPTY_EACH, maskName),
+  );
 }
