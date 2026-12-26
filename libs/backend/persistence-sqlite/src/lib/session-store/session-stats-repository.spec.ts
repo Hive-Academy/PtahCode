@@ -3887,6 +3887,50 @@ describe('Grok replay cost evidence', () => {
       store.close();
     }
   });
+
+  it('drops the turn that the limit cut, not the turn with the highest row id', async () => {
+    const DAY = 86_400_000;
+    const later = contribution.occurredAtMs + 5 * DAY;
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      // The later turn is recorded first, so it has the lower row id.
+      await repository.recordUsage({
+        ...live,
+        sessionId: 'later',
+        eventKey: 'later',
+        nativeThreadId: 'grok-later',
+        occurredAtMs: later,
+        coverageStartMs: later - 1_000,
+        coverageEndMs: later + 1_000,
+      });
+      await repository.recordUsage(live);
+      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, event_key, revision, occurred_at_ms, workspace_key,
+         provider_id, model_id, source, cost_authority, input_tokens, output_tokens,
+         cache_read_tokens, cache_write_tokens, known_cost_micro_usd, native_thread_id, billable)
+        VALUES (?1, 'transcript-replay', ?1, ?2, ?2, 1, ?3, '/work/a', 'grok', 'grok-4.5', 'replay',
+                'provider-reported', 1, 1, 0, 0, 1, ?1, 0)`);
+      store.raw.exec('BEGIN');
+      insert.run(NATIVE_ID, 'first', contribution.occurredAtMs);
+      for (let index = 0; index <= ANALYTICS_VALUATION_LIMIT; index += 1) {
+        insert.run('grok-later', `e${index}`, later);
+      }
+      store.raw.exec('COMMIT');
+      const evidence = await repository.getGrokReplayCostEvidence(
+        '/work/a',
+        0,
+        contribution.occurredAtMs + 10 * DAY,
+      );
+      expect(evidence).toHaveLength(1);
+      expect(evidence[0]?.liveTurn.occurredAtMs).toBe(
+        contribution.occurredAtMs,
+      );
+      expect(evidence[0]?.replays).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
 });
 
 describe('readWorkspaceUsageSnapshot', () => {
@@ -4361,9 +4405,9 @@ describe('readWorkspaceUsageSnapshot', () => {
         '/work/a',
         ...multiRange,
       );
-      expect(
-        after.groups.reduce((sum, row) => sum + row.input_tokens, 0),
-      ).toBe(300 + writeSeq * 9_000);
+      expect(after.groups.reduce((sum, row) => sum + row.input_tokens, 0)).toBe(
+        300 + writeSeq * 9_000,
+      );
       expect(activeConnections).toBe(1);
     } finally {
       writerRaw.close();
@@ -4468,6 +4512,44 @@ describe('readWorkspaceUsageSnapshot', () => {
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('closes the read-only connection when the caller aborts while it opens', async () => {
+    const opened = openTestStore();
+    try {
+      const controller = new AbortController();
+      let isOpen = true;
+      const connection = {
+        get isOpen() {
+          return isOpen;
+        },
+        exec: jest.fn(),
+        prepare: jest.fn(),
+        close: jest.fn(() => {
+          isOpen = false;
+        }),
+      };
+      const store = Object.assign(Object.create(opened), {
+        openReadOnlyConnection: async () => {
+          controller.abort();
+          return connection;
+        },
+      }) as typeof opened;
+      await expect(
+        new SessionStatsRepository(store).readWorkspaceUsageSnapshot(
+          '/work/a',
+          0,
+          10 * T,
+          undefined,
+          undefined,
+          controller.signal,
+        ),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(connection.close).toHaveBeenCalledTimes(1);
+      expect(connection.exec).not.toHaveBeenCalled();
+    } finally {
+      opened.close();
     }
   });
 

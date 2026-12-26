@@ -150,12 +150,10 @@ describe('UsageAnalyticsService', () => {
       contributions: [],
       status: { sourceId: 'external', status: 'complete' as const },
     };
-    jest
-      .spyOn(CodexSource.prototype, 'read')
-      .mockResolvedValue({
-        ...empty,
-        contributions: [contribution, { ...contribution, key: 'two' }],
-      });
+    jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({
+      ...empty,
+      contributions: [contribution, { ...contribution, key: 'two' }],
+    });
     for (const source of [
       OpenCodeSource,
       GrokSource,
@@ -808,12 +806,10 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
-    jest
-      .spyOn(CodexSource.prototype, 'read')
-      .mockResolvedValue({
-        contributions: [base, { ...base, key: 'b' }],
-        status: { sourceId: 'codex', status: 'complete' },
-      });
+    jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({
+      contributions: [base, { ...base, key: 'b' }],
+      status: { sourceId: 'codex', status: 'complete' },
+    });
     // The checkpoint exists only in the authorized workspace's snapshot.
     const held = {
       groups: [],
@@ -1037,12 +1033,10 @@ describe('UsageAnalyticsService', () => {
           throw new Error('unused');
         },
       });
-      jest
-        .spyOn(repository, 'getWorkspaceCoverage')
-        .mockResolvedValue({
-          first_captured_at_ms: today,
-          last_captured_at_ms: today,
-        });
+      jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue({
+        first_captured_at_ms: today,
+        last_captured_at_ms: today,
+      });
       jest.spyOn(repository, 'getAnalyticsValuationRows').mockResolvedValue([]);
       jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([
         {
@@ -1352,12 +1346,10 @@ describe('UsageAnalyticsService', () => {
       KimiSource,
       CliSessionSource,
     ]) {
-      jest
-        .spyOn(source.prototype, 'read')
-        .mockResolvedValue({
-          contributions: [],
-          status: { ...status, sourceId: 'cli' },
-        });
+      jest.spyOn(source.prototype, 'read').mockResolvedValue({
+        contributions: [],
+        status: { ...status, sourceId: 'cli' },
+      });
     }
     const warn = jest.fn();
     const priced: string[] = [];
@@ -1869,16 +1861,14 @@ describe('UsageAnalyticsService with the session store', () => {
       const fallbackAccount =
         fallbackRef === undefined ? {} : { accountRef: fallbackRef };
       stubCodexThread(repository, heldRef, sessionId, { checkpoint: true });
-      jest
-        .mocked(repository.getWorkspaceUsageGroups)
-        .mockResolvedValue([
-          ledgerRow({
-            provider_id: 'openai-codex',
-            model_id: 'gpt',
-            input_tokens: 30,
-            output_tokens: 0,
-          }),
-        ]);
+      jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+        ledgerRow({
+          provider_id: 'openai-codex',
+          model_id: 'gpt',
+          input_tokens: 30,
+          output_tokens: 0,
+        }),
+      ]);
       jest.mocked(repository.getWorkspaceMessageCount).mockResolvedValue(1);
       const held = turn('codex', 'held', today, {
         sessionId,
@@ -1937,16 +1927,14 @@ describe('UsageAnalyticsService with the session store', () => {
     stubCodexThread(repository, 'profile-a', first.sessionId ?? '', {
       replayCounts: new Map([[today, 1]]),
     });
-    jest
-      .mocked(repository.getWorkspaceUsageGroups)
-      .mockResolvedValue([
-        ledgerRow({
-          provider_id: 'openai-codex',
-          model_id: 'gpt',
-          input_tokens: 10,
-          output_tokens: 1,
-        }),
-      ]);
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+      ledgerRow({
+        provider_id: 'openai-codex',
+        model_id: 'gpt',
+        input_tokens: 10,
+        output_tokens: 1,
+      }),
+    ]);
     jest.mocked(repository.getWorkspaceMessageCount).mockResolvedValue(1);
     jest
       .mocked(CodexSource.prototype.read)
@@ -1959,6 +1947,26 @@ describe('UsageAnalyticsService with the session store', () => {
     expect(summary.messageCount).toBe(2);
     // The replay multiplicities come from the same snapshot as the ledger totals.
     expect(repository.codexReplayCounts).not.toHaveBeenCalled();
+  });
+
+  it('starts no shared work when the caller aborts during the change token read', async () => {
+    const controller = new AbortController();
+    jest
+      .spyOn(repository, 'getLedgerChangeToken')
+      .mockImplementation(async () => {
+        controller.abort();
+        return 'token';
+      });
+
+    const summary = await summarize(controller.signal);
+    // Shared work without a caller would start its readers in these turns.
+    for (let turnIndex = 0; turnIndex < 5; turnIndex += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+
+    expect(source(summary, 'claude-ledger')?.status).not.toBe('complete');
+    expect(CodexSource.prototype.read).not.toHaveBeenCalled();
+    expect(repository.readWorkspaceUsageSnapshot).not.toHaveBeenCalled();
   });
 
   it('falls back to the per-thread reads when the ledger snapshot fails', async () => {
@@ -2142,14 +2150,12 @@ describe('UsageAnalyticsService with the session store', () => {
   );
 
   it('reports incomplete Codex coverage even when the live store is missing', async () => {
-    jest
-      .mocked(repository.getUsageImportStatuses)
-      .mockResolvedValue([
-        caughtUpRow('codex-rollout', {
-          state: 'importing',
-          cycleIncomplete: true,
-        }),
-      ]);
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([
+      caughtUpRow('codex-rollout', {
+        state: 'importing',
+        cycleIncomplete: true,
+      }),
+    ]);
     jest.mocked(CodexSource.prototype.read).mockResolvedValue({
       contributions: [],
       status: {
@@ -2393,24 +2399,20 @@ describe('UsageAnalyticsService with the session store', () => {
 
   it('starts a caught-up 90-day window at or before the range start, with usage only on day 80 (AC 1.6)', async () => {
     const fromMs = today - 89 * DAY;
-    jest
-      .mocked(repository.getUsageImportStatuses)
-      .mockResolvedValue([
-        importRow('kimi-wire', 'caught-up', {
-          windowStartMs: today - 90 * DAY,
-          caughtUpAtMs: today,
-        }),
-      ]);
-    jest
-      .mocked(repository.getWorkspaceUsageGroups)
-      .mockResolvedValue([
-        ledgerRow({
-          day: day(fromMs + 79 * DAY),
-          provider_id: 'kimi-cli',
-          model_id: 'kimi-for-coding',
-          source: 'replay',
-        }),
-      ]);
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([
+      importRow('kimi-wire', 'caught-up', {
+        windowStartMs: today - 90 * DAY,
+        caughtUpAtMs: today,
+      }),
+    ]);
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+      ledgerRow({
+        day: day(fromMs + 79 * DAY),
+        provider_id: 'kimi-cli',
+        model_id: 'kimi-for-coding',
+        source: 'replay',
+      }),
+    ]);
     const summary = await summarize(undefined, undefined, 90);
     const status = source(summary, 'kimi-cli');
     expect(status?.status).toBe('complete');
@@ -2427,35 +2429,31 @@ describe('UsageAnalyticsService with the session store', () => {
 
   it('keeps ledger facts, top sessions and counts for a replay-only workspace (AC 1.6)', async () => {
     jest.mocked(repository.getWorkspaceCoverage).mockResolvedValue(null);
-    jest
-      .mocked(repository.getWorkspaceUsageGroups)
-      .mockResolvedValue([
-        ledgerRow({
-          provider_id: 'grok',
-          model_id: 'grok-4.5',
-          source: 'replay',
-        }),
-      ]);
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+      ledgerRow({
+        provider_id: 'grok',
+        model_id: 'grok-4.5',
+        source: 'replay',
+      }),
+    ]);
     jest.mocked(repository.getWorkspaceSessionCount).mockResolvedValue(1);
     jest.mocked(repository.getWorkspaceMessageCount).mockResolvedValue(2);
-    jest
-      .mocked(repository.getWorkspaceTopSessions)
-      .mockResolvedValue([
-        {
-          session_id: 'grok-native',
-          title: '',
-          provider_id: 'grok',
-          model_id: 'grok-4.5',
-          last_active_ms: today,
-          message_count: 2,
-          known_cost_micro_usd: null,
-          has_unpriced: 1,
-          input_tokens: 1,
-          output_tokens: 1,
-          cache_read_tokens: 0,
-          cache_write_tokens: 0,
-        },
-      ]);
+    jest.mocked(repository.getWorkspaceTopSessions).mockResolvedValue([
+      {
+        session_id: 'grok-native',
+        title: '',
+        provider_id: 'grok',
+        model_id: 'grok-4.5',
+        last_active_ms: today,
+        message_count: 2,
+        known_cost_micro_usd: null,
+        has_unpriced: 1,
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+      },
+    ]);
     const summary = await summarize();
     expect(summary.facts).toEqual([
       expect.objectContaining({
@@ -2470,12 +2468,10 @@ describe('UsageAnalyticsService with the session store', () => {
   });
 
   it('adds the replay caveat only when a replay row survives deduplication', async () => {
-    jest
-      .mocked(repository.getWorkspaceCoverage)
-      .mockResolvedValue({
-        first_captured_at_ms: today,
-        last_captured_at_ms: today,
-      });
+    jest.mocked(repository.getWorkspaceCoverage).mockResolvedValue({
+      first_captured_at_ms: today,
+      last_captured_at_ms: today,
+    });
     // Every replay row was owned by live usage, so the billable groups hold live rows only.
     jest
       .mocked(repository.getWorkspaceUsageGroups)
@@ -2676,17 +2672,15 @@ describe('UsageAnalyticsService with the session store', () => {
       .mockResolvedValue([
         caughtUpRow('grok-updates', { state: 'error', lastError: 'locked' }),
       ]);
-    jest
-      .mocked(repository.getWorkspaceUsageGroups)
-      .mockResolvedValue([
-        ledgerRow({
-          provider_id: 'grok',
-          model_id: 'grok-4.5',
-          source: 'replay',
-          input_tokens: 40,
-          output_tokens: 2,
-        }),
-      ]);
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+      ledgerRow({
+        provider_id: 'grok',
+        model_id: 'grok-4.5',
+        source: 'replay',
+        input_tokens: 40,
+        output_tokens: 2,
+      }),
+    ]);
     const summary = await summarize();
     // Only the providers that never caught up lose their replay rows; Grok keeps all of its own.
     expect(
@@ -2710,17 +2704,15 @@ describe('UsageAnalyticsService with the session store', () => {
     jest
       .mocked(repository.getUsageImportStatuses)
       .mockResolvedValue([caughtUpRow('grok-updates', { lastPassAtMs })]);
-    jest
-      .mocked(repository.getWorkspaceUsageGroups)
-      .mockResolvedValue([
-        ledgerRow({
-          provider_id: 'grok',
-          model_id: 'grok-4.5',
-          source: 'replay',
-          input_tokens: 100,
-          output_tokens: 5,
-        }),
-      ]);
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+      ledgerRow({
+        provider_id: 'grok',
+        model_id: 'grok-4.5',
+        source: 'replay',
+        input_tokens: 100,
+        output_tokens: 5,
+      }),
+    ]);
     const imported = turn('grok', 'before', lastPassAtMs - 60_000, {
       inputUncachedTokens: 100,
       outputTokens: 5,
@@ -2890,15 +2882,13 @@ describe('UsageAnalyticsService with the session store', () => {
     async (dayAfter) => {
       const firstPassStartedAtMs = today - dayAfter * DAY;
       const windowStartMs = firstPassStartedAtMs - 90 * DAY;
-      jest
-        .mocked(repository.getUsageImportStatuses)
-        .mockResolvedValue([
-          caughtUpRow('kimi-wire', {
-            firstPassStartedAtMs,
-            windowStartMs,
-            caughtUpAtMs: firstPassStartedAtMs,
-          }),
-        ]);
+      jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([
+        caughtUpRow('kimi-wire', {
+          firstPassStartedAtMs,
+          windowStartMs,
+          caughtUpAtMs: firstPassStartedAtMs,
+        }),
+      ]);
       const summary = await summarize(undefined, undefined, 90);
       const fromMs = jest.mocked(repository.getWorkspaceUsageGroups).mock
         .calls[0][1];
@@ -2962,35 +2952,29 @@ describe('UsageAnalyticsService without the session store', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it('keeps the live readers and tags their statuses', async () => {
-    jest
-      .spyOn(CodexSource.prototype, 'read')
-      .mockResolvedValue({
-        contributions: [],
-        status: {
-          sourceId: 'codex',
-          status: 'unavailable',
-          reason: 'Codex session store missing',
-        },
-      });
-    jest
-      .spyOn(OpenCodeSource.prototype, 'read')
-      .mockResolvedValue({
-        contributions: [],
-        status: {
-          sourceId: 'opencode',
-          status: 'partial',
-          reason: 'time-budget',
-        },
-      });
+    jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({
+      contributions: [],
+      status: {
+        sourceId: 'codex',
+        status: 'unavailable',
+        reason: 'Codex session store missing',
+      },
+    });
+    jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue({
+      contributions: [],
+      status: {
+        sourceId: 'opencode',
+        status: 'partial',
+        reason: 'time-budget',
+      },
+    });
     jest
       .spyOn(GrokSource.prototype, 'read')
       .mockRejectedValue(new Error('broken'));
-    const kimi = jest
-      .spyOn(KimiSource.prototype, 'read')
-      .mockResolvedValue({
-        contributions: [],
-        status: { sourceId: 'kimi-cli', status: 'complete' },
-      });
+    const kimi = jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue({
+      contributions: [],
+      status: { sourceId: 'kimi-cli', status: 'complete' },
+    });
     const service = new UsageAnalyticsService(
       {
         read: async () => ({
@@ -3376,23 +3360,21 @@ describe('UsageAnalyticsService ledger valuation', () => {
       inputTokens: 50,
     });
     const lastPassAtMs = Date.now() - 60_000;
-    jest
-      .spyOn(repository, 'getUsageImportStatuses')
-      .mockResolvedValue([
-        {
-          sourceId: 'grok-updates',
-          state: 'caught-up',
-          windowStartMs: null,
-          firstPassStartedAtMs: null,
-          caughtUpAtMs: lastPassAtMs,
-          lastPassAtMs,
-          lastError: null,
-          cycleIncomplete: false,
-          malformedRecords: 0,
-          skippedRecords: 0,
-          updatedAtMs: lastPassAtMs,
-        },
-      ]);
+    jest.spyOn(repository, 'getUsageImportStatuses').mockResolvedValue([
+      {
+        sourceId: 'grok-updates',
+        state: 'caught-up',
+        windowStartMs: null,
+        firstPassStartedAtMs: null,
+        caughtUpAtMs: lastPassAtMs,
+        lastPassAtMs,
+        lastError: null,
+        cycleIncomplete: false,
+        malformedRecords: 0,
+        skippedRecords: 0,
+        updatedAtMs: lastPassAtMs,
+      },
+    ]);
     const service = new UsageAnalyticsService(
       { read: async () => empty },
       noPrices(),
