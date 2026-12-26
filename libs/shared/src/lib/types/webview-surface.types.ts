@@ -61,6 +61,7 @@ export type ViewType =
   | 'marketplace'
   | 'tasks'
   | 'apps'
+  | 'space'
   | 'command-center'
   | 'review-runs'
   | 'bots'
@@ -83,6 +84,7 @@ export const SURFACE_ROUTE_IDS: readonly ViewType[] = [
   'marketplace',
   'tasks',
   'apps',
+  'space',
   'command-center',
   'review-runs',
   'bots',
@@ -167,7 +169,11 @@ export function isAcceptedInitialView(value: unknown): value is ViewType {
 
 /** The absolute router URL that addresses `id`. */
 export function surfaceRoutePath(id: ViewType): string {
-  return `/${resolveSurfaceAlias(id)}`;
+  return `/${surfaceRouteSegment(id)}`;
+}
+
+export function surfaceRouteSegment(id: ViewType): string {
+  return id === 'space' ? 'spaces' : resolveSurfaceAlias(id);
 }
 
 /**
@@ -186,5 +192,6 @@ export function surfaceRoutePath(id: ViewType): string {
  * type stays total and no caller has to handle a null surface.
  */
 export function surfaceIdFromSegment(path: string | undefined): ViewType {
-  return isSurfaceRouteId(path) ? path : DEFAULT_SURFACE_ID;
+  if (path === 'spaces') return 'space';
+  return path !== 'space' && isSurfaceRouteId(path) ? path : DEFAULT_SURFACE_ID;
 }

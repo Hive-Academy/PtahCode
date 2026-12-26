@@ -136,9 +136,12 @@ describe('budget tables', () => {
       'ptah_grep',
       'ptah_inspect',
       'ptah_lane_usage',
+      'ptah_project_state_update',
       'ptah_read_symbol',
       'ptah_route_decide',
       'ptah_session_read',
+      'ptah_space_get_state',
+      'ptah_space_navigate',
       'ptah_surface_get_state',
     ]);
     expect(getToolResultBudget('ptah_browser_content')).toEqual({
@@ -180,6 +183,11 @@ describe('budget tables', () => {
       chars: 24_000,
       tokens: 9_600,
     });
+    // TASK_2026_2581: a full project state read is at most 96,000 chars.
+    expect(getToolResultBudget('ptah_project_state_update')).toEqual({
+      chars: 98_000,
+      tokens: 41_000,
+    });
   });
 
   it('never resolves an inherited property name as an override', () => {
@@ -200,6 +208,7 @@ describe('budget tables', () => {
       ptah_read_symbol: 'preformatted',
       ptah_grep: 'preformatted',
       ptah_inspect: 'preformatted',
+      ptah_project_state_update: 'preformatted',
       ptah_agent_spawn: 'preformatted',
       ptah_agent_status: 'preformatted',
       ptah_agent_read: 'preformatted',

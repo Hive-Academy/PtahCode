@@ -17,7 +17,7 @@
 import * as fs from 'fs';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { ISecretStorage } from '@ptah-extension/platform-core';
 import type { IEvent, SecretChangeEvent } from '@ptah-extension/platform-core';
 import { createEvent } from '@ptah-extension/platform-core';
@@ -29,6 +29,18 @@ import { createEvent } from '@ptah-extension/platform-core';
  */
 const PLAIN_MARKER = 'plain:';
 const PROTECTED_MARKER = 'protected:';
+
+/**
+ * Chrome marks Linux values that it encrypted with its public, fixed key with
+ * `v10`. Anyone can make such a value, and `decryptString` accepts it also
+ * when a keyring is in use. Values with a keyring key start with `v11`.
+ */
+function usesPublicLinuxKey(encrypted: Buffer): boolean {
+  return (
+    process.platform === 'linux' &&
+    encrypted.subarray(0, 3).toString('latin1') === 'v10'
+  );
+}
 
 /** Minimal safeStorage interface — matches Electron's safeStorage module */
 export interface SafeStorageApi {
@@ -64,9 +76,18 @@ export class ElectronSecretStorage implements ISecretStorage {
           return 'unknown';
       }
     } catch {
-      // degradation-audit: reported - The typed unknown backend blocks protected writes and strict credential use.
+      // degradation-audit: reported — The typed unknown backend blocks protected writes and strict credential use.
       return 'unknown';
     }
+  }
+
+  getValueRevision(key: string): string | undefined {
+    if (!Object.hasOwn(this.secrets, key)) return undefined;
+    const stored = this.secrets[key];
+    if (!stored || typeof stored !== 'string') return undefined;
+    // A revision tracks replacement, not storage protection. Include the marker
+    // so a protection-mode change also requires renewed consent.
+    return createHash('sha256').update(stored).digest('hex');
   }
 
   getValueProtection(
@@ -76,7 +97,12 @@ export class ElectronSecretStorage implements ISecretStorage {
     const stored = this.secrets[key];
     if (typeof stored !== 'string') return 'unknown';
     if (stored.startsWith(PLAIN_MARKER)) return 'plaintext';
-    if (stored.startsWith(PROTECTED_MARKER)) return 'protected';
+    if (stored.startsWith(PROTECTED_MARKER)) {
+      const encoded = stored.slice(PROTECTED_MARKER.length);
+      return usesPublicLinuxKey(Buffer.from(encoded, 'base64'))
+        ? 'unknown'
+        : 'protected';
+    }
     return 'unknown';
   }
 
@@ -122,6 +148,7 @@ export class ElectronSecretStorage implements ISecretStorage {
       const buffer = Buffer.from(encoded, 'base64');
       return this.safeStorage.decryptString(buffer);
     } catch {
+      // degradation-audit: reported — log decryption failure and expose the secret as unavailable.
       console.error('[ElectronSecretStorage] Failed to decrypt secret');
       return undefined;
     }
@@ -156,7 +183,10 @@ export class ElectronSecretStorage implements ISecretStorage {
       } catch {
         throw new Error('Protected secret encryption failed');
       }
-      if (this.getStorageBackend() !== 'protected') {
+      if (
+        this.getStorageBackend() !== 'protected' ||
+        usesPublicLinuxKey(encrypted)
+      ) {
         throw new Error('Protected secret storage is unavailable');
       }
       const next = {
@@ -208,6 +238,7 @@ export class ElectronSecretStorage implements ISecretStorage {
       const raw = fs.readFileSync(this.filePath, 'utf-8');
       this.secrets = JSON.parse(raw);
     } catch {
+      // degradation-audit: optional-capability — a missing or unreadable store starts empty; secret reads remain unavailable.
       this.secrets = {};
     }
   }
@@ -229,6 +260,7 @@ export class ElectronSecretStorage implements ISecretStorage {
       await fsPromises
         .unlink(tmpPath)
         .catch((cleanupError: NodeJS.ErrnoException) => {
+          // degradation-audit: reported — preserve the write error; log temporary-file cleanup failures.
           if (cleanupError.code !== 'ENOENT') {
             console.error(
               '[ElectronSecretStorage] Failed to remove a temporary secrets file',

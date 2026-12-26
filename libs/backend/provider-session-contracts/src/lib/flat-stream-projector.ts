@@ -19,10 +19,7 @@
  * failure line) and completes it, so a turn that failed before any output (a
  * refused handshake, a rejected prompt) is not an empty row.
  */
-import type {
-  EventSource,
-  FlatStreamEventUnion,
-} from '@ptah-extension/shared';
+import type { EventSource, FlatStreamEventUnion } from '@ptah-extension/shared';
 import type { ProviderSessionEvent } from './provider-session-events';
 
 export interface FlatStreamProjectorIds {
@@ -57,13 +54,20 @@ export function createFlatStreamProjector(
 ): FlatStreamProjector {
   const now = ids.now ?? Date.now;
   let turn: TurnState | undefined;
+  const children = new Map<string, TurnState>();
 
   const turnFor = (event: ProviderSessionEvent): TurnState => {
     const turnKey = event.turnId ?? `${event.contextId}:setup`;
-    if (turn?.turnKey !== turnKey) {
-      turn = {
+    const parent =
+      'parentToolUseId' in event ? event.parentToolUseId : undefined;
+    if (turn?.turnKey !== turnKey) children.clear();
+    const current = parent ? children.get(parent) : turn;
+    if (current?.turnKey !== turnKey) {
+      const state: TurnState = {
         turnKey,
-        messageId: `${turnKey}:assistant`,
+        messageId: parent
+          ? `${turnKey}:assistant:${parent}`
+          : `${turnKey}:assistant`,
         started: false,
         completed: false,
         textBlock: -1,
@@ -72,8 +76,11 @@ export function createFlatStreamProjector(
         thinkingItemId: undefined,
         toolStarts: new Map(),
       };
+      if (parent) children.set(parent, state);
+      else turn = state;
+      return state;
     }
-    return turn;
+    return current;
   };
 
   const project = (event: ProviderSessionEvent): FlatStreamEventUnion[] => {
@@ -93,6 +100,9 @@ export function createFlatStreamProjector(
       timestamp,
       messageId,
       source,
+      ...('parentToolUseId' in event && event.parentToolUseId
+        ? { parentToolUseId: event.parentToolUseId }
+        : {}),
       ...(sessionId ? { sessionId } : {}),
     });
 
@@ -174,17 +184,45 @@ export function createFlatStreamProjector(
       }
       case 'toolStarted': {
         const { state, out } = assistant();
-        const input = event.presentation ? event.presentation.input : event.input;
-        const start: Extract<FlatStreamEventUnion, { eventType: 'tool_start' }> = {
+        const input = event.presentation
+          ? event.presentation.input
+          : event.input;
+        const start: Extract<
+          FlatStreamEventUnion,
+          { eventType: 'tool_start' }
+        > = {
           ...base(state.messageId, 'tool-start'),
           eventType: 'tool_start',
           toolCallId: event.toolId,
-          isTaskTool: false,
+          isTaskTool: !!event.isTaskTool,
+          ...(event.isTaskTool && {
+            agentType:
+              typeof input?.['subagent_type'] === 'string'
+                ? input['subagent_type']
+                : 'general',
+            ...(typeof input?.['description'] === 'string' && {
+              agentDescription: input['description'],
+            }),
+            ...(typeof input?.['prompt'] === 'string' && {
+              agentPrompt: input['prompt'],
+            }),
+          }),
           toolName: event.presentation?.toolName ?? event.toolName,
           ...(input === undefined ? {} : { toolInput: input }),
         };
-        if (event.presentation) state.toolStarts.set(event.toolId, start);
+        if (event.presentation || event.isTaskTool)
+          state.toolStarts.set(event.toolId, start);
         out.push(start);
+        if (event.isTaskTool)
+          out.push({
+            ...base(state.messageId, 'agent-start'),
+            eventType: 'agent_start',
+            toolCallId: event.toolId,
+            parentToolUseId: event.toolId,
+            agentType: start.agentType ?? 'general',
+            agentDescription: start.agentDescription,
+            agentPrompt: start.agentPrompt,
+          });
         return out;
       }
       case 'toolUpdated': {
@@ -202,12 +240,47 @@ export function createFlatStreamProjector(
       }
       case 'toolCompleted': {
         const { state, out } = assistant();
+        const task = state.toolStarts.get(event.toolId)?.isTaskTool;
         state.toolStarts.delete(event.toolId);
+        const child = children.get(event.toolId);
+        if (child) {
+          children.delete(event.toolId);
+          out.push({
+            ...base(child.messageId, 'child-complete'),
+            parentToolUseId: event.toolId,
+            eventType: 'message_complete',
+          });
+        }
+        // The journal keeps the task result, but not the child transcript.
+        // The agent card renders child messages, including failures, as its body.
+        const failed = event.status !== 'completed';
+        const output =
+          task && failed ? event.errorText || event.output : event.output;
+        if (task && output && (failed || (!child && event.replayed))) {
+          const resultRow = (suffix: string) => ({
+            ...base(`${state.messageId}:result:${event.toolId}`, suffix),
+            parentToolUseId: event.toolId,
+          });
+          out.push(
+            {
+              ...resultRow('result-start'),
+              eventType: 'message_start',
+              role: 'assistant',
+            },
+            {
+              ...resultRow('result-text'),
+              eventType: 'text_delta',
+              blockIndex: 0,
+              delta: output,
+            },
+            { ...resultRow('result-complete'), eventType: 'message_complete' },
+          );
+        }
         out.push({
           ...base(state.messageId, 'tool-result'),
           eventType: 'tool_result',
           toolCallId: event.toolId,
-          output: event.output,
+          output,
           isError: event.status !== 'completed' || (event.exitCode ?? 0) !== 0,
         });
         return out;
@@ -228,7 +301,9 @@ export function createFlatStreamProjector(
                     output: usage.outputTokens,
                   },
                   ...(usage.model ? { model: usage.model } : {}),
-                  ...(usage.costUsd === undefined ? {} : { cost: usage.costUsd }),
+                  ...(usage.costUsd === undefined
+                    ? {}
+                    : { cost: usage.costUsd }),
                 }
               : {}),
           },
@@ -272,7 +347,10 @@ export function createFlatStreamProjector(
           eventType: 'message_complete',
           stopReason: event.status,
           ...(event.usage && {
-            tokenUsage: { input: event.usage.inputTokens, output: event.usage.outputTokens },
+            tokenUsage: {
+              input: event.usage.inputTokens,
+              output: event.usage.outputTokens,
+            },
           }),
         });
         return out;

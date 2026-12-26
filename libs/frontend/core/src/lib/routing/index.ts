@@ -31,8 +31,10 @@ export {
   onboardingGenerationBinding,
   onboardingHarnessTarget,
   onboardingReadyTarget,
-  parseOnboardingReadyArea,
   parseOnboardingReadyOpen,
+  resolveReadyLink,
+  type ReadyLink,
+  type OnboardingReadyStep,
   type OnboardingHarnessMode,
   type OnboardingReadyArea,
   type OnboardingReadyOpen,
@@ -41,6 +43,10 @@ export {
 
 export { SETUP_RUN_ENTRY, type SetupRunEntry } from './setup-run-entry';
 
+export {
+  SpaceSurfaceOutlet,
+  SpaceSurfaceOutletDirective,
+} from './space-surface-outlet';
 export { SURFACE_ACTIVE, surfaceActiveFor } from './surface-active';
 export { isReviewSurfaceAvailable } from './review-surface-availability';
 export { SurfaceActiveDirective } from './surface-active.directive';

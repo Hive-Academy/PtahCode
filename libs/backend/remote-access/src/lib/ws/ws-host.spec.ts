@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { connect, type Socket } from 'node:net';
 import { once } from 'node:events';
 import WebSocket from 'ws';
+import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import { WsHost } from './ws-host';
 import { RemoteClientHub } from './remote-client-hub';
 import { buildRemoteCapabilitySnapshot } from '../policy/remote-capability-snapshot';
@@ -190,6 +191,44 @@ it.each(['revoke', 'fail'] as const)(
     expect(hub.count).toBe(1);
   },
 );
+describe('permission answers', () => {
+  const answer = JSON.stringify({
+    type: MESSAGE_TYPES.SDK_PERMISSION_RESPONSE,
+    payload: { id: 'request-1', decision: 'allow' },
+  });
+
+  it('come only from a paired and authenticated device', async () => {
+    const stranger = await open();
+    stranger.send(answer);
+    expect(await closed(stranger)).toEqual([4401, 'auth-required']);
+
+    verify.mockReturnValueOnce({ ok: false, reason: 'revoked' });
+    const unpaired = await open();
+    unpaired.send(auth);
+    unpaired.send(answer);
+    expect((await closed(unpaired))[0]).toBe(4401);
+
+    const login = await pendingLogin();
+    login.ws.send(answer);
+    login.revoke();
+    await login.closing;
+    expect(gateway.dispatchFireAndForget).not.toHaveBeenCalled();
+
+    const device = await signedIn();
+    const pong = once(device, 'pong');
+    device.send(answer);
+    device.ping();
+    await pong;
+    expect(gateway.dispatchFireAndForget).toHaveBeenCalledTimes(1);
+    expect(gateway.dispatchFireAndForget).toHaveBeenCalledWith(
+      MESSAGE_TYPES.SDK_PERMISSION_RESPONSE,
+      expect.objectContaining({
+        payload: { id: 'request-1', decision: 'allow' },
+      }),
+      expect.objectContaining({ kind: 'remote', deviceId: 'dev' }),
+    );
+  });
+});
 it('closes with 1009 on pending overflow and discards buffered RPCs', async () => {
   const login = await pendingLogin();
   login.ws.send(call.padEnd(WS_LIMITS.preAuthRawBytes));

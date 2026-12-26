@@ -85,158 +85,173 @@
   <!-- Row 2: plan limits (projected by the page so it shows in every usage state). -->
   <ng-content select="[dashboardLimits]" />
 
+  <!-- The usage cards. The DOM order is the column order at every width:
+       daily usage, cost quality, breakdown, top sessions, cost share, repositories.
+       Without repositories the tables come last.
+       One column, then two stacks from 960 px, then three from 1650 px. -->
   @if (viewModel(); as vm) {
-    @if (vm.hasUsage) {
-      <!-- Row 3: daily usage (8) + cost share (4). -->
-      <div class="usage-chart-row grid grid-cols-1 gap-ptah-field" [class.opacity-60]="isStale()" data-testid="usage-chart-row">
-        <section ptahSurface class="flex min-w-0 flex-col gap-ptah-heading" aria-label="Daily usage">
-          <div class="flex items-center justify-between gap-ptah-heading">
-            <ptah-section-header heading="Daily usage" [level]="3" />
-            <div class="flex gap-ptah-controls" role="group" aria-label="Chart metric">
-              <button
-                type="button"
-                ptahButton size="xs"
-                [variant]="chartMode() === 'cost' ? 'primary' : 'ghost'"
-                [selected]="chartMode() === 'cost'"
-                (click)="setChartMode('cost')"
-              >
-                Cost
-              </button>
-              <button
-                type="button"
-                ptahButton size="xs"
-                [variant]="chartMode() === 'tokens' ? 'primary' : 'ghost'"
-                [selected]="chartMode() === 'tokens'"
-                (click)="setChartMode('tokens')"
-              >
-                Tokens
-              </button>
-            </div>
-          </div>
-          <!-- The chart absorbs the height difference to the cost share card. -->
-          <div class="usage-chart-fill flex min-w-0 flex-col">
-            <ptah-stacked-bar-chart
-              class="flex min-h-0 min-w-0 flex-1 flex-col"
-              [series]="chartSeries()"
-              [days]="vm.days"
-              [valueFormat]="chartValueFormat()"
-              [detailFormat]="chartDetailFormat()"
-              [metricLabel]="chartMode() === 'cost' ? 'Cost' : 'Tokens'"
-              [unknownDays]="chartUnknownDays()"
-              [unknownSeries]="chartMode() === 'cost' ? vm.providerSeries.map((p) => p.costUnknownByDay) : []"
-              [notRecordedDays]="vm.notRecordedDays"
-              [notRecordedProviders]="vm.notRecordedProviders"
-            />
-          </div>
-        </section>
-        <section ptahSurface class="flex min-w-0 flex-col" aria-label="Cost share" data-testid="usage-cost-share">
-          <!-- Donut left, provider list right only while the card spans the full row. -->
-          <div class="usage-share-body flex min-w-0 flex-1 flex-col gap-ptah-field">
-            <div class="min-w-0">
-              <ptah-usage-cost-donut
-                [providers]="vm.providers"
-                [models]="vm.modelRows"
-                [totalCostUsd]="vm.totalCostUsd"
-                [unpricedFactCount]="vm.totalCostUnpricedFactCount"
-                [dayCount]="vm.days.length"
-              />
-            </div>
-            <div class="flex min-w-0 flex-col justify-around">
-              <ptah-usage-cost-summary
-                [providers]="vm.providers"
-                [totalUnpricedFactCount]="vm.totalCostUnpricedFactCount"
-              />
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <!-- Row 4: cost quality, four tiles across the full width. -->
-      <div class="usage-quality-row" [class.opacity-60]="isStale()" data-testid="usage-quality-row">
-        <ptah-usage-cost-quality [quality]="vm.quality" />
-      </div>
-
-      <!-- Row 5: breakdown + top sessions; stacked full width until both fit side by side. -->
-      <div class="usage-table-row grid grid-cols-1 gap-ptah-field" [class.opacity-60]="isStale()" data-testid="usage-table-row">
-        <ptah-usage-breakdown-table
-          [modelRows]="vm.modelRows"
-          [dayRows]="vm.dayRows"
-          [days]="vm.days"
-          [providerSeries]="vm.providerSeries"
-          [costPartiallyKnown]="vm.totalCostUnpricedFactCount > 0"
-        />
-        <ptah-usage-top-sessions
-          [sessions]="vm.topSessions"
-          [generatedAt]="summaryGeneratedAt()"
-          [knownCostUsd]="vm.totalCostUsd"
-        />
-      </div>
-    }
-
-    <!-- Repository usage renders in every loaded state, with or without usage. -->
-    @if (vm.repositories.length > 0) {
-      <section ptahSurface class="flex flex-col gap-ptah-field" aria-label="Repository usage" data-testid="usage-repositories">
-        <ptah-section-header heading="Repository usage" [level]="3" description="Tokens and known cost by git repository" />
-        <div class="usage-repo-grid grid grid-cols-1 gap-ptah-field" [class.usage-repo-grid-multi]="vm.repositories.length > 1">
-          @for (repository of vm.repositories; track repository.repositoryId) {
-            <div ptahSurface variant="inset" class="flex min-w-0 flex-col gap-ptah-heading" data-testid="usage-repository">
-              <div class="flex items-start justify-between gap-ptah-controls">
-                <div class="flex min-w-0 items-start gap-ptah-controls">
-                  <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-base-content/10 text-base-content-muted" aria-hidden="true">
-                    <lucide-angular [img]="repositoryIcon" class="h-4 w-4" />
-                  </span>
-                  <!-- The full repository id: a tooltip on hover and keyboard focus, and screen-reader
-                       text. Parent folders show only when another repository has the same name. -->
-                  <p class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 break-all">
-                    <span
-                      class="rounded text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
-                      tabindex="0"
-                      [ptahTooltip]="repository.repositoryId"
-                      data-testid="usage-repository-name"
-                    >{{ repository.displayName }}</span>
-                    @if (repository.displayDetail; as detail) {
-                      <span class="text-xs text-base-content-muted" data-testid="usage-repository-detail">{{ detail }}</span>
-                    }
-                    <span class="sr-only" data-testid="usage-repository-id">, {{ repository.repositoryId }}</span>
-                  </p>
-                </div>
-                @if (repository.hasUnknownTokens) {
-                  <span ptahBadge tone="warn" class="shrink-0" title="Token coverage incomplete; some usage is unknown." aria-hidden="true">&#9650; Coverage incomplete</span>
-                }
-              </div>
-              @if (repository.hasUnknownTokens) {
-                <p class="text-xs text-warning" data-testid="usage-repository-coverage">Token coverage incomplete; some usage is unknown.</p>
-              }
-              <div class="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-ptah-field">
-                <div class="min-w-0" data-testid="usage-repository-tokens">
-                  <p class="text-xs text-base-content-muted">Recorded tokens</p>
-                  <p class="text-xl font-semibold tabular-nums" [attr.title]="formatCount(repository.recordedTokens) + ' tokens'">{{ formatCompactTokens(repository.recordedTokens) }}</p>
-                  <p class="font-mono text-[11px] text-base-content-muted tabular-nums" data-testid="usage-repository-token-count">{{ formatCount(repository.recordedTokens) }}</p>
-                </div>
-                <div class="flex min-w-0 flex-col gap-ptah-label" data-testid="usage-repository-cost">
-                  <p class="text-xs text-base-content-muted">Known cost</p>
-                  <p class="flex flex-wrap items-center gap-ptah-label">
-                    <span class="text-xl font-semibold tabular-nums">{{ repository.knownCostLabel }}</span>
-                    <span ptahBadge tone="neutral" title="Partial cost (known priced rows only)" data-testid="usage-repository-partial">partial<span class="sr-only"> cost (known priced rows only)</span></span>
-                  </p>
-                  @if (repository.valuationPartialReason; as reason) {
-                    <p class="text-xs text-base-content-muted" data-testid="usage-repository-valuation-reason">{{ reason }}</p>
-                  }
+    @if (vm.hasUsage || vm.repositories.length > 0) {
+    <div class="usage-cards" [class.usage-cards--split]="vm.hasUsage" [class.usage-cards--no-repos]="vm.repositories.length === 0" data-testid="usage-cards">
+      <ng-template #tables>
+        <div class="usage-stack usage-stack--tables" [class.opacity-60]="isStale()" data-testid="usage-table-row">
+          <ptah-usage-breakdown-table
+            [modelRows]="vm.modelRows"
+            [dayRows]="vm.dayRows"
+            [days]="vm.days"
+            [providerSeries]="vm.providerSeries"
+            [costPartiallyKnown]="vm.totalCostUnpricedFactCount > 0"
+          />
+          <ptah-usage-top-sessions
+            [sessions]="vm.topSessions"
+            [generatedAt]="summaryGeneratedAt()"
+            [knownCostUsd]="vm.totalCostUsd"
+          />
+        </div>
+      </ng-template>
+      @if (vm.hasUsage) {
+        <div class="usage-stack usage-stack--main" data-testid="usage-main-stack">
+          <div class="usage-stack usage-stack--daily" [class.opacity-60]="isStale()" data-testid="usage-chart-row">
+            <section ptahSurface class="flex min-w-0 flex-col gap-ptah-heading" aria-label="Daily usage">
+              <div class="flex items-center justify-between gap-ptah-heading">
+                <ptah-section-header heading="Daily usage" [level]="3" />
+                <div class="flex gap-ptah-controls" role="group" aria-label="Chart metric">
+                  <button
+                    type="button"
+                    ptahButton size="xs"
+                    [variant]="chartMode() === 'cost' ? 'primary' : 'ghost'"
+                    [selected]="chartMode() === 'cost'"
+                    (click)="setChartMode('cost')"
+                  >
+                    Cost
+                  </button>
+                  <button
+                    type="button"
+                    ptahButton size="xs"
+                    [variant]="chartMode() === 'tokens' ? 'primary' : 'ghost'"
+                    [selected]="chartMode() === 'tokens'"
+                    (click)="setChartMode('tokens')"
+                  >
+                    Tokens
+                  </button>
                 </div>
               </div>
-              <!-- Collapsed count; expand and page state survive refreshes via track repositoryId. -->
-              @if (repository.worktreeCount > 0) {
-                <ptah-usage-worktree-list
-                  [rows]="repository.worktreeRows"
-                  [count]="repository.worktreeCount"
-                  [capped]="repository.worktreeCapped"
-                  [unavailableReason]="repository.worktreeUnavailableReason"
+              <!-- The chart absorbs the height difference to the cost share card. -->
+              <div class="usage-chart-fill flex min-w-0 flex-col">
+                <ptah-stacked-bar-chart
+                  class="flex min-h-0 min-w-0 flex-1 flex-col"
+                  [series]="chartSeries()"
+                  [days]="vm.days"
+                  [valueFormat]="chartValueFormat()"
+                  [detailFormat]="chartDetailFormat()"
+                  [metricLabel]="chartMode() === 'cost' ? 'Cost' : 'Tokens'"
+                  [unknownDays]="chartUnknownDays()"
+                  [unknownSeries]="chartMode() === 'cost' ? vm.providerSeries.map((p) => p.costUnknownByDay) : []"
+                  [notRecordedDays]="vm.notRecordedDays"
+                  [notRecordedProviders]="vm.notRecordedProviders"
                 />
-              }
-            </div>
+              </div>
+            </section>
+            <ptah-usage-cost-quality [quality]="vm.quality" />
+          </div>
+          @if (vm.repositories.length > 0) {
+            <ng-container [ngTemplateOutlet]="tables" />
           }
         </div>
-      </section>
+      }
+      <div class="usage-stack usage-stack--side">
+        @if (vm.hasUsage) {
+          <section ptahSurface class="usage-share flex min-w-0 flex-col" [class.opacity-60]="isStale()" aria-label="Cost share" data-testid="usage-cost-share">
+            <!-- Donut left, provider list right only while the card spans the full row. -->
+            <div class="usage-share-body flex min-w-0 flex-1 flex-col gap-ptah-field">
+              <div class="min-w-0">
+                <ptah-usage-cost-donut
+                  [providers]="vm.providers"
+                  [models]="vm.modelRows"
+                  [totalCostUsd]="vm.totalCostUsd"
+                  [unpricedFactCount]="vm.totalCostUnpricedFactCount"
+                  [dayCount]="vm.days.length"
+                />
+              </div>
+              <div class="flex min-w-0 flex-col justify-around">
+                <ptah-usage-cost-summary
+                  [providers]="vm.providers"
+                  [totalUnpricedFactCount]="vm.totalCostUnpricedFactCount"
+                />
+              </div>
+            </div>
+          </section>
+        }
+        <!-- Repository usage renders in every loaded state, with or without usage. -->
+        @if (vm.repositories.length > 0) {
+          <section ptahSurface class="usage-repositories flex flex-col gap-ptah-field" aria-label="Repository usage" data-testid="usage-repositories">
+            <ptah-section-header heading="Repository usage" [level]="3" description="Tokens and known cost by git repository" />
+            <div class="usage-repo-grid grid grid-cols-1 gap-ptah-field" [class.usage-repo-grid-multi]="vm.repositories.length > 1">
+              @for (repository of vm.repositories; track repository.repositoryId) {
+                <div ptahSurface variant="inset" class="flex min-w-0 flex-col gap-ptah-heading" data-testid="usage-repository">
+                  <div class="flex items-start justify-between gap-ptah-controls">
+                    <div class="flex min-w-0 items-start gap-ptah-controls">
+                      <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-base-content/10 text-base-content-muted" aria-hidden="true">
+                        <lucide-angular [img]="repositoryIcon" class="h-4 w-4" />
+                      </span>
+                      <!-- The full repository id: a tooltip on hover and keyboard focus, and screen-reader
+                           text. Parent folders show only when another repository has the same name. -->
+                      <p class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 break-all">
+                        <span
+                          class="rounded text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                          tabindex="0"
+                          [ptahTooltip]="repository.repositoryId"
+                          data-testid="usage-repository-name"
+                        >{{ repository.displayName }}</span>
+                        @if (repository.displayDetail; as detail) {
+                          <span class="text-xs text-base-content-muted" data-testid="usage-repository-detail">{{ detail }}</span>
+                        }
+                        <span class="sr-only" data-testid="usage-repository-id">, {{ repository.repositoryId }}</span>
+                      </p>
+                    </div>
+                    @if (repository.hasUnknownTokens) {
+                      <span ptahBadge tone="warn" class="shrink-0" title="Token coverage incomplete; some usage is unknown." aria-hidden="true">&#9650; Coverage incomplete</span>
+                    }
+                  </div>
+                  @if (repository.hasUnknownTokens) {
+                    <p class="text-xs text-warning" data-testid="usage-repository-coverage">Token coverage incomplete; some usage is unknown.</p>
+                  }
+                  <div class="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-ptah-field">
+                    <div class="min-w-0" data-testid="usage-repository-tokens">
+                      <p class="text-xs text-base-content-muted">Recorded tokens</p>
+                      <p class="text-xl font-semibold tabular-nums" [attr.title]="formatCount(repository.recordedTokens) + ' tokens'">{{ formatCompactTokens(repository.recordedTokens) }}</p>
+                      <p class="font-mono text-[11px] text-base-content-muted tabular-nums" data-testid="usage-repository-token-count">{{ formatCount(repository.recordedTokens) }}</p>
+                    </div>
+                    <div class="flex min-w-0 flex-col gap-ptah-label" data-testid="usage-repository-cost">
+                      <p class="text-xs text-base-content-muted">Known cost</p>
+                      <p class="flex flex-wrap items-center gap-ptah-label">
+                        <span class="text-xl font-semibold tabular-nums">{{ repository.knownCostLabel }}</span>
+                        <span ptahBadge tone="neutral" title="Partial cost (known priced rows only)" data-testid="usage-repository-partial">partial<span class="sr-only"> cost (known priced rows only)</span></span>
+                      </p>
+                      @if (repository.valuationPartialReason; as reason) {
+                        <p class="text-xs text-base-content-muted" data-testid="usage-repository-valuation-reason">{{ reason }}</p>
+                      }
+                    </div>
+                  </div>
+                  <!-- Collapsed count; expand and page state survive refreshes via track repositoryId. -->
+                  @if (repository.worktreeCount > 0) {
+                    <ptah-usage-worktree-list
+                      [rows]="repository.worktreeRows"
+                      [count]="repository.worktreeCount"
+                      [capped]="repository.worktreeCapped"
+                      [unavailableReason]="repository.worktreeUnavailableReason"
+                    />
+                  }
+                </div>
+              }
+            </div>
+          </section>
+        }
+      </div>
+      <!-- Without repositories the cost share stands beside the daily usage, and the tables follow. -->
+      @if (vm.hasUsage && vm.repositories.length === 0) {
+        <ng-container [ngTemplateOutlet]="tables" />
+      }
+    </div>
     }
   }
 </div>

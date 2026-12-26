@@ -351,10 +351,10 @@ export class SessionHandoffService
       status: 'retryable-failure',
       reason,
     });
-    if (request.callerSessionId && this.registry.isChild(request.callerSessionId)) {
+    if (this.isChildCaller(request.callerSessionId)) {
       // The spawner owns child succession: an idle predecessor is retired now,
       // one whose turn still runs retires at its turn end.
-      if (this.spawner?.retireAcknowledgedPredecessor?.(request.callerSessionId) === 'awaiting-work')
+      if (this.spawner?.retireAcknowledgedPredecessor?.(request.callerSessionId ?? '') === 'awaiting-work')
         return retry('predecessor retirement deferred while its work settles');
       return {
         status: 'already-closed',
@@ -608,6 +608,18 @@ export class SessionHandoffService
     }
   }
 
+  /**
+   * True for a live child and for a resumed limited child (its limit mark is
+   * restored after a restart, while the child registry is empty). Either one
+   * must never open an ordinary top-level session.
+   */
+  private isChildCaller(...ids: Array<string | null | undefined>): boolean {
+    return ids.some((id) => {
+      if (!id) return false;
+      return this.registry.isChild(id) || this.spawner?.isChildSession(id) === true;
+    });
+  }
+
   private async succeedChild(
     request: SessionHandoffRequest,
   ): Promise<SessionHandoffResult> {
@@ -671,10 +683,7 @@ export class SessionHandoffService
     }
     const record = { ...callerRecord };
     const predecessorRuntime = record.runtime ?? 'claude-sdk';
-    if (
-      this.registry.isChild(caller) ||
-      this.registry.isChild(record.realSessionId ?? undefined)
-    ) {
+    if (this.isChildCaller(caller, record.tabId, record.realSessionId)) {
       return this.succeedChild(request);
     }
     const host = this.lookupHost();
@@ -772,6 +781,7 @@ export class SessionHandoffService
       record,
       paths,
       tabId,
+      handoffFile,
       sessionRole,
     ).catch(
       (error: unknown) => {
@@ -1051,6 +1061,8 @@ export class SessionHandoffService
     record: CallerRecord,
     paths: { readonly root: string; readonly cwd: string },
     tabId: string,
+    /** Realpath {@link checkHandoffFile} already verified for this handoff. */
+    handoffFile: string,
     /** Snapshot from {@link admittedRole}; absent leaves the host its lookup. */
     sessionRole?: ChatSessionRole,
   ): Promise<SessionHandoffResult> {
@@ -1070,6 +1082,11 @@ export class SessionHandoffService
       ...(record.currentModel ? { model: record.currentModel } : {}),
       startedAt: Date.now(),
     };
+    const successorPrompt = this.buildSuccessorPrompt(
+      request.prompt,
+      record.tabId,
+      handoffFile,
+    );
     let outcome: Awaited<
       ReturnType<IChildChatSessionHost['startHandoffSession']>
     >;
@@ -1078,7 +1095,7 @@ export class SessionHandoffService
         tabId,
         workspaceRoot: paths.root,
         cwd: paths.cwd,
-        prompt: request.prompt,
+        prompt: successorPrompt,
         sessionName: label,
         descriptor,
         ...(record.currentModel ? { model: record.currentModel } : {}),
@@ -1122,6 +1139,43 @@ export class SessionHandoffService
       adoptedLanes: [],
       adoptedChildSessions: [],
     };
+  }
+
+  /**
+   * The successor's first message: the continuation prompt the predecessor
+   * wrote, plus a host-authored `<system-reminder>` naming the predecessor
+   * and the handoff file. The successor model never had another way to learn
+   * `predecessorSessionId`: SKILL.md tells it to call
+   * `ptah_session_handoff_ack` with "the recorded predecessorSessionId", but
+   * nothing wrote that id into the prompt or HANDOFF.md before this. The
+   * reminder goes last, same as `withCommandCenterStatus`
+   * (`message-sender.service.ts`), so a leading `/` in the prompt still reads
+   * as a slash command.
+   *
+   * Any `<system-reminder>` text already in the prompt, or in the handoff
+   * file's realpath (a workspace file name is otherwise unconstrained and
+   * could contain it), is defused the same way (hyphen to underscore) before
+   * this real block is appended, so the chat UI's generic
+   * `<system-reminder>...</system-reminder>` stripping
+   * (`message-bubble.component.ts`, `history-event-factory.ts`) removes only
+   * this host-authored block and leaves any lookalike text visible instead
+   * of truncating the block early.
+   */
+  private buildSuccessorPrompt(
+    prompt: string,
+    predecessorSessionId: string,
+    handoffPath: string,
+  ): string {
+    const defuse = (text: string): string =>
+      text.replace(/<(\/?)system-reminder>/gi, '<$1system_reminder>');
+    return (
+      `${defuse(prompt)}\n\n<system-reminder>\n` +
+      'First call ptah_session_handoff_ack with the predecessorSessionId and ' +
+      'handoffPath given here.\n' +
+      `predecessorSessionId: ${defuse(predecessorSessionId)}\n` +
+      `handoffPath: ${defuse(handoffPath)}\n` +
+      '</system-reminder>'
+    );
   }
 
   /**

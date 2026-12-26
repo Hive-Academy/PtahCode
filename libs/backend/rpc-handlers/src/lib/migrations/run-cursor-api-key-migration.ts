@@ -3,6 +3,7 @@ import {
   PLATFORM_TOKENS,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
+import { UNSLOTH_PROVIDER_ENTRY } from '@ptah-extension/shared';
 import {
   TOKENS,
   type IAuthSecretsService,
@@ -43,6 +44,27 @@ export async function runCursorApiKeyMigration(
     );
   }
   await runKeylessApiKeyAuthMigration(container, logger);
+  await bindUnslothKey(container, logger);
+}
+
+/**
+ * An Unsloth key of an earlier version gets its address on the first read
+ * (`AuthSecretsService`). Read it at startup, before a change of the address
+ * or of the custom entries can come first. Never throws.
+ */
+async function bindUnslothKey(
+  container: DependencyContainer,
+  logger: Logger | undefined,
+): Promise<void> {
+  try {
+    await container
+      .resolve<IAuthSecretsService>(TOKENS.AUTH_SECRETS_SERVICE)
+      .hasProviderKey(UNSLOTH_PROVIDER_ENTRY.id);
+  } catch (error: unknown) {
+    logger?.warn('[UnslothKeyBinding] failed; retried on the next read', {
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+  }
 }
 
 /**

@@ -21,6 +21,8 @@ export type TrackedSession = Session & {
   settings: Pick<CodexExecutionProfile, 'model' | 'effort' | 'permissionLevel'>;
   /** Chat tab that opened the session; the Ptah MCP URL routes by it. */
   tabId?: string;
+  /** Releases the page-questions hold acquired for this session, if any. */
+  releasePageQuestions?: () => void;
 };
 
 interface SessionControlsDependencies {
@@ -28,7 +30,7 @@ interface SessionControlsDependencies {
   readonly opening: Map<string, { cancelled: boolean; abortController: AbortController }>;
   readonly ports: Pick<
     CodexChatAdapterPorts,
-    'sessions' | 'callbacks' | 'publish' | 'logger'
+    'sessions' | 'callbacks' | 'publish' | 'logger' | 'persistChildUserLevel' | 'notifyLevelChange'
   >;
   session(id: SessionId): TrackedSession;
   unsupported(operation: string): never;
@@ -110,27 +112,44 @@ export class CodexChatSessionControls {
   }
   close(session: Session): Promise<void> {
     if (session.closing) return session.closing;
-    if (this.deps.sessions.get(session.id) === session) {
-      this.deps.sessions.delete(session.id);
-      this.deps.ports.sessions?.closed(session.id);
-    }
+    const tracked = session as TrackedSession;
+    const releasePageQuestions = tracked.releasePageQuestions;
+    tracked.releasePageQuestions = undefined;
     session.busy = false;
     session.blocked = false;
-    session.closing = this.deps.safe('close', async () => {
-      try {
-        if (session.turnId) session.sink.endTurn(session.id, session.turnId);
-        session.abort.abort();
-        session.sink.dispose();
-        session.context.setUserInputAnswerHandler?.(undefined);
-        await session.context.close();
-      } finally {
+    // Set closing before hooks so re-entrant closes share one teardown.
+    session.closing = Promise.resolve().then(() =>
+      this.deps.safe('close', async () => {
         try {
-          await session.scope.dispose();
+          if (session.turnId) session.sink.endTurn(session.id, session.turnId);
+          session.abort.abort();
+          session.sink.dispose();
+          session.context.setUserInputAnswerHandler?.(undefined);
+          await session.context.close();
         } finally {
-          (session as TrackedSession).lease.release();
+          try {
+            await session.scope.dispose();
+          } finally {
+            tracked.lease.release();
+          }
         }
+      }),
+    );
+    if (this.deps.sessions.get(session.id) === session) {
+      this.deps.sessions.delete(session.id);
+      try {
+        this.deps.ports.sessions?.closed(session.id);
+      } catch (error) {
+        this.deps.failure(error, 'lifecycle cleanup');
       }
-    });
+    }
+    if (releasePageQuestions) {
+      try {
+        releasePageQuestions();
+      } catch (error) {
+        this.deps.failure(error, 'page question cleanup');
+      }
+    }
     return session.closing;
   }
   async interruptCurrentTurn(id: SessionId): Promise<boolean> {
@@ -225,7 +244,9 @@ export class CodexChatSessionControls {
   }
 
   async setSessionPermissionLevel(
-    ...[id, level]: Parameters<IAgentAdapter['setSessionPermissionLevel']>
+    ...[id, level, source = 'user']: Parameters<
+      IAgentAdapter['setSessionPermissionLevel']
+    >
   ): Promise<void> {
     if (
       level === 'default' ||
@@ -233,10 +254,11 @@ export class CodexChatSessionControls {
       level === 'bypassPermissions'
     )
       this.deps.unsupported('permissionAlias');
+    const permissionLevel = level;
     const session = this.deps.session(id);
     await this.deps.safe('permission', async () => {
       try {
-        await session.context.updateNextTurn({ permissionLevel: level });
+        await session.context.updateNextTurn({ permissionLevel });
       } catch (error) {
         if (error instanceof CodexContextStateError && error.state === 'closed')
           throw new CodexChatAdapterError('unavailable', 'permission', {
@@ -245,7 +267,18 @@ export class CodexChatSessionControls {
         throw error;
       }
     });
-    session.settings = { ...session.settings, permissionLevel: level };
+    session.settings = { ...session.settings, permissionLevel };
+    this.deps.ports.notifyLevelChange?.(session.id, permissionLevel, source);
+    if (source !== 'user') return;
+    try {
+      await this.deps.ports.persistChildUserLevel?.(session.id, permissionLevel);
+    } catch (error) {
+      // degradation-audit: reported - the live level applies; only its persistence failed.
+      this.deps.ports.logger.warn(
+        '[CodexChatAdapter] Could not persist the child permission level.',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
   }
   async setSessionModel(
     ...[id, requestedModel]: Parameters<IAgentAdapter['setSessionModel']>

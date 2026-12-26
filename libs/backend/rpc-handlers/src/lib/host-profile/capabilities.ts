@@ -19,6 +19,18 @@ export const RPC_CAPABILITIES = [
   // --- backend subsystems (SQLite / native / worker backed) ---------------
   /** Letta-style memory: recall, listing, corpora, embedder, symbol indexing. */
   'memory',
+  /**
+   * Prepared knowledge bases from the user's documents and repositories
+   * (`knowledge:*`, TASK_2026_2577_b7a3).
+   *
+   * Separate from `memory` even though the `knowledge` manifest entry requires
+   * both: knowledge keeps its own tables and its own vector namespace registry
+   * (decisions D15 and D16-REVISED), and a host may legitimately serve session
+   * memory without taking on local document preparation, which needs a writable
+   * database, a local embedder and a file-system walk. `memory` is still
+   * required because knowledge reuses that embedder and the vector stack.
+   */
+  'knowledge',
   /** Trajectory extraction + skill synthesis. */
   'skillSynthesis',
   /** SQLite-backed cron scheduler. */
@@ -103,6 +115,8 @@ export const RPC_CAPABILITIES = [
    * SSH transport and the pairing tokens.
    */
   'remoteMachines',
+  /** Desktop Pi provider settings. */
+  'piSettings',
   /** Desktop administration of the remote browser host. */
   'remoteAccess',
   /**
@@ -111,6 +125,21 @@ export const RPC_CAPABILITIES = [
    * Electron only; the runner and the launcher are bound by its composition.
    */
   'cliSetup',
+  /**
+   * Host can give agents a real Chrome profile and has the settings screen for
+   * it (`browserProfile:*`). Electron only.
+   */
+  'browserProfiles',
+  /**
+   * Host can install `gh`, sign in to GitHub, and create or copy a repository
+   * for the Project step (`github:*`). Electron only.
+   */
+  'githubSetup',
+  /**
+   * Host can keep app connections with their keys and show the apps as Spaces
+   * (`space:*`). Electron only.
+   */
+  'spaces',
 ] as const;
 
 export type Capability = (typeof RPC_CAPABILITIES)[number];

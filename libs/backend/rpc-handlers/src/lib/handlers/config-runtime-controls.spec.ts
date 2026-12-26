@@ -53,6 +53,9 @@ function fixture(native = true) {
       setSessionModel: jest.fn().mockResolvedValue(undefined),
       setSessionEffort: jest.fn().mockResolvedValue(undefined),
       setSessionPermissionLevel: jest.fn().mockResolvedValue(undefined),
+      recordUserPermissionLevel: jest.fn().mockResolvedValue(undefined),
+      readUserPermissionLevel: jest.fn().mockResolvedValue(undefined),
+      restoreUserPermissionLevel: jest.fn().mockResolvedValue(undefined),
       getActiveSessionIds: jest.fn().mockReturnValue([]),
     },
   );
@@ -238,6 +241,17 @@ describe('config runtime controls', () => {
       expect(h.runtime.setEffort).toHaveBeenCalledWith('session', 'high', { applyTo: 'workspace' });
       expect(h.runtime.setPermission).toHaveBeenCalledWith('session', 'plan', { applyTo: 'global', autopilot: { enabled: true, permissionLevel: 'plan' } });
     }
+  });
+
+  it('marks a toggle without a session id as live-only on the bound runtime', async () => {
+    const h = fixture();
+    jest.mocked(h.legacy.getActiveSessionIds).mockReturnValue(['recent' as SessionId]);
+    await h.call('config:autopilot-toggle', { enabled: true, permissionLevel: 'plan' });
+    expect(h.runtime.setPermission).toHaveBeenCalledWith('recent', 'plan', {
+      applyTo: 'global',
+      autopilot: { enabled: true, permissionLevel: 'plan' },
+      source: 'live-only',
+    });
   });
 
   it('saves without applying when the SDK session query is not initialized', async () => {

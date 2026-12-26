@@ -1,3 +1,4 @@
+import { isSpaceTool } from './space-tools';
 /**
  * Tool privilege for an MCP caller.
  *
@@ -47,6 +48,8 @@ export type McpToolClass =
  * Where a tool name comes from: Ptah's own definitions (`host`) or the
  * gateway (`gateway`, any name that is not a host tool name).
  */
+export const MCP_REQUEST_BYTE_LIMIT = 1024 * 1024;
+
 export type McpToolOrigin = 'host' | 'gateway';
 
 /**
@@ -68,6 +71,7 @@ const READ_TOOLS: ReadonlySet<string> = new Set([
   'ptah_get_symbol_index',
   'ptah_code_search_symbols',
   'ptah_memory_search',
+  'ptah_knowledge_search',
   'ptah_relevance_rank_files',
   'ptah_project_detect_monorepo',
   'ptah_lsp_references',
@@ -100,6 +104,8 @@ const READ_TOOLS: ReadonlySet<string> = new Set([
  */
 const FILE_MUTATION_TOOLS: ReadonlySet<string> = new Set([
   'ptah_json_validate',
+  // Writes `.ptah/project-state.json` in the caller session's own workspace.
+  'ptah_project_state_update',
 ]);
 
 /**
@@ -174,6 +180,21 @@ const CRON_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'ptah_cron_run_now',
 ]);
 
+/** Space tools require a credential bound to the chat routing identity. */
+export function isSpaceToolDenied(
+  name: string,
+  binding: McpCallerBinding | undefined,
+  callerSessionId: string | undefined,
+): boolean {
+  return (
+    isSpaceTool(name) &&
+    (binding?.kind !== 'session' ||
+      binding.capability !== 'privileged' ||
+      !callerSessionId ||
+      binding.sessionId !== callerSessionId)
+  );
+}
+
 export const MCP_CRON_WRITE_DENIED_MESSAGE =
   'Scheduled jobs can only be created or changed from an interactive Ptah ' +
   'chat session, where the user approves each change. This caller cannot ' +
@@ -240,4 +261,46 @@ export function isToolPermitted(
   if (cls === 'gateway') return false;
   if (cls === 'read') return true;
   return capability === 'lane-report' && LANE_REPORT_TOOLS.has(name);
+}
+
+const PI_CHILD_SESSION_WRITES: ReadonlySet<string> = new Set([
+  'ptah_session_start',
+  'ptah_session_send',
+  'ptah_session_stop',
+  'ptah_session_close',
+]);
+
+// Browser methods can start a session, and screenshots can also write files.
+// Keep the whole family behind the effect gate, including future methods.
+export function piChatTool(name: string) {
+  return name === 'execute_code' || name.startsWith('ptah_browser_');
+}
+
+/** Explicit Pi classification. Unknown host names have no native executor. */
+export function nativeToolKind(name: string) {
+  if (name === 'execute_code') return 'shell';
+  if (name.startsWith('ptah_browser_')) return 'ordinary';
+  if (PI_CHILD_SESSION_WRITES.has(name)) return 'session';
+  if (name.startsWith('ptah_session_') && !READ_TOOLS.has(name))
+    return undefined;
+  if (READ_TOOLS.has(name) || name === 'ptah_skill_read') return 'read';
+  if (name === 'ptah_agent_spawn' || name === 'ptah_agent_message')
+    return 'lane';
+  if (FILE_MUTATION_TOOLS.has(name)) return 'file';
+  if (
+    NETWORK_TOOLS.has(name) ||
+    (TASK_GIT_TOOLS.has(name) && name !== 'ptah_task_close_out') ||
+    (HARNESS_TOOLS.has(name) && name !== 'ptah_harness_install_mcp_server') ||
+    [
+      'ptah_agent_stop',
+      'ptah_route_decide',
+      'ptah_agent_message_control',
+      'ptah_outcome_report',
+      'ptah_run_check',
+      'ptah_run_check_wait',
+      'ptah_lane_usage',
+    ].includes(name)
+  )
+    return 'ordinary';
+  return undefined;
 }

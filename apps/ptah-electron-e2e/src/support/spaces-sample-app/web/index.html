@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Sample dashboard</title>
+    <link rel="stylesheet" href="{{ASSETS}}/app.css" />
+  </head>
+  <body>
+    <p id="status" role="status">Loading</p>
+    <p id="reconnect" role="alert" hidden>
+      The server refused the key. Connect again.
+    </p>
+
+    <section data-page="/overview" hidden>
+      <h1>Overview</h1>
+      <p>
+        <span id="waiting">?</span> of <span id="total">?</span> records wait.
+      </p>
+    </section>
+
+    <section data-page="/records" hidden>
+      <h1>Records</h1>
+      <ul id="records"></ul>
+    </section>
+
+    <script type="module" src="{{ASSETS}}/app.js"></script>
+  </body>
+</html>

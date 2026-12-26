@@ -1,26 +1,38 @@
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import {
-  type CommandCenterVoicePresence,
-  CommandCenterVoiceSessionService,
+  TabManagerService,
+  type VoicePresenceState,
+  VoiceOwnerService,
 } from '@ptah-extension/chat-state';
-import { AppStateManager, SurfaceRouterService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  NOTIFICATION_FOCUS_ROUTER,
+  SurfaceRouterService,
+} from '@ptah-extension/core';
 import { CommandCenterVoiceIndicatorComponent } from './command-center-voice-indicator.component';
 
 describe('CommandCenterVoiceIndicatorComponent', () => {
   let fixture: ComponentFixture<CommandCenterVoiceIndicatorComponent>;
   let host: HTMLElement;
-  let sessions: CommandCenterVoiceSessionService;
+  let sessions: VoiceOwnerService;
   const currentSurface = signal('chat');
   const setCurrentView = jest.fn();
-  const listening: CommandCenterVoicePresence = {
+  const setStatusMessage = jest.fn();
+  const focus = jest.fn();
+  const visibleTabIds = signal<ReadonlySet<string>>(new Set());
+  const controls = {
+    toggleMute: jest.fn(),
+    release: jest.fn(async () => undefined),
+  };
+  const listening: VoicePresenceState = {
     state: 'listening',
     micOpen: true,
     muted: false,
   };
 
-  function render(voice: CommandCenterVoicePresence | null) {
-    sessions.publishPresence(voice);
+  function render(voice: VoicePresenceState | null) {
+    sessions.publishPresence(sessions.owner()?.token ?? '', voice);
     fixture.detectChanges();
   }
 
@@ -33,14 +45,35 @@ describe('CommandCenterVoiceIndicatorComponent', () => {
   beforeEach(() => {
     currentSurface.set('chat');
     setCurrentView.mockReset();
+    setStatusMessage.mockReset();
+    focus.mockReset();
+    focus.mockResolvedValue({ success: true, outcome: 'focused' });
+    visibleTabIds.set(new Set());
     TestBed.configureTestingModule({
       imports: [CommandCenterVoiceIndicatorComponent],
       providers: [
-        { provide: AppStateManager, useValue: { setCurrentView } },
+        {
+          provide: AppStateManager,
+          useValue: { setCurrentView, setStatusMessage },
+        },
+        { provide: NOTIFICATION_FOCUS_ROUTER, useValue: { focus } },
+        {
+          provide: TabManagerService,
+          useValue: {
+            visibleTabIds,
+            findTabByIdAcrossWorkspaces: (id: string) => ({
+              tab: { id, title: 'Fix the build', claudeSessionId: 'session-a' },
+              workspacePath: '/work',
+            }),
+          },
+        },
         { provide: SurfaceRouterService, useValue: { currentSurface } },
       ],
     });
-    sessions = TestBed.inject(CommandCenterVoiceSessionService);
+    sessions = TestBed.inject(VoiceOwnerService);
+    controls.toggleMute.mockReset();
+    controls.release.mockClear();
+    void sessions.claim('command-center', 'root', controls);
     fixture = TestBed.createComponent(CommandCenterVoiceIndicatorComponent);
     host = fixture.nativeElement;
   });
@@ -91,8 +124,6 @@ describe('CommandCenterVoiceIndicatorComponent', () => {
   });
 
   it('delegates mute and stop separately and reflects published mute state', () => {
-    const controls = { toggleMute: jest.fn(), stop: jest.fn() };
-    const unregister = sessions.registerControls(controls);
     render(listening);
     const mute = button('button[aria-pressed]');
     expect(mute.getAttribute('aria-label')).toBe("Mute Ptah's voice");
@@ -102,16 +133,71 @@ describe('CommandCenterVoiceIndicatorComponent', () => {
     expect(mute.getAttribute('aria-pressed')).toBe('false');
     mute.click();
     expect(controls.toggleMute).toHaveBeenCalledTimes(1);
-    expect(controls.stop).not.toHaveBeenCalled();
+    expect(controls.release).not.toHaveBeenCalled();
     render({ ...listening, muted: true });
     expect(mute.getAttribute('aria-pressed')).toBe('true');
     expect(mute.title).toBe("Unmute Ptah's voice");
-    const stop = button('button[aria-label="Stop voice and release microphone"]');
+    const stop = button(
+      'button[aria-label="Stop voice and release microphone"]',
+    );
     expect(stop.title).toBe('Stop voice and release microphone');
     expect(stop.querySelector('lucide-angular')).not.toBeNull();
     expect(stop.textContent?.trim()).toBe('');
     stop.click();
-    expect(controls.stop).toHaveBeenCalledTimes(1);
-    unregister();
+    expect(controls.release).toHaveBeenCalledTimes(1);
+    expect(controls.release).toHaveBeenCalledWith('user');
+  });
+
+  describe('while a chat session owns the voice', () => {
+    beforeEach(async () => {
+      await sessions.claim('chat', 'tab-a', controls);
+      controls.release.mockClear();
+    });
+
+    it('names the session and opens its tab', () => {
+      render(listening);
+      const opener = button('button[aria-label$="open Fix the build"]');
+      expect(opener.title).toBe('Listening · Open Fix the build');
+      expect(opener.textContent).toContain('Fix the build');
+      opener.click();
+      expect(focus).toHaveBeenCalledWith({
+        workspacePath: '/work',
+        tabId: 'tab-a',
+        sessionId: 'session-a',
+      });
+      expect(setCurrentView).not.toHaveBeenCalled();
+    });
+
+    it('reports a session that cannot open', async () => {
+      focus.mockResolvedValueOnce({ success: false, outcome: 'missing' });
+      render(listening);
+      button('button[aria-label$="open Fix the build"]').click();
+      await fixture.whenStable();
+      expect(setStatusMessage).toHaveBeenCalledWith(
+        'Could not open the voice session',
+      );
+    });
+
+    it('hides only while the owning session is in view', () => {
+      visibleTabIds.set(new Set(['tab-a']));
+      render(listening);
+      expect(host.childElementCount).toBe(0);
+      visibleTabIds.set(new Set(['tab-b']));
+      fixture.detectChanges();
+      expect(host.childElementCount).toBe(1);
+      visibleTabIds.set(new Set(['tab-a']));
+      currentSurface.set('command-center');
+      fixture.detectChanges();
+      expect(host.childElementCount).toBe(1);
+      expect(controls.release).not.toHaveBeenCalled();
+    });
+
+    it('mutes and stops the chat owner', () => {
+      render(listening);
+      button('button[aria-pressed]').click();
+      expect(controls.toggleMute).toHaveBeenCalledTimes(1);
+      button('button[aria-label="Stop voice and release microphone"]').click();
+      expect(controls.release).toHaveBeenCalledWith('user');
+    });
   });
 });

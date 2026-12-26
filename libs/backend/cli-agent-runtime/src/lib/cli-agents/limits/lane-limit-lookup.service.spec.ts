@@ -285,6 +285,15 @@ describe('LaneLimitLookupService', () => {
       }
     });
 
+    it('forwards background to the snapshot read', async () => {
+      const h = createHarness(async (target) => snapshot(target.ownerRef));
+      await h.service.lookup([{ cli: 'codex' }], { background: true });
+      expect(h.snapshots.getOwnerSnapshot).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ background: true }),
+      );
+    });
+
     it('forwards an explicit refresh:false and omits the key when not set', async () => {
       const h = createHarness(async (target) => snapshot(target.ownerRef));
 

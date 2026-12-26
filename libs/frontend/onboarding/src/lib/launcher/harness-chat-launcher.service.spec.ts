@@ -56,7 +56,10 @@ describe('HarnessChatLauncherService', () => {
     setWorkflow: jest.Mock<void, [string, string]>;
     setFirstMessagePreamble: jest.Mock<void, [string, string]>;
     closeTab: jest.Mock<Promise<void>, [string, boolean?]>;
-    findTabByIdAcrossWorkspaces: jest.Mock<{ tab: { id: string } } | null, [string]>;
+    findTabByIdAcrossWorkspaces: jest.Mock<
+      { tab: { id: string } } | null,
+      [string]
+    >;
   };
   let config: ReturnType<typeof signal<{ workspaceRoot: string }>>;
   let appState: {
@@ -149,7 +152,10 @@ describe('HarnessChatLauncherService', () => {
         { provide: AppStateManager, useValue: appState },
         { provide: ChatStore, useValue: chatStore },
         { provide: ActionBannerService, useValue: { showError } },
-        { provide: ComposerRestoreService, useValue: { restore, restoreAttachments } },
+        {
+          provide: ComposerRestoreService,
+          useValue: { restore, restoreAttachments },
+        },
         { provide: VSCodeService, useValue: { config } },
         { provide: LoggingService, useValue: { error: loggerError } },
       ],
@@ -202,12 +208,14 @@ describe('HarnessChatLauncherService', () => {
       expect(result).toEqual({ tabId: 'tab-42' });
       expect(rpcCall).toHaveBeenCalledWith('harness:start-new-project', {
         intake: VALID_INTAKE,
+        workspaceRoot: '/ws',
       });
       expect(chatStore.sendOrQueueMessage).toHaveBeenCalledWith(
         formatIntakeSummary(VALID_INTAKE),
         {
           files: ['/ws/spec.md'],
           images: [{ data: 'YWJj', mediaType: 'image/png' }],
+          authoredText: VALID_INTAKE.what.trim(),
           tabId: 'tab-42',
           workspacePath: '/ws',
         },
@@ -221,6 +229,82 @@ describe('HarnessChatLauncherService', () => {
         'sendOrQueueMessage',
         'removeSent',
       ]);
+    });
+
+    it.each([
+      { stateSeeded: true, blueprintSeeded: true },
+      { stateSeeded: true, blueprintSeeded: false },
+      { stateSeeded: false, blueprintSeeded: false },
+    ])('sends the blueprint intake and summarizes the actual seed ($stateSeeded, $blueprintSeeded)', async (flags) => {
+      const intake: NewProjectIntake = {
+        what: 'Pebble Club: Paid community or membership platform',
+        blueprint: {
+          id: 'paid-community',
+          version: '1.0.0',
+          status: 'draft',
+          estimateNote: 'Estimates, not quotes.',
+        },
+        blueprintInput: {
+          name: 'Pebble Club',
+          groups: ['Members'],
+          featureChoices: { courses: false, events: true },
+          gapAnswers: { countries: ['Germany', 'Italy'], pricing: 'monthly' },
+          deadlineWeeks: 12,
+        },
+      };
+      rpcCall.mockResolvedValueOnce(
+        rpcSuccess({
+          success: true,
+          seedPrompt: 'SEED',
+          ...flags,
+          intake,
+          plugins: {
+            enabledBundled: [],
+            missingExternal: [],
+            availableSkillIds: [],
+          },
+        }),
+      );
+
+      await service.launchNewProject(intake, makeSnapshot());
+
+      expect(rpcCall).toHaveBeenCalledWith('harness:start-new-project', {
+        intake,
+        workspaceRoot: '/ws',
+      });
+      const [summary] = chatStore.sendOrQueueMessage.mock.calls[0];
+      const answers = [
+        'Project name: Pebble Club',
+        'Groups: Members',
+        'courses: off',
+        'events: on',
+        'countries: Germany, Italy',
+        'pricing: monthly',
+      ];
+      const textFallback = 'The project page holds only your text. Your blueprint answers are listed below so Ptah can add them.';
+      const writeFailure = 'The project page could not be saved. Ptah will write it from your answers below.';
+      if (flags.blueprintSeeded) {
+        expect(summary).not.toContain(textFallback);
+        expect(summary).not.toContain(writeFailure);
+        expect(summary).toContain('Started from the blueprint paid-community, version 1.0.0 (draft)');
+        for (const answer of answers) expect(summary).not.toContain(answer);
+      } else {
+        expect(summary).not.toMatch(/from (the |a )?blueprint/i);
+        expect(summary).toContain(flags.stateSeeded ? textFallback : writeFailure);
+        expect(summary).not.toContain(flags.stateSeeded ? writeFailure : textFallback);
+        for (const answer of answers) expect(summary).toContain(answer);
+      }
+      expect(summary).toContain('Deadline: 12 weeks');
+    });
+
+    it('refuses blueprint input without the blueprint reference', async () => {
+      await expect(
+        service.launchNewProject(
+          { what: 'Club', blueprintInput: { name: 'Club' } },
+          makeSnapshot(),
+        ),
+      ).rejects.toThrow('Complete the project brief before starting.');
+      expect(rpcCall).not.toHaveBeenCalled();
     });
 
     it('throws, creates no tab, and preserves attachments when preparation fails', async () => {
@@ -274,14 +358,27 @@ describe('HarnessChatLauncherService', () => {
     });
 
     it('shows a visible error and restores the draft when the tab is cancelled but still open (#1547)', async () => {
-      rpcCall.mockResolvedValueOnce(rpcSuccess({ success: true, seedPrompt: 'seed',
-        intake: VALID_INTAKE, plugins: { enabledBundled: [], missingExternal: [], availableSkillIds: [] } }));
-      chatStore.sendOrQueueMessage.mockResolvedValueOnce({ success: false, cancelled: true });
+      rpcCall.mockResolvedValueOnce(
+        rpcSuccess({
+          success: true,
+          seedPrompt: 'seed',
+          intake: VALID_INTAKE,
+          plugins: {
+            enabledBundled: [],
+            missingExternal: [],
+            availableSkillIds: [],
+          },
+        }),
+      );
+      chatStore.sendOrQueueMessage.mockResolvedValueOnce({
+        success: false,
+        cancelled: true,
+      });
       const snapshot = makeSnapshot();
 
-      await expect(service.launchNewProject(VALID_INTAKE, snapshot)).rejects.toThrow(
-        'Could not start the New Project chat. Try again.',
-      );
+      await expect(
+        service.launchNewProject(VALID_INTAKE, snapshot),
+      ).rejects.toThrow('Could not start the New Project chat. Try again.');
 
       expect(showError).toHaveBeenCalledWith(
         'Could not start the New Project chat. Try again.',
@@ -295,13 +392,28 @@ describe('HarnessChatLauncherService', () => {
     });
 
     it('shows a visible error when the tab closed before the first turn started (#1547)', async () => {
-      rpcCall.mockResolvedValueOnce(rpcSuccess({ success: true, seedPrompt: 'seed',
-        intake: VALID_INTAKE, plugins: { enabledBundled: [], missingExternal: [], availableSkillIds: [] } }));
-      chatStore.sendOrQueueMessage.mockResolvedValueOnce({ success: false, cancelled: true });
+      rpcCall.mockResolvedValueOnce(
+        rpcSuccess({
+          success: true,
+          seedPrompt: 'seed',
+          intake: VALID_INTAKE,
+          plugins: {
+            enabledBundled: [],
+            missingExternal: [],
+            availableSkillIds: [],
+          },
+        }),
+      );
+      chatStore.sendOrQueueMessage.mockResolvedValueOnce({
+        success: false,
+        cancelled: true,
+      });
       tabs.findTabByIdAcrossWorkspaces.mockReturnValueOnce(null);
       const snapshot = makeSnapshot();
 
-      await expect(service.launchNewProject(VALID_INTAKE, snapshot)).rejects.toThrow(
+      await expect(
+        service.launchNewProject(VALID_INTAKE, snapshot),
+      ).rejects.toThrow(
         'The New Project chat closed before it started. Try again.',
       );
 
@@ -331,12 +443,19 @@ describe('HarnessChatLauncherService', () => {
       );
       const snapshot = makeSnapshot();
       const file = {
-        path: '/ws/spec.md', name: 'spec.md', size: 10, type: 'text' as const,
-        isLarge: false, tokenEstimate: 3,
+        path: '/ws/spec.md',
+        name: 'spec.md',
+        size: 10,
+        type: 'text' as const,
+        isLarge: false,
+        tokenEstimate: 3,
       };
       const image = {
-        id: 'pasted-1', data: 'YWJj', mediaType: 'image/png',
-        dataUrl: 'data:image/png;base64,YWJj', name: 'pasted-image.png',
+        id: 'pasted-1',
+        data: 'YWJj',
+        mediaType: 'image/png',
+        dataUrl: 'data:image/png;base64,YWJj',
+        name: 'pasted-image.png',
       };
       snapshot.attachments.files.push(file);
       snapshot.attachments.images.push(image);
@@ -349,7 +468,11 @@ describe('HarnessChatLauncherService', () => {
       expect(restore).toHaveBeenCalledWith('tab-42', [
         formatIntakeSummary(VALID_INTAKE),
       ]);
-      expect(restoreAttachments).toHaveBeenCalledWith('tab-42', [file], [image]);
+      expect(restoreAttachments).toHaveBeenCalledWith(
+        'tab-42',
+        [file],
+        [image],
+      );
       expect(snapshot.removeSent).not.toHaveBeenCalled();
     });
 
@@ -406,7 +529,11 @@ describe('HarnessChatLauncherService', () => {
           success: true,
           seedPrompt: 'SYSTEM_SEED_PROMPT',
           intake: VALID_INTAKE,
-          plugins: { enabledBundled: [], missingExternal: [], availableSkillIds: [] },
+          plugins: {
+            enabledBundled: [],
+            missingExternal: [],
+            availableSkillIds: [],
+          },
         });
       });
       const snapshot = makeSnapshot();
@@ -432,14 +559,20 @@ describe('HarnessChatLauncherService', () => {
           success: true,
           seedPrompt: 'SYSTEM_SEED_PROMPT',
           intake: VALID_INTAKE,
-          plugins: { enabledBundled: [], missingExternal: [], availableSkillIds: [] },
+          plugins: {
+            enabledBundled: [],
+            missingExternal: [],
+            availableSkillIds: [],
+          },
         });
       });
       const snapshot = makeSnapshot();
 
       await expect(
         service.launchNewProject(VALID_INTAKE, snapshot),
-      ).rejects.toThrow('The workspace changed while the chat was being prepared.');
+      ).rejects.toThrow(
+        'The workspace changed while the chat was being prepared.',
+      );
 
       expect(tabs.createTab).not.toHaveBeenCalled();
       expect(appState.requestCanvasTab).not.toHaveBeenCalled();
@@ -459,7 +592,9 @@ describe('HarnessChatLauncherService', () => {
 
       await expect(
         service.launchTeamBuilder('Build a QA team', snapshot),
-      ).rejects.toThrow('Could not show the new chat on the canvas. Try again.');
+      ).rejects.toThrow(
+        'Could not show the new chat on the canvas. Try again.',
+      );
 
       expect(callOrder).toEqual([
         'createTab:AI Team Builder',
@@ -503,6 +638,7 @@ describe('HarnessChatLauncherService', () => {
         {
           files: ['/ws/team.md'],
           images: undefined,
+          authoredText: 'Build a security review squad',
           tabId: 'tab-42',
           workspacePath: '/ws',
         },

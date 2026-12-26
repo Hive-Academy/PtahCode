@@ -2,6 +2,7 @@ import { BrowserWindow } from 'electron';
 import * as path from 'path';
 import type { ChildWindowOptions } from './child-window-registry';
 import { installNavigationGuard } from './window-guards';
+import { applySpaceWebRtcPolicy } from '../spaces/space-session-hooks';
 
 export function createChildWindow(options: ChildWindowOptions): BrowserWindow {
   const { appDir, placement } = options;
@@ -25,5 +26,6 @@ export function createChildWindow(options: ChildWindowOptions): BrowserWindow {
     },
   });
   installNavigationGuard(window);
+  applySpaceWebRtcPolicy(window.webContents);
   return window;
 }

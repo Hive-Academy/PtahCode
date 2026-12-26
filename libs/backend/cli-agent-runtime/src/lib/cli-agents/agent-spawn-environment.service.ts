@@ -28,6 +28,7 @@ import type { CliLaneBudgets } from './cli-adapters/cli-adapter.interface';
 import type { CliAdapter } from './cli-adapters/cli-adapter.interface';
 import type {
   CliAdapterManifest,
+  PtahCliConfig,
   SpawnAgentRequest,
 } from '@ptah-extension/shared';
 import {
@@ -36,7 +37,17 @@ import {
   type AgentBudgetSettings,
 } from '@ptah-extension/shared';
 import { translateLaneSpawnPolicy } from './lane-spawn-policy';
-import { resolveCliLanePolicy } from './cli-lane-policy-resolver';
+import { piCalls } from './pi-call-context';
+import type { SpawnAdmission } from './agent-spawn-admission';
+import { realpathSync, statSync } from 'node:fs';
+import {
+  piInstruction,
+  resolveCliLanePolicy,
+  type PiInstruction,
+  type PiLaneOptions,
+  type PiLaneCall,
+} from './cli-lane-policy-resolver';
+import { isDeepStrictEqual } from 'node:util';
 import {
   CODEX_DEFAULT_LANE_BUDGETS,
   resolveCodexLaneBudgets,
@@ -65,8 +76,274 @@ export const MIN_CONCURRENT_AGENTS = 1;
 export const MAX_CONCURRENT_AGENTS = 100;
 export const DEFAULT_CONCURRENT_AGENTS = 5;
 
+export class PiLaneFolderError extends Error {
+  constructor() {
+    super('Pi lane folder does not exist or is unavailable');
+    this.name = 'PiLaneFolderError';
+  }
+}
+
 @injectable()
 export class AgentSpawnEnvironment {
+  private static readonly usedInstructions = new WeakSet<PiLaneCall>();
+
+  /** Main-process dispatch only. A missing card permits owned reads only. */
+  static withPiCall<T>(context: PiLaneCall, dispatch: () => T): T {
+    context.check();
+    if (!context.ownerId) throw new Error('Pi caller identity missing');
+    const { card, check, lease } = context;
+    let returned = false;
+    const call = Object.freeze({
+      ...context,
+      card:
+        card &&
+        Object.freeze({
+          ...card,
+          ...(card.configuredAgent && {
+            configuredAgent: Object.freeze({ ...card.configuredAgent }),
+          }),
+          ...(card.options && { options: this.piOptions(card.options) }),
+        }),
+      check: () => (returned && lease ? lease() : check()),
+    });
+    // Work already admitted by a successful dispatch may outlive its turn.
+    const finish = () => {
+      returned = true;
+    };
+    const result = piCalls.run(call, dispatch);
+    if (result instanceof Promise) void result.then(finish, () => undefined);
+    else finish();
+    return result;
+  }
+
+  private static readonly queuedCalls = new WeakMap<
+    SpawnAdmission,
+    PiLaneCall
+  >();
+
+  static captureSpawnAdmission(ticket: SpawnAdmission): void {
+    const call = this.piCall;
+    if (call) this.queuedCalls.set(ticket, call);
+  }
+
+  static withSpawnAdmission<T>(ticket: SpawnAdmission, run: () => T): T {
+    const call = this.queuedCalls.get(ticket);
+    if (!call) return run();
+    if (this.piCall && this.piCall !== call)
+      throw new Error('Pi admission owner changed');
+    call.check();
+    return piCalls.run(call, run);
+  }
+
+  static checkPiConfiguredOptions(
+    options: Pick<PiLaneOptions, 'effort' | 'files'>,
+  ): void {
+    if (options.effort !== undefined) {
+      throw new Error(
+        'Configured agents (ptahCliId) do not accept "effort"; effort comes from the saved agent.',
+      );
+    }
+    if (options.files !== undefined) {
+      throw new Error(
+        'Configured agents (ptahCliId) do not accept "files"; put file paths in the task text.',
+      );
+    }
+  }
+
+  static piConfiguredAgent(
+    configs: readonly PtahCliConfig[],
+    id: string,
+    options?: Pick<PiLaneOptions, 'model' | 'modelTier' | 'effort' | 'files'>,
+    models?: Pick<
+      import('@ptah-extension/auth-providers').ProviderModelsService,
+      'getModelTiers' | 'resolveEffectiveTiers'
+    >,
+  ): NonNullable<PiInstruction['configuredAgent']> {
+    if (options) this.checkPiConfiguredOptions(options);
+    const matches = configs.filter((config) => config.id === id);
+    const config = matches[0];
+    if (
+      matches.length !== 1 ||
+      !config?.enabled ||
+      !config.name ||
+      !config.providerId ||
+      !Number.isFinite(config.updatedAt)
+    )
+      throw new Error('Configured Pi lane is unavailable');
+    const modelTier = options?.modelTier ?? 'sonnet';
+    const mapped =
+      config.tierMappings?.[modelTier] ||
+      models?.getModelTiers(config.providerId, 'cliAgent')[modelTier];
+    const model =
+      options?.model?.trim() ||
+      config.selectedModel?.trim() ||
+      mapped ||
+      models?.resolveEffectiveTiers(config.providerId, {})[modelTier] ||
+      'agent default';
+    return {
+      model,
+      modelTier,
+      name: config.name,
+      providerId: config.providerId,
+      credentialSource: config.credentialSource ?? 'instance',
+      updatedAt: config.updatedAt,
+    };
+  }
+
+  static checkPiRegistryTarget(
+    cli?: string,
+    ptahCliId?: string,
+    freshSpawn = false,
+  ): void {
+    if (freshSpawn && ptahCliId?.trim() && (!cli || cli === 'ptah-cli')) return;
+    if (cli === 'ptah-cli' || ptahCliId !== undefined) {
+      throw new Error(
+        'Configured agents require a fresh spawn with one ptahCliId. Use a cli lane from ptah_agent_list for other operations.',
+      );
+    }
+  }
+
+  static outsidePiCall<T>(operation: () => T): T {
+    return this.piCall ? piCalls.exit(operation) : operation();
+  }
+
+  static get piCall() {
+    return piCalls.getStore();
+  }
+
+  static consumePiInstruction(call: PiLaneCall) {
+    call.check();
+    if (this.usedInstructions.has(call))
+      throw new Error('Pi instruction already used');
+    this.usedInstructions.add(call);
+  }
+
+  static piFolder(path: string): string {
+    try {
+      const folder = realpathSync(path);
+      if (statSync(folder).isDirectory()) return folder;
+    } catch {
+      // Filesystem errors include private paths.
+      throw new PiLaneFolderError();
+    }
+    throw new PiLaneFolderError();
+  }
+
+  static piOptions(input: PiLaneOptions): PiLaneOptions {
+    const {
+      model,
+      modelTier,
+      effort,
+      role,
+      files,
+      deliverables,
+      taskFolder,
+      timeout,
+    } = input;
+    return Object.freeze({
+      ...(model !== undefined && { model }),
+      ...(modelTier !== undefined && { modelTier }),
+      ...(effort !== undefined && { effort }),
+      ...(role !== undefined && { role }),
+      ...(files !== undefined && { files: Object.freeze([...files]) }),
+      ...(deliverables !== undefined && {
+        deliverables: Object.freeze([...deliverables]),
+      }),
+      ...(taskFolder !== undefined && { taskFolder }),
+      ...(timeout !== undefined && { timeout }),
+    });
+  }
+
+  static checkPiOptions(card: PiInstruction, actual: PiLaneOptions) {
+    if (!isDeepStrictEqual(card.options ?? {}, this.piOptions(actual)))
+      throw new Error('Pi lane options changed after approval');
+  }
+
+  static rejectPiHostChoices(request: object, enriched = false) {
+    const keys = [
+      'configuredAgent',
+      'accountSelection',
+      'nativeConnectionId',
+      'force',
+      'attachMcp',
+      'phase',
+      'skills',
+      'route',
+      'routeFacts',
+      'routingContext',
+      'pinReason',
+      'routingSource',
+      'resumePolicy',
+      'resumedFromAgentId',
+      'turnImages',
+      'usageWorkspaceRoot',
+      'systemPrompt',
+      'options',
+      ...(!enriched
+        ? [
+            'roleDefinition',
+            'projectGuidance',
+            'pluginPaths',
+            'externalOwner',
+            'parentLevel',
+          ]
+        : []),
+    ];
+    for (const key of keys) {
+      if (Reflect.get(request, key) !== undefined)
+        throw new Error('Pi cannot set ' + key + ' on a lane');
+    }
+  }
+
+  static checkPiTarget(
+    call: PiLaneCall,
+    actual: {
+      action: PiInstruction['action'];
+      owner?: string;
+      target?: string;
+      targetId?: string;
+      folder?: string;
+      instruction: string;
+      permission?: string;
+      network?: string;
+    },
+  ) {
+    const card = piInstruction(call, actual.action);
+    if (
+      actual.owner !== call.ownerId ||
+      actual.target !== card.target ||
+      actual.targetId !== card.targetId ||
+      !actual.folder ||
+      this.piFolder(actual.folder) !== card.folder ||
+      actual.instruction !== card.instruction ||
+      actual.permission !== card.effectiveMode ||
+      actual.network !== (card.network ? 'allow' : 'deny')
+    ) {
+      throw new Error('Live target differs from Pi instruction approval');
+    }
+  }
+
+  static rejectPiAuthorityFields(request: object, force?: boolean) {
+    if (!this.piCall) return;
+    this.rejectPiHostChoices(request);
+    if (force !== undefined) throw new Error('Pi cannot set force on a lane');
+    if (
+      [
+        'lease',
+        'check',
+        'piCall',
+        'piLaneCall',
+        'piDelegation',
+        'card',
+        'approvedPolicy',
+        'approvedInstruction',
+        'chatMode',
+      ].some((key) => Object.hasOwn(request, key))
+    ) {
+      throw new Error('Pi approval fields belong to the host');
+    }
+  }
+
   /** Invalid lane-budget and agent-budget setting values already warned about. */
   private readonly warnedSettings = new Set<string>();
 
@@ -181,6 +458,13 @@ export class AgentSpawnEnvironment {
       'permission' | 'network' | 'parentLevel' | 'resumePolicy'
     >,
   ) {
+    if (AgentSpawnEnvironment.piCall) {
+      return AgentSpawnEnvironment.resolveLanePolicy(
+        adapter,
+        request,
+        this.logger,
+      );
+    }
     const saved = this.workspace.getConfiguration<unknown>(
       'ptah',
       'agentOrchestration.cliLaneDefaults',
@@ -218,6 +502,7 @@ export class AgentSpawnEnvironment {
     const resolved = resolveCliLanePolicy({
       cli: adapter.name,
       manifest: adapter.capabilities(),
+      piCall: AgentSpawnEnvironment.piCall,
       request,
       saved,
       legacyCodexMode,
@@ -242,21 +527,30 @@ export class AgentSpawnEnvironment {
     // A whitespace-only value means "unset", never a model id to send.
     const request =
       requestModel?.trim() || (cli === 'claude' ? modelTier : undefined);
-    const routedModel = routeFacts?.spawnRoutingPolicy === 'off'
-      ? undefined
-      : routeFacts?.model;
+    const routedModel =
+      routeFacts?.spawnRoutingPolicy === 'off' ? undefined : routeFacts?.model;
     const offered = resolveLaneModel(cli, request, undefined, routedModel);
-    const resolved = offered.model === undefined
-      ? resolveLaneModel(cli, undefined, AgentSpawnEnvironment.configuredModel(this.workspace, cli))
-      : offered;
+    const resolved =
+      offered.model === undefined
+        ? resolveLaneModel(
+            cli,
+            undefined,
+            AgentSpawnEnvironment.configuredModel(this.workspace, cli),
+          )
+        : offered;
     const excluded = routeFacts?.belowFloorModel;
-    if (excluded && resolved.model === excluded && this.floorExclusionEnabled()) {
+    if (
+      excluded &&
+      resolved.model === excluded &&
+      this.floorExclusionEnabled()
+    ) {
       throw new LaneSpawnPolicyError({
         code: 'MODEL_BELOW_EFFORT_FLOOR',
         field: 'model',
         cli,
         requested: {},
-        reason: `${cli} model ${excluded} is below the effort floor for ${routeFacts.phaseId}. ` +
+        reason:
+          `${cli} model ${excluded} is below the effort floor for ${routeFacts.phaseId}. ` +
           'Reroute with a supported model or explicitly pin a model with pinReason.',
       });
     }
@@ -266,9 +560,12 @@ export class AgentSpawnEnvironment {
   // Message resumes can carry a policy snapshot from before a settings change.
   private floorExclusionEnabled(): boolean {
     try {
-      return this.workspace.getConfiguration<unknown>(
-        'ptah', 'agentOrchestration.spawnRoutingPolicy',
-      ) !== 'off';
+      return (
+        this.workspace.getConfiguration<unknown>(
+          'ptah',
+          'agentOrchestration.spawnRoutingPolicy',
+        ) !== 'off'
+      );
     } catch {
       // degradation-audit: optional-capability - an unreadable policy fails safe to enforcement
       this.logger.debug('Spawn routing policy read failed. Using enforce.');
@@ -283,7 +580,11 @@ export class AgentSpawnEnvironment {
   ): string | undefined {
     const key = AgentSpawnEnvironment.MODEL_CONFIG_KEYS[cli];
     if (!key) return undefined;
-    const value = workspace.getConfiguration<string>('ptah', `agentOrchestration.${key}`, '');
+    const value = workspace.getConfiguration<string>(
+      'ptah',
+      `agentOrchestration.${key}`,
+      '',
+    );
     return typeof value === 'string' ? value.trim() || undefined : undefined;
   }
 
@@ -446,15 +747,25 @@ export class AgentSpawnEnvironment {
   }
 
   minFreeMemoryGb(): number {
-    const value = this.workspace.getConfiguration<number>('ptah', 'agentOrchestration.minFreeMemoryGb', 3);
+    const value = this.workspace.getConfiguration<number>(
+      'ptah',
+      'agentOrchestration.minFreeMemoryGb',
+      3,
+    );
     return typeof value === 'number' && Number.isFinite(value)
-      ? Math.max(0, Math.min(100, value)) : 3;
+      ? Math.max(0, Math.min(100, value))
+      : 3;
   }
 
   spawnQueueTimeoutMs(): number {
-    const value = this.workspace.getConfiguration<number>('ptah', 'agentOrchestration.spawnQueueTimeoutMs', 300_000);
+    const value = this.workspace.getConfiguration<number>(
+      'ptah',
+      'agentOrchestration.spawnQueueTimeoutMs',
+      300_000,
+    );
     return typeof value === 'number' && Number.isFinite(value)
-      ? Math.max(60_000, Math.min(600_000, value)) : 300_000;
+      ? Math.max(60_000, Math.min(600_000, value))
+      : 300_000;
   }
 
   freeMemory(): number {
@@ -462,7 +773,9 @@ export class AgentSpawnEnvironment {
     if (fake !== undefined) {
       const gb = Number(fake);
       if (Number.isFinite(gb) && gb >= 0) return gb * 1024 ** 3;
-      this.logger.warn('[AgentSpawnEnvironment] Invalid PTAH_VERIFY_FAKE_FREE_GB');
+      this.logger.warn(
+        '[AgentSpawnEnvironment] Invalid PTAH_VERIFY_FAKE_FREE_GB',
+      );
     }
     return freemem();
   }
@@ -591,6 +904,7 @@ export class AgentSpawnEnvironment {
         fsPromises.realpath(workspaceRoot),
       ]);
     } catch (error: unknown) {
+      if (AgentSpawnEnvironment.piCall) throw new PiLaneFolderError();
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Cannot resolve working directory scope: ${message}`);
     }

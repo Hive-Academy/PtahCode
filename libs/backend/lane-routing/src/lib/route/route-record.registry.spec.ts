@@ -20,6 +20,58 @@ const chosen: ChosenEntry = {
 };
 
 describe('RouteRecordRegistry', () => {
+  it('keeps only the original phase trace and chosen index across reranks', () => {
+    const registry = new RouteRecordRegistry();
+    const candidates: NonNullable<ChosenEntry['candidates']> = [
+      { candidate: 'claude', displayName: 'Private label', disposition: 'ranked', total: 70 },
+      { candidate: 'codex', displayName: 'Private label', disposition: 'chosen', total: 75 },
+      { candidate: 'gemini', displayName: 'Private label', disposition: 'excluded', total: null },
+    ];
+    const review = { ...chosen, phaseId: 'review', candidates: [candidates[1]] };
+    registry.store('gate', [{ ...chosen, candidates }, review], null);
+    registry.store('rerank', [{ ...review, phaseId: 'implement' }], null);
+    const empty = {
+      model: 'lane-default', effort: null, contextTokens: null, machineCapabilities: null,
+      limitState: null, usedPct: null, hoursToReset: null, billing: null,
+    };
+    const winner = { ...empty, lane: 'codex', model: chosen.model, effort: chosen.effort, score: 75 };
+    expect(registry.spawnFacts('gate', 'implement')?.decisionSnapshot).toEqual({
+      decidedAt: expect.any(Number), chosenIndex: 1,
+      candidates: [{ ...empty, lane: 'claude', score: 70 }, winner, { ...empty, lane: 'gemini' }],
+    });
+    expect(registry.spawnFacts('gate', 'review')?.decisionSnapshot).toEqual({
+      decidedAt: expect.any(Number), chosenIndex: 0, candidates: [winner],
+    });
+    expect(registry.spawnFacts('rerank', 'implement')?.decisionSnapshot?.chosenIndex).toBe(0);
+  });
+
+  it('keeps the whole snapshot for a supported bracketed model id', () => {
+    const registry = new RouteRecordRegistry();
+    const candidates: NonNullable<ChosenEntry['candidates']> = [
+      { candidate: 'codex', displayName: 'Private label', disposition: 'chosen', total: 75 },
+    ];
+    registry.store('gate', [{ ...chosen, model: 'claude-opus-5[1m]', candidates }], null);
+    expect(registry.spawnFacts('gate', 'implement')?.decisionSnapshot).not.toBeNull();
+  });
+
+  it('preserves the gate winner when a different executor is allowed as an override', () => {
+    const registry = new RouteRecordRegistry();
+    const override = { cli: 'claude' };
+    registry.store('gate', [{ ...chosen, candidates: [
+      { candidate: 'claude', displayName: 'Fallback', disposition: 'ranked', total: 65 },
+      { candidate: 'codex', displayName: 'Winner', disposition: 'chosen', total: 75 },
+    ] }], null, {
+      sessionId: 's', calibration: null,
+      phaseContexts: new Map([['implement', { phaseKind: 'implement', earlierAuthors: [] }]]),
+      laneFallbacks: new Map([['implement', [override]]]),
+    });
+    expect(registry.markPrimaryDispatched('gate', 'implement', 's', { cli: 'codex' })).toBe(true);
+    expect(registry.fallbackAllowed('gate', 'implement', 's', override)).toBe(true);
+    const trace = registry.spawnFacts('gate', 'implement', 's')?.decisionSnapshot;
+    expect(trace?.chosenIndex).toBe(1);
+    expect(trace?.candidates[trace.chosenIndex].lane).toBe('codex');
+  });
+
   it('round-trips the excluded model with a lane-default selection', () => {
     const registry = new RouteRecordRegistry();
     const fallback = { model: 'lane-default', belowFloorModel: 'configured-low' };
@@ -120,6 +172,7 @@ describe('RouteRecordRegistry', () => {
     registry.store('route-2', [{ ...chosen, model: 'gpt-5-mini' }], 'ollama:nimble');
 
     expect(registry.spawnFacts('route-1', 'implement')).toEqual({
+      decisionSnapshot: null,
       routeId: 'route-1',
       phaseId: 'implement',
       laneId: 'codex',
@@ -295,4 +348,29 @@ describe('RouteRecordRegistry', () => {
     expect(registry.sessionPhaseContext(sessionId, 'old')).toBeNull();
     expect(registry.spawnFacts('other', chosen.phaseId, sessionId)).not.toBeNull();
   });
+});
+
+it('keeps attempt state scoped to the current lane primary and its exact selector', () => {
+  const registry = new RouteRecordRegistry();
+  const phase = chosen.phaseId;
+  const fallback = { ptahCliId: 'custom' };
+  const options = {
+    sessionId: 'tab', calibration: null,
+    phaseContexts: new Map([[phase, { phaseKind: 'implement' as const, earlierAuthors: [] }]]),
+    laneFallbacks: new Map([[phase, [fallback]]]),
+  };
+  registry.setHostRouteSession('tab', 'sdk');
+  registry.store('r', [chosen], null, options);
+  expect(registry.markPrimaryDispatched('r', phase, 'sdk', { ptahCliId: 'codex' })).toBe(false);
+  expect(registry.markPrimaryDispatched('r', phase, 'sdk', { cli: 'codex' })).toBe(true);
+  expect(registry.fallbackAllowed('r', phase, 'tab', fallback)).toBe(true);
+  expect(registry.fallbackAllowed('r', 'other', 'tab', fallback)).toBe(false);
+  expect(registry.fallbackAllowed('other', phase, 'tab', fallback)).toBe(false);
+  registry.store('r', [chosen], null, { ...options, laneFallbacks: undefined });
+  expect(registry.fallbackAllowed('r', phase, 'tab', fallback)).toBe(false);
+  expect(registry.markPrimaryDispatched('r', phase, 'sdk', { cli: 'codex' })).toBe(true);
+  expect(registry.fallbackAllowed('r', phase, 'tab', fallback)).toBe(false);
+  registry.store('r', [{ ...chosen, executor: { kind: 'child-session', id: 'child-session', family: 'claude' } }], null, options);
+  expect(registry.markPrimaryDispatched('r', phase, 'tab', { cli: 'child-session' })).toBe(false);
+  expect(registry.fallbackAllowed('r', phase, 'tab', fallback)).toBe(false);
 });

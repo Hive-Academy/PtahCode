@@ -6,6 +6,7 @@ import type {
 import {
   agentSetConfigRule,
   permissionResponseRule,
+  settingsGetRule,
   type RemoteParamRule,
 } from './remote-param-rules';
 import {
@@ -17,9 +18,11 @@ import {
   redactQueuedMessageBody,
 } from './remote-redactions';
 
-export const REMOTE_PERMISSION_CEILING = 'auto-edit' as const satisfies PermissionLevel;
+export const REMOTE_PERMISSION_CEILING =
+  'auto-edit' as const satisfies PermissionLevel;
 
-export type BrowserFallback = 'upload' | 'download' | 'new-tab' | 'known-workspaces';
+export type BrowserFallback =
+  'upload' | 'download' | 'new-tab' | 'known-workspaces';
 export type RemoteRedaction = (data: unknown) => unknown;
 
 export type RemoteMethodPolicy =
@@ -45,11 +48,19 @@ const HOST_ONLY = Object.freeze({ policy: 'host-only' } as const);
 const DESKTOP_ADMIN = Object.freeze({ policy: 'desktop-admin' } as const);
 
 function browser(fallback: BrowserFallback) {
-  return Object.freeze({ policy: 'remote-fallback', via: 'browser', fallback } as const);
+  return Object.freeze({
+    policy: 'remote-fallback',
+    via: 'browser',
+    fallback,
+  } as const);
 }
 
 function redacted(redact: RemoteRedaction) {
-  return Object.freeze({ policy: 'remote-fallback', via: 'redacted', redact } as const);
+  return Object.freeze({
+    policy: 'remote-fallback',
+    via: 'redacted',
+    redact,
+  } as const);
 }
 
 /**
@@ -97,8 +108,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'workspace:registerFolder': HOST_ONLY,
   'workspace:removeFolder': HOST_ONLY,
 
-  /** Secrets: readable settings values, or redirecting a stored key to a new endpoint. */
-  'settings:get': HOST_ONLY,
+  /** Secrets: redirecting a stored key to a new endpoint. */
   'llm:setProviderBaseUrl': HOST_ONLY,
 
   /**
@@ -132,6 +142,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'provider:setAccountSelection': HOST_ONLY,
   'provider:signOutAccount': HOST_ONLY,
   'provider:cancelAccountSignIn': HOST_ONLY,
+  'provider:piSettings': HOST_ONLY,
   'provider:addCustomEntry': HOST_ONLY,
   'provider:updateCustomEntry': HOST_ONLY,
   'provider:removeCustomEntry': HOST_ONLY,
@@ -157,6 +168,8 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'harness:initialize': HOST_ONLY,
   'harness:load-presets': HOST_ONLY,
   'harness:start-new-project': HOST_ONLY,
+  'harness:extract-facts': HOST_ONLY,
+  'harness:get-project-state': HOST_ONLY,
   'skillSynthesis:applyProposal': HOST_ONLY,
   'skillSynthesis:rebaseClone': HOST_ONLY,
   'skillSynthesis:revertEnhancement': HOST_ONLY,
@@ -199,6 +212,43 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
    * for an approval prompt.
    */
   'settings:set': HOST_ONLY,
+  'browserProfile:getState': HOST_ONLY,
+  'browserProfile:save': HOST_ONLY,
+  'browserProfile:confirmPending': HOST_ONLY,
+  'browserProfile:discardPending': HOST_ONLY,
+  'browserProfile:revoke': HOST_ONLY,
+  'browserProfile:signIn': HOST_ONLY,
+  'browserProfile:erase': HOST_ONLY,
+  'github:getState': HOST_ONLY,
+  'github:getReadiness': HOST_ONLY,
+  'github:installCli': HOST_ONLY,
+  'github:cancelInstall': HOST_ONLY,
+  'github:startSignIn': HOST_ONLY,
+  'github:cancelSignIn': HOST_ONLY,
+  'github:signOut': HOST_ONLY,
+  'github:openPage': HOST_ONLY,
+  'github:listRepositories': HOST_ONLY,
+  'github:listOwners': HOST_ONLY,
+  'github:chooseDestination': HOST_ONLY,
+  'github:startOperation': HOST_ONLY,
+  'github:cancelOperation': HOST_ONLY,
+  'github:dismissOperation': HOST_ONLY,
+  'github:checkCreated': HOST_ONLY,
+  'github:checkGitAccess': HOST_ONLY,
+  'github:answerGitAccess': HOST_ONLY,
+  'github:showFolder': HOST_ONLY,
+
+  /** App connections and runtime of the Spaces and their keys. */
+  'space:listConnections': HOST_ONLY,
+  'space:saveConnection': HOST_ONLY,
+  'space:removeConnection': HOST_ONLY,
+  'space:list': HOST_ONLY,
+  'space:open': HOST_ONLY,
+  'space:appRequest': HOST_ONLY,
+  'space:close': HOST_ONLY,
+  'space:reportState': HOST_ONLY,
+  'space:bindSession': HOST_ONLY,
+  'space:navigateResult': HOST_ONLY,
   'mcpDirectory:install': HOST_ONLY,
   'mcpDirectory:setStdioApproval': HOST_ONLY,
   'mcpDirectory:makeGlobal': HOST_ONLY,
@@ -430,6 +480,33 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'indexing:cancel': SHARED,
   'indexing:getStatus': SHARED,
   'indexing:pause': SHARED,
+
+  /**
+   * The knowledge library stays HOST-ONLY in version 1.
+   *
+   * A base is built from the user's own documents and local repositories, and
+   * `knowledge:addSource` takes an absolute path on the host while
+   * `knowledge:search` returns passages of that private material. Version 1
+   * never scoped remote access to any of it, so the whole namespace fails
+   * closed: a remote client cannot read a base, point the host at a folder, or
+   * turn a base on for a project.
+   */
+  'knowledge:listBases': HOST_ONLY,
+  'knowledge:createBase': HOST_ONLY,
+  'knowledge:addSource': HOST_ONLY,
+  'knowledge:listSources': HOST_ONLY,
+  'knowledge:prepareSource': HOST_ONLY,
+  'knowledge:cancelPrepare': HOST_ONLY,
+  'knowledge:getReview': HOST_ONLY,
+  'knowledge:setReviewDecision': HOST_ONLY,
+  'knowledge:commitSource': HOST_ONLY,
+  'knowledge:deleteSource': HOST_ONLY,
+  'knowledge:getBinding': HOST_ONLY,
+  'knowledge:setBinding': HOST_ONLY,
+  'knowledge:listDecisionStates': HOST_ONLY,
+  'knowledge:setDecisionState': HOST_ONLY,
+  'knowledge:search': HOST_ONLY,
+  'knowledge:coverage': HOST_ONLY,
   'llm:getDefaultProvider': SHARED,
   'llm:getProviderBaseUrl': SHARED,
   'llm:getProviderStatus': SHARED,
@@ -544,6 +621,14 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'session:status': SHARED,
   'session:unlinkTask': SHARED,
   'session:validate': SHARED,
+  /**
+   * Settings values can hold secrets, so a remote caller may read only the keys
+   * in `REMOTE_READABLE_SETTING_KEYS`; any other key is refused.
+   */
+  'settings:get': Object.freeze({
+    policy: 'shared',
+    params: settingsGetRule,
+  } as const),
   'settings:getMotion': SHARED,
   'settings:setMotion': SHARED,
   'setup-status:get-status': SHARED,
@@ -659,8 +744,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
 
 export type RemoteReachableMethod = {
   [M in RpcMethodName]: (typeof REMOTE_METHOD_POLICIES)[M] extends
-    | { policy: 'shared' }
-    | { via: 'redacted' }
+    { policy: 'shared' } | { via: 'redacted' }
     ? M
     : never;
 }[RpcMethodName];

@@ -1,6 +1,8 @@
 import 'reflect-metadata';
+import { restoreChildLimit } from '../permission/restore-child-limit';
+import { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import { resolve } from 'node:path';
-import { Logger } from '@ptah-extension/vscode-core';
+import { Logger, RpcUserError } from '@ptah-extension/vscode-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type {
   ProviderApprovalSink,
@@ -196,7 +198,12 @@ async function promptedTurn(
 function setup(
   extra: Pick<
     ProviderSessionChatAdapterDependencies,
-    'usageSink' | 'pricing' | 'readSavedPermissionLevel'
+    | 'usageSink'
+    | 'pricing'
+    | 'readSavedPermissionLevel'
+    | 'restoreChildLimit'
+    | 'setChildUserLevel'
+    | 'notifyLevelChange'
   > = {},
 ) {
   const logger: Logger = Object.assign(
@@ -259,6 +266,7 @@ function setup(
     holds: (id, live) => pool.get(id) === live,
     identity: { save: jest.fn(async () => undefined) },
     presentation: { present: jest.fn(), cancelPrompt: jest.fn() },
+    setTabId: jest.fn(),
     publish: jest.fn(async (_id, stream) => {
       for await (const event of stream) published.push(event);
     }),
@@ -298,6 +306,7 @@ function setup(
     logger,
     links,
     missing,
+    realpath,
   };
 }
 
@@ -335,6 +344,276 @@ async function expectCode(
 }
 
 describe('ProviderSessionChatAdapter', () => {
+  it('dispatches ACP start, continue and resume with a host snapshot callback', async () => {
+    const h = setup();
+    const checkBeforeDispatch = jest.fn(() => {
+      expect(h.acquire).toHaveBeenCalled();
+      expect(h.resolved).toHaveBeenCalled();
+      // The hook runs after open, but before the first possible MCP call.
+      expect(h.lives[0].prompt).toHaveBeenCalledTimes(
+        checkBeforeDispatch.mock.calls.length - 1,
+      );
+    });
+    const stream = await h.adapter.startChatSession({
+      tabId: 'tab',
+      prompt: 'first',
+      checkBeforeDispatch,
+    });
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    expect(id).not.toBe('tab');
+    const live = h.lives[0];
+    const first = collect(stream);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await first;
+    await h.adapter.sendMessageToSession(id, 'second', { checkBeforeDispatch });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+    const resumed = collect(
+      await h.adapter.resumeSession(id, {
+        prompt: 'third',
+        checkBeforeDispatch,
+      }),
+    );
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await resumed;
+    expect(checkBeforeDispatch).toHaveBeenCalledTimes(3);
+    await h.adapter.dispose();
+  });
+
+  it('never runs the ACP snapshot callback on open, busy or attachment refusal', async () => {
+    const h = setup();
+    const checkBeforeDispatch = jest.fn();
+    h.acquire.mockRejectedValueOnce(new Error('open refused'));
+    await expect(
+      h.adapter.startChatSession({
+        tabId: 'failed',
+        prompt: 'first',
+        checkBeforeDispatch,
+      }),
+    ).rejects.toThrow();
+    expect(checkBeforeDispatch).not.toHaveBeenCalled();
+    const { id, live } = await startCompleted(h);
+    await expect(
+      h.adapter.sendMessageToSession(id, 'image', {
+        images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
+        checkBeforeDispatch,
+      }),
+    ).rejects.toThrow();
+    expect(checkBeforeDispatch).not.toHaveBeenCalled();
+    await h.adapter.sendMessageToSession(id, 'busy');
+    await expect(
+      h.adapter.sendMessageToSession(id, 'refused', { checkBeforeDispatch }),
+    ).rejects.toThrow();
+    await expect(
+      h.adapter.resumeSession(id, { prompt: 'refused', checkBeforeDispatch }),
+    ).rejects.toThrow();
+    expect(checkBeforeDispatch).not.toHaveBeenCalled();
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+    await h.adapter.dispose();
+  });
+
+  it('refuses a changed route during acquire and keeps the Pi session usable', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const acquire = h.acquire.getMockImplementation()!;
+    let allowed = true;
+    let model = 'first';
+    let permission: ProviderSessionPermission = 'ask';
+    h.acquire.mockImplementation(async (request, signal) => {
+      const live = await acquire(request, signal);
+      Object.assign(live, {
+        guardedPrompt: (input: ProviderTurnInput, check: () => void) => {
+          check();
+          return live.prompt(input);
+        },
+        effectiveRoute: () => ({
+          target: 'ptah-pi',
+          model,
+          network: 'allow',
+          permission,
+        }),
+      });
+      allowed = false;
+      return live;
+    });
+    const checkBeforeDispatch = () => {
+      if (!allowed) throw Error('route changed');
+    };
+    await expect(
+      h.adapter.startChatSession({
+        tabId: 'tab',
+        prompt: 'first',
+        checkBeforeDispatch,
+      }),
+    ).rejects.toThrow();
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    const live = h.lives[0];
+    expect(h.adapter.effectiveRoute(id)).toEqual({
+      target: 'ptah-pi',
+      model,
+      network: 'allow',
+      permission,
+    });
+    model = 'next';
+    permission = 'plan';
+    expect(h.adapter.effectiveRoute(id)).toMatchObject({ model, permission });
+    expect(h.adapter.findLiveChatSessions(id)).toMatchObject([{ model }]);
+    await expect(
+      h.adapter.sendMessageToSession(id, 'again', { checkBeforeDispatch }),
+    ).rejects.toThrow();
+    expect(live.prompt).not.toHaveBeenCalled();
+    expect(h.published).toEqual([]);
+    await h.adapter.sendMessageToSession(id, 'accepted', {
+      checkBeforeDispatch: () => undefined,
+    });
+    await expect(
+      h.adapter.sendMessageToSession(id, 'busy', {
+        checkBeforeDispatch,
+        queueIntent: 'next-turn',
+        clientMessageId: 'held',
+      }),
+    ).rejects.toBeInstanceOf(SessionAdmissionRefusedError);
+    expect(live.prompt).toHaveBeenCalledTimes(1);
+    expect(h.adapter.listQueuedFollowUps(id)).toEqual([]);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+    await h.adapter.closeSession(id);
+    expect(h.adapter.effectiveRoute(id)).toBeUndefined();
+  });
+  it.each([true, false])(
+    'interrupts compact and leaves the next prompt alone, early Stop %s',
+    async (early) => {
+      const h = setup();
+      jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+        seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+      });
+      const { id, live } = await startCompleted(h);
+      let stop!: () => void;
+      const interrupted = new Promise<void>((resolve) => {
+        stop = resolve;
+      });
+      live.interrupt.mockImplementationOnce(async () => {
+        stop();
+        return true;
+      });
+      Object.assign(live, {
+        async compact(hooks: { admitted(turnId: string): void }) {
+          hooks.admitted('summary');
+          await interrupted;
+          throw new Error('stopped');
+        },
+      });
+      const pending = expect(
+        h.adapter.executeSlashCommand(id, '/compact', { tabId: 'tab' }),
+      ).rejects.toThrow();
+      if (!early) await flush();
+      await h.adapter.interruptSession(id);
+      await pending;
+      expect(live.interrupt).toHaveBeenCalledWith('summary');
+      expect(h.ports.publishNotice).toHaveBeenLastCalledWith(
+        id,
+        expect.arrayContaining([
+          expect.objectContaining({ delta: 'Compaction stopped.' }),
+        ]),
+      );
+      const events = collect(
+        await h.adapter.resumeSession(id, { prompt: 'next' }),
+      );
+      await promptedTurn(live, 2);
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+      });
+      await events;
+      expect(live.interrupt).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('publishes a start before compact and a boundary only on success', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const { id, live } = await startCompleted(h);
+    const compact = jest.fn(
+      async (
+        hooks: NonNullable<
+          Parameters<NonNullable<ProviderSession['compact']>>[0]
+        >,
+      ) => {
+        expect(h.ports.publishNotice).toHaveBeenCalledTimes(1);
+        expect(h.adapter.canSendFollowUp(id)).toBe(false);
+        hooks.admitted('summary');
+        await hooks.usage('summary', {
+          inputTokens: 7,
+          outputTokens: 3,
+          billingBasis: 'local',
+        });
+      },
+    );
+    Object.assign(live, { compact });
+    await h.adapter.executeSlashCommand(id, '/compact', { tabId: 'tab' });
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(h.stats).toHaveBeenCalledTimes(1);
+    expect(h.stats.mock.calls[0][0].sessionStats).toMatchObject({
+      turnCount: 1,
+      tokenCount: 10,
+    });
+    expect(h.ports.publishNotice).toHaveBeenLastCalledWith(id, [
+      expect.objectContaining({
+        eventType: 'compaction_complete',
+        trigger: 'manual',
+      }),
+    ]);
+    jest.mocked(h.ports.publishNotice).mockClear();
+    compact.mockRejectedValueOnce(new Error('failed'));
+    await expect(
+      h.adapter.executeSlashCommand(id, '/compact', { tabId: 'tab' }),
+    ).rejects.toBeInstanceOf(ProviderSessionChatAdapterError);
+    expect(h.ports.publishNotice).toHaveBeenLastCalledWith(
+      id,
+      expect.arrayContaining([
+        expect.objectContaining({ delta: 'Compaction failed.' }),
+      ]),
+    );
+    expect(h.adapter.canSendFollowUp(id)).toBe(true);
+  });
+
+  it('refuses compact when the live session lacks the optional control', async () => {
+    const h = setup();
+    const { id } = await startCompleted(h);
+    h.acquire.mockClear();
+    await expectCode(
+      h.adapter.executeSlashCommand(id, '/compact', { tabId: 'tab' }),
+      'unsupported-option',
+    );
+    expect(h.acquire).not.toHaveBeenCalled();
+    expect(h.ports.publishNotice).not.toHaveBeenCalled();
+  });
+
   it('starts a session, saves its identity before the prompt and streams the turn', async () => {
     const h = setup();
     const order: string[] = [];
@@ -372,8 +651,12 @@ describe('ProviderSessionChatAdapter', () => {
         thread: { nativeSessionId: 'native-1', processGeneration: 1 },
       },
       undefined,
+      undefined,
     );
-    expect(live.prompt).toHaveBeenCalledWith({ text: 'hello' });
+    expect(live.prompt).toHaveBeenCalledWith({
+      text: 'hello',
+      clientMessageId: 'client-1',
+    });
     expect(events.every((event) => event.sessionId === id)).toBe(true);
     expect(events.map((event) => event.eventType)).toEqual([
       'message_start', // user echo
@@ -616,6 +899,41 @@ describe('ProviderSessionChatAdapter', () => {
     await events;
   });
 
+  it('keeps the previous tab on prompt refusal and binds an idle live resume', async () => {
+    const h = setup();
+    const { id, live } = await startCompleted(h);
+    live.prompt.mockRejectedValueOnce(new Error('refused'));
+    await expect(
+      h.adapter.sendMessageToSession(id, 'test', { tabId: 'other' }),
+    ).rejects.toBeInstanceOf(ProviderSessionChatAdapterError);
+    // An approval raised while the process starts goes to the sending tab.
+    expect(h.ports.acquire).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tabId: 'other' }),
+      expect.anything(),
+    );
+    expect(h.ports.setTabId).toHaveBeenCalledTimes(1);
+    expect(h.ports.setTabId).toHaveBeenCalledWith(id, 'tab-1');
+    expect(h.adapter.resolveLiveSessionId('tab-1')).toBe(id);
+    await h.adapter.resumeSession(id, { tabId: 'other' });
+    expect(h.ports.setTabId).toHaveBeenCalledWith(id, 'other');
+    expect(h.adapter.resolveLiveSessionId('other')).toBe(id);
+    expect(h.adapter.findLiveChatSessions('tab-1')).toEqual([]);
+    const stream = await h.adapter.resumeSession(id, {
+      tabId: 'tab-1',
+      prompt: 'test',
+    });
+    expect(h.adapter.resolveLiveSessionId('other')).toBe(id);
+    const events = collect(stream);
+    await promptedTurn(live, 2);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await events;
+    expect(h.ports.setTabId).toHaveBeenLastCalledWith(id, 'tab-1');
+  });
+
   it('queues a follow-up sent during a running turn and delivers it next', async () => {
     const h = setup();
     const stream = await h.adapter.startChatSession({
@@ -626,15 +944,20 @@ describe('ProviderSessionChatAdapter', () => {
     const live = h.lives[0];
     await promptedTurn(live);
     const id = h.resolved.mock.calls[0][1] as SessionId;
-    await h.adapter.sendMessageToSession(id, 'second', {
+    const second = 'more\n\n<system-reminder>\nSpeak.\n</system-reminder>';
+    await h.adapter.sendMessageToSession(id, second, {
+      tabId: 'next',
       clientMessageId: 'client-2',
       queueIntent: 'next-turn',
     });
+    h.adapter.activateSessionTab(id, 'next');
+    expect(h.adapter.resolveLiveSessionId('tab')).toBe(id);
+    expect(h.ports.setTabId).not.toHaveBeenCalled();
     expect(h.followUps).toEqual([
       { sessionId: id, clientMessageId: 'client-2', state: 'queued' },
     ]);
     expect(h.adapter.listQueuedFollowUps(id)).toEqual([
-      { clientMessageId: 'client-2', content: 'second' },
+      { clientMessageId: 'client-2', content: second },
     ]);
     // A plain send while busy is refused instead of overlapping turns.
     await expectCode(h.adapter.sendMessageToSession(id, 'third'), 'busy');
@@ -649,8 +972,15 @@ describe('ProviderSessionChatAdapter', () => {
     });
     await events;
     await promptedTurn(live, 2);
-    expect(live.prompt).toHaveBeenLastCalledWith({ text: 'second' });
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: second,
+      clientMessageId: 'client-2',
+    });
     await flush();
+    expect(h.ports.publish).toHaveBeenCalledTimes(1);
+    expect(h.ports.publish).toHaveBeenCalledWith(id, expect.anything(), 'next');
+    expect(h.ports.setTabId).toHaveBeenCalledWith(id, 'next');
+    expect(h.adapter.resolveLiveSessionId('tab')).toBeUndefined();
     expect(h.followUps.at(-1)).toEqual({
       sessionId: id,
       clientMessageId: 'client-2',
@@ -681,6 +1011,7 @@ describe('ProviderSessionChatAdapter', () => {
     const id = h.resolved.mock.calls[0][1] as SessionId;
     for (const clientMessageId of ['a', 'b'])
       await h.adapter.sendMessageToSession(id, clientMessageId, {
+        tabId: 'other',
         clientMessageId,
         queueIntent: 'next-turn',
       });
@@ -693,7 +1024,12 @@ describe('ProviderSessionChatAdapter', () => {
     await expect(h.adapter.steerQueuedFollowUp(id, 'a')).resolves.toEqual({
       ok: true,
     });
-    expect(live.steer).toHaveBeenCalledWith({ text: 'a' }, 'turn-1');
+    expect(live.steer).toHaveBeenCalledWith(
+      { text: 'a', clientMessageId: 'a' },
+      'turn-1',
+    );
+    expect(h.adapter.resolveLiveSessionId('tab')).toBe(id);
+    expect(h.ports.setTabId).not.toHaveBeenCalled();
     await expect(h.adapter.withdrawQueuedFollowUp(id, 'b')).resolves.toBe(true);
     expect(h.followUps.map((change) => change.state)).toEqual([
       'queued',
@@ -745,6 +1081,7 @@ describe('ProviderSessionChatAdapter', () => {
       expect.objectContaining({
         thread: { nativeSessionId: 'native-1', processGeneration: 2 },
       }),
+      undefined,
       undefined,
     );
     const second = h.lives[1];
@@ -1062,6 +1399,221 @@ describe('ProviderSessionChatAdapter', () => {
     await events;
   });
 
+  describe('permission change on an idle chat', () => {
+    async function idleYolo() {
+      const h = setup();
+      const { id, live } = await startCompleted(h);
+      await h.adapter.setSessionPermissionLevel(id, 'yolo');
+      live.setPermission.mockClear();
+      return { h, id, live };
+    }
+    /** Hold the next change until the spec answers it. */
+    function holdChange(live: FakeProviderSession) {
+      let accept!: () => void;
+      let refuse!: (error: Error) => void;
+      const answer = new Promise<void>((resolve, reject) => {
+        accept = resolve;
+        refuse = reject;
+      });
+      live.setPermission.mockImplementationOnce(async () => {
+        await answer;
+        return applied;
+      });
+      return { accept, refuse };
+    }
+    const refusalNotice = expect.arrayContaining([
+      expect.objectContaining({
+        delta: expect.stringContaining('permission level was not applied'),
+      }),
+    ]);
+
+    it('holds a message until a pending lower level is applied', async () => {
+      const { h, id, live } = await idleYolo();
+      const change = holdChange(live);
+      const lower = h.adapter.setSessionPermissionLevel(id, 'ask');
+      const send = h.adapter.sendMessageToSession(id, 'next');
+      await flush();
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      change.accept();
+      await Promise.all([lower, send]);
+      expect(live.prompt).toHaveBeenCalledTimes(2);
+      expect(h.adapter.getPermissionLevel(id)).toBe('ask');
+    });
+
+    it('holds a message when the level is lowered while its files resolve', async () => {
+      const { h, id, live } = await idleYolo();
+      let finishPath!: () => void;
+      const resolving = new Promise<void>((resolve) => (finishPath = resolve));
+      h.realpath.mockImplementationOnce(async (path) => {
+        await resolving;
+        return path;
+      });
+      const send = h.adapter.sendMessageToSession(id, 'next', {
+        files: [`${seed.workspacePath}/a.ts`],
+      });
+      await flush();
+      expect(h.realpath).toHaveBeenCalled();
+      const change = holdChange(live);
+      const lower = h.adapter.setSessionPermissionLevel(id, 'ask');
+      finishPath();
+      await flush();
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      change.accept();
+      await Promise.all([lower, send]);
+      expect(live.prompt).toHaveBeenCalledTimes(2);
+    });
+
+    it('refuses the waiting message with a notice when the lower level fails', async () => {
+      const { h, id, live } = await idleYolo();
+      const change = holdChange(live);
+      const lower = expect(
+        h.adapter.setSessionPermissionLevel(id, 'ask'),
+      ).rejects.toThrow();
+      const send = expectCode(
+        h.adapter.sendMessageToSession(id, 'next'),
+        'runtime-failed',
+      );
+      await flush();
+      change.refuse(new Error('refused'));
+      await Promise.all([lower, send]);
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      expect(h.ports.publishNotice).toHaveBeenCalledWith(id, refusalNotice);
+    });
+
+    it.each([{ replaced: false }, { replaced: true }])(
+      'refuses one message after a failed lower level, then works (process replaced: $replaced)',
+      async ({ replaced }) => {
+        const { h, id, live } = await idleYolo();
+        live.setPermission.mockRejectedValueOnce(new Error('refused'));
+        await expect(
+          h.adapter.setSessionPermissionLevel(id, 'ask'),
+        ).rejects.toThrow();
+        if (replaced) h.pool.delete(id);
+        await expectCode(
+          h.adapter.sendMessageToSession(id, 'next'),
+          'runtime-failed',
+        );
+        const current = h.lives[h.lives.length - 1];
+        const before = replaced ? 0 : 1;
+        expect(current.prompt).toHaveBeenCalledTimes(before);
+        expect(h.ports.publishNotice).toHaveBeenCalledTimes(1);
+        expect(h.ports.publishNotice).toHaveBeenCalledWith(id, refusalNotice);
+
+        await h.adapter.sendMessageToSession(id, 'again');
+        expect(current.prompt).toHaveBeenCalledTimes(before + 1);
+      },
+    );
+
+    it('starts the message at the last of several requested levels', async () => {
+      const { h, id, live } = await idleYolo();
+      const change = holdChange(live);
+      const first = expect(
+        h.adapter.setSessionPermissionLevel(id, 'ask'),
+      ).rejects.toThrow();
+      const last = holdChange(live);
+      const second = h.adapter.setSessionPermissionLevel(id, 'auto-edit');
+      const send = h.adapter.sendMessageToSession(id, 'next');
+      change.refuse(new Error('refused'));
+      await first;
+      await flush();
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      last.accept();
+      await Promise.all([second, send]);
+      expect(live.prompt).toHaveBeenCalledTimes(2);
+      expect(h.adapter.getPermissionLevel(id)).toBe('auto-edit');
+      expect(h.ports.publishNotice).not.toHaveBeenCalled();
+    });
+
+    it('does not hold or refuse a message for a higher level', async () => {
+      const h = setup();
+      const { id, live } = await startCompleted(h);
+      await h.adapter.setSessionPermissionLevel(id, 'ask');
+      const change = holdChange(live);
+      const raise = expect(
+        h.adapter.setSessionPermissionLevel(id, 'yolo'),
+      ).rejects.toThrow();
+      await h.adapter.sendMessageToSession(id, 'next');
+      expect(live.prompt).toHaveBeenCalledTimes(2);
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+      });
+      change.refuse(new Error('refused'));
+      await raise;
+      await flush();
+      await h.adapter.sendMessageToSession(id, 'again');
+      expect(live.prompt).toHaveBeenCalledTimes(3);
+    });
+
+    it('cancels the waiting message when the chat closes', async () => {
+      const { h, id, live } = await idleYolo();
+      const change = holdChange(live);
+      const lower = h.adapter.setSessionPermissionLevel(id, 'ask');
+      const send = expectCode(
+        h.adapter.sendMessageToSession(id, 'next'),
+        'cancelled',
+      );
+      await flush();
+      await h.adapter.closeSession(id);
+      change.accept();
+      await Promise.all([lower, send]);
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('does not start the waiting turn after a refused permission change', async () => {
+    const h = setup({ readSavedPermissionLevel: () => 'yolo' });
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const { id, live } = await startCompleted(h);
+    h.pool.delete(id);
+    const replacement = new FakeProviderSession(
+      live.nativeSessionId,
+      2,
+      live.approvals,
+    );
+    replacement.caps = { ...replacement.caps, setEffort: true };
+    let finishAttach!: () => void;
+    const attaching = new Promise<void>((resolve) => (finishAttach = resolve));
+    replacement.setPermission.mockImplementation(async (permission) => {
+      if (permission !== 'yolo') throw new Error('refused');
+      await attaching;
+      return applied;
+    });
+    h.acquire.mockImplementationOnce(async (request) => {
+      h.pool.set(request.sessionId, replacement);
+      return replacement;
+    });
+
+    const events = h.adapter
+      .resumeSession(id, { prompt: 'continue' })
+      .then((stream) => collect(stream));
+    const outcome = expect(events).rejects.toThrow();
+    await flush();
+    await h.adapter.sendMessageToSession(id, 'later', {
+      clientMessageId: 'held',
+      queueIntent: 'next-turn',
+    });
+    const toggle = expect(
+      h.adapter.setSessionPermissionLevel(id, 'ask'),
+    ).rejects.toThrow();
+    // A later change that works must not hide the refusal.
+    const effort = h.adapter.setSessionEffort(id, 'high');
+    finishAttach();
+    await Promise.all([toggle, effort, outcome]);
+    expect(replacement.setEffort).toHaveBeenCalledWith('high');
+    // The held message must not start by itself in the old mode either.
+    await flush();
+    expect(replacement.prompt).not.toHaveBeenCalled();
+    expect(h.followUps.at(-1)).toMatchObject({
+      clientMessageId: 'held',
+      state: 'failed',
+    });
+    expect(h.adapter.listQueuedFollowUps(id)).toEqual([]);
+  });
+
   it.each([
     { config: { permissionLevel: 'yolo' as const }, expected: 'yolo' },
     { config: {}, expected: 'ask' },
@@ -1235,6 +1787,7 @@ describe('ProviderSessionChatAdapter', () => {
         thread: { nativeSessionId: 'native-1', processGeneration: 2 },
       }),
       undefined,
+      undefined,
     );
     // An adopted (history-loaded) process gets the session's model.
     expect(second.setModel).toHaveBeenCalledWith('gemini-flash');
@@ -1317,6 +1870,171 @@ describe('ProviderSessionChatAdapter', () => {
     expect(h.adapter.owns(id)).toBe(true);
   });
 
+  it.each([
+    ['refused', false],
+    ['applied', true],
+  ])(
+    'holds a steer until a pending permission change is %s',
+    async (_name, ok) => {
+      const h = setup();
+      const stream = await h.adapter.startChatSession({
+        tabId: 'tab',
+        prompt: 'first',
+      });
+      const events = collect(stream);
+      const live = h.lives[0];
+      await promptedTurn(live);
+      const id = h.resolved.mock.calls[0][1] as SessionId;
+      await h.adapter.sendMessageToSession(id, 'next', {
+        clientMessageId: 'c2',
+        queueIntent: 'next-turn',
+      });
+      live.caps = { ...live.caps, steer: true };
+      live.steer = jest.fn(async () => ({ turnId: 'turn-1' }));
+      let answer!: () => void;
+      live.setPermission.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            answer = () =>
+              ok ? resolve(applied) : reject(new Error('refused'));
+          }),
+      );
+      const toggle = h.adapter.setSessionPermissionLevel(id, 'ask').then(
+        () => true,
+        () => false,
+      );
+      await flush();
+      const steering = h.adapter.steerQueuedFollowUp(id, 'c2');
+      await flush();
+      expect(live.steer).not.toHaveBeenCalled();
+      answer();
+      await expect(toggle).resolves.toBe(ok);
+      await expect(steering).resolves.toEqual(
+        ok ? { ok: true } : { ok: false, code: 'TURN_CHANGED' },
+      );
+      expect(live.steer).toHaveBeenCalledTimes(ok ? 1 : 0);
+      expect(h.followUps.at(-1)).toMatchObject({
+        clientMessageId: 'c2',
+        state: ok ? 'steered' : 'failed',
+      });
+      h.adapter.endSession(id);
+      live.exit();
+      await events;
+    },
+  );
+
+  it.each([
+    ['with an earlier message', true],
+    ['without another message', false],
+  ])(
+    'keeps a later steer queued after a refused lower level %s',
+    async (_name, earlier) => {
+      const h = setup();
+      const events = collect(
+        await h.adapter.startChatSession({
+          tabId: 'tab',
+          prompt: 'first',
+          permissionLevel: 'yolo',
+        }),
+      );
+      const live = h.lives[0];
+      await promptedTurn(live);
+      const id = h.resolved.mock.calls[0][1] as SessionId;
+      live.caps = { ...live.caps, steer: true };
+      live.steer = jest.fn(async () => ({ turnId: 'turn-1' }));
+      const queue = (clientMessageId: string) =>
+        h.adapter.sendMessageToSession(id, clientMessageId, {
+          clientMessageId,
+          queueIntent: 'next-turn',
+        });
+      if (earlier) await queue('c2');
+      live.setPermission.mockRejectedValueOnce(new Error('refused'));
+      await expect(
+        h.adapter.setSessionPermissionLevel(id, 'ask'),
+      ).rejects.toThrow();
+
+      await queue('c3');
+      await expect(h.adapter.steerQueuedFollowUp(id, 'c3')).resolves.toEqual({
+        ok: false,
+        code: 'TURN_CHANGED',
+      });
+      expect(live.steer).not.toHaveBeenCalled();
+      expect(h.adapter.listQueuedFollowUps(id)).toMatchObject([
+        { clientMessageId: 'c3' },
+      ]);
+
+      // A lower level that applies lets the message join the turn.
+      await h.adapter.setSessionPermissionLevel(id, 'ask');
+      await expect(h.adapter.steerQueuedFollowUp(id, 'c3')).resolves.toEqual({
+        ok: true,
+      });
+      h.adapter.endSession(id);
+      live.exit();
+      await events;
+    },
+  );
+
+  it('keeps the page question mode of a chat and stores it with the identity', async () => {
+    const h = setup();
+    const stream = await h.adapter.startChatSession({
+      tabId: 'tab',
+      questionCards: 'page',
+    });
+    await collect(stream);
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    expect(h.adapter.asksOnPage(id)).toBe(true);
+    expect(jest.mocked(h.ports.identity.save).mock.calls[0][3]).toBe('page');
+    await h.adapter.resumeSession(id);
+    expect(h.adapter.asksOnPage(id)).toBe(true);
+    await h.adapter.resumeSession(id, { questionCards: 'cards' });
+    expect(h.adapter.asksOnPage(id)).toBe(false);
+    h.adapter.endSession(id);
+    expect(h.adapter.asksOnPage(id)).toBe(false);
+  });
+
+  it.each(['stop', 'close', 'withdraw'])(
+    'sends no steer after a %s during a permission wait',
+    async (action) => {
+      const h = setup();
+      const events = collect(
+        await h.adapter.startChatSession({ tabId: 'tab', prompt: 'first' }),
+      );
+      const live = h.lives[0];
+      await promptedTurn(live);
+      const id = h.resolved.mock.calls[0][1] as SessionId;
+      await h.adapter.sendMessageToSession(id, 'next', {
+        clientMessageId: 'c2',
+        queueIntent: 'next-turn',
+      });
+      live.caps = { ...live.caps, steer: true };
+      live.steer = jest.fn(async () => ({ turnId: 'turn-1' }));
+      let answer!: () => void;
+      live.setPermission.mockImplementationOnce(
+        () => new Promise((resolve) => (answer = () => resolve(applied))),
+      );
+      const toggle = h.adapter.setSessionPermissionLevel(id, 'ask');
+      await flush();
+      const steering = h.adapter.steerQueuedFollowUp(id, 'c2');
+      await flush();
+      if (action === 'stop') await h.adapter.interruptSession(id, 'user-stop');
+      else if (action === 'close') h.adapter.endSession(id);
+      else await h.adapter.withdrawQueuedFollowUp(id, 'c2');
+      answer();
+      await toggle.catch(() => undefined);
+      await expect(steering).resolves.toMatchObject({ ok: false });
+      expect(live.steer).not.toHaveBeenCalled();
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      expect(
+        h.followUps.filter(
+          (f) => f.clientMessageId === 'c2' && f.state !== 'queued',
+        ),
+      ).toHaveLength(1);
+      h.adapter.endSession(id);
+      live.exit();
+      await events;
+    },
+  );
+
   it('fails a follow-up whose steer is refused after the session closed (M-5)', async () => {
     const h = setup();
     const stream = await h.adapter.startChatSession({
@@ -1388,7 +2106,10 @@ describe('ProviderSessionChatAdapter', () => {
       code: 'TURN_CHANGED',
     });
     await promptedTurn(live, 2);
-    expect(live.prompt).toHaveBeenLastCalledWith({ text: 'next' });
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: 'next',
+      clientMessageId: 'c2',
+    });
     live.emit({
       type: 'terminal',
       status: 'completed',
@@ -1593,6 +2314,43 @@ describe('ProviderSessionChatAdapter', () => {
       },
     );
 
+    it('reattaches a closed Pi process with its worktree and confines the next turn file there', async () => {
+      const h = setup();
+      const piCwd = resolve('child');
+      const open = { piCwd, ptahMcp: false, userMcp: [] };
+      jest.mocked(h.ports.prepare).mockResolvedValue({
+        seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+        open,
+      });
+      const { id } = await startCompleted(h);
+      expect(h.adapter.findLiveChatSessions(id)).toMatchObject([
+        { workspaceRoot: seed.workspacePath, cwd: piCwd },
+      ]);
+      h.pool.delete(id);
+      await h.adapter.sendMessageToSession(id, 'next', { files: ['input.ts'] });
+      expect(h.lives).toHaveLength(2);
+      expect(h.acquire.mock.calls.at(-1)?.[0]).toMatchObject({
+        open,
+        resume: { nativeSessionId: 'native-1' },
+      });
+      expect(h.lives[1].prompt).toHaveBeenCalledWith(
+        expect.objectContaining({
+          files: [{ name: 'input.ts', path: resolve(piCwd, 'input.ts') }],
+        }),
+      );
+      expect(h.ports.identity.save).toHaveBeenLastCalledWith(
+        id,
+        expect.objectContaining({
+          execution: expect.objectContaining({
+            workspaceId: seed.workspacePath,
+          }),
+          thread: { nativeSessionId: 'native-1', processGeneration: 2, piCwd },
+        }),
+        undefined,
+        undefined,
+      );
+    });
+
     it('carries the prepared open options to every acquire', async () => {
       const h = setup();
       const open = { ptahMcp: true, userMcp: [], instructions: 'Be Ptah.' };
@@ -1673,22 +2431,62 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     return events;
   }
 
-  it.each(['failed', 'interrupted'] as const)('persists usage on a %s main-chat turn', async (status) => {
+  it.each(['failed', 'interrupted'] as const)(
+    'persists usage on a %s main-chat turn',
+    async (status) => {
+      const sink = fakeSink();
+      const h = setup({ usageSink: sink });
+      const stream = await h.adapter.startChatSession({
+        tabId: 'tab',
+        prompt: 'hi',
+      });
+      const events = collect(stream);
+      const live = h.lives[0];
+      await promptedTurn(live, 1);
+      live.emit({
+        type: 'sessionUsage',
+        usage: { contextTokens: 900, contextWindow: 1000 },
+      });
+      live.emit({
+        type: 'terminal',
+        status,
+        disposition: 'reusable',
+        usage: turnUsage,
+      });
+      await events;
+      expect(sink.recordUsage).toHaveBeenCalledTimes(1);
+      expect(sink.recordUsage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          models: [
+            expect.objectContaining({
+              inputTokens: 120,
+              outputTokens: 30,
+              cacheReadTokens: 10,
+            }),
+          ],
+        }),
+      );
+    },
+  );
+
+  it('attributes a Pi worktree turn to the provider workspace', async () => {
     const sink = fakeSink();
     const h = setup({ usageSink: sink });
-    const stream = await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' });
-    const events = collect(stream);
-    const live = h.lives[0];
-    await promptedTurn(live, 1);
-    live.emit({ type: 'sessionUsage', usage: { contextTokens: 900, contextWindow: 1000 } });
-    live.emit({ type: 'terminal', status, disposition: 'reusable', usage: turnUsage });
-    await events;
-    expect(sink.recordUsage).toHaveBeenCalledTimes(1);
-    expect(sink.recordUsage).toHaveBeenCalledWith(expect.objectContaining({
-      models: [expect.objectContaining({
-        inputTokens: 120, outputTokens: 30, cacheReadTokens: 10,
-      })],
-    }));
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+      open: { piCwd: resolve('worktree'), ptahMcp: false, userMcp: [] },
+    });
+    await usageTurn(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' }),
+      h.lives[0],
+      1,
+    );
+    expect(sink.recordUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceKey: seed.workspacePath,
+        providerId: 'ptah-pi',
+      }),
+    );
   });
 
   it('persists one provider-session contribution per completed turn', async () => {
@@ -1738,28 +2536,440 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     expect(two.revision).toBeGreaterThan(one.revision);
   });
 
+  it.each([
+    ['local', 0],
+    ['api-key', 0.00018],
+  ] as const)(
+    'uses the live Pi %s source for turn pricing',
+    async (billingBasis, cost) => {
+      const model = 'priced-model';
+      updatePricingMap({
+        [model]: { inputCostPerToken: 1e-6, outputCostPerToken: 2e-6 },
+      });
+      const h = setup();
+      jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+        seed: { ...seed, providerId: 'ptah-pi', profile: 'pi', model },
+      });
+      const events = collect(
+        await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' }),
+      );
+      const live = h.lives[0];
+      await promptedTurn(live, 1);
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+        usage: { model, billingBasis, inputTokens: 120, outputTokens: 30 },
+      });
+      await events;
+      expect(h.stats.mock.calls[0][0].turnCost).toBeCloseTo(cost, 8);
+      expect(h.stats.mock.calls[0][0].sessionStats).toMatchObject({
+        piBillingBasis: billingBasis,
+        piSetEffort: false,
+      });
+    },
+  );
+
+  it('refuses an unsupported Pi effort change before saving or applying it', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const { id, live } = await startCompleted(h);
+    live.caps = { ...live.caps, setEffort: false };
+    await expect(h.adapter.setSessionEffort(id, 'high')).rejects.toThrow(
+      /not available/,
+    );
+    expect(live.setEffort).not.toHaveBeenCalled();
+    live.caps = { ...live.caps, setEffort: true };
+    await h.adapter.setSessionEffort(id, 'high');
+    expect(live.setEffort).toHaveBeenCalledWith('high');
+  });
+  it('refuses an effort that the model of an idle Pi chat does not have', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    h.acquire.mockImplementationOnce(async (request) => {
+      const live = new FakeProviderSession('native-idle', 1, request.approvals);
+      live.caps = { ...live.caps, setEffort: false };
+      h.lives.push(live);
+      h.pool.set(request.sessionId, live);
+      return live;
+    });
+    const { id } = await startCompleted(h);
+    h.pool.delete(id);
+    await expect(h.adapter.setSessionEffort(id, 'high')).rejects.toThrow(
+      /not available/,
+    );
+    await expect(
+      h.adapter.setSessionEffort(id, undefined),
+    ).resolves.toBeUndefined();
+  });
+  it('keeps an effort change of an idle Pi chat for its next process', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const { id, live } = await startCompleted(h);
+    // The pool closed the idle process.
+    h.pool.delete(id);
+    await h.adapter.setSessionEffort(id, 'high');
+    expect(live.setEffort).not.toHaveBeenCalled();
+    await h.adapter.sendMessageToSession(id, 'next');
+    expect(h.lives[1].setEffort).toHaveBeenCalledWith('high');
+  });
+  it('clears Pi effort on re-acquire after an idle clear while ordinary resume inherits journal effort', async () => {
+    const h = setup();
+    let journalEffort: string | undefined = 'high';
+    const turnEfforts: Array<string | undefined> = [];
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+      resume: { nativeSessionId: 'native-journal' },
+    });
+    h.acquire.mockImplementation(async (request) => {
+      const existing = h.pool.get(request.sessionId);
+      if (existing) return existing;
+      const live = new FakeProviderSession(
+        request.resume?.nativeSessionId ?? 'native-journal',
+        h.lives.length + 1,
+        request.approvals,
+      );
+      let currentEffort = request.resume ? journalEffort : undefined;
+      live.setEffort.mockImplementation(async (effort) => {
+        currentEffort = effort;
+        return applied;
+      });
+      live.prompt.mockImplementation(async () => {
+        journalEffort = currentEffort;
+        turnEfforts.push(currentEffort);
+        live.currentTurn = `turn-${++live.turns}`;
+        return { turnId: live.currentTurn };
+      });
+      h.lives.push(live);
+      h.pool.set(request.sessionId, live);
+      return live;
+    });
+
+    const id = SessionId.create();
+    const resumed = collect(
+      await h.adapter.resumeSession(id, { tabId: 'tab', prompt: 'resumed' }),
+    );
+    await promptedTurn(h.lives[0]);
+    expect(h.lives[0].setEffort).not.toHaveBeenCalled();
+    expect(turnEfforts).toEqual(['high']);
+    h.lives[0].emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await resumed;
+
+    h.pool.delete(id);
+    await h.adapter.setSessionEffort(id, undefined);
+    const afterClear = h.adapter.sendMessageToSession(id, 'after clear');
+    await promptedTurn(h.lives[1]);
+    expect(h.lives[1].setEffort).toHaveBeenCalledWith(undefined);
+    expect(turnEfforts).toEqual(['high', undefined]);
+    h.lives[1].emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await afterClear;
+  });
+  it('does not replay an undefined effort on re-acquire for non-Pi providers', async () => {
+    const h = setup();
+    const { id } = await startCompleted(h);
+    await h.adapter.setSessionEffort(id, 'high');
+    h.pool.delete(id);
+    await h.adapter.setSessionEffort(id, undefined);
+    const next = h.adapter.sendMessageToSession(id, 'next');
+    await promptedTurn(h.lives[1]);
+    expect(h.lives[1].setEffort).not.toHaveBeenCalled();
+    h.lives[1].emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await next;
+  });
+  it('serializes a Pi effort change during replacement attach so it reaches the new process before prompting', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const firstStream = await h.adapter.startChatSession({
+      tabId: 'tab',
+      prompt: 'first',
+      effort: 'low',
+    });
+    const firstEvents = collect(firstStream);
+    const live = h.lives[0];
+    await promptedTurn(live);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await firstEvents;
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+
+    h.pool.delete(id);
+    const replacement = new FakeProviderSession(
+      live.nativeSessionId,
+      2,
+      live.approvals,
+    );
+    replacement.caps = { ...replacement.caps, setEffort: true };
+    let pauseFirstEffort!: () => void;
+    const firstEffortPaused = new Promise<void>(
+      (resolve) => (pauseFirstEffort = resolve),
+    );
+    let releaseAttach!: () => void;
+    const attaching = new Promise<void>((resolve) => (releaseAttach = resolve));
+    const appliedEfforts: Array<string | undefined> = [];
+    let effortAtPrompt: string | undefined;
+    replacement.setEffort.mockImplementation(async (effort) => {
+      appliedEfforts.push(effort);
+      if (effort === 'low') {
+        pauseFirstEffort();
+        await attaching;
+      }
+      return applied;
+    });
+    replacement.prompt.mockImplementation(async () => {
+      effortAtPrompt = appliedEfforts.at(-1);
+      replacement.currentTurn = `turn-${++replacement.turns}`;
+      return { turnId: replacement.currentTurn };
+    });
+    h.acquire.mockImplementationOnce(async (request) => {
+      h.pool.set(request.sessionId, replacement);
+      return replacement;
+    });
+
+    const resuming = h.adapter
+      .resumeSession(id, { prompt: 'continue' })
+      .then((stream) => collect(stream));
+    await firstEffortPaused;
+
+    const changing = h.adapter.setSessionEffort(id, 'high');
+    await flush();
+    expect(replacement.prompt).not.toHaveBeenCalled();
+
+    releaseAttach();
+    await changing;
+    await promptedTurn(replacement);
+    expect(appliedEfforts).toEqual(['low', 'high']);
+    expect(effortAtPrompt).toBe('high');
+    replacement.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await resuming;
+  });
+  it('keeps Pi user refusals on send and steer without logging or requeueing', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const { id, live } = await startCompleted(h);
+    const refusal = new RpcUserError(
+      '384 KiB each',
+      'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+    );
+    live.prompt.mockRejectedValueOnce(refusal);
+    await expect(h.adapter.sendMessageToSession(id, 'fixture')).rejects.toBe(
+      refusal,
+    );
+    live.prompt.mockRejectedValueOnce(refusal);
+    await expect(
+      h.adapter.resumeSession(id, { prompt: 'fixture' }),
+    ).rejects.toBe(refusal);
+    const events = collect(
+      await h.adapter.resumeSession(id, { prompt: 'fixture' }),
+    );
+    live.caps = { ...live.caps, steer: true };
+    live.steer = jest.fn().mockRejectedValue(refusal);
+    await h.adapter.sendMessageToSession(id, 'fixture', {
+      queueIntent: 'next-turn',
+      clientMessageId: 'a',
+    });
+    await h.adapter.steerQueuedFollowUp(id, 'a');
+    expect(h.followUps.at(-1)).toMatchObject({
+      state: 'failed',
+      reason: refusal.message,
+    });
+    expect(h.adapter.listQueuedFollowUps(id)).toHaveLength(0);
+    expect(h.logger.error).not.toHaveBeenCalled();
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await events;
+  });
+  it.each(['pi', 'antigravity', 'copilot', 'kimi'] as const)(
+    'uses the newly prepared permission on a closed %s chat resume',
+    async (profile) => {
+      const h = setup();
+      const route = { ...seed, profile };
+      jest
+        .mocked(h.ports.prepare)
+        .mockResolvedValueOnce({ seed: route, permission: 'ask' });
+      const { id, live } = await startCompleted(h);
+      await h.adapter.closeSession(id);
+      jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+        seed: route,
+        permission: 'yolo',
+        resume: { nativeSessionId: live.nativeSessionId },
+      });
+      const command = { prompt: '/fixture', userTypedSlash: true as const };
+      const events = collect(await h.adapter.resumeSession(id, command));
+      const resumed = h.lives[1];
+      await promptedTurn(resumed);
+      expect(resumed.setPermission).toHaveBeenCalledWith('yolo');
+      expect(h.adapter.getPermissionLevel(id)).toBe('yolo');
+      resumed.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+      });
+      await events;
+    },
+  );
+
+  it('keeps the inherited ask mode for a typed command after the saved default changes', async () => {
+    const saved = jest.fn((): ProviderSessionPermission => 'ask');
+    const h = setup({ readSavedPermissionLevel: saved });
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+      permission: 'ask',
+    });
+    const { id, live } = await startCompleted(h);
+    saved.mockReturnValue('yolo');
+    const command = { prompt: '/fixture', userTypedSlash: true as const };
+    const events = collect(await h.adapter.resumeSession(id, command));
+    await promptedTurn(live, 2);
+    expect(live.setPermission).not.toHaveBeenCalledWith('yolo');
+    expect(h.adapter.getPermissionLevel(id)).toBe('ask');
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await events;
+  });
+
+  it('refuses a busy Pi command as busy without queueing it behind the active turn', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const events = collect(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'fixture' }),
+    );
+    const live = h.lives[0];
+    await promptedTurn(live);
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    const config = {
+      prompt: '/fixture',
+      userTypedSlash: true as const,
+      clientMessageId: 'cmd',
+    };
+    await expectCode(h.adapter.resumeSession(id, config), 'busy');
+    expect(h.adapter.listQueuedFollowUps(id)).toEqual([]);
+    await h.adapter.interruptSession(id, 'user-stop');
+    await events;
+    await flush();
+    expect(live.prompt).toHaveBeenCalledTimes(1);
+  });
+  it('passes the host slash marker for a Pi user turn and keeps peer input literal', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const config = {
+      tabId: 'tab',
+      prompt: '/fixture',
+      userTypedSlash: true as const,
+      effort: 'high' as const,
+    };
+    const events = collect(await h.adapter.startChatSession(config));
+    const live = h.lives[0];
+    await promptedTurn(live);
+    expect(live.setEffort).toHaveBeenCalledWith('high');
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: '/fixture',
+      userTypedSlash: true,
+    });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await events;
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    const peer = h.adapter.sendMessageToSession(id, '/fixture', {
+      origin: { kind: 'peer', from: 'peer', name: 'Peer' },
+    });
+    await promptedTurn(live, 2);
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: '/fixture',
+      inboundPeer: { label: 'Peer' },
+    });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await peer;
+  });
+
   it('persists measured Kimi subscription usage at its catalog rate', async () => {
     const model = 'kimi-k2.5';
-    updatePricingMap({ 'moonshotai/kimi-k2.5': { inputCostPerToken: 1e-6, outputCostPerToken: 2e-6 } });
+    updatePricingMap({
+      'moonshotai/kimi-k2.5': {
+        inputCostPerToken: 1e-6,
+        outputCostPerToken: 2e-6,
+      },
+    });
     const sink = fakeSink();
     const h = setup({ usageSink: sink });
-    jest.mocked(h.ports.prepare).mockResolvedValueOnce({ seed: { ...seed, providerId: 'kimi-cli', profile: 'kimi', model } });
-    const events = collect(await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' }));
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, providerId: 'kimi-cli', profile: 'kimi', model },
+    });
+    const events = collect(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' }),
+    );
     const live = h.lives[0];
     await promptedTurn(live, 1);
     live.emit({
-      type: 'terminal', status: 'completed', disposition: 'reusable',
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
       usage: { model, inputTokens: 120, outputTokens: 30 },
     });
     await events;
 
-    expect(h.stats).toHaveBeenCalledWith(expect.objectContaining({
-      costBasis: 'covered-by-subscription',
-    }));
-    expect(sink.recordUsage).toHaveBeenCalledWith(expect.objectContaining({
-      providerId: 'kimi-cli',
-      models: [expect.objectContaining({ modelId: model, knownCostMicroUsd: 180, costAuthority: 'model-priced' })],
-    }));
+    expect(h.stats).toHaveBeenCalledWith(
+      expect.objectContaining({
+        costBasis: 'covered-by-subscription',
+      }),
+    );
+    expect(sink.recordUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: 'kimi-cli',
+        models: [
+          expect.objectContaining({
+            modelId: model,
+            knownCostMicroUsd: 180,
+            costAuthority: 'model-priced',
+          }),
+        ],
+      }),
+    );
   });
 
   it('persists a priced turn in micro-USD as model-priced', async () => {
@@ -1938,5 +3148,822 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     );
     expect(h.stats.mock.calls[0][0].turnCost).not.toBeNull();
     expect(ensureHydrated).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ProviderSessionChatAdapter Pi cancellation and queue regressions', () => {
+  it('interrupts a cold Pi resume whose Stop arrives before the prompt receipt and leaves the next turn unaffected', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+      resume: { nativeSessionId: 'native-journal' },
+    });
+    let resolvePrompt!: (receipt: { turnId: string }) => void;
+    const live = new FakeProviderSession('native-journal', 1, {
+      request: jest.fn(),
+    });
+    live.prompt.mockImplementationOnce(
+      () =>
+        new Promise<{ turnId: string }>((resolve) => {
+          live.currentTurn = `turn-${++live.turns}`;
+          resolvePrompt = resolve;
+        }),
+    );
+    h.acquire.mockImplementationOnce(async (request) => {
+      h.lives.push(live);
+      h.pool.set(request.sessionId, live);
+      return live;
+    });
+
+    const id = SessionId.create();
+    const resuming = h.adapter.resumeSession(id, {
+      tabId: 'tab',
+      prompt: 'resumed',
+    });
+    for (let i = 0; i < 50 && live.prompt.mock.calls.length === 0; i++)
+      await flush();
+    expect(live.prompt).toHaveBeenCalledTimes(1);
+
+    await h.adapter.interruptSession(id, 'user-stop');
+    resolvePrompt({ turnId: 'turn-1' });
+    const stream = await resuming;
+    await flush();
+    const interruptedCount = live.interrupt.mock.calls.length;
+    if (interruptedCount === 0) {
+      live.emit(
+        { type: 'terminal', status: 'completed', disposition: 'reusable' },
+        'turn-1',
+      );
+    }
+    const events = await collect(stream);
+    expect(interruptedCount).toBe(1);
+    expect(live.interrupt).toHaveBeenCalledWith('turn-1');
+    expect(events.at(-1)).toMatchObject({
+      eventType: 'turn_state',
+      terminalReason: 'aborted_streaming',
+    });
+
+    const next = collect(await h.adapter.resumeSession(id, { prompt: 'next' }));
+    await promptedTurn(live, 2);
+    expect(live.interrupt).toHaveBeenCalledTimes(1);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await next;
+  });
+
+  it('routes Stop via the opening tab alias to the published session during cold admission handover', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+      resume: { nativeSessionId: 'native-journal' },
+    });
+    let resolvePrompt!: (receipt: { turnId: string }) => void;
+    const live = new FakeProviderSession('native-journal', 1, {
+      request: jest.fn(),
+    });
+    live.prompt.mockImplementationOnce(
+      () =>
+        new Promise<{ turnId: string }>((resolve) => {
+          live.currentTurn = `turn-${++live.turns}`;
+          resolvePrompt = resolve;
+        }),
+    );
+    h.acquire.mockImplementationOnce(async (request) => {
+      h.lives.push(live);
+      h.pool.set(request.sessionId, live);
+      return live;
+    });
+
+    const id = SessionId.create();
+    const resuming = h.adapter.resumeSession(id, {
+      tabId: 'tab-alias',
+      prompt: 'resumed',
+    });
+    for (let i = 0; i < 50 && live.prompt.mock.calls.length === 0; i++)
+      await flush();
+
+    await h.adapter.interruptSession(
+      'tab-alias' as unknown as SessionId,
+      'user-stop',
+    );
+    resolvePrompt({ turnId: 'turn-1' });
+    const stream = await resuming;
+    await flush();
+    const interruptedCount = live.interrupt.mock.calls.length;
+    if (interruptedCount === 0) {
+      live.emit(
+        { type: 'terminal', status: 'completed', disposition: 'reusable' },
+        'turn-1',
+      );
+    }
+    await collect(stream);
+    expect(interruptedCount).toBe(1);
+  });
+
+  it('cancels before prompt dispatch when Stop arrives after publish during input preparation', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+      resume: { nativeSessionId: 'native-journal' },
+    });
+    let releaseRealpath!: (value: string) => void;
+    const realpath = jest.fn((path: string) => {
+      if (realpath.mock.calls.length === 2) {
+        return new Promise<string>((resolve) => {
+          releaseRealpath = resolve;
+        });
+      }
+      return Promise.resolve(path);
+    });
+    const custom = new ProviderSessionChatAdapter(
+      {
+        ...h.ports,
+        logger: h.logger,
+        approvals: h.approvals,
+        realpath,
+      },
+      new SessionTurnStateRegistry(),
+    );
+    const id = SessionId.create();
+    const resuming = custom.resumeSession(id, {
+      tabId: 'tab',
+      prompt: 'resumed',
+      files: ['file.ts'],
+    });
+    for (let i = 0; i < 50 && !releaseRealpath; i++) await flush();
+    expect(releaseRealpath).toBeDefined();
+
+    await custom.interruptSession(id, 'user-stop');
+    releaseRealpath(resolve(seed.workspacePath, 'file.ts'));
+    await expectCode(resuming, 'cancelled');
+    expect(h.lives[0].prompt).not.toHaveBeenCalled();
+
+    const next = collect(await custom.resumeSession(id, { prompt: 'next' }));
+    await promptedTurn(h.lives[0], 1);
+    expect(h.lives[0].interrupt).not.toHaveBeenCalled();
+    h.lives[0].emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await next;
+  });
+
+  it('does not requeue an in-flight steer rejected by Stop with a cancelled error', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const events = collect(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'first' }),
+    );
+    const live = h.lives[0];
+    await promptedTurn(live);
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    await h.adapter.sendMessageToSession(id, 'next', {
+      clientMessageId: 'c2',
+      queueIntent: 'next-turn',
+    });
+
+    live.caps = { ...live.caps, steer: true };
+    let rejectSteer!: (error: Error) => void;
+    live.steer = jest.fn(
+      () => new Promise((_resolve, reject) => (rejectSteer = reject)),
+    );
+    live.interrupt.mockImplementationOnce(async (turnId: string) => {
+      rejectSteer(
+        Object.assign(new Error('Pi session request failed'), {
+          code: 'cancelled',
+        }),
+      );
+      live.emit(
+        { type: 'terminal', status: 'interrupted', disposition: 'reusable' },
+        turnId,
+      );
+      return true;
+    });
+
+    const steering = h.adapter.steerQueuedFollowUp(id, 'c2');
+    await flush();
+    await h.adapter.interruptSession(id, 'user-stop');
+    await expect(steering).resolves.toEqual({
+      ok: false,
+      code: 'TURN_CHANGED',
+    });
+    await events;
+    await flush();
+
+    expect(live.prompt).toHaveBeenCalledTimes(1);
+    expect(h.adapter.listQueuedFollowUps(id)).toEqual([]);
+    expect(
+      h.followUps.filter(
+        (change) =>
+          change.clientMessageId === 'c2' && change.state !== 'queued',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('does not withdraw a steer that the provider already has and settles it once on Stop', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const events = collect(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'first' }),
+    );
+    const live = h.lives[0];
+    await promptedTurn(live);
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    await h.adapter.sendMessageToSession(id, 'next', {
+      clientMessageId: 'c2',
+      queueIntent: 'next-turn',
+    });
+
+    live.caps = { ...live.caps, steer: true };
+    let rejectSteer!: (error: Error) => void;
+    live.steer = jest.fn(
+      () => new Promise((_resolve, reject) => (rejectSteer = reject)),
+    );
+    live.interrupt.mockImplementationOnce(async (turnId: string) => {
+      rejectSteer(
+        Object.assign(new Error('Pi session request failed'), {
+          code: 'cancelled',
+        }),
+      );
+      live.emit(
+        { type: 'terminal', status: 'interrupted', disposition: 'reusable' },
+        turnId,
+      );
+      return true;
+    });
+
+    const steering = h.adapter.steerQueuedFollowUp(id, 'c2');
+    await flush();
+    expect(h.adapter.listQueuedFollowUps(id)).toHaveLength(1);
+    await expect(h.adapter.withdrawQueuedFollowUp(id, 'c2')).resolves.toBe(
+      false,
+    );
+    await h.adapter.interruptSession(id, 'user-stop');
+    await steering;
+    await events;
+    await flush();
+
+    expect(live.prompt).toHaveBeenCalledTimes(1);
+    expect(h.adapter.listQueuedFollowUps(id)).toEqual([]);
+    expect(
+      h.followUps.filter(
+        (change) =>
+          change.clientMessageId === 'c2' && change.state !== 'queued',
+      ),
+    ).toEqual([
+      {
+        sessionId: id,
+        clientMessageId: 'c2',
+        state: 'failed',
+        reason: 'The turn was stopped.',
+      },
+    ]);
+  });
+
+  it.each([true, false])(
+    'holds a queued message until a permission change is answered (refused: %s)',
+    async (refuses) => {
+      const h = setup();
+      const events = collect(
+        await h.adapter.startChatSession({ tabId: 'tab', prompt: 'first' }),
+      );
+      const live = h.lives[0];
+      await promptedTurn(live);
+      const id = h.resolved.mock.calls[0][1] as SessionId;
+      await h.adapter.sendMessageToSession(id, 'next', {
+        clientMessageId: 'c2',
+        queueIntent: 'next-turn',
+      });
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => (answer = resolve));
+      live.setPermission.mockImplementationOnce(async () => {
+        await answered;
+        if (refuses) throw new Error('refused');
+        return applied;
+      });
+      const change = h.adapter.setSessionPermissionLevel(id, 'ask').then(
+        () => 'applied',
+        () => 'refused',
+      );
+      const end = () =>
+        live.emit({
+          type: 'terminal',
+          status: 'completed',
+          disposition: 'reusable',
+        });
+      end();
+      await events;
+      await flush();
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      answer();
+      await expect(change).resolves.toBe(refuses ? 'refused' : 'applied');
+      if (refuses) {
+        await flush();
+        expect(live.prompt).toHaveBeenCalledTimes(1);
+        expect(h.followUps.at(-1)).toMatchObject({ state: 'failed' });
+        // The user saw the error, so a new message can still go.
+        const sent = h.adapter.sendMessageToSession(id, 'again');
+        await promptedTurn(live, 2);
+        await sent;
+      } else await promptedTurn(live, 2);
+      end();
+    },
+  );
+
+  describe('a steer that still checks its files', () => {
+    async function preparing() {
+      const h = setup();
+      const events = collect(
+        await h.adapter.startChatSession({ tabId: 'tab', prompt: 'first' }),
+      );
+      const live = h.lives[0];
+      await promptedTurn(live);
+      const id = h.resolved.mock.calls[0][1] as SessionId;
+      await h.adapter.sendMessageToSession(id, 'next', {
+        clientMessageId: 'c2',
+        queueIntent: 'next-turn',
+        files: ['a.ts'],
+      });
+      live.caps = { ...live.caps, steer: true };
+      live.steer = jest.fn(async () => undefined);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      h.realpath.mockImplementationOnce(async (path) => {
+        await gate;
+        return path;
+      });
+      const steering = h.adapter.steerQueuedFollowUp(id, 'c2');
+      await flush();
+      const end = () =>
+        live.emit({
+          type: 'terminal',
+          status: 'completed',
+          disposition: 'reusable',
+        });
+      return { h, id, live, events, steering, release, end };
+    }
+
+    it('sends nothing after the user withdrew it', async () => {
+      const { h, id, live, events, steering, release, end } = await preparing();
+      await expect(h.adapter.withdrawQueuedFollowUp(id, 'c2')).resolves.toBe(
+        true,
+      );
+      release();
+      await expect(steering).resolves.toEqual({
+        ok: false,
+        code: 'NOT_QUEUED',
+      });
+      expect(live.steer).not.toHaveBeenCalled();
+      expect(h.followUps.at(-1)).toMatchObject({ state: 'withdrawn' });
+      end();
+      await events;
+    });
+
+    it('accepts a retry at once after a refused permission change', async () => {
+      const { h, id, live, events, steering, release, end } = await preparing();
+      live.setPermission.mockRejectedValueOnce(new Error('refused'));
+      await expect(
+        h.adapter.setSessionPermissionLevel(id, 'ask'),
+      ).rejects.toThrow();
+      await h.adapter.sendMessageToSession(id, 'next', {
+        clientMessageId: 'c2',
+        queueIntent: 'next-turn',
+      });
+      expect(h.followUps.at(-1)).toMatchObject({
+        clientMessageId: 'c2',
+        state: 'queued',
+      });
+      release();
+      await expect(steering).resolves.toMatchObject({ ok: false });
+      expect(live.steer).not.toHaveBeenCalled();
+      end();
+      await promptedTurn(live, 2);
+      end();
+      h.adapter.endSession(id);
+      live.exit();
+      await events;
+    });
+
+    it('becomes the next turn when the running turn ends first', async () => {
+      const { live, events, steering, release, end } = await preparing();
+      end();
+      await events;
+      release();
+      await expect(steering).resolves.toEqual({
+        ok: false,
+        code: 'TURN_CHANGED',
+      });
+      expect(live.steer).not.toHaveBeenCalled();
+      await promptedTurn(live, 2);
+      end();
+    });
+
+    it('keeps a later follow-up behind the pending steer slot', async () => {
+      const { h, id, live, events, steering, release, end } = await preparing();
+      await h.adapter.sendMessageToSession(id, 'after the file', {
+        clientMessageId: 'c3',
+        queueIntent: 'next-turn',
+      });
+      end();
+      await events;
+      await flush();
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      release();
+      await expect(steering).resolves.toEqual({
+        ok: false,
+        code: 'TURN_CHANGED',
+      });
+      await promptedTurn(live, 2);
+      expect(live.prompt.mock.calls[1][0]).toMatchObject({ text: 'next' });
+      end();
+      await promptedTurn(live, 3);
+      expect(live.prompt.mock.calls[2][0]).toMatchObject({
+        text: 'after the file',
+      });
+      end();
+    });
+
+    it('lets a waiting peer message start after it was withdrawn', async () => {
+      const { h, id, live, events, steering, release, end } = await preparing();
+      end();
+      await events;
+      const peer = h.adapter.sendMessageToSession(id, 'from a peer', {
+        origin: { kind: 'peer', from: 'peer', name: 'Peer' },
+      });
+      await flush();
+      await h.adapter.withdrawQueuedFollowUp(id, 'c2');
+      // It does not wait for the file check of the withdrawn message.
+      await promptedTurn(live, 2);
+      await peer;
+      release();
+      await steering;
+      expect(live.prompt).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: 'from a peer' }),
+      );
+      end();
+    });
+  });
+});
+
+describe.each([
+  ['antigravity', seed],
+  [
+    'pi',
+    { ...seed, profile: 'pi', providerId: 'ptah-pi' } as ProviderSessionSeed,
+  ],
+])('provider child permission restoration (%s)', (_profile, childSeed) => {
+  const setupChild = (extra: Parameters<typeof setup>[0]) => {
+    const h = setup(extra);
+    jest.mocked(h.ports.prepare).mockImplementation(async (_config, id) => ({
+      seed: childSeed,
+      ...(id ? { resume: { nativeSessionId: 'native-stored' } } : {}),
+    }));
+    return h;
+  };
+
+  it.each([
+    ['parent raised', 'ask', undefined, 'yolo', undefined, 'yolo'],
+    ['parent lowered', 'unlimited', undefined, 'plan', undefined, 'plan'],
+    ['user raised', 'ask', 'yolo', 'plan', undefined, 'yolo'],
+    ['user lowered', 'unlimited', 'plan', 'yolo', undefined, 'plan'],
+    [
+      'parent unavailable',
+      'auto-edit',
+      undefined,
+      undefined,
+      undefined,
+      'auto-edit',
+    ],
+    ['wider caller', 'ask', undefined, 'ask', 'yolo', 'ask'],
+    ['narrower caller', 'unlimited', undefined, 'yolo', 'plan', 'plan'],
+  ] as const)(
+    '%s after restart and retained resume',
+    async (_name, level, userLevel, parent, caller, expected) => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.setParentLevelResolver(() => parent);
+      const record = {
+        version: 1,
+        level,
+        userLevel,
+        parentRoutingId: 'parent',
+        writableRoot: '/work/tree',
+        childLabel: 'child',
+        bashAllowlist: [],
+        denyWindowMs: 0,
+      };
+      const restore = jest.fn(
+        (
+          id: SessionId,
+          _tab: string | undefined,
+          callerLevel?: ProviderSessionPermission,
+        ) =>
+          restoreChildLimit({
+            store: { get: async () => ({ childLimit: record }) },
+            registry,
+            sessionId: id,
+            routingId: id,
+            callerLevel,
+          }),
+      );
+      const h = setupChild({ restoreChildLimit: restore });
+      const id = SessionId.create();
+      await collect(
+        await h.adapter.resumeSession(id, {
+          tabId: 'child-tab',
+          permissionLevel: caller,
+        }),
+      );
+      expect(h.acquire.mock.calls[0][0].permission).toBe(expected);
+      expect(registry.get(id)?.limitedByChild).toBe(
+        expected === 'yolo' ? undefined : true,
+      );
+      expect(restore.mock.invocationCallOrder[0]).toBeLessThan(
+        jest.mocked(h.ports.prepare).mock.invocationCallOrder[0],
+      );
+      await h.adapter.interruptSession(id);
+      await collect(
+        await h.adapter.resumeSession(id, { permissionLevel: caller }),
+      );
+      expect(restore).toHaveBeenCalledTimes(2);
+      expect(h.lives[0].setPermission).toHaveBeenLastCalledWith(expected);
+      await h.adapter.closeSession(id);
+      expect(registry.get(id)).toBeUndefined();
+    },
+  );
+
+  it.each(['plan', 'yolo'] as const)(
+    'persists the user choice %s across Stop and resume',
+    async (level) => {
+      let saved: ProviderSessionPermission = 'ask';
+      const persist = jest.fn(
+        async (_id: SessionId, value: ProviderSessionPermission) => {
+          saved = value;
+        },
+      );
+      const h = setupChild({
+        setChildUserLevel: persist,
+        restoreChildLimit: async () => ({ level: saved, release: undefined }),
+      });
+      const id = SessionId.create();
+      await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+      await h.adapter.setSessionPermissionLevel(id, level);
+      expect(persist).toHaveBeenCalledWith(id, level);
+      await h.adapter.interruptSession(id);
+      await collect(await h.adapter.resumeSession(id));
+      expect(h.lives[0].setPermission).toHaveBeenLastCalledWith(level);
+    },
+  );
+
+  it.each(['rollback', 'parent-follow', 'live-only'] as const)(
+    'applies a %s change and stores no user level',
+    async (source) => {
+      const persist = jest.fn().mockResolvedValue(undefined);
+      const h = setupChild({ setChildUserLevel: persist });
+      const id = SessionId.create();
+      await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+      await h.adapter.setSessionPermissionLevel(id, 'plan', source);
+      expect(h.lives[0].setPermission).toHaveBeenLastCalledWith('plan');
+      expect(persist).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['user', 'rollback', 'live-only', 'parent-follow'] as const)(
+    'reports a %s change once, after the provider change',
+    async (source) => {
+      const notify = jest.fn();
+      const h = setupChild({ notifyLevelChange: notify });
+      const id = SessionId.create();
+      await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+      expect(notify).not.toHaveBeenCalled();
+      await h.adapter.setSessionPermissionLevel(id, 'plan', source);
+      expect(notify.mock.calls).toEqual([[id, 'plan', source]]);
+      expect(
+        jest.mocked(h.lives[0].setPermission).mock.invocationCallOrder.at(-1),
+      ).toBeLessThan(notify.mock.invocationCallOrder[0]);
+    },
+  );
+
+  it('reports a user change by default and nothing for a failed or refused change', async () => {
+    const notify = jest.fn();
+    const h = setupChild({ notifyLevelChange: notify });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    jest
+      .mocked(h.lives[0].setPermission)
+      .mockRejectedValueOnce(new Error('refused'));
+    await expect(
+      h.adapter.setSessionPermissionLevel(id, 'yolo'),
+    ).rejects.toThrow();
+    await expect(
+      h.adapter.setSessionPermissionLevel(id, 'bypassPermissions'),
+    ).rejects.toThrow();
+    expect(notify).not.toHaveBeenCalled();
+    await h.adapter.setSessionPermissionLevel(id, 'plan');
+    expect(notify.mock.calls).toEqual([[id, 'plan', 'user']]);
+  });
+
+  it('keeps the policy of an open restored child over a second and a third resume', async () => {
+    const registry = new UnattendedSessionPolicyRegistry();
+    const record = {
+      version: 1,
+      level: 'ask',
+      parentRoutingId: 'parent',
+      writableRoot: '/work/tree',
+      childLabel: 'child',
+      bashAllowlist: [],
+      denyWindowMs: 0,
+    };
+    const h = setupChild({
+      restoreChildLimit: (id, tabId) =>
+        restoreChildLimit({
+          store: { get: async () => ({ childLimit: record }) },
+          registry,
+          sessionId: id,
+          routingId: tabId ?? id,
+        }),
+    });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    const policy = registry.get('child-tab');
+    expect(policy?.limitedByChild).toBe(true);
+
+    for (let resume = 0; resume < 2; resume++) {
+      await collect(await h.adapter.resumeSession(id));
+      expect(registry.get('child-tab')?.limitedByChild).toBe(true);
+      expect(registry.get('child-tab')).toBe(policy);
+    }
+
+    // The release is kept: closing the session still removes the policy.
+    await h.adapter.closeSession(id);
+    expect(registry.get('child-tab')).toBeUndefined();
+  });
+
+  it('applies the restored level before the next turn after the resume could not apply it', async () => {
+    let level: ProviderSessionPermission = 'yolo';
+    const h = setupChild({
+      restoreChildLimit: async () => ({ level, release: undefined }),
+    });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    const live = h.lives[0];
+    const decision = live.approvals.request(
+      { requestId: 'restore-approval', title: 'Edit file' },
+      new AbortController().signal,
+    );
+    level = 'plan';
+    live.setPermission.mockClear();
+    live.setPermission.mockRejectedValueOnce(new Error('Permission refused'));
+
+    await expect(h.adapter.resumeSession(id)).rejects.toThrow();
+    expect(live.setPermission.mock.calls).toEqual([['plan']]);
+
+    const sent = h.adapter.sendMessageToSession(id, 'continue');
+    await promptedTurn(live);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await sent;
+    expect(h.lives).toHaveLength(1);
+    expect(live.setPermission.mock.calls).toEqual([['plan'], ['plan']]);
+    expect(live.setPermission.mock.invocationCallOrder[1]).toBeLessThan(
+      live.prompt.mock.invocationCallOrder[0],
+    );
+    expect(h.cancelled).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requestId: 'restore-approval',
+        reason: 'superseded',
+      }),
+    );
+    await expect(decision).resolves.toBe('cancel');
+  });
+
+  it.each(['applied', 'stored'] as const)(
+    'keeps a lower user level that is not yet %s when a resume reads the old one',
+    async (stage) => {
+      let settle!: () => void;
+      const gate = new Promise<void>((resolve) => (settle = resolve));
+      const persist = jest.fn(() =>
+        stage === 'stored' ? gate : Promise.resolve(),
+      );
+      const h = setupChild({
+        restoreChildLimit: async () => ({ level: 'yolo', release: undefined }),
+        setChildUserLevel: persist,
+      });
+      const id = SessionId.create();
+      await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+      const live = h.lives[0];
+      live.setPermission.mockClear();
+      if (stage === 'applied')
+        live.setPermission.mockImplementationOnce(async () => {
+          await gate;
+          return { timing: 'effectiveNow', revision: 1 };
+        });
+
+      const change = h.adapter.setSessionPermissionLevel(id, 'plan');
+      await flush();
+      const resumed = h.adapter.resumeSession(id);
+      await flush();
+      settle();
+      await change;
+      await collect(await resumed);
+
+      expect(live.setPermission).toHaveBeenCalled();
+      expect(live.setPermission).not.toHaveBeenCalledWith('yolo');
+      expect(h.adapter.getPermissionLevel(id)).toBe('plan');
+    },
+  );
+
+  it('reports a level that the resume could not apply as a permission failure', async () => {
+    const h = setupChild({
+      restoreChildLimit: async () => ({ level: 'plan', release: undefined }),
+    });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    h.lives[0].setPermission.mockRejectedValueOnce(
+      new Error('Permission refused'),
+    );
+
+    await expectCode(h.adapter.resumeSession(id), 'runtime-failed');
+  });
+
+  it.each([
+    ['closes a busy session', true],
+    ['keeps an idle session open', false],
+  ] as const)(
+    '%s when the resume could not apply the restored level',
+    async (_name, busy) => {
+      const h = setupChild({
+        restoreChildLimit: async () => ({ level: 'plan', release: undefined }),
+      });
+      const id = SessionId.create();
+      await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+      const live = h.lives[0];
+      const sent = busy
+        ? h.adapter.sendMessageToSession(id, 'continue')
+        : undefined;
+      if (busy) await promptedTurn(live);
+      live.setPermission.mockRejectedValueOnce(new Error('Permission refused'));
+
+      const failure = await expectCode(
+        h.adapter.resumeSession(id),
+        'runtime-failed',
+      );
+
+      expect(failure.operation).toBe('permission');
+      expect(jest.mocked(h.ports.release).mock.calls).toEqual(
+        busy ? [[id, 'broken']] : [],
+      );
+      expect(h.adapter.isSessionActive(id)).toBe(!busy);
+      await sent;
+    },
+  );
+
+  it('refuses before prepare or acquire when restoration fails', async () => {
+    const h = setupChild({
+      restoreChildLimit: async () => {
+        throw new Error('store offline');
+      },
+    });
+    await expect(
+      h.adapter.resumeSession(SessionId.create(), { tabId: 'child-tab' }),
+    ).rejects.toThrow('restore child permission limit');
+    expect(h.ports.prepare).not.toHaveBeenCalled();
+    expect(h.acquire).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for a damaged child record', async () => {
+    const registry = new UnattendedSessionPolicyRegistry();
+    const h = setupChild({
+      restoreChildLimit: (id) =>
+        restoreChildLimit({
+          store: {
+            get: async () => ({
+              childLimit: { version: 99 },
+              workingDirectory: '/work/tree',
+            }),
+          },
+          registry,
+          sessionId: id,
+          routingId: id,
+        }),
+    });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    expect(h.acquire.mock.calls[0][0].permission).toBe('ask');
+    expect(registry.get(id)).toMatchObject({
+      writableRoot: '/work/tree',
+      bashAllowlist: [],
+      limitedByChild: true,
+    });
   });
 });

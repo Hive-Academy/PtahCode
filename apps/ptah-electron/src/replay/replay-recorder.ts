@@ -3,14 +3,22 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
+  GITHUB_SETUP_PREFIX,
   MESSAGE_TYPES,
   REMOTE_ACCESS_RPC_PREFIX,
-  isRemoteAccessMessageType,
+  SPACE_PREFIX,
+  isDesktopOnlyMessageType,
 } from '@ptah-extension/shared';
 
-export function isReplayExcludedRpc(method: string): boolean {
+export function isReplayExcludedRpc(method: string, params?: unknown): boolean {
   return (
     method.startsWith(REMOTE_ACCESS_RPC_PREFIX) ||
+    method.startsWith(GITHUB_SETUP_PREFIX) ||
+    method.startsWith(SPACE_PREFIX) ||
+    ((method === 'chat:start' || method === 'chat:continue') &&
+      !!params &&
+      typeof params === 'object' &&
+      'spaceTurn' in params) ||
     method === 'agent:permissionResponse' ||
     method === 'embedder:key'
   );
@@ -20,7 +28,7 @@ export function isReplayExcludedRpc(method: string): boolean {
 export function filterReplayPush(message: unknown): unknown {
   if (!message || typeof message !== 'object' || !('type' in message))
     return message;
-  if (isRemoteAccessMessageType(message.type)) return null;
+  if (isDesktopOnlyMessageType(message.type)) return null;
   if (message.type !== MESSAGE_TYPES.BATCH || !('payload' in message))
     return message;
   const payload = message.payload;
@@ -356,7 +364,7 @@ export class ReplayRecorder {
     this.runSafely(() => {
       if (!method || typeof method !== 'string') return;
       const key = correlationId || `__anon_${method}`;
-      if (isReplayExcludedRpc(method)) {
+      if (isReplayExcludedRpc(method, params)) {
         this.pendingCalls.delete(key);
         return;
       }
@@ -403,8 +411,11 @@ export class ReplayRecorder {
       const method = pending?.method ?? methodFallback;
       if (
         !method ||
-        isReplayExcludedRpc(method) ||
-        (methodFallback && isReplayExcludedRpc(methodFallback))
+        isReplayExcludedRpc(
+          method,
+          pending ? pending.params : paramsFallback,
+        ) ||
+        (methodFallback && isReplayExcludedRpc(methodFallback, paramsFallback))
       )
         return;
       const params = pending ? pending.params : cloneJson(paramsFallback);
@@ -462,7 +473,11 @@ export class ReplayRecorder {
   recordPush(message: unknown): void {
     this.runSafely(() => {
       const filtered = filterReplayPush(message);
-      if (!filtered || typeof filtered !== 'object' || Array.isArray(filtered)) {
+      if (
+        !filtered ||
+        typeof filtered !== 'object' ||
+        Array.isArray(filtered)
+      ) {
         return;
       }
       const msg = filtered as Record<string, unknown>;

@@ -44,6 +44,7 @@ export async function transferHeldPeerMessages(
         origin: message.origin,
         files: message.files ? [...message.files] : undefined,
         images: message.images,
+        renderAtDelivery: message.renderAtDelivery,
       });
       // degradation-audit: reported - a failed replay is logged and returned to the caller for the parent.
     } catch (error: unknown) {

@@ -1,3 +1,4 @@
+import { TemplatePortal } from '@angular/cdk/portal';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import {
   ChangeDetectionStrategy,
@@ -5,6 +6,8 @@ import {
   DestroyRef,
   ElementRef,
   Injector,
+  TemplateRef,
+  ViewContainerRef,
   isDevMode,
   afterNextRender,
   afterRenderEffect,
@@ -29,33 +32,49 @@ import {
   TabManagerService,
 } from '@ptah-extension/chat';
 import { ChildTabCloseService } from '@ptah-extension/chat-state';
-import { SURFACE_ACTIVE, VSCodeService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  LayoutBreakpointService,
+  NavigationDrawerService,
+  SURFACE_ACTIVE,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   SidebarTabComponent,
   StatsTileExpansionState,
   type CompactRailState,
 } from '@ptah-extension/chat-ui';
 import { CanvasStore } from '../canvas.store';
-import { railWidthBand, railWidthPx } from '../canvas-board-mode';
-import { RUNNING_CAP_MESSAGE } from '../canvas-running-cap';
+import {
+  type CanvasRailSort,
+  railWidthBand,
+  railWidthPx,
+} from '../canvas-board-mode';
 import { CanvasLayoutService } from '../canvas-layout.service';
 import { CanvasLayoutPersistenceService } from '../canvas-layout-persistence.service';
 import { CanvasRenderMetricsService } from '../canvas-render-metrics.service';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
 import { effectiveCanvasLaneKind } from '../canvas-detail/canvas-lane-view.component';
-import { AgentMonitorStore, BackgroundAgentStore } from '@ptah-extension/chat-streaming';
-import { CanvasInspectorDockComponent, injectCanvasInspectorDockState, isCanvasInspectorTabbable } from './canvas-inspector-dock.component';
-import { CanvasRailComponent } from './canvas-rail.component';
 import {
-  sameTileOrder,
-  sortRailTiles,
-} from './canvas-rail-grouping.util';
+  AgentMonitorStore,
+  BackgroundAgentStore,
+} from '@ptah-extension/chat-streaming';
+import {
+  CanvasInspectorDockComponent,
+  injectCanvasInspectorDockState,
+  isCanvasInspectorTabbable,
+} from './canvas-inspector-dock.component';
+import {
+  CANVAS_DRAWER_RAIL_REGISTER,
+  CanvasRailComponent,
+} from './canvas-rail.component';
+import { sameTileOrder, sortRailTiles } from './canvas-rail-grouping.util';
 import {
   nextRailStatusMatch,
   railNeighbourAfterRemoval,
   railTreeMove,
 } from './canvas-rail-tree';
-import { CANVAS_RAIL_VIEW } from './canvas-rail-view';
+import { CANVAS_RAIL_VIEW, type CanvasRailView } from './canvas-rail-view';
 import {
   closeFinishedChild,
   railClearFinishedConfirm,
@@ -64,7 +83,12 @@ import {
 } from './canvas-rail-clear-finished';
 import { CanvasFocusAreaComponent } from './canvas-focus-area.component';
 import { focusNeighbourCard, restoreBoardFocus } from './canvas-board-focus';
-import { LucideAngularModule, RotateCw, TriangleAlert, X } from 'lucide-angular';
+import {
+  LucideAngularModule,
+  RotateCw,
+  TriangleAlert,
+  X,
+} from 'lucide-angular';
 // Referenced only inside the empty board's `@defer` block, so the hero and its
 // vitals molecules load in a lazy chunk (canvas-empty-board.lazy-boundary.spec.ts).
 import { CanvasEmptyBoardComponent } from './canvas-empty-board.component';
@@ -78,8 +102,7 @@ import {
 const TABBABLE =
   'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]';
 /** Open layers inside a pane that own their focus: Details dialog, menus, an overlay dock. */
-const PANE_OVERLAYS =
-  '[role="dialog"], [role="menu"]';
+const PANE_OVERLAYS = '[role="dialog"], [role="menu"]';
 // Compact the left rail before two rails crowd the session pane.
 const RAIL_AUTO_COLLAPSE_PX = 720;
 
@@ -119,6 +142,13 @@ interface RailCloseRequest {
     RailTranscriptRetentionCoordinator,
     InspectorShellController,
     StatsTileExpansionState,
+    {
+      provide: CANVAS_DRAWER_RAIL_REGISTER,
+      useFactory: () => {
+        const board = inject(CanvasRailBoardComponent);
+        return (view: CanvasRailView | null) => board.setDrawerRailView(view);
+      },
+    },
   ],
   host: {
     class: 'block h-full min-h-0',
@@ -160,34 +190,95 @@ interface RailCloseRequest {
       <div
         class="canvas-rail-board-layout relative flex h-full min-h-0 min-w-0"
       >
-        <!-- While the board is empty the Rail stays mounted (its instance and
-             scroll survive) but hidden behind the Sessions tab below. -->
-        <ptah-canvas-rail
-          [style.display]="railHidden() ? 'none' : null"
-          [attr.inert]="compactSheetOpen() ? '' : null" [tiles]="orderedTiles()"
-          [workspacePath]="workspacePath()" [states]="railStates()"
-          [focusedTabId]="focusedId()" [density]="board().railDensity" [sort]="board().railSort"
-          [revealRequest]="store.revealRequest()" [repairHold]="closeRepairHold()"
-          [collapsed]="effectiveCollapsed()" [autoCollapsed]="autoCollapsed()"
-          [band]="band()" [runningCount]="store.runningSessionCount()"
-          [canStart]="store.canStartRunningSession()" [canAdd]="store.canAddTile()"
-          [holdTabId]="holdTabId()" [surfaceActive]="surfaceActive()"
-          [previousSessionsOpen]="previousSessions.isOpen()"
-          [splitDisabledReason]="splitDisabledReason()"
-          (focusRequested)="focus($event)" (collapseToggled)="toggleCollapse()"
-          (densityToggled)="toggleDensity()" (sortToggled)="toggleSort()" (jumpTo)="jumpTo($event)"
-          (newSession)="newSession($event)" (previousSessionsRequested)="previousSessions.open()"
-          (scrolled)="store.setRailScrollTop(workspacePath(), $event)"
-          (railState)="onRailState($event)"
-          (announced)="announce($event)"
-          (staleAction)="
-            announce('This request has changed. Open the current request.')
-          "
-          (lanesRequested)="onLanesRequested($event)" (openBesideRequested)="openBeside($event)"
-          (moveUpRequested)="move($event, -1)" (moveDownRequested)="move($event, 1)"
-          (closeRequested)="close($event)"
+        @if (isExpanded()) {
+          <!-- While the board is empty the Rail stays mounted (its instance and
+               scroll survive) but hidden behind the Sessions tab below. -->
+          <ptah-canvas-rail
+            [style.display]="railHidden() ? 'none' : null"
+            [attr.inert]="compactSheetOpen() ? '' : null"
+            [tiles]="orderedTiles()"
+            [workspacePath]="workspacePath()"
+            [states]="railStates()"
+            [focusedTabId]="focusedId()"
+            [density]="board().railDensity"
+            [sort]="board().railSort"
+            [revealRequest]="store.revealRequest()"
+            [repairHold]="closeRepairHold()"
+            [collapsed]="effectiveCollapsed()"
+            [autoCollapsed]="autoCollapsed()"
+            [band]="band()"
+            [runningCount]="store.runningSessionCount()"
+            [runningLimit]="store.runningLimit()"
+            [capMessage]="store.runningCapMessage()"
+            [canStart]="!store.showsStartBlock()"
+            [canAdd]="store.canAddTile()"
+            [holdTabId]="holdTabId()"
+            [surfaceActive]="surfaceActive()"
+            [previousSessionsOpen]="previousSessions.isOpen()"
+            [splitDisabledReason]="splitDisabledReason()"
+            (focusRequested)="focus($event)"
+            (collapseToggled)="toggleCollapse()"
+            (densityToggled)="toggleDensity()"
+            (sortToggled)="toggleSort()"
+            (jumpTo)="jumpTo($event)"
+            (newSession)="newSession($event)"
+            (previousSessionsRequested)="previousSessions.open()"
+            (scrolled)="store.setRailScrollTop(workspacePath(), $event)"
+            (railState)="onRailState($event)"
+            (announced)="announce($event)"
+            (staleAction)="
+              announce('This request has changed. Open the current request.')
+            "
+            (lanesRequested)="onLanesRequested($event)"
+            (openBesideRequested)="openBeside($event)"
+            (moveUpRequested)="move($event, -1)"
+            (moveDownRequested)="move($event, 1)"
+            (closeRequested)="close($event)"
             (clearFinishedRequested)="clearFinished($event)"
-        />
+          />
+        }
+        <ng-template #drawerRailTemplate>
+          <ptah-canvas-rail
+            presentation="drawer"
+            [tiles]="orderedTiles()"
+            [workspacePath]="workspacePath()"
+            [states]="railStates()"
+            [focusedTabId]="focusedId()"
+            density="comfortable"
+            [sort]="drawerSort()"
+            [revealRequest]="store.revealRequest()"
+            [repairHold]="closeRepairHold()"
+            [collapsed]="false"
+            [autoCollapsed]="false"
+            [band]="band()"
+            [runningCount]="store.runningSessionCount()"
+            [runningLimit]="store.runningLimit()"
+            [capMessage]="store.runningCapMessage()"
+            [canStart]="!store.showsStartBlock()"
+            [canAdd]="store.canAddTile()"
+            [holdTabId]="holdTabId()"
+            [surfaceActive]="drawerSurfaceActive()"
+            [previousSessionsOpen]="previousSessions.isOpen()"
+            [splitDisabledReason]="splitDisabledReason()"
+            (focusRequested)="focusFromDrawer($event)"
+            (sortToggled)="toggleDrawerSort()"
+            (jumpTo)="jumpTo($event)"
+            (newSession)="newSession($event)"
+            (previousSessionsRequested)="previousSessions.open()"
+            (scrolled)="onDrawerScroll($event)"
+            (railState)="onRailState($event)"
+            (announced)="announce($event)"
+            (staleAction)="
+              announce('This request has changed. Open the current request.')
+            "
+            (lanesRequested)="onLanesRequested($event)"
+            (openBesideRequested)="openBeside($event)"
+            (moveUpRequested)="move($event, -1)"
+            (moveDownRequested)="move($event, 1)"
+            (closeRequested)="close($event)"
+            (clearFinishedRequested)="clearFinished($event)"
+          />
+        </ng-template>
         @if (orderedTiles().length === 0) {
           <!-- The hero is lazy: everything it pulls in (vitals store, rings,
                stat molecules) stays out of the initial bundle. -->
@@ -209,7 +300,9 @@ interface RailCloseRequest {
               data-testid="canvas-empty-board-placeholder"
             >
               @if (notice()) {
-                <div class="mx-auto w-full max-w-[588px] shrink-0 p-4"><ng-container [ngTemplateOutlet]="noticeTemplate" /></div>
+                <div class="mx-auto w-full max-w-[588px] shrink-0 p-4">
+                  <ng-container [ngTemplateOutlet]="noticeTemplate" />
+                </div>
               }
             </div>
           } @error {
@@ -221,23 +314,39 @@ interface RailCloseRequest {
               data-testid="canvas-empty-board-error"
             >
               @if (notice()) {
-                <div class="w-full max-w-[588px]"><ng-container [ngTemplateOutlet]="noticeTemplate" /></div>
+                <div class="w-full max-w-[588px]">
+                  <ng-container [ngTemplateOutlet]="noticeTemplate" />
+                </div>
               }
-              <p class="text-sm text-base-content" role="alert">The workspace overview could not load.</p>
-              <button ptahButton variant="primary" size="sm" type="button" (click)="reloadWindow()">
-                <lucide-angular [img]="reloadIcon" class="size-3.5" aria-hidden="true" />
+              <p class="text-sm text-base-content" role="alert">
+                The workspace overview could not load.
+              </p>
+              <button
+                ptahButton
+                variant="primary"
+                size="sm"
+                type="button"
+                (click)="reloadWindow()"
+              >
+                <lucide-angular
+                  [img]="reloadIcon"
+                  class="size-3.5"
+                  aria-hidden="true"
+                />
                 Reload
               </button>
             </div>
           }
-          <ptah-sidebar-tab
-            data-sessions-tab
-            label="Sessions"
-            side="right"
-            [isOpen]="emptyRailOpen()"
-            [newCount]="0"
-            (toggled)="emptyRailOpen.set(!emptyRailOpen())"
-          />
+          @if (isExpanded()) {
+            <ptah-sidebar-tab
+              data-sessions-tab
+              label="Sessions"
+              side="right"
+              [isOpen]="emptyRailOpen()"
+              [newCount]="0"
+              (toggled)="emptyRailOpen.set(!emptyRailOpen())"
+            />
+          }
         } @else {
           <div
             class="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
@@ -253,20 +362,24 @@ interface RailCloseRequest {
               [class.overflow-y-auto]="splitStacked() && splitDisplayed()"
               [class.overflow-y-hidden]="!splitStacked() || !splitDisplayed()"
               [class.flex-col]="splitStacked() && splitDisplayed()"
-              [class.flex-row]="!splitStacked() || !splitDisplayed()" [class.gap-1]="splitDisplayed()"
-              [attr.inert]="compactSheetOpen() ? '' : null" data-testid="rail-pane-container"
+              [class.flex-row]="!splitStacked() || !splitDisplayed()"
+              [class.gap-1]="splitDisplayed()"
+              [attr.inert]="compactSheetOpen() ? '' : null"
+              data-testid="rail-pane-container"
             >
               @for (side of sides; track side) {
                 @if (paneTab(side); as id) {
                   @let orchestratorLane =
                     effectiveLaneKind(id) === 'orchestrator';
                   <section
-                    class="relative flex-1" data-testid="canvas-tile"
+                    class="relative flex-1"
+                    data-testid="canvas-tile"
                     [animate.enter]="splitDisplayed() ? 'rail-pane-enter' : ''"
                     [class.min-w-[360px]]="splitDisplayed()"
                     [class.min-h-0]="!splitDisplayed() || !splitStacked()"
                     [class.min-h-[240px]]="splitDisplayed() && splitStacked()"
-                    [class.overflow-hidden]="orchestratorLane" [class.overflow-y-auto]="!orchestratorLane"
+                    [class.overflow-hidden]="orchestratorLane"
+                    [class.overflow-y-auto]="!orchestratorLane"
                     [class.border-base-content-muted]="splitDisplayed()"
                     [class.border-l]="
                       splitDisplayed() &&
@@ -285,16 +398,21 @@ interface RailCloseRequest {
                           : 'vertical'
                         : null
                     "
-                    [style.order]="visualOrder().indexOf(side)" [attr.data-pane-side]="side"
-                    [attr.aria-label]="paneLabel(side, id)" (click)="activatePane(side)"
+                    [style.order]="visualOrder().indexOf(side)"
+                    [attr.data-pane-side]="side"
+                    [attr.aria-label]="paneLabel(side, id)"
+                    (click)="activatePane(side)"
                     (focusin)="activatePane(side)"
                   >
                     <ptah-canvas-focus-area
                       class="block h-full min-h-0 min-w-0"
-                      [focusedTabId]="id" [paneId]="side"
-                      [paneFocused]="activeSide() === side" [splitDisplayed]="splitDisplayed()"
+                      [focusedTabId]="id"
+                      [paneId]="side"
+                      [paneFocused]="activeSide() === side"
+                      [splitDisplayed]="splitDisplayed()"
                       (closeSplitRequested)="closeSplit()"
-                      (closePaneRequested)="closePane($event)" (swapPanesRequested)="swapPanes()"
+                      (closePaneRequested)="closePane($event)"
+                      (swapPanesRequested)="swapPanes()"
                     />
                   </section>
                 }
@@ -304,23 +422,52 @@ interface RailCloseRequest {
         }
         <ng-template #noticeTemplate>
           @if (notice(); as currentNotice) {
-            <div class="surface-3 mx-auto flex min-h-12 w-full items-center gap-3 rounded-lg border border-warning px-3 py-2.5 text-sm text-base-content" [attr.role]="currentNotice.kind === 'cap' ? 'status' : 'alert'" data-testid="canvas-board-notice">
-              <lucide-angular [img]="alertIcon" class="size-4 shrink-0" aria-hidden="true" /><span class="flex-1">{{ currentNotice.text }}</span>
-              <button ptahButton variant="ghost" size="xs" type="button" aria-label="Dismiss notice" (click)="noticeDismissed.emit(currentNotice.key)"><lucide-angular [img]="closeIcon" class="size-3.5" aria-hidden="true" /></button>
+            <div
+              class="surface-3 mx-auto flex min-h-12 w-full items-center gap-3 rounded-lg border border-warning px-3 py-2.5 text-sm text-base-content"
+              [attr.role]="currentNotice.kind === 'cap' ? 'status' : 'alert'"
+              data-testid="canvas-board-notice"
+            >
+              <lucide-angular
+                [img]="alertIcon"
+                class="size-4 shrink-0"
+                aria-hidden="true"
+              /><span class="flex-1">{{ currentNotice.text }}</span>
+              <button
+                ptahButton
+                variant="ghost"
+                size="xs"
+                type="button"
+                aria-label="Dismiss notice"
+                (click)="noticeDismissed.emit(currentNotice.key)"
+              >
+                <lucide-angular
+                  [img]="closeIcon"
+                  class="size-3.5"
+                  aria-hidden="true"
+                />
+              </button>
             </div>
           }
         </ng-template>
         <ptah-canvas-inspector-dock
-          [root]="boardElement" [focusedId]="focusedId()"
-          [splitDisplayed]="splitDisplayed()" [visible]="visible()"
-          [compactSheet]="compactSheet()" [dockShown]="dockShown()"
-          [availableWidth]="dockAvailableWidth()" [panelId]="inspectorPanelId(focusedId() ?? '')"
-          [stats]="stats.inputs()" [state]="railStates().get(focusedId() ?? '') ?? 'idle'"
-          [(dockOpen)]="dockOpen" [(detailsOpen)]="detailsOpen"
+          [root]="boardElement"
+          [focusedId]="focusedId()"
+          [splitDisplayed]="splitDisplayed()"
+          [visible]="visible()"
+          [compactSheet]="compactSheet()"
+          [dockShown]="dockShown()"
+          [availableWidth]="dockAvailableWidth()"
+          [panelId]="inspectorPanelId(focusedId() ?? '')"
+          [stats]="stats.inputs()"
+          [state]="railStates().get(focusedId() ?? '') ?? 'idle'"
+          [(dockOpen)]="dockOpen"
+          [(detailsOpen)]="detailsOpen"
           (layoutChanged)="anchor()"
         />
       </div>
-        <div class="sr-only" aria-live="polite" data-canvas-rail-announcement>{{ announcement() }}</div>
+      <div class="sr-only" aria-live="polite" data-canvas-rail-announcement>
+        {{ announcement() }}
+      </div>
     }
   `,
 })
@@ -356,15 +503,46 @@ export class CanvasRailBoardComponent {
   }
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   readonly boardElement = this.host.nativeElement;
-  readonly railView = viewChild(CANVAS_RAIL_VIEW);
+  private readonly inlineRailView = viewChild(CANVAS_RAIL_VIEW);
+  private readonly drawerRailView = signal<CanvasRailView | null>(null);
+  readonly railView = computed(
+    () => this.inlineRailView() ?? this.drawerRailView() ?? undefined,
+  );
+  private readonly drawerRailTemplate =
+    viewChild<TemplateRef<unknown>>('drawerRailTemplate');
+  private readonly vcr = inject(ViewContainerRef);
   private readonly inspector = viewChild(CanvasInspectorDockComponent);
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
-  readonly railStates = signal<ReadonlyMap<string, CompactRailState>>(new Map());
+  private readonly breakpoints = inject(LayoutBreakpointService, {
+    optional: true,
+  });
+  private readonly navDrawer = inject(NavigationDrawerService, {
+    optional: true,
+  });
+  private readonly appState = inject(AppStateManager, { optional: true });
+  // Keep the rail inline wherever the shell has no drawer opener.
+  readonly usesDrawerRail = computed(
+    () =>
+      this.isElectron &&
+      !!this.navDrawer &&
+      (this.breakpoints?.isCompact() ?? false),
+  );
+  readonly isExpanded = computed(() => !this.usesDrawerRail());
+
+  setDrawerRailView(view: CanvasRailView | null): void {
+    this.drawerRailView.set(view);
+  }
+  readonly railStates = signal<ReadonlyMap<string, CompactRailState>>(
+    new Map(),
+  );
   readonly holdTabId = signal<string | null>(null);
   readonly activeSide = signal<'left' | 'right'>('left');
   readonly otherTabId = signal<string | null>(null);
-  readonly visualOrder = signal<readonly ('left' | 'right')[]>(['left', 'right']);
+  readonly visualOrder = signal<readonly ('left' | 'right')[]>([
+    'left',
+    'right',
+  ]);
   readonly splitDisplayed = computed(() => !!this.otherTabId());
   readonly splitStacked = computed(() => this.layout.containerWidth() < 1440);
   effectiveLaneKind(
@@ -393,8 +571,11 @@ export class CanvasRailBoardComponent {
       ? request
       : null;
   });
-  readonly closeRepairHold = computed(() => this.currentClose() !== null ||
-    (this.visible() && this.bulkCloseWorkspace() === this.workspacePath()));
+  readonly closeRepairHold = computed(
+    () =>
+      this.currentClose() !== null ||
+      (this.visible() && this.bulkCloseWorkspace() === this.workspacePath()),
+  );
   private lastFocusedId: string | null = null;
   private lastOrderedIds: readonly string[] = [];
   private readonly parentActive =
@@ -407,6 +588,9 @@ export class CanvasRailBoardComponent {
    */
   readonly surfaceActive = computed(
     () => this.visible() && this.parentActive(),
+  );
+  readonly drawerSurfaceActive = computed(
+    () => this.visible() && (this.navDrawer?.isOpen() ?? false),
   );
   readonly announcement = signal('');
   readonly liveViews = signal(0);
@@ -421,14 +605,24 @@ export class CanvasRailBoardComponent {
   private readonly geometryOrderMismatches = signal(0);
   readonly railOrderMismatches = this.geometryOrderMismatches.asReadonly();
   readonly board = computed(() => this.store.boardFor(this.workspacePath()));
+  private readonly drawerSorts = signal<ReadonlyMap<string, CanvasRailSort>>(
+    new Map(),
+  );
+  readonly drawerSort = computed<CanvasRailSort>(
+    () => this.drawerSorts().get(this.workspacePath()) ?? this.board().railSort,
+  );
+  private readonly activeSort = computed<CanvasRailSort>(() =>
+    this.usesDrawerRail() ? this.drawerSort() : this.board().railSort,
+  );
   /** Display order before grouping; the same order the rail renders. */
   readonly orderedTiles = computed(
     () =>
       sortRailTiles(
         this.store.tilesFor(this.workspacePath())(),
-        this.board().railSort,
+        this.activeSort(),
         this.railStates(),
-        (tabId) => this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab.lastActivityAt,
+        (tabId) =>
+          this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab.lastActivityAt,
       ),
     { equal: sameTileOrder },
   );
@@ -443,7 +637,9 @@ export class CanvasRailBoardComponent {
     source: this.isEmptyBoard,
     computation: () => false,
   });
-  readonly railHidden = computed(() => this.isEmptyBoard() && !this.emptyRailOpen());
+  readonly railHidden = computed(
+    () => this.isEmptyBoard() && !this.emptyRailOpen(),
+  );
   readonly focusedId = computed(() => {
     const tiles = this.orderedTiles();
     const id = this.store.focusedTabIdFor(this.workspacePath());
@@ -456,7 +652,7 @@ export class CanvasRailBoardComponent {
         request.removedId,
       );
     }
-    return id && ids.has(id) ? id : tiles[0]?.tabId ?? null;
+    return id && ids.has(id) ? id : (tiles[0]?.tabId ?? null);
   });
   readonly focusedTab = computed(() => {
     const id = this.focusedId();
@@ -466,7 +662,10 @@ export class CanvasRailBoardComponent {
     focusedId: this.focusedId,
     focusedTab: this.focusedTab,
     width: this.layout.containerWidth,
-    leftRailWidth: () => railWidthPx(this.effectiveCollapsed(), this.band()),
+    leftRailWidth: () =>
+      this.isExpanded()
+        ? railWidthPx(this.effectiveCollapsed(), this.band())
+        : 0,
     splitDisplayed: this.splitDisplayed,
   });
   readonly detailsOpen = this.inspectorState.detailsOpen;
@@ -478,7 +677,7 @@ export class CanvasRailBoardComponent {
   readonly dockAvailableWidth = this.inspectorState.dockAvailableWidth;
   readonly band = computed(() => railWidthBand(this.layout.containerWidth()));
   readonly newSessionBlockReason = computed(() =>
-    this.store.canStartRunningSession() ? null : RUNNING_CAP_MESSAGE,
+    this.store.showsStartBlock() ? this.store.runningCapMessage() : null,
   );
   /** The board width forces the 56 px Rail, whatever the persisted preference. */
   readonly autoCollapsed = computed(
@@ -492,8 +691,26 @@ export class CanvasRailBoardComponent {
   );
   private geometryBaseline: RailGeometryBaseline | null = null;
   private restoredScroll = false;
+  private drawerRestoredScroll = false;
+  private readonly drawerScrollTops = new Map<string, number>();
 
   constructor() {
+    effect((onCleanup) => {
+      const tpl = this.drawerRailTemplate();
+      const register = this.visible() && !this.isExpanded() && !!tpl;
+      const drawer = this.navDrawer;
+      if (!register || !drawer) return;
+      const portal = new TemplatePortal(
+        tpl,
+        this.vcr,
+        undefined,
+        this.injector,
+      );
+      untracked(() => drawer.registerSessionListPortal(portal));
+      onCleanup(() => {
+        drawer.clearSessionListPortal(portal);
+      });
+    });
     effect(() => {
       const isEmpty = this.isEmptyBoard();
       const visible = this.visible();
@@ -626,7 +843,8 @@ export class CanvasRailBoardComponent {
       if (!other && ids.size && (!focused || !ids.has(focused))) {
         const id = this.activeId() ?? [...ids][0];
         this.lastFocusedId = id;
-        if (writable && focused !== id) this.store.focusTile(id, { reveal: false });
+        if (writable && focused !== id)
+          this.store.focusTile(id, { reveal: false });
         return;
       }
       if (
@@ -681,7 +899,9 @@ export class CanvasRailBoardComponent {
       dockWasOpen = this.dockOpen();
       if (compact === wasCompact) return;
       wasCompact = compact;
-      untracked(() => this.inspector()?.handOffInspector(compact, dockOpenBefore));
+      untracked(() =>
+        this.inspector()?.handOffInspector(compact, dockOpenBefore),
+      );
     });
     let previousBand = this.band();
     effect(() => {
@@ -706,11 +926,13 @@ export class CanvasRailBoardComponent {
         !rail ||
         rail.consumedTileIds().has(request.removedId) ||
         rail.visibleIds().includes(request.removedId)
-      ) return;
+      )
+        return;
       untracked(() => {
         try {
           const focusDeferred = this.applyClose(request, rail.visibleIds());
-          if (focusDeferred) afterNextRender(finish, { injector: this.injector });
+          if (focusDeferred)
+            afterNextRender(finish, { injector: this.injector });
           else finish();
         } catch (error) {
           finish();
@@ -737,18 +959,35 @@ export class CanvasRailBoardComponent {
         ...(this.list()?.querySelectorAll<HTMLElement>('[data-rail-card]') ??
           []),
       ];
-      if (!this.restoredScroll) {
-        const list = this.list();
-        if (list) {
-          this.restoredScroll = true;
-          list.scrollTop = Math.min(
-            this.board().railScrollTop,
-            Math.max(0, list.scrollHeight - list.clientHeight),
-          );
+      if (this.usesDrawerRail()) {
+        if (!this.drawerRestoredScroll) {
+          const list = this.list();
+          if (list) {
+            this.drawerRestoredScroll = true;
+            list.scrollTop = Math.min(
+              this.drawerScrollTops.get(this.workspacePath()) ?? 0,
+              Math.max(0, list.scrollHeight - list.clientHeight),
+            );
+          }
+        }
+      } else {
+        this.drawerRestoredScroll = false;
+        if (!this.restoredScroll) {
+          const list = this.list();
+          if (list) {
+            this.restoredScroll = true;
+            list.scrollTop = Math.min(
+              this.board().railScrollTop,
+              Math.max(0, list.scrollHeight - list.clientHeight),
+            );
+          }
         }
       }
       if (!rail || this.railHidden()) return;
-      const sample = sampleRailGeometry(cards, `${density}|${collapsed}|${rail.layoutKey()}`);
+      const sample = sampleRailGeometry(
+        cards,
+        `${density}|${collapsed}|${rail.layoutKey()}`,
+      );
       const result = checkRailGeometry(
         this.geometryBaseline,
         sample,
@@ -757,13 +996,22 @@ export class CanvasRailBoardComponent {
       );
       this.geometryBaseline = result.baseline;
       if (result.orderMismatches)
-        this.geometryOrderMismatches.update((count) => count + result.orderMismatches);
+        this.geometryOrderMismatches.update(
+          (count) => count + result.orderMismatches,
+        );
       if (result.shifts) this.metrics.increment('railShifts', result.shifts);
     });
   }
   private list(): HTMLElement | null {
-    return this.host.nativeElement.querySelector<HTMLElement>(
-      'ptah-canvas-rail .overflow-y-auto',
+    return (
+      this.host.nativeElement.querySelector<HTMLElement>(
+        'ptah-canvas-rail .overflow-y-auto',
+      ) ??
+      (this.isExpanded()
+        ? null
+        : this.host.nativeElement.ownerDocument.querySelector<HTMLElement>(
+            '#ptah-navigation-drawer ptah-canvas-rail [data-rail-scroll]',
+          ))
     );
   }
 
@@ -780,9 +1028,7 @@ export class CanvasRailBoardComponent {
         if (list && card) {
           const cardBounds = card.getBoundingClientRect();
           const top =
-            cardBounds.top -
-            list.getBoundingClientRect().top +
-            list.scrollTop;
+            cardBounds.top - list.getBoundingClientRect().top + list.scrollTop;
           const bottom = top + cardBounds.height;
           if (top < list.scrollTop) list.scrollTop = top;
           else if (bottom > list.scrollTop + list.clientHeight)
@@ -947,12 +1193,14 @@ export class CanvasRailBoardComponent {
   }
 
   move(id: string, direction: -1 | 1): void {
-    if (this.board().railSort !== 'manual') {
+    if (this.activeSort() !== 'manual') {
       this.announce('Switch the rail to manual order to move sessions.');
       return;
     }
     const rail = this.railView();
-    const storedIds = this.store.tilesFor(this.workspacePath())().map((tile) => tile.tabId);
+    const storedIds = this.store
+      .tilesFor(this.workspacePath())()
+      .map((tile) => tile.tabId);
     const move = rail && railTreeMove(storedIds, rail.tree(), id, direction);
     if (!move) {
       this.announce('This session cannot move in that direction.');
@@ -963,10 +1211,9 @@ export class CanvasRailBoardComponent {
     this.announce(
       `${this.title(id)} moved to position ${move.position} of ${move.siblingCount}.`,
     );
-    afterNextRender(
-      () => this.railView()?.focusRow(id),
-      { injector: this.injector },
-    );
+    afterNextRender(() => this.railView()?.focusRow(id), {
+      injector: this.injector,
+    });
     this.anchor(id);
   }
 
@@ -982,9 +1229,20 @@ export class CanvasRailBoardComponent {
     this.store.focusTile(id);
     this.anchor();
   }
+  focusFromDrawer(id: string): void {
+    this.focus(id);
+    this.navDrawer?.close();
+    if (
+      !this.parentActive() &&
+      this.appState &&
+      this.appState.currentView() !== 'chat'
+    ) {
+      this.appState.setCurrentView('chat');
+    }
+  }
   toggleCollapse(): void {
     // A click cannot change what is shown here, so it must not rewrite the preference.
-    if (this.autoCollapsed()) return;
+    if (this.autoCollapsed() || !this.isExpanded()) return;
     this.geometryBaseline = null;
     this.store.setRailCollapsed(
       this.workspacePath(),
@@ -993,6 +1251,7 @@ export class CanvasRailBoardComponent {
     this.anchor();
   }
   toggleDensity(): void {
+    if (this.usesDrawerRail()) return;
     this.geometryBaseline = null;
     this.holdTabId.set(null);
     this.store.setRailDensity(
@@ -1002,6 +1261,10 @@ export class CanvasRailBoardComponent {
     this.anchor();
   }
   toggleSort(): void {
+    if (this.usesDrawerRail()) {
+      this.toggleDrawerSort();
+      return;
+    }
     const sort = this.board().railSort === 'recent' ? 'manual' : 'recent';
     this.geometryBaseline = null;
     this.store.setRailSort(this.workspacePath(), sort);
@@ -1012,8 +1275,32 @@ export class CanvasRailBoardComponent {
     );
     this.anchor();
   }
-  toggleDetails(): void { this.inspector()?.toggleDetails(); }
-  closeDock(): void { this.inspector()?.closeDock(); }
+  toggleDrawerSort(): void {
+    const sort: CanvasRailSort =
+      this.drawerSort() === 'recent' ? 'manual' : 'recent';
+    this.geometryBaseline = null;
+    this.drawerSorts.update((current) =>
+      new Map(current).set(this.workspacePath(), sort),
+    );
+    this.announce(
+      sort === 'recent'
+        ? 'Sessions sorted by recent activity.'
+        : 'Sessions in manual order.',
+    );
+    this.anchor();
+  }
+  onDrawerScroll(px: number): void {
+    this.drawerScrollTops.set(
+      this.workspacePath(),
+      Number.isFinite(px) ? Math.max(0, Math.round(px)) : 0,
+    );
+  }
+  toggleDetails(): void {
+    this.inspector()?.toggleDetails();
+  }
+  closeDock(): void {
+    this.inspector()?.closeDock();
+  }
   /**
    * Footer and zero-tile empty-board "New session": ask the host to open its
    * one named popover. The board never creates a session itself; the host
@@ -1048,10 +1335,14 @@ export class CanvasRailBoardComponent {
     return request;
   }
 
-  private async enqueueClose(run: (release: () => void) => Promise<void>): Promise<void> {
+  private async enqueueClose(
+    run: (release: () => void) => Promise<void>,
+  ): Promise<void> {
     const previous = this.closeQueue;
     let resolve!: () => void;
-    const done = new Promise<void>(finish => { resolve = finish; });
+    const done = new Promise<void>((finish) => {
+      resolve = finish;
+    });
     this.closeQueue = done;
     if (previous) await previous;
     let unregister: (() => void) | undefined;
@@ -1077,9 +1368,13 @@ export class CanvasRailBoardComponent {
   close(id: string): Promise<void> {
     const workspacePath = this.workspacePath();
     const rail = this.railView();
-    return this.enqueueClose(async release => {
-      if (this.workspacePath() !== workspacePath || !this.visible() || this.railView() !== rail ||
-          !this.orderedTiles().some(tile => tile.tabId === id)) {
+    return this.enqueueClose(async (release) => {
+      if (
+        this.workspacePath() !== workspacePath ||
+        !this.visible() ||
+        this.railView() !== rail ||
+        !this.orderedTiles().some((tile) => tile.tabId === id)
+      ) {
         release();
         return;
       }
@@ -1087,33 +1382,63 @@ export class CanvasRailBoardComponent {
       let waitForRender = false;
       try {
         await this.store.removeTile(id);
-        waitForRender = !this.destroyRef.destroyed && this.currentClose() === request &&
-          !this.orderedTiles().some(tile => tile.tabId === id);
+        waitForRender =
+          !this.destroyRef.destroyed &&
+          this.currentClose() === request &&
+          !this.orderedTiles().some((tile) => tile.tabId === id) &&
+          !!this.railView();
         // Dispatch callers can render after awaiting close. The queue still
         // waits for the rendered projection and focus repair before advancing.
-        if (waitForRender) this.pendingClose.set({ ...request, finishRender: release });
+        if (waitForRender)
+          this.pendingClose.set({ ...request, finishRender: release });
       } finally {
         if (!waitForRender) {
-          if (this.pendingClose() === request) this.pendingClose.set(null);
+          const hadPending = this.pendingClose() === request;
+          if (hadPending) this.pendingClose.set(null);
+          if (
+            hadPending &&
+            !this.destroyRef.destroyed &&
+            !this.orderedTiles().some((tile) => tile.tabId === id)
+          ) {
+            this.applyClose(
+              request,
+              this.orderedTiles().map((tile) => tile.tabId),
+              false,
+            );
+          }
           release();
         }
       }
     });
   }
 
-  private applyClose(request: RailCloseRequest, visibleIds: readonly string[], restoreFocus = true): boolean {
-    const next = railNeighbourAfterRemoval(request.previousVisible, visibleIds, request.removedId);
+  private applyClose(
+    request: RailCloseRequest,
+    visibleIds: readonly string[],
+    restoreFocus = true,
+  ): boolean {
+    const next = railNeighbourAfterRemoval(
+      request.previousVisible,
+      visibleIds,
+      request.removedId,
+    );
     this.geometryBaseline = null;
     if (request.wasSplit) {
-      const survivor = this.orderedTiles().find((tile) => tile.tabId === request.survivor)?.tabId ?? null;
+      const survivor =
+        this.orderedTiles().find((tile) => tile.tabId === request.survivor)
+          ?.tabId ?? null;
       this.collapseSplit();
       this.lastFocusedId = survivor;
       if (request.wasSelected && survivor) {
         this.activeSide.update((side) => this.opposite(side));
-        if (this.surfaceActive() && this.store.focusedTabIdFor(request.workspacePath) !== survivor)
+        if (
+          this.surfaceActive() &&
+          this.store.focusedTabIdFor(request.workspacePath) !== survivor
+        )
           this.store.focusTile(survivor, { reveal: false });
       }
-      if (restoreFocus) this.announce('Split closed because a session was removed.');
+      if (restoreFocus)
+        this.announce('Split closed because a session was removed.');
     } else if (request.wasSelected && next) {
       this.lastFocusedId = next;
       if (this.surfaceActive()) this.store.focusTile(next, { reveal: false });
@@ -1121,7 +1446,12 @@ export class CanvasRailBoardComponent {
     this.anchor();
     const board = this.host.nativeElement;
     const owner = request.focusOwner;
-    if (restoreFocus && (!owner?.isConnected || owner === board.ownerDocument.body || board.contains(owner))) {
+    if (
+      restoreFocus &&
+      (!owner?.isConnected ||
+        owner === board.ownerDocument.body ||
+        board.contains(owner))
+    ) {
       const active = board.ownerDocument.activeElement;
       if (!active?.isConnected || active === board.ownerDocument.body) {
         if (next) {
@@ -1145,7 +1475,9 @@ export class CanvasRailBoardComponent {
     }
 
     const workspacePath = this.workspacePath();
-    const inOrigin = () => !this.destroyRef.destroyed && this.workspacePath() === workspacePath &&
+    const inOrigin = () =>
+      !this.destroyRef.destroyed &&
+      this.workspacePath() === workspacePath &&
       this.tabs.activeWorkspacePath$() === workspacePath;
     const confirmed = await this.confirmation.confirm(
       railClearFinishedConfirm(opening.candidates.length, opening.parentTitle),
@@ -1156,17 +1488,26 @@ export class CanvasRailBoardComponent {
     }
 
     const confirmingRail = inOrigin() ? this.railView() : undefined;
-    const candidates = confirmingRail?.clearFinishedView(parentId)?.candidates.map(candidate => ({ ...candidate })) ?? [];
-    const inConfirmingRail = () => inOrigin() && !!confirmingRail && this.railView() === confirmingRail;
-    return this.enqueueClose(async release => {
+    const candidates =
+      confirmingRail
+        ?.clearFinishedView(parentId)
+        ?.candidates.map((candidate) => ({ ...candidate })) ?? [];
+    const inConfirmingRail = () =>
+      inOrigin() && !!confirmingRail && this.railView() === confirmingRail;
+    return this.enqueueClose(async (release) => {
       const results: RailClearResult[] = [];
-      if (candidates.length && inConfirmingRail()) this.bulkCloseWorkspace.set(workspacePath);
+      if (candidates.length && inConfirmingRail())
+        this.bulkCloseWorkspace.set(workspacePath);
       try {
         for (const candidate of candidates) {
           const { tabId, sessionId } = candidate;
           const currentRail = this.railView();
           if (!inOrigin() || !currentRail || currentRail !== confirmingRail) {
-            results.push({ tabId, outcome: 'skipped', reason: 'workspace changed' });
+            results.push({
+              tabId,
+              outcome: 'skipped',
+              reason: 'workspace changed',
+            });
             continue;
           }
           const check = currentRail.clearFinishedCheck(parentId, candidate);
@@ -1175,14 +1516,23 @@ export class CanvasRailBoardComponent {
           } else if (check === 'gone') {
             results.push({ tabId, outcome: 'not-open' });
           } else {
-            results.push({ tabId, outcome: 'skipped', reason: typeof check === 'string' ? check : check.blocked });
+            results.push({
+              tabId,
+              outcome: 'skipped',
+              reason: typeof check === 'string' ? check : check.blocked,
+            });
           }
         }
         this.announce(railClearFinishedMessage(results, candidates.length));
-        this.restoreClearFinishedFocus(parentId, inConfirmingRail, false, () => {
-          this.bulkCloseWorkspace.set(null);
-          release();
-        });
+        this.restoreClearFinishedFocus(
+          parentId,
+          inConfirmingRail,
+          false,
+          () => {
+            this.bulkCloseWorkspace.set(null);
+            release();
+          },
+        );
       } catch (error) {
         this.bulkCloseWorkspace.set(null);
         throw error;
@@ -1191,40 +1541,59 @@ export class CanvasRailBoardComponent {
   }
 
   private restoreClearFinishedFocus(
-    parentId: string, inOrigin: () => boolean, cancelled = false, finish?: () => void,
+    parentId: string,
+    inOrigin: () => boolean,
+    cancelled = false,
+    finish?: () => void,
   ): void {
     if (!inOrigin()) {
       finish?.();
       return;
     }
-    afterNextRender(() => {
-      // The global dialog also restores its opener after rendering.
-      queueMicrotask(() => {
-        try {
-          if (!inOrigin()) return;
-          const rail = this.railView();
-          if (cancelled && rail?.focusClearFinishedTrigger(parentId)) return;
-          if (rail?.visibleIds().includes(parentId)) rail.focusRow(parentId);
-          else rail?.focusEscapeTarget();
-        } finally {
-          finish?.();
-        }
-      });
-    }, { injector: this.injector });
+    afterNextRender(
+      () => {
+        // The global dialog also restores its opener after rendering.
+        queueMicrotask(() => {
+          try {
+            if (!inOrigin()) return;
+            const rail = this.railView();
+            if (cancelled && rail?.focusClearFinishedTrigger(parentId)) return;
+            if (rail?.visibleIds().includes(parentId)) rail.focusRow(parentId);
+            else rail?.focusEscapeTarget();
+          } finally {
+            finish?.();
+          }
+        });
+      },
+      { injector: this.injector },
+    );
   }
 
-  private async closeFinishedWithHold(tabId: string, sessionId: string | null): Promise<RailClearResult> {
+  private async closeFinishedWithHold(
+    tabId: string,
+    sessionId: string | null,
+  ): Promise<RailClearResult> {
     const request = this.armClose(tabId, true);
     try {
       const result = await closeFinishedChild(
-        this.childTabCloser, this.injector.get(ChildTabCloseBlocker), tabId, sessionId,
+        this.childTabCloser,
+        this.injector.get(ChildTabCloseBlocker),
+        tabId,
+        sessionId,
       );
       if (result.outcome === 'closed' && this.currentClose() === request) {
-        const remaining = new Set(this.orderedTiles().map(tile => tile.tabId));
+        const remaining = new Set(
+          this.orderedTiles().map((tile) => tile.tabId),
+        );
         if (!remaining.has(tabId)) {
           // Settle the pane selection before arming the next removal. The batch restores row focus once.
-          const visible = this.railView()?.visibleIds() ?? request.previousVisible;
-          this.applyClose(request, visible.filter(id => remaining.has(id)), false);
+          const visible =
+            this.railView()?.visibleIds() ?? request.previousVisible;
+          this.applyClose(
+            request,
+            visible.filter((id) => remaining.has(id)),
+            false,
+          );
         }
       }
       return result;
@@ -1236,8 +1605,18 @@ export class CanvasRailBoardComponent {
   jumpTo(state: CompactRailState): void {
     const tree = this.railView()?.tree();
     if (!tree) return;
-    const id = nextRailStatusMatch(tree, this.railStates(), this.focusedId(), state);
-    if (id) this.focus(id);
+    const id = nextRailStatusMatch(
+      tree,
+      this.railStates(),
+      this.focusedId(),
+      state,
+    );
+    if (!id) return;
+    if (this.usesDrawerRail()) {
+      this.focusFromDrawer(id);
+    } else {
+      this.focus(id);
+    }
   }
   onRailState(event: { tabId: string; state: CompactRailState }): void {
     const previous = this.railStates().get(event.tabId);
@@ -1265,7 +1644,12 @@ export class CanvasRailBoardComponent {
   }
   /** Focus lost with a pane's controls goes to the surviving session's control. */
   private restoreHeaderFocus(): void {
-    restoreBoardFocus(this.host.nativeElement, this.activeSide, () => this.activeId(), this.injector);
+    restoreBoardFocus(
+      this.host.nativeElement,
+      this.activeSide,
+      () => this.activeId(),
+      this.injector,
+    );
   }
   /**
    * B3: stacked panes with a swapped `visualOrder` would Tab bottom-first in

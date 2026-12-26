@@ -1,7 +1,7 @@
 /**
  * TASK_2026_2482_d8c6 visual review: the Orchestra Canvas rail's docked
  * session-details inspector (`ptah-inspector-limits-lanes`) at the 360px dock
- * width, dark and light, across the same five owner states as
+ * width, dark and light, across the same six owner states as
  * `plan-limits-cards.shot.ts`.
  *
  * TASK_2026_2492 replaced the per-provider dense card with concept B
@@ -59,16 +59,16 @@
  * tiles from sub-agent executions (none exist for a session with no real
  * turn — see `InspectorLimitsLanesComponent.providers`,
  * `inspector-limits-lanes.component.ts:33-56`). So reusing
- * `fiveStateSnapshot`'s five owners verbatim (per the task's instruction not
+ * `fiveStateSnapshot`'s six owners verbatim (per the task's instruction not
  * to invent new fixture data) needs one capture per owner, each binding the
  * fake session id to that owner's key via the new
  * `fiveStateSnapshotForSession` helper added to `plan-limits-cards.
- * fixtures.ts` — not one capture showing all five at once, since the rail
- * cannot show all five simultaneously for a single session.
+ * fixtures.ts` — not one capture showing all six at once, since the rail
+ * cannot show all six simultaneously for a single session.
  * `sessionPlan()` (`plan-limit-tiles.ts:71-131`) always emits at least a
  * status tile via `statusTiles(...)` even for a windowless owner (usage-
- * only, no-source, missing-key), so every one of the five states is
- * expected to produce a non-empty session tile, not just the two
+ * only, no-source, missing-key), so every one of the six states is
+ * expected to produce a non-empty session tile, including the three
  * window-bearing owners.
  *
  * Build first (coordinator, each under the verify lock):
@@ -77,14 +77,15 @@
  * Then capture:
  *   node scripts/verify.mjs --exec --task <n3> -- node node_modules/@playwright/test/cli.js test --config apps/ptah-electron-e2e/design-preview.config.ts plan-limits-rail.shot
  * Optional: PTAH_SHOT_DIR overrides the output directory; PTAH_SHOT_PREFIX
- * (default "after") names the file prefix for a before/after comparison.
+ * (default "after") names the file prefix for a before/after comparison;
+ * PTAH_SHOT_WIDTH (default 360) sets the dock width, from 300 to 560.
  */
 import { mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
-import { FIVE_STATE_OWNERS, fiveStateSnapshotForSession } from './plan-limits-cards.fixtures';
+import { PREVIEW_STATE_OWNERS, fiveStateSnapshotForSession, nearLimitOwner } from './plan-limits-cards.fixtures';
 
 const ROOT = resolve(__dirname, '../../../..');
 const OUT = resolve(
@@ -92,16 +93,17 @@ const OUT = resolve(
   process.env['PTAH_SHOT_DIR'] ?? '.ptah/specs/TASK_2026_2482_d8c6/screenshots',
 );
 const PREFIX = process.env['PTAH_SHOT_PREFIX'] ?? 'after';
-const DOCK_WIDTH = 360;
+const DOCK_WIDTH = Number(process.env['PTAH_SHOT_WIDTH'] ?? 360);
 const DOCK_WIDTH_STORAGE_KEY = 'ptah.inspector-dock-width.v1';
 /** A syntactically valid session id (see header comment); never a real Claude-SDK session. */
 const FAKE_SESSION_ID = randomUUID();
 const SESSION_LABELS = {
   'codex:pro': 'Codex Pro',
-  'anthropic:max': 'Claude (subscription)',
+  'anthropic:max': 'Claude',
   'codex-api:key': 'Codex (API)',
   'grok:cli': 'Grok',
   'gemini:nokey': 'Antigravity (API)',
+  'antigravity:7855': 'Antigravity',
 } as const;
 
 interface RailBoardHost {
@@ -143,8 +145,14 @@ async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
   await expect(page.locator('html')).toHaveAttribute('data-theme-mode', theme);
 }
 
-for (const state of FIVE_STATE_OWNERS) {
-  test(`captures the rail session-details dock, ${state.slug} state, both themes at 360px`, async ({
+/** Three cards: the families card and the card with a request count each take a full row. */
+const STATES = [
+  ...PREVIEW_STATE_OWNERS.map((state) => ({ ...state, threeCards: false })),
+  { key: 'antigravity:7855', slug: 'three-cards', threeCards: true },
+] as const;
+
+for (const state of STATES) {
+  test(`captures the rail session-details dock, ${state.slug} state, both themes at ${DOCK_WIDTH}px`, async ({
     ui,
     mainWindow: page,
   }) => {
@@ -158,14 +166,19 @@ for (const state of FIVE_STATE_OWNERS) {
         activeFolder: 'C:\\demo-workspace',
         name: 'demo-workspace',
       },
-      'provider:getPlanLimits': fiveStateSnapshotForSession(now, FAKE_SESSION_ID, state.key),
+      'provider:getPlanLimits': fiveStateSnapshotForSession(
+        now, FAKE_SESSION_ID, state.key, state.threeCards ? [nearLimitOwner(now)] : [],
+      ),
     });
     await ui.prepare();
 
     // Commit the dock width, then reload so InspectorDockWidthStore's
     // constructor re-reads it before any session or dock exists.
     await page.evaluate(
-      ({ key, width }: { key: string; width: string }) => localStorage.setItem(key, width),
+      ({ key, width }: { key: string; width: string }) => {
+        localStorage.setItem(key, width);
+        localStorage.removeItem('ptah.inspector-limit-view.v1');
+      },
       { key: DOCK_WIDTH_STORAGE_KEY, width: String(DOCK_WIDTH) },
     );
     await page.evaluate(() => location.reload());
@@ -210,6 +223,7 @@ for (const state of FIVE_STATE_OWNERS) {
     const limits = dock.locator('ptah-inspector-limits-lanes');
     await expect(limits).toBeVisible({ timeout: 15_000 });
     const sessionCell = limits.locator('[data-testid="limit-cell"][data-provider-id="session-provider"]');
+    const toggle = limits.getByTestId('limits-view-toggle');
 
     for (const theme of ['dark', 'light'] as const) {
       await setTheme(page, theme);
@@ -226,6 +240,64 @@ for (const state of FIVE_STATE_OWNERS) {
         path: join(OUT, `${PREFIX}-rail-dense-${state.slug}-${theme}.png`),
         animations: 'disabled',
       });
+      await toggle.getByRole('button', { name: 'Bars', exact: true }).click();
+      await expect(limits.getByTestId('limits-ledger')).toBeVisible();
+      await page.mouse.move(2, 2);
+      await settled(page);
+      await dock.screenshot({
+        path: join(OUT, `${PREFIX}-rail-ledger-${state.slug}-${theme}.png`),
+        animations: 'disabled',
+      });
+
+      // TASK_2026_2537_175d comparison crops: the PLAN LIMITS section alone,
+      // Bars and Dials, with the session provider's detail closed and open.
+      const section = async (name: string): Promise<void> => {
+        // A click leaves focus on the disclosure, and focus opens its tooltip.
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await page.mouse.move(2, 2);
+        await settled(page);
+        await limits.screenshot({
+          path: join(OUT, `${PREFIX}-limits-${name}-${state.slug}-${theme}.jpeg`),
+          type: 'jpeg',
+          quality: 82,
+          animations: 'disabled',
+        });
+      };
+      const ledgerProvider = limits.locator(
+        '[data-testid="limit-provider"][data-provider-id="session-provider"]',
+      );
+      await section('bars-closed');
+      await ledgerProvider.getByTestId('limit-cell-disclose').click();
+      await expect(ledgerProvider.getByTestId('limit-detail')).toBeVisible();
+      await section('bars-open');
+      await ledgerProvider.getByTestId('limit-cell-disclose').click();
+      await expect(ledgerProvider.getByTestId('limit-detail')).toBeHidden();
+
+      await toggle.getByRole('button', { name: 'Dials', exact: true }).click();
+      await expect(sessionCell).toBeVisible();
+      await section('dials-closed');
+      // An open panel must not resize or move the neighbor cell.
+      const neighborBox = () =>
+        limits.getByTestId('limits-dials').evaluate((grid) => {
+          const origin = grid.getBoundingClientRect();
+          // The no-source state has one cell, so its list is empty.
+          return [...grid.querySelectorAll('[data-testid="limit-cell"] > .cell')].slice(1).map((cell) => {
+            const rect = cell.getBoundingClientRect();
+            return [rect.x - origin.x, rect.y - origin.y, rect.width, rect.height].map(Math.round);
+          });
+        });
+      const closedNeighbor = await neighborBox();
+      await sessionCell.getByTestId('limit-cell-disclose').click();
+      await expect(sessionCell.getByTestId('limit-detail')).toBeVisible();
+      await section('dials-open');
+      const openNeighbor = await neighborBox();
+      // The second card shares the row: same place, same size. A later card
+      // can move down with its row, but it keeps its size.
+      // A wide session card has no neighbor in its row (its top is 0 in the grid).
+      if (closedNeighbor[0]?.[1] === 0) expect(openNeighbor[0]).toEqual(closedNeighbor[0]);
+      expect(openNeighbor.map((box) => box.slice(2))).toEqual(closedNeighbor.map((box) => box.slice(2)));
+      await sessionCell.getByTestId('limit-cell-disclose').click();
+      await expect(sessionCell.getByTestId('limit-detail')).toBeHidden();
     }
   });
 }

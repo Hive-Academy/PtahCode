@@ -129,6 +129,8 @@ import { sql as sql0099EmbeddingWorkspace } from './0099_embedding_workspace';
 import { sql as sql0100EmbeddingWorkspaceConsentMarker } from './0100_embedding_workspace_consent_marker';
 import { sql as sql0101TaskCloseOutSessionSnapshot } from './0101_task_close_out_session_snapshot';
 import { sql as sql0102ReviewMentions } from './0102_review_mentions';
+import { sql as sql0103LaneOutcomeRunFacts } from './0103_lane_outcome_run_facts';
+import { sql as sql0104KnowledgeStore } from './0104_knowledge_store';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -658,5 +660,15 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 102,
     name: '0102_review_mentions',
     sql: sql0102ReviewMentions,
+  },
+  {
+    version: 103,
+    name: '0103_lane_outcome_run_facts',
+    sql: sql0103LaneOutcomeRunFacts,
+  },
+  {
+    version: 104,
+    name: '0104_knowledge_store',
+    sql: sql0104KnowledgeStore,
   },
 ];

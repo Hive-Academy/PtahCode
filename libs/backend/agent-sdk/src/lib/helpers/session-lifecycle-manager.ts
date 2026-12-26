@@ -85,7 +85,7 @@ import {
   type SubagentBudgetSink,
 } from './session-lifecycle/session-query-executor.service';
 import type { ContextUsageReading, IContextUsagePort } from './compaction/context-usage.port';
-import { SessionControl } from './session-lifecycle/session-control.service';
+import { SessionControl, type EndSessionOutcome } from './session-lifecycle/session-control.service';
 import { isRootBusy } from './session-lifecycle/root-quiet';
 import { SessionBudgetService } from './session-budget/session-budget.service';
 import type { AgentNoticeCallbackRegistry } from './agent-notice-callback-registry';
@@ -96,6 +96,8 @@ import type { SdkQueryRunner } from './sdk-query-runner.service';
 import type { NoActivityWatchdog } from './no-activity-watchdog';
 import { SESSION_USAGE_SINK, type SessionUsageSink } from '../session-stats/session-usage-sink';
 import type { UsageCostSource } from '../session-stats/session-stats-owner.service';
+import { isLimitedChildPolicy } from '../permission/sdk-permission-mode';
+import type { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import type { HarnessPolicySync } from '../harness/harness-policy-sync';
 import type { CompactionConfigProvider } from './compaction-config-provider';
 import {
@@ -307,6 +309,8 @@ export interface ExecuteQueryConfig {
  */
 export interface SlashCommandConfig {
   phase?: PhaseDispatchV1;
+  /** Level of a limited child. Absent: the relaunch takes the global level. */
+  permissionLevel?: PermissionLevel;
   /** Synchronous refusal message read immediately before replacing the query. */
   readQueryReplacementBlocker?: () => string | undefined;
   sessionConfig?: AISessionConfig;
@@ -495,6 +499,8 @@ export class SessionLifecycleManager {
     private readonly noticeWebview: Pick<WebviewManager, 'broadcastMessage'> | null = null,
     @inject(SESSION_USAGE_SINK, { isOptional: true })
     usageSink: SessionUsageSink | null = null,
+    @inject(SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY, { isOptional: true })
+    private readonly unattendedPolicies: UnattendedSessionPolicyRegistry | null = null,
   ) {
     this._registry = new SessionRegistry(this.logger, (id) => this.adapterEvents?.clearStopCause(id));
     this._streamPump = new SessionStreamPump(
@@ -540,6 +546,9 @@ export class SessionLifecycleManager {
       (sessionId, preserveStopCause) => this.onTurnTerminal(sessionId, preserveStopCause),
       (tabId) => this.queryOptionsBuilder.revokeMcpSubject(tabId),
       this.adapterEvents,
+      (tabId, sessionId) =>
+        isLimitedChildPolicy(this.unattendedPolicies?.get(tabId) ?? undefined) ||
+        isLimitedChildPolicy(this.unattendedPolicies?.get(sessionId) ?? undefined),
     );
     this._registry.startEvictionSweep();
     this.watchCompactionThreshold();
@@ -876,8 +885,8 @@ export class SessionLifecycleManager {
   async endSession(
     sessionId: SessionId,
     cause: SessionEndCause = 'unknown',
-  ): Promise<void> {
-    await this._control.endSession(sessionId, cause);
+  ): Promise<EndSessionOutcome> {
+    return this._control.endSession(sessionId, cause);
   }
 
   /**
@@ -1016,6 +1025,7 @@ export class SessionLifecycleManager {
       clientMessageId?: string;
       queueIntent?: AIMessageOptions['queueIntent'];
       resolveContent?: AIMessageOptions['resolveContent'];
+      renderAtDelivery?: AIMessageOptions['renderAtDelivery'];
     },
   ): Promise<void> {
     const record = this._registry.find(sessionId as string);
@@ -1027,6 +1037,10 @@ export class SessionLifecycleManager {
       images,
       options,
     );
+  }
+
+  queuedInputCount(sessionId: SessionId): number {
+    return this._streamPump.queuedInputCount(sessionId);
   }
 
   onQueuedFollowUpState(
@@ -1124,6 +1138,9 @@ export class SessionLifecycleManager {
       sessionId,
       sessionConfig: config.sessionConfig,
       resumeSessionId: realSessionId,
+      ...(config.permissionLevel
+        ? { permissionLevel: config.permissionLevel }
+        : {}),
       initialPrompt: { content: command, files: [], images: [] },
       onCompactionStart: config.onCompactionStart,
       onWorktreeCreated: config.onWorktreeCreated,

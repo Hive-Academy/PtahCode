@@ -37,6 +37,8 @@ export interface CompactPermissionCallout {
   readonly source: 'session' | 'cli';
   readonly requestId: string;
   readonly canAlwaysAllow?: boolean;
+  /** Allow is only on the full card, because this callout cuts the text that the person approves. */
+  readonly needsFullCard?: boolean;
   /** CLI agent id; set when `source` is `cli`. */
   readonly agentId?: string;
   /** Tab that answers the request (the deciding tab for the answer). */

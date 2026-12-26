@@ -3,6 +3,7 @@ import {
   DecisionBriefSchema,
   RouteDecideWireSchema,
   WARNING_CODES,
+  withIgnoredLanePins,
   type BriefCard,
   type DecisionBrief,
 } from './decision-brief.schema';
@@ -225,7 +226,7 @@ describe('DecisionBriefSchema', () => {
 
   it('accepts every warning code and rejects detail over 120 characters', () => {
     for (const code of WARNING_CODES) {
-      expect(DecisionBriefSchema.safeParse({ ...brief, warnings: [{ code }] }).success).toBe(true);
+      expect(DecisionBriefSchema.safeParse({ ...brief, warnings: [code === 'pin-not-user-named' ? { code, ignoredLane: 'grok', startedLane: 'codex' } : { code }] }).success).toBe(true);
     }
     expect(WARNING_CODES).toContain('recent-usage-limit');
     expect(
@@ -387,4 +388,15 @@ describe('BriefCardSchema', () => {
   it('accepts a trace row whose score exceeds 100 (R15.1)', () => {
     expect(BriefCardSchema.safeParse({ ...chosenCard, trace: { ...traceRow, score: 112 } }).success).toBe(true);
   });
+});
+
+it('adds the ignored pin to its phase with the actual lane, or null for a non-lane card', () => {
+  const updated = withIgnoredLanePins(brief, new Map([['plan', 'grok'], ['code-review', 'kimi']]));
+  expect(DecisionBriefSchema.safeParse(updated).success).toBe(true);
+  for (const [phase, ignoredLane, startedLane] of [['plan', 'grok', 'codex'], ['code-review', 'kimi', null]]) {
+    expect(updated.phases.find((card) => card.phase === phase)?.warnings).toContainEqual({
+      code: 'pin-not-user-named', ignoredLane, startedLane,
+    });
+  }
+  expect(DecisionBriefSchema.safeParse({ ...brief, warnings: [{ code: 'pin-not-user-named' }] }).success).toBe(false);
 });

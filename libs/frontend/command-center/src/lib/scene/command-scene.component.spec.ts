@@ -128,7 +128,8 @@ describe('CommandSceneComponent', () => {
       return snapshot.sprites
         .flatMap(({ image, halo }) => [image, halo])
         .filter(
-          (item): item is HTMLCanvasElement => item instanceof HTMLCanvasElement,
+          (item): item is HTMLCanvasElement =>
+            item instanceof HTMLCanvasElement,
         );
     };
     const previous = currentCanvases();
@@ -146,6 +147,107 @@ describe('CommandSceneComponent', () => {
       expect(canvas.width).toBeGreaterThan(0);
       expect(canvas.height).toBeGreaterThan(0);
     }
+    fixture.destroy();
+  });
+
+  it('rebuilds the idle scene on context restoration and observes visibility and teardown', async () => {
+    sprite.mockRestore();
+    jest.mocked(SpriteCache.prototype.getHalo).mockRestore();
+    jest.mocked(SpriteCache.prototype.getVoiceHalo).mockRestore();
+    const pending = new Map<number, FrameRequestCallback>();
+    let nextId = 0;
+    jest.spyOn(window, 'requestAnimationFrame').mockImplementation((next) => {
+      pending.set(++nextId, next);
+      return nextId;
+    });
+    jest.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      pending.delete(id);
+    });
+    const snapshots = jest.spyOn(CommandSceneRenderer.prototype, 'setSnapshot');
+    const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const fixture = await create();
+    fixture.componentRef.setInput('projection', {
+      nodes: [root, { ...root, id: 'a', parentId: root.id, kind: 'agent' }],
+      edges: [],
+    });
+    fixture.detectChanges();
+    const canvas: HTMLCanvasElement =
+      fixture.nativeElement.querySelector('canvas');
+    const resources = () => {
+      const [snap] = snapshots.mock.calls[snapshots.mock.calls.length - 1];
+      return [
+        snap.sprites[0].image,
+        snap.sprites[1].image,
+        snap.sprites[1].halo,
+        snap.voiceHalo,
+      ];
+    };
+    const before = resources();
+    expect(before.every((item) => item instanceof HTMLCanvasElement)).toBe(
+      true,
+    );
+    const paint = (time: number) => {
+      const callbacks = [...pending.values()];
+      pending.clear();
+      context.drawImage.mockClear();
+      for (const callback of callbacks) callback(time);
+      expect(pending.size).toBe(0);
+      expect(context.drawImage).toHaveBeenCalled();
+      return context.drawImage.mock.calls[0][0];
+    };
+    const backdrop = paint(1000);
+    context.createLinearGradient.mockClear();
+    canvas.dispatchEvent(new Event('contextrestored'));
+    fixture.detectChanges();
+    const [parent, child] = fixture.componentInstance.layout().nodes;
+    expect(context.createLinearGradient).toHaveBeenCalledWith(
+      parent.x,
+      parent.y,
+      child.x,
+      child.y,
+    );
+    resources().forEach((item, i) => expect(item).not.toBe(before[i]));
+    const restoredBackdrop = paint(1100);
+    expect(restoredBackdrop).not.toBe(backdrop);
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    canvas.dispatchEvent(new Event('contextrestored'));
+    fixture.detectChanges();
+    expect(pending.size).toBe(0);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    fixture.detectChanges();
+    expect(paint(1200)).not.toBe(restoredBackdrop);
+    const remove = jest.spyOn(canvas, 'removeEventListener');
+    fixture.destroy();
+    expect(remove).toHaveBeenCalledWith(
+      'contextrestored',
+      expect.any(Function),
+    );
+    canvas.dispatchEvent(new Event('contextrestored'));
+    expect(pending.size).toBe(0);
+  });
+
+  it('includes failed ids beyond the admission cap in renderer snapshots', async () => {
+    const snapshots = jest.spyOn(CommandSceneRenderer.prototype, 'setSnapshot');
+    const fixture = await create();
+    const failed = Array.from({ length: 24 }, (_, i) => ({
+      ...root,
+      id: 'failed' + i,
+      kind: 'agent',
+      parentId: root.id,
+      state: 'failed',
+    }));
+    fixture.componentRef.setInput('projection', {
+      nodes: [root, ...failed],
+      edges: [],
+    });
+    fixture.detectChanges();
+    const [snap] = snapshots.mock.calls[snapshots.mock.calls.length - 1];
+    expect(snap.layout.nodes.length).toBeLessThan(25);
+    expect(snap.projectedFailedIds).toEqual(
+      new Set(failed.map((node) => node.id)),
+    );
     fixture.destroy();
   });
 
@@ -715,5 +817,194 @@ describe('CommandSceneComponent', () => {
         .nodes.find((entry) => entry.node.id === root.id)?.labelRect?.width,
     ).toBe(172);
     fixture.destroy();
+  });
+
+  it('releases retired voice halos after setSnapshot on theme, DPR, context restore, and teardown', async () => {
+    sprite.mockRestore();
+    jest.mocked(SpriteCache.prototype.getHalo).mockRestore();
+    jest.mocked(SpriteCache.prototype.getVoiceHalo).mockRestore();
+    const originalDpr = Object.getOwnPropertyDescriptor(
+      window,
+      'devicePixelRatio',
+    );
+    let dpr = 1;
+    Object.defineProperty(window, 'devicePixelRatio', {
+      configurable: true,
+      get: () => dpr,
+    });
+    const liveAtSwap: boolean[] = [];
+    const oldLiveAtSwap: boolean[] = [];
+    let previousHalo: HTMLCanvasElement | undefined;
+    const originalSetSnapshot = CommandSceneRenderer.prototype.setSnapshot;
+    const swap = jest
+      .spyOn(CommandSceneRenderer.prototype, 'setSnapshot')
+      .mockImplementation(function (this: CommandSceneRenderer, snap) {
+        const canvases = [
+          ...snap.sprites.flatMap(({ image, halo }) => [image, halo]),
+          snap.voiceHalo,
+        ].filter(
+          (item): item is HTMLCanvasElement =>
+            item instanceof HTMLCanvasElement,
+        );
+        liveAtSwap.push(
+          canvases.length > 0 &&
+            canvases.every((item) => item.width > 0 && item.height > 0),
+        );
+        // The renderer still draws the old snapshot until this call returns.
+        if (previousHalo) oldLiveAtSwap.push(previousHalo.width > 0);
+        previousHalo = snap.voiceHalo as HTMLCanvasElement | undefined;
+        return originalSetSnapshot.call(this, snap);
+      });
+    const destroySpy = jest.spyOn(CommandSceneRenderer.prototype, 'destroy');
+    const disposeSpy = jest.spyOn(SpriteCache.prototype, 'dispose');
+    try {
+      const fixture = await create();
+      const canvas: HTMLCanvasElement =
+        fixture.nativeElement.querySelector('canvas');
+      const currentVoiceHalo = () => {
+        const [snap] = swap.mock.calls[swap.mock.calls.length - 1];
+        expect(snap.voiceHalo).toBeInstanceOf(HTMLCanvasElement);
+        return snap.voiceHalo as HTMLCanvasElement;
+      };
+      const first = currentVoiceHalo();
+      expect([first.width, first.height]).toEqual([192, 192]);
+      // Normal prune with live nodes keeps the voice halo in use.
+      fixture.componentRef.setInput('projection', {
+        nodes: [root, { ...root, id: 'a', kind: 'agent', parentId: root.id }],
+        edges: [],
+      });
+      fixture.detectChanges();
+      expect(currentVoiceHalo()).toBe(first);
+      expect([first.width, first.height]).toEqual([192, 192]);
+      // Theme change retires the old voice halo after setSnapshot hands over the new one.
+      fixture.componentRef.setInput('theme', 'light');
+      fixture.detectChanges();
+      const themed = currentVoiceHalo();
+      expect(themed).not.toBe(first);
+      expect([first.width, first.height]).toEqual([0, 0]);
+      expect([themed.width, themed.height]).toEqual([192, 192]);
+      // DPR change retires the old voice halo.
+      dpr = 2;
+      fixture.componentRef.setInput('projection', {
+        nodes: [root, { ...root, id: 'b', kind: 'agent', parentId: root.id }],
+        edges: [],
+      });
+      fixture.detectChanges();
+      const hiDpr = currentVoiceHalo();
+      expect(hiDpr).not.toBe(themed);
+      expect([themed.width, themed.height]).toEqual([0, 0]);
+      expect([hiDpr.width, hiDpr.height]).toEqual([384, 384]);
+      // Context restore retires the old voice halo.
+      canvas.dispatchEvent(new Event('contextrestored'));
+      fixture.detectChanges();
+      const restored = currentVoiceHalo();
+      expect(restored).not.toBe(hiDpr);
+      expect([hiDpr.width, hiDpr.height]).toEqual([0, 0]);
+      expect([restored.width, restored.height]).toEqual([384, 384]);
+      // Teardown destroys the renderer before disposing the final cache.
+      fixture.destroy();
+      expect([restored.width, restored.height]).toEqual([0, 0]);
+      expect(destroySpy.mock.invocationCallOrder[0]).toBeLessThan(
+        disposeSpy.mock.invocationCallOrder[
+          disposeSpy.mock.invocationCallOrder.length - 1
+        ],
+      );
+      expect(liveAtSwap.every(Boolean)).toBe(true);
+      expect(oldLiveAtSwap.length).toBeGreaterThan(3);
+      expect(oldLiveAtSwap.every(Boolean)).toBe(true);
+    } finally {
+      if (originalDpr)
+        Object.defineProperty(window, 'devicePixelRatio', originalDpr);
+      else Reflect.deleteProperty(window, 'devicePixelRatio');
+    }
+  });
+
+  it('defers context restoration while IntersectionObserver marks the canvas off-screen', async () => {
+    const original = globalThis.IntersectionObserver;
+    let onIntersection: IntersectionObserverCallback = () => undefined;
+    Object.defineProperty(globalThis, 'IntersectionObserver', {
+      configurable: true,
+      value: class {
+        public observe = jest.fn();
+        public disconnect = jest.fn();
+        public constructor(callback: IntersectionObserverCallback) {
+          onIntersection = callback;
+        }
+      },
+    });
+    sprite.mockRestore();
+    jest.mocked(SpriteCache.prototype.getHalo).mockRestore();
+    jest.mocked(SpriteCache.prototype.getVoiceHalo).mockRestore();
+    const pending = new Map<number, FrameRequestCallback>();
+    let nextId = 0;
+    jest.spyOn(window, 'requestAnimationFrame').mockImplementation((next) => {
+      pending.set(++nextId, next);
+      return nextId;
+    });
+    jest.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      pending.delete(id);
+    });
+    jest.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    try {
+      const snapshots = jest.spyOn(
+        CommandSceneRenderer.prototype,
+        'setSnapshot',
+      );
+      const fixture = await create();
+      const canvas = fixture.nativeElement.querySelector(
+        'canvas',
+      ) as HTMLCanvasElement;
+      const paint = (time: number) => {
+        const callbacks = [...pending.values()];
+        pending.clear();
+        context.drawImage.mockClear();
+        for (const callback of callbacks) callback(time);
+        expect(pending.size).toBe(0);
+        expect(context.drawImage).toHaveBeenCalled();
+        return context.drawImage.mock.calls[0][0];
+      };
+      const initialVoiceHalo = snapshots.mock.calls[
+        snapshots.mock.calls.length - 1
+      ][0].voiceHalo as HTMLCanvasElement;
+      const initialBackdrop = paint(1000);
+      snapshots.mockClear();
+      onIntersection(
+        [
+          {
+            target: canvas,
+            isIntersecting: false,
+          } as unknown as IntersectionObserverEntry,
+        ],
+        {} as IntersectionObserver,
+      );
+      canvas.dispatchEvent(new Event('contextrestored'));
+      fixture.detectChanges();
+      expect(snapshots).not.toHaveBeenCalled();
+      expect(pending.size).toBe(0);
+      expect(initialVoiceHalo.width).toBeGreaterThan(0);
+      onIntersection(
+        [
+          {
+            target: canvas,
+            isIntersecting: true,
+          } as unknown as IntersectionObserverEntry,
+        ],
+        {} as IntersectionObserver,
+      );
+      fixture.detectChanges();
+      expect(snapshots).toHaveBeenCalledTimes(1);
+      expect([initialVoiceHalo.width, initialVoiceHalo.height]).toEqual([0, 0]);
+      const restoredVoiceHalo = snapshots.mock.calls[0][0]
+        .voiceHalo as HTMLCanvasElement;
+      expect(restoredVoiceHalo).not.toBe(initialVoiceHalo);
+      expect(restoredVoiceHalo.width).toBeGreaterThan(0);
+      expect(paint(1100)).not.toBe(initialBackdrop);
+      fixture.destroy();
+    } finally {
+      Object.defineProperty(globalThis, 'IntersectionObserver', {
+        configurable: true,
+        value: original,
+      });
+    }
   });
 });

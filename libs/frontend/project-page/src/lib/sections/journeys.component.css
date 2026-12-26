@@ -1,0 +1,120 @@
+:host {
+  display: block;
+  container-type: inline-size;
+}
+.empty {
+  margin: 0;
+  color: var(--sec-muted);
+}
+.journey + .journey {
+  margin-top: var(--np-space-item, 1rem);
+}
+.journey-title {
+  margin: 0 0 var(--np-space-group, 0.5rem);
+  font-size: var(--np-text-body, 0.8125rem);
+  font-weight: 600;
+}
+.path {
+  display: flex;
+  gap: 0;
+  margin: 0;
+  padding: 0 0 0.2rem;
+  list-style: none;
+  overflow-x: auto;
+}
+.step {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 6.5rem;
+}
+/* The line between two steps runs behind the dots. */
+.step + .step::before {
+  content: '';
+  position: absolute;
+  top: 1.15rem;
+  right: 50%;
+  width: 100%;
+  border-top: 2px solid var(--sec-muted);
+}
+.step-button {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 0.15rem;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.3rem 0.4rem;
+  font-size: var(--np-text-meta, 0.75rem);
+  line-height: var(--np-leading-meta, 1.45);
+  font: inherit;
+  color: var(--sec-text);
+  text-align: center;
+  background: none;
+  border: 0;
+  border-radius: 0.8rem;
+}
+button.step-button {
+  cursor: pointer;
+}
+button.step-button:hover {
+  background: var(--sec-surface-2);
+}
+.dot {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 2px solid var(--sec-surface);
+  border-radius: 50%;
+  background: var(--pc);
+  color: var(--proj-on-color);
+  font-size: var(--np-text-meta, 0.75rem);
+  font-weight: 700;
+}
+.dot-plain {
+  background: var(--sec-surface-2);
+  color: var(--sec-text);
+  border-color: var(--sec-text);
+}
+.step-no {
+  font-size: var(--np-text-meta, 0.75rem);
+  color: var(--sec-muted);
+}
+.step-label {
+  font-size: var(--np-text-body, 0.8125rem);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.step-part {
+  font-size: var(--np-text-meta, 0.75rem);
+  color: var(--sec-muted);
+  overflow-wrap: anywhere;
+}
+@container (max-width: 560px) {
+  .path {
+    flex-direction: column;
+    overflow-x: visible;
+  }
+  .step {
+    flex: none;
+    min-width: 0;
+  }
+  .step + .step::before {
+    top: -0.2rem;
+    right: auto;
+    left: 1.25rem;
+    width: 0;
+    height: 0.6rem;
+    border-top: 0;
+    border-left: 2px solid var(--sec-muted);
+  }
+  .step-button {
+    grid-template-columns: auto 1fr;
+    justify-items: start;
+    text-align: left;
+    column-gap: var(--np-space-group, 0.5rem);
+  }
+  .dot {
+    grid-row: 1 / span 3;
+  }
+}

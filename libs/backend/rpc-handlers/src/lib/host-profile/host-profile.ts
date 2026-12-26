@@ -69,6 +69,7 @@ export interface HostProfile {
 
 const ALL_DISABLED: HostCapabilities = {
   memory: false,
+  knowledge: false,
   skillSynthesis: false,
   cron: false,
   review: false,
@@ -89,9 +90,13 @@ const ALL_DISABLED: HostCapabilities = {
   lanePlanLimits: false,
   providerAccounts: false,
   gitRootWatch: false,
+  piSettings: false,
   remoteMachines: false,
   remoteAccess: false,
   cliSetup: false,
+  browserProfiles: false,
+  githubSetup: false,
+  spaces: false,
 };
 
 /**

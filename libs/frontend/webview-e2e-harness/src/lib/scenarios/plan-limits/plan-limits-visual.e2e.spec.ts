@@ -16,8 +16,8 @@
  * Flow per theme and width: boot on the pop-out session path, which loads one
  * session through `session:load` + `chat:resume` (two restored lane runs);
  * push three live lane runs over `agent-monitor:*`; capture the restored
- * cards, which include the configured Ollama Cloud account and the Grok
- * usage-only card; then capture the inspector's
+ * cards, which include the configured Ollama Cloud account but no card for
+ * the unused Grok account; then capture the inspector's
  * "Near" alert from the `provider:getPlanLimits` answer; push one
  * `planLimits:changed` (the session moves to Opus, whose weekly window is at
  * its limit) and capture the "At limit" alert; open one plan
@@ -202,16 +202,14 @@ test.describe('plan limits > session inspector', () => {
           '[data-testid="limit-cell"][data-provider-id^="provider:owner:ollama-cloud#"]',
         );
         await expect(cloud).toContainText('40');
-        // No run of this chat binds the Grok owner, so its local totals stay
-        // hidden: the reason promises no machine usage and no figure follows.
-        await expect(limits).toContainText('Grok does not report plan limits.');
-        const grok = limits.locator(
-          '[data-testid="limit-cell"][data-provider-id^="provider:owner:grok#"]',
-        );
+        // No run of this chat binds the Grok owner and it has no plan reading,
+        // so it gets no card (Analytics still lists it with its reason).
         await expect(
-          grok.locator('[data-testid="limit-gauge"][data-window-key]'),
+          limits.locator(
+            '[data-testid="limit-cell"][data-provider-id^="provider:owner:grok#"]',
+          ),
         ).toHaveCount(0);
-        await expect(grok.locator('[data-testid="limit-no-source"]')).toContainText('n/a');
+        await expect(limits).not.toContainText('Grok does not report plan limits.');
         // The restored cards, including the two that this task brings back.
         await fitViewportHeight(page, limits, width);
         await capture(

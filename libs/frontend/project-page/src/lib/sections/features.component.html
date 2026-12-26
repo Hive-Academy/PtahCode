@@ -1,0 +1,38 @@
+<ptah-section-frame
+  heading="Optional features"
+  description="Extras you can add after the first version. The first version stays the recommendation."
+  [startOpen]="startOpen()"
+>
+  @if (features().length === 0) {
+    <p class="empty np-body" data-testid="features-empty">
+      No optional features listed.
+    </p>
+  } @else {
+    <ul class="features">
+      @for (item of features(); track item.feature.id) {
+        <li
+          class="feature"
+          [class.feature-on]="item.feature.included"
+          [attr.data-testid]="'feature-' + item.feature.id"
+        >
+          <div class="feature-head">
+            <strong class="feature-name">{{ item.feature.label }}</strong>
+            <span ptahBadge [tone]="item.feature.included ? 'ok' : 'neutral'" appearance="outline" data-testid="feature-state">
+              {{ item.feature.included ? 'On' : 'Off' }}
+            </span>
+            @if (item.feature.recommended) {
+              <span ptahBadge tone="info">Recommended</span>
+            }
+          </div>
+          <p class="feature-text">{{ item.feature.description }}</p>
+          @if (item.partNames.length > 0) {
+            <p class="feature-parts">Adds: {{ item.partNames.join(', ') }}</p>
+          }
+        </li>
+      }
+    </ul>
+    <p class="features-note" data-testid="features-note">
+      You cannot switch these on from this page yet. To add one, ask Ptah in the chat box.
+    </p>
+  }
+</ptah-section-frame>

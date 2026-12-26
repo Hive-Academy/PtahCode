@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import * as os from 'node:os';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   ITracer,
@@ -29,11 +30,17 @@ import {
   seedMemories,
   type RetentionTestDb,
 } from './retention/retention-sqlite.test-support';
-import type { ICuratorLLM } from './curator-llm/curator-llm.interface';
+import type {
+  CuratorCallOptions,
+  ICuratorLLM,
+} from './curator-llm/curator-llm.interface';
 import { CURATOR_TRANSCRIPT_MAX_CHARS } from './curator-llm/clamp-transcript';
 import { curatorRunMessage } from './curator-llm/curator-activity-log';
 import { CURATOR_MAX_WINDOWS } from './curator-llm/transcript-windows';
-import { CURATOR_QUEUE_WAIT_CEILING_MS } from './curator-llm/curator-job-queue';
+import {
+  CURATOR_QUEUE_CEILING_MS,
+  CURATOR_QUEUE_WAIT_CEILING_MS,
+} from './curator-llm/curator-job-queue';
 import type { MemoryCuratorEvent } from './diagnostics.types';
 import {
   MergeCandidateCollector,
@@ -230,10 +237,11 @@ describe('MemoryCuratorService — in-flight dedupe (Moderate-3, Failure-7)', ()
       workspaceRoot: '/ws',
       transcript: 't',
     });
-    // One tick: a pass is admitted by `CuratorJobQueue` (TASK_2026_376 F4), so
-    // it starts on the next microtask rather than inside the `curate` call.
-    // What is pinned here is unchanged — two concurrent calls, ONE extract.
-    await Promise.resolve();
+    // A pass is admitted by `CuratorJobQueue` (TASK_2026_376 F4), so it starts
+    // a few microtasks after the `curate` call (the slot grant, then the
+    // window checkpoint of TASK_2026_2584), not inside it. What is pinned here
+    // is unchanged — two concurrent calls, ONE extract.
+    await new Promise((resolve) => setImmediate(resolve));
     expect(extract).toHaveBeenCalledTimes(1);
     resolvers[0]({ status: 'extracted', drafts: [] });
     const [r1, r2] = await Promise.all([p1, p2]);
@@ -410,6 +418,7 @@ describe('MemoryCuratorService — real-fixture integration (Critical Verificati
     expect(extract).toHaveBeenCalledWith(recordedTranscript, undefined, {
       userInitiated: undefined,
       workspaceRoot: '/ws',
+      governorAdmitted: true,
     });
     expect(insertMemoryWithChunks).toHaveBeenCalledTimes(1);
 
@@ -1682,9 +1691,7 @@ describe('MemoryCuratorService — PreCompact coalescing (TASK_2026_597 A7)', ()
     const errors = h.svc.recentEvents(10).filter((e) => e.kind === 'error');
     expect(errors).toHaveLength(1);
     expect(errors[0].error).toBe(curatorRunMessage('curator-error'));
-    expect(JSON.stringify(h.svc.recentEvents(10))).not.toContain(
-      'sk-SENTINEL',
-    );
+    expect(JSON.stringify(h.svc.recentEvents(10))).not.toContain('sk-SENTINEL');
     expect(logger.error).toHaveBeenCalledWith(
       '[memory-curator] curate() failed',
       expect.objectContaining({ message: SENTINEL }),
@@ -1717,22 +1724,28 @@ describe('MemoryCuratorService — PreCompact coalescing (TASK_2026_597 A7)', ()
     const h = buildHarness();
     h.extract.mockResolvedValueOnce({
       status: 'extracted',
-      drafts: [{
-        kind: 'fact',
-        subject: 'release-branch-policy',
-        content: 'Release branches require integration tests before deployment.',
-        salienceHint: 0.7,
-      }],
+      drafts: [
+        {
+          kind: 'fact',
+          subject: 'release-branch-policy',
+          content:
+            'Release branches require integration tests before deployment.',
+          salienceHint: 0.7,
+        },
+      ],
     });
     const stats = await h.svc.curate({
       sessionId: 's-codex',
       workspaceRoot: '/ws/curated',
-      transcript: 'USER: Release branches require integration tests before deployment.',
+      transcript:
+        'USER: Release branches require integration tests before deployment.',
     });
 
     expect(stats).toMatchObject({ outcome: 'ran', extracted: 1, created: 1 });
     expect(h.extract).toHaveBeenCalledWith(
-      expect.any(String), undefined, expect.objectContaining({ workspaceRoot: '/ws/curated' }),
+      expect.any(String),
+      undefined,
+      expect.objectContaining({ workspaceRoot: '/ws/curated' }),
     );
   });
 
@@ -2213,9 +2226,12 @@ describe('MemoryCuratorService — a pass that never read its input reports STAL
         sessionId: 'background-pass',
         transcript: 'a real transcript',
       });
+      // The 180 s ceiling is the USER class's: a person waits on this one.
+      // A background pass has the longer ceiling (next test).
       const queued = svc.curate({
         sessionId: 'user-triggered-pass',
         transcript: 'a real transcript',
+        userInitiated: true,
       });
 
       await Promise.resolve();
@@ -2287,12 +2303,17 @@ describe('MemoryCuratorService — userInitiated reaches every curator LLM call'
 
     expect(extract).toHaveBeenCalled();
     for (const call of extract.mock.calls) {
-      expect(call[2]).toEqual({ userInitiated: true, workspaceRoot: '/ws' });
+      expect(call[2]).toEqual({
+        userInitiated: true,
+        workspaceRoot: '/ws',
+        governorAdmitted: true,
+      });
     }
     expect(resolve).toHaveBeenCalledTimes(1);
     expect(resolve.mock.calls[0][3]).toEqual({
       userInitiated: true,
       workspaceRoot: '/ws',
+      governorAdmitted: true,
     });
   });
 
@@ -2300,11 +2321,16 @@ describe('MemoryCuratorService — userInitiated reaches every curator LLM call'
     const { svc, extract } = harness();
     const logger = (svc as unknown as { logger: { info: jest.Mock } }).logger;
     let releaseExtract: () => void = () => undefined;
+    // The options object is live (the pass state is read at every use), so the
+    // lane a window is dispatched on is captured at call time.
+    let firstWindowLane: boolean | undefined;
     extract.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
+      (_window: unknown, _signal: unknown, options: CuratorCallOptions) => {
+        firstWindowLane = options.userInitiated;
+        return new Promise((resolve) => {
           releaseExtract = () => resolve({ status: 'extracted', drafts: [] });
-        }),
+        });
+      },
     );
     const input = {
       sessionId: 'shared-1',
@@ -2320,7 +2346,7 @@ describe('MemoryCuratorService — userInitiated reaches every curator LLM call'
     );
     expect(joined).toEqual([
       [
-        "[memory-curator] user-initiated curate joined an in-flight pass; it keeps that pass's lane",
+        '[memory-curator] user-initiated curate joined an in-flight pass; it was promoted to the user lane',
         { sessionId: 'shared-1' },
       ],
     ]);
@@ -2331,14 +2357,12 @@ describe('MemoryCuratorService — userInitiated reaches every curator LLM call'
       background,
       manual,
     ]);
-    // One pass, shared: the manual call got the background pass's result, and
-    // that pass ran on its own (background) options.
+    // One pass, shared: the manual call got the background pass's result. The
+    // join came before the first window was dispatched, so the promoted pass
+    // ran that window on the user lane.
     expect(manualStats).toEqual(backgroundStats);
     expect(extract).toHaveBeenCalledTimes(1);
-    expect(extract.mock.calls[0][2]).toEqual({
-      userInitiated: undefined,
-      workspaceRoot: '/ws',
-    });
+    expect(firstWindowLane).toBe(true);
   });
 
   it('leaves userInitiated unset for a pass nobody is waiting on', async () => {
@@ -2353,10 +2377,12 @@ describe('MemoryCuratorService — userInitiated reaches every curator LLM call'
     expect(extract.mock.calls[0][2]).toEqual({
       userInitiated: undefined,
       workspaceRoot: '/ws',
+      governorAdmitted: true,
     });
     expect(resolve.mock.calls[0][3]).toEqual({
       userInitiated: undefined,
       workspaceRoot: '/ws',
+      governorAdmitted: true,
     });
   });
 });
@@ -2884,14 +2910,16 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
         { ...draft, content: 'second', mergeTargetId: unowned },
       ]);
 
-      const stats = await buildWith(store, llmResolving(resolve), logger).curate(
-        {
-          sessionId: 's-merge',
-          workspaceRoot: FIXTURE_ROOT_W1,
-          transcript: TRANSCRIPT,
-          access: ownedAccess(),
-        },
-      );
+      const stats = await buildWith(
+        store,
+        llmResolving(resolve),
+        logger,
+      ).curate({
+        sessionId: 's-merge',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        transcript: TRANSCRIPT,
+        access: ownedAccess(),
+      });
 
       expect(stats.merged).toBe(1);
       expect(stats.created).toBe(1);
@@ -3021,7 +3049,9 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
 
     it('keeps every ordinary store and collector call at its previous arity', async () => {
       const mocks = mockStore();
-      collect.mockResolvedValue(candidateSet([{ id: 'm-1', subject: 'alpha' }]));
+      collect.mockResolvedValue(
+        candidateSet([{ id: 'm-1', subject: 'alpha' }]),
+      );
       const resolve = jest
         .fn()
         .mockResolvedValue([{ ...draft, mergeTargetId: 'm-1' }, draft]);
@@ -3045,10 +3075,119 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
       expect(mocks.insertMemoryWithChunks.mock.calls[0]).toHaveLength(2);
     });
 
+    it("forwards the caller's sourceMessageIds to every inserted memory (TASK_2026_2561, finding A)", async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      const resolve = jest.fn().mockResolvedValue([draft]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+        sourceMessageIds: ['1', '2'],
+      });
+
+      expect(mocks.insertMemoryWithChunks.mock.calls[0][0]).toMatchObject({
+        sourceMessageIds: ['1', '2'],
+      });
+    });
+
+    it('redacts a credential and masks the home directory before inserting (TASK_2026_2561, finding D)', async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      const home = os.homedir();
+      const resolve = jest.fn().mockResolvedValue([
+        {
+          ...draft,
+          content: `token=sk-abcdefghijklmnopqrstuvwx lives under ${home}/.config/Ptah/secrets.json`,
+        },
+      ]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      const inserted = mocks.insertMemoryWithChunks.mock.calls[0][0] as {
+        content: string;
+      };
+      expect(inserted.content).not.toContain(home);
+      expect(inserted.content).toContain('~/.config/Ptah/secrets.json');
+      expect(inserted.content).not.toMatch(/sk-[A-Za-z0-9_-]{16,}/);
+    });
+
+    it('drops a files entry outside the workspace root and relativizes one inside it (TASK_2026_2561, finding D)', async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      const home = os.homedir();
+      const resolve = jest.fn().mockResolvedValue([
+        {
+          ...draft,
+          files: [`${home}/.ssh/id_rsa`, '/ws/src/app.ts', 'src/relative.ts'],
+        },
+      ]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      const inserted = mocks.insertMemoryWithChunks.mock.calls[0][0] as {
+        files: readonly string[];
+      };
+      expect(inserted.files).toEqual(['src/app.ts', 'src/relative.ts']);
+    });
+
+    it('redacts a credential and masks the home directory in request/investigated/learned/completed/nextSteps too (TASK_2026_2561 review)', async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      const home = os.homedir();
+      const resolve = jest.fn().mockResolvedValue([
+        {
+          ...draft,
+          request: `check ${home}/.config/Ptah/secrets.json`,
+          investigated: `grepped for token=sk-abcdefghijklmnopqrstuvwx`,
+          learned: `the key lives at ${home}/.ssh/id_rsa`,
+          completed: `rotated token=sk-abcdefghijklmnopqrstuvwx`,
+          nextSteps: `remove ${home}/.ssh/id_rsa from history`,
+        },
+      ]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      const inserted = mocks.insertMemoryWithChunks.mock.calls[0][0] as {
+        request: string;
+        investigated: string;
+        learned: string;
+        completed: string;
+        nextSteps: string;
+      };
+      for (const field of [
+        inserted.request,
+        inserted.investigated,
+        inserted.learned,
+        inserted.completed,
+        inserted.nextSteps,
+      ]) {
+        expect(field).not.toContain(home);
+        expect(field).not.toMatch(/sk-[A-Za-z0-9_-]{16,}/);
+      }
+      expect(inserted.request).toContain('~/.config/Ptah/secrets.json');
+      expect(inserted.learned).toContain('~/.ssh/id_rsa');
+    });
+
     it('passes the partition and the access as the trailing store arguments on a bot pass', async () => {
       const mocks = mockStore();
       const access = ownedAccess();
-      collect.mockResolvedValue(candidateSet([{ id: 'm-1', subject: 'alpha' }]));
+      collect.mockResolvedValue(
+        candidateSet([{ id: 'm-1', subject: 'alpha' }]),
+      );
       const resolve = jest
         .fn()
         .mockResolvedValue([{ ...draft, mergeTargetId: 'm-1' }, draft]);
@@ -3063,6 +3202,81 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
       expect(mocks.getMergeTarget.mock.calls[0][2]).toBe(access.partition);
       expect(mocks.appendChunks.mock.calls[0][3]).toBe(access);
       expect(mocks.insertMemoryWithChunks.mock.calls[0][2]).toBe(access);
+    });
+
+    it('keeps an already-written ordinary draft when a later draft in the same pass is refused, instead of discarding the whole pass (TASK_2026_2561 review, duplicate-memory finding)', async () => {
+      // An ordinary write's only MemoryOwnershipError is OWNER_CONTEXT_MISSING
+      // (unexpected bot provenance) — not a liveness problem the way a bot
+      // write's refusal is. Re-throwing it here, as a bot refusal does,
+      // propagated out of `curate()` and made the WHOLE pass a deferral:
+      // the caller (`runCuratePass`) then kept every drained row, including
+      // the one the already-committed draft 1 came from, for a retry. Under
+      // the backlog-recovery age limit that retry can repeat for up to 7
+      // days, re-extracting and re-inserting the SAME draft 1 on every
+      // attempt — a duplicate-memory bug, not merely a lost-draft cost.
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      mocks.insertMemoryWithChunks
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(
+          new MemoryOwnershipError(
+            'OWNER_CONTEXT_MISSING',
+            'session gained bot provenance mid-pass',
+          ),
+        );
+      const resolve = jest.fn().mockResolvedValue([
+        { ...draft, subject: 'draft-1' },
+        { ...draft, subject: 'draft-2' },
+      ]);
+
+      const stats = await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      // The pass completes and reports what happened; it does not reject.
+      expect(stats).toEqual(
+        expect.objectContaining({ outcome: 'ran', created: 1, skipped: 1 }),
+      );
+      expect(mocks.insertMemoryWithChunks).toHaveBeenCalledTimes(2);
+      expect(
+        (mocks.insertMemoryWithChunks.mock.calls[0][0] as { subject: string })
+          .subject,
+      ).toBe('draft-1');
+    });
+
+    it('still rejects the ownership refusal when it fires on the first draft, with nothing committed to protect (CodeRabbit review)', async () => {
+      // The opposite case from the test above: here NOTHING has committed
+      // yet when the refusal fires, so there is no already-written draft to
+      // protect by swallowing it. Swallowing it anyway would still report
+      // `outcome: 'ran'` with every draft skipped and zero created — the
+      // caller would then mark the whole drained batch processed although
+      // nothing was ever written.
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      mocks.insertMemoryWithChunks.mockRejectedValue(
+        new MemoryOwnershipError(
+          'OWNER_CONTEXT_MISSING',
+          'session gained bot provenance mid-pass',
+        ),
+      );
+      const resolve = jest.fn().mockResolvedValue([
+        { ...draft, subject: 'draft-1' },
+        { ...draft, subject: 'draft-2' },
+      ]);
+
+      const code = await ownershipCode(
+        buildWith(mocks.store, llmResolving(resolve)).curate({
+          sessionId: 's-ordinary-none-committed',
+          workspaceRoot: '/ws',
+          transcript: TRANSCRIPT,
+        }),
+      );
+
+      expect(code).toBe('OWNER_CONTEXT_MISSING');
+      // The throw stops the loop immediately: draft 2 is never attempted.
+      expect(mocks.insertMemoryWithChunks).toHaveBeenCalledTimes(1);
     });
 
     it('does not coalesce a bot pass with an ordinary pass of the same session', async () => {
@@ -3114,7 +3328,13 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
   >[0];
 
   const TRANSCRIPT = '{"type":"user","content":"remember the alpha decision"}';
-  const RAN = { outcome: 'ran', extracted: 0, merged: 0, created: 0, skipped: 0 };
+  const RAN = {
+    outcome: 'ran',
+    extracted: 0,
+    merged: 0,
+    created: 0,
+    skipped: 0,
+  };
 
   function botAccess(): AdmittedBotAccess {
     return createAdmittedBotAccess({
@@ -3206,7 +3426,10 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
 
   it('a bot session with an empty transcript is deferred with no placeholder pass', async () => {
     const access = botAccess();
-    const h = harness(jest.fn(() => ({ kind: 'bot', access })), '');
+    const h = harness(
+      jest.fn(() => ({ kind: 'bot', access })),
+      '',
+    );
     await h.fire();
     expect(h.read).toHaveBeenCalledTimes(1);
     expect(h.curate).not.toHaveBeenCalled();
@@ -3214,7 +3437,10 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
 
   it('a bot session with a whitespace-only transcript is deferred, with no watermark', async () => {
     const access = botAccess();
-    const h = harness(jest.fn(() => ({ kind: 'bot', access })), '  \n\t ');
+    const h = harness(
+      jest.fn(() => ({ kind: 'bot', access })),
+      '  \n\t ',
+    );
     await h.fire();
     expect(h.read).toHaveBeenCalledTimes(1);
     expect(h.curate).not.toHaveBeenCalled();
@@ -3376,10 +3602,14 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
 
     it('a hold that commits while the pass is queued defers it before extraction, with no watermark', async () => {
       const extract = jest.fn();
-      const h = harness(jest.fn(() => ({ kind: 'none' })), TRANSCRIPT, {
-        extract,
-        resolve: jest.fn(),
-      });
+      const h = harness(
+        jest.fn(() => ({ kind: 'none' })),
+        TRANSCRIPT,
+        {
+          extract,
+          resolve: jest.fn(),
+        },
+      );
       let held = false;
       h.svc.setCaptureHoldCheck(() => held);
       const stats = await fireWithChangeWhileQueued(h, () => {
@@ -3393,9 +3623,7 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
       );
       // Released, not stamped: once the hold lifts an immediate PreCompact runs.
       held = false;
-      const again = jest
-        .spyOn(h.svc, 'curate')
-        .mockResolvedValue(RAN as never);
+      const again = jest.spyOn(h.svc, 'curate').mockResolvedValue(RAN as never);
       await h.fire();
       expect(again).toHaveBeenCalledTimes(1);
     });
@@ -3430,5 +3658,588 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
     await h.fire();
     expect(h.logger.error).not.toHaveBeenCalled();
     expect(h.svc.recentEvents().some((e) => e.kind === 'error')).toBe(false);
+  });
+});
+
+/**
+ * TASK_2026_2584 — the curator queue hands its one slot out by class and in
+ * slices. These specs drive the service with a scripted model: a window is
+ * "held" until the test releases it, so a pass can be caught running.
+ */
+describe('MemoryCuratorService — queue scheduling (TASK_2026_2584)', () => {
+  interface Defer {
+    readonly promise: Promise<void>;
+    readonly resolve: () => void;
+  }
+
+  function defer(): Defer {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  const tick = (): Promise<void> =>
+    new Promise((resolve) => setImmediate(resolve));
+
+  /** The marker letter a test put in front of its transcript. */
+  function markerOf(text: string): string {
+    return /([A-Z]) USER/.exec(text)?.[1] ?? '?';
+  }
+
+  function scheduling(opts: { logger?: Logger } = {}) {
+    const extractCalls: { marker: string; lane: boolean | undefined }[] = [];
+    const resolveCalls: { marker: string; lane: boolean | undefined }[] = [];
+    // Events of both kinds in the order they happened.
+    const order: string[] = [];
+    const holds = new Map<string, Promise<void>>();
+    const windowNumber = new Map<string, number>();
+    const hooks: { onWindow?: (marker: string, n: number) => void } = {};
+    const logger = opts.logger ?? makeLogger();
+    const llm = {
+      extract: jest.fn(
+        async (
+          text: string,
+          _signal: unknown,
+          options?: CuratorCallOptions,
+        ) => {
+          const marker = markerOf(text);
+          const n = (windowNumber.get(marker) ?? 0) + 1;
+          windowNumber.set(marker, n);
+          extractCalls.push({ marker, lane: options?.userInitiated });
+          order.push(`extract:${marker}`);
+          hooks.onWindow?.(marker, n);
+          await holds.get(`${marker}${n}`);
+          return {
+            status: 'extracted',
+            drafts: [
+              {
+                kind: 'fact',
+                subject: marker,
+                content: `${marker}-${n}`,
+                salienceHint: 0.5,
+              },
+            ],
+          };
+        },
+      ),
+      resolve: jest.fn(
+        async (
+          drafts: readonly ExtractedMemoryDraft[],
+          _related: unknown,
+          _signal: unknown,
+          options?: CuratorCallOptions,
+        ) => {
+          const marker = drafts[0]?.subject ?? '?';
+          resolveCalls.push({ marker, lane: options?.userInitiated });
+          order.push(`resolve:${marker}`);
+          return drafts.map((d) => ({ ...d, mergeTargetId: null }));
+        },
+      ),
+    } as unknown as ICuratorLLM;
+    const store = {
+      list: jest.fn(() => ({ memories: [], total: 0 })),
+      findMergeCandidates: jest.fn(() => []),
+      insertMemoryWithChunks: jest.fn().mockResolvedValue(undefined),
+      appendChunks: jest.fn().mockResolvedValue(undefined),
+      getById: jest.fn(),
+    } as unknown as MemoryStore;
+    const svc = new MemoryCuratorService(
+      logger,
+      {
+        register: jest.fn(() => () => undefined),
+      } as unknown as ICompactionCallbackRegistry,
+      store,
+      { read: jest.fn().mockResolvedValue('') } as unknown as ITranscriptReader,
+      llm,
+    );
+    const hold = (marker: string, n: number): Defer => {
+      const d = defer();
+      holds.set(`${marker}${n}`, d.promise);
+      return d;
+    };
+    return {
+      svc,
+      logger,
+      store,
+      llm,
+      extractCalls,
+      resolveCalls,
+      order,
+      hold,
+      hooks,
+    };
+  }
+
+  const infoLines = (logger: Logger, message: string) =>
+    (logger.info as jest.Mock).mock.calls.filter((call) => call[0] === message);
+
+  it('promotes a queued pass when a user call joins it, ahead of a waiting background pass', async () => {
+    const h = scheduling();
+    const gate = h.hold('A', 1);
+    const a = h.svc.curate({ sessionId: 'run-a', transcript: 'A USER: one' });
+    await tick();
+    const b = h.svc.curate({ sessionId: 'run-b', transcript: 'B USER: two' });
+    const c = h.svc.curate({ sessionId: 'run-c', transcript: 'C USER: three' });
+    const joined = h.svc.curate({
+      sessionId: 'run-c',
+      transcript: 'C USER: three',
+      userInitiated: true,
+    });
+
+    gate.resolve();
+    const results = await Promise.all([a, b, c, joined]);
+
+    expect(h.extractCalls.map((call) => call.marker)).toEqual(['A', 'C', 'B']);
+    // The promoted pass runs on the user lane; the others do not.
+    expect(h.extractCalls.map((call) => call.lane)).toEqual([
+      undefined,
+      true,
+      undefined,
+    ]);
+    expect(results.every((stats) => stats.outcome === 'ran')).toBe(true);
+  });
+
+  it('gives the next window and the resolve call of a running pass the user lane after a join', async () => {
+    const h = scheduling();
+    const gate = h.hold('A', 1);
+    const pass = h.svc.curate({
+      sessionId: 'run-a',
+      transcript: multiWindowTranscript('A'),
+    });
+    await tick();
+    const joined = h.svc.curate({
+      sessionId: 'run-a',
+      transcript: multiWindowTranscript('A'),
+      userInitiated: true,
+    });
+
+    gate.resolve();
+    await Promise.all([pass, joined]);
+
+    // The window already dispatched keeps the lane it started on.
+    expect(h.extractCalls[0].lane).toBeUndefined();
+    expect(h.extractCalls.length).toBeGreaterThan(1);
+    expect(h.extractCalls.slice(1).every((call) => call.lane === true)).toBe(
+      true,
+    );
+    expect(h.resolveCalls).toEqual([{ marker: 'A', lane: true }]);
+  });
+
+  it('settles waiting passes as host-shutdown on stop() and works again afterwards', async () => {
+    const h = scheduling();
+    h.svc.start();
+    const gate = h.hold('A', 1);
+    const a = h.svc.curate({
+      sessionId: 'run-a',
+      transcript: multiWindowTranscript('A'),
+    });
+    await tick();
+    const b = h.svc.curate({ sessionId: 'run-b', transcript: 'B USER: two' });
+    const c = h.svc.curate({ sessionId: 'run-c', transcript: 'C USER: three' });
+
+    h.svc.stop();
+    const [bStats, cStats] = await Promise.all([b, c]);
+    expect(bStats).toMatchObject({
+      outcome: 'stalled',
+      deferral: 'host-shutdown',
+    });
+    expect(cStats).toMatchObject({
+      outcome: 'stalled',
+      deferral: 'host-shutdown',
+    });
+
+    // The running pass stops at its next window with its input untouched.
+    gate.resolve();
+    await expect(a).resolves.toMatchObject({
+      outcome: 'stalled',
+      deferral: 'host-shutdown',
+    });
+    expect(h.extractCalls.map((call) => call.marker)).toEqual(['A']);
+    expect(h.llm.resolve).not.toHaveBeenCalled();
+    expect(h.store.insertMemoryWithChunks).not.toHaveBeenCalled();
+    const dropped = infoLines(
+      h.logger,
+      '[memory-curator] curator pass left the queue unrun',
+    ).map((call) => call[1].cause);
+    expect(dropped).toEqual(['closed', 'closed', 'closed']);
+
+    // Memory is switched on again: the queue still accepts passes.
+    h.svc.start();
+    await expect(
+      h.svc.curate({ sessionId: 'run-d', transcript: 'D USER: later' }),
+    ).resolves.toMatchObject({ outcome: 'ran', extracted: 1 });
+    expect(h.store.insertMemoryWithChunks).toHaveBeenCalledTimes(1);
+  });
+
+  describe('a long pass with a second pass waiting', () => {
+    beforeEach(() => {
+      jest.useFakeTimers({
+        doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'],
+      });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('yields the slot after its slice and makes the same calls as a pass that never yielded', async () => {
+      // Reference: the same long pass alone.
+      const alone = scheduling();
+      alone.hooks.onWindow = () => jest.advanceTimersByTime(40_000);
+      const reference = await alone.svc.curate({
+        sessionId: 'run-a',
+        transcript: multiWindowTranscript('A'),
+      });
+      const windowCount = alone.extractCalls.length;
+      expect(windowCount).toBeGreaterThanOrEqual(3);
+      expect(alone.resolveCalls).toHaveLength(1);
+
+      const h = scheduling();
+      // Each window "takes" 40 s on the fake clock; the slice is 60 s.
+      h.hooks.onWindow = (marker) => {
+        if (marker === 'A') jest.advanceTimersByTime(40_000);
+      };
+      const gate = h.hold('A', 1);
+      const long = h.svc.curate({
+        sessionId: 'run-a',
+        transcript: multiWindowTranscript('A'),
+      });
+      await tick();
+      const short = h.svc.curate({
+        sessionId: 'run-b',
+        transcript: 'B USER: short',
+      });
+      gate.resolve();
+      const [longStats, shortStats] = await Promise.all([long, short]);
+
+      // Two windows spend the slice; the short pass takes the slot before the
+      // third window, finishes, and the long pass resumes where it was.
+      expect(h.order.slice(0, 4)).toEqual([
+        'extract:A',
+        'extract:A',
+        'extract:B',
+        'resolve:B',
+      ]);
+      expect(h.order.indexOf('resolve:B')).toBeLessThan(
+        h.order.indexOf('resolve:A'),
+      );
+      expect(shortStats.outcome).toBe('ran');
+      expect(longStats.outcome).toBe('ran');
+      // No window runs twice, none is lost, one resolve call.
+      expect(h.extractCalls.filter((c) => c.marker === 'A')).toHaveLength(
+        windowCount,
+      );
+      expect(h.resolveCalls.filter((c) => c.marker === 'A')).toHaveLength(1);
+      expect(longStats.extracted).toBe(reference.extracted);
+      expect(longStats.extracted).toBe(windowCount);
+      const finished = infoLines(
+        h.logger,
+        '[memory-curator] curator pass finished',
+      ).map((call) => call[1]);
+      expect(
+        finished.find((meta) => meta.windows === windowCount),
+      ).toMatchObject({ slices: 2 });
+    });
+
+    it('ends a pass as stalled, writing nothing, when its capture owner changed while it waited outside the slot', async () => {
+      const h = scheduling();
+      let ownerHolds = true;
+      h.hooks.onWindow = (marker) => {
+        if (marker !== 'A') return;
+        jest.advanceTimersByTime(70_000);
+        ownerHolds = false;
+      };
+      const gate = h.hold('A', 1);
+      const long = h.svc.curate({
+        sessionId: 'run-a',
+        transcript: multiWindowTranscript('A'),
+        captureOwnerHolds: () => ownerHolds,
+      });
+      await tick();
+      const short = h.svc.curate({
+        sessionId: 'run-b',
+        transcript: 'B USER: short',
+      });
+      gate.resolve();
+      const [longStats, shortStats] = await Promise.all([long, short]);
+
+      expect(longStats).toMatchObject({ outcome: 'stalled', extracted: 0 });
+      expect(longStats.deferral).toBeUndefined();
+      expect(h.extractCalls.filter((c) => c.marker === 'A')).toHaveLength(1);
+      expect(h.resolveCalls.filter((c) => c.marker === 'A')).toHaveLength(0);
+      // Only the short pass wrote.
+      expect(h.store.insertMemoryWithChunks).toHaveBeenCalledTimes(1);
+      expect(shortStats.outcome).toBe('ran');
+    });
+
+    it('does not re-check the capture owner while the pass kept its slot', async () => {
+      const h = scheduling();
+      let ownerHolds = true;
+      h.hooks.onWindow = (marker, n) => {
+        if (marker === 'A' && n === 1) ownerHolds = false;
+      };
+      const stats = await h.svc.curate({
+        sessionId: 'run-a',
+        transcript: multiWindowTranscript('A'),
+        captureOwnerHolds: () => ownerHolds,
+      });
+
+      expect(stats.outcome).toBe('ran');
+      expect(h.extractCalls.length).toBeGreaterThan(1);
+    });
+
+    it('times a background pass out at the background ceiling, not at 180 s', async () => {
+      const h = scheduling();
+      const gate = h.hold('A', 1);
+      const a = h.svc.curate({ sessionId: 'run-a', transcript: 'A USER: one' });
+      await tick();
+      let settled = false;
+      const b = h.svc
+        .curate({ sessionId: 'run-b', transcript: 'B USER: two' })
+        .finally(() => {
+          settled = true;
+        });
+
+      jest.advanceTimersByTime(CURATOR_QUEUE_WAIT_CEILING_MS + 1);
+      await tick();
+      expect(settled).toBe(false);
+
+      jest.advanceTimersByTime(CURATOR_QUEUE_CEILING_MS.background);
+      const stats = await b;
+      expect(stats).toMatchObject({
+        outcome: 'stalled',
+        deferral: 'curator-queue-wait-timeout',
+      });
+      // A pass that waited and timed out keeps charging its slot.
+      expect('refundSlot' in stats).toBe(false);
+      const dropped = infoLines(
+        h.logger,
+        '[memory-curator] curator pass left the queue unrun',
+      );
+      expect(dropped).toHaveLength(1);
+      expect(dropped[0][1]).toMatchObject({
+        class: 'background',
+        cause: 'wait-timeout',
+      });
+      gate.resolve();
+      await a;
+      expect(h.extractCalls.map((call) => call.marker)).toEqual(['A']);
+    });
+  });
+
+  it('runs a close-out pass before a waiting background pass and after a waiting user pass', async () => {
+    const h = scheduling();
+    const gate = h.hold('X', 1);
+    const x = h.svc.curate({ sessionId: 'run-x', transcript: 'X USER: zero' });
+    await tick();
+    const all = [
+      h.svc.curate({ sessionId: 'run-b', transcript: 'B USER: background' }),
+      h.svc.curate({
+        sessionId: 'run-c',
+        transcript: 'C USER: close-out',
+        priority: 'close-out',
+      }),
+      h.svc.curate({
+        sessionId: 'run-d',
+        transcript: 'D USER: user',
+        userInitiated: true,
+      }),
+      h.svc.curate({ sessionId: 'run-e', transcript: 'E USER: background' }),
+    ];
+
+    gate.resolve();
+    await Promise.all([x, ...all]);
+
+    expect(h.extractCalls.map((call) => call.marker)).toEqual([
+      'X',
+      'D',
+      'C',
+      'B',
+      'E',
+    ]);
+  });
+
+  it('raises a queued pass to close-out when a close-out call joins it', async () => {
+    const h = scheduling();
+    const gate = h.hold('X', 1);
+    const x = h.svc.curate({ sessionId: 'run-x', transcript: 'X USER: zero' });
+    await tick();
+    const all = [
+      h.svc.curate({ sessionId: 'run-b', transcript: 'B USER: first' }),
+      h.svc.curate({ sessionId: 'run-c', transcript: 'C USER: second' }),
+      h.svc.curate({
+        sessionId: 'run-c',
+        transcript: 'C USER: second',
+        priority: 'close-out',
+      }),
+    ];
+
+    gate.resolve();
+    await Promise.all([x, ...all]);
+
+    expect(h.extractCalls.map((call) => call.marker)).toEqual(['X', 'C', 'B']);
+  });
+
+  it('raisePriority moves a queued background pass ahead of another waiting background pass', async () => {
+    const h = scheduling();
+    const gate = h.hold('X', 1);
+    const x = h.svc.curate({ sessionId: 'run-x', transcript: 'X USER: zero' });
+    await tick();
+    const all = [
+      h.svc.curate({ sessionId: 'run-b', transcript: 'B USER: first' }),
+      h.svc.curate({ sessionId: 'run-c', transcript: 'C USER: second' }),
+    ];
+
+    // The caller owns no pass: it only names the session.
+    h.svc.raisePriority('run-c', 'close-out');
+    gate.resolve();
+    await Promise.all([x, ...all]);
+
+    expect(h.extractCalls.map((call) => call.marker)).toEqual(['X', 'C', 'B']);
+  });
+
+  it('raisePriority for a session without a live pass changes nothing', async () => {
+    const h = scheduling();
+    const gate = h.hold('X', 1);
+    const x = h.svc.curate({ sessionId: 'run-x', transcript: 'X USER: zero' });
+    await tick();
+    const all = [
+      h.svc.curate({ sessionId: 'run-b', transcript: 'B USER: first' }),
+      h.svc.curate({ sessionId: 'run-c', transcript: 'C USER: second' }),
+    ];
+
+    expect(() => h.svc.raisePriority('unknown', 'close-out')).not.toThrow();
+    gate.resolve();
+    await Promise.all([x, ...all]);
+
+    expect(h.extractCalls.map((call) => call.marker)).toEqual(['X', 'B', 'C']);
+  });
+
+  it('stop() during the last window cancels the pass before the resolve call and any store write', async () => {
+    const alone = scheduling();
+    await alone.svc.curate({
+      sessionId: 'run-a',
+      transcript: multiWindowTranscript('A'),
+    });
+    const windowCount = alone.extractCalls.length;
+    expect(windowCount).toBeGreaterThanOrEqual(3);
+
+    const h = scheduling();
+    h.hooks.onWindow = (marker, n) => {
+      if (marker === 'A' && n === windowCount) h.svc.stop();
+    };
+    const stats = await h.svc.curate({
+      sessionId: 'run-a',
+      transcript: multiWindowTranscript('A'),
+    });
+
+    expect(stats).toMatchObject({
+      outcome: 'stalled',
+      deferral: 'host-shutdown',
+    });
+    expect(h.extractCalls).toHaveLength(windowCount);
+    expect(h.llm.resolve).not.toHaveBeenCalled();
+    expect(h.store.insertMemoryWithChunks).not.toHaveBeenCalled();
+    expect(h.store.appendChunks).not.toHaveBeenCalled();
+  });
+
+  it('defers the pass that finds 16 background passes waiting, returns its slot, and still accepts a user pass', async () => {
+    const h = scheduling();
+    const gate = h.hold('X', 1);
+    const x = h.svc.curate({ sessionId: 'run-x', transcript: 'X USER: zero' });
+    await tick();
+    const waiting = Array.from({ length: 16 }, (_, i) =>
+      h.svc.curate({ sessionId: `bg-${i}`, transcript: `B USER: pass ${i}` }),
+    );
+
+    const refused = await h.svc.curate({
+      sessionId: 'bg-16',
+      transcript: 'B USER: one too many',
+    });
+    expect(refused).toMatchObject({
+      outcome: 'stalled',
+      deferral: 'curator-queue-wait-timeout',
+      refundSlot: true,
+    });
+    // Nothing was sent for it.
+    expect(h.extractCalls.map((call) => call.marker)).toEqual(['X']);
+    const dropped = infoLines(
+      h.logger,
+      '[memory-curator] curator pass left the queue unrun',
+    );
+    expect(dropped).toHaveLength(1);
+    expect(dropped[0][1]).toMatchObject({
+      class: 'background',
+      cause: 'queue-full',
+      depth: 17,
+    });
+
+    const user = h.svc.curate({
+      sessionId: 'user-1',
+      transcript: 'U USER: explicit',
+      userInitiated: true,
+    });
+    gate.resolve();
+    const results = await Promise.all([x, user, ...waiting]);
+
+    expect(results.every((stats) => stats.outcome === 'ran')).toBe(true);
+    expect(h.extractCalls[1].marker).toBe('U');
+    expect(h.extractCalls).toHaveLength(18);
+  });
+
+  it('logs one compact line per finished pass, without a session id or any text', async () => {
+    const h = scheduling();
+
+    await h.svc.curate({
+      sessionId: 'session-xyz-1',
+      workspaceRoot: '/ws',
+      transcript: 'Z USER: some private words',
+    });
+
+    const finished = infoLines(
+      h.logger,
+      '[memory-curator] curator pass finished',
+    );
+    expect(finished).toHaveLength(1);
+    const meta = finished[0][1];
+    expect(Object.keys(meta).sort()).toEqual([
+      'class',
+      'depth',
+      'outcome',
+      'runMs',
+      'slices',
+      'waitedMs',
+      'windows',
+    ]);
+    expect(meta).toMatchObject({
+      class: 'background',
+      outcome: 'ran',
+      slices: 1,
+      depth: 0,
+      windows: 1,
+    });
+    const text = JSON.stringify(finished[0]);
+    expect(text).not.toContain('session-xyz-1');
+    expect(text).not.toContain('private');
+    expect(text).not.toContain('/ws');
+  });
+
+  it('reports a pass that throws as error in the same line', async () => {
+    const h = scheduling();
+    (h.store.insertMemoryWithChunks as jest.Mock).mockRejectedValue(
+      new MemoryOwnershipError('OWNER_NOT_LIVE', 'bot ended'),
+    );
+
+    await expect(
+      h.svc.curate({ sessionId: 'run-a', transcript: 'A USER: one' }),
+    ).rejects.toBeInstanceOf(MemoryOwnershipError);
+
+    const finished = infoLines(
+      h.logger,
+      '[memory-curator] curator pass finished',
+    );
+    expect(finished).toHaveLength(1);
+    expect(finished[0][1]).toMatchObject({ outcome: 'error', windows: 1 });
   });
 });

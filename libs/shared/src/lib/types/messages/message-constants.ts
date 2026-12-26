@@ -3,10 +3,19 @@
  */
 
 export const REMOTE_ACCESS_PUSH_PREFIX = 'remoteAccess:';
+/** Common prefix of the GitHub setup RPC methods and their push. */
+export const GITHUB_SETUP_PREFIX = 'github:';
+/** Common prefix of the Space RPC methods and their pushes. */
+export const SPACE_PREFIX = 'space:';
 
-/** Exclude the entire desktop admin namespace from remote pushes and replay. */
-export function isRemoteAccessMessageType(type: unknown): boolean {
-  return typeof type === 'string' && type.startsWith(REMOTE_ACCESS_PUSH_PREFIX);
+/** Exclude the namespaces of the desktop window from remote pushes and replay. */
+export function isDesktopOnlyMessageType(type: unknown): boolean {
+  return (
+    typeof type === 'string' &&
+    (type.startsWith(REMOTE_ACCESS_PUSH_PREFIX) ||
+      type.startsWith(GITHUB_SETUP_PREFIX) ||
+      type.startsWith(SPACE_PREFIX))
+  );
 }
 
 /**
@@ -273,6 +282,8 @@ export const MESSAGE_TYPES = {
    * included whenever the surface state service is registered.
    */
   SURFACE_UPDATED: 'surface:updated',
+  SPACE_NAVIGATE: 'space:navigate',
+  SPACE_TEARDOWN: 'space:teardown',
   ASK_USER_QUESTION_REQUEST: 'ask-user-question:request',
   ATTENTION_CHANGED: 'attention:changed',
   ATTENTION_OPEN_TARGET: 'attention:openTarget',
@@ -326,6 +337,18 @@ export const MESSAGE_TYPES = {
   /** Backend → Frontend: workspace indexing run finished successfully. */
   INDEXING_COMPLETE: 'indexing:complete',
   INDEXING_FAILED: 'indexing:failed',
+  /**
+   * Backend → Frontend: knowledge preparation progress tick
+   * (TASK_2026_2577_b7a3). A dedicated push message mirroring
+   * `indexing:progress`, NOT the activity emitter, which forbids dual
+   * broadcast.
+   */
+  KNOWLEDGE_PROGRESS: 'knowledge:progress',
+  /**
+   * Backend → Frontend: the passages host injection put into one turn (U9
+   * limit 5). Drives the expandable "Knowledge used" strip.
+   */
+  KNOWLEDGE_INJECTED: 'knowledge:injected',
   BATCH: 'batch',
   /** Backend → Frontend: observation queue row captured by a hook. */
   MEMORY_OBSERVATION_CAPTURED: 'memory:observationCaptured',
@@ -441,6 +464,11 @@ export const MESSAGE_TYPES = {
   REMOTE_ACCESS_STATUS_CHANGED: 'remoteAccess:statusChanged',
   REMOTE_ACCESS_DEVICE_PAIRED: 'remoteAccess:devicePaired',
   REMOTE_ACCESS_PAIRING_CODE_ENDED: 'remoteAccess:pairingCodeEnded',
+  /**
+   * Backend → Frontend (Electron main window only): GitHub setup state with a
+   * higher revision. Carries `GithubSetupPush`.
+   */
+  GITHUB_SETUP_CHANGED: 'github:setupChanged',
 } as const;
 
 /**

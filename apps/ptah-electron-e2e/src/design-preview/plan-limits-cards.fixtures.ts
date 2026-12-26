@@ -1,7 +1,7 @@
 /**
- * Fixtures for the TASK_2026_2482_d8c6 visual review: five plan-limit owner
+ * Fixtures for the TASK_2026_2482_d8c6 visual review: six plan-limit owner
  * states (at-limit, stale, usage-only-with-evidence, no-source/Grok,
- * missing-key) used to screenshot both redesigned surfaces (Analytics
+ * missing-key, families) used to screenshot both redesigned surfaces (Analytics
  * `layout="rings"` grid and the dense rail `layout="bars"`).
  *
  * `owner`/`windowOf` copy the pattern already used by
@@ -100,20 +100,45 @@ function spend(now: number, overrides: Partial<ApiLaneSpend> = {}): ApiLaneSpend
 }
 
 /**
- * The five `fiveStateSnapshot` owners, by their `owner.key` and a filename
+ * The `fiveStateSnapshot` owners, by their `owner.key` and a filename
  * slug, in the same order they are built below. Lets a caller bind a fake
  * session to each owner in turn (see `fiveStateSnapshotForSession`) without
  * hardcoding the keys a second time.
  */
-export const FIVE_STATE_OWNERS = [
+export const PREVIEW_STATE_OWNERS = [
   { key: 'codex:pro', slug: 'at-limit' },
   { key: 'anthropic:max', slug: 'stale' },
   { key: 'codex-api:key', slug: 'usage-only' },
   { key: 'grok:cli', slug: 'no-source' },
   { key: 'gemini:nokey', slug: 'missing-key' },
+  { key: 'antigravity:7855', slug: 'families' },
 ] as const;
 
-/** Five states named by the task: at-limit, stale, usage-only-with-evidence, no-source, missing-key. */
+function familyWindows(now: number, group: string, weekly: number, hourly: number): PlanLimitWindow[] {
+  const common = { group, usedSource: 'provider-unofficial', resetSource: 'provider-unofficial' } as const;
+  return [
+    windowOf(now, {
+      ...common, key: 'weekly', kind: 'weekly', label: group + ' · Weekly', durationMins: 10_080,
+    }, weekly, 80 * 3_600_000),
+    windowOf(now, {
+      ...common, key: 'five_hour', kind: 'five_hour', label: group + ' · 5 Hour', durationMins: 300,
+    }, hourly, 2 * 3_600_000),
+  ];
+}
+
+/** A configured owner with no run in the session: the rail adds a card for it. */
+export function nearLimitOwner(now: number): PlanLimitOwnerSnapshot {
+  return owner(now, 'ollama-cloud:pro', 'ollama-cloud', 'Ollama Cloud', [
+    windowOf(now, { key: 'five_hour', kind: 'five_hour', label: '5 Hour', durationMins: 300 }, 12, 3 * 3_600_000),
+    windowOf(now, { key: 'weekly', kind: 'weekly', label: 'Weekly', durationMins: 10_080 }, 88, 30 * 3_600_000),
+  ], {
+    localUsage: {
+      kind: 'local-usage', label: 'Ollama Cloud requests', tokens: 0, estimatedCostUsd: 0,
+      requests: 927, observedAt: now, source: 'provider-api',
+    },
+  });
+}
+
 export function fiveStateSnapshot(now: number): PlanLimitsSnapshot {
   const H = 3_600_000;
   return {
@@ -159,6 +184,11 @@ export function fiveStateSnapshot(now: number): PlanLimitsSnapshot {
         unknownReason: 'missing-api-key',
         windowSetEstablished: false,
       }),
+      // 6. Two subscription pools with unofficial readings and no last reset.
+      owner(now, 'antigravity:7855', 'antigravity', 'Antigravity (subscription)', [
+        ...familyWindows(now, 'Gemini Models', 72, 1),
+        ...familyWindows(now, 'Claude and GPT models', 0, 0),
+      ], { source: 'provider-unofficial' }),
     ],
   };
 }
@@ -169,18 +199,21 @@ export function fiveStateSnapshot(now: number): PlanLimitsSnapshot {
  * provider tile resolved via `PlanLimitsSnapshot.sessionOwners[sessionId]`
  * (`plan-limits.store.ts` `sessionOwner()`, consumed by
  * `session-stats-source.ts`'s `limits` computed) rather than a flat owner
- * list like the Analytics grid. Reuses the same five owners verbatim — only
+ * list like the Analytics grid. Reuses the same owners verbatim — only
  * `sessionOwners` changes, so a caller renders each owner's state one at a
  * time by binding the same fake session id to a different `ownerKey` in
- * `FIVE_STATE_OWNERS`.
+ * `PREVIEW_STATE_OWNERS`.
  */
 export function fiveStateSnapshotForSession(
   now: number,
   sessionId: string,
   ownerKey: string,
+  extraOwners: readonly PlanLimitOwnerSnapshot[] = [],
 ): PlanLimitsSnapshot {
+  const snapshot = fiveStateSnapshot(now);
   return {
-    ...fiveStateSnapshot(now),
+    ...snapshot,
+    owners: [...snapshot.owners, ...extraOwners],
     sessionOwners: { [sessionId]: { ownerKey, modelScope: null } },
   };
 }

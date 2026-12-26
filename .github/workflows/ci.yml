@@ -125,6 +125,7 @@ jobs:
       - name: Run scripts/ tests
         run: |
           npm run test:scripts
+          node --test scripts/jest-cache.test.mjs
           node --test scripts/perf/clean-stale-nx.test.mjs
           node --test scripts/seo/check-site.test.mjs
 
@@ -233,8 +234,11 @@ jobs:
             nx-${{ runner.os }}-typecheck-
             nx-${{ runner.os }}-
 
-      - name: Typecheck affected projects
-        run: node_modules/.bin/nx affected -t typecheck --parallel=3
+      - name: Typecheck affected projects and specs
+        env:
+          # Match setup-ci's cache path even when Nx shares a per-user cache.
+          NX_CACHE_DIRECTORY: .nx/cache
+        run: node_modules/.bin/nx affected -t typecheck typecheck-spec --parallel=3
 
   test-shard:
     name: test (shard ${{ matrix.shard }}/4)
@@ -546,6 +550,23 @@ jobs:
             node_modules/.bin/nx test ptah-electron --testPathPatterns=real-git --passWithNoTests=false --testNamePattern='^(?!.*\[slow\]).*$'
           fi
 
+      # Pi chat: real worker, real shell and real files on each system. A Pi
+      # tool must work the same everywhere. The main job covers Linux.
+      # The install skips scripts, so the Pi crash spec needs this build.
+      - name: Build the Windows job module
+        if: matrix.os == 'windows-latest'
+        run: node node_modules/node-gyp/bin/node-gyp.js rebuild --directory libs/backend/windows-job-native --arch=x64
+
+      - name: ptah-electron Pi specs
+        if: matrix.os != 'ubuntu-latest'
+        env:
+          # The first type check of these specs needs more than 2 GB, which is
+          # the default heap limit of the macOS runner.
+          NODE_OPTIONS: --max-old-space-size=4096
+        # A Pi chat flushes its journal to disk several times, and macOS does a full
+        # flush each time. On a busy runner this can pass Jest's 5 s limit.
+        run: node_modules/.bin/nx test ptah-electron --testPathPatterns=di.pi.pi- --passWithNoTests=false --testTimeout=30000 --args=--verbose
+
       # TASK_2026_576 Batch 57: real-process spec for openMergeTool. It writes
       # its own fake `code` (POSIX, chmod 755) / `code.cmd` (Windows) shim into
       # a temp dir and passes its own PATH/PATHEXT to the spawn, so it needs no
@@ -555,3 +576,11 @@ jobs:
       # `--testNamePattern` split.
       - name: platform-electron editor-merge real spec
         run: node_modules/.bin/nx test @ptah-extension/platform-electron --testPathPatterns=editor-merge.real --passWithNoTests=false
+
+      # Real process start of the DNS helper of the agent browser, and its
+      # sandbox session with the installed Chrome. Both depend on the operating
+      # system.
+      - name: vscode-lm-tools browser real specs
+        env:
+          PTAH_REAL_CHROME: '1'
+        run: node_modules/.bin/nx test @ptah-extension/vscode-lm-tools --testPathPatterns='(host-resolver-process|browser-connection-proxy|browser-request-guard)\.real' --passWithNoTests=false

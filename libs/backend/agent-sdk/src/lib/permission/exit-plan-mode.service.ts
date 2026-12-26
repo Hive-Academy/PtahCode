@@ -38,9 +38,9 @@ export interface ExitPlanModeRoutingOptions {
   /**
    * Whether to broadcast `PLAN_MODE_CHANGED` globally on approval. Default
    * `true`. `AutopilotStateService` on the frontend is one signal for the
-   * whole app with no per-tab scoping, so a child-routed approval must not
-   * flip the plan-mode indicator on whatever tab the user has open — pass
-   * `false` for that case.
+   * whole app with no per-tab scoping, so a child-routed or Pi approval must
+   * not flip the plan-mode indicator on whatever tab the user has open — pass
+   * `false` for those cases.
    */
   readonly broadcastPlanModeChange?: boolean;
 }
@@ -50,7 +50,10 @@ export class ExitPlanModeService {
     private readonly webviewManager: WebviewManagerLike,
     private readonly logger: Logger,
     private readonly requestUserPermission: RequestUserPermissionFn,
-    private readonly planApprovals?: Pick<PlanApprovedCallbackRegistry, 'notifyAll'>,
+    private readonly planApprovals?: Pick<
+      PlanApprovedCallbackRegistry,
+      'notifyAll'
+    >,
   ) {}
 
   async handleExitPlanMode(
@@ -61,6 +64,13 @@ export class ExitPlanModeService {
     tabId?: TabId,
     options?: ExitPlanModeRoutingOptions,
   ): Promise<PermissionResult> {
+    if (signal?.aborted) {
+      return {
+        behavior: 'deny' as const,
+        message: 'Plan approval request was aborted',
+      };
+    }
+
     if (!isExitPlanModeToolInput(input)) {
       this.logger.warn(
         '[SdkPermissionHandler] Invalid ExitPlanMode input — missing plan field',
@@ -98,7 +108,9 @@ export class ExitPlanModeService {
         try {
           this.planApprovals?.notifyAll({ sessionId, tabId, plan: input.plan });
         } catch {
-          this.logger.warn('[SdkPermissionHandler] Could not notify plan approval');
+          this.logger.warn(
+            '[SdkPermissionHandler] Could not notify plan approval',
+          );
         }
       }
       this.logger.info(

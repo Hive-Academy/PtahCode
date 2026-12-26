@@ -21,13 +21,25 @@ function fixture() {
   });
   const port = Object.assign(Object.create(null) as IReviewStatusPort, { upsertStatus: jest.fn(async (update: { target: object }) => ({
     target: update.target, provider: 'commit_status' as const, externalId: 'remote',
-  })), findOwnStatus: jest.fn().mockResolvedValue(null) });
+  })), findOwnStatus: jest.fn().mockResolvedValue(null), updateProgressComment: jest.fn().mockResolvedValue(undefined) });
   const logger = { error: jest.fn() };
   const service = new ReviewStatusCoordinatorService(repository, port, logger as Pick<Logger, 'error'> as Logger);
   return { records, repository, port, logger, service };
 }
 
 describe('ReviewStatusCoordinatorService', () => {
+  it('replaces the last progress row of a requeued attempt with a paused pending status', async () => {
+    const f = fixture();
+    await f.service.lensCompleted(attempt, 4, 4);
+    await f.service.requeued(attempt, { stage: 'publication', code: 'github-rate-limit', message: 'GitHub requests are deferred' });
+    expect(f.records.get('new')).toMatchObject({ state: 'pending',
+      description: 'Review paused (GitHub rate limit); automatic retry queued' });
+    expect(f.port.upsertStatus).toHaveBeenLastCalledWith(expect.objectContaining({ state: 'queued',
+      description: 'Review paused (GitHub rate limit); automatic retry queued' }), expect.anything());
+    await f.service.requeued(attempt, { stage: 'context', code: 'git-timeout', message: 'reset' });
+    expect(f.records.get('new')?.description).toBe('Review paused (transient context failure); automatic retry queued');
+  });
+
   it('skips a superseded attempt without publishing', async () => {
     const f = fixture();
     const pending: ReviewStatusSyncRecord = { attemptId: 'old', generation: 0, targetHeadSha: attempt.headSha, machineId: f.service.machineId, state: 'pending',
@@ -163,6 +175,91 @@ describe('ReviewStatusCoordinatorService', () => {
     expect(f.port.upsertStatus).toHaveBeenCalledTimes(2);
     expect(f.port.upsertStatus).toHaveBeenNthCalledWith(2, expect.objectContaining({ state: 'queued' }), null);
     expect(f.records.get('new')).toMatchObject({ syncPending: false });
+  });
+
+  it('does not touch the progress comment when a complete review already published its own walkthrough', async () => {
+    const f = fixture();
+    await f.service.finished(attempt, 'complete', []);
+    expect(f.port.updateProgressComment).not.toHaveBeenCalled();
+  });
+
+  it('does not touch the progress comment when a partial review published its accepted findings', async () => {
+    const f = fixture();
+    await f.service.finished(attempt, 'partial', [], { completedLenses: 2, totalLenses: 3, published: true });
+    expect(f.port.updateProgressComment).not.toHaveBeenCalled();
+  });
+
+  it('clears the stale progress comment when a partial review never published', async () => {
+    const f = fixture();
+    await f.service.finished(attempt, 'partial', [], { completedLenses: 1, totalLenses: 3, published: false,
+      interruption: { reason: 'deadline', stage: 'lanes' } });
+    expect(f.port.updateProgressComment).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: attempt.repo, prNumber: attempt.prNumber, headSha: attempt.headSha }),
+      'Review stopped at lanes (time limit reached): 1 of 3 lenses ran; public result unavailable');
+  });
+
+  it('clears the stale progress comment when a review fails before any publication can run', async () => {
+    const f = fixture();
+    await f.service.finished(attempt, 'failed', []);
+    expect(f.port.updateProgressComment).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: attempt.repo, prNumber: attempt.prNumber, headSha: attempt.headSha }),
+      'Review failed before completion');
+  });
+
+  it('clears the stale progress comment when a newer head supersedes the attempt', async () => {
+    const f = fixture();
+    await f.service.finished(attempt, 'cancelled', []);
+    expect(f.port.updateProgressComment).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: attempt.repo, prNumber: attempt.prNumber, headSha: attempt.headSha }),
+      'Review cancelled; public result unavailable');
+  });
+
+  it('logs and continues when clearing the stale progress comment fails', async () => {
+    const f = fixture();
+    f.port.updateProgressComment.mockRejectedValueOnce(new Error('GitHub comment write failed'));
+    await expect(f.service.finished(attempt, 'failed', [])).resolves.toBeUndefined();
+    expect(f.logger.error).toHaveBeenCalledWith('Review progress comment failed', expect.any(Error));
+  });
+
+  it("does not let a superseded attempt overwrite a newer attempt's progress comment", async () => {
+    const f = fixture();
+    f.repository.getCurrentAttemptId.mockResolvedValueOnce('new').mockResolvedValueOnce('newer');
+    await f.service.finished(attempt, 'failed', []);
+    expect(f.port.updateProgressComment).not.toHaveBeenCalled();
+  });
+
+  it('cancels a lease-reconciled attempt as a non-blocking success and clears its progress comment', async () => {
+    const f = fixture();
+    await f.service.cancelled(attempt);
+    expect(f.port.upsertStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ state: 'completed', conclusion: 'success' }), null);
+    expect(f.port.updateProgressComment).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: attempt.repo, prNumber: attempt.prNumber, headSha: attempt.headSha }),
+      'Review cancelled; a newer attempt replaced it, or none is eligible; not blocking');
+  });
+
+  it("does not let a superseded attempt overwrite a newer attempt's progress comment when cancelling it", async () => {
+    const f = fixture();
+    f.repository.getCurrentAttemptId.mockResolvedValueOnce('new').mockResolvedValueOnce('newer');
+    await f.service.cancelled(attempt);
+    expect(f.port.updateProgressComment).not.toHaveBeenCalled();
+  });
+
+  it('marks a lease-reclaimed attempt pending and replaces its stale progress text', async () => {
+    const f = fixture();
+    await f.service.leaseReclaimed(attempt);
+    expect(f.port.upsertStatus).toHaveBeenCalledWith(expect.objectContaining({ state: 'queued',
+      description: 'Review paused (lease expired after an interrupted run); automatic retry queued' }), null);
+    expect(f.port.updateProgressComment).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: attempt.repo, prNumber: attempt.prNumber, headSha: attempt.headSha }),
+      'Review paused (lease expired after an interrupted run); automatic retry queued');
+  });
+
+  it('skips a dry run for both reconciliation notifications', async () => {
+    const f = fixture();
+    await f.service.cancelled({ ...attempt, dryRun: true });
+    await f.service.leaseReclaimed({ ...attempt, dryRun: true });
+    expect(f.port.upsertStatus).not.toHaveBeenCalled();
   });
 
   describe('GitHub refuses the status write', () => {

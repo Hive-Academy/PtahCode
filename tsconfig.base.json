@@ -28,7 +28,9 @@
       "@ptah-extension/provider-session-contracts": [
         "./libs/backend/provider-session-contracts/src/index.ts"
       ],
-      "@ptah-extension/user-layer-composition": ["./libs/backend/user-layer-composition/src/index.ts"],
+      "@ptah-extension/user-layer-composition": [
+        "./libs/backend/user-layer-composition/src/index.ts"
+      ],
       "@ptah-extension/agent-generation": [
         "./libs/backend/agent-generation/src/index.ts"
       ],
@@ -181,6 +183,12 @@
       "@ptah-extension/persistence-sqlite": [
         "./libs/backend/persistence-sqlite/src/index.ts"
       ],
+      "@ptah-extension/knowledge-contracts": [
+        "./libs/backend/knowledge-contracts/src/index.ts"
+      ],
+      "@ptah-extension/knowledge-ingestion": [
+        "./libs/backend/knowledge-ingestion/src/index.ts"
+      ],
       "@ptah-extension/memory-contracts": [
         "./libs/backend/memory-contracts/src/index.ts"
       ],
@@ -236,6 +244,9 @@
       "@ptah-extension/rpc-handlers": [
         "./libs/backend/rpc-handlers/src/index.ts"
       ],
+      "@ptah-extension/project-page": [
+        "./libs/frontend/project-page/src/index.ts"
+      ],
       "@ptah-extension/onboarding": ["./libs/frontend/onboarding/src/index.ts"],
       "@ptah-extension/onboarding/services": [
         "./libs/frontend/onboarding/src/services.ts"
@@ -249,12 +260,16 @@
       "@ptah-extension/command-center": [
         "./libs/frontend/command-center/src/index.ts"
       ],
+      "@ptah-extension/live-voice": [
+        "./libs/frontend/live-voice/src/index.ts"
+      ],
       "@ptah-extension/mcp-apps-page": [
         "./libs/frontend/mcp-apps-page/src/index.ts"
       ],
       "@ptah-extension/mcp-apps-page/focus": [
         "./libs/frontend/mcp-apps-page/src/focus.ts"
       ],
+      "@ptah-extension/spaces": ["./libs/frontend/spaces/src/index.ts"],
       "@ptah-extension/marketplace": [
         "./libs/frontend/marketplace/src/index.ts"
       ],

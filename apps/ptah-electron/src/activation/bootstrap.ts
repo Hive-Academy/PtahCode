@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   safeStorage,
+  utilityProcess,
   dialog,
   ipcMain,
   shell,
@@ -9,6 +10,8 @@ import {
   Notification,
 } from 'electron';
 import * as path from 'path';
+import { piBundleDir } from '../di/pi/pi-isolation';
+import { createElectronPiRuntime } from '../di/pi/pi-composition';
 import * as fs from 'fs';
 import * as os from 'os';
 import type { DependencyContainer } from 'tsyringe';
@@ -41,7 +44,10 @@ import {
   runLegacySmitheryCleanup,
 } from '@ptah-extension/cli-agent-runtime';
 import { CODEX_RUNTIME_TOKENS } from '@ptah-extension/codex-runtime';
-import { AUTH_PROVIDERS_TOKENS, CodexAccountUsageService } from '@ptah-extension/auth-providers';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  CodexAccountUsageService,
+} from '@ptah-extension/auth-providers';
 import {
   activateSessionLifecycleNotifier,
   runCursorApiKeyMigration,
@@ -80,6 +86,11 @@ import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import type { IHostAttentionIngress } from '@ptah-extension/platform-core';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import { ElectronBootReadinessProvider } from '../services/platform/electron-boot-readiness';
+import {
+  bindElectronGithubWindow,
+  pushElectronGithubSetup,
+  recoverElectronGithubSetup,
+} from '../di/github-setup-composition';
 import { wireRemoteAccess } from '../remote-access/register-remote-access';
 import type { BootCoordinator } from './boot-coordinator';
 import { bootStep } from './boot-trace';
@@ -87,6 +98,7 @@ import {
   openBootProgress,
   type BootProgressPublisher,
 } from './boot-progress-publisher';
+import { resolveBootstrapSafeStorage } from './e2e-safe-storage';
 
 export interface BootstrapResult {
   container: DependencyContainer;
@@ -276,7 +288,7 @@ export function attachElectronHostAttention(
  */
 export async function bootstrapElectron(
   getMainWindow: () => BrowserWindow | null,
-  coordinator: Pick<BootCoordinator, 'snapshot'>,
+  coordinator: Pick<BootCoordinator, 'snapshot' | 'refs'>,
 ): Promise<BootstrapResult> {
   const bootProgress = openBootProgress(getMainWindow);
   bootProgress.step('verify', 'active');
@@ -290,7 +302,7 @@ export async function bootstrapElectron(
 
 async function runBootstrap(
   getMainWindow: () => BrowserWindow | null,
-  coordinator: Pick<BootCoordinator, 'snapshot'>,
+  coordinator: Pick<BootCoordinator, 'snapshot' | 'refs'>,
   bootProgress: BootProgressPublisher,
 ): Promise<BootstrapResult> {
   fixPath();
@@ -359,15 +371,20 @@ async function runBootstrap(
     appPath: app.getAppPath(),
     userDataPath: app.getPath('userData'),
     logsPath: app.getPath('logs'),
-    safeStorage: {
-      isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-      getSelectedStorageBackend: () =>
-        safeStorage.getSelectedStorageBackend?.() ?? 'unknown',
-      encryptString: (plainText: string) =>
-        safeStorage.encryptString(plainText),
-      decryptString: (encrypted: Buffer) =>
-        safeStorage.decryptString(encrypted),
-    },
+    safeStorage: resolveBootstrapSafeStorage({
+      isPackaged: app.isPackaged,
+      env: process.env,
+      platform: process.platform,
+      nativeSafeStorage: {
+        isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+        getSelectedStorageBackend: () =>
+          safeStorage.getSelectedStorageBackend?.() ?? 'unknown',
+        encryptString: (plainText: string) =>
+          safeStorage.encryptString(plainText),
+        decryptString: (encrypted: Buffer) =>
+          safeStorage.decryptString(encrypted),
+      },
+    }),
     dialog: {
       showMessageBox: (win: unknown, options: unknown) => {
         const opts = options as Electron.MessageBoxOptions;
@@ -558,6 +575,15 @@ async function runBootstrap(
       error instanceof Error ? error.message : String(error),
     );
   }
+  const githubLogger = container.resolve<Logger>(TOKENS.LOGGER);
+  bindElectronGithubWindow(container, getMainWindow, ipcBridge);
+  pushElectronGithubSetup(container, ipcBridge, githubLogger);
+  await recoverElectronGithubSetup(
+    container,
+    githubLogger,
+    undefined,
+    coordinator.refs,
+  );
   wireRemoteAccess(container, ipcBridge);
 
   const webviewManagerAdapter = new ElectronWebviewManagerAdapter(
@@ -586,90 +612,117 @@ async function runBootstrap(
   try {
     nativeChatCore = await bindElectronNativeChatCore(container);
   } catch (error) {
-    container.resolve<Logger>(TOKENS.LOGGER).error(
-      '[Ptah Electron] Native chat core binding failed; continuing Claude-only',
-      error instanceof Error ? error : new Error('Native chat core binding failed'),
-    );
+    container
+      .resolve<Logger>(TOKENS.LOGGER)
+      .error(
+        '[Ptah Electron] Native chat core binding failed; continuing Claude-only',
+        error instanceof Error
+          ? error
+          : new Error('Native chat core binding failed'),
+      );
   }
   // Built but unregistered: the core finish registers it with the core.
   let codexBinding: ElectronCodexPendingBinding | undefined;
-  if (nativeChatCore) try {
-    const bundledRoot = resolveElectronCodexBundledRoot({
-      isPackaged: app.isPackaged,
-      resourcesPath: process.resourcesPath,
-      appPath: app.getAppPath(),
-    });
-    const selectionSnapshot = createElectronCodexSelectionSnapshot(
-      bundledRoot,
-      container.resolve<Logger>(TOKENS.LOGGER),
-      // Optional: without it the probes spawn inline, and Codex chat still binds.
-      container.isRegistered(SDK_TOKENS.SDK_PROCESS_SPAWNER, true)
-        ? container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER)
-        : undefined,
-    );
-    container.register(CODEX_RUNTIME_TOKENS.SelectionSnapshot, {
-      useValue: selectionSnapshot,
-    });
-    container.resolve<CodexAccountUsageService>(
-      AUTH_PROVIDERS_TOKENS.SDK_CODEX_ACCOUNT_USAGE,
-    ).setSelectionSnapshot(selectionSnapshot);
-    codexBinding = await bindElectronCodexChat(container, {
-        ...codexRoutingInput,
+  if (nativeChatCore)
+    try {
+      const bundledRoot = resolveElectronCodexBundledRoot({
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appPath: app.getAppPath(),
+      });
+      const selectionSnapshot = createElectronCodexSelectionSnapshot(
         bundledRoot,
-        selectionSnapshot,
-        scopeResolver: container.resolve<WorkspaceScopeResolver>(
-          SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER,
-        ),
-        settingsStore: container.resolve<NativeSessionControlsDeps['store']>(
-          SETTINGS_TOKENS.SETTINGS_STORE,
-        ),
-    }, nativeChatCore.lookup);
-  } catch (error) {
-    container.resolve<Logger>(TOKENS.LOGGER).error(
-      '[Ptah Electron] Codex chat binding failed; continuing startup',
-      error instanceof Error ? error : new Error('Codex chat binding failed'),
-    );
-  }
+        container.resolve<Logger>(TOKENS.LOGGER),
+        // Optional: without it the probes spawn inline, and Codex chat still binds.
+        container.isRegistered(SDK_TOKENS.SDK_PROCESS_SPAWNER, true)
+          ? container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER)
+          : undefined,
+      );
+      container.register(CODEX_RUNTIME_TOKENS.SelectionSnapshot, {
+        useValue: selectionSnapshot,
+      });
+      container
+        .resolve<CodexAccountUsageService>(
+          AUTH_PROVIDERS_TOKENS.SDK_CODEX_ACCOUNT_USAGE,
+        )
+        .setSelectionSnapshot(selectionSnapshot);
+      codexBinding = await bindElectronCodexChat(
+        container,
+        {
+          ...codexRoutingInput,
+          bundledRoot,
+          selectionSnapshot,
+          scopeResolver: container.resolve<WorkspaceScopeResolver>(
+            SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER,
+          ),
+          settingsStore: container.resolve<NativeSessionControlsDeps['store']>(
+            SETTINGS_TOKENS.SETTINGS_STORE,
+          ),
+        },
+        nativeChatCore.lookup,
+      );
+    } catch (error) {
+      container
+        .resolve<Logger>(TOKENS.LOGGER)
+        .error(
+          '[Ptah Electron] Codex chat binding failed; continuing startup',
+          error instanceof Error
+            ? error
+            : new Error('Codex chat binding failed'),
+        );
+    }
   // Provider-session binding (P8): its own try/catch. A failure leaves
   // `providerSessions: []`; Claude and Codex are unaffected.
   let providerSessionBinding: ElectronProviderSessionPendingBinding | undefined;
-  if (nativeChatCore) try {
-    const providerSessionLogger = container.resolve<Logger>(TOKENS.LOGGER);
-    const pidLedgerStore = createElectronProviderSessionPidLedgerStore(
-      container.resolve<IStateStorage>(PLATFORM_TOKENS.STATE_STORAGE),
-      providerSessionLogger,
-    );
-    // Shutdown awaits its queued writes after the agents closed.
-    trackElectronProviderSessionPidLedger(() => pidLedgerStore.flush());
-    // Agents a crashed run left behind; runs once, in the background.
-    void startProviderSessionOrphanSweep(
-      pidLedgerStore,
-      defaultProviderSessionOrphanSweepDeps(providerSessionLogger),
-      (sweepError) =>
-        providerSessionLogger.error(
-          '[Ptah Electron] Provider-session orphan sweep failed; continuing startup',
-          sweepError,
-        ),
-    );
-    providerSessionBinding = bindElectronProviderSessionChat(
-      container,
-      nativeChatCore,
-      {
-        scopeResolver: container.resolve<WorkspaceScopeResolver>(
-          SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER,
-        ),
-        settingsStore: container.resolve<NativeSessionControlsDeps['store']>(
-          SETTINGS_TOKENS.SETTINGS_STORE,
-        ),
-        pidLedger: pidLedgerStore.ledger,
-      },
-    );
-  } catch (error) {
-    container.resolve<Logger>(TOKENS.LOGGER).error(
-      '[Ptah Electron] Provider-session chat binding failed; continuing startup',
-      error instanceof Error ? error : new Error('Provider-session chat binding failed'),
-    );
-  }
+  if (nativeChatCore)
+    try {
+      const providerSessionLogger = container.resolve<Logger>(TOKENS.LOGGER);
+      const pidLedgerStore = createElectronProviderSessionPidLedgerStore(
+        container.resolve<IStateStorage>(PLATFORM_TOKENS.STATE_STORAGE),
+        providerSessionLogger,
+      );
+      // Shutdown awaits its queued writes after the agents closed.
+      trackElectronProviderSessionPidLedger(() => pidLedgerStore.flush());
+      // Agents a crashed run left behind; runs once, in the background.
+      void startProviderSessionOrphanSweep(
+        pidLedgerStore,
+        defaultProviderSessionOrphanSweepDeps(providerSessionLogger),
+        (sweepError) =>
+          providerSessionLogger.error(
+            '[Ptah Electron] Provider-session orphan sweep failed; continuing startup',
+            sweepError,
+          ),
+      );
+      providerSessionBinding = bindElectronProviderSessionChat(
+        container,
+        nativeChatCore,
+        {
+          scopeResolver: container.resolve<WorkspaceScopeResolver>(
+            SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER,
+          ),
+          settingsStore: container.resolve<NativeSessionControlsDeps['store']>(
+            SETTINGS_TOKENS.SETTINGS_STORE,
+          ),
+          pidLedger: pidLedgerStore.ledger,
+          piRuntime: createElectronPiRuntime(container, {
+            getMainWindow,
+            dialog,
+            utilityProcess,
+            userData: app.getPath('userData'),
+            bundleDir: piBundleDir(__dirname, app.isPackaged),
+          }),
+        },
+      );
+    } catch (error) {
+      container
+        .resolve<Logger>(TOKENS.LOGGER)
+        .error(
+          '[Ptah Electron] Provider-session chat binding failed; continuing startup',
+          error instanceof Error
+            ? error
+            : new Error('Provider-session chat binding failed'),
+        );
+    }
   if (nativeChatCore) {
     try {
       finishElectronNativeChatCore(nativeChatCore, {
@@ -678,29 +731,39 @@ async function runBootstrap(
       });
     } catch (error) {
       // Finish refuses before registering anything, so Claude-only defaults stay.
-      container.resolve<Logger>(TOKENS.LOGGER).error(
-        '[Ptah Electron] Native chat core registration failed; continuing Claude-only',
-        error instanceof Error ? error : new Error('Native chat core registration failed'),
-      );
+      container
+        .resolve<Logger>(TOKENS.LOGGER)
+        .error(
+          '[Ptah Electron] Native chat core registration failed; continuing Claude-only',
+          error instanceof Error
+            ? error
+            : new Error('Native chat core registration failed'),
+        );
       if (codexBinding) {
         await codexBinding.dispose().catch((disposeError: unknown) => {
-          container.resolve<Logger>(TOKENS.LOGGER).error(
-            '[Ptah Electron] Unregistered Codex chat binding cleanup failed',
-            disposeError instanceof Error
-              ? disposeError
-              : new Error('Codex chat binding cleanup failed'),
-          );
+          container
+            .resolve<Logger>(TOKENS.LOGGER)
+            .error(
+              '[Ptah Electron] Unregistered Codex chat binding cleanup failed',
+              disposeError instanceof Error
+                ? disposeError
+                : new Error('Codex chat binding cleanup failed'),
+            );
         });
       }
       if (providerSessionBinding) {
-        await providerSessionBinding.dispose().catch((disposeError: unknown) => {
-          container.resolve<Logger>(TOKENS.LOGGER).error(
-            '[Ptah Electron] Unregistered provider-session chat binding cleanup failed',
-            disposeError instanceof Error
-              ? disposeError
-              : new Error('Provider-session chat binding cleanup failed'),
-          );
-        });
+        await providerSessionBinding
+          .dispose()
+          .catch((disposeError: unknown) => {
+            container
+              .resolve<Logger>(TOKENS.LOGGER)
+              .error(
+                '[Ptah Electron] Unregistered provider-session chat binding cleanup failed',
+                disposeError instanceof Error
+                  ? disposeError
+                  : new Error('Provider-session chat binding cleanup failed'),
+              );
+          });
       }
     }
   }

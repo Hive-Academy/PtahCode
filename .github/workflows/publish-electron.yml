@@ -249,11 +249,14 @@ jobs:
         include:
           - os: windows-latest
             build-args: --win
+            sandbox-runtime-target: win-x64
           - os: macos-latest
             build-args: --mac
             environment: mac-release
+            sandbox-runtime-target: darwin-arm64
           - os: ubuntu-latest
             build-args: --linux
+            sandbox-runtime-target: linux-x64
 
     steps:
       - uses: actions/checkout@v4
@@ -390,6 +393,9 @@ jobs:
       - name: Prune renderer-only deps from the packaged manifest (pre-pack)
         run: node apps/ptah-electron/scripts/prune-dist-deps.js
 
+      - name: Fetch sandbox Node runtime (pre-pack)
+        run: node apps/ptah-electron/scripts/fetch-sandbox-runtime.js --target ${{ matrix.sandbox-runtime-target }}
+
       # macOS Developer ID signing + notarization (outside the Mac App Store).
       # All five secrets set -> electron-builder signs the .app with the
       # Developer ID Application certificate (hardened runtime, its default
@@ -471,6 +477,14 @@ jobs:
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-native.js
 
+      - name: Verify packed run-as-node start (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-run-as-node.js
+
+      - name: Verify packed sandbox Node runtime (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js
+
       - name: Verify packed tree-sitter WASM (macOS/Linux)
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-wasm.js
@@ -478,6 +492,10 @@ jobs:
       - name: Verify packed onnxruntime-node (macOS/Linux)
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-onnx.js
+
+      - name: Verify packed Pi worker (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-pi.js
 
       # Prove the signed build passes Gatekeeper before it can be released:
       # valid Developer ID signature, accepted by spctl, notarization ticket
@@ -524,6 +542,14 @@ jobs:
         if: runner.os == 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-native.js
 
+      - name: Verify packed run-as-node start (win-unpacked)
+        if: runner.os == 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-run-as-node.js
+
+      - name: Verify packed sandbox Node runtime (win-unpacked)
+        if: runner.os == 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js
+
       - name: Verify packed tree-sitter WASM (win-unpacked)
         if: runner.os == 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-wasm.js
@@ -531,6 +557,10 @@ jobs:
       - name: Verify packed onnxruntime-node (win-unpacked)
         if: runner.os == 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-onnx.js
+
+      - name: Verify packed Pi worker (win-unpacked)
+        if: runner.os == 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-pi.js
 
       # ---- Microsoft Store package (unsigned; every Windows run) -------------
       - name: Check Store tile assets
@@ -545,7 +575,7 @@ jobs:
       # Packs the already-verified win-unpacked tree as an appx. NEVER sign it:
       # Microsoft re-signs after certification. Assumption: --prepackaged works
       # with the appx target. Fallback if it does not: drop --prepackaged (full
-      # repack from dist/apps/ptah-electron) and re-run the three verify-packed-*
+      # repack from dist/apps/ptah-electron) and re-run all verify-packed-*
       # scripts after it.
       - name: Package Microsoft Store MSIX (appx, unsigned, from win-unpacked)
         if: runner.os == 'Windows'
@@ -623,27 +653,61 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          # Tag the release
-          git tag -a "$TAG" -m "Electron Desktop App v${VERSION}"
-          git push origin "$TAG"
+          # Every part of this step is safe to run again, so "Re-run failed jobs"
+          # can finish a release whose upload failed after the tag was pushed.
 
-          # Create a fresh branch from main with the version bump
-          git fetch origin main
-          git checkout -b "$BRANCH" origin/main
-          node -e "
-            const fs = require('fs');
-            const pkg = JSON.parse(fs.readFileSync('apps/ptah-electron/package.json', 'utf8'));
-            pkg.version = '${VERSION}';
-            fs.writeFileSync('apps/ptah-electron/package.json', JSON.stringify(pkg, null, 2) + '\n');
-          "
-          if git diff --quiet -- apps/ptah-electron/package.json; then
-            echo "::notice::package.json already at v${VERSION} on main; skipping bump commit and PR (tag pushed)."
+          # Tag the release. A tag from an earlier attempt is reused only when
+          # it points at this commit; any other target is a real conflict.
+          HEAD_SHA="$(git rev-parse HEAD)"
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" 2>/dev/null || true
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            TAG_SHA="$(git rev-parse "${TAG}^{commit}")"
+            if [ "$TAG_SHA" != "$HEAD_SHA" ]; then
+              echo "::error::Tag ${TAG} exists at ${TAG_SHA}, not at this commit ${HEAD_SHA}."
+              exit 1
+            fi
+            echo "::notice::Tag ${TAG} already exists at this commit; reusing it."
           else
+            git tag -a "$TAG" -m "Electron Desktop App v${VERSION}"
+          fi
+          git push origin "refs/tags/${TAG}"
+
+          # Version bump PR. An earlier attempt can have pushed the branch, the
+          # PR, or both; create only what is missing.
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            echo "::notice::Branch ${BRANCH} already exists; skipping bump commit."
+          else
+            git fetch origin main
+            git checkout -b "$BRANCH" origin/main
+            node -e "
+              const fs = require('fs');
+              const pkg = JSON.parse(fs.readFileSync('apps/ptah-electron/package.json', 'utf8'));
+              pkg.version = '${VERSION}';
+              fs.writeFileSync('apps/ptah-electron/package.json', JSON.stringify(pkg, null, 2) + '\n');
+            "
+            if git diff --quiet -- apps/ptah-electron/package.json; then
+              echo "::notice::package.json already at v${VERSION} on main; skipping bump commit and PR (tag pushed)."
+              exit 0
+            fi
             git add apps/ptah-electron/package.json
             git commit --no-verify -m "chore(release): electron v${VERSION}"
             git push origin "$BRANCH"
+          fi
 
-            # Create PR to main
+          # An open or merged PR means the bump is handled. A PR that someone
+          # closed without merging does not, so a re-run opens a new one.
+          # Only a PR from this repository counts. The pulls API filters on
+          # "owner:branch", so a fork PR with the same branch name is never
+          # listed. --paginate reads every page, so no list limit can hide the
+          # repository PR. gh prints one count per page; awk adds them up.
+          PR_PAGES="$(gh api --paginate -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
+            -f head="${GITHUB_REPOSITORY%%/*}:${BRANCH}" -f base=main -f state=all \
+            -f per_page=100 \
+            --jq '[.[] | select(.state == "open" or .merged_at != null)] | length')"
+          PR_COUNT="$(printf '%s\n' "$PR_PAGES" | awk '{ n += $1 } END { print n + 0 }')"
+          if [ "$PR_COUNT" != "0" ]; then
+            echo "::notice::An open or merged PR for ${BRANCH} already exists; skipping PR creation."
+          else
             gh pr create \
               --base main \
               --head "$BRANCH" \
@@ -660,26 +724,68 @@ jobs:
       - name: List artifacts
         run: find artifacts -type f | head -50
 
+      # gh instead of softprops/action-gh-release: a single upload that timed out
+      # failed the whole job and left a draft. Here the release stays a draft
+      # until every asset is uploaded, each upload is retried, and --clobber
+      # replaces assets that an earlier attempt left, so a re-run completes it.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          name: PtahCode v${{ needs.prepare.outputs.version }}
-          draft: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
           # Old Windows installs show this body in their update dialog; it is
           # their only route to the Store build. Generated notes follow it.
-          body: |
-            > **Windows users:** from v2.0.0, Ptah for Windows installs and updates only through the
-            > [Microsoft Store](https://apps.microsoft.com/detail/9N80K3HFX0JT). There is no `.exe` in
-            > this release. Uninstall the old Ptah first, then install Ptah from the Store. Your data in
-            > `~/.ptah` stays.
-          generate_release_notes: true
-          files: |
-            artifacts/**/*.dmg
-            artifacts/**/*.zip
-            artifacts/**/*.AppImage
-            artifacts/**/*.deb
-            artifacts/**/latest*.yml
+          cat > release-notes.md <<'EOF'
+          > **Windows users:** from v2.0.0, Ptah for Windows installs and updates only through the
+          > [Microsoft Store](https://apps.microsoft.com/detail/9N80K3HFX0JT). There is no `.exe` in
+          > this release. Uninstall the old Ptah first, then install Ptah from the Store. Your data in
+          > `~/.ptah` stays.
+          EOF
+
+          mapfile -t FILES < <(find artifacts -type f \( -name '*.dmg' -o -name '*.zip' \
+            -o -name '*.AppImage' -o -name '*.deb' -o -name 'latest*.yml' \) | sort)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::No release assets found under artifacts/."
+            exit 1
+          fi
+
+          # The list includes drafts, so a draft left by an earlier attempt is
+          # found. An API error stops the step instead of creating a second draft.
+          STATE="$(gh release list --limit 100 --json tagName,isDraft \
+            --jq "map(select(.tagName == \"${TAG}\")) | if length == 0 then \"none\" elif any(.[]; .isDraft | not) then \"published\" else \"draft\" end")"
+          # This job publishes a release only after every asset is uploaded. A
+          # public release is therefore complete, and --clobber would remove
+          # live download assets (and the updater feed) while it uploads again.
+          if [ "$STATE" = "published" ]; then
+            echo "::notice::Release ${TAG} is already public; leaving its assets unchanged."
+            exit 0
+          fi
+          if [ "$STATE" = "draft" ]; then
+            echo "::notice::Release ${TAG} already exists as a draft; completing it."
+          else
+            gh release create "$TAG" --verify-tag --draft \
+              --title "PtahCode v${VERSION}" \
+              --notes-file release-notes.md --generate-notes
+          fi
+
+          for f in "${FILES[@]}"; do
+            for attempt in 1 2 3 4; do
+              echo "Uploading $(basename "$f") (attempt ${attempt})..."
+              # A stalled upload is killed after 15 minutes and retried.
+              if timeout 900 gh release upload "$TAG" "$f" --clobber; then
+                break
+              fi
+              if [ "$attempt" -eq 4 ]; then
+                echo "::error::Upload of $(basename "$f") failed after ${attempt} attempts."
+                exit 1
+              fi
+              sleep $((attempt * 20))
+            done
+          done
+
+          gh release edit "$TAG" --draft=false
 
   # Microsoft Store submission (publish only). Runs after the GitHub Release so
   # both channels share one version; a Store failure is re-runnable on its own

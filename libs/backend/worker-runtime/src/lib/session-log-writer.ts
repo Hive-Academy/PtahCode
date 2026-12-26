@@ -1,5 +1,6 @@
 import type {
   EventFrame,
+  Record2,
   SessionEventType,
 } from '@ptah-extension/worker-protocol';
 import { SessionEventLog } from './session-event-log';
@@ -15,12 +16,20 @@ export class SessionLogFailedError extends Error {
   }
 }
 
-interface PendingRecord {
-  type: SessionEventType;
-  payload: unknown;
-  resolve: (frame: EventFrame) => void;
-  reject: (error: SessionLogFailedError) => void;
-}
+type PendingItem =
+  | {
+      kind: 'append';
+      append: () => Promise<EventFrame>;
+      canonical: boolean;
+      after?: () => void;
+      resolve: (frame: EventFrame) => void;
+      reject: (error: Error) => void;
+    }
+  | {
+      kind: 'sync';
+      resolve: () => void;
+      reject: (error: Error) => void;
+    };
 
 export interface SessionLogWriterOptions {
   /** Called once, on the first append failure; implementation aborts the active turn. */
@@ -32,21 +41,20 @@ export interface SessionLogWriterOptions {
 
 /** The sole producer of live evt frames. A frame is published after append resolves. */
 export class SessionLogWriter {
-  private readonly queue: PendingRecord[] = [];
+  private readonly queue: PendingItem[] = [];
+  private lastSync = -Infinity;
+  private turnOpen = false;
+  private flushTimer: ReturnType<typeof setTimeout> | undefined;
   private draining = false;
   private failed = false;
-  private turnOpen = false;
-  private lastSyncAt = 0;
-  private readonly now: () => number;
-
+  private closed = false;
+  private closing: Promise<void> | undefined;
   constructor(
     readonly log: SessionEventLog,
     /** Subscribers attach here; only this writer publishes to it. */
     readonly fanOut: SessionFanOut,
     private readonly options: SessionLogWriterOptions,
-  ) {
-    this.now = options.now ?? Date.now;
-  }
+  ) {}
 
   get head(): number {
     return this.log.head;
@@ -59,13 +67,112 @@ export class SessionLogWriter {
   }
 
   enqueue(type: SessionEventType, payload: unknown): Promise<EventFrame> {
+    let deferred = false;
+    return this.schedule(
+      () => {
+        const now = this.options.now?.() ?? Date.now();
+        const boundary =
+          type === 'worker:turn.begin' ||
+          type === 'worker:turn.end' ||
+          type === 'worker:turn.interrupted';
+        if (type === 'worker:turn.begin') this.turnOpen = true;
+        else if (
+          type === 'worker:turn.end' ||
+          type === 'worker:turn.interrupted'
+        )
+          this.turnOpen = false;
+        deferred = this.turnOpen && !boundary && now - this.lastSync < 1000;
+        if (!deferred) {
+          this.lastSync = now;
+          this.clearFlushTimer();
+        }
+        return this.options.append
+          ? this.options.append(type, payload)
+          : this.log.append(type, payload, deferred);
+      },
+      false,
+      () => {
+        if (deferred) this.armFlushTimer();
+      },
+    );
+  }
+
+  enqueue2(record: Record2): Promise<EventFrame> {
+    return this.schedule(() => {
+      this.lastSync = this.options.now?.() ?? Date.now();
+      this.clearFlushTimer();
+      return this.log.append2(record);
+    }, true);
+  }
+
+  sync(): Promise<void> {
     if (this.failed) return Promise.reject(new SessionLogFailedError());
+    if (this.closed)
+      return Promise.reject(new Error('Session log writer is closed'));
+    return this.enqueueSync();
+  }
+
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    this.closed = true;
+    this.clearFlushTimer();
+    this.closing = (async () => {
+      try {
+        if (!this.failed) await this.enqueueSync();
+      } finally {
+        await this.log.close();
+      }
+    })();
+    return this.closing;
+  }
+
+  private enqueueSync(): Promise<void> {
+    if (this.failed) return Promise.reject(new SessionLogFailedError());
+    return new Promise<void>((resolve, reject) => {
+      this.queue.push({ kind: 'sync', resolve, reject });
+      void this.drain();
+    });
+  }
+
+  private armFlushTimer(): void {
+    if (this.flushTimer || this.closed || this.failed) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = undefined;
+      if (this.closed || this.failed) return;
+      // degradation-audit: reported - a failed timer sync degrades the writer
+      // via fail(), invoking onAppendFailed and notifying subscribers.
+      void this.sync().catch(() => undefined);
+    }, 1000);
+    this.flushTimer.unref?.();
+  }
+
+  private clearFlushTimer(): void {
+    if (!this.flushTimer) return;
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+  }
+
+  private schedule(
+    append: () => Promise<EventFrame>,
+    canonical: boolean,
+    after?: () => void,
+  ): Promise<EventFrame> {
+    if (this.failed) return Promise.reject(new SessionLogFailedError());
+    if (this.closed)
+      return Promise.reject(new Error('Session log writer is closed'));
     if (this.queue.length >= 10_000) {
       this.fail(new Error('Session capture queue overflow'));
       return Promise.reject(new SessionLogFailedError());
     }
     return new Promise<EventFrame>((resolve, reject) => {
-      this.queue.push({ type, payload, resolve, reject });
+      this.queue.push({
+        kind: 'append',
+        append,
+        canonical,
+        after,
+        resolve,
+        reject,
+      });
       void this.drain();
     });
   }
@@ -78,34 +185,38 @@ export class SessionLogWriter {
         const item = this.queue.shift();
         if (!item) break;
         try {
-          const append =
-            this.options.append ??
-            ((type: SessionEventType, payload: unknown) =>
-              this.log.append(type, payload));
-          const frame = await append(item.type, item.payload);
+          if (item.kind === 'sync') {
+            this.clearFlushTimer();
+            await this.log.sync();
+            if (this.failed) {
+              item.reject(new SessionLogFailedError());
+              break;
+            }
+            this.lastSync = this.options.now?.() ?? Date.now();
+            item.resolve();
+            continue;
+          }
+          const previous = this.log.canonicalHead;
+          const frame = await item.append();
           // An overflow can fail the writer while this write is in flight.
           if (this.failed) {
             item.reject(new SessionLogFailedError());
             break;
           }
-          if (frame.seq !== this.log.head)
-            throw new Error('Append did not advance log head');
-          if (item.type === 'worker:turn.begin') this.turnOpen = true;
+          const { canonical, legacy, visible } = this.log.projection();
           if (
-            item.type === 'worker:turn.end' ||
-            item.type === 'worker:turn.interrupted'
+            canonical.afterSeq !== previous + 1 ||
+            frame.seq !== (item.canonical ? canonical : legacy).afterSeq
           )
-            this.turnOpen = false;
-          const now = this.now();
-          if (!this.turnOpen || now - this.lastSyncAt >= 1000) {
-            await this.log.sync();
-            this.lastSyncAt = now;
-          }
-          if (this.failed) {
-            item.reject(new SessionLogFailedError());
-            break;
-          }
-          this.fanOut.publish(frame);
+            throw new Error('Append did not advance log head');
+          if (visible)
+            this.fanOut.publish(
+              item.canonical ? this.log.replay(legacy.afterSeq - 1)[0] : frame,
+            );
+          this.fanOut.publishCanonical(() =>
+            item.canonical ? frame : this.log.replayCanonical(previous)[0],
+          );
+          item.after?.();
           item.resolve(frame);
         } catch (error) {
           item.reject(new SessionLogFailedError());
@@ -120,6 +231,7 @@ export class SessionLogWriter {
   private fail(error: unknown): void {
     if (this.failed) return;
     this.failed = true;
+    this.clearFlushTimer();
     for (const item of this.queue.splice(0))
       item.reject(new SessionLogFailedError());
     try {

@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 
-import { app, BrowserWindow, crashReporter, powerMonitor, session } from 'electron';
+import { app, BrowserWindow, crashReporter, powerMonitor, session, protocol } from 'electron';
 import * as path from 'path';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
@@ -13,10 +13,20 @@ import {
   readDistributionChannel,
 } from './config/build-identity';
 import {
+  ARTIFACT_SCHEME_PRIVILEGES,
   registerArtifactHandler,
-  registerArtifactScheme,
   type ArtifactResolver,
 } from './artifacts/artifact-protocol';
+import {
+  registerSpaceHandler,
+  SPACE_SCHEME_PRIVILEGES,
+} from './spaces/space-protocol';
+import { createSpaceFixtureSource } from './spaces/space-fixture-source';
+import {
+  setSpaceDocumentSource,
+  spaceDocuments,
+} from './spaces/space-frame-host';
+import { installSpaceSessionHooks } from './spaces/space-session-hooks';
 import { createMainWindow } from './windows/main-window';
 import { ElectronDIContainer } from './di/container';
 import { VOICE_TOKENS } from '@ptah-extension/voice-providers';
@@ -72,7 +82,11 @@ import {
 const BOOT_WATCHDOG_MS = 20_000;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-registerArtifactScheme();
+// Electron accepts this call one time, so every custom scheme is listed here.
+protocol.registerSchemesAsPrivileged([
+  ARTIFACT_SCHEME_PRIVILEGES,
+  SPACE_SCHEME_PRIVILEGES,
+]);
 const isDev = process.env['NODE_ENV'] === 'development';
 app.setName(isDev ? 'Ptah Dev' : 'Ptah');
 if (isDev) {
@@ -233,6 +247,15 @@ if (!gotLock) {
       },
     };
     registerArtifactHandler(artifactResolver);
+    const spaceFixtureDirectory =
+      !app.isPackaged && process.env['PTAH_E2E'] === '1'
+        ? process.env['PTAH_E2E_SPACE_FIXTURE_DIR']
+        : undefined;
+    if (spaceFixtureDirectory) {
+      setSpaceDocumentSource(createSpaceFixtureSource(spaceFixtureDirectory));
+    }
+    installSpaceSessionHooks(session.defaultSession);
+    registerSpaceHandler(spaceDocuments);
     // A boot that stalls or fails short of the renderer is never silent
     // (TASK_2026_556): a watchdog names the last step, and process-level
     // handlers log a rejection or exception during boot. They come off when

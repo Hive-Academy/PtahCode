@@ -1,10 +1,24 @@
 import { TestBed } from '@angular/core/testing';
-import { CommandCenterVoiceSessionService } from '@ptah-extension/chat-state';
+import {
+  AppStateManager,
+  COMMAND_CENTER_ENDPOINT_MS_KEY,
+  COMMAND_CENTER_SEND_WAIT_MS_KEY,
+} from '@ptah-extension/core';
+import {
+  ConfirmationDialogService,
+  VoiceOwnerService,
+} from '@ptah-extension/chat-state';
+import { CloudSpeechConsentService } from '@ptah-extension/chat';
 import { CommandCenterPageComponent } from '../components/command-center-page.component';
 import { CommandCenterProjectionSource } from '../components/command-center-projection.source';
 import { createHarness } from '../integration/integration-harness.testing';
 import { CommandCenterVoiceService } from './command-center-voice.service';
-import { PcmCapture } from './pcm-capture';
+import {
+  CaptureError,
+  PcmCapture,
+  summarizeVoiceProviders,
+  VoiceSessionLoop,
+} from '@ptah-extension/live-voice';
 
 describe('CommandCenterVoiceService', () => {
   const create = URL.createObjectURL;
@@ -15,8 +29,12 @@ describe('CommandCenterVoiceService', () => {
     jest.spyOn(PcmCapture.prototype, 'start').mockResolvedValue(undefined);
     jest.spyOn(PcmCapture.prototype, 'stop').mockResolvedValue(undefined);
     jest.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
-    jest.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
-    jest.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    jest
+      .spyOn(HTMLMediaElement.prototype, 'pause')
+      .mockImplementation(() => undefined);
+    jest
+      .spyOn(HTMLMediaElement.prototype, 'load')
+      .mockImplementation(() => undefined);
     URL.createObjectURL = jest.fn(() => 'blob:reply');
     URL.revokeObjectURL = jest.fn();
   });
@@ -28,25 +46,56 @@ describe('CommandCenterVoiceService', () => {
     URL.revokeObjectURL = revoke;
   });
 
-  async function prepare() {
-    const h = createHarness();
-    const page = h.fixture.componentInstance.page;
-    const service = TestBed.inject(CommandCenterVoiceService);
-    const port = TestBed.inject(CommandCenterVoiceSessionService);
-    h.rpc.call.mockImplementation(async (method) => ({
+  /**
+   * Answers the next call of one method. Every other call, such as the
+   * consent check that runs before a clip or a sentence, keeps its answer.
+   */
+  function answerOnce(
+    rpc: { call: jest.Mock },
+    method: string,
+    answer: () => unknown,
+  ): void {
+    const previous = rpc.call.getMockImplementation();
+    let used = false;
+    rpc.call.mockImplementation((called: string, ...rest: unknown[]) => {
+      if (!used && called === method) {
+        used = true;
+        return answer();
+      }
+      return previous?.(called, ...rest);
+    });
+  }
+
+  type Provider = 'local' | 'elevenlabs';
+
+  /** What the host answers: the provider setup, a transcript and speech. */
+  function answerWith(
+    rpc: { call: jest.Mock },
+    stt: Provider = 'local',
+    tts: Provider = 'local',
+  ): void {
+    rpc.call.mockImplementation(async (method: string) => ({
       success: true,
       data: {
         ok: true,
         config: {
-          sttProvider: 'local',
-          ttsProvider: 'local',
+          sttProvider: stt,
+          ttsProvider: tts,
           local: { sttDownloaded: true, ttsDownloaded: true },
-          elevenlabs: { apiKeyConfigured: false },
+          elevenlabs: { apiKeyConfigured: true, sttModelId: 'm', voiceId: 'v' },
         },
         transcript: 'Check the build.',
         ...(method === 'voice:synthesize' ? clip : {}),
       },
     }));
+  }
+
+  async function prepare(stt: Provider = 'local', tts: Provider = 'local') {
+    const h = createHarness();
+    const page = h.fixture.componentInstance.page;
+    const service = TestBed.inject(CommandCenterVoiceService);
+    const port = TestBed.inject(VoiceOwnerService);
+    answerWith(h.rpc, stt, tts);
     await page.open();
     page.coordinator.chooseCurrentTab();
     const tabId = page.store.markedTabId() ?? '';
@@ -61,11 +110,24 @@ describe('CommandCenterVoiceService', () => {
     expect(await started).toBe(true);
     expect(port.presence()).not.toBeNull();
     TestBed.tick();
-    expect(port.presence()).toEqual({ state: 'listening', muted: false, micOpen: true });
+    expect(port.presence()).toEqual({
+      ownerTabId: tabId,
+      surface: 'command-center',
+      state: 'listening',
+      muted: false,
+      micOpen: true,
+    });
     expect(port.isActive(tabId)).toBe(true);
 
     async function reply() {
-      h.pulses.set([{ tabId, seq: 1, classification: 'success', lastAssistantMessage: 'The build passed.' }]);
+      h.pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: 'The build passed.',
+        },
+      ]);
       TestBed.tick();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       TestBed.tick();
@@ -83,6 +145,35 @@ describe('CommandCenterVoiceService', () => {
 
     return { ...h, service, port, page, tabId, reply, expectStopped };
   }
+
+  it.each([
+    ['bash', { chatMode: 'agent', command: 'echo approved' }],
+    ['ptah_browser_click', { origin: 'https://example.com' }],
+  ])(
+    'refuses voice Approve for %s while still accepting Deny',
+    async (toolName, toolInput) => {
+      const { h, service, tabId } = await prepare();
+      h.chat.permissionRequests.set([
+        {
+          id: 'approval',
+          tabId,
+          toolName,
+          toolInput,
+          description: 'Review on full card',
+          timestamp: 1,
+          timeoutAt: 0,
+        },
+      ]);
+      TestBed.tick();
+      expect(await service.submitDraft('Approve', 'voice')).toBe('refused');
+      expect(h.chat.handlePermissionResponse).not.toHaveBeenCalled();
+      expect(service.answerPermission('approval', 'Deny')).toBe(true);
+      expect(h.chat.handlePermissionResponse).toHaveBeenCalledWith({
+        id: 'approval',
+        decision: 'deny',
+      });
+    },
+  );
 
   it('preserves playback and the marked session across page destruction and re-entry', async () => {
     const { fixture, page, service, port, tabId, reply } = await start();
@@ -114,13 +205,15 @@ describe('CommandCenterVoiceService', () => {
     const change = (state: 'running' | 'completed') => {
       projectionInput.update((input) => ({
         ...input,
-        children: [{
-          tabId: 'child-tab',
-          sessionId: 'child-session',
-          parentSessionId: input.rootSessionId,
-          state,
-          name: 'Implementation',
-        }],
+        children: [
+          {
+            tabId: 'child-tab',
+            sessionId: 'child-session',
+            parentSessionId: input.rootSessionId,
+            state,
+            name: 'Implementation',
+          },
+        ],
       }));
       TestBed.tick();
     };
@@ -133,7 +226,9 @@ describe('CommandCenterVoiceService', () => {
     expect(synthesizeCallsAfter).toBe(synthesizeCallsBefore);
     const next = TestBed.createComponent(CommandCenterPageComponent);
     next.detectChanges();
-    expect(next.componentInstance.page.projection().nodes[1]?.state).toBe('completed');
+    expect(next.componentInstance.page.projection().nodes[1]?.state).toBe(
+      'completed',
+    );
     next.destroy();
   });
 
@@ -161,9 +256,12 @@ describe('CommandCenterVoiceService', () => {
       const pending = new Promise<void>((resolve) => {
         finishTranscription = resolve;
       });
-      rpc.call.mockImplementationOnce(async () => {
+      answerOnce(rpc, 'voice:transcribe', async () => {
         await pending;
-        return { success: true, data: { ok: true, transcript: 'Check the build.' } };
+        return {
+          success: true,
+          data: { ok: true, transcript: 'Check the build.' },
+        };
       });
       const transcription = page.voice['onClip'](clip);
       const sending = page.voice.finishDraft();
@@ -208,6 +306,88 @@ describe('CommandCenterVoiceService', () => {
     expect(page.store.toast()).toBeNull();
   });
 
+  describe('app-wide voice owner', () => {
+    const chatControls = (
+      release: () => Promise<void> = async () => undefined,
+    ) => ({
+      toggleMute: jest.fn(),
+      release: jest.fn(release),
+    });
+
+    it('releases a chat session before it opens the microphone', async () => {
+      const { page, service, port, tabId } = await prepare();
+      let finish: () => void = () => undefined;
+      const chat = chatControls(() => new Promise((r) => (finish = r)));
+      await port.claim('chat', 'chat-tab', chat);
+      const starting = service.startVoice();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(chat.release).toHaveBeenCalledWith('preempted');
+      expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
+      expect(page.store.captureOpen()).toBe(false);
+      finish();
+      expect(await starting).toBe(true);
+      expect(port.owner()).toMatchObject({
+        surface: 'command-center',
+        tabId,
+      });
+    });
+
+    it('goes silent, closes the microphone and keeps the draft when a chat session takes over', async () => {
+      const { rpc, page, service, port, reply, expectStopped } = await start();
+      await service.sendCommand('Check the build.');
+      await reply();
+      expect(service.stopAvailable()).toBe(true);
+      await service.sendCommand('Check it again.');
+      page.voice.editDraft('Half a thought');
+      const claim = port.claim('chat', 'chat-tab', chatControls());
+      expect(PcmCapture.prototype.stop).toHaveBeenCalledTimes(1);
+      expect((await claim).ok).toBe(true);
+      expect(port.owner()?.surface).toBe('chat');
+      expect(port.presence()).toBeNull();
+      expect(page.store.draft().text).toBe('Half a thought');
+      expectStopped();
+      // The reply that was on its way arrives after the handover.
+      const synthesized = () =>
+        rpc.call.mock.calls.filter(([m]) => m === 'voice:synthesize').length;
+      const before = synthesized();
+      page.voice.onTurnBoundary('The build passes.', 2);
+      TestBed.tick();
+      expect(synthesized()).toBe(before);
+      expect(service.stopAvailable()).toBe(false);
+    });
+
+    it('gives the claim back and keeps the draft and the error when the microphone fails', async () => {
+      const { page, service, port } = await prepare();
+      page.voice.editDraft('Keep this draft');
+      jest
+        .mocked(PcmCapture.prototype.start)
+        .mockRejectedValueOnce(new CaptureError('denied'));
+      expect(await service.startVoice()).toBe(false);
+      expect(port.owner()).toBeNull();
+      expect(page.store.voiceError()?.kind).toBe('mic-denied');
+      expect(page.store.micState()).toBe('error');
+      expect(page.store.draft().text).toBe('Keep this draft');
+    });
+
+    it('opens nothing when voice ends while the claim waits', async () => {
+      const { service, port } = await prepare();
+      let finish: () => void = () => undefined;
+      await port.claim(
+        'chat',
+        'chat-tab',
+        chatControls(() => new Promise((r) => (finish = r))),
+      );
+      const starting = service.startVoice();
+      await new Promise((r) => setTimeout(r, 0));
+      const ending = service.endVoice();
+      finish();
+      expect(await starting).toBe(false);
+      await ending;
+      expect(port.owner()).toBeNull();
+      expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
+    });
+  });
+
   it('starts unmuted after repeated Stop, including playback of the next reply', async () => {
     const { page, port, service, reply } = await start();
     port.toggleMute();
@@ -226,12 +406,16 @@ describe('CommandCenterVoiceService', () => {
     fixture.destroy();
     await service.voice['onClip'](clip);
     expect(await service.voice.finishDraft()).toBe('sent');
-    expect(sender.send).toHaveBeenCalledWith('Check the build.', expect.anything());
+    expect(sender.send).toHaveBeenCalledWith(
+      'Check the build.',
+      expect.anything(),
+    );
     await reply();
   });
 
   it('keeps the stream visible until Stop releases the device and playback', async () => {
-    const { fixture, service, tabService, port, tabId, reply, expectStopped } = await start();
+    const { fixture, service, tabService, port, tabId, reply, expectStopped } =
+      await start();
     expect(tabService.registerVisibleTab).toHaveBeenCalledTimes(2);
     fixture.destroy();
     expect(tabService.unregisterVisibleTab).toHaveBeenCalledTimes(1);
@@ -247,13 +431,157 @@ describe('CommandCenterVoiceService', () => {
     expect(tabService.unregisterVisibleTab).toHaveBeenLastCalledWith(tabId);
   });
 
-  it.each(['close', 'reset', 'forceClose'] as const)('ends voice only for the marked tab on %s', async (kind) => {
-    const { closed, tabId, service, expectStopped } = await start();
-    for (const listener of closed) listener({ tabId: 'other', kind, sessionId: null });
-    expect(service.active()).toBe(true);
-    for (const listener of closed) listener({ tabId, kind, sessionId: null });
-    expectStopped();
+  it('keeps Stop abortable from pending speech alone, with no backend turn streaming (gap c)', async () => {
+    const { service, reply } = await start();
+    await service.sendCommand('Check the build.');
+    await reply();
+    // The turn that produced this reply has already finished (its pulse is a
+    // success terminal); only the still-playing speech remains. Stop must
+    // stay abortable from hasPendingSpeechWork alone, not from a streaming tab.
+    expect(service.stopAvailable()).toBe(true);
   });
+
+  it('still speaks a backend-started reply with no prior send (lane/child completion)', async () => {
+    const { service, reply } = await start();
+    // No sendCommand first: this pulse has no armed human send of its own,
+    // so the service arms it retroactively — it must still reach the user.
+    await reply();
+    expect(service.stopAvailable()).toBe(true);
+  });
+
+  it("keeps the user's own two replies after a same-tab peer reply is misattributed and dropped, and leaves a clean state after (TASK_2026_2553_03d0 pulse misattribution)", async () => {
+    const { rpc, pulses, service, tabId } = await start();
+    const tick = async () => {
+      TestBed.tick();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      TestBed.tick();
+    };
+    // Each reply's sentence only counts as finished once its audio element's
+    // 'onended' fires (browserAudioFactory sets this instead of listening),
+    // so capture every Audio instance created and end the latest one on cue.
+    const audioInstances: HTMLAudioElement[] = [];
+    const OriginalAudio = window.Audio;
+    window.Audio = function (this: unknown, src?: string): HTMLAudioElement {
+      const instance = new OriginalAudio(src);
+      audioInstances.push(instance);
+      return instance;
+    } as unknown as typeof Audio;
+    const endLatestAudio = () =>
+      audioInstances.at(-1)?.onended?.(new Event('ended'));
+    try {
+      // A is armed first.
+      await service.sendCommand('Message A');
+
+      // A same-tab peer/lane completion arrives before A's own completion. The
+      // service's pulse correlation has no origin check, so it wrongly treats
+      // this as A's own completion and arms its reply under A's epoch. Hold
+      // its synthesis pending so it is still unplayed when B is sent.
+      let resolvePeerSynth!: (value: {
+        success: true;
+        data: typeof clip & { ok: true };
+      }) => void;
+      const peerSynth = new Promise<{
+        success: true;
+        data: typeof clip & { ok: true };
+      }>((resolve) => {
+        resolvePeerSynth = resolve;
+      });
+      answerOnce(rpc, 'voice:synthesize', () => peerSynth);
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: 'Peer reply text',
+        },
+      ]);
+      await tick();
+      expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+
+      // B is confirmed before the peer reply starts playing: this bumps the
+      // shared 'reply' epoch and invalidates/drops the still-pending peer
+      // sentence (the accepted PR 1 limit, not a regression).
+      await service.sendCommand('Message B');
+
+      // The peer's synthesis finishes late; it must never play.
+      resolvePeerSynth({ success: true, data: { ...clip, ok: true } });
+      await tick();
+      expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+
+      // A's real completion lands in B's slot and speaks; B's real completion
+      // then finds no arm, is armed retroactively, and speaks on its own.
+      // Fact 1: both of the user's own sends still get their reply spoken.
+      pulses.set([
+        {
+          tabId,
+          seq: 2,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to A',
+        },
+      ]);
+      await tick();
+      expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
+      endLatestAudio();
+      await tick();
+
+      pulses.set([
+        {
+          tabId,
+          seq: 3,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to B',
+        },
+      ]);
+      await tick();
+      expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+      endLatestAudio();
+      await tick();
+
+      const synthesizedTexts = rpc.call.mock.calls
+        .filter(([method]) => method === 'voice:synthesize')
+        .map(([, params]) => (params as { text: string }).text);
+      expect(synthesizedTexts).toEqual([
+        'Peer reply text',
+        'Reply to A',
+        'Reply to B',
+      ]);
+
+      // Fact 3: state is clean afterward — no leftover armed turn, Stop is
+      // gone, and the next voice send still works normally.
+      expect(service.stopAvailable()).toBe(false);
+      expect(service['armedTurns']).toEqual([]);
+
+      expect(await service.sendCommand('Message C')).toBe(true);
+      expect(service['armedTurns']).toHaveLength(1);
+      pulses.set([
+        {
+          tabId,
+          seq: 4,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to C',
+        },
+      ]);
+      await tick();
+      expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(3);
+      endLatestAudio();
+      await tick();
+      expect(service.stopAvailable()).toBe(false);
+    } finally {
+      window.Audio = OriginalAudio;
+    }
+  });
+
+  it.each(['close', 'reset', 'forceClose'] as const)(
+    'ends voice only for the marked tab on %s',
+    async (kind) => {
+      const { closed, tabId, service, expectStopped } = await start();
+      for (const listener of closed)
+        listener({ tabId: 'other', kind, sessionId: null });
+      expect(service.active()).toBe(true);
+      for (const listener of closed) listener({ tabId, kind, sessionId: null });
+      expectStopped();
+    },
+  );
 
   it('shows a safe toast and clears presence if exit rejects after release', async () => {
     const { service, expectStopped, page } = await start();
@@ -285,11 +613,20 @@ describe('CommandCenterVoiceService', () => {
     const { fixture, questions, tabId, service } = await start();
     fixture.destroy();
     const prompt = jest.spyOn(service.voice, 'onPendingPrompt');
-    questions.set([{
-      id: 'question',
-      tabId,
-      questions: [{ question: 'Which branch?', header: 'Branch', options: [], multiSelect: false }],
-    }]);
+    questions.set([
+      {
+        id: 'question',
+        tabId,
+        questions: [
+          {
+            question: 'Which branch?',
+            header: 'Branch',
+            options: [],
+            multiSelect: false,
+          },
+        ],
+      },
+    ]);
     TestBed.tick();
     expect(prompt).toHaveBeenCalledTimes(1);
   });
@@ -298,7 +635,10 @@ describe('CommandCenterVoiceService', () => {
     const { h, page, service, port, tabId } = await prepare();
     let finish!: () => void;
     jest.spyOn(page.coordinator, 'refreshSessions').mockImplementationOnce(
-      () => new Promise<void>((resolve) => { finish = resolve; }),
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
     );
     const opening = service.open();
     page.coordinator.chooseCurrentTab();
@@ -318,18 +658,28 @@ describe('CommandCenterVoiceService', () => {
   it('builds Status from the new projection before the store effect runs', async () => {
     const { h, page, tabId } = await prepare();
     expect(page.store.nodes()[0]?.id).toContain(tabId);
-    h.tabs.update(([tab]) => [{ ...tab, id: 'next', claudeSessionId: 'session-b' }]);
+    h.tabs.update(([tab]) => [
+      { ...tab, id: 'next', claudeSessionId: 'session-b' },
+    ]);
     h.projectionInput.update((input) => ({
-      ...input, rootTabId: 'next', rootSessionId: 'session-b',
+      ...input,
+      rootTabId: 'next',
+      rootSessionId: 'session-b',
     }));
     page.store.setSession('next', null, '/repo');
     await page.coordinator.sendStatusTurn('Status');
-    expect(h.sender.send).toHaveBeenCalledWith('Status', expect.objectContaining({
-      commandCenterStatusContext: expect.stringContaining('root:next'),
-    }));
-    expect(h.sender.send).not.toHaveBeenCalledWith('Status', expect.objectContaining({
-      commandCenterStatusContext: expect.stringContaining(tabId),
-    }));
+    expect(h.sender.send).toHaveBeenCalledWith(
+      'Status',
+      expect.objectContaining({
+        commandCenterStatusContext: expect.stringContaining('root:next'),
+      }),
+    );
+    expect(h.sender.send).not.toHaveBeenCalledWith(
+      'Status',
+      expect.objectContaining({
+        commandCenterStatusContext: expect.stringContaining(tabId),
+      }),
+    );
   });
 
   it('keeps active readiness on failed refreshes but applies confirmed changes', async () => {
@@ -344,46 +694,98 @@ describe('CommandCenterVoiceService', () => {
     expect(page.store.provider()).toBe(ready);
     rpc.call.mockResolvedValueOnce({
       success: true,
-      data: { ok: true, config: {
-        sttProvider: 'local', ttsProvider: 'local',
-        local: { sttDownloaded: false, ttsDownloaded: true },
-        elevenlabs: { apiKeyConfigured: false },
-      } },
+      data: {
+        ok: true,
+        config: {
+          sttProvider: 'local',
+          ttsProvider: 'local',
+          local: { sttDownloaded: false, ttsDownloaded: true },
+          elevenlabs: { apiKeyConfigured: false },
+        },
+      },
     });
     await service.open();
     expect(page.store.provider().transcription).toBe(false);
   });
 
-  it.each(['same', 'different'])('ignores an old acknowledgement after restarting on the %s tab', async (target) => {
-    const { service, page, sender, fixture, tabs } = await start();
+  it.each(['same', 'different'])(
+    'ignores an old acknowledgement after restarting on the %s tab',
+    async (target) => {
+      const { service, page, sender, fixture, tabs } = await start();
+      let accept!: () => void;
+      sender.send.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            accept = () => resolve({ success: true });
+          }),
+      );
+      const arm = jest.spyOn(service.voice, 'armTypedTurn');
+      const sent = service.sendCommand('Check the build.');
+      fixture.destroy();
+      await service.endVoice();
+      if (target === 'different') {
+        tabs.update(([tab]) => [{ ...tab, id: 'next' }]);
+        page.store.setSession('next', null, '/repo');
+        TestBed.tick();
+      }
+      expect(await service.startVoice()).toBe(true);
+      accept();
+      expect(await sent).toBe(true);
+      expect(arm).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a fast completion that lands while the send is in flight still speaks exactly once confirmed (TASK_2026_2553_03d0 defect 2 #4)', async () => {
+    const { service, sender, tabId, pulses } = await start();
     let accept!: () => void;
-    sender.send.mockImplementationOnce(() => new Promise((resolve) => {
-      accept = () => resolve({ success: true });
-    }));
-    const arm = jest.spyOn(service.voice, 'armTypedTurn');
+    sender.send.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          accept = () => resolve({ success: true });
+        }),
+    );
     const sent = service.sendCommand('Check the build.');
-    fixture.destroy();
-    await service.endVoice();
-    if (target === 'different') {
-      tabs.update(([tab]) => [{ ...tab, id: 'next' }]);
-      page.store.setSession('next', null, '/repo');
-      TestBed.tick();
-    }
-    expect(await service.startVoice()).toBe(true);
+    // The reply's own terminal pulse races ahead of the send's acceptance.
+    // armTypedTurn is not reached yet for this tab (pendingSendTabs still
+    // fences it), so the pulse is left unconsumed rather than mistaken for
+    // a backend-started completion; the user hears nothing yet.
+    pulses.set([
+      {
+        tabId,
+        seq: 1,
+        classification: 'success',
+        lastAssistantMessage: 'The build passed.',
+      },
+    ]);
+    TestBed.tick();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    TestBed.tick();
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+
+    // Order the user hears: silence until the send is confirmed, then the
+    // one real reply to that message — never the pulse played early, and
+    // never a second, duplicate playback of it once the send settles.
     accept();
     expect(await sent).toBe(true);
-    expect(arm).not.toHaveBeenCalled();
+    TestBed.tick();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    TestBed.tick();
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
   });
 
   it('invalidates a restart on reset while the old audio context closes', async () => {
     const { service, closed, tabId, expectStopped } = await start();
     let finish!: () => void;
     jest.mocked(PcmCapture.prototype.stop).mockImplementationOnce(
-      () => new Promise<void>((resolve) => { finish = resolve; }),
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
     );
     const stopping = service.endVoice();
     const restarting = service.startVoice();
-    for (const listener of closed) listener({ tabId, kind: 'reset', sessionId: null });
+    for (const listener of closed)
+      listener({ tabId, kind: 'reset', sessionId: null });
     expect(await restarting).toBe(false);
     expect(PcmCapture.prototype.start).toHaveBeenCalledTimes(1);
     expectStopped();
@@ -414,5 +816,297 @@ describe('CommandCenterVoiceService', () => {
     TestBed.resetTestingModule();
     expect(closed.size).toBe(0);
     expectStopped();
+  });
+
+  describe('saved voice timing settings', () => {
+    afterEach(() => {
+      localStorage.removeItem(COMMAND_CENTER_ENDPOINT_MS_KEY);
+      localStorage.removeItem(COMMAND_CENTER_SEND_WAIT_MS_KEY);
+    });
+
+    it('applies the saved endpoint and derives the continue window from it', async () => {
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '4000');
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
+      const setEndpointMs = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setEndpointMs',
+      );
+      const setContinueWindowMs = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setContinueWindowMs',
+      );
+      await prepare();
+      expect(setEndpointMs).toHaveBeenCalledWith(1300);
+      expect(setContinueWindowMs).toHaveBeenCalledWith(2700);
+    });
+
+    it('caps the applied endpoint at the selected send wait, so an endpoint saved before this setting existed cannot make the real total exceed the shown value', async () => {
+      // An old saved endpoint (up to the pre-existing 2500 ms maximum) paired
+      // with the new minimum 2 s send wait.
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '2000');
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '2500');
+      const setEndpointMs = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setEndpointMs',
+      );
+      const setContinueWindowMs = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setContinueWindowMs',
+      );
+      await prepare();
+      expect(setEndpointMs).toHaveBeenCalledWith(2000);
+      expect(setContinueWindowMs).toHaveBeenCalledWith(0);
+    });
+
+    it('applies a saved change to the next pause without a restart, even after the Command Center page is closed', async () => {
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '4000');
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
+      const setContinueWindowMs = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setContinueWindowMs',
+      );
+      const { h } = await prepare();
+      const appState = TestBed.inject(AppStateManager);
+      setContinueWindowMs.mockClear();
+
+      // Navigate away: the page (and its now-removed effects) is destroyed,
+      // but the root-scoped service must keep following the saved setting.
+      h.fixture.destroy();
+      appState.setCommandCenterSendWaitMs(8000);
+      TestBed.tick();
+
+      expect(setContinueWindowMs).toHaveBeenCalledWith(6700);
+    });
+  });
+
+  describe('cloud speech consent', () => {
+    function dialog(answer: boolean) {
+      return jest
+        .spyOn(TestBed.inject(ConfirmationDialogService), 'confirm')
+        .mockResolvedValue(answer);
+    }
+    const calls = (rpc: { call: jest.Mock }, method: string) =>
+      rpc.call.mock.calls.filter(([called]) => called === method);
+
+    it('asks nothing when all speech is local', async () => {
+      const { h, page } = await prepare();
+      const confirm = dialog(false);
+      expect(await page.startVoice()).toBe(true);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(calls(h.rpc, 'voice:synthesize')).toHaveLength(0);
+    });
+
+    it('asks before the microphone opens when only text-to-speech is cloud', async () => {
+      const { h, page } = await prepare('local', 'elevenlabs');
+      const confirm = dialog(false);
+
+      expect(await page.startVoice()).toBe(false);
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(confirm.mock.calls[0][0].message).toContain(
+        'will be sent to ElevenLabs to be spoken',
+      );
+      // A refusal opens nothing and sends nothing; typing still works.
+      expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
+      expect(page.store.voiceActive()).toBe(false);
+      expect(calls(h.rpc, 'voice:synthesize')).toHaveLength(0);
+      expect(calls(h.rpc, 'voice:transcribe')).toHaveLength(0);
+    });
+
+    it('asks before the microphone opens when only speech-to-text is cloud', async () => {
+      const { page } = await prepare('elevenlabs', 'local');
+      const confirm = dialog(false);
+
+      expect(await page.startVoice()).toBe(false);
+
+      expect(confirm.mock.calls[0][0].message).toContain(
+        'Your voice will be sent to ElevenLabs',
+      );
+      expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
+    });
+
+    it('asks once for a provider set, and again when the set changes', async () => {
+      const { h, page, service } = await prepare('local', 'elevenlabs');
+      const confirm = dialog(true);
+      expect(await page.startVoice()).toBe(true);
+      await service.endVoice();
+      // The next microphone opening is covered by the same answer.
+      expect(await page.startVoice()).toBe(true);
+      expect(confirm).toHaveBeenCalledTimes(1);
+
+      await service.endVoice();
+      answerWith(h.rpc, 'elevenlabs', 'elevenlabs');
+      expect(await page.startVoice()).toBe(true);
+      expect(confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not take the voice from chat when voice ended while the question was open', async () => {
+      const { page, service, port } = await prepare('local', 'elevenlabs');
+      let answer: (value: boolean) => void = () => undefined;
+      jest
+        .spyOn(TestBed.inject(ConfirmationDialogService), 'confirm')
+        .mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+      const chat = { toggleMute: jest.fn(), release: jest.fn(async () => {}) };
+      await port.claim('chat', 'chat-tab', chat);
+
+      const starting = page.startVoice();
+      await new Promise((r) => setTimeout(r, 0));
+      await service.endVoice();
+      answer(true);
+
+      expect(await starting).toBe(false);
+      expect(chat.release).not.toHaveBeenCalled();
+      expect(port.owner()?.surface).toBe('chat');
+    });
+
+    it('does not take the voice from chat when push-to-talk is released while the question is open', async () => {
+      const { page, port } = await prepare('local', 'elevenlabs');
+      let answer: (value: boolean) => void = () => undefined;
+      jest
+        .spyOn(TestBed.inject(ConfirmationDialogService), 'confirm')
+        .mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+      const chat = { toggleMute: jest.fn(), release: jest.fn(async () => {}) };
+      await port.claim('chat', 'chat-tab', chat);
+      await page.voice.setMicMode('ptt');
+
+      const pressed = page.voice.startPtt();
+      await new Promise((r) => setTimeout(r, 0));
+      await page.voice.releasePtt();
+      answer(true);
+
+      expect(await pressed).toBe(false);
+      expect(chat.release).not.toHaveBeenCalled();
+      expect(port.owner()?.surface).toBe('chat');
+    });
+
+    it('keeps the question open after a push-to-talk release and stores the answer', async () => {
+      const { page } = await prepare('local', 'elevenlabs');
+      let answer: (value: boolean) => void = () => undefined;
+      const confirm = jest
+        .spyOn(TestBed.inject(ConfirmationDialogService), 'confirm')
+        .mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+      await page.voice.setMicMode('ptt');
+
+      const pressed = page.voice.startPtt();
+      await new Promise((r) => setTimeout(r, 400));
+      await page.voice.releasePtt();
+      // The question is still there after the release and after the poll interval.
+      await new Promise((r) => setTimeout(r, 400));
+      const signal = confirm.mock.calls[0]?.[0].signal;
+      expect(signal?.aborted).toBe(false);
+      answer(true);
+      expect(await pressed).toBe(false);
+
+      // The answer was kept: the next press asks nothing.
+      const again = page.voice.startPtt();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      await page.voice.releasePtt();
+      await again;
+    });
+
+    it('shares the answer with live voice in chat', async () => {
+      const { page } = await prepare('local', 'elevenlabs');
+      const confirm = dialog(true);
+      const chatAsk = TestBed.inject(CloudSpeechConsentService);
+      expect(
+        await chatAsk.allows(
+          summarizeVoiceProviders({
+            sttProvider: 'local',
+            ttsProvider: 'elevenlabs',
+            local: { sttDownloaded: true, ttsDownloaded: true },
+            elevenlabs: { apiKeyConfigured: true },
+          } as never),
+          { valid: () => true },
+        ),
+      ).toBe(true);
+
+      expect(await page.startVoice()).toBe(true);
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends no reply text to a provider that became cloud, until the user agrees', async () => {
+      const { rpc, page, tabId, pulses } = await start();
+      const confirm = dialog(false);
+      // The user changes the provider while voice is on.
+      answerWith(rpc, 'local', 'elevenlabs');
+      const reply = async (seq: number, text: string) => {
+        pulses.set([
+          {
+            tabId,
+            seq,
+            classification: 'success',
+            lastAssistantMessage: text,
+          },
+        ]);
+        TestBed.tick();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        TestBed.tick();
+      };
+
+      await reply(1, 'The build passed.');
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(calls(rpc, 'voice:synthesize')).toHaveLength(0);
+      expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+      // The output is off and says why; the reply stays readable.
+      expect(page.store.muted()).toBe(true);
+      expect(page.store.toast()?.message).toContain('declined');
+
+      // Turning the sound on asks again, and an answer of yes sends the text.
+      confirm.mockResolvedValue(true);
+      page.voice.toggleOutputMute();
+      await reply(2, 'The tests passed.');
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(calls(rpc, 'voice:synthesize')).toHaveLength(1);
+      expect(calls(rpc, 'voice:synthesize')[0][1]).toMatchObject({
+        expectedProviderId: 'elevenlabs',
+      });
+    });
+
+    it('closes a clip question on preemption and keeps the typed draft with a notice', async () => {
+      const { rpc, page, port } = await start();
+      page.voice.editDraft('typed first');
+      answerWith(rpc, 'elevenlabs', 'local');
+      const pending = page.voice['onClip'](clip);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const dialogs = TestBed.inject(ConfirmationDialogService);
+      expect(dialogs.isOpen()).toBe(true);
+      await port.claim('chat', 'next', {
+        release: async () => undefined,
+        toggleMute: jest.fn(),
+      });
+      await pending;
+      expect(dialogs.isOpen()).toBe(false);
+      dialogs.handleConfirm();
+      expect(calls(rpc, 'voice:transcribe')).toHaveLength(0);
+      expect(page.store.draft().text).toBe('typed first');
+      expect(page.store.toast()?.message).toContain('recording was dropped');
+    });
+
+    it('keeps a clip when speech-to-text became cloud and the user refuses', async () => {
+      const { rpc, page } = await start();
+      const confirm = dialog(false);
+      answerWith(rpc, 'elevenlabs', 'local');
+
+      await page.voice['onClip'](clip);
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(calls(rpc, 'voice:transcribe')).toHaveLength(0);
+
+      // The clip is still in the draft. After the user agrees, a retry sends it.
+      const slot = page.store
+        .draft()
+        .segments.find((segment) => segment.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('the clip was dropped');
+      confirm.mockResolvedValue(true);
+      await page.voice.retryClip(slot.id);
+      expect(calls(rpc, 'voice:transcribe')).toHaveLength(1);
+      expect(calls(rpc, 'voice:transcribe')[0][1]).toMatchObject({
+        audioBase64: clip.audioBase64,
+        expectedProviderId: 'elevenlabs',
+      });
+    });
   });
 });

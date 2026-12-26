@@ -19,6 +19,7 @@ export {
   type CliSetupGuidePhase,
 } from './lib/settings/providers/cli-setup/cli-setup-guide.component';
 export { isTabBusyGenerating } from './lib/services/chat-store/tab-busy';
+export { CloudSpeechConsentService } from './lib/services/chat-voice/cloud-speech-consent.service';
 export { ChildTabCloseBlocker } from './lib/services/child-tab-close-blocker.service';
 export * from './lib/directives';
 export { ComposerAttachmentsService, type ComposerImage } from './lib/services/composer-attachments.service';
@@ -34,6 +35,16 @@ export {
   type ChangeSetMarks,
 } from './lib/services/change-set/change-set.store';
 export { ChangeSetActionsService } from './lib/services/change-set/change-set-actions.service';
+/**
+ * `KnowledgeInjectionStore` is a `MESSAGE_HANDLERS` entry for
+ * `knowledge:injected` and must register at bootstrap: the host injects from a
+ * hook, so a turn can carry knowledge before the transcript asks for any.
+ */
+export {
+  KnowledgeInjectionStore,
+  type KnowledgeInjectionRecord,
+} from './lib/services/knowledge-injection.store';
+export { KnowledgeUsedStripComponent } from './lib/components/molecules/turn/knowledge-used-strip.component';
 export {
   SessionGitStatsStore,
   sessionWorkingRoot,
@@ -85,6 +96,10 @@ export { DisplayWindowComponent } from './lib/components/templates/display-windo
 export { DisplayWindowStateHandler } from './lib/components/templates/display-window/display-window-state.handler';
 export { RAIL_MIN_CONTENT_WIDTH } from './lib/components/templates/chat-view.component';
 export { questionBelongsToTab } from './lib/services/question-visibility';
+export {
+  PROJECT_PAGE_HOST_AVAILABLE,
+  usesProjectPage,
+} from './lib/services/project-question-cards';
 export { RailTranscriptRetentionCoordinator } from './lib/services/rail-transcript-retention-coordinator.service';
 export {
   SESSION_WORKFLOW_ADDONS,

@@ -1,0 +1,93 @@
+<section
+  class="grid gap-4"
+  aria-labelledby="waiting-panel-heading"
+  data-testid="waiting-panel"
+>
+  <header class="grid gap-1">
+    <h2 id="waiting-panel-heading" class="np-section m-0">
+      {{ rows().length > 0 ? 'Open decisions' : 'No open decisions' }}
+    </h2>
+    @if (summary(); as note) {
+      <p
+        class="np-meta m-0 text-base-content-muted"
+        data-testid="waiting-summary"
+      >
+        {{ note }}
+      </p>
+    }
+    <p class="np-meta np-measure m-0 text-base-content-muted">
+      @if (rows().length > 0) {
+        Costly decisions come first. Each shows what it costs now and later
+        (estimates). You can decide later. Nothing is chosen for you.
+      } @else if (view().decisions.length > 0) {
+        Every decision is recorded.
+      } @else {
+        There are no decisions yet.
+      }
+    </p>
+  </header>
+  @if (clearBlock(); as block) {
+    <p
+      class="np-meta m-0 text-base-content-muted"
+      role="status"
+      data-testid="clear-blocked"
+    >
+      {{ block }}
+    </p>
+  }
+
+  @if (rows().length > 0) {
+    <div class="grid gap-3">
+      @for (row of rows(); track row.decision.id; let i = $index) {
+        <ptah-decision-row
+          [view]="row"
+          [choiceChanged]="
+            activeRefusal()?.decisionId === row.decision.id &&
+            activeRefusal()?.changed === true
+          "
+          [selectionReset]="
+            activeRefusal()?.decisionId === row.decision.id
+              ? activeRefusal()!.reset
+              : null
+          "
+          [first]="i === 0"
+          [holdsStep]="holdsStep(row)"
+          [expanded]="isExpanded(row.decision.id, i)"
+          (toggled)="toggle(row.decision.id, i)"
+          (compare)="openDecision.emit($event)"
+          (decideNow)="openDialog(row.decision.id, $event)"
+          (choose)="choose(row, $event)"
+          (later)="defer(row.decision.id)"
+          (clear)="clear($event)"
+          (putBack)="putBack($event)"
+          (confirm)="confirm(row.decision, $event)"
+        />
+      }
+    </div>
+  }
+
+  @if (openQuestionViews().length > 0) {
+    <div class="grid gap-2">
+      <div class="grid gap-1">
+        <h3 class="np-item-title m-0">
+          Open questions ({{ openQuestionViews().length }})
+        </h3>
+        <p class="np-meta m-0 text-base-content-muted">
+          Facts only you can give. They do not block anything.
+        </p>
+      </div>
+      <ptah-waiting-questions
+        [questions]="openQuestionViews()"
+        [rootKey]="rootKey()"
+      />
+    </div>
+  }
+
+  <ptah-costly-decision-dialog
+    [decision]="dialogDecision()"
+    [isOpen]="dialogId() !== null"
+    [opener]="opener()"
+    (saved)="saveFromDialog($event)"
+    (later)="deferFromDialog()"
+  />
+</section>

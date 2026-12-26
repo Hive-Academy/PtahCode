@@ -25,6 +25,7 @@ import {
 import { createEmptyBootRefs } from './boot-coordinator';
 import type { BootRefs } from './boot-coordinator';
 import {
+  GITHUB_SETUP_STOP_BUDGET_MS,
   CHAT_SESSION_DISPOSE_BUDGET_MS,
   CODEX_SIGN_IN_STOP_BUDGET_MS,
   MCP_GATEWAY_DISPOSE_BUDGET_MS,
@@ -39,7 +40,10 @@ import {
   type QuitSequenceDeps,
 } from './shutdown';
 
-import { disposeElectronCodexBindings, hasElectronCodexBindings } from '../di/codex-binding-registry';
+import {
+  disposeElectronCodexBindings,
+  hasElectronCodexBindings,
+} from '../di/codex-binding-registry';
 import {
   disposeElectronProviderSessionBindings,
   flushElectronProviderSessionPidLedgers,
@@ -56,7 +60,9 @@ jest.mock('@ptah-extension/rpc-handlers', () => ({
 }));
 
 jest.mock('../di/codex-binding-registry', () => ({
-  ...jest.requireActual<typeof import('../di/codex-binding-registry')>('../di/codex-binding-registry'),
+  ...jest.requireActual<typeof import('../di/codex-binding-registry')>(
+    '../di/codex-binding-registry',
+  ),
   disposeElectronCodexBindings: jest.fn(async () => undefined),
   hasElectronCodexBindings: jest.fn(() => false),
 }));
@@ -69,6 +75,7 @@ jest.mock('../di/provider-session-binding-registry', () => ({
 }));
 
 jest.mock('@ptah-extension/vscode-lm-tools', () => ({
+  BROWSER_PROFILE_HOST_TOKEN: Symbol.for('BrowserProfileHost'),
   killRunningChecks: jest.fn(async () => undefined),
   runningCheckPids: jest.fn(() => []),
 }));
@@ -163,14 +170,60 @@ describe('will-quit — the run-check kill', () => {
 
   it('awaits plan usage fallback disposal before quitting', async () => {
     const dispose = jest.fn(async () => undefined);
-    jest.spyOn(ElectronDIContainer, 'isRegistered').mockImplementation((token) =>
-      token === AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE);
+    jest
+      .spyOn(ElectronDIContainer, 'isRegistered')
+      .mockImplementation(
+        (token) => token === AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE,
+      );
     jest.spyOn(ElectronDIContainer, 'resolve').mockReturnValue({ dispose });
     const deps = quitDeps(minimalRefs([]));
     expect(handleWillQuit(deps)).toBe(false);
     await flushMicrotasks();
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(deps.quit).toHaveBeenCalledTimes(1);
+  });
+
+  describe('real-profile browsers', () => {
+    function registered(live: boolean, dispose: () => Promise<void>) {
+      jest
+        .spyOn(ElectronDIContainer, 'isRegistered')
+        .mockImplementation(
+          (token) => token === Symbol.for('BrowserProfileHost'),
+        );
+      jest
+        .spyOn(ElectronDIContainer, 'resolve')
+        .mockReturnValue({ hasLiveBrowser: () => live, dispose });
+      return quitDeps(minimalRefs([]));
+    }
+
+    it('quits only after Chrome closed', async () => {
+      let closed: () => void = () => undefined;
+      const deps = registered(
+        true,
+        () => new Promise<void>((resolve) => (closed = resolve)),
+      );
+      expect(handleWillQuit(deps)).toBe(false);
+      await flushMicrotasks();
+      expect(deps.quit).not.toHaveBeenCalled();
+      closed();
+      await flushMicrotasks();
+      expect(deps.quit).toHaveBeenCalledTimes(1);
+    });
+
+    it('quits although the close fails', async () => {
+      const deps = registered(true, async () => {
+        throw new Error('no answer');
+      });
+      expect(handleWillQuit(deps)).toBe(false);
+      await flushMicrotasks();
+      expect(deps.quit).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not defer the quit without an open browser', () => {
+      expect(
+        requiresDeferredDisposal(registered(false, async () => undefined).refs),
+      ).toBe(false);
+    });
   });
 
   it('defers the quit while a check is running, with nothing else to await', () => {
@@ -291,8 +344,14 @@ describe('will-quit — the run-check kill', () => {
     let finish!: () => void;
     const refs = minimalRefs(order);
     refs.reviewWorker = {
-      dispose: () => { order.push('review abort'); },
-      awaitStopped: () => new Promise<void>((resolve) => { finish = resolve; order.push('review wait'); }),
+      dispose: () => {
+        order.push('review abort');
+      },
+      awaitStopped: () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+          order.push('review wait');
+        }),
     };
     const deps = quitDeps(refs);
     expect(handleWillQuit(deps)).toBe(false);
@@ -300,7 +359,12 @@ describe('will-quit — the run-check kill', () => {
     expect(order).toEqual(['review abort', 'review wait']);
     finish();
     await flushMicrotasks();
-    expect(order).toEqual(['review abort', 'review wait', 'sqliteConnection', 'diagnostics']);
+    expect(order).toEqual([
+      'review abort',
+      'review wait',
+      'sqliteConnection',
+      'diagnostics',
+    ]);
   });
 
   it('disposes and awaits the task-end hook before SQLite close', async () => {
@@ -308,8 +372,14 @@ describe('will-quit — the run-check kill', () => {
     let finish!: () => void;
     const refs = minimalRefs(order);
     refs.taskEndHook = {
-      dispose: () => { order.push('task-end dispose'); },
-      awaitStopped: () => new Promise<void>((resolve) => { finish = resolve; order.push('task-end wait'); }),
+      dispose: () => {
+        order.push('task-end dispose');
+      },
+      awaitStopped: () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+          order.push('task-end wait');
+        }),
     };
     expect(requiresDeferredDisposal(refs)).toBe(true);
     expect(handleWillQuit(quitDeps(refs))).toBe(false);
@@ -317,22 +387,37 @@ describe('will-quit — the run-check kill', () => {
     expect(order).toEqual(['task-end dispose', 'task-end wait']);
     finish();
     await flushMicrotasks();
-    expect(order).toEqual(['task-end dispose', 'task-end wait', 'sqliteConnection', 'diagnostics']);
+    expect(order).toEqual([
+      'task-end dispose',
+      'task-end wait',
+      'sqliteConnection',
+      'diagnostics',
+    ]);
   });
 
   it('stops waiting for the task-end hook at its budget', async () => {
     const order: string[] = [];
     const refs = minimalRefs(order);
     refs.taskEndHook = {
-      dispose: () => { order.push('task-end dispose'); },
-      awaitStopped: () => new Promise<void>(() => { order.push('task-end wait'); }),
+      dispose: () => {
+        order.push('task-end dispose');
+      },
+      awaitStopped: () =>
+        new Promise<void>(() => {
+          order.push('task-end wait');
+        }),
     };
     expect(handleWillQuit(quitDeps(refs))).toBe(false);
     await jest.advanceTimersByTimeAsync(TASK_END_HOOK_STOP_BUDGET_MS - 1);
     expect(order).toEqual(['task-end dispose', 'task-end wait']);
     await jest.advanceTimersByTimeAsync(1);
     await flushMicrotasks();
-    expect(order).toEqual(['task-end dispose', 'task-end wait', 'sqliteConnection', 'diagnostics']);
+    expect(order).toEqual([
+      'task-end dispose',
+      'task-end wait',
+      'sqliteConnection',
+      'diagnostics',
+    ]);
   });
 
   it('disposes and awaits the usage import worker before SQLite close', async () => {
@@ -340,10 +425,11 @@ describe('will-quit — the run-check kill', () => {
     let exited!: () => void;
     const refs = minimalRefs(order);
     refs.usageImportWorker = {
-      dispose: () => new Promise<void>((resolve) => {
-        order.push('usage import dispose');
-        exited = resolve;
-      }),
+      dispose: () =>
+        new Promise<void>((resolve) => {
+          order.push('usage import dispose');
+          exited = resolve;
+        }),
     };
     expect(requiresDeferredDisposal(refs)).toBe(true);
     expect(handleWillQuit(quitDeps(refs))).toBe(false);
@@ -351,21 +437,32 @@ describe('will-quit — the run-check kill', () => {
     expect(order).toEqual(['usage import dispose']);
     exited();
     await flushMicrotasks();
-    expect(order).toEqual(['usage import dispose', 'sqliteConnection', 'diagnostics']);
+    expect(order).toEqual([
+      'usage import dispose',
+      'sqliteConnection',
+      'diagnostics',
+    ]);
   });
 
   it('stops waiting for the usage import worker at its budget', async () => {
     const order: string[] = [];
     const refs = minimalRefs(order);
     refs.usageImportWorker = {
-      dispose: () => new Promise<void>(() => { order.push('usage import dispose'); }),
+      dispose: () =>
+        new Promise<void>(() => {
+          order.push('usage import dispose');
+        }),
     };
     expect(handleWillQuit(quitDeps(refs))).toBe(false);
     await jest.advanceTimersByTimeAsync(USAGE_IMPORT_WORKER_EXIT_BUDGET_MS - 1);
     expect(order).toEqual(['usage import dispose']);
     await jest.advanceTimersByTimeAsync(1);
     await flushMicrotasks();
-    expect(order).toEqual(['usage import dispose', 'sqliteConnection', 'diagnostics']);
+    expect(order).toEqual([
+      'usage import dispose',
+      'sqliteConnection',
+      'diagnostics',
+    ]);
   });
 
   it('treats a null task-end hook as nothing to wait for', () => {
@@ -397,16 +494,21 @@ describe('will-quit — Codex sign-in stop', () => {
     const deps = quitDeps(minimalRefs(order));
     deps.codexSignIn = {
       isActive: () => true,
-      stop: jest.fn(() => new Promise<void>((resolve) => {
-        order.push('codexSignIn');
-        finish = resolve;
-      })),
+      stop: jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            order.push('codexSignIn');
+            finish = resolve;
+          }),
+      ),
     };
 
     expect(handleWillQuit(deps)).toBe(false);
     expect(deps.deferQuit).toHaveBeenCalledTimes(1);
     expect(deps.codexSignIn.stop).toHaveBeenCalledTimes(1);
-    expect(order.indexOf('codexSignIn')).toBeLessThan(order.indexOf('sqliteConnection'));
+    expect(order.indexOf('codexSignIn')).toBeLessThan(
+      order.indexOf('sqliteConnection'),
+    );
     await flushMicrotasks();
     expect(deps.quit).not.toHaveBeenCalled();
 
@@ -430,7 +532,9 @@ describe('will-quit — Codex sign-in stop', () => {
     const deps = quitDeps(minimalRefs([]));
     deps.codexSignIn = {
       isActive: () => true,
-      stop: jest.fn(async () => { throw new Error('stop failed'); }),
+      stop: jest.fn(async () => {
+        throw new Error('stop failed');
+      }),
     };
 
     expect(handleWillQuit(deps)).toBe(false);
@@ -461,7 +565,6 @@ describe('will-quit — Codex sign-in stop', () => {
   });
 });
 
-
 describe('will-quit ? Codex bindings', () => {
   beforeEach(() => {
     jest.useFakeTimers();
@@ -482,22 +585,37 @@ describe('will-quit ? Codex bindings', () => {
     jest.mocked(disposeElectronCodexBindings).mockRejectedValue(failure);
     const order: string[] = [];
     const deps = quitDeps(minimalRefs(order));
-    deps.disposeVoiceWorker.mockImplementation(() => { order.push('voice'); });
-    deps.flushSessionMetadataStores.mockImplementation(async () => { order.push('flush'); });
+    deps.disposeVoiceWorker.mockImplementation(() => {
+      order.push('voice');
+    });
+    deps.flushSessionMetadataStores.mockImplementation(async () => {
+      order.push('flush');
+    });
     expect(handleWillQuit(deps)).toBe(false);
     await flushMicrotasks();
-    expect(order).toEqual(['flush', 'sqliteConnection', 'voice', 'diagnostics', 'flush']);
+    expect(order).toEqual([
+      'flush',
+      'sqliteConnection',
+      'voice',
+      'diagnostics',
+      'flush',
+    ]);
     expect(deps.quit).toHaveBeenCalledTimes(1);
     expect(console.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Codex bindings dispose failed'), failure,
+      expect.stringContaining('Codex bindings dispose failed'),
+      failure,
     );
   });
 
   it('stages inactive metadata before SQLite closes when the scope close exceeds its budget', async () => {
     const order: string[] = [];
     const identity: CodexThreadIdentity = {
-      threadId: 'thread-1', contextId: 'context-1', processGeneration: 1,
-      normalizedHome: '/home', workspaceId: '/work', providerId: 'codex',
+      threadId: 'thread-1',
+      contextId: 'context-1',
+      processGeneration: 1,
+      normalizedHome: '/home',
+      workspaceId: '/work',
+      providerId: 'codex',
       profileFingerprint: 'fingerprint',
     };
     let metadataState = 'active';
@@ -506,33 +624,52 @@ describe('will-quit ? Codex bindings', () => {
       order.push('markInactive');
     });
     const store = createElectronCodexShutdownStore({
-      persist: async () => undefined, read: async () => identity, markInactive,
+      persist: async () => undefined,
+      read: async () => identity,
+      markInactive,
     });
     await store.persist(identity);
-    const otherIdentity = { ...identity, threadId: 'thread-2', contextId: 'context-2' };
+    const otherIdentity = {
+      ...identity,
+      threadId: 'thread-2',
+      contextId: 'context-2',
+    };
     await store.persist(otherIdentity);
     const parent = container.createChildContainer();
     let releaseClose: () => void = () => undefined;
-    const pendingClose = new Promise<void>((resolve) => { releaseClose = resolve; });
-    const binding = createElectronCodexBindingHandle({
-      routing: { capabilities: { nativeCodex: true, nativeCodexGateway: true } },
-      scopes: new Set([{
-        container: parent,
-        dispose: async () => {
-          await pendingClose;
-          await store.markInactive(identity);
-        },
-      }]),
-      record: { dispose: jest.fn() }, lookup: { dispose: jest.fn() },
-      store, state: createElectronCodexSessionState(parent), disposed: false,
+    const pendingClose = new Promise<void>((resolve) => {
+      releaseClose = resolve;
     });
-    jest.mocked(disposeElectronCodexBindings).mockImplementation(
-      jest.requireActual<typeof import('../di/codex-binding-registry')>(
-        '../di/codex-binding-registry',
-      ).disposeElectronCodexBindings,
-    );
+    const binding = createElectronCodexBindingHandle({
+      routing: {
+        capabilities: { nativeCodex: true, nativeCodexGateway: true },
+      },
+      scopes: new Set([
+        {
+          container: parent,
+          dispose: async () => {
+            await pendingClose;
+            await store.markInactive(identity);
+          },
+        },
+      ]),
+      record: { dispose: jest.fn() },
+      lookup: { dispose: jest.fn() },
+      store,
+      state: createElectronCodexSessionState(parent),
+      disposed: false,
+    });
+    jest
+      .mocked(disposeElectronCodexBindings)
+      .mockImplementation(
+        jest.requireActual<typeof import('../di/codex-binding-registry')>(
+          '../di/codex-binding-registry',
+        ).disposeElectronCodexBindings,
+      );
     const deps = quitDeps(minimalRefs(order));
-    deps.flushSessionMetadataStores.mockImplementation(async () => { order.push('flush'); });
+    deps.flushSessionMetadataStores.mockImplementation(async () => {
+      order.push('flush');
+    });
     try {
       handleWillQuit(deps);
       await flushMicrotasks();
@@ -541,7 +678,14 @@ describe('will-quit ? Codex bindings', () => {
       expect(deps.quit).not.toHaveBeenCalled();
       await jest.advanceTimersByTimeAsync(CODEX_DISPOSE_BUDGET_MS);
       await flushMicrotasks();
-      expect(order).toEqual(['flush', 'markInactive', 'markInactive', 'sqliteConnection', 'diagnostics', 'flush']);
+      expect(order).toEqual([
+        'flush',
+        'markInactive',
+        'markInactive',
+        'sqliteConnection',
+        'diagnostics',
+        'flush',
+      ]);
       expect(deps.quit).toHaveBeenCalledTimes(1);
       releaseClose();
       await binding.dispose();
@@ -557,12 +701,22 @@ describe('will-quit ? Codex bindings', () => {
 
   it('drains Codex writes before closing storage and performing the final flush', async () => {
     const order: string[] = [];
-    jest.mocked(disposeElectronCodexBindings).mockImplementation(async () => { order.push('markInactive'); });
+    jest.mocked(disposeElectronCodexBindings).mockImplementation(async () => {
+      order.push('markInactive');
+    });
     const deps = quitDeps(minimalRefs(order));
-    deps.flushSessionMetadataStores.mockImplementation(async () => { order.push('flush'); });
+    deps.flushSessionMetadataStores.mockImplementation(async () => {
+      order.push('flush');
+    });
     handleWillQuit(deps);
     await flushMicrotasks();
-    expect(order).toEqual(['flush', 'markInactive', 'sqliteConnection', 'diagnostics', 'flush']);
+    expect(order).toEqual([
+      'flush',
+      'markInactive',
+      'sqliteConnection',
+      'diagnostics',
+      'flush',
+    ]);
   });
 });
 
@@ -592,47 +746,71 @@ describe('will-quit ? provider-session bindings', () => {
     jest.mocked(disposeElectronCodexBindings).mockImplementation(async () => {
       order.push('codex');
     });
-    jest.mocked(disposeElectronProviderSessionBindings).mockImplementation(async () => {
-      order.push('providerSessions');
-    });
+    jest
+      .mocked(disposeElectronProviderSessionBindings)
+      .mockImplementation(async () => {
+        order.push('providerSessions');
+      });
     const deps = quitDeps(minimalRefs(order));
-    deps.flushSessionMetadataStores.mockImplementation(async () => { order.push('flush'); });
+    deps.flushSessionMetadataStores.mockImplementation(async () => {
+      order.push('flush');
+    });
     handleWillQuit(deps);
     await flushMicrotasks();
     expect(order).toEqual([
-      'flush', 'codex', 'providerSessions', 'sqliteConnection', 'diagnostics', 'flush',
+      'flush',
+      'codex',
+      'providerSessions',
+      'sqliteConnection',
+      'diagnostics',
+      'flush',
     ]);
   });
 
   it('awaits the pid ledger flush after the agents closed, within its own budget', async () => {
     const order: string[] = [];
     jest.mocked(hasElectronProviderSessionPidLedgers).mockReturnValue(true);
-    jest.mocked(disposeElectronProviderSessionBindings).mockImplementation(async () => {
-      order.push('providerSessions');
-    });
-    jest.mocked(flushElectronProviderSessionPidLedgers).mockImplementation(async () => {
-      order.push('ledger');
-    });
+    jest
+      .mocked(disposeElectronProviderSessionBindings)
+      .mockImplementation(async () => {
+        order.push('providerSessions');
+      });
+    jest
+      .mocked(flushElectronProviderSessionPidLedgers)
+      .mockImplementation(async () => {
+        order.push('ledger');
+      });
     try {
       const deps = quitDeps(minimalRefs(order));
-      deps.flushSessionMetadataStores.mockImplementation(async () => { order.push('flush'); });
+      deps.flushSessionMetadataStores.mockImplementation(async () => {
+        order.push('flush');
+      });
       handleWillQuit(deps);
       await flushMicrotasks();
       expect(order).toEqual([
-        'flush', 'providerSessions', 'ledger', 'sqliteConnection', 'diagnostics', 'flush',
+        'flush',
+        'providerSessions',
+        'ledger',
+        'sqliteConnection',
+        'diagnostics',
+        'flush',
       ]);
 
       // A ledger write that hangs costs its budget only.
       order.length = 0;
-      jest.mocked(flushElectronProviderSessionPidLedgers).mockImplementation(
-        () => new Promise<void>(() => undefined),
-      );
+      jest
+        .mocked(flushElectronProviderSessionPidLedgers)
+        .mockImplementation(() => new Promise<void>(() => undefined));
       const slow = quitDeps(minimalRefs(order));
-      slow.flushSessionMetadataStores.mockImplementation(async () => { order.push('flush'); });
+      slow.flushSessionMetadataStores.mockImplementation(async () => {
+        order.push('flush');
+      });
       handleWillQuit(slow);
       await flushMicrotasks();
       expect(slow.quit).not.toHaveBeenCalled();
-      await jest.advanceTimersByTimeAsync(PROVIDER_SESSION_LEDGER_FLUSH_BUDGET_MS);
+      await jest.advanceTimersByTimeAsync(
+        PROVIDER_SESSION_LEDGER_FLUSH_BUDGET_MS,
+      );
       await flushMicrotasks();
       expect(slow.quit).toHaveBeenCalledTimes(1);
     } finally {
@@ -643,30 +821,47 @@ describe('will-quit ? provider-session bindings', () => {
 
   it('continues teardown after a rejected or slow provider-session close', async () => {
     const failure = new Error('agent close failed');
-    jest.mocked(disposeElectronProviderSessionBindings).mockRejectedValue(failure);
+    jest
+      .mocked(disposeElectronProviderSessionBindings)
+      .mockRejectedValue(failure);
     const order: string[] = [];
     const deps = quitDeps(minimalRefs(order));
-    deps.flushSessionMetadataStores.mockImplementation(async () => { order.push('flush'); });
+    deps.flushSessionMetadataStores.mockImplementation(async () => {
+      order.push('flush');
+    });
     handleWillQuit(deps);
     await flushMicrotasks();
-    expect(order).toEqual(['flush', 'sqliteConnection', 'diagnostics', 'flush']);
+    expect(order).toEqual([
+      'flush',
+      'sqliteConnection',
+      'diagnostics',
+      'flush',
+    ]);
     expect(deps.quit).toHaveBeenCalledTimes(1);
     expect(console.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Provider-session bindings dispose failed'), failure,
+      expect.stringContaining('Provider-session bindings dispose failed'),
+      failure,
     );
 
     order.length = 0;
-    jest.mocked(disposeElectronProviderSessionBindings).mockImplementation(
-      () => new Promise<void>(() => undefined),
-    );
+    jest
+      .mocked(disposeElectronProviderSessionBindings)
+      .mockImplementation(() => new Promise<void>(() => undefined));
     const slow = quitDeps(minimalRefs(order));
-    slow.flushSessionMetadataStores.mockImplementation(async () => { order.push('flush'); });
+    slow.flushSessionMetadataStores.mockImplementation(async () => {
+      order.push('flush');
+    });
     handleWillQuit(slow);
     await flushMicrotasks();
     expect(slow.quit).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(PROVIDER_SESSION_DISPOSE_BUDGET_MS);
     await flushMicrotasks();
-    expect(order).toEqual(['flush', 'sqliteConnection', 'diagnostics', 'flush']);
+    expect(order).toEqual([
+      'flush',
+      'sqliteConnection',
+      'diagnostics',
+      'flush',
+    ]);
     expect(slow.quit).toHaveBeenCalledTimes(1);
   });
 });
@@ -674,16 +869,24 @@ describe('will-quit ? provider-session bindings', () => {
 describe('Electron Codex shutdown metadata staging', () => {
   it('includes a pending persist and refuses new persistence during shutdown', async () => {
     const identity: CodexThreadIdentity = {
-      threadId: 'thread-1', contextId: 'context-1', processGeneration: 1,
-      normalizedHome: '/home', workspaceId: '/work', providerId: 'codex',
+      threadId: 'thread-1',
+      contextId: 'context-1',
+      processGeneration: 1,
+      normalizedHome: '/home',
+      workspaceId: '/work',
+      providerId: 'codex',
       profileFingerprint: 'fingerprint',
     };
     let finishPersist: () => void = () => undefined;
-    const pending = new Promise<void>((resolve) => { finishPersist = resolve; });
+    const pending = new Promise<void>((resolve) => {
+      finishPersist = resolve;
+    });
     const persist = jest.fn(() => pending);
     const markInactive = jest.fn(async () => undefined);
     const store = createElectronCodexShutdownStore({
-      persist, markInactive, read: async () => identity,
+      persist,
+      markInactive,
+      read: async () => identity,
     });
     const writing = store.persist(identity);
     const rejected = expect(writing).rejects.toThrow('shutting down');
@@ -717,7 +920,9 @@ describe('will-quit — main-chat sessions release leases before SQLite close', 
 
   it('defers the quit when only chat sessions are captured', () => {
     const refs = minimalRefs([]);
-    refs.chatSessions = { disposeAllSessionsForShutdown: async () => undefined };
+    refs.chatSessions = {
+      disposeAllSessionsForShutdown: async () => undefined,
+    };
 
     expect(requiresDeferredDisposal(refs)).toBe(true);
     expect(handleWillQuit(quitDeps(refs))).toBe(false);
@@ -725,7 +930,9 @@ describe('will-quit — main-chat sessions release leases before SQLite close', 
 
   it('defers the quit when the search worker is the only asynchronous ref', () => {
     const refs = minimalRefs([]);
-    refs.searchWorker = { dispose: async () => undefined } as BootRefs['searchWorker'];
+    refs.searchWorker = {
+      dispose: async () => undefined,
+    } as BootRefs['searchWorker'];
     expect(requiresDeferredDisposal(refs)).toBe(true);
     expect(handleWillQuit(quitDeps(refs))).toBe(false);
   });
@@ -736,13 +943,16 @@ describe('will-quit — main-chat sessions release leases before SQLite close', 
     const refs = minimalRefs(order);
     refs.sdkAdapter = {
       recordHostShutdown: jest.fn(),
-      dispose: () => new Promise<void>((resolve) => {
-        order.push('sdk dispose');
-        finish = resolve;
-      }),
+      dispose: () =>
+        new Promise<void>((resolve) => {
+          order.push('sdk dispose');
+          finish = resolve;
+        }),
     };
     refs.sessionUsageSink = {
-      flush: async () => { order.push('usage flush'); },
+      flush: async () => {
+        order.push('usage flush');
+      },
     };
     const deps = quitDeps(refs);
 
@@ -751,7 +961,12 @@ describe('will-quit — main-chat sessions release leases before SQLite close', 
     expect(order).toEqual(['sdk dispose']);
     finish();
     await flushMicrotasks();
-    expect(order).toEqual(['sdk dispose', 'usage flush', 'sqliteConnection', 'diagnostics']);
+    expect(order).toEqual([
+      'sdk dispose',
+      'usage flush',
+      'sqliteConnection',
+      'diagnostics',
+    ]);
     expect(deps.quit).toHaveBeenCalledTimes(1);
   });
 
@@ -762,17 +977,24 @@ describe('will-quit — main-chat sessions release leases before SQLite close', 
     refs.sdkAdapter = {
       recordHostShutdown: jest.fn(),
       getLiveSessionUsageIds: () => ['session-a'],
-      dispose: async () => { order.push('sdk dispose'); },
+      dispose: async () => {
+        order.push('sdk dispose');
+      },
     };
     refs.chatSessions = {
-      disposeAllSessionsForShutdown: () => new Promise<void>((resolve) => {
-        order.push('chat dispose');
-        finish = resolve;
-      }),
+      disposeAllSessionsForShutdown: () =>
+        new Promise<void>((resolve) => {
+          order.push('chat dispose');
+          finish = resolve;
+        }),
     };
     refs.sessionUsageSink = {
-      requestFinalization: async (id) => { order.push(`finalize ${id}`); },
-      flush: async () => { order.push('usage flush'); },
+      requestFinalization: async (id) => {
+        order.push(`finalize ${id}`);
+      },
+      flush: async () => {
+        order.push('usage flush');
+      },
     };
     const deps = quitDeps(refs);
     expect(handleWillQuit(deps)).toBe(false);
@@ -780,8 +1002,14 @@ describe('will-quit — main-chat sessions release leases before SQLite close', 
     expect(order).toEqual(['finalize session-a', 'chat dispose']);
     finish();
     await flushMicrotasks();
-    expect(order).toEqual(['finalize session-a', 'chat dispose', 'sdk dispose',
-      'usage flush', 'sqliteConnection', 'diagnostics']);
+    expect(order).toEqual([
+      'finalize session-a',
+      'chat dispose',
+      'sdk dispose',
+      'usage flush',
+      'sqliteConnection',
+      'diagnostics',
+    ]);
   });
 
   it('records shutdown before interrupting or reaping sessions and settles disposal before SQLite closes', async () => {
@@ -789,7 +1017,9 @@ describe('will-quit — main-chat sessions release leases before SQLite close', 
     let finish!: () => void;
     const refs = minimalRefs(order);
     refs.sdkAdapter = {
-      recordHostShutdown: () => { order.push('host shutdown'); },
+      recordHostShutdown: () => {
+        order.push('host shutdown');
+      },
       dispose: async () => undefined,
     };
     refs.chatSessions = {
@@ -906,7 +1136,9 @@ describe('will-quit — the tree-sitter worker', () => {
       },
     };
     const deps = quitDeps(refs);
-    deps.disposeVoiceWorker.mockImplementation(() => { order.push('voice'); });
+    deps.disposeVoiceWorker.mockImplementation(() => {
+      order.push('voice');
+    });
     handleWillQuit(deps);
     await flushMicrotasks();
     await expect(pending).resolves.toBe('terminated');
@@ -946,12 +1178,18 @@ describe('will-quit — MCP gateway dispose (TASK_2026_979 B23)', () => {
   it('disposes the gateway after SQLite closes, before the quit is issued', async () => {
     const order: string[] = [];
     const deps = quitDeps(minimalRefs(order));
-    deps.disposeMcpGateway.mockImplementation(() => { order.push('mcpGateway'); });
+    deps.disposeMcpGateway.mockImplementation(() => {
+      order.push('mcpGateway');
+    });
     handleWillQuit(deps);
     await flushMicrotasks();
     expect(deps.disposeMcpGateway).toHaveBeenCalledTimes(1);
-    expect(order.indexOf('mcpGateway')).toBeGreaterThan(order.indexOf('sqliteConnection'));
-    expect(order.indexOf('mcpGateway')).toBeLessThan(order.indexOf('diagnostics'));
+    expect(order.indexOf('mcpGateway')).toBeGreaterThan(
+      order.indexOf('sqliteConnection'),
+    );
+    expect(order.indexOf('mcpGateway')).toBeLessThan(
+      order.indexOf('diagnostics'),
+    );
   });
 
   it('re-issues a deferred quit only after the stdio kills finished (S3)', async () => {
@@ -1020,5 +1258,68 @@ describe('will-quit — MCP gateway dispose (TASK_2026_979 B23)', () => {
       expect.stringContaining('MCP gateway dispose failed'),
       'stdio host gone',
     );
+  });
+});
+
+describe('GitHub setup quit', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    kill.mockReset().mockResolvedValue(undefined);
+    pids.mockReset().mockReturnValue([]);
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+  it('starts GitHub stop beside other stops and waits for settlement', async () => {
+    const order: string[] = [];
+    const deps = quitDeps(minimalRefs(order));
+    let settle!: (outcome: 'unconfirmed') => void;
+    const stop = jest.fn(
+      () =>
+        new Promise<'unconfirmed'>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    deps.refs.githubSetup = { terminateAll: stop };
+    expect(requiresDeferredDisposal(deps.refs)).toBe(true);
+    expect(handleWillQuit(deps)).toBe(false);
+    expect(stop).toHaveBeenCalledTimes(1);
+    await flushMicrotasks();
+    expect(deps.quit).not.toHaveBeenCalled();
+    expect(order).toContain('sqliteConnection');
+    settle('unconfirmed');
+    await flushMicrotasks();
+    expect(deps.quit).toHaveBeenCalledTimes(1);
+    expect(console.warn).toHaveBeenCalledWith(
+      '[Ptah Electron] GitHub shutdown remains unconfirmed',
+    );
+  });
+  it('bounds a hung GitHub stop without clearing its retained ref', async () => {
+    const deps = quitDeps(minimalRefs([]));
+    const service = {
+      terminateAll: jest.fn(() => new Promise<'confirmed'>(() => undefined)),
+    };
+    deps.refs.githubSetup = service;
+    expect(handleWillQuit(deps)).toBe(false);
+    await jest.advanceTimersByTimeAsync(GITHUB_SETUP_STOP_BUDGET_MS);
+    await flushMicrotasks();
+    expect(deps.quit).toHaveBeenCalledTimes(1);
+    expect(deps.refs.githubSetup).toBe(service);
+  });
+  it('continues after GitHub stop rejects or throws', async () => {
+    for (const terminateAll of [
+      () => Promise.reject(new Error('fixture')),
+      () => {
+        throw new Error('fixture');
+      },
+    ]) {
+      const deps = quitDeps(minimalRefs([]));
+      deps.refs.githubSetup = { terminateAll };
+      expect(handleWillQuit(deps)).toBe(false);
+      await flushMicrotasks();
+      expect(deps.quit).toHaveBeenCalledTimes(1);
+    }
   });
 });

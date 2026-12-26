@@ -45,6 +45,33 @@ function picked(models: Array<{ id: string; isSelected: boolean }>): string[] {
 }
 
 describe('providerSessionModelOptions', () => {
+  it('uses only the Pi settings row even when the chat saved a different id', async () => {
+    const models = await providerSessionModelOptions(
+      'ptah-pi',
+      'old',
+      reader({ models: [catalog[0]], source: 'live' }),
+      jest.fn(),
+    );
+    expect(models.map((model) => model.id)).toEqual(['model-a']);
+    expect(picked(models)).toEqual(['model-a']);
+  });
+
+  it('reports unavailable Pi settings and never synthesizes picker rows', async () => {
+    const report = jest.fn();
+    for (const source of ['live', 'unavailable'] as const) {
+      expect(
+        await providerSessionModelOptions(
+          'ptah-pi',
+          'old',
+          reader({ models: [], source }),
+          report,
+        ),
+      ).toEqual([]);
+    }
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report).toHaveBeenCalledWith(expect.any(ModelListError));
+  });
+
   it('lists default then the live catalog and selects the saved model', async () => {
     const onFailure = jest.fn();
     const models = await providerSessionModelOptions(

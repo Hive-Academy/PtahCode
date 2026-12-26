@@ -22,6 +22,11 @@ import {
   Square,
   ImageIcon,
   Folder as FolderIcon,
+  AudioLines,
+  Mic,
+  MicOff,
+  Pause,
+  Play,
 } from 'lucide-angular';
 import type { EffortLevel } from '@ptah-extension/shared';
 import { ChatStore } from '../../../services/chat.store';
@@ -39,6 +44,7 @@ import {
   SESSION_CONTEXT,
   SESSION_START_GUARD,
   SESSION_STOP_HANDLER,
+  SESSION_VISIBLE,
 } from '../../../tokens/session-context.token';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
 import { ComposerActivityDirective } from '../../../directives/composer-activity.directive';
@@ -52,9 +58,13 @@ import {
   AutopilotStateService,
   CommandDiscoveryFacade,
   AppStateManager,
+  SURFACE_ACTIVE,
   VSCodeService,
 } from '@ptah-extension/core';
-import { VoiceInputService } from '../../../services/voice-input.service';
+import {
+  type ChatVoiceComposer,
+  ChatVoiceRegistry,
+} from '../../../services/chat-voice/chat-voice-registry.service';
 import {
   SessionGitStatsStore,
   sessionBranch,
@@ -67,10 +77,20 @@ import {
   COMPOSER_CARD_BORDER_CLASS,
   COMPOSER_CARD_CLASS,
 } from '@ptah-extension/chat-ui';
+import {
+  OUTPUT_ACTIVE_STATES,
+  resolveDockKeydown,
+  VoiceOrbComponent,
+  type ClipSlotId,
+} from '@ptah-extension/live-voice';
+import { PtahIconButtonDirective } from '@ptah-extension/ui';
 import type { ChatFile } from '../../../services/file-picker.service';
 import { UnifiedSuggestionsDropdownComponent } from '../../file-suggestions/unified-suggestions-dropdown.component';
 import { AttachmentTrayComponent } from '../attachment-tray/attachment-tray.component';
-import { ComposerAttachmentsService, type ComposerImage } from '../../../services/composer-attachments.service';
+import {
+  ComposerAttachmentsService,
+  type ComposerImage,
+} from '../../../services/composer-attachments.service';
 import {
   ComposerInputController,
   type ComposerCommandSource,
@@ -82,7 +102,11 @@ import { EffortSelectorComponent } from './effort-selector.component';
 import { McpStatusChipComponent } from '../mcp-status-chip.component';
 import { PeerSessionSendComponent } from '../peer-session-send';
 import { ComposerAttachMenuComponent } from '../composer-controls/composer-attach-menu.component';
-import { ComposerVoiceButtonComponent } from '../composer-controls/composer-voice-button.component';
+import {
+  chatVoiceOrb,
+  type ChatVoiceStageAction,
+  ChatVoiceStageComponent,
+} from './chat-voice-stage.component';
 
 /** Main chat lists the workspace command catalogue behind `/`. */
 const DISCOVERY_COMMANDS: ComposerCommandSource = { state: 'discovery' };
@@ -105,8 +129,8 @@ function folderName(root: string): string {
  * Layout ("card + status line", design-spec §6):
  * - One `<form aria-label="Message composer">` card holds the workspace /
  *   branch hint strip, attachments, a borderless textarea and a toolbar
- *   (`+` attach menu, approval chip | model + effort, voice, stop, round
- *   send). The card's 1px border carries the plan-mode / autopilot tint.
+ *   (`+` attach menu, approval chip | model + effort, stop, round send).
+ *   With live voice on, a voice stage sits above the textarea. The card's 1px border carries the plan-mode / autopilot tint.
  * - A quiet status line under the card holds MCP, peer send and the auth
  *   method label.
  *
@@ -142,18 +166,18 @@ function folderName(root: string): string {
     ComposerCompactBarComponent,
     ComposerTypeToExpandDirective,
     ComposerAttachMenuComponent,
-    ComposerVoiceButtonComponent,
+    PtahIconButtonDirective,
+    ChatVoiceStageComponent,
+    VoiceOrbComponent,
   ],
-  // VoiceInputService is per composer; the voice button uses this instance.
   providers: [
-    VoiceInputService,
     ComposerCompactStore,
     ComposerAttachmentsService,
     ComposerInputController,
   ],
   template: `
     <div
-      class="ptah-composer relative flex flex-col px-3 pt-2 pb-2 bg-surface-0"
+      class="ptah-composer relative flex flex-col px-3 pt-2 pb-2 compact:pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] bg-surface-0"
       data-testid="chat-composer"
       [ptahComposerTypeToExpand]="isCompact()"
       (typeToExpand)="expandComposer()"
@@ -198,303 +222,391 @@ function folderName(root: string): string {
         [attr.data-compact]="isCompact() ? '' : null"
         data-testid="chat-composer-stage"
       >
-      <div class="ptah-composer-fold ptah-composer-fold--full">
-      <div
-        class="ptah-composer-fold-clip"
-        [class.is-unclipped]="compactStore.unclipped()"
-        [id]="composerFullId"
-        [attr.inert]="isCompact() ? '' : null"
-        ptahComposerActivity
-        data-testid="chat-composer-full"
-      >
-      <!-- Composer card (design-spec §6): workspace / branch hints, attachments,
+        <div class="ptah-composer-fold ptah-composer-fold--full">
+          <div
+            class="ptah-composer-fold-clip"
+            [class.is-unclipped]="compactStore.unclipped()"
+            [id]="composerFullId"
+            [attr.inert]="isCompact() ? '' : null"
+            ptahComposerActivity
+            data-testid="chat-composer-full"
+          >
+            <!-- Composer card (design-spec §6): workspace / branch hints, attachments,
            textarea, toolbar. A form landmark; sending stays on the Send click
            and Enter handlers, so a native submit is always prevented. The
            border carries the mode tint (plan = info, autopilot = primary). -->
-      <form
-        [class]="cardClasses()"
-        data-glass-surface="tile"
-        aria-label="Message composer"
-        data-testid="chat-composer-form"
-        (submit)="$event.preventDefault()"
-      >
-        <!-- Compaction overlay on the card -->
-        @if (resolvedIsCompacting()) {
-          <div
-            class="absolute inset-0 z-10 flex items-center justify-center bg-base-100/60 backdrop-blur-[1px] rounded-xl"
-          >
-            <div
-              class="flex items-center gap-2 text-base-content-muted text-sm font-medium"
+            <form
+              [class]="cardClasses()"
+              data-glass-surface="tile"
+              aria-label="Message composer"
+              [attr.data-composer-layout]="voiceMode() ? 'voice-first' : null"
+              data-testid="chat-composer-form"
+              (submit)="$event.preventDefault()"
             >
-              <span class="loading loading-spinner loading-sm"></span>
-              <span>Optimizing context...</span>
-            </div>
-          </div>
-        }
-        <!-- Drop zone overlay -->
-        @if (composerInput.dragging()) {
-          <div
-            class="absolute inset-0 z-10 flex items-center justify-center bg-primary/10 border border-dashed border-primary rounded-xl pointer-events-none"
-          >
-            <div
-              class="flex items-center gap-2 text-primary text-sm font-medium"
-            >
-              <lucide-angular [img]="ImageIconRef" class="w-5 h-5" />
-              <span>Drop image here</span>
-            </div>
-          </div>
-        }
+              <!-- Compaction overlay on the card -->
+              @if (resolvedIsCompacting()) {
+                <div
+                  class="absolute inset-0 z-10 flex items-center justify-center bg-base-100/60 backdrop-blur-[1px] rounded-xl"
+                >
+                  <div
+                    class="flex items-center gap-2 text-base-content-muted text-sm font-medium"
+                  >
+                    <span class="loading loading-spinner loading-sm"></span>
+                    <span>Optimizing context...</span>
+                  </div>
+                </div>
+              }
+              <!-- Drop zone overlay -->
+              @if (composerInput.dragging()) {
+                <div
+                  class="absolute inset-0 z-10 flex items-center justify-center bg-primary/10 border border-dashed border-primary rounded-xl pointer-events-none"
+                >
+                  <div
+                    class="flex items-center gap-2 text-primary text-sm font-medium"
+                  >
+                    <lucide-angular [img]="ImageIconRef" class="w-5 h-5" />
+                    <span>Drop image here</span>
+                  </div>
+                </div>
+              }
 
-        <!-- Top strip: workspace and branch hints. Non-interactive (no tab
-             stops, design D8); absent when neither is known. -->
-        @if (workspaceName() || branchName()) {
-          <div
-            class="ptah-fold-fade h-[38px] flex items-center gap-3.5 px-3 min-w-0 border-b border-surface-border text-xs text-base-content-muted"
-            data-testid="composer-top-strip"
-          >
-            @if (workspaceName(); as name) {
-              <span
-                class="inline-flex items-center gap-1.5 min-w-0 flex-shrink"
-                [title]="workspaceRoot() ?? name"
-                data-testid="composer-workspace-hint"
-              >
-                <lucide-angular
-                  [img]="FolderHintIcon"
-                  class="w-3.5 h-3.5 flex-shrink-0"
-                  aria-hidden="true"
-                />
-                <span class="ptah-composer-workspace-label truncate">{{
-                  name
-                }}</span>
-              </span>
-            }
-            @if (branchName(); as branch) {
-              <span
-                class="inline-flex items-center gap-1.5 min-w-0 flex-shrink"
-                [title]="'Branch ' + branch"
-                data-testid="composer-branch-hint"
-              >
-                <lucide-angular
-                  [img]="GitBranchIcon"
-                  class="w-3.5 h-3.5 flex-shrink-0"
-                  aria-hidden="true"
-                />
-                <span class="truncate font-mono text-[11.5px]">{{
-                  branch
-                }}</span>
-              </span>
-            }
-          </div>
-        }
+              <!-- Top strip: workspace and branch hints (no tab stops, design D8),
+             then the session's live voice toggle. -->
+              @if (workspaceName() || branchName() || voice.available) {
+                <div
+                  class="ptah-fold-fade h-[38px] compact:min-h-11 flex items-center gap-3.5 px-3 min-w-0 border-b border-surface-border text-xs text-base-content-muted"
+                  data-testid="composer-top-strip"
+                >
+                  @if (workspaceName(); as name) {
+                    <span
+                      class="inline-flex items-center gap-1.5 min-w-0 flex-shrink"
+                      [title]="workspaceRoot() ?? name"
+                      data-testid="composer-workspace-hint"
+                    >
+                      <lucide-angular
+                        [img]="FolderHintIcon"
+                        class="w-3.5 h-3.5 flex-shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span class="ptah-composer-workspace-label truncate">{{
+                        name
+                      }}</span>
+                    </span>
+                  }
+                  @if (branchName(); as branch) {
+                    <span
+                      class="inline-flex items-center gap-1.5 min-w-0 flex-shrink"
+                      [title]="'Branch ' + branch"
+                      data-testid="composer-branch-hint"
+                    >
+                      <lucide-angular
+                        [img]="GitBranchIcon"
+                        class="w-3.5 h-3.5 flex-shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span class="truncate font-mono text-[11.5px]">{{
+                        branch
+                      }}</span>
+                    </span>
+                  }
+                  @if (voice.available) {
+                    <button
+                      type="button"
+                      ptahIconButton
+                      size="xs"
+                      class="ml-auto flex-shrink-0 compact:!min-h-11 compact:!min-w-11"
+                      [class.text-base-content-muted]="!voiceMode()"
+                      [style.color]="
+                        voiceMode() ? 'var(--ptah-state-you)' : null
+                      "
+                      [label]="voiceToggleLabel()"
+                      [selected]="voiceMode()"
+                      [attr.aria-disabled]="
+                        commandCenterHeld() || (voiceStarting() && !voiceMode())
+                          ? 'true'
+                          : null
+                      "
+                      data-testid="chat-live-voice-toggle"
+                      (click)="toggleLiveVoice()"
+                    >
+                      <lucide-angular
+                        [img]="voiceToggleIcon()"
+                        class="w-4 h-4"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  }
+                </div>
+              }
 
-        <ptah-attachment-tray [showPickButtons]="false" [showError]="false" />
-        <!-- Textarea + Suggestions Dropdown -->
-        <div class="relative">
-          <label class="sr-only" [attr.for]="inputId"
-            >Message the orchestrator</label
-          >
-          <!-- Auto-resize is pure CSS (field-sizing: content), so typing never
+              <ptah-attachment-tray
+                class="compact:[&_button]:!min-h-11 compact:[&_button]:!min-w-11"
+                [showPickButtons]="false"
+                [showError]="false"
+              />
+              @if (voiceSession(); as session) {
+                <ptah-chat-voice-stage
+                  [store]="session.store"
+                  [answersQuestion]="voice.answersQuestion()"
+                  [readsWrittenReply]="session.blocklessReplies() >= 3"
+                  [draftId]="inputId"
+                  [announce]="!isCompact()"
+                  (action)="onVoiceAction($event)"
+                  (retryClip)="onFailedClip($event, true)"
+                  (removeClip)="onFailedClip($event, false)"
+                />
+              }
+              <!-- Textarea + Suggestions Dropdown -->
+              <div class="relative">
+                <label class="sr-only" [attr.for]="inputId"
+                  >Message the orchestrator</label
+                >
+                <!-- Auto-resize is pure CSS (field-sizing: content), so typing never
                forces a document layout. The min-height is the 60 px resting
                field (design-spec §2.2, which field-sizing ignores); it grows
-               to 8 lines, then scrolls. -->
-          <textarea
-            dir="auto"
-            #inputElement
-            [id]="inputId"
-            style="field-sizing: content"
-            class="ptah-fold-fade block w-full min-h-[60px] max-h-[calc(8lh+1rem)] overflow-y-auto resize-none bg-transparent border-0 px-3.5 pt-3 pb-1 text-[13px] leading-[1.6] text-base-content placeholder:text-base-content-muted outline-none focus:outline-none focus:ring-0"
-            [placeholder]="
-              commandCenterHeld()
-                ? 'Command Center voice owns this session — sends held'
-                : attachedReadOnly()
-                  ? 'Session is attached to messaging — read-only'
-                  : 'Ask the orchestrator to plan, build or review...'
-            "
-            [value]="currentMessage()"
-            [readonly]="attachedReadOnly()"
-            [class.opacity-60]="attachedReadOnly()"
-            (input)="handleInput($event)"
-            (keydown)="composerInput.handleKeyDown($event)"
-            (paste)="composerInput.handlePaste($event)"
-            rows="2"
-            role="combobox"
-            [attr.aria-expanded]="composerInput.showSuggestions()"
-            [attr.aria-controls]="composerInput.getListboxId()"
-            [attr.aria-activedescendant]="composerInput.getActiveDescendantId()"
-            aria-autocomplete="list"
-            ptahAtTrigger
-            (atActivated)="composerInput.handleAtActivated($event)"
-            (atTriggered)="composerInput.handleAtTriggered($event)"
-            (atClosed)="composerInput.handleAtClosed()"
-            (atQueryChanged)="composerInput.handleQueryChanged($event)"
-            ptahSlashTrigger
-            (slashActivated)="composerInput.handleSlashActivated($event)"
-            (slashTriggered)="composerInput.handleSlashTriggered()"
-            (slashClosed)="composerInput.handleSlashClosed()"
-            (slashQueryChanged)="composerInput.handleQueryChanged($event)"
-          ></textarea>
+               to 8 lines on desktop, with a shorter cap in compact layouts. -->
+                <textarea
+                  dir="auto"
+                  #inputElement
+                  [id]="inputId"
+                  style="field-sizing: content"
+                  class="ptah-fold-fade block w-full min-h-[60px] max-h-[calc(8lh+1rem)] compact:max-h-[clamp(60px,20dvh,96px)] overflow-y-auto resize-none bg-transparent border-0 px-3.5 pt-3 pb-1 text-[13px] compact:text-base leading-[1.6] text-base-content placeholder:text-base-content-muted outline-none focus:outline-none focus:ring-0"
+                  [placeholder]="
+                    commandCenterHeld()
+                      ? 'Command Center voice owns this session — sends held'
+                      : attachedReadOnly()
+                        ? 'Session is attached to messaging — read-only'
+                        : 'Ask the orchestrator to plan, build or review...'
+                  "
+                  [value]="currentMessage()"
+                  [readonly]="attachedReadOnly() || voiceSending()"
+                  [class.opacity-60]="attachedReadOnly()"
+                  (input)="handleInput($event)"
+                  (keydown)="composerInput.handleKeyDown($event)"
+                  (paste)="composerInput.handlePaste($event)"
+                  rows="2"
+                  role="combobox"
+                  [attr.aria-expanded]="composerInput.showSuggestions()"
+                  [attr.aria-controls]="composerInput.getListboxId()"
+                  [attr.aria-activedescendant]="
+                    composerInput.getActiveDescendantId()
+                  "
+                  aria-autocomplete="list"
+                  ptahAtTrigger
+                  (atActivated)="composerInput.handleAtActivated($event)"
+                  (atTriggered)="composerInput.handleAtTriggered($event)"
+                  (atClosed)="composerInput.handleAtClosed()"
+                  (atQueryChanged)="composerInput.handleQueryChanged($event)"
+                  ptahSlashTrigger
+                  (slashActivated)="composerInput.handleSlashActivated($event)"
+                  (slashTriggered)="composerInput.handleSlashTriggered()"
+                  (slashClosed)="composerInput.handleSlashClosed()"
+                  (slashQueryChanged)="composerInput.handleQueryChanged($event)"
+                ></textarea>
 
-          <!-- File/Folder Suggestions Dropdown - positioned above textarea.
+                <!-- File/Folder Suggestions Dropdown - positioned above textarea.
                Rendered only once the fold has settled: while the card still
                moves, its clip box carries a translate, which makes it the
                containing block of this position:fixed panel. Floating UI
                would then write box-relative left/top that land near the
                window's top-left once the translate returns to none. -->
-          @if (
-            composerInput.showSuggestions() &&
-            textareaOrigin() &&
-            compactStore.unclipped()
-          ) {
-            <ptah-unified-suggestions-dropdown
-              #suggestionsDropdown
-              [overlayOrigin]="textareaOrigin()!"
-              [suggestions]="composerInput.filteredSuggestions()"
-              [isLoading]="composerInput.isLoadingSuggestions()"
-              [errorMessage]="composerInput.filePickerError()"
-              (suggestionSelected)="
-                composerInput.handleSuggestionSelected($event)
-              "
-              (closed)="composerInput.closeSuggestions()"
-            />
-          }
-        </div>
+                @if (
+                  composerInput.showSuggestions() &&
+                  textareaOrigin() &&
+                  compactStore.unclipped()
+                ) {
+                  <ptah-unified-suggestions-dropdown
+                    #suggestionsDropdown
+                    [overlayOrigin]="textareaOrigin()!"
+                    [suggestions]="composerInput.filteredSuggestions()"
+                    [isLoading]="composerInput.isLoadingSuggestions()"
+                    [errorMessage]="composerInput.filePickerError()"
+                    (suggestionSelected)="
+                      composerInput.handleSuggestionSelected($event)
+                    "
+                    (closed)="composerInput.closeSuggestions()"
+                  />
+                }
+              </div>
 
-        <!-- In-card toolbar (design-spec §6.3 order): + -> approval chip ->
-             spacer -> model / effort group -> mic -> stop / send -->
-        <div class="ptah-composer-toolbar flex items-center gap-1 px-2 pr-2.5 pb-2 min-w-0">
-          <div class="ptah-composer-toolbar-start flex items-center gap-1 min-w-0 flex-1">
-            <ptah-composer-attach-menu
-              (pickFiles)="handleAttachFiles()"
-              (pickImages)="handleAttachImages()"
-            />
+              <!-- In-card toolbar (design-spec §6.3 order): + -> approval chip ->
+             spacer -> model / effort group -> stop / send -->
+              <div
+                class="ptah-composer-toolbar flex items-center gap-1 px-2 pr-2.5 pb-2 min-w-0 compact:flex-wrap"
+              >
+                <div
+                  class="ptah-composer-toolbar-start flex items-center gap-1 min-w-0 flex-1"
+                >
+                  <ptah-composer-attach-menu
+                    class="compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
+                    (pickFiles)="handleAttachFiles()"
+                    (pickImages)="handleAttachImages()"
+                  />
 
-            <!-- Approval chip (moved from the status line; data unchanged:
+                  <!-- Approval chip (moved from the status line; data unchanged:
                  AutopilotStateService.stateFor(sessionId)) -->
-            <ptah-autopilot-popover
-              class="min-w-0"
-              [sessionId]="tabSessionId()"
-            />
-          </div>
+                  <ptah-autopilot-popover
+                    class="min-w-0"
+                    [sessionId]="tabSessionId()"
+                  />
+                </div>
 
-          <!-- Right: model / effort, voice, stop, send -->
-          <div class="ptah-composer-toolbar-end flex items-center gap-1 min-w-0 flex-shrink">
-            <!-- Both existing controls kept (Decision A2-5); below 640 px the
+                <!-- Right: model / effort, stop, send -->
+                <div
+                  class="ptah-composer-toolbar-end flex items-center gap-1 min-w-0 flex-shrink compact:ml-auto"
+                >
+                  <!-- Both existing controls kept (Decision A2-5); below 640 px the
                  effort label hides and its icon trigger stays. -->
-            <div
-              role="group"
-              aria-label="Model and effort"
-              class="inline-flex items-center h-7 min-w-0 rounded-md text-xs text-base-content-muted"
-            >
-              <ptah-model-selector class="min-w-0" />
-              <span class="px-0.5" aria-hidden="true">·</span>
-              <ptah-effort-selector
-                class="min-w-0 flex-shrink-0"
-                (effortChanged)="onEffortChange($event)"
-              />
-            </div>
+                  <div
+                    role="group"
+                    aria-label="Model and effort"
+                    class="inline-flex items-center h-7 min-w-0 rounded-md text-xs text-base-content-muted compact:h-auto compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
+                  >
+                    <ptah-model-selector class="min-w-0" />
+                    <span class="px-0.5" aria-hidden="true">·</span>
+                    <ptah-effort-selector
+                      class="min-w-0 flex-shrink-0"
+                      (effortChanged)="onEffortChange($event)"
+                    />
+                  </div>
 
-            <!-- Dictation (renders only in Electron) -->
-            <ptah-composer-voice-button
-              (transcript)="composerInput.insertTranscript($event)"
-              (failed)="composerInput.showError($event)"
-            />
-
-            <!-- Stop Button (streaming only), same 28 px circle as Send.
+                  <!-- Stop Button (streaming only), same 28 px circle as Send.
                  Gated on the same busy predicate the dispatcher queues on, so
                  a queued send always has a Stop to drain it. Exactly one Stop
                  exists at a time: while folded it lives on the compact bar,
                  because this card is then inert and clipped to zero height,
                  so a Stop left here keeps a layout box nothing can click. -->
-            @if (isActiveTabStreaming() && !isCompact()) {
-              <button
-                class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full bg-error/15 text-error hover:bg-error/25 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
-                (click)="handleStop()"
-                title="Stop generating"
-                aria-label="Stop generating"
-                type="button"
-                data-testid="chat-stop-btn"
-              >
-                <lucide-angular
-                  [img]="SquareIcon"
-                  class="w-3.5 h-3.5"
-                  aria-hidden="true"
-                />
-              </button>
-            }
+                  @if (isActiveTabStreaming() && !isCompact()) {
+                    <button
+                      class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full compact:size-11 bg-error/15 text-error hover:bg-error/25 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+                      (click)="handleStop()"
+                      title="Stop generating"
+                      aria-label="Stop generating"
+                      type="button"
+                      data-testid="chat-stop-btn"
+                    >
+                      <lucide-angular
+                        [img]="SquareIcon"
+                        class="w-3.5 h-3.5"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  }
 
-            <!-- Send Button (always functional - queues message during
+                  <!-- Send Button (always functional - queues message during
                  streaming). Neutral inverse circle, design D1. -->
-            <button
-              class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full bg-base-content text-base-100 transition-transform enabled:hover:scale-105 enabled:active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
-              [disabled]="
-                !canSend() ||
-                attachedReadOnly() ||
-                commandCenterHeld() ||
-                sessionFolderUnavailable() !== null
-              "
-              (click)="handleSend()"
-              type="button"
-              title="Send message"
-              aria-label="Send message"
-              data-testid="chat-send-btn"
+                  <button
+                    class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full compact:size-11 bg-base-content text-base-100 transition-transform enabled:hover:scale-105 enabled:active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+                    [disabled]="
+                      !canSend() ||
+                      attachedReadOnly() ||
+                      commandCenterHeld() ||
+                      sessionFolderUnavailable() !== null
+                    "
+                    (click)="handleSend()"
+                    type="button"
+                    title="Send message"
+                    aria-label="Send message"
+                    data-testid="chat-send-btn"
+                  >
+                    <lucide-angular
+                      [img]="ArrowUpIcon"
+                      class="w-4 h-4"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            <!-- Status line under the card: MCP, peer send, auth (unchanged) -->
+            <div
+              class="ptah-composer-status-line chat-composer-column flex items-center gap-2 px-1 mt-1.5 min-w-0 w-full mx-auto"
+              data-glass-surface="plate"
             >
-              <lucide-angular
-                [img]="ArrowUpIcon"
-                class="w-4 h-4"
-                aria-hidden="true"
-              />
-            </button>
+              <div class="flex items-center gap-0.5 min-w-0">
+                <!-- MCP status (host is display: contents; renders nothing when the
+               session reports no servers) -->
+                <ptah-mcp-status-chip
+                  [sessionId]="tabSessionId()"
+                  [tabId]="mcpTabId()"
+                />
+
+                <!-- Peer session send affordance (TASK_2026_402 §11) -->
+                <ptah-peer-session-send />
+              </div>
+
+              @if (authMethodLabel()) {
+                <span
+                  class="ml-auto min-w-0 truncate text-xs text-base-content-muted"
+                  [title]="'Authenticated via ' + authMethodLabel()"
+                  >{{ authMethodLabel() }}</span
+                >
+              }
+            </div>
           </div>
         </div>
-      </form>
 
-      <!-- Status line under the card: MCP, peer send, auth (unchanged) -->
-      <div
-        class="ptah-composer-status-line chat-composer-column flex items-center gap-2 px-1 mt-1.5 min-w-0 w-full mx-auto"
-        data-glass-surface="plate"
-      >
-        <div class="flex items-center gap-0.5 min-w-0">
-          <!-- MCP status (host is display: contents; renders nothing when the
-               session reports no servers) -->
-          <ptah-mcp-status-chip
-            [sessionId]="tabSessionId()"
-            [tabId]="mcpTabId()"
-          />
-
-          <!-- Peer session send affordance (TASK_2026_402 §11) -->
-          <ptah-peer-session-send />
-        </div>
-
-        @if (authMethodLabel()) {
-          <span
-            class="ml-auto min-w-0 truncate text-xs text-base-content-muted"
-            [title]="'Authenticated via ' + authMethodLabel()"
-            >{{ authMethodLabel() }}</span
-          >
-        }
-      </div>
-      </div>
-      </div>
-
-      <!-- Compact bar: shown only while the tab streams and the composer is
+        <!-- Compact bar: shown only while the tab streams and the composer is
            idle; any expand request moves focus into the textarea. -->
-      <div class="ptah-composer-fold ptah-composer-fold--bar">
-        <div
-          class="ptah-composer-fold-clip"
-          [attr.inert]="isCompact() ? null : ''"
-        >
-          <ptah-composer-compact-bar
-            [statusLabel]="compactStatusLabel()"
-            [modelLabel]="compactModelLabel()"
-            [controlsId]="composerFullId"
-            [showStop]="isActiveTabStreaming() && isCompact()"
-            [collapsed]="!isCompact()"
-            (expandRequested)="expandComposer()"
-            (stopRequested)="stopFromCompact()"
-          />
+        <div class="ptah-composer-fold ptah-composer-fold--bar">
+          <div
+            class="ptah-composer-fold-clip"
+            [attr.inert]="isCompact() ? null : ''"
+          >
+            <ptah-composer-compact-bar
+              class="compact:[&_.ptah-compact-row]:h-auto compact:[&_button]:!min-h-11 compact:[&_button]:!min-w-11"
+              [statusLabel]="compactVoiceLabel() || compactStatusLabel()"
+              [customMark]="voiceMode()"
+              [modelLabel]="compactModelLabel()"
+              [controlsId]="composerFullId"
+              [showStop]="isActiveTabStreaming() && isCompact()"
+              [collapsed]="!isCompact()"
+              (expandRequested)="expandComposer()"
+              (stopRequested)="stopFromCompact()"
+            >
+              @if (voiceOrb(); as orb) {
+                <ptah-voice-orb
+                  compactMark
+                  size="sm"
+                  class="flex-shrink-0"
+                  [decorative]="true"
+                  [view]="orb"
+                />
+              }
+              @if (voiceOutputActive()) {
+                <button
+                  compactAction
+                  type="button"
+                  ptahIconButton
+                  class="flex-shrink-0"
+                  [label]="voicePaused() ? 'Resume' : 'Pause'"
+                  aria-keyshortcuts="Control+Shift+Period"
+                  data-testid="chat-voice-compact-pause"
+                  (click)="onVoiceAction('togglePause')"
+                >
+                  <lucide-angular
+                    [img]="voicePaused() ? PlayIcon : PauseIcon"
+                    class="w-4 h-4"
+                    aria-hidden="true"
+                  />
+                </button>
+              }
+            </ptah-composer-compact-bar>
+          </div>
         </div>
       </div>
-      </div>
+
+      @if (isCompact() && voiceOrb(); as orb) {
+        <p
+          class="sr-only"
+          role="status"
+          aria-live="polite"
+          data-testid="chat-voice-compact-status"
+        >
+          {{ orb.word }}
+        </p>
+      }
 
       <!-- Announces the fold politely; empty until the first change. -->
       <div
@@ -535,6 +647,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   private readonly gitStore = inject(SessionGitStatsStore);
   /** Textarea behaviour: `/` and `@` suggestions, paste, drop, keys, voice. */
   readonly composerInput = inject(ComposerInputController);
+  /** Live voice outlives this composer; the composer only shows its tab's session. */
+  protected readonly voice = inject(ChatVoiceRegistry);
   readonly commandDiscovery = inject(CommandDiscoveryFacade);
   private readonly authState = inject(AuthStateService);
 
@@ -698,6 +812,306 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     return tab != null && this.commandCenterSendLock.isHeld(tab.id);
   });
 
+  // ---- Live voice (the session lives in ChatVoiceRegistry) ----
+  /** This tab's live voice while it is on. */
+  protected readonly voiceSession = computed(() =>
+    this.voice.activeFor(this.composerTabId()),
+  );
+  protected readonly voiceMode = computed(() => this.voiceSession() !== null);
+  /** The session that holds the draft; it can outlive live voice until its last words land. */
+  private readonly draftSession = computed(() =>
+    this.voice.sessionFor(this.composerTabId()),
+  );
+  /** The draft is on its way out; an edit now would be lost. */
+  protected readonly voiceSending = computed(
+    () => this.draftSession()?.store.micState() === 'sending',
+  );
+  protected readonly voiceOrb = computed(() => {
+    const session = this.voiceSession();
+    return session && chatVoiceOrb(session.store, this.voice.answersQuestion());
+  });
+  /** What the folded bar says instead of "Ptah is working…" while voice has news. */
+  protected readonly compactVoiceLabel = computed(() => {
+    const orb = this.voiceOrb();
+    return !orb || orb.state === 'idle' || orb.state === 'working'
+      ? ''
+      : orb.word;
+  });
+  protected readonly voiceOutputActive = computed(() => {
+    const store = this.voiceSession()?.store;
+    return !!store && OUTPUT_ACTIVE_STATES.includes(store.voiceOutputState());
+  });
+  protected readonly voicePaused = computed(
+    () => this.voiceSession()?.store.voiceOutputState() === 'paused',
+  );
+  protected readonly PauseIcon = Pause;
+  protected readonly PlayIcon = Play;
+  private readonly surfaceActive = inject(SURFACE_ACTIVE, { optional: true });
+  private readonly sessionVisible = inject(SESSION_VISIBLE, { optional: true });
+  protected readonly voiceStarting = signal(false);
+  protected readonly voiceToggleIcon = computed(() => {
+    if (!this.voice.providerReady()) return MicOff;
+    return this.voiceMode() ? AudioLines : Mic;
+  });
+  protected readonly voiceToggleLabel = computed(() => {
+    if (this.commandCenterHeld())
+      return 'Live voice: Command Center uses this session';
+    if (this.voiceMode())
+      return this.voiceSession()?.store.muted()
+        ? 'Turn off live voice (dictation only, replies muted)'
+        : 'Turn off live voice';
+    if (!this.voice.providerReady())
+      return 'Live voice: not set up. Open Voice settings';
+    const privacy = this.voice.privacy();
+    return privacy
+      ? `Turn on live voice (${privacy.summary})`
+      : 'Turn on live voice';
+  });
+  /** The draft text both sides last agreed on, and the session it belongs to. */
+  private syncedText = '';
+  private syncedSession: unknown = null;
+
+  private composerTabId(): string | null {
+    return this._sessionContext?.() ?? this.tabManager.activeTabId();
+  }
+
+  protected async toggleLiveVoice(): Promise<void> {
+    if (this.voiceMode()) return this.voice.turnOff();
+    const tabId = this.composerTabId();
+    if (!tabId || this.voiceStarting() || this.commandCenterHeld()) return;
+    this.voiceStarting.set(true);
+    try {
+      const result = await this.voice.turnOn(tabId, () =>
+        this.composerTabId() === tabId
+          ? this._currentMessage()
+          : (this.draftStore.get(tabId)?.text ?? ''),
+      );
+      if (result === 'no-provider') this.appState.setCurrentView('settings');
+    } finally {
+      this.voiceStarting.set(false);
+    }
+  }
+
+  protected onVoiceAction(action: ChatVoiceStageAction): void {
+    const session = this.voiceSession();
+    if (!session) return;
+    const { loop, store } = session;
+    switch (action) {
+      case 'start':
+      case 'retryMic':
+        store.setToast(null);
+        store.setVoiceError(null);
+        void loop.start();
+        return;
+      case 'finish':
+      case 'retrySend':
+        void this.handleSend();
+        return;
+      case 'togglePause':
+        return loop.toggleOutputPause();
+      case 'skip':
+        return loop.interruptSpeech();
+      case 'toggleMute':
+        return this.voice.toggleMute();
+      case 'retrySpeech':
+        return loop.retrySpeech();
+      case 'undoCancel':
+        return this.undoCancelledCapture();
+      case 'openVoiceSettings':
+        return this.appState.setCurrentView('settings');
+      case 'goToRequest':
+        return this.goToRequest();
+      case 'focusDraft':
+        this.textareaRef()?.nativeElement.focus({ preventScroll: true });
+        return;
+      // Chat has one microphone mode, tap, so no hold and no listening pause.
+      case 'hold':
+      case 'pauseListening':
+        return;
+    }
+  }
+
+  /** The words of a clip that could not be transcribed: try again, or give them up. */
+  protected onFailedClip(id: ClipSlotId, retry: boolean): void {
+    const session = this.voiceSession();
+    if (!session) return;
+    session.store.setVoiceError(null);
+    session.store.setToast(null);
+    if (retry) void session.loop.retryClip(id);
+    else session.loop.removeClip(id);
+  }
+
+  /** Escape: closes the microphone and drops the words since it opened. Older text stays. */
+  private cancelCapture(): void {
+    const session = this.voiceSession();
+    if (!session) return;
+    this.syncVoiceDraft();
+    const text = this._currentMessage();
+    const kept = session.textBeforeCapture;
+    session.cancelledText = text;
+    session.loop.cancelDraft();
+    if (!kept.trim()) return;
+    session.loop.editDraft(kept);
+    session.store.setToast(
+      text === kept
+        ? null
+        : { message: 'New words discarded.', tone: 'info', action: 'undo' },
+    );
+  }
+
+  private undoCancelledCapture(): void {
+    const session = this.voiceSession();
+    if (!session) return;
+    if (!session.textBeforeCapture.trim()) return session.loop.undoCancel();
+    // Never replace words that arrived after the cancel.
+    if (this._currentMessage() !== session.textBeforeCapture) return;
+    session.loop.editDraft(session.cancelledText);
+    session.store.setToast(null);
+  }
+
+  /** The voice shortcuts work anywhere on the page that shows the owning session. */
+  private onVoiceKeydown(event: KeyboardEvent): void {
+    const session = this.voiceSession();
+    const field = this.textareaRef()?.nativeElement;
+    if (!session || !field || event.defaultPrevented) return;
+    if (this.surfaceActive?.() === false || this.sessionVisible?.() === false)
+      return;
+    // An open suggestion list owns these keys, also while it still loads.
+    if (
+      event.target === field &&
+      this.composerInput.showSuggestions() &&
+      (event.key === 'Enter' || event.key === 'Escape')
+    )
+      return;
+    const { store } = session;
+    const action = resolveDockKeydown(event, {
+      micMode: store.micMode(),
+      micState: store.micState(),
+      voiceOutputState: store.voiceOutputState(),
+      hasDraft: this._currentMessage().length > 0,
+      orbAction: this.voiceOrb()?.action ?? null,
+      host: field,
+    });
+    // Ctrl+Shift+T and Ctrl+Shift+A belong to the Command Center only.
+    if (!action || action === 'openTyping' || action === 'requestStatus')
+      return;
+    if (action === 'cancelDraft') {
+      // Escape in a dialog, another field or another pane belongs to that place.
+      const target = event.target;
+      if (
+        target !== this.document.body &&
+        !(
+          target instanceof Node &&
+          field.closest('.ptah-composer')?.contains(target)
+        )
+      )
+        return;
+      event.preventDefault();
+      return this.cancelCapture();
+    }
+    if (action === 'pttStart' || action === 'pttEnd') return;
+    event.preventDefault();
+    this.onVoiceAction(action);
+  }
+
+  /** Moves focus to the card that waits for the user in this session. */
+  private goToRequest(): void {
+    const card = this.textareaRef()
+      ?.nativeElement.closest('.cs-shell')
+      ?.querySelector<HTMLElement>('[data-request-id], ptah-question-card');
+    if (!card) return;
+    card.scrollIntoView({ block: 'nearest' });
+    card
+      .querySelector<HTMLElement>('button:not([disabled]), input, textarea')
+      ?.focus({ preventScroll: true });
+  }
+
+  /**
+   * Keeps the text field and the voice draft equal. The voice draft wins when
+   * a session appears here; after that, whichever side changed wins.
+   */
+  private syncVoiceDraft(): void {
+    const session = this.draftSession();
+    const text = this._currentMessage();
+    if (session !== this.syncedSession) {
+      this.syncedSession = session;
+      this.syncedText = text;
+    }
+    if (!session) return;
+    // The send owns the draft; the loop clears or keeps it when the send settles.
+    const sending = session.store.micState() === 'sending';
+    if (text !== this.syncedText && !sending) session.loop.editDraft(text);
+    const draft = session.store.draft().text;
+    if (text !== this.syncedText && sending && draft !== text) return;
+    this.syncedText = draft;
+    if (draft !== text) this.showDraft(draft);
+  }
+
+  /** Shows new draft text and keeps the caret at the same words. */
+  private showDraft(text: string): void {
+    const previous = this._currentMessage();
+    this._currentMessage.set(text);
+    const field = this.textareaRef()?.nativeElement;
+    if (!field || this.document.activeElement !== field) return;
+    const caret = field.selectionStart;
+    let same = 0;
+    while (same < caret && previous[same] === text[same]) same++;
+    const next = same === caret ? caret : caret + text.length - previous.length;
+    field.value = text;
+    field.setSelectionRange(next, next);
+  }
+
+  private setupVoice(): void {
+    if (!this.voice.available) return;
+    void this.voice.refreshProvider();
+    // Listens only while this tab owns the voice, so other key presses cost nothing.
+    effect((onCleanup) => {
+      if (!this.voiceMode()) return;
+      const listener = (event: KeyboardEvent) => this.onVoiceKeydown(event);
+      this.document.addEventListener('keydown', listener);
+      onCleanup(() => this.document.removeEventListener('keydown', listener));
+    });
+    effect((onCleanup) => {
+      const tabId = this.composerTabId();
+      if (!tabId) return;
+      const composer: ChatVoiceComposer = {
+        send: (text) => this.sendVoiceDraft(text),
+        takeDraft: (text) => {
+          // Text typed since the last sync is newer than the voice draft.
+          if (this._currentMessage() === this.syncedText) this.showDraft(text);
+          this.syncedText = text;
+        },
+        reportLostWords: () =>
+          this.showComposerError(
+            'Some of your speech could not be transcribed. Say it again or type it.',
+          ),
+        dropAttachments: ({ files, images }) =>
+          this.attachments.restore(
+            this._selectedFiles().filter((file) => !files.includes(file)),
+            this._pastedImages().filter((image) => !images.includes(image)),
+          ),
+      };
+      onCleanup(this.voice.bindComposer(tabId, composer));
+    });
+    effect(() => {
+      this._currentMessage();
+      const store = this.draftSession()?.store;
+      store?.draft();
+      store?.micState();
+      // The tab-switch effect restores this tab's draft first.
+      if (this.composerTabId() !== this.draftTabId) return;
+      untracked(() => this.syncVoiceDraft());
+    });
+  }
+
+  /** The voice draft goes out as an ordinary message with the attachments shown here. */
+  private sendVoiceDraft(text: string): Promise<boolean> {
+    // The last clip can have landed after the latest sync.
+    this.syncedText = text;
+    if (this._currentMessage() !== text) this.showDraft(text);
+    return this.sendMessage();
+  }
+
   public openCommandCenter(): void {
     this.appState.setCurrentView('command-center');
   }
@@ -798,12 +1212,13 @@ export class ChatInputComponent implements OnInit, OnDestroy {
           this._selectedFiles().length > 0 ||
           this._pastedImages().length > 0,
       ),
-      focused: computed(
-        () => this.composerActivity()?.focusWithin() ?? false,
-      ),
+      focused: computed(() => this.composerActivity()?.focusWithin() ?? false),
       overlayOpen: computed(
         () =>
           this.composerInput.showSuggestions() ||
+          // Words that are captured or on their way must stay in view.
+          this.voiceSession()?.store.captureOpen() === true ||
+          this.draftSession()?.isSettling === true ||
           (this.attachMenu()?.isOpen() ?? false) ||
           (this.composerActivity()?.popoverOpen() ?? false),
       ),
@@ -898,11 +1313,13 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   readonly pastedImages = this._pastedImages.asReadonly();
   readonly canSend = computed(
     () =>
-      this.attachments.pendingReads() === 0 && (
+      this.attachments.pendingReads() === 0 &&
+      // Words on their way count: the send waits for them.
+      (this.voiceSession()?.store.captureOpen() === true ||
+        (this.draftSession()?.store.draft().pendingClips ?? 0) > 0 ||
         this.currentMessage().trim().length > 0 ||
         this._pastedImages().length > 0 ||
-        this._selectedFiles().length > 0
-      ),
+        this._selectedFiles().length > 0),
   );
 
   /**
@@ -923,6 +1340,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    */
   handleInput(event: Event): void {
     this._currentMessage.set((event.target as HTMLTextAreaElement).value);
+    this.syncVoiceDraft();
   }
 
   /**
@@ -962,10 +1380,39 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * Send message
-   * FIX #8: Delegate smart routing to ChatStore (SRP violation fixed)
+   * Sends the draft. While live voice holds it, the loop first waits for words
+   * still in transcription, then sends once through `sendVoiceDraft`.
    */
   async handleSend(): Promise<void> {
+    this.syncVoiceDraft();
+    const session = this.draftSession();
+    if (
+      session &&
+      (session.isSettling ||
+        session.store.captureOpen() ||
+        session.store.draft().text.trim() !== '')
+    ) {
+      const blockReason = this.sessionStartGuard?.();
+      if (blockReason) {
+        this.showComposerError(blockReason);
+        return;
+      }
+      const tabId = this.composerTabId();
+      const result = await session.loop.finishDraft();
+      // Nothing was said, but the message still has its image.
+      if (result !== 'empty' || this._pastedImages().length === 0) return;
+      // The composer can show another tab by now.
+      if (this.composerTabId() !== tabId) return;
+      session.store.setToast(null);
+      await this.sendMessage();
+      return;
+    }
+    const tabId = this.composerTabId();
+    if (await this.sendMessage()) this.voice.silenceSpeech(tabId);
+  }
+
+  /** False when nothing was sent and the draft is kept. */
+  private async sendMessage(): Promise<boolean> {
     // Composer is read-only while the session is attached to a messaging
     // binding — block sends; the user must "Resolve back to webview" first.
     if (
@@ -974,13 +1421,16 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       this.sessionFolderUnavailable() !== null ||
       this.attachments.pendingReads() > 0
     ) {
-      return;
+      return false;
     }
     const content = this.currentMessage().trim();
     const images = this._pastedImages();
-    if (!content && images.length === 0) return;
+    if (!content && images.length === 0) return false;
     const blockReason = this.sessionStartGuard?.();
-    if (blockReason) return this.showComposerError(blockReason);
+    if (blockReason) {
+      this.showComposerError(blockReason);
+      return false;
+    }
     const normalizedContent = content;
     // Captured before the await: the user may switch tabs while it runs, and
     // the draft effect then shows (and stores) another tab's draft.
@@ -998,7 +1448,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         pending.tabId === sendingTabId &&
         this.isSubmittedDraft(submitted, pending.draft)
       ) {
-        return;
+        return false;
       }
     }
     const inFlight = { tabId: sendingTabId, draft: submitted };
@@ -1010,13 +1460,14 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         normalizedContent || 'What is in this image?',
         {
           ...sendAttachments,
+          ...(!normalizedContent && { authoredText: '' }),
           tabId: this._sessionContext?.() ?? undefined,
         },
       );
       // When the session folder is unavailable, the sender withdrew the prompt
       // without appending a bubble; keep the draft so the user does not lose it.
       if (outcome?.errorCode === SESSION_FOLDER_UNAVAILABLE_CODE) {
-        return;
+        return false;
       }
       // A failed send also clears: the sender keeps the prompt as the user's
       // bubble, so a kept draft would duplicate it on retry.
@@ -1044,8 +1495,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       }
       // The emptied `[value]` binding plus `field-sizing: content` shrink the
       // textarea back to its resting height — no manual height reset.
+      return true;
     } catch (error) {
       console.error('[ChatInputComponent] Failed to send message:', error);
+      return false;
     } finally {
       this.sendsInFlight.delete(inFlight);
     }
@@ -1057,9 +1510,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    */
   async handleStop(): Promise<void> {
     const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
+    this.voice.markStopped(tabId, true);
     if (tabId && this.sessionStopHandler?.(tabId) === 'handled') return;
     try {
       const aborted = await this.chatStore.abortWithConfirmation();
+      if (!aborted) this.voice.markStopped(tabId, false);
       console.log('[ChatInputComponent] Stop requested, aborted:', aborted);
     } catch (error) {
       console.error('[ChatInputComponent] Failed to stop streaming:', error);
@@ -1131,13 +1586,16 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     effect(() => {
       const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
       if (!tabId || this.composerRestore.pendingFor(tabId) === null) return;
+      if (this.voiceSending()) return;
       untracked(() => {
         if (tabId === this.draftTabId) this.applyComposerRestore(tabId);
       });
     });
     effect(() => {
       const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
-      if (!tabId || this.composerRestore.pendingAttachmentsFor(tabId) === null) return;
+      if (!tabId || this.composerRestore.pendingAttachmentsFor(tabId) === null)
+        return;
+      if (this.voiceSending()) return;
       untracked(() => {
         if (tabId !== this.draftTabId) return;
         const restored = this.composerRestore.mergeAttachments(
@@ -1149,6 +1607,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         this.attachments.restore(restored.files, restored.images);
       });
     });
+    this.setupVoice();
     effect(() => {
       const currentTabId = this.tabManager.activeTabId();
       if (currentTabId !== this._lastSessionId) {
@@ -1189,14 +1648,21 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    * (it was typed earlier), so neither is lost.
    */
   private applyComposerRestore(tabId: string): void {
+    // A voice send owns the draft; the restore waits until it settles.
+    if (this.voiceSending()) return;
+    // Join the voice draft first, so neither text replaces the other.
+    this.syncVoiceDraft();
     const restored = this.composerRestore.consume(tabId);
     if (restored === null) return;
     const current = this._currentMessage();
     this.restoreContentToInput(
-      current.trim() ? `${restored}
-${current}` : restored,
+      current.trim()
+        ? `${restored}
+${current}`
+        : restored,
       { replace: true },
     );
+    this.syncVoiceDraft();
   }
 
   private restoreDraft(tabId: string): void {

@@ -84,6 +84,7 @@ export {
   type ActionBannerState,
 } from './action-banner.service';
 export { ComposerRestoreService } from './composer-restore.service';
+export { PromptDeliveryStore } from './prompt-delivery.store';
 export { AgentMonitorTreeBuilderService } from './agent-monitor-tree-builder.service';
 /** @deprecated Import from `@ptah-extension/chat-state` instead. */
 export {

@@ -6,9 +6,12 @@ import { REVIEW_CORE_TOKENS } from '../../di/tokens';
 import type { IReviewRepository, ReviewStatusSyncRecord } from '../persistence/review-repository.interface';
 import type { ReviewQueueAttempt } from '../review-queue.service';
 import { sanitizeReviewFailureMessage } from '../review-failure-sanitizer';
+import type { ReviewFailure } from '../review-failure';
 import { reviewStatusConclusion, type ReviewOutcome, type ReviewSeverity, type ReviewStatusCoverage } from './review-status-conclusion';
 
 const HEAD_MOVED = 'Review superseded by a newer head';
+/** A requeued attempt waits in the queue again; its status says so instead of keeping the last progress row. */
+const PAUSED_PREFIX = 'Review paused';
 const RETRY_MS = 60_000;
 /** A token that lacks permission stays that way until the operator changes it, so retry rarely. */
 const BLOCKED_RETRY_MS = 30 * 60_000;
@@ -54,11 +57,47 @@ export class ReviewStatusCoordinatorService {
     await this.update(attempt, 'pending', `Reviewing… ${completed}/${total} lenses`);
   }
 
+  /**
+   * The attempt was put back in the queue after a transient failure and runs again later. Its last
+   * progress row ("Reviewing… n/m lenses") would otherwise stay on the commit until that run starts.
+   */
+  async requeued(attempt: ReviewQueueAttempt, failure: ReviewFailure): Promise<void> {
+    if (attempt.dryRun) return;
+    const cause = failure.code === 'github-rate-limit' ? 'GitHub rate limit' : `transient ${failure.stage} failure`;
+    await this.update(attempt, 'pending', `${PAUSED_PREFIX} (${cause}); automatic retry queued`);
+  }
+
   async finished(attempt: ReviewQueueAttempt, outcome: ReviewOutcome, severities: readonly ReviewSeverity[],
     coverage?: ReviewStatusCoverage): Promise<void> {
     if (attempt.dryRun) return;
     const conclusion = reviewStatusConclusion(outcome, severities, coverage);
     await this.update(attempt, conclusion.state, conclusion.description);
+    // A 'complete' outcome, or a 'partial' one whose accepted findings were published, already
+    // replaced the "Reviewing…" comment with the real walkthrough. Every other outcome ended
+    // the attempt before publication ran, so that comment is left stale unless cleared here.
+    const published = outcome === 'complete' || (outcome === 'partial' && coverage?.published === true);
+    if (!published) await this.clearStaleProgress(attempt, conclusion.description);
+  }
+
+  /**
+   * A lease-reconciliation pass, not a live orchestrator, decided this attempt is no longer
+   * eligible to run (its head moved on, or the PR closed). No ReviewOutcome applies here.
+   */
+  async cancelled(attempt: ReviewQueueAttempt): Promise<void> {
+    if (attempt.dryRun) return;
+    const description = 'Review cancelled; a newer attempt replaced it, or none is eligible; not blocking';
+    await this.update(attempt, 'success', description);
+    await this.clearStaleProgress(attempt, description);
+  }
+
+  /**
+   * A lease-reconciliation pass put the attempt back in the queue after its owner stopped
+   * renewing the lease (crash, restart, or a host that will not come back). The commit status
+   * stays 'pending', so publish() already replaces the stale "Reviewing…" comment.
+   */
+  async leaseReclaimed(attempt: ReviewQueueAttempt): Promise<void> {
+    if (attempt.dryRun) return;
+    await this.update(attempt, 'pending', `${PAUSED_PREFIX} (lease expired after an interrupted run); automatic retry queued`);
   }
 
   async retryDue(): Promise<void> {
@@ -149,6 +188,28 @@ export class ReviewStatusCoordinatorService {
     return current !== null && (current.generation ?? 0) === generation && current.headSha === headSha;
   }
 
+  /** True while the PR still tracks this exact attempt; false once a newer one has taken over. */
+  private async isCurrentAttempt(attempt: ReviewQueueAttempt): Promise<boolean> {
+    const generation = attempt.generation ?? 0;
+    if (!await this.matchesGeneration(attempt.attemptId, generation, attempt.headSha)) return false;
+    return await this.repository.getCurrentAttemptId(attempt.repo, attempt.prNumber, attempt.headSha) === attempt.attemptId;
+  }
+
+  /**
+   * Writes the final progress-comment text, guarded against a superseded attempt: a generation
+   * or head change already means a newer attempt owns the comment, so an older one must not
+   * overwrite it.
+   */
+  private async clearStaleProgress(attempt: ReviewQueueAttempt, description: string): Promise<void> {
+    await this.serialize(attempt.repo, attempt.prNumber, async () => {
+      if (!await this.isCurrentAttempt(attempt)) return;
+      try {
+        await this.port.updateProgressComment?.({ repo: attempt.repo, prNumber: attempt.prNumber,
+          headSha: attempt.headSha, attemptId: attempt.attemptId, machineId: this.machineId }, description);
+      } catch { this.logger.error('Review progress comment failed', new Error('Review progress comment failed')); }
+    });
+  }
+
   /** Publishes one status row. Call it only from a serialized section. */
   private async publish(record: ReviewStatusSyncRecord, target: ReviewStatusTarget): Promise<void> {
     const generationMatches = await this.matchesGeneration(record.attemptId, record.generation, target.headSha);
@@ -175,7 +236,7 @@ export class ReviewStatusCoordinatorService {
     }
     const progress = /^Reviewing… (\d+)\/(\d+) lenses$/.exec(record.description);
     const update: ReviewStatusUpdate = record.state === 'pending'
-      ? record.description === 'Review queued'
+      ? record.description === 'Review queued' || record.description.startsWith(PAUSED_PREFIX)
         ? { target, state: 'queued', description: record.description, summary: record.description }
         : { target, state: 'in_progress', description: record.description, summary: record.description,
           progress: { completedLenses: Number(progress?.[1] ?? 0), totalLenses: Number(progress?.[2] ?? 0), stage: 'lenses' } }

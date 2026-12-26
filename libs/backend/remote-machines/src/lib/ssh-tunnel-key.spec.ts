@@ -402,6 +402,34 @@ describe('SshTunnelKeyProvisioner', () => {
     },
   );
 
+  it('offers the terminal command for the sudo-rs password message on install and removal', async () => {
+    const sudoRsPasswordRequired = {
+      ...passwordRequired,
+      stderr: 'sudo: interactive authentication is required\n',
+    };
+    operator.mockResolvedValue(sudoRsPasswordRequired);
+    const result = await sut.install(options);
+    const pending = (await store.read(options.machineId))?.pendingCleanup;
+    if (!pending) throw new Error('Expected cleanup journal.');
+    const { operationId, tag } = pending;
+    const publicRequest = { operationId, tag, publicKey };
+    expect(result).toMatchObject({
+      status: 'failed',
+      reason: 'sudo-password-required',
+      terminalCommand: renderTunnelKeyTerminalCommand('install', publicRequest),
+    });
+    // Install must not attempt a removal: the terminal command needs the key.
+    expect(operator).toHaveBeenCalledTimes(1);
+    await expect(
+      sut.cleanup({ ...options, operationId }),
+    ).resolves.toMatchObject({
+      status: 'pending',
+      operationId,
+      reason: 'sudo-password-required',
+      terminalCommand: renderTunnelKeyTerminalCommand('remove', publicRequest),
+    });
+  });
+
   it('refuses Strict without sudo and rejects a non-default worker port before staging or SSH', async () => {
     await expect(
       sut.install({ ...options, workerPort: 1234 }),

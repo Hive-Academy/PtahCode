@@ -60,6 +60,8 @@ const NODE_TS_PROFILE: StackProfile = {
     initializer: 'saas-workspace-initializer',
     architect: 'nx-workspace-architect',
     domain: 'ddd-architecture',
+    design: 'ui-ux-designer',
+    surface: 'ptah-surface-authoring',
   },
   requiredPlugins: ['ptah-nx-saas'],
   // THE intake vocabulary for this stack. `NEW_PROJECT_STACK_OPTIONS`
@@ -119,6 +121,8 @@ const DOTNET_PROFILE: StackProfile = {
     initializer: 'dotnet-solution-initializer',
     architect: 'dotnet-solution-architect',
     domain: 'ddd-architecture',
+    design: 'ui-ux-designer',
+    surface: 'ptah-surface-authoring',
   },
   // `ptah-dotnet` is Ptah's own glue plugin (Batch 3); `dotnet/skills` is
   // Microsoft's marketplace, installed through the external-marketplace path
@@ -183,6 +187,8 @@ const PYTHON_PROFILE: StackProfile = {
     initializer: 'python-workspace-initializer',
     architect: 'python-workspace-architect',
     domain: 'ddd-architecture',
+    design: 'ui-ux-designer',
+    surface: 'ptah-surface-authoring',
   },
   requiredPlugins: [],
   stackOptions: [
@@ -235,10 +241,12 @@ export const PLATFORM_AGNOSTIC_STACK_OPTIONS: readonly StackOption[] = [
 /**
  * The profile behind an intake's platform answer, or `null` when there is none.
  *
- * `undefined` maps to `node-ts`: absence on the wire means the client predates
- * the platform question, and every such client meant Node/TypeScript. `other`
- * maps to `null` — deliberately not to `node-ts`, because "none of these" is an
- * answer, not a missing one.
+ * `undefined` and `other` both map to `null`. An absent platform means the
+ * user has not said one (the text start flow never asks for it), and guessing
+ * Node/TypeScript there would enable its plugins, probe its toolchain and shape
+ * the procedure for a project that may be an iOS app. `other` is an answer, not
+ * a missing one, but it has no profile either. The classic intake form always
+ * sends a platform, so it is unaffected.
  *
  * Unlike {@link getStackProfile} this never throws: its input is a wire value,
  * and a wire value that does not resolve is a `null`, not a bug.
@@ -246,11 +254,10 @@ export const PLATFORM_AGNOSTIC_STACK_OPTIONS: readonly StackOption[] = [
 export function resolveStackProfileForPlatform(
   platform: NewProjectPlatform | undefined,
 ): StackProfile | null {
-  if (platform === 'other') {
+  if (platform === undefined || platform === 'other') {
     return null;
   }
-  const id = platform ?? 'node-ts';
-  return STACK_PROFILES.find((candidate) => candidate.id === id) ?? null;
+  return STACK_PROFILES.find((candidate) => candidate.id === platform) ?? null;
 }
 
 /**

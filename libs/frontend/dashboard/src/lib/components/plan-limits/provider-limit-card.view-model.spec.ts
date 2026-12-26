@@ -456,8 +456,8 @@ describe('provider-limit-card.view-model', () => {
         },
       });
       expect(vm.usageOnly?.cells.map(cell => cell.value)).toEqual(Array(3).fill('4 requests'));
-      expect(vm.notice).toContain('Not active');
-      expect(vm.notice?.includes('Codex home total, all keys. Not split by key.')).toBe(providerId === 'codex-api');
+      expect(vm.accountLine).toBe('Not active');
+      expect(vm.notice).toBe(providerId === 'codex-api' ? 'Codex home total, all keys. Not split by key.' : null);
       expect(JSON.stringify(vm)).not.toContain(sentinel);
     });
 

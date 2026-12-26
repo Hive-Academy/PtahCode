@@ -1,0 +1,75 @@
+<ptah-section-frame
+  heading="Risks to time and money"
+  description="Levels are Ptah's estimate, not a promise. Each risk can point to the decision that moves it."
+  [startOpen]="startOpen()"
+>
+  @if (total() === 0) {
+    <p class="empty np-body" data-testid="risks-empty">
+      No risks listed yet. Ptah adds them as the plan firms up.
+    </p>
+  } @else {
+    <div class="gauges">
+      @for (gauge of gauges(); track gauge.kind) {
+        <figure class="gauge" [attr.data-level]="gauge.level" [attr.data-kind]="gauge.kind">
+          <svg
+            class="gauge-dial"
+            viewBox="0 0 120 66"
+            aria-hidden="true"
+            focusable="false"
+          >
+            @for (band of bands; track band.level) {
+              <path
+                class="band"
+                [attr.data-band]="band.level"
+                [class.band-on]="gauge.level === band.level"
+                [attr.d]="band.path"
+                fill="none"
+                stroke-width="9"
+              />
+            }
+            @if (gauge.needle; as needle) {
+              <line class="needle" [attr.x1]="cx" [attr.y1]="cy" [attr.x2]="needle.x" [attr.y2]="needle.y" />
+            }
+            <circle class="hub" [attr.cx]="cx" [attr.cy]="cy" r="4" />
+          </svg>
+          <figcaption class="gauge-caption">
+            <span class="gauge-title">
+              <lucide-angular [img]="gauge.icon" class="gauge-icon" aria-hidden="true" />
+              {{ gauge.title }}
+            </span>
+            <strong class="gauge-word" data-testid="gauge-word">{{ gauge.word }}</strong>
+            <span class="gauge-count">{{ gauge.count }} (estimate)</span>
+          </figcaption>
+        </figure>
+      }
+    </div>
+
+    <ul class="risk-list" data-testid="risk-list">
+      @for (row of rows(); track row.risk.id) {
+        <li class="risk" [attr.data-level]="row.risk.level" [attr.data-testid]="'risk-' + row.risk.id">
+          <div class="risk-head">
+            <span class="risk-kind">
+              @if (iconFor(row.risk.kind); as icon) {
+                <lucide-angular [img]="icon" class="gauge-icon" aria-hidden="true" />
+              }
+              {{ row.kindWord }}
+            </span>
+            <strong class="risk-label">{{ row.risk.label }}</strong>
+            <span class="risk-level" data-testid="risk-level">{{ row.levelWord }} (estimate)</span>
+          </div>
+          <p class="risk-why">{{ row.risk.why }}</p>
+          @if (row.decision; as link) {
+            <button
+              type="button"
+              class="risk-link"
+              [attr.data-decision]="link.id"
+              (click)="decisionRequested.emit(link.id)"
+            >
+              See the decision: {{ link.title }}
+            </button>
+          }
+        </li>
+      }
+    </ul>
+  }
+</ptah-section-frame>

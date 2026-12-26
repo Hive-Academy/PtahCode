@@ -1,13 +1,16 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { realpath as fsRealpath, stat as fsStat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { FileType } from '@ptah-extension/platform-core';
-import type {
-  LaneFailureClassifier,
-  LaneTaskKindClassificationInput,
-  LaneTaskKindClassifier,
-  OutcomeTaskKind,
+import {
+  AgentId,
+  type AgentProcessInfo,
+  type LaneFailureClassifier,
+  type LaneTaskKindClassificationInput,
+  type LaneTaskKindClassifier,
+  type OutcomeTaskKind,
 } from '@ptah-extension/shared';
 import type {
   SdkAdapterSubagentEndedEvent,
@@ -26,6 +29,7 @@ import { hostDeliverablesReportId } from './write/report-effect';
 import type { HeldOutcomeReport } from './store/lane-outcome.store';
 import type { LaneOutcomeLogger } from './lane-outcome-logger';
 import { taskKindForRole } from './task-kind-mapping';
+import type { WorktreeChangeTracker } from './worktree-change-tracker';
 
 const logger: LaneOutcomeLogger = {
   debug: jest.fn(),
@@ -754,10 +758,13 @@ describe('LaneOutcomeRecorder review capture', () => {
     ],
     ['self-review', 'Reviewed-Run: lane:reviewer\nVerdict: APPROVED'],
   ])(
-    'refuses %s, changes no row and logs identifiers only',
+    'refuses %s, changes no row, logs identifiers only, and counts the reason',
     async (refusal, text) => {
       const { store, recorder, warn } = await withTarget();
       const before = await store.get('lane:target');
+      const countBefore = LaneOutcomeRecorder.reviewRefusalCount(
+        refusal as Parameters<typeof LaneOutcomeRecorder.reviewRefusalCount>[0],
+      );
       const result = await recorder.captureReview({
         reviewerRunId: 'lane:reviewer',
         text,
@@ -769,6 +776,16 @@ describe('LaneOutcomeRecorder review capture', () => {
       });
       expect(JSON.stringify(warn.mock.calls)).not.toContain('Verdict');
       expect(await store.get('lane:target')).toEqual(before);
+      expect(
+        LaneOutcomeRecorder.reviewRefusalCount(
+          refusal as Parameters<typeof LaneOutcomeRecorder.reviewRefusalCount>[0],
+        ),
+      ).toBe(countBefore + 1);
+      expect(
+        LaneOutcomeRecorder.reviewRefusalCounts()[
+          refusal as Parameters<typeof LaneOutcomeRecorder.reviewRefusalCount>[0]
+        ],
+      ).toBe(countBefore + 1);
     },
   );
 
@@ -1112,5 +1129,276 @@ describe('LaneOutcomeRecorder host-observed deliverables', () => {
     expect(submit).not.toHaveBeenCalled();
     expect(await h.store.hasReceipt(reportId)).toBe(false);
     expect((await h.store.get(runId))?.verdict).toBe('unverified');
+  });
+});
+
+describe('LaneOutcomeRecorder onChanges callback', () => {
+  const dirs: string[] = [];
+
+  afterEach(async () => {
+    await Promise.all(
+      pipelines.splice(0).map((pipeline) => pipeline.dispose()),
+    );
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function makeTempDir(prefix: string): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    dirs.push(dir);
+    return dir;
+  }
+
+  function makeGitRepo(): string {
+    const root = makeTempDir('ptah-changes-repo-');
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.org',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--allow-empty',
+        '-qm',
+        'init',
+      ],
+      { cwd: root },
+    );
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: root,
+      encoding: 'utf8',
+    }).trim();
+    execFileSync('git', ['update-ref', 'refs/remotes/origin/main', head], {
+      cwd: root,
+    });
+    return root;
+  }
+
+  async function startTrackedRun(
+    recorder: LaneOutcomeRecorder,
+    agentId: AgentProcessInfo['agentId'],
+    workingDirectory: string,
+    storage: string,
+  ): Promise<void> {
+    const tracker = (
+      recorder as unknown as { tracker: WorktreeChangeTracker }
+    ).tracker;
+    const origSnapshot = tracker.snapshot.bind(tracker);
+    let baselineResolve!: () => void;
+    const baselineReady = new Promise<void>((resolve) => {
+      baselineResolve = resolve;
+    });
+    const spy = jest
+      .spyOn(tracker, 'snapshot')
+      .mockImplementationOnce(async (cwd, sha) => {
+        try {
+          return await origSnapshot(cwd, sha);
+        } finally {
+          baselineResolve();
+        }
+      });
+    recorder.recordLaneStart(
+      { agentId, turnSeq: 1, workingDirectory },
+      { extensionPath: storage, globalStoragePath: storage },
+    );
+    await baselineReady;
+    spy.mockRestore();
+  }
+
+  it.each([0, 2])(
+    'reports %i changed files on a non-overlapped git run',
+    async (fileCount) => {
+      const repo = makeGitRepo();
+      const storage = makeTempDir('ptah-changes-store-');
+      const { recorder, pipeline } = harness();
+      const agentId = AgentId.create();
+      await startTrackedRun(recorder, agentId, repo, storage);
+      for (let i = 0; i < fileCount; i += 1) {
+        writeFileSync(join(repo, `file-${i}.txt`), `content-${i}\n`);
+      }
+      const onChanges = jest.fn();
+      recorder.recordLaneCompletion(
+        laneInput(`lane:count-${fileCount}`, { agentId, workspaceRoot: repo }),
+        { onChanges },
+      );
+      await recorder.drainLaneCaptures();
+      await pipeline.flush();
+      expect(onChanges).toHaveBeenCalledTimes(1);
+      expect(onChanges).toHaveBeenCalledWith(fileCount);
+    },
+  );
+
+  it('reports null when no run was started, worktree is not git, or capture fails', async () => {
+    const storage = makeTempDir('ptah-changes-store-');
+    const nonGit = makeTempDir('ptah-changes-nongit-');
+    const repo = makeGitRepo();
+    const { recorder, pipeline, store } = harness();
+
+    const noRunChanges = jest.fn();
+    recorder.recordLaneCompletion(laneInput('lane:no-run'), {
+      onChanges: noRunChanges,
+    });
+    await pipeline.flush();
+    expect(noRunChanges).toHaveBeenCalledTimes(1);
+    expect(noRunChanges).toHaveBeenCalledWith(null);
+
+    const nonGitChanges = jest.fn();
+    const nonGitAgent = AgentId.create();
+    await startTrackedRun(recorder, nonGitAgent, nonGit, storage);
+    recorder.recordLaneCompletion(
+      laneInput('lane:non-git', {
+        agentId: nonGitAgent,
+        workspaceRoot: nonGit,
+      }),
+      { onChanges: nonGitChanges },
+    );
+    await recorder.drainLaneCaptures();
+    await pipeline.flush();
+    expect(nonGitChanges).toHaveBeenCalledTimes(1);
+    expect(nonGitChanges).toHaveBeenCalledWith(null);
+
+    const failedChanges = jest.fn();
+    const failedAgent = AgentId.create();
+    await startTrackedRun(recorder, failedAgent, repo, storage);
+    const tracker = (
+      recorder as unknown as { tracker: WorktreeChangeTracker }
+    ).tracker;
+    jest.spyOn(tracker, 'snapshot').mockRejectedValueOnce(new Error('git boom'));
+    recorder.recordLaneCompletion(
+      laneInput('lane:capture-fail', {
+        agentId: failedAgent,
+        workspaceRoot: repo,
+      }),
+      { onChanges: failedChanges },
+    );
+    await recorder.drainLaneCaptures();
+    await pipeline.flush();
+    expect(failedChanges).toHaveBeenCalledTimes(1);
+    expect(failedChanges).toHaveBeenCalledWith(null);
+    expect(await store.get('lane:capture-fail')).not.toBeNull();
+  });
+
+  it('reports null for an overlapped run with 5 files and 0 for an overlapped run with 0 files', async () => {
+    const repoFive = makeGitRepo();
+    const storageFive = makeTempDir('ptah-changes-store-5-');
+    const hFive = harness();
+    const agentFive1 = AgentId.create();
+    const agentFive2 = AgentId.create();
+    await startTrackedRun(hFive.recorder, agentFive1, repoFive, storageFive);
+    await startTrackedRun(hFive.recorder, agentFive2, repoFive, storageFive);
+    for (let i = 0; i < 5; i += 1) {
+      writeFileSync(join(repoFive, `file-${i}.txt`), `line-${i}\n`);
+    }
+    const onFive = jest.fn();
+    hFive.recorder.recordLaneCompletion(
+      laneInput('lane:overlap-5', {
+        agentId: agentFive1,
+        workspaceRoot: repoFive,
+      }),
+      { onChanges: onFive },
+    );
+    await hFive.recorder.drainLaneCaptures();
+    await hFive.pipeline.flush();
+    expect(onFive).toHaveBeenCalledTimes(1);
+    expect(onFive).toHaveBeenCalledWith(null);
+    expect((await hFive.store.get('lane:overlap-5'))?.overlapped).toBe(true);
+
+    const repoZero = makeGitRepo();
+    const storageZero = makeTempDir('ptah-changes-store-0-');
+    const hZero = harness();
+    const agentZero1 = AgentId.create();
+    const agentZero2 = AgentId.create();
+    await startTrackedRun(hZero.recorder, agentZero1, repoZero, storageZero);
+    await startTrackedRun(hZero.recorder, agentZero2, repoZero, storageZero);
+    const onZero = jest.fn();
+    hZero.recorder.recordLaneCompletion(
+      laneInput('lane:overlap-0', {
+        agentId: agentZero1,
+        workspaceRoot: repoZero,
+      }),
+      { onChanges: onZero },
+    );
+    await hZero.recorder.drainLaneCaptures();
+    await hZero.pipeline.flush();
+    expect(onZero).toHaveBeenCalledTimes(1);
+    expect(onZero).toHaveBeenCalledWith(0);
+    expect((await hZero.store.get('lane:overlap-0'))?.overlapped).toBe(true);
+  });
+
+  it('invokes onChanges once per completion even when drainLaneCaptures falls back before capture settles', async () => {
+    const repo = makeGitRepo();
+    const storage = makeTempDir('ptah-changes-store-drain-');
+    const { recorder, pipeline, store } = harness();
+    const agentId = AgentId.create();
+    await startTrackedRun(recorder, agentId, repo, storage);
+    const tracker = (
+      recorder as unknown as { tracker: WorktreeChangeTracker }
+    ).tracker;
+    let releaseCapture!: () => void;
+    jest.spyOn(tracker, 'snapshot').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseCapture = () => resolve(null);
+        }),
+    );
+    const onChanges = jest.fn();
+    recorder.recordLaneCompletion(
+      laneInput('lane:drain-once', {
+        agentId,
+        workspaceRoot: repo,
+      }),
+      { onChanges },
+    );
+    await recorder.drainLaneCaptures();
+    releaseCapture();
+    await settle();
+    await pipeline.flush();
+    expect(onChanges).toHaveBeenCalledTimes(1);
+    expect(onChanges).toHaveBeenCalledWith(null);
+    expect(await store.get('lane:drain-once')).not.toBeNull();
+  });
+
+  it('catches and logs callback exceptions and still writes the outcome row', async () => {
+    const repo = makeGitRepo();
+    const storage = makeTempDir('ptah-changes-store-throw-');
+    const { recorder, pipeline, store, warn } = harness();
+
+    const throwingNoRun = jest.fn(() => {
+      throw new Error('callback failure');
+    });
+    recorder.recordLaneCompletion(laneInput('lane:throw-no-run'), {
+      onChanges: throwingNoRun,
+    });
+    await pipeline.flush();
+    expect(throwingNoRun).toHaveBeenCalledTimes(1);
+    expect(await store.get('lane:throw-no-run')).not.toBeNull();
+    expect(warn).toHaveBeenCalledWith('Lane change callback failed', {
+      runId: 'lane:throw-no-run',
+      code: 'Error',
+    });
+
+    const throwingWithRun = jest.fn(() => {
+      throw new Error('callback failure');
+    });
+    const agentThrow = AgentId.create();
+    await startTrackedRun(recorder, agentThrow, repo, storage);
+    recorder.recordLaneCompletion(
+      laneInput('lane:throw-run', {
+        agentId: agentThrow,
+        workspaceRoot: repo,
+      }),
+      { onChanges: throwingWithRun },
+    );
+    await recorder.drainLaneCaptures();
+    await pipeline.flush();
+    expect(throwingWithRun).toHaveBeenCalledTimes(1);
+    expect(await store.get('lane:throw-run')).not.toBeNull();
+    expect(warn).toHaveBeenCalledWith('Lane change callback failed', {
+      runId: 'lane:throw-run',
+      code: 'Error',
+    });
   });
 });

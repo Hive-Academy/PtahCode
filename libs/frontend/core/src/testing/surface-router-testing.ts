@@ -46,7 +46,7 @@ const SURFACE_TEST_CHILDREN: Partial<Record<ViewType, Routes>> = {
 export function surfaceTestRoutes(): Routes {
   return [
     ...SURFACE_ROUTE_IDS.map((id) => ({
-      path: id,
+      path: id === 'space' ? 'spaces/:spaceId' : id,
       children: SURFACE_TEST_CHILDREN[id] ?? [],
     })),
     { path: '', pathMatch: 'full' as const, redirectTo: DEFAULT_SURFACE_ID },

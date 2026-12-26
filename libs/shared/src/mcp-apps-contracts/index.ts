@@ -122,3 +122,13 @@ export {
 } from './surface-catalog';
 
 export * from '../lib/local-command';
+
+// Spaces (issue 2016): origin and path rules, CSP builder, launch metadata,
+// manifest and frame bridge contracts.
+export * from './space-path';
+export * from './space-csp';
+export * from './space-server-url';
+export * from './space-rate-limit';
+export * from './space-launch-meta.schemas';
+export * from './space-manifest.schemas';
+export * from './space-bridge.schemas';

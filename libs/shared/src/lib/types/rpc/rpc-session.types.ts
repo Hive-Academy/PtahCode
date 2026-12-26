@@ -398,6 +398,8 @@ export interface SessionCliOutputPageResult {
  * never "recompute it".
  */
 export interface SessionStatsEntry {
+  /** Host-observed billing for the counted Pi turns. */
+  piBillingBasis?: 'local' | 'api-key' | 'mixed';
   /** Session ID */
   readonly sessionId: string;
   /** Primary model of the counted usage (highest cost, then most tokens). */
@@ -532,10 +534,7 @@ export type SessionStatsPricingCoverage = 'full' | 'partial' | 'none';
  * New valuations use 'unknown' whenever totalCost is null.
  */
 export type SessionCostBasis =
-  | 'reported'
-  | 'estimated'
-  | 'covered-by-subscription'
-  | 'unknown';
+  'reported' | 'estimated' | 'covered-by-subscription' | 'unknown';
 
 /**
  * Narrow cause of a null cost. `rate-missing` labels a model that ran with
@@ -544,9 +543,7 @@ export type SessionCostBasis =
  * cannot be valued (invalid or missing counters, ambiguous cache semantics).
  */
 export type SessionCostUnavailableReason =
-  | 'billing-unknown'
-  | 'rate-missing'
-  | 'usage-incomplete';
+  'billing-unknown' | 'rate-missing' | 'usage-incomplete';
 
 /**
  * Non-secret evidence for the model rate used in a cost calculation.

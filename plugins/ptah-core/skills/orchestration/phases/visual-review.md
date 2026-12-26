@@ -3,7 +3,7 @@ version: 2
 kind: visual-review
 input: [context.md, implementation-plan.md, approved prototype or before screenshots, Electron app, changed UI files]
 deliverable: [visual-review.md, Electron screenshots]
-verdict: [APPROVE, REVISE, REJECT]
+verdict: [APPROVED, REVISE, REJECTED]
 acceptanceStep: ['See ../SKILL.md orchestrator acceptance step', orchestrator checks visual evidence and independent verdict before UI acceptance]
 requiredCapabilities: [inspect rendered Electron UI, capture screenshots, measure accessibility]
 machineCapabilities: [browser]
@@ -22,7 +22,18 @@ Write `visual-review.md` in the task folder and screenshots from Electron. Inclu
 
 ## Return value
 
-Return `WROTE: <absolute path>`, then verdict and issue counts by severity.
+The task brief names the run id of the lane under review as `Reviewed-Run: <runId>`; copy it verbatim, never invent or guess it. If the brief gave no run id, say so in the report and skip both lines below; do not fabricate one.
+
+End `visual-review.md`, and your reply, with these two lines exactly, matched case-insensitively:
+
+```
+Reviewed-Run: <runId from the brief>
+Verdict: <one of APPROVED, REVISE or REJECTED>
+```
+
+Use REJECTED only when the rendered UI cannot be fixed by revision (wrong build, unapproved deviation that must be reverted, or unsalvageable); use REVISE for fixable findings.
+
+Return `WROTE: <absolute path>`, then the two lines above, then issue counts by severity.
 
 ## Refusals
 

@@ -759,12 +759,52 @@ describe('ObservationRetentionStore (real SQLite)', () => {
         pendingRows: 2,
         pendingBytes: 6,
         oldestPendingAt: NOW - 20 * DAY,
+        pendingSessions: 1,
         stuckEligibleRows: 1,
         quarantineLedgerRows: 0,
         bootScanFailuresPending: 0,
         bootScanFailuresGivenUp: 0,
         readErrors: [],
       });
+    });
+
+    it('counts distinct sessions with a pending row (TASK_2026_2561, finding 5)', () => {
+      const { t, store } = fresh();
+      seedObservations(t.raw, [
+        {
+          sessionId: 'a',
+          kind: 'tool-use',
+          capturedAt: NOW - 2 * DAY,
+          processedAt: null,
+          toolResponseText: 'a1',
+        },
+        {
+          sessionId: 'a',
+          kind: 'tool-use',
+          capturedAt: NOW - 1 * DAY,
+          processedAt: null,
+          toolResponseText: 'a2',
+        },
+        {
+          sessionId: 'b',
+          kind: 'tool-use',
+          capturedAt: NOW - 1 * DAY,
+          processedAt: null,
+          toolResponseText: 'b1',
+        },
+        {
+          sessionId: 'c',
+          kind: 'tool-use',
+          capturedAt: NOW - 1 * DAY,
+          processedAt: NOW,
+          toolResponseText: 'c1',
+        },
+      ]);
+
+      const reading = store.readLiveStorage(NOW - 14 * DAY);
+
+      expect(reading.pendingRows).toBe(3);
+      expect(reading.pendingSessions).toBe(2);
     });
 
     it('excludes a private bot pending row from the pending, byte and stuck probes', () => {
@@ -877,6 +917,7 @@ describe('ObservationRetentionStore (real SQLite)', () => {
         pendingRows: null,
         pendingBytes: null,
         oldestPendingAt: null,
+        pendingSessions: null,
         stuckEligibleRows: null,
         quarantineLedgerRows: null,
         bootScanFailuresPending: null,

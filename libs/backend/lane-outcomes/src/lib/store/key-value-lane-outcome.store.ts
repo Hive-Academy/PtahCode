@@ -1,7 +1,7 @@
 import type { LaneOutcomeRecord, OutcomeTaskKind } from '@ptah-extension/shared';
 import type { IStateStorage } from '@ptah-extension/platform-core';
 import { z } from 'zod';
-import { LaneOutcomeRowSchema } from '../lane-outcome.schema';
+import { LaneOutcomeRecordSchema } from '../lane-outcome.schema';
 import type { LaneOutcomeLogger } from '../lane-outcome-logger';
 import type {
   HeldOutcomeReport,
@@ -68,7 +68,7 @@ export class KeyValueLaneOutcomeStore extends InMemoryLaneOutcomeStore {
       });
       return;
     }
-    const rows = validItems(envelope.rows, LaneOutcomeRowSchema);
+    const rows = validItems(envelope.rows, LaneOutcomeRecordSchema);
     const receipts = validItems(envelope.receipts, ReceiptSchema);
     const held = validItems(envelope.held, HeldSchema);
     const budgetStopped = validItems(envelope.budgetStopped, z.string());

@@ -60,7 +60,82 @@ const openSection = (root: HTMLElement, fixture: { detectChanges(): void }) => {
 };
 
 describe('InspectorLimitsLanesComponent', () => {
+  beforeEach(() => localStorage.clear());
   afterEach(() => TestBed.resetTestingModule());
+
+  function renderLimits() {
+    TestBed.configureTestingModule({ imports: [InspectorLimitsLanesComponent] });
+    const fixture = TestBed.createComponent(InspectorLimitsLanesComponent);
+    fixture.componentRef.setInput('limits', buildStatsLimitViewModel({
+      sessionId: 's',
+      sessionOwnerKey: null,
+      sessionModelScope: null,
+      owners: [],
+      laneRuns: [run('a', 'frontend')],
+      now,
+      time: { timeZone: 'UTC', zoneNameLocale: 'en-GB' },
+    }));
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const group = root.querySelector('[data-testid="limits-view-toggle"]');
+    const dials = group?.querySelector<HTMLButtonElement>('[data-testid="limits-view-dials"]');
+    const bars = group?.querySelector<HTMLButtonElement>('[data-testid="limits-view-bars"]');
+    if (!group || !dials || !bars) throw new Error('Missing plan limit view controls');
+    return { fixture, root, group, dials, bars };
+  }
+
+  it('starts with only the dials and marks Dials pressed', () => {
+    const { root, dials, bars } = renderLimits();
+    expect(root.querySelector('[data-testid="limits-dials"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="limits-ledger"]')).toBeNull();
+    expect(dials.getAttribute('aria-pressed')).toBe('true');
+    expect(bars.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('groups two native view buttons without nested controls', () => {
+    const { group, dials, bars } = renderLimits();
+    expect(group.getAttribute('role')).toBe('group');
+    expect(group.getAttribute('aria-label')).toBe('Plan limit view');
+    expect(Array.from(group.querySelectorAll('button'))).toEqual([dials, bars]);
+    expect([dials.textContent, bars.textContent]).toEqual(['Dials', 'Bars']);
+    const interactive = 'button, a[href], input, select, textarea, [role="button"], [tabindex]';
+    expect(group.closest(interactive)).toBeNull();
+    for (const button of [dials, bars]) {
+      expect(button.type).toBe('button');
+      expect(button.parentElement).toBe(group);
+      expect(button.querySelector(interactive)).toBeNull();
+    }
+  });
+
+  it('switches the view and legend together and saves the choice', () => {
+    const { fixture, root, dials, bars } = renderLimits();
+    const legend = () => root.querySelector('.limits-info')?.getAttribute('aria-label');
+    const original = legend();
+    expect(original).toContain('Dials show percent used per window.');
+    bars.click();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="limits-ledger"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="limits-dials"]')).toBeNull();
+    expect(bars.getAttribute('aria-pressed')).toBe('true');
+    expect(dials.getAttribute('aria-pressed')).toBe('false');
+    expect(localStorage.getItem('ptah.inspector-limit-view.v1')).toBe('bars');
+    expect(legend()).toBe(
+      'Each segment is ten percent used. A dashed outline means the reading is not confirmed. A dash means usage is unknown. Select a provider for details.',
+    );
+    dials.click();
+    fixture.detectChanges();
+    expect(legend()).toBe(original);
+    expect(root.querySelector('[data-testid="limits-dials"]')).not.toBeNull();
+    expect(localStorage.getItem('ptah.inspector-limit-view.v1')).toBe('dials');
+  });
+
+  it('opens the ledger when Bars was saved before creation', () => {
+    localStorage.setItem('ptah.inspector-limit-view.v1', 'bars');
+    const { root, bars } = renderLimits();
+    expect(root.querySelector('[data-testid="limits-ledger"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="limits-dials"]')).toBeNull();
+    expect(bars.getAttribute('aria-pressed')).toBe('true');
+  });
 
   it('shows one provider for three runs across roles, with unknown usage', () => {
     TestBed.configureTestingModule({
@@ -119,7 +194,9 @@ describe('InspectorLimitsLanesComponent', () => {
       '[data-testid="limit-cell-disclose"]',
     );
     expect(disclose?.getAttribute('aria-expanded')).toBe('false');
-    expect(root.querySelector('[data-testid="limit-detail"]')).toBeNull();
+    const panel = root.querySelector<HTMLElement>('[data-testid="limit-detail"]');
+    expect(panel?.hidden).toBe(true);
+    expect(disclose?.getAttribute('aria-controls')).toBe(panel?.id);
     // This fixture owns no readable window, so the name carries no count;
     // the counted form has its own test.
     expect(disclose?.getAttribute('aria-label')).toBe(
@@ -129,6 +206,7 @@ describe('InspectorLimitsLanesComponent', () => {
     disclose?.click();
     fixture.detectChanges();
     const panelId = disclose?.getAttribute('aria-controls') ?? '';
+    expect(panel?.hidden).toBe(false);
     expect(panelId).not.toBe('');
     // `aria-controls` names the panel the control opens, and it exists.
     expect(root.querySelector(`#${panelId}`)).not.toBeNull();
@@ -137,7 +215,8 @@ describe('InspectorLimitsLanesComponent', () => {
 
     disclose?.click();
     fixture.detectChanges();
-    expect(root.querySelector('[data-testid="limit-detail"]')).toBeNull();
+    expect(root.querySelector('[data-testid="limit-detail"]')).toBe(panel);
+    expect(panel?.hidden).toBe(true);
   });
 
   it('keeps the sole recorded usage digest visible before and after disclosure', () => {
@@ -356,7 +435,11 @@ describe('InspectorLimitsLanesComponent dedupe (M8)', () => {
 
   it('shows a Claude lane on the session account once, not twice', () => {
     const rows = renderRows(claude);
-    expect(rows).toHaveLength(1);
+    // One Claude cell, then the configured Codex account that no lane uses.
+    expect(rows).toHaveLength(2);
+    expect(rows.map(row => row.getAttribute('data-provider-id'))).toEqual([
+      'session-provider', `provider:owner:${codex.key}`,
+    ]);
     expect(rows[0].querySelector('.dial-value')?.textContent?.trim()).toBe('81');
   });
 
@@ -481,10 +564,10 @@ describe('Plan Limits provider states', () => {
     }
     expect(tile.querySelector('.cell-dot')).toBeNull();
     openSection(root, fixture);
-    const lines = tile.querySelectorAll('.det-item[data-window-key]');
+    const lines = tile.querySelectorAll('.stat-row[data-window-key]');
     expect(lines).toHaveLength(2);
     expect(lines[1].textContent).toContain('95%');
-    expect(lines[1].textContent).toMatch(/reset/i);
+    expect(lines[1].querySelector('.reset')?.textContent).toMatch(/10\s*m/i);
     expect(lines[1].textContent).toMatch(/Provider API/i);
   });
 
@@ -612,14 +695,12 @@ describe('Plan Limits provider states', () => {
       windows: [{ ...hourly, used: { kind: 'percent', percent: 40 } }],
     });
     const foot = root.querySelector('[data-testid="limit-cell-name"]');
-    // The visible text clips to an ellipsis by CSS, so the full name has to
-    // stay on the tooltip and on the accessible name.
+    // The visible text is the short name, so the full name has to stay on the
+    // tooltip and on the accessible name.
     expect(foot?.getAttribute('aria-label')).toBe(
       'Antigravity (subscription) (#c41e)',
     );
-    expect(foot?.querySelector('.cell-name')?.textContent?.trim()).toBe(
-      'Antigravity (subscription)',
-    );
+    expect(foot?.querySelector('.cell-name')?.textContent?.trim()).toBe('Antigravity');
   });
 
   it('shows the reader-failure reason as a visible line and no meter', () => {
@@ -634,6 +715,63 @@ describe('Plan Limits provider states', () => {
     });
     expect(root.textContent).toContain('Grok CLI did not respond in time');
     expect(root.querySelector('ptah-meter')).toBeNull();
+  });
+
+  it('keeps both family pairs in one track with compact segmented detail rows', () => {
+    const family = (group: string, weekly: number, fiveHour: number): PlanLimitWindow[] => {
+      const base = { ...hourly, group, resetsAt: now + 86_400_000, usedSource: 'provider-unofficial', resetSource: 'provider-unofficial' } as const;
+      return [
+        { ...base, key: 'weekly', kind: 'weekly', label: group + ' · Weekly', used: { kind: 'percent', percent: weekly } },
+        { ...base, label: group + ' · 5 Hour', used: { kind: 'percent', percent: fiveHour } },
+      ];
+    };
+    const root = renderOpen({
+      owner: agy, status: 'available', windowSetEstablished: true, ownerEvidence: [],
+      windows: [...family('Gemini Models', 72, 1), ...family('Claude and GPT models', 0, 0)],
+    });
+    expect(root.querySelector('.cell-wide')).toBeNull();
+    expect(root.querySelector('[data-testid="limit-detail-owner"]')).toBeNull();
+    const tile = root.querySelectorAll('[data-testid="limit-cell"]').item(0);
+    expect([...tile.querySelectorAll('.family-row')].map(row => row.querySelectorAll('.gauge').length)).toEqual([2, 2]);
+    const panel = tile.querySelectorAll('[data-testid="limit-detail"]').item(0);
+    expect([...panel.querySelectorAll('.caption')].map(node => node.textContent)).toEqual([
+      'Gemini Models', 'Claude and GPT models',
+    ]);
+    // One source for every row: the panel names it once, beside the provider.
+    expect(panel.querySelector('[data-testid="limit-panel-source"]')?.textContent).toBe('Unofficial');
+    expect(panel.querySelectorAll('[data-testid="limit-reset-head"]')).toHaveLength(1);
+    const rows = panel.querySelectorAll('[data-testid="limit-stat-row"]');
+    expect(rows).toHaveLength(4);
+    expect([...rows].map(row => row.querySelectorAll('i[data-on]').length)).toEqual([7, 1, 0, 0]);
+    rows.forEach((row, index) => {
+      expect(row.getAttribute('data-state')).toBe('healthy');
+      expect(row.querySelectorAll('.segs i')).toHaveLength(10);
+      // Assistive text keeps what the short row leaves out.
+      const spoken = row.querySelector('.sr-only')?.textContent ?? '';
+      expect(spoken).toContain(index % 2 ? '5 Hour' : 'Weekly');
+      expect(spoken).toMatch(/Resets? .+Unofficial/);
+      const visible = row.querySelectorAll('[aria-hidden="true"]');
+      expect(visible).toHaveLength(4);
+      expect(row.querySelector('.source')).toBeNull();
+      expect(visible.item(0).textContent).toBe(index % 2 ? '5 Hour' : 'Weekly');
+      expect([...visible].map(node => node.textContent).join(' ')).not.toMatch(/Gemini Models|Claude and GPT models/);
+      expect(row.querySelector('button, a, [tabindex]')).toBeNull();
+    });
+  });
+
+  it('keeps the source on each row when the rows differ', () => {
+    const root = renderOpen({
+      owner: agy, status: 'available', windowSetEstablished: true, ownerEvidence: [],
+      windows: [
+        hourly,
+        { ...hourly, key: 'weekly', kind: 'weekly', label: 'Weekly', usedSource: 'provider-unofficial', resetSource: 'provider-unofficial' },
+      ],
+    });
+    const panel = root.querySelector('[data-testid="limit-detail"]');
+    expect(panel?.querySelector('[data-testid="limit-panel-source"]')).toBeNull();
+    const sources = [...(panel?.querySelectorAll('.source') ?? [])].map(node => node.textContent);
+    expect(sources).toHaveLength(2);
+    expect(new Set(sources).size).toBe(2);
   });
 
   it('shows every reported Antigravity window, grouped by model family', () => {
@@ -680,8 +818,11 @@ describe('Plan Limits provider states', () => {
       const root = renderOpen({ ...base, windows });
       const tile = root.querySelectorAll('[data-testid="limit-cell"]')[0];
       expect(tile.querySelectorAll('.gauge')).toHaveLength(windows.length);
-      expect(tile.querySelectorAll('.det-item[data-window-key]')).toHaveLength(windows.length);
+      expect(tile.querySelectorAll('.stat-row[data-window-key]')).toHaveLength(windows.length);
+      // Families stand side by side in a full-row card, so the section stays short.
+      expect(tile.querySelector('.cell')?.hasAttribute('data-wide')).toBe(tile.querySelectorAll('.family-row').length > 1);
       if (windows.includes(othersWeekly)) {
+        expect(tile.querySelector('.cell')?.hasAttribute('data-wide')).toBe(true);
         const families = [...tile.querySelectorAll('.family-row')];
         expect(families.map(row => row.getAttribute('data-family'))).toEqual([
           'Gemini models', 'Claude and GPT models',

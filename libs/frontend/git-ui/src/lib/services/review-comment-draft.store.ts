@@ -223,6 +223,7 @@ export class ReviewCommentDraftStore {
       const result = await sender.send(
         feedbackTarget(owner),
         formatReviewCommentMessage(drafts),
+        { authoredText: drafts.map((draft) => draft.body).join('\n') },
       );
       if (result.sent) {
         const sent = new Set(drafts.map((draft) => draft.id));

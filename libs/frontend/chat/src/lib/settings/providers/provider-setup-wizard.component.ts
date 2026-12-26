@@ -1,3 +1,4 @@
+import { PiSettingsComponent } from './pi-settings.component';
 import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 /**
  * ProviderSetupWizardComponent — TASK_2026_523_c3df, group D1 (the wizard).
@@ -43,8 +44,18 @@ import {
   viewChild,
   type WritableSignal,
 } from '@angular/core';
-import { LucideAngularModule, Check, Eye, EyeOff, Server } from 'lucide-angular';
-import { CliSetupService, LoggingService, injectWallClock } from '@ptah-extension/core';
+import {
+  LucideAngularModule,
+  Check,
+  Eye,
+  EyeOff,
+  Server,
+} from 'lucide-angular';
+import {
+  CliSetupService,
+  LoggingService,
+  injectWallClock,
+} from '@ptah-extension/core';
 import type { LucideIconData } from 'lucide-angular';
 import {
   MotionStageDirective,
@@ -60,7 +71,10 @@ import {
   PtahInputDirective,
   PtahSkeletonComponent,
 } from '@ptah-extension/ui';
-import type { ProviderModelSelection, ProviderMarkLucideIcon } from '@ptah-extension/ui';
+import type {
+  ProviderModelSelection,
+  ProviderMarkLucideIcon,
+} from '@ptah-extension/ui';
 import {
   getAllAnthropicProviders,
   getAnthropicProvider,
@@ -79,10 +93,14 @@ import type {
   SettingScope,
 } from '@ptah-extension/shared';
 import { injectAppScopeName, saveTargetLabels } from './app-scope-label';
-import { CliSetupGuideComponent, type CliSetupGuidePhase } from './cli-setup/cli-setup-guide.component';
+import {
+  CliSetupGuideComponent,
+  type CliSetupGuidePhase,
+} from './cli-setup/cli-setup-guide.component';
 
 /** One of the five wizard steps. */
-export type WizardStepId = 'provider' | 'credential' | 'verify' | 'models' | 'scope';
+export type WizardStepId =
+  'provider' | 'credential' | 'verify' | 'models' | 'scope';
 
 /** The wizard's auth mode, as the draft-probe contract spells it. */
 export type WizardAuthMode = AuthVerifyDraftConnectionParams['authMode'];
@@ -113,7 +131,8 @@ export interface WizardExternalAuthState {
 }
 
 /** Requests for sign-in and CLI-installation work the host must perform. */
-export type WizardExternalAction = 'sign-in' | 'sign-in-cancel' | 'cli-login' | 'cli-check';
+export type WizardExternalAction =
+  'sign-in' | 'sign-in-cancel' | 'cli-login' | 'cli-check';
 
 /** Host-reported commit progress on the Scope step. */
 export type WizardCommitState = 'idle' | 'saving' | 'saved' | 'failed';
@@ -161,7 +180,11 @@ export interface ProviderWizardCommit {
   /** Tier mappings; `''` entries mean the provider default tier. */
   readonly tiers: ProviderWizardTierMappings;
   /** Stored main-agent tiers as loaded into the Models step (`null` = unset). */
-  readonly tierSnapshot: { readonly everyday: string | null; readonly complex: string | null; readonly fast: string | null };
+  readonly tierSnapshot: {
+    readonly everyday: string | null;
+    readonly complex: string | null;
+    readonly fast: string | null;
+  };
   /** Tiers whose value differs from {@link tierSnapshot}; only these are saved. */
   readonly editedTiers: readonly WizardTierKey[];
   readonly saveTo: SettingScope;
@@ -190,10 +213,13 @@ interface WizardProviderOption {
 }
 
 /** Selection on the Provider step: a registry entry or the custom endpoint. */
-type WizardSelection = { readonly kind: 'registry'; readonly id: string } | { readonly kind: 'custom' };
+type WizardSelection =
+  | { readonly kind: 'registry'; readonly id: string }
+  | { readonly kind: 'custom' };
 
 /** Probe state machine of the Verify step. */
-export type WizardProbeState = 'idle' | 'checking' | 'verified' | 'failed' | 'cancelled';
+export type WizardProbeState =
+  'idle' | 'checking' | 'verified' | 'failed' | 'cancelled';
 
 interface ProbeCopyContext {
   readonly hostname: string;
@@ -201,8 +227,21 @@ interface ProbeCopyContext {
   readonly modelUsed: string | null;
 }
 
-const STEP_ORDER: readonly WizardStepId[] = ['provider', 'credential', 'verify', 'models', 'scope'];
-const AUTH_MODE_ORDER: readonly WizardAuthMode[] = ['apiKey', 'oauth', 'cli', 'local-native', 'local-proxy', 'custom'];
+const STEP_ORDER: readonly WizardStepId[] = [
+  'provider',
+  'credential',
+  'verify',
+  'models',
+  'scope',
+];
+const AUTH_MODE_ORDER: readonly WizardAuthMode[] = [
+  'apiKey',
+  'oauth',
+  'cli',
+  'local-native',
+  'local-proxy',
+  'custom',
+];
 
 const STEP_DEFS = [
   { id: 'provider', label: 'Provider' },
@@ -250,16 +289,13 @@ const PROBE_FAILURE_COPY: Readonly<
     `No response within ${context.probeLimitSeconds} seconds. Check the service and retry.`,
   'rate-limited': () =>
     'The provider is rate-limiting requests. Retry in a moment.',
-  'quota-exhausted': () =>
-    'This account has no available quota for the test.',
+  'quota-exhausted': () => 'This account has no available quota for the test.',
   'model-unavailable': (context) =>
     `${context.modelUsed ?? 'The requested model'} is not available on this connection.`,
-  cancelled: () =>
-    'Connection check cancelled. Nothing was activated.',
+  cancelled: () => 'Connection check cancelled. Nothing was activated.',
   unclassified: () =>
     'The connection check failed. Retry or review the connection details.',
-  'no-stored-credential': () =>
-    'No key saved. Use Replace key to enter one.',
+  'no-stored-credential': () => 'No key saved. Use Replace key to enter one.',
   'stored-credential-mismatch': () =>
     'The endpoint changed, so the saved key cannot be used. Use Replace key to enter one.',
 };
@@ -285,13 +321,16 @@ let PROBE_COUNTER = 0;
 function deriveAuthMode(entry: AnthropicProvider): WizardAuthMode {
   if (entry.nativeAuth || entry.providerSession) return 'cli';
   if (entry.authType === 'oauth') return 'oauth';
-  if (entry.isLocal) return entry.requiresProxy ? 'local-proxy' : 'local-native';
+  if (entry.isLocal)
+    return entry.requiresProxy ? 'local-proxy' : 'local-native';
   return 'apiKey';
 }
 
 /** Auth-method line of a provider entry on the Provider step. */
 function authSummaryFor(entry: AnthropicProvider): string {
-  if (entry.nativeAuth || entry.providerSession) return 'CLI subscription login';
+  if (entry.id === 'ptah-pi') return 'Choose a model source';
+  if (entry.nativeAuth || entry.providerSession)
+    return 'CLI subscription login';
   if (entry.authType === 'oauth') return 'Sign-in with your provider account';
   if (entry.isLocal) {
     return entry.supportsOptionalApiKey
@@ -322,7 +361,12 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
   selector: 'ptah-provider-setup-wizard',
   standalone: true,
   imports: [
-    LucideAngularModule, NativeDrawerComponent, MotionStageDirective, ProviderMarkComponent, ProviderModelPickerComponent,
+    PiSettingsComponent,
+    LucideAngularModule,
+    NativeDrawerComponent,
+    MotionStageDirective,
+    ProviderMarkComponent,
+    ProviderModelPickerComponent,
     NativeModalComponent,
     PtahAlertComponent,
     PtahBadgeDirective,
@@ -334,7 +378,13 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
     CliSetupGuideComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  styles: [`.wizard-end-aligned { margin-inline-start: auto; }`],
+  styles: [
+    `
+      .wizard-end-aligned {
+        margin-inline-start: auto;
+      }
+    `,
+  ],
   template: `
     <ptah-native-drawer
       [isOpen]="open()"
@@ -344,7 +394,10 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
     >
       <div drawer-header class="flex items-start gap-3">
         @if (hasSelection()) {
-          <ptah-provider-mark [providerId]="markProviderId()" [fallback]="markFallback()" />
+          <ptah-provider-mark
+            [providerId]="markProviderId()"
+            [fallback]="markFallback()"
+          />
         }
         <div class="min-w-0">
           <h2
@@ -354,14 +407,22 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
           >
             {{ wizardTitle() }}
           </h2>
-          <p class="text-xs text-base-content-muted" data-testid="wizard-subtitle">
+          <p
+            class="text-xs text-base-content-muted"
+            data-testid="wizard-subtitle"
+          >
             {{ wizardSubtitle() }}
           </p>
         </div>
       </div>
 
-      <div class="border-b border-base-300 bg-base-100 px-[var(--ptah-space-3)] py-[var(--ptah-space-2)]" data-testid="wizard-progress">
-        <div class="flex flex-wrap items-center gap-x-[var(--ptah-space-3)] gap-y-[var(--ptah-space-1)]">
+      <div
+        class="border-b border-base-300 bg-base-100 px-[var(--ptah-space-3)] py-[var(--ptah-space-2)]"
+        data-testid="wizard-progress"
+      >
+        <div
+          class="flex flex-wrap items-center gap-x-[var(--ptah-space-3)] gap-y-[var(--ptah-space-1)]"
+        >
           <h3
             #stepHeading
             tabindex="-1"
@@ -373,7 +434,10 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
           <span class="text-xs text-base-content-muted">
             Step {{ stepIndex() + 1 }} of {{ STEP_DEFS.length }}
           </span>
-          <details class="wizard-end-aligned text-xs" data-testid="wizard-steps">
+          <details
+            class="wizard-end-aligned text-xs"
+            data-testid="wizard-steps"
+          >
             <summary
               class="min-h-9 cursor-pointer text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
             >
@@ -381,21 +445,27 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
             </summary>
             <ol class="mt-1 space-y-1">
               @for (step of STEP_DEFS; track step.id) {
-                <li [attr.aria-current]="isCurrentStep(step.id) ? 'step' : null">
+                <li
+                  [attr.aria-current]="isCurrentStep(step.id) ? 'step' : null"
+                >
                   @if (isCompletedStep(step.id)) {
                     <button
                       type="button"
                       class="min-h-9 text-xs text-base-content hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                      [disabled]="probeChecking()"
+                      [disabled]="probeChecking() || piSaving()"
                       (click)="goToStep(step.id)"
                       data-testid="wizard-step-link"
                     >
                       {{ step.label }}<span class="sr-only"> · Complete</span>
                     </button>
                   } @else if (isCurrentStep(step.id)) {
-                    <span class="text-xs font-semibold text-base-content">{{ step.label }}</span>
+                    <span class="text-xs font-semibold text-base-content">{{
+                      step.label
+                    }}</span>
                   } @else {
-                    <span class="text-xs text-base-content-muted">{{ step.label }}</span>
+                    <span class="text-xs text-base-content-muted">{{
+                      step.label
+                    }}</span>
                   }
                 </li>
               }
@@ -419,13 +489,21 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
         >
           Discard this setup?
         </h3>
-        <p class="mt-[var(--ptah-gap-heading)] text-sm text-base-content-muted" data-testid="wizard-discard-copy">
-          Your credential, verification, and model choices are not saved. Nothing was written to disk.
+        <p
+          class="mt-[var(--ptah-gap-heading)] text-sm text-base-content-muted"
+          data-testid="wizard-discard-copy"
+        >
+          Your credential, verification, and model choices are not saved.
+          Nothing was written to disk.
         </p>
-        <div modal-footer class="mt-[var(--ptah-gap-group)] flex flex-wrap justify-end gap-[var(--ptah-space-2)]">
+        <div
+          modal-footer
+          class="mt-[var(--ptah-gap-group)] flex flex-wrap justify-end gap-[var(--ptah-space-2)]"
+        >
           <button
             type="button"
-            ptahButton variant="ghost"
+            ptahButton
+            variant="ghost"
             (click)="onKeepEditing()"
             data-testid="wizard-discard-keep"
           >
@@ -433,7 +511,8 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
           </button>
           <button
             type="button"
-            ptahButton variant="danger"
+            ptahButton
+            variant="danger"
             (click)="onDiscard()"
             data-testid="wizard-discard-confirm"
           >
@@ -444,1029 +523,1461 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
 
       <div class="space-y-4" data-testid="wizard-body" #wizardHost>
         @if (externalMessage()) {
-          <p class="mt-[var(--ptah-gap-controls)] text-sm text-base-content" role="status" data-testid="wizard-external-message">
+          <p
+            class="mt-[var(--ptah-gap-controls)] text-sm text-base-content"
+            role="status"
+            data-testid="wizard-external-message"
+          >
             {{ externalMessage() }}
           </p>
         }
-      <div ptahMotionStage [motionIndex]="stepIndex()">
-      @switch (step()) {
-          @case ('provider') {
-            <div class="ptah-motion-panel" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave" data-testid="wizard-step-provider">
-              <div class="mt-3 flex flex-col gap-1">
-                <span id="wizard-search-label" class="sr-only">Search providers</span>
-                <ptah-field label="Search providers" size="sm">
-                  <input #providerSearch ptahInput size="sm"
-                      type="text"
-                      class="w-full text-base-content"
-                      aria-labelledby="wizard-search-label"
-                      [value]="search()"
-                      (input)="onSearchInput($event)"
-                      data-testid="wizard-provider-search"
-                    />
-                </ptah-field>
-              </div>
-              @if (connectionsStatus() !== 'loading' && !providerOptions().length) {
-                <div class="mt-2">
-                  <p class="text-xs text-base-content-muted" data-testid="wizard-provider-no-match">
-                    No providers match “{{ search() }}”.
-                  </p>
-                  <button
-                    type="button"
-                    ptahButton variant="ghost"
-                    (click)="onClearSearch()"
-                    data-testid="wizard-clear-search"
-                  >
-                    Clear search
-                  </button>
-                </div>
-              }
-              @if (connectionsStatus() === 'error') {
-                <ptah-alert tone="warning" [compact]="true" live="polite" class="mt-[var(--ptah-gap-heading)]" data-testid="wizard-connections-error">
-                  <p>Connected providers could not be refreshed. The list may be out of date.</p>
-                  <button alertAction type="button" ptahButton variant="ghost" (click)="onRetryConnections($event)">
-                    Retry
-                  </button>
-                </ptah-alert>
-              }
-              <p role="status" class="sr-only">
-                {{ connectionsStatus() === 'loading' ? 'Checking connected providers…' : '' }}
-              </p>
-              <fieldset class="mt-3 space-y-2" data-testid="wizard-provider-options">
-                <legend class="text-sm font-semibold text-base-content">Choose a provider</legend>
-                @if (connectionsStatus() === 'loading') {
-                  <div class="space-y-[var(--ptah-gap-controls)]" aria-hidden="true" data-testid="wizard-provider-loading">
-                    @for (row of [1, 2, 3, 4]; track row) {
-                      <div class="flex items-start rounded-md border border-base-300 p-[var(--ptah-gap-controls)]">
-                        <ptah-skeleton class="flex-1" [lines]="2" size="sm" />
-                      </div>
-                    }
-                  </div>
-                } @else {
-                  @for (option of providerOptions(); track option.id) {
-                    <div
-                      class="flex items-start gap-[var(--ptah-gap-controls)] rounded-md border border-base-300 bg-base-100"
-                      data-testid="wizard-provider-option"
-                      [attr.data-provider]="option.id"
+        <div ptahMotionStage [motionIndex]="stepIndex()">
+          @if (editingPi()) {
+            <ptah-pi-settings
+              [initiallyOpen]="true"
+              (modelSaved)="piModelSaved.emit()"
+            />
+          } @else {
+            @switch (step()) {
+              @case ('provider') {
+                <div
+                  class="ptah-motion-panel"
+                  animate.enter="ptah-motion-enter"
+                  animate.leave="ptah-motion-leave"
+                  data-testid="wizard-step-provider"
+                >
+                  <div class="mt-3 flex flex-col gap-1">
+                    <span id="wizard-search-label" class="sr-only"
+                      >Search providers</span
                     >
-                      <label class="flex min-w-0 flex-1 items-start gap-[var(--ptah-gap-controls)] p-[var(--ptah-gap-controls)]">
-                        <input
-                          type="radio"
-                          class="radio radio-sm mt-0.5"
-                          name="wizard-provider"
-                          [value]="option.id"
-                          [checked]="selectionId() === option.id"
-                          (change)="onSelectProvider($event, option.id)"
-                          data-testid="wizard-provider-radio"
-                        />
-                        <ptah-provider-mark [providerId]="option.id" [fallback]="option.fallback" />
-                        <span class="min-w-0">
-                          <span class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)] text-sm text-base-content">
-                            <span class="break-all">{{ option.name }}</span>
-                            @if (option.connected) {
-                              <span ptahBadge tone="ok" size="xs" data-testid="wizard-provider-connected">
-                                <lucide-angular [img]="CheckIcon" class="h-3 w-3" aria-hidden="true" />
-                                Connected
-                              </span>
-                            }
-                          </span>
-                          <span class="block text-xs text-base-content-muted">{{ option.summary }}</span>
-                          @if (option.description) {
-                            <span class="block break-words text-xs text-base-content-muted">{{ option.description }}</span>
-                          }
-                          @if (providersWithDefaults().has(option.id)) {
-                            <span class="block text-xs text-base-content-muted">Default models available</span>
-                          }
-                        </span>
-                      </label>
-                      @if (option.signIn && !option.connected) {
-                        <button
-                          type="button"
-                          ptahButton variant="ghost" size="xs"
-                          class="m-[var(--ptah-gap-controls)] shrink-0"
-                          [attr.aria-label]="'Sign in to ' + option.name"
-                          [disabled]="saving()"
-                          (click)="requestWizardClose(option.id)"
-                          data-testid="wizard-provider-sign-in"
+                    <ptah-field label="Search providers" size="sm">
+                      <input
+                        #providerSearch
+                        ptahInput
+                        size="sm"
+                        type="text"
+                        class="w-full text-base-content"
+                        aria-labelledby="wizard-search-label"
+                        [value]="search()"
+                        (input)="onSearchInput($event)"
+                        data-testid="wizard-provider-search"
+                      />
+                    </ptah-field>
+                  </div>
+                  @if (
+                    connectionsStatus() !== 'loading' &&
+                    !providerOptions().length
+                  ) {
+                    <div class="mt-2">
+                      <p
+                        class="text-xs text-base-content-muted"
+                        data-testid="wizard-provider-no-match"
+                      >
+                        No providers match “{{ search() }}”.
+                      </p>
+                      <button
+                        type="button"
+                        ptahButton
+                        variant="ghost"
+                        (click)="onClearSearch()"
+                        data-testid="wizard-clear-search"
+                      >
+                        Clear search
+                      </button>
+                    </div>
+                  }
+                  @if (connectionsStatus() === 'error') {
+                    <ptah-alert
+                      tone="warning"
+                      [compact]="true"
+                      live="polite"
+                      class="mt-[var(--ptah-gap-heading)]"
+                      data-testid="wizard-connections-error"
+                    >
+                      <p>
+                        Connected providers could not be refreshed. The list may
+                        be out of date.
+                      </p>
+                      <button
+                        alertAction
+                        type="button"
+                        ptahButton
+                        variant="ghost"
+                        (click)="onRetryConnections($event)"
+                      >
+                        Retry
+                      </button>
+                    </ptah-alert>
+                  }
+                  <p role="status" class="sr-only">
+                    {{
+                      connectionsStatus() === 'loading'
+                        ? 'Checking connected providers…'
+                        : ''
+                    }}
+                  </p>
+                  <fieldset
+                    class="mt-3 space-y-2"
+                    data-testid="wizard-provider-options"
+                  >
+                    <legend class="text-sm font-semibold text-base-content">
+                      Choose a provider
+                    </legend>
+                    @if (connectionsStatus() === 'loading') {
+                      <div
+                        class="space-y-[var(--ptah-gap-controls)]"
+                        aria-hidden="true"
+                        data-testid="wizard-provider-loading"
+                      >
+                        @for (row of [1, 2, 3, 4]; track row) {
+                          <div
+                            class="flex items-start rounded-md border border-base-300 p-[var(--ptah-gap-controls)]"
+                          >
+                            <ptah-skeleton
+                              class="flex-1"
+                              [lines]="2"
+                              size="sm"
+                            />
+                          </div>
+                        }
+                      </div>
+                    } @else {
+                      @for (option of providerOptions(); track option.id) {
+                        <div
+                          class="flex items-start gap-[var(--ptah-gap-controls)] rounded-md border border-base-300 bg-base-100"
+                          data-testid="wizard-provider-option"
+                          [attr.data-provider]="option.id"
                         >
-                          Sign in
-                        </button>
+                          <label
+                            class="flex min-w-0 flex-1 items-start gap-[var(--ptah-gap-controls)] p-[var(--ptah-gap-controls)]"
+                          >
+                            <input
+                              type="radio"
+                              class="radio radio-sm mt-0.5"
+                              name="wizard-provider"
+                              [value]="option.id"
+                              [checked]="selectionId() === option.id"
+                              (change)="onSelectProvider($event, option.id)"
+                              data-testid="wizard-provider-radio"
+                            />
+                            <ptah-provider-mark
+                              [providerId]="option.id"
+                              [fallback]="option.fallback"
+                            />
+                            <span class="min-w-0">
+                              <span
+                                class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)] text-sm text-base-content"
+                              >
+                                <span class="break-all">{{ option.name }}</span>
+                                @if (option.connected) {
+                                  <span
+                                    ptahBadge
+                                    tone="ok"
+                                    size="xs"
+                                    data-testid="wizard-provider-connected"
+                                  >
+                                    <lucide-angular
+                                      [img]="CheckIcon"
+                                      class="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                    Connected
+                                  </span>
+                                }
+                              </span>
+                              <span
+                                class="block text-xs text-base-content-muted"
+                                >{{ option.summary }}</span
+                              >
+                              @if (option.description) {
+                                <span
+                                  class="block break-words text-xs text-base-content-muted"
+                                  >{{ option.description }}</span
+                                >
+                              }
+                              @if (providersWithDefaults().has(option.id)) {
+                                <span
+                                  class="block text-xs text-base-content-muted"
+                                  >Default models available</span
+                                >
+                              }
+                            </span>
+                          </label>
+                          @if (option.signIn && !option.connected) {
+                            <button
+                              type="button"
+                              ptahButton
+                              variant="ghost"
+                              size="xs"
+                              class="m-[var(--ptah-gap-controls)] shrink-0"
+                              [attr.aria-label]="'Sign in to ' + option.name"
+                              [disabled]="saving()"
+                              (click)="requestWizardClose(option.id)"
+                              data-testid="wizard-provider-sign-in"
+                            >
+                              Sign in
+                            </button>
+                          }
+                        </div>
+                      }
+                    }
+                    <label
+                      class="flex items-start gap-2 rounded-md border border-base-300 bg-base-100 p-2"
+                      data-testid="wizard-provider-custom-option"
+                    >
+                      <input
+                        type="radio"
+                        class="radio radio-sm mt-0.5"
+                        name="wizard-provider"
+                        [value]="CUSTOM_RADIO_VALUE"
+                        aria-labelledby="wizard-custom-provider-name"
+                        aria-describedby="wizard-custom-provider-description"
+                        [checked]="isCustomSelected()"
+                        (change)="onSelectCustom($event)"
+                        data-testid="wizard-provider-custom-radio"
+                      />
+                      <lucide-angular
+                        [img]="ServerIcon"
+                        class="h-6 w-6 text-base-content"
+                        aria-hidden="true"
+                      />
+                      <span class="min-w-0">
+                        <span
+                          id="wizard-custom-provider-name"
+                          class="block text-sm text-base-content"
+                          >Custom endpoint</span
+                        >
+                        <span
+                          id="wizard-custom-provider-description"
+                          class="block text-xs text-base-content-muted"
+                        >
+                          OpenAI- or Anthropic-compatible self-hosted endpoint
+                        </span>
+                      </span>
+                    </label>
+                  </fieldset>
+
+                  @if (isCustomSelected()) {
+                    <div
+                      class="mt-3 space-y-3 rounded-md border border-base-300 bg-base-100 p-3"
+                      data-testid="wizard-custom-fields"
+                    >
+                      <div class="flex flex-col gap-1">
+                        <ptah-field label="Name for this connection">
+                          <input
+                            ptahInput
+                            type="text"
+                            class="w-full text-base-content"
+                            [value]="customName()"
+                            (input)="onCustomNameInput($event)"
+                            [attr.aria-invalid]="
+                              customNameError() ? true : null
+                            "
+                            [attr.aria-describedby]="
+                              customNameError()
+                                ? 'wizard-custom-name-error'
+                                : null
+                            "
+                            data-testid="wizard-custom-name"
+                          />
+                        </ptah-field>
+                      </div>
+                      @if (customNameError(); as nameError) {
+                        <p
+                          id="wizard-custom-name-error"
+                          class="text-xs text-base-content"
+                          data-testid="wizard-custom-name-error"
+                        >
+                          {{ nameError }}
+                        </p>
+                      }
+                      <fieldset class="space-y-2">
+                        <legend
+                          class="text-xs font-medium text-base-content-muted"
+                        >
+                          Compatibility protocol
+                        </legend>
+                        <label class="flex items-start gap-2">
+                          <input
+                            type="radio"
+                            class="radio radio-sm mt-0.5"
+                            name="wizard-protocol"
+                            [checked]="customProtocol() === 'openai'"
+                            (change)="onProtocolSelect('openai')"
+                            data-testid="wizard-protocol-openai"
+                          />
+                          <span class="min-w-0">
+                            <span class="block text-sm text-base-content"
+                              >OpenAI-compatible</span
+                            >
+                            <span class="block text-xs text-base-content-muted"
+                              >Uses OpenAI-style endpoints and model IDs.</span
+                            >
+                          </span>
+                        </label>
+                        <label
+                          class="flex items-start gap-2 rounded-md bg-base-100 p-2"
+                        >
+                          <input
+                            type="radio"
+                            class="radio radio-sm mt-0.5"
+                            name="wizard-protocol"
+                            [checked]="customProtocol() === 'anthropic'"
+                            (change)="onProtocolSelect('anthropic')"
+                            data-testid="wizard-protocol-anthropic"
+                          />
+                          <span class="min-w-0">
+                            <span class="block text-sm text-base-content"
+                              >Anthropic-compatible</span
+                            >
+                            <span class="block text-xs text-base-content-muted"
+                              >Speaks the Anthropic Messages API.</span
+                            >
+                          </span>
+                        </label>
+                      </fieldset>
+                      @if (customProtocolError(); as protocolError) {
+                        <p
+                          class="text-xs text-base-content"
+                          data-testid="wizard-custom-protocol-error"
+                        >
+                          {{ protocolError }}
+                        </p>
                       }
                     </div>
                   }
-                }
-                <label
-                  class="flex items-start gap-2 rounded-md border border-base-300 bg-base-100 p-2"
-                  data-testid="wizard-provider-custom-option"
-                >
-                  <input
-                    type="radio"
-                    class="radio radio-sm mt-0.5"
-                    name="wizard-provider"
-                    [value]="CUSTOM_RADIO_VALUE"
-                    aria-labelledby="wizard-custom-provider-name"
-                    aria-describedby="wizard-custom-provider-description"
-                    [checked]="isCustomSelected()"
-                    (change)="onSelectCustom($event)"
-                    data-testid="wizard-provider-custom-radio"
-                  />
-                  <lucide-angular [img]="ServerIcon" class="h-6 w-6 text-base-content" aria-hidden="true" />
-                  <span class="min-w-0">
-                    <span id="wizard-custom-provider-name" class="block text-sm text-base-content">Custom endpoint</span>
-                    <span id="wizard-custom-provider-description" class="block text-xs text-base-content-muted">
-                      OpenAI- or Anthropic-compatible self-hosted endpoint
-                    </span>
-                  </span>
-                </label>
-              </fieldset>
 
-              @if (isCustomSelected()) {
-                <div
-                  class="mt-3 space-y-3 rounded-md border border-base-300 bg-base-100 p-3"
-                  data-testid="wizard-custom-fields"
-                >
-                  <div class="flex flex-col gap-1">
-                    <ptah-field label="Name for this connection">
-                      <input ptahInput
-                          type="text"
-                          class="w-full text-base-content"
-                          [value]="customName()"
-                          (input)="onCustomNameInput($event)"
-                          [attr.aria-invalid]="customNameError() ? true : null"
-                          [attr.aria-describedby]="customNameError() ? 'wizard-custom-name-error' : null"
-                          data-testid="wizard-custom-name"
-                        />
-                    </ptah-field>
-                  </div>
-                  @if (customNameError(); as nameError) {
-                    <p
-                      id="wizard-custom-name-error"
-                      class="text-xs text-base-content"
-                      data-testid="wizard-custom-name-error"
+                  @if (providerChangeReview()) {
+                    <div
+                      class="mt-3 rounded-md border border-base-300 bg-base-100 p-3"
+                      data-testid="wizard-provider-change-review"
                     >
-                      {{ nameError }}
+                      <p
+                        #providerChangeHeading
+                        tabindex="-1"
+                        class="text-sm font-semibold text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                        data-testid="wizard-provider-change-copy"
+                      >
+                        Changing the provider discards the credential,
+                        verification, and model choices for {{ displayName() }}.
+                      </p>
+                      <div class="mt-2 flex gap-2">
+                        <button
+                          type="button"
+                          ptahButton
+                          (click)="confirmProviderChange()"
+                          data-testid="wizard-provider-change-discard"
+                        >
+                          Discard and change
+                        </button>
+                        <button
+                          type="button"
+                          ptahButton
+                          variant="ghost"
+                          (click)="cancelProviderChange()"
+                          data-testid="wizard-provider-change-keep"
+                        >
+                          Keep editing
+                        </button>
+                      </div>
+                    </div>
+                  }
+                </div>
+              }
+              @case ('credential') {
+                <div
+                  class="ptah-motion-panel"
+                  animate.enter="ptah-motion-enter"
+                  animate.leave="ptah-motion-leave"
+                  data-testid="wizard-step-credential"
+                >
+                  <div ptahMotionStage [motionIndex]="authModeIndex()">
+                    @switch (authMode()) {
+                      @case ('apiKey') {
+                        <div
+                          class="ptah-motion-panel"
+                          [animate.enter]="credentialModeEnterClass()"
+                          animate.leave="ptah-motion-leave"
+                        >
+                          <p class="text-xs">
+                            A saved key is verified on this machine without
+                            re-entering it. Nothing is saved until you confirm.
+                          </p>
+                          @if (existingCredentialPresent() && !replacingKey()) {
+                            <p
+                              class="mt-3 text-sm text-base-content"
+                              data-testid="wizard-key-stored"
+                            >
+                              Key saved
+                            </p>
+                            <button
+                              type="button"
+                              ptahButton
+                              class="mt-2"
+                              (click)="verifyStoredKey()"
+                              data-testid="wizard-verify-stored-key"
+                            >
+                              Verify saved key
+                            </button>
+                            <button
+                              type="button"
+                              ptahButton
+                              class="mt-2"
+                              (click)="onReplaceKey()"
+                              data-testid="wizard-replace-key"
+                            >
+                              Replace key
+                            </button>
+                            <p class="mt-1 text-xs text-base-content-muted">
+                              The saved key stays in use until you replace it.
+                            </p>
+                          } @else {
+                            <div class="mt-3 flex flex-col gap-1">
+                              <span id="wizard-api-key-label" class="sr-only"
+                                >API key</span
+                              >
+                              <ptah-field label="API key">
+                                <input
+                                  ptahInput
+                                  [type]="showApiKey() ? 'text' : 'password'"
+                                  class="w-full text-base-content"
+                                  autocomplete="off"
+                                  spellcheck="false"
+                                  aria-labelledby="wizard-api-key-label"
+                                  [value]="apiKeyDraft()"
+                                  (input)="onApiKeyInput($event)"
+                                  data-testid="wizard-api-key"
+                                />
+                                <button
+                                  ptahFieldTrailing
+                                  type="button"
+                                  ptahIconButton
+                                  size="xs"
+                                  label="Show API key"
+                                  [selected]="showApiKey()"
+                                  (click)="toggleKeyVisibility()"
+                                  data-testid="wizard-key-visibility"
+                                >
+                                  <lucide-angular
+                                    [img]="showApiKey() ? EyeOffIcon : EyeIcon"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              </ptah-field>
+                            </div>
+                            @if (apiKeyError(); as keyError) {
+                              <p
+                                class="text-xs text-base-content"
+                                aria-describedby="wizard-api-key-label"
+                                data-testid="wizard-credential-error"
+                              >
+                                {{ keyError }}
+                              </p>
+                            }
+                            @if (keyPrefixHint(); as prefixHint) {
+                              <p
+                                class="text-xs text-base-content-muted"
+                                data-testid="wizard-key-prefix-hint"
+                              >
+                                {{ prefixHint }}
+                              </p>
+                            }
+                          }
+                          @if (keyFallbackAvailable() && useKeyInstead()) {
+                            <p class="mt-3 text-xs text-base-content-muted">
+                              The key is used only when the
+                              {{ displayName() }} CLI is not signed in.
+                            </p>
+                            <button
+                              type="button"
+                              ptahButton
+                              variant="link"
+                              noPadding
+                              class="mt-1"
+                              (click)="setUseKeyInstead(false)"
+                              #signInModeToggle
+                              data-testid="wizard-use-sign-in"
+                            >
+                              Sign in with {{ displayName() }} CLI instead
+                            </button>
+                          }
+                        </div>
+                      }
+                      @case ('oauth') {
+                        <div
+                          class="ptah-motion-panel"
+                          [animate.enter]="credentialModeEnterClass()"
+                          animate.leave="ptah-motion-leave"
+                        >
+                          @if (signInState() === 'signed-in') {
+                            <p
+                              class="mt-3 text-sm text-base-content"
+                              data-testid="wizard-sign-in-ok"
+                            >
+                              {{
+                                accountLabel()
+                                  ? 'Signed in as ' + accountLabel()
+                                  : 'Signed in'
+                              }}
+                            </p>
+                          } @else if (
+                            signInState() === 'in-flight' && !cliCheckPending()
+                          ) {
+                            <p
+                              class="mt-3 text-sm text-base-content"
+                              role="status"
+                              data-testid="wizard-sign-in-waiting"
+                            >
+                              Waiting for sign-in…
+                            </p>
+                            <button
+                              type="button"
+                              ptahButton
+                              variant="ghost"
+                              class="mt-2"
+                              (click)="emitExternalAction('sign-in-cancel')"
+                              data-testid="wizard-sign-in-cancel"
+                            >
+                              Cancel sign-in
+                            </button>
+                          } @else {
+                            <button
+                              type="button"
+                              ptahButton
+                              class="mt-3"
+                              (click)="emitExternalAction('sign-in')"
+                              data-testid="wizard-sign-in"
+                            >
+                              Sign in with {{ displayName() }}
+                            </button>
+                            @if (signInState() === 'failed') {
+                              <p
+                                class="mt-2 text-xs text-base-content"
+                                role="alert"
+                                data-testid="wizard-sign-in-failed"
+                              >
+                                Sign-in was not completed. Try again.
+                              </p>
+                            }
+                            @if (cliGuide(); as guide) {
+                              <ptah-cli-setup-guide
+                                class="mt-[var(--ptah-gap-controls)] block"
+                                [providerId]="guide.providerId"
+                                [phase]="guide.phase"
+                                [signInCheck]="cliSignInCheck"
+                                (recheck)="emitExternalAction('cli-check')"
+                              />
+                            }
+                            @if (keyFallbackAvailable()) {
+                              <button
+                                type="button"
+                                ptahButton
+                                variant="link"
+                                noPadding
+                                class="mt-2 block"
+                                (click)="setUseKeyInstead(true)"
+                                #apiKeyModeToggle
+                                data-testid="wizard-use-api-key"
+                              >
+                                Use an API key instead
+                              </button>
+                            }
+                          }
+                        </div>
+                      }
+                      @case ('cli') {
+                        <div
+                          class="ptah-motion-panel mt-3"
+                          [animate.enter]="credentialModeEnterClass()"
+                          animate.leave="ptah-motion-leave"
+                        >
+                          @if (cliGuide(); as guide) {
+                            @if (guide.phase === 'missing') {
+                              <p
+                                class="text-sm text-base-content"
+                                role="alert"
+                                data-testid="wizard-cli-not-installed"
+                              >
+                                The command-line client for
+                                {{ displayName() }} was not found. Install it
+                                below, then check again.
+                              </p>
+                            } @else {
+                              <p
+                                class="text-sm text-base-content"
+                                data-testid="wizard-cli-signed-out"
+                              >
+                                Sign in to {{ displayName() }} through its
+                                command-line client, then verify this
+                                connection.
+                              </p>
+                            }
+                            <ptah-cli-setup-guide
+                              class="mt-[var(--ptah-gap-controls)] block"
+                              [providerId]="guide.providerId"
+                              [phase]="guide.phase"
+                              [signInCheck]="cliSignInCheck"
+                              (recheck)="emitExternalAction('cli-check')"
+                            />
+                            @if (
+                              guide.phase === 'signed-out' &&
+                              !selectedEntry()?.providerSession &&
+                              !cliSetupAvailable()
+                            ) {
+                              <button
+                                type="button"
+                                ptahButton
+                                class="mt-[var(--ptah-gap-controls)]"
+                                (click)="emitExternalAction('cli-login')"
+                                data-testid="wizard-cli-login"
+                              >
+                                Open login
+                              </button>
+                            }
+                            <button
+                              type="button"
+                              ptahButton
+                              variant="ghost"
+                              class="mt-[var(--ptah-gap-controls)]"
+                              [busy]="signInState() === 'in-flight'"
+                              (click)="emitExternalAction('cli-check')"
+                              data-testid="wizard-cli-check"
+                            >
+                              Check again
+                            </button>
+                          } @else if (
+                            selectedEntry()?.providerSession &&
+                            signInState() !== 'signed-in'
+                          ) {
+                            <p
+                              class="text-sm text-base-content"
+                              data-testid="wizard-cli-signed-out"
+                            >
+                              Install the {{ displayName() }} CLI or sign in
+                              through it.
+                            </p>
+                            <button
+                              type="button"
+                              ptahButton
+                              class="mt-2"
+                              [busy]="signInState() === 'in-flight'"
+                              (click)="emitExternalAction('cli-check')"
+                              data-testid="wizard-cli-check"
+                            >
+                              Check again
+                            </button>
+                          } @else if (cliInstalled() === false) {
+                            <p
+                              class="text-sm text-base-content"
+                              role="alert"
+                              data-testid="wizard-cli-not-installed"
+                            >
+                              The command-line client for
+                              {{ displayName() }} was not found. Install it,
+                              then check again.
+                            </p>
+                            <button
+                              type="button"
+                              ptahButton
+                              class="mt-2"
+                              (click)="emitExternalAction('cli-check')"
+                              data-testid="wizard-cli-check"
+                            >
+                              Check again
+                            </button>
+                          } @else if (signInState() === 'signed-in') {
+                            <p
+                              class="text-sm text-base-content"
+                              data-testid="wizard-cli-signed-in"
+                            >
+                              Signed in
+                            </p>
+                          } @else {
+                            <p
+                              class="text-sm text-base-content"
+                              data-testid="wizard-cli-signed-out"
+                            >
+                              Sign in to {{ displayName() }}, then verify this
+                              connection.
+                            </p>
+                            <button
+                              type="button"
+                              ptahButton
+                              class="mt-2"
+                              (click)="emitExternalAction('cli-login')"
+                              data-testid="wizard-cli-login"
+                            >
+                              Open login
+                            </button>
+                          }
+                        </div>
+                      }
+                      @case ('local-native') {
+                        <div
+                          class="ptah-motion-panel"
+                          [animate.enter]="credentialModeEnterClass()"
+                          animate.leave="ptah-motion-leave"
+                        >
+                          <div class="mt-3 flex flex-col gap-1">
+                            <span id="wizard-base-url-label" class="sr-only"
+                              >Server URL</span
+                            >
+                            <ptah-field label="Server URL">
+                              <input
+                                ptahInput
+                                type="text"
+                                class="w-full text-base-content"
+                                aria-labelledby="wizard-base-url-label"
+                                [value]="baseUrlDraft()"
+                                (input)="onBaseUrlInput($event)"
+                                [attr.aria-invalid]="
+                                  baseUrlError() ? true : null
+                                "
+                                data-testid="wizard-base-url"
+                              />
+                            </ptah-field>
+                          </div>
+                          @if (baseUrlError(); as urlError) {
+                            <p
+                              class="text-xs text-base-content"
+                              data-testid="wizard-url-error"
+                            >
+                              {{ urlError }}
+                            </p>
+                          }
+                          <p
+                            class="mt-1 text-xs text-base-content-muted"
+                            data-testid="wizard-data-destination"
+                          >
+                            Credentials and prompts are sent to
+                            {{ destinationHostname() }}.
+                          </p>
+                          @if (supportsOptionalKey()) {
+                            <div class="mt-3 flex flex-col gap-1">
+                              <span
+                                id="wizard-optional-key-label"
+                                class="sr-only"
+                                >API key (optional)</span
+                              >
+                              <ptah-field label="API key (optional)">
+                                <input
+                                  ptahInput
+                                  [type]="showApiKey() ? 'text' : 'password'"
+                                  class="w-full text-base-content"
+                                  autocomplete="off"
+                                  spellcheck="false"
+                                  aria-labelledby="wizard-optional-key-label"
+                                  [value]="apiKeyDraft()"
+                                  (input)="onApiKeyInput($event)"
+                                  data-testid="wizard-optional-key"
+                                />
+                                <button
+                                  ptahFieldTrailing
+                                  type="button"
+                                  ptahIconButton
+                                  size="xs"
+                                  label="Show API key"
+                                  [selected]="showApiKey()"
+                                  (click)="toggleKeyVisibility()"
+                                  data-testid="wizard-optional-key-visibility"
+                                >
+                                  <lucide-angular
+                                    [img]="showApiKey() ? EyeOffIcon : EyeIcon"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              </ptah-field>
+                            </div>
+                            @if (usesStoredKey()) {
+                              <p
+                                class="text-xs text-base-content-muted"
+                                data-testid="wizard-local-stored-key"
+                              >
+                                Key saved. Leave the key empty to verify the
+                                saved key.
+                              </p>
+                            }
+                          }
+                        </div>
+                      }
+                      @case ('local-proxy') {
+                        <div
+                          class="ptah-motion-panel"
+                          [animate.enter]="credentialModeEnterClass()"
+                          animate.leave="ptah-motion-leave"
+                        >
+                          <div class="mt-3 flex flex-col gap-1">
+                            <span id="wizard-base-url-label" class="sr-only"
+                              >Server URL</span
+                            >
+                            <ptah-field label="Server URL">
+                              <input
+                                ptahInput
+                                type="text"
+                                class="w-full text-base-content"
+                                aria-labelledby="wizard-base-url-label"
+                                [value]="baseUrlDraft()"
+                                (input)="onBaseUrlInput($event)"
+                                [attr.aria-invalid]="
+                                  baseUrlError() ? true : null
+                                "
+                                data-testid="wizard-base-url"
+                              />
+                            </ptah-field>
+                          </div>
+                          @if (baseUrlError(); as urlError) {
+                            <p
+                              class="text-xs text-base-content"
+                              data-testid="wizard-url-error"
+                            >
+                              {{ urlError }}
+                            </p>
+                          }
+                          <p
+                            class="mt-1 text-xs text-base-content-muted"
+                            data-testid="wizard-data-destination"
+                          >
+                            Credentials and prompts are sent to
+                            {{ destinationHostname() }}.
+                          </p>
+                          @if (supportsOptionalKey()) {
+                            <div class="mt-3 flex flex-col gap-1">
+                              <span
+                                id="wizard-optional-key-label"
+                                class="sr-only"
+                                >API key (optional)</span
+                              >
+                              <ptah-field label="API key (optional)">
+                                <input
+                                  ptahInput
+                                  [type]="showApiKey() ? 'text' : 'password'"
+                                  class="w-full text-base-content"
+                                  autocomplete="off"
+                                  spellcheck="false"
+                                  aria-labelledby="wizard-optional-key-label"
+                                  [value]="apiKeyDraft()"
+                                  (input)="onApiKeyInput($event)"
+                                  data-testid="wizard-optional-key"
+                                />
+                                <button
+                                  ptahFieldTrailing
+                                  type="button"
+                                  ptahIconButton
+                                  size="xs"
+                                  label="Show API key"
+                                  [selected]="showApiKey()"
+                                  (click)="toggleKeyVisibility()"
+                                  data-testid="wizard-optional-key-visibility"
+                                >
+                                  <lucide-angular
+                                    [img]="showApiKey() ? EyeOffIcon : EyeIcon"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              </ptah-field>
+                            </div>
+                            @if (usesStoredKey()) {
+                              <p
+                                class="text-xs text-base-content-muted"
+                                data-testid="wizard-local-stored-key"
+                              >
+                                Key saved. Leave the key empty to verify the
+                                saved key.
+                              </p>
+                            }
+                          }
+                        </div>
+                      }
+                      @case ('custom') {
+                        <div
+                          class="ptah-motion-panel"
+                          [animate.enter]="credentialModeEnterClass()"
+                          animate.leave="ptah-motion-leave"
+                        >
+                          <div class="mt-3 flex flex-col gap-1">
+                            <span id="wizard-base-url-label" class="sr-only"
+                              >Server URL</span
+                            >
+                            <ptah-field label="Server URL">
+                              <input
+                                ptahInput
+                                type="text"
+                                class="w-full text-base-content"
+                                aria-labelledby="wizard-base-url-label"
+                                [value]="baseUrlDraft()"
+                                (input)="onBaseUrlInput($event)"
+                                [attr.aria-invalid]="
+                                  baseUrlError() ? true : null
+                                "
+                                data-testid="wizard-base-url"
+                              />
+                            </ptah-field>
+                          </div>
+                          @if (baseUrlError(); as urlError) {
+                            <p
+                              class="text-xs text-base-content"
+                              data-testid="wizard-url-error"
+                            >
+                              {{ urlError }}
+                            </p>
+                          }
+                          <p
+                            class="mt-1 text-xs text-base-content-muted"
+                            data-testid="wizard-data-destination"
+                          >
+                            Credentials and prompts are sent to
+                            {{ destinationHostname() }}.
+                          </p>
+                          <div class="mt-3 flex flex-col gap-1">
+                            <span id="wizard-api-key-label" class="sr-only"
+                              >API key</span
+                            >
+                            <ptah-field label="API key">
+                              <input
+                                ptahInput
+                                [type]="showApiKey() ? 'text' : 'password'"
+                                class="w-full text-base-content"
+                                autocomplete="off"
+                                spellcheck="false"
+                                aria-labelledby="wizard-api-key-label"
+                                [value]="apiKeyDraft()"
+                                (input)="onApiKeyInput($event)"
+                                data-testid="wizard-api-key"
+                              />
+                              <button
+                                ptahFieldTrailing
+                                type="button"
+                                ptahIconButton
+                                size="xs"
+                                label="Show API key"
+                                [selected]="showApiKey()"
+                                (click)="toggleKeyVisibility()"
+                                data-testid="wizard-key-visibility"
+                              >
+                                <lucide-angular
+                                  [img]="showApiKey() ? EyeOffIcon : EyeIcon"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            </ptah-field>
+                          </div>
+                          @if (usesStoredKey()) {
+                            <p
+                              class="text-xs text-base-content-muted"
+                              data-testid="wizard-custom-stored-key"
+                            >
+                              Key saved. Leave the key empty to verify the saved
+                              key.
+                            </p>
+                          }
+                          <p
+                            class="text-xs text-base-content-muted"
+                            data-testid="wizard-custom-protocol-note"
+                          >
+                            Compatibility:
+                            {{
+                              customProtocol() === 'anthropic'
+                                ? 'Anthropic-compatible'
+                                : 'OpenAI-compatible'
+                            }}
+                          </p>
+                        </div>
+                      }
+                    }
+                  </div>
+                  @if (credentialReady()) {
+                    <p
+                      class="mt-3 text-xs font-medium text-base-content"
+                      data-testid="wizard-credential-ready"
+                    >
+                      Ready to verify
                     </p>
                   }
-                  <fieldset class="space-y-2">
-                    <legend class="text-xs font-medium text-base-content-muted">
-                      Compatibility protocol
+                </div>
+              }
+              @case ('verify') {
+                <div
+                  class="ptah-motion-panel"
+                  animate.enter="ptah-motion-enter"
+                  animate.leave="ptah-motion-leave"
+                  data-testid="wizard-step-verify"
+                >
+                  <p
+                    class="mt-3 text-xs text-base-content-muted"
+                    data-testid="wizard-verify-route"
+                  >
+                    Testing {{ displayName() }} · {{ authModeLabel()
+                    }}{{ verifyDestinationSuffix() }}
+                  </p>
+                  <p
+                    class="mt-1 text-xs text-base-content-muted"
+                    data-testid="wizard-verify-usage"
+                  >
+                    @if (selectedEntry()?.providerSession) {
+                      This checks the CLI installation and sign-in status.
+                    } @else {
+                      The verification runs one small test request on this
+                      connection. It may count against provider usage.
+                    }
+                  </p>
+                  @if (probeChecking()) {
+                    <div
+                      class="mt-3 flex items-center gap-2"
+                      role="status"
+                      data-testid="wizard-verify-checking"
+                    >
+                      <span
+                        class="loading loading-spinner inline-block h-3 w-3 text-base-content"
+                        aria-hidden="true"
+                        data-testid="wizard-verify-pulse"
+                      ></span>
+                      <span class="text-sm text-base-content"
+                        >Checking {{ displayName() }}…</span
+                      >
+                    </div>
+                    <p
+                      class="mt-1 text-xs text-base-content-muted"
+                      data-testid="wizard-verify-elapsed"
+                    >
+                      {{
+                        elapsedSeconds() === null
+                          ? '—'
+                          : elapsedSeconds() + ' s elapsed'
+                      }}
+                    </p>
+                    <button
+                      type="button"
+                      ptahButton
+                      variant="ghost"
+                      class="mt-2"
+                      (click)="onCancelProbe()"
+                      data-testid="wizard-verify-cancel"
+                    >
+                      Cancel check
+                    </button>
+                  } @else if (probeState() === 'verified') {
+                    <div
+                      class="mt-3 flex items-center gap-2"
+                      role="status"
+                      data-testid="wizard-verify-success"
+                    >
+                      <lucide-angular
+                        [img]="CheckIcon"
+                        class="h-4 w-4 text-base-content"
+                        aria-hidden="true"
+                      />
+                      <span class="text-sm font-semibold text-base-content">
+                        {{
+                          authenticationCheckedOnOpen()
+                            ? 'The CLI checks sign-in when a session opens.'
+                            : 'Connection verified.'
+                        }}
+                      </span>
+                    </div>
+                    <p
+                      class="mt-1 text-xs text-base-content-muted"
+                      data-testid="wizard-verify-meta"
+                    >
+                      @if (authenticationCheckedOnOpen()) {
+                        {{ probeDetail() }}
+                      } @else {
+                        Checked {{ checkedAtLabel() }}
+                      }
+                      @if (latencyLabel(); as latency) {
+                        · {{ latency }}
+                      }
+                    </p>
+                  } @else {
+                    @if (probeState() === 'failed') {
+                      <div
+                        class="mt-3 space-y-2 rounded-md border border-base-300 bg-base-100 p-3"
+                        role="alert"
+                        data-testid="wizard-verify-failure"
+                      >
+                        <h4
+                          #failureHeading
+                          tabindex="-1"
+                          class="text-sm font-semibold text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                          data-testid="wizard-failure-heading"
+                        >
+                          Connection could not be verified
+                        </h4>
+                        <p
+                          class="text-sm text-base-content"
+                          data-testid="wizard-failure-copy"
+                        >
+                          {{ failureCopy() }}
+                        </p>
+                        @if (probeDetail(); as detail) {
+                          <details data-testid="wizard-verify-diagnostics">
+                            <summary
+                              class="min-h-9 cursor-pointer text-xs text-base-content-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                            >
+                              Diagnostic details
+                            </summary>
+                            <p
+                              class="break-all text-xs text-base-content-muted"
+                            >
+                              {{ detail }}
+                            </p>
+                          </details>
+                        }
+                        <div class="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            ptahButton
+                            (click)="startProbe()"
+                            data-testid="wizard-verify-retry"
+                          >
+                            Retry
+                          </button>
+                          <button
+                            type="button"
+                            ptahButton
+                            variant="ghost"
+                            (click)="goToStep('credential')"
+                            data-testid="wizard-edit-credential"
+                          >
+                            Edit credential
+                          </button>
+                        </div>
+                      </div>
+                    }
+                    @if (probeState() === 'cancelled') {
+                      <p
+                        class="mt-3 text-sm text-base-content"
+                        role="status"
+                        data-testid="wizard-verify-cancelled"
+                      >
+                        Connection check cancelled. Nothing was activated.
+                      </p>
+                    }
+                    <button
+                      type="button"
+                      ptahButton
+                      variant="primary"
+                      class="mt-3"
+                      [disabled]="!credentialReady()"
+                      (click)="startProbe()"
+                      data-testid="wizard-verify-start"
+                    >
+                      Verify connection
+                    </button>
+                  }
+                </div>
+              }
+              @case ('models') {
+                <div
+                  class="ptah-motion-panel"
+                  animate.enter="ptah-motion-enter"
+                  animate.leave="ptah-motion-leave"
+                  data-testid="wizard-step-models"
+                >
+                  @if (!tiersApply()) {
+                    <p
+                      class="mt-3 text-xs text-base-content-muted"
+                      data-testid="wizard-models-native"
+                    >
+                      @if (selectedEntry()?.providerSession) {
+                        {{ selectedEntry()?.name }} uses the model selected in
+                        the CLI. Ptah cannot map model tiers for this connection
+                        yet.
+                      } @else {
+                        Claude chooses its own default models for this
+                        connection. No model mapping is needed.
+                      }
+                    </p>
+                  } @else {
+                    <p
+                      class="mt-3 text-xs text-base-content-muted"
+                      data-testid="wizard-models-copy"
+                    >
+                      Choose the model the main agent uses on this connection
+                      for each kind of work, or use the provider's defaults.
+                      Saved choices apply when you use this provider for the
+                      main agent.
+                    </p>
+                    <div class="mt-3 space-y-4">
+                      @for (tier of TIER_DEFS; track tier.key) {
+                        <div
+                          class="space-y-1"
+                          [attr.data-testid]="'wizard-tier-' + tier.key"
+                        >
+                          <ptah-provider-model-picker
+                            [label]="tier.label"
+                            [fixedProvider]="verifyProviderId()"
+                            [model]="tierModel(tier.key)"
+                            [defaultTier]="tier.tier"
+                            (selectionChange)="onTierChange(tier.key, $event)"
+                          />
+                          <p
+                            class="text-xs text-base-content-muted"
+                            data-testid="wizard-tier-source"
+                          >
+                            {{ tierSource(tier.key) }}
+                          </p>
+                        </div>
+                      }
+                    </div>
+                    @if (defaultsResolvable()) {
+                      <button
+                        type="button"
+                        ptahButton
+                        class="mt-3"
+                        (click)="useProviderDefaults()"
+                        data-testid="wizard-use-defaults"
+                      >
+                        Use provider defaults
+                      </button>
+                    }
+                  }
+                </div>
+              }
+              @case ('scope') {
+                <div
+                  class="ptah-motion-panel"
+                  animate.enter="ptah-motion-enter"
+                  animate.leave="ptah-motion-leave"
+                  data-testid="wizard-step-scope"
+                >
+                  <dl class="mt-3 space-y-2" data-testid="wizard-review">
+                    <div class="flex gap-2">
+                      <dt class="w-40 shrink-0 text-xs text-base-content-muted">
+                        Provider
+                      </dt>
+                      <dd
+                        class="text-sm text-base-content"
+                        data-testid="wizard-review-provider"
+                      >
+                        {{ displayName() }}
+                      </dd>
+                    </div>
+                    <div class="flex gap-2">
+                      <dt class="w-40 shrink-0 text-xs text-base-content-muted">
+                        Authentication
+                      </dt>
+                      <dd
+                        class="text-sm text-base-content"
+                        data-testid="wizard-review-auth"
+                      >
+                        {{ authModeLabel() }}
+                      </dd>
+                    </div>
+                    <div class="flex gap-2">
+                      <dt class="w-40 shrink-0 text-xs text-base-content-muted">
+                        Credential
+                      </dt>
+                      <dd
+                        class="text-sm text-base-content"
+                        data-testid="wizard-review-credential"
+                      >
+                        {{ credentialReviewLabel() }}
+                      </dd>
+                    </div>
+                    <div class="flex gap-2">
+                      <dt class="w-40 shrink-0 text-xs text-base-content-muted">
+                        Connection check
+                      </dt>
+                      <dd
+                        class="text-sm text-base-content"
+                        data-testid="wizard-review-probe"
+                      >
+                        {{ probeReviewLabel() }}
+                      </dd>
+                    </div>
+                    @if (tiersApply()) {
+                      @for (tier of TIER_DEFS; track tier.key) {
+                        <div class="flex gap-2">
+                          <dt
+                            class="w-40 shrink-0 text-xs text-base-content-muted"
+                          >
+                            {{ tier.label }}
+                          </dt>
+                          <dd
+                            class="text-sm text-base-content"
+                            data-testid="wizard-review-tier"
+                          >
+                            {{ tierReview(tier.key) }}
+                          </dd>
+                        </div>
+                      }
+                    }
+                  </dl>
+
+                  <fieldset
+                    class="mt-4 space-y-2"
+                    data-testid="wizard-activation"
+                  >
+                    <legend class="text-sm font-semibold text-base-content">
+                      After connecting
                     </legend>
-                    <label class="flex items-start gap-2">
+                    <label
+                      class="flex items-start gap-2 rounded-md bg-base-100 p-2"
+                    >
                       <input
                         type="radio"
                         class="radio radio-sm mt-0.5"
-                        name="wizard-protocol"
-                        [checked]="customProtocol() === 'openai'"
-                        (change)="onProtocolSelect('openai')"
-                        data-testid="wizard-protocol-openai"
+                        name="wizard-activation"
+                        [checked]="activation() === 'connect-only'"
+                        (change)="onActivationChange('connect-only')"
+                        data-testid="wizard-activation-connect-only"
                       />
                       <span class="min-w-0">
-                        <span class="block text-sm text-base-content">OpenAI-compatible</span>
-                        <span class="block text-xs text-base-content-muted"
-                          >Uses OpenAI-style endpoints and model IDs.</span
+                        <span class="block text-sm text-base-content"
+                          >Connect only</span
                         >
+                        <span class="block text-xs text-base-content-muted"
+                          >The connection is available, but the main agent keeps
+                          its current provider.</span
+                        >
+                        @if (
+                          verifyProviderId() === 'anthropic' &&
+                          !mainRouteExists()
+                        ) {
+                          <span class="block text-xs text-base-content-muted"
+                            >The main agent remains unconfigured until you
+                            choose a provider.</span
+                          >
+                        }
                       </span>
                     </label>
-                    <label class="flex items-start gap-2 rounded-md bg-base-100 p-2">
+                    <label
+                      class="flex items-start gap-2 rounded-md bg-base-100 p-2"
+                    >
                       <input
                         type="radio"
                         class="radio radio-sm mt-0.5"
-                        name="wizard-protocol"
-                        [checked]="customProtocol() === 'anthropic'"
-                        (change)="onProtocolSelect('anthropic')"
-                        data-testid="wizard-protocol-anthropic"
+                        name="wizard-activation"
+                        [checked]="activation() === 'use-main-agent'"
+                        (change)="onActivationChange('use-main-agent')"
+                        data-testid="wizard-activation-use-main-agent"
                       />
                       <span class="min-w-0">
-                        <span class="block text-sm text-base-content">Anthropic-compatible</span>
+                        <span class="block text-sm text-base-content"
+                          >Use for main agent</span
+                        >
                         <span class="block text-xs text-base-content-muted"
-                          >Speaks the Anthropic Messages API.</span
+                          >New main-agent requests use this connection.
+                          Background assignments follow the main agent.</span
                         >
                       </span>
                     </label>
                   </fieldset>
-                  @if (customProtocolError(); as protocolError) {
+                  @if (
+                    activation() === 'use-main-agent' &&
+                    affectedConsumers().length > 0
+                  ) {
                     <p
-                      class="text-xs text-base-content"
-                      data-testid="wizard-custom-protocol-error"
+                      class="mt-1 text-xs text-base-content-muted"
+                      data-testid="wizard-affected-consumers"
                     >
-                      {{ protocolError }}
+                      Background assignments that follow the main agent:
+                      {{ affectedConsumers().join(', ') }}.
                     </p>
                   }
-                </div>
-              }
 
-              @if (providerChangeReview()) {
-                <div
-                  class="mt-3 rounded-md border border-base-300 bg-base-100 p-3"
-                  data-testid="wizard-provider-change-review"
-                >
-                  <p
-                    #providerChangeHeading
-                    tabindex="-1"
-                    class="text-sm font-semibold text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                    data-testid="wizard-provider-change-copy"
-                  >
-                    Changing the provider discards the credential, verification, and model choices
-                    for {{ displayName() }}.
-                  </p>
-                  <div class="mt-2 flex gap-2">
+                  <fieldset class="mt-4 space-y-2" data-testid="wizard-save-to">
+                    <legend class="text-sm font-semibold text-base-content">
+                      Save to
+                    </legend>
+                    @for (target of saveTargetOptions(); track target.scope) {
+                      <label
+                        class="flex items-start gap-2 rounded-md bg-base-100 p-2"
+                      >
+                        <input
+                          type="radio"
+                          class="radio radio-sm mt-0.5"
+                          name="wizard-save-to"
+                          [checked]="saveTo() === target.scope"
+                          [disabled]="target.disabled"
+                          (change)="onSaveToChange(target.scope)"
+                          data-testid="wizard-save-to-option"
+                        />
+                        <span class="min-w-0">
+                          <span class="block text-sm text-base-content">{{
+                            target.label
+                          }}</span>
+                          @if (target.reason; as reason) {
+                            <span
+                              class="block text-xs text-base-content-muted"
+                              >{{ reason }}</span
+                            >
+                          }
+                        </span>
+                      </label>
+                    }
+                  </fieldset>
+
+                  @if (commitState() === 'saved') {
+                    <p
+                      class="mt-4 text-sm font-semibold text-base-content"
+                      role="status"
+                      data-testid="wizard-saved"
+                    >
+                      {{ savedCopy() }}
+                    </p>
+                  }
+                  @if (selectionId() === 'anthropic') {
+                    <p>
+                      {{ names.anthropic }} can be saved as a connection. Using
+                      it for the main agent switches main-agent requests to API
+                      billing.
+                    </p>
+                  }
+                  @if (contextChanged()) {
+                    <p role="alert">
+                      The workspace changed. Review the destination before
+                      saving.
+                    </p>
                     <button
                       type="button"
                       ptahButton
-                      (click)="confirmProviderChange()"
-                      data-testid="wizard-provider-change-discard"
+                      size="md"
+                      (click)="reviewContextRequested.emit()"
                     >
-                      Discard and change
-                    </button>
-                    <button
-                      type="button"
-                      ptahButton variant="ghost"
-                      (click)="cancelProviderChange()"
-                      data-testid="wizard-provider-change-keep"
-                    >
-                      Keep editing
-                    </button>
-                  </div>
-                </div>
-              }
-            </div>
-          }
-          @case ('credential') {
-            <div class="ptah-motion-panel" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave" data-testid="wizard-step-credential">
-              <div ptahMotionStage [motionIndex]="authModeIndex()">
-              @switch (authMode()) {
-                @case ('apiKey') {
-                   <div class="ptah-motion-panel" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
-                  <p class="text-xs">A saved key is verified on this machine without re-entering it. Nothing is saved until you confirm.</p>
-                  @if (existingCredentialPresent() && !replacingKey()) {
-                    <p
-                      class="mt-3 text-sm text-base-content"
-                      data-testid="wizard-key-stored"
-                    >
-                      Key saved
-                    </p>
-                    <button
-                      type="button"
-                      ptahButton class="mt-2"
-                      (click)="verifyStoredKey()"
-                      data-testid="wizard-verify-stored-key"
-                    >
-                      Verify saved key
-                    </button>
-                    <button
-                      type="button"
-                      ptahButton class="mt-2"
-                      (click)="onReplaceKey()"
-                      data-testid="wizard-replace-key"
-                    >
-                      Replace key
-                    </button>
-                    <p class="mt-1 text-xs text-base-content-muted">
-                      The saved key stays in use until you replace it.
-                    </p>
-                  } @else {
-                    <div class="mt-3 flex flex-col gap-1">
-                      <span id="wizard-api-key-label" class="sr-only">API key</span>
-                      <ptah-field label="API key">
-                        <input ptahInput
-                            [type]="showApiKey() ? 'text' : 'password'"
-                            class="w-full text-base-content"
-                            autocomplete="off"
-                            spellcheck="false"
-                            aria-labelledby="wizard-api-key-label"
-                            [value]="apiKeyDraft()"
-                            (input)="onApiKeyInput($event)"
-                            data-testid="wizard-api-key"
-                          />
-                        <button
-                          ptahFieldTrailing
-                          type="button"
-                          ptahIconButton size="xs"
-                          label="Show API key"
-                          [selected]="showApiKey()"
-                          (click)="toggleKeyVisibility()"
-                          data-testid="wizard-key-visibility"
-                        >
-                          <lucide-angular [img]="showApiKey() ? EyeOffIcon : EyeIcon" aria-hidden="true" />
-                        </button>
-                      </ptah-field>
-                    </div>
-                    @if (apiKeyError(); as keyError) {
-                      <p
-                        class="text-xs text-base-content"
-                        aria-describedby="wizard-api-key-label"
-                        data-testid="wizard-credential-error"
-                      >
-                        {{ keyError }}
-                      </p>
-                    }
-                    @if (keyPrefixHint(); as prefixHint) {
-                      <p class="text-xs text-base-content-muted" data-testid="wizard-key-prefix-hint">
-                        {{ prefixHint }}
-                      </p>
-                    }
-                  }
-                  @if (keyFallbackAvailable() && useKeyInstead()) {
-                    <p class="mt-3 text-xs text-base-content-muted">
-                      The key is used only when the {{ displayName() }} CLI is not signed in.
-                    </p>
-                    <button
-                      type="button"
-                      ptahButton variant="link" noPadding class="mt-1"
-                      (click)="setUseKeyInstead(false)"
-                      #signInModeToggle
-                      data-testid="wizard-use-sign-in"
-                    >
-                      Sign in with {{ displayName() }} CLI instead
+                      Review current workspace
                     </button>
                   }
-                  </div>
-                }
-                @case ('oauth') {
-                   <div class="ptah-motion-panel" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
-                  @if (signInState() === 'signed-in') {
-                    <p class="mt-3 text-sm text-base-content" data-testid="wizard-sign-in-ok">
-                      {{ accountLabel() ? 'Signed in as ' + accountLabel() : 'Signed in' }}
+                  @if (commitDetail()) {
+                    <p role="status" class="break-words">
+                      {{ commitDetail() }}
                     </p>
-                  } @else if (signInState() === 'in-flight' && !cliCheckPending()) {
-                    <p
-                      class="mt-3 text-sm text-base-content"
-                      role="status"
-                      data-testid="wizard-sign-in-waiting"
-                    >
-                      Waiting for sign-in…
-                    </p>
-                    <button
-                      type="button"
-                      ptahButton variant="ghost" class="mt-2"
-                      (click)="emitExternalAction('sign-in-cancel')"
-                      data-testid="wizard-sign-in-cancel"
-                    >
-                      Cancel sign-in
-                    </button>
-                  } @else {
-                    <button
-                      type="button"
-                      ptahButton class="mt-3"
-                      (click)="emitExternalAction('sign-in')"
-                      data-testid="wizard-sign-in"
-                    >
-                      Sign in with {{ displayName() }}
-                    </button>
-                    @if (signInState() === 'failed') {
-                      <p
-                        class="mt-2 text-xs text-base-content"
-                        role="alert"
-                        data-testid="wizard-sign-in-failed"
-                      >
-                        Sign-in was not completed. Try again.
-                      </p>
-                    }
-                    @if (cliGuide(); as guide) {
-                      <ptah-cli-setup-guide
-                        class="mt-[var(--ptah-gap-controls)] block"
-                        [providerId]="guide.providerId"
-                        [phase]="guide.phase"
-                        [signInCheck]="cliSignInCheck"
-                        (recheck)="emitExternalAction('cli-check')"
-                      />
-                    }
-                    @if (keyFallbackAvailable()) {
-                      <button
-                        type="button"
-                        ptahButton variant="link" noPadding class="mt-2 block"
-                        (click)="setUseKeyInstead(true)"
-                        #apiKeyModeToggle
-                        data-testid="wizard-use-api-key"
-                      >
-                        Use an API key instead
-                      </button>
-                    }
                   }
-                  </div>
-                }
-                @case ('cli') {
-                   <div class="ptah-motion-panel mt-3" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
-                  @if (cliGuide(); as guide) {
-                    @if (guide.phase === 'missing') {
-                      <p
-                        class="text-sm text-base-content"
-                        role="alert"
-                        data-testid="wizard-cli-not-installed"
-                      >
-                        The command-line client for {{ displayName() }} was not found. Install it
-                        below, then check again.
-                      </p>
-                    } @else {
-                      <p class="text-sm text-base-content" data-testid="wizard-cli-signed-out">
-                        Sign in to {{ displayName() }} through its command-line client, then verify
-                        this connection.
-                      </p>
-                    }
-                    <ptah-cli-setup-guide
-                      class="mt-[var(--ptah-gap-controls)] block"
-                      [providerId]="guide.providerId"
-                      [phase]="guide.phase"
-                      [signInCheck]="cliSignInCheck"
-                      (recheck)="emitExternalAction('cli-check')"
-                    />
-                    @if (guide.phase === 'signed-out' && !selectedEntry()?.providerSession && !cliSetupAvailable) {
-                      <button
-                        type="button"
-                        ptahButton class="mt-[var(--ptah-gap-controls)]"
-                        (click)="emitExternalAction('cli-login')"
-                        data-testid="wizard-cli-login"
-                      >
-                        Open login
-                      </button>
-                    }
-                    <button
-                      type="button"
-                      ptahButton variant="ghost" class="mt-[var(--ptah-gap-controls)]"
-                      [busy]="signInState() === 'in-flight'"
-                      (click)="emitExternalAction('cli-check')"
-                      data-testid="wizard-cli-check"
-                    >
-                      Check again
-                    </button>
-                  } @else if (selectedEntry()?.providerSession && signInState() !== 'signed-in') {
-                    <p class="text-sm text-base-content" data-testid="wizard-cli-signed-out">
-                      Install the {{ displayName() }} CLI or sign in through it.
-                    </p>
-                    <button type="button" ptahButton class="mt-2"
-                      [busy]="signInState() === 'in-flight'"
-                      (click)="emitExternalAction('cli-check')" data-testid="wizard-cli-check">
-                      Check again
-                    </button>
-                  } @else if (cliInstalled() === false) {
+                  @if (commitState() === 'failed') {
                     <p
-                      class="text-sm text-base-content"
+                      class="mt-4 text-sm text-base-content"
                       role="alert"
-                      data-testid="wizard-cli-not-installed"
+                      data-testid="wizard-save-failed"
                     >
-                      The command-line client for {{ displayName() }} was not found. Install it,
-                      then check again.
-                    </p>
-                    <button
-                      type="button"
-                      ptahButton class="mt-2"
-                      (click)="emitExternalAction('cli-check')"
-                      data-testid="wizard-cli-check"
-                    >
-                      Check again
-                    </button>
-                  } @else if (signInState() === 'signed-in') {
-                    <p class="text-sm text-base-content" data-testid="wizard-cli-signed-in">
-                      Signed in
-                    </p>
-                  } @else {
-                    <p class="text-sm text-base-content" data-testid="wizard-cli-signed-out">
-                      Sign in to {{ displayName() }}, then verify this connection.
-                    </p>
-                    <button
-                      type="button"
-                      ptahButton class="mt-2"
-                      (click)="emitExternalAction('cli-login')"
-                      data-testid="wizard-cli-login"
-                    >
-                      Open login
-                    </button>
-                  }
-                  </div>
-                }
-                @case ('local-native') {
-                   <div class="ptah-motion-panel" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
-                  <div class="mt-3 flex flex-col gap-1">
-                    <span id="wizard-base-url-label" class="sr-only">Server URL</span>
-                    <ptah-field label="Server URL">
-                      <input ptahInput
-                          type="text"
-                          class="w-full text-base-content"
-                          aria-labelledby="wizard-base-url-label"
-                          [value]="baseUrlDraft()"
-                          (input)="onBaseUrlInput($event)"
-                          [attr.aria-invalid]="baseUrlError() ? true : null"
-                          data-testid="wizard-base-url"
-                        />
-                    </ptah-field>
-                  </div>
-                  @if (baseUrlError(); as urlError) {
-                    <p class="text-xs text-base-content" data-testid="wizard-url-error">
-                      {{ urlError }}
+                      Could not save this connection. Review the error and
+                      retry. Your setup is still here.
                     </p>
                   }
-                  <p
-                    class="mt-1 text-xs text-base-content-muted"
-                    data-testid="wizard-data-destination"
-                  >
-                    Credentials and prompts are sent to {{ destinationHostname() }}.
-                  </p>
-                  @if (supportsOptionalKey()) {
-                    <div class="mt-3 flex flex-col gap-1">
-                      <span id="wizard-optional-key-label" class="sr-only">API key (optional)</span>
-                      <ptah-field label="API key (optional)">
-                        <input ptahInput
-                            [type]="showApiKey() ? 'text' : 'password'"
-                            class="w-full text-base-content"
-                            autocomplete="off"
-                            spellcheck="false"
-                            aria-labelledby="wizard-optional-key-label"
-                            [value]="apiKeyDraft()"
-                            (input)="onApiKeyInput($event)"
-                            data-testid="wizard-optional-key"
-                          />
-                        <button
-                          ptahFieldTrailing
-                          type="button"
-                          ptahIconButton size="xs"
-                          label="Show API key"
-                          [selected]="showApiKey()"
-                          (click)="toggleKeyVisibility()"
-                          data-testid="wizard-optional-key-visibility"
-                        >
-                          <lucide-angular [img]="showApiKey() ? EyeOffIcon : EyeIcon" aria-hidden="true" />
-                        </button>
-                      </ptah-field>
-                    </div>
-                    @if (usesStoredKey()) {
-                      <p class="text-xs text-base-content-muted" data-testid="wizard-local-stored-key">
-                        Key saved. Leave the key empty to verify the saved key.
-                      </p>
-                    }
-                  }
-                  </div>
-                }
-                @case ('local-proxy') {
-                   <div class="ptah-motion-panel" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
-                  <div class="mt-3 flex flex-col gap-1">
-                    <span id="wizard-base-url-label" class="sr-only">Server URL</span>
-                    <ptah-field label="Server URL">
-                      <input ptahInput
-                          type="text"
-                          class="w-full text-base-content"
-                          aria-labelledby="wizard-base-url-label"
-                          [value]="baseUrlDraft()"
-                          (input)="onBaseUrlInput($event)"
-                          [attr.aria-invalid]="baseUrlError() ? true : null"
-                          data-testid="wizard-base-url"
-                        />
-                    </ptah-field>
-                  </div>
-                  @if (baseUrlError(); as urlError) {
-                    <p class="text-xs text-base-content" data-testid="wizard-url-error">
-                      {{ urlError }}
-                    </p>
-                  }
-                  <p
-                    class="mt-1 text-xs text-base-content-muted"
-                    data-testid="wizard-data-destination"
-                  >
-                    Credentials and prompts are sent to {{ destinationHostname() }}.
-                  </p>
-                  @if (supportsOptionalKey()) {
-                    <div class="mt-3 flex flex-col gap-1">
-                      <span id="wizard-optional-key-label" class="sr-only">API key (optional)</span>
-                      <ptah-field label="API key (optional)">
-                        <input ptahInput
-                            [type]="showApiKey() ? 'text' : 'password'"
-                            class="w-full text-base-content"
-                            autocomplete="off"
-                            spellcheck="false"
-                            aria-labelledby="wizard-optional-key-label"
-                            [value]="apiKeyDraft()"
-                            (input)="onApiKeyInput($event)"
-                            data-testid="wizard-optional-key"
-                          />
-                        <button
-                          ptahFieldTrailing
-                          type="button"
-                          ptahIconButton size="xs"
-                          label="Show API key"
-                          [selected]="showApiKey()"
-                          (click)="toggleKeyVisibility()"
-                          data-testid="wizard-optional-key-visibility"
-                        >
-                          <lucide-angular [img]="showApiKey() ? EyeOffIcon : EyeIcon" aria-hidden="true" />
-                        </button>
-                      </ptah-field>
-                    </div>
-                    @if (usesStoredKey()) {
-                      <p class="text-xs text-base-content-muted" data-testid="wizard-local-stored-key">
-                        Key saved. Leave the key empty to verify the saved key.
-                      </p>
-                    }
-                  }
-                  </div>
-                }
-                @case ('custom') {
-                   <div class="ptah-motion-panel" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
-                  <div class="mt-3 flex flex-col gap-1">
-                    <span id="wizard-base-url-label" class="sr-only">Server URL</span>
-                    <ptah-field label="Server URL">
-                      <input ptahInput
-                          type="text"
-                          class="w-full text-base-content"
-                          aria-labelledby="wizard-base-url-label"
-                          [value]="baseUrlDraft()"
-                          (input)="onBaseUrlInput($event)"
-                          [attr.aria-invalid]="baseUrlError() ? true : null"
-                          data-testid="wizard-base-url"
-                        />
-                    </ptah-field>
-                  </div>
-                  @if (baseUrlError(); as urlError) {
-                    <p class="text-xs text-base-content" data-testid="wizard-url-error">
-                      {{ urlError }}
-                    </p>
-                  }
-                  <p
-                    class="mt-1 text-xs text-base-content-muted"
-                    data-testid="wizard-data-destination"
-                  >
-                    Credentials and prompts are sent to {{ destinationHostname() }}.
-                  </p>
-                  <div class="mt-3 flex flex-col gap-1">
-                    <span id="wizard-api-key-label" class="sr-only">API key</span>
-                    <ptah-field label="API key">
-                      <input ptahInput
-                          [type]="showApiKey() ? 'text' : 'password'"
-                          class="w-full text-base-content"
-                          autocomplete="off"
-                          spellcheck="false"
-                          aria-labelledby="wizard-api-key-label"
-                          [value]="apiKeyDraft()"
-                          (input)="onApiKeyInput($event)"
-                          data-testid="wizard-api-key"
-                        />
-                      <button
-                        ptahFieldTrailing
-                        type="button"
-                        ptahIconButton size="xs"
-                        label="Show API key"
-                        [selected]="showApiKey()"
-                        (click)="toggleKeyVisibility()"
-                        data-testid="wizard-key-visibility"
-                      >
-                        <lucide-angular [img]="showApiKey() ? EyeOffIcon : EyeIcon" aria-hidden="true" />
-                      </button>
-                    </ptah-field>
-                  </div>
-                  @if (usesStoredKey()) {
-                    <p class="text-xs text-base-content-muted" data-testid="wizard-custom-stored-key">
-                      Key saved. Leave the key empty to verify the saved key.
-                    </p>
-                  }
-                  <p class="text-xs text-base-content-muted" data-testid="wizard-custom-protocol-note">
-                    Compatibility: {{ customProtocol() === 'anthropic' ? 'Anthropic-compatible' : 'OpenAI-compatible' }}
-                  </p>
-                  </div>
-                }
+                </div>
               }
-              </div>
-              @if (credentialReady()) {
-                <p
-                  class="mt-3 text-xs font-medium text-base-content"
-                  data-testid="wizard-credential-ready"
-                >
-                  Ready to verify
-                </p>
-              }
-            </div>
+            }
           }
-          @case ('verify') {
-            <div class="ptah-motion-panel" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave" data-testid="wizard-step-verify">
-              <p
-                class="mt-3 text-xs text-base-content-muted"
-                data-testid="wizard-verify-route"
-              >
-                Testing {{ displayName() }} · {{ authModeLabel() }}{{ verifyDestinationSuffix() }}
-              </p>
-              <p class="mt-1 text-xs text-base-content-muted" data-testid="wizard-verify-usage">
-                @if (selectedEntry()?.providerSession) {
-                  This checks the CLI installation and sign-in status.
-                } @else {
-                  The verification runs one small test request on this connection. It may count
-                  against provider usage.
-                }
-              </p>
-              @if (probeChecking()) {
-                <div
-                  class="mt-3 flex items-center gap-2"
-                  role="status"
-                  data-testid="wizard-verify-checking"
-                >
-                  <span
-                    class="loading loading-spinner inline-block h-3 w-3 text-base-content"
-                    aria-hidden="true"
-                    data-testid="wizard-verify-pulse"
-                  ></span>
-                  <span class="text-sm text-base-content">Checking {{ displayName() }}…</span>
-                </div>
-                <p
-                  class="mt-1 text-xs text-base-content-muted"
-                  data-testid="wizard-verify-elapsed"
-                >
-                   {{ elapsedSeconds() === null ? '—' : elapsedSeconds() + ' s elapsed' }}
-                </p>
-                <button
-                  type="button"
-                  ptahButton variant="ghost" class="mt-2"
-                  (click)="onCancelProbe()"
-                  data-testid="wizard-verify-cancel"
-                >
-                  Cancel check
-                </button>
-              } @else if (probeState() === 'verified') {
-                <div
-                  class="mt-3 flex items-center gap-2"
-                  role="status"
-                  data-testid="wizard-verify-success"
-                >
-                  <lucide-angular [img]="CheckIcon" class="h-4 w-4 text-base-content" aria-hidden="true" />
-                  <span class="text-sm font-semibold text-base-content">
-                    {{ authenticationCheckedOnOpen() ? 'The CLI checks sign-in when a session opens.' : 'Connection verified.' }}
-                  </span>
-                </div>
-                <p
-                  class="mt-1 text-xs text-base-content-muted"
-                  data-testid="wizard-verify-meta"
-                >
-                  @if (authenticationCheckedOnOpen()) {
-                    {{ probeDetail() }}
-                  } @else {
-                    Checked {{ checkedAtLabel() }}
-                  }
-                  @if (latencyLabel(); as latency) {
-                    · {{ latency }}
-                  }
-                </p>
-              } @else {
-                @if (probeState() === 'failed') {
-                  <div
-                    class="mt-3 space-y-2 rounded-md border border-base-300 bg-base-100 p-3"
-                    role="alert"
-                    data-testid="wizard-verify-failure"
-                  >
-                    <h4
-                      #failureHeading
-                      tabindex="-1"
-                      class="text-sm font-semibold text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                      data-testid="wizard-failure-heading"
-                    >
-                      Connection could not be verified
-                    </h4>
-                    <p
-                      class="text-sm text-base-content"
-                      data-testid="wizard-failure-copy"
-                    >
-                      {{ failureCopy() }}
-                    </p>
-                    @if (probeDetail(); as detail) {
-                      <details data-testid="wizard-verify-diagnostics">
-                        <summary
-                          class="min-h-9 cursor-pointer text-xs text-base-content-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                        >
-                          Diagnostic details
-                        </summary>
-                        <p class="break-all text-xs text-base-content-muted">{{ detail }}</p>
-                      </details>
-                    }
-                    <div class="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        ptahButton
-                        (click)="startProbe()"
-                        data-testid="wizard-verify-retry"
-                      >
-                        Retry
-                      </button>
-                      <button
-                        type="button"
-                        ptahButton variant="ghost"
-                        (click)="goToStep('credential')"
-                        data-testid="wizard-edit-credential"
-                      >
-                        Edit credential
-                      </button>
-                    </div>
-                  </div>
-                }
-                @if (probeState() === 'cancelled') {
-                  <p
-                    class="mt-3 text-sm text-base-content"
-                    role="status"
-                    data-testid="wizard-verify-cancelled"
-                  >
-                    Connection check cancelled. Nothing was activated.
-                  </p>
-                }
-                <button
-                  type="button"
-                  ptahButton variant="primary" class="mt-3"
-                  [disabled]="!credentialReady()"
-                  (click)="startProbe()"
-                  data-testid="wizard-verify-start"
-                >
-                  Verify connection
-                </button>
-              }
-            </div>
-          }
-          @case ('models') {
-            <div class="ptah-motion-panel" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave" data-testid="wizard-step-models">
-              @if (!tiersApply()) {
-                <p class="mt-3 text-xs text-base-content-muted" data-testid="wizard-models-native">
-                  @if (selectedEntry()?.providerSession) {
-                    {{ selectedEntry()?.name }} uses the model selected in the CLI.
-                    Ptah cannot map model tiers for this connection yet.
-                  } @else {
-                    Claude chooses its own default models for this connection. No model mapping is needed.
-                  }
-                </p>
-              } @else {
-              <p class="mt-3 text-xs text-base-content-muted" data-testid="wizard-models-copy">
-                Choose the model the main agent uses on this connection for each kind of work, or use
-                the provider's defaults. Saved choices apply when you use this provider for the main agent.
-              </p>
-              <div class="mt-3 space-y-4">
-                @for (tier of TIER_DEFS; track tier.key) {
-                  <div class="space-y-1" [attr.data-testid]="'wizard-tier-' + tier.key">
-                    <ptah-provider-model-picker
-                      [label]="tier.label"
-                      [fixedProvider]="verifyProviderId()"
-                      [model]="tierModel(tier.key)"
-                      [defaultTier]="tier.tier"
-                      (selectionChange)="onTierChange(tier.key, $event)"
-                    />
-                    <p
-                      class="text-xs text-base-content-muted"
-                      data-testid="wizard-tier-source"
-                    >
-                      {{ tierSource(tier.key) }}
-                    </p>
-                  </div>
-                }
-              </div>
-              @if (defaultsResolvable()) {
-                <button
-                  type="button"
-                  ptahButton class="mt-3"
-                  (click)="useProviderDefaults()"
-                  data-testid="wizard-use-defaults"
-                >
-                  Use provider defaults
-                </button>
-              }
-              }
-            </div>
-          }
-          @case ('scope') {
-            <div class="ptah-motion-panel" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave" data-testid="wizard-step-scope">
-              <dl class="mt-3 space-y-2" data-testid="wizard-review">
-                <div class="flex gap-2">
-                  <dt class="w-40 shrink-0 text-xs text-base-content-muted">Provider</dt>
-                  <dd class="text-sm text-base-content" data-testid="wizard-review-provider">
-                    {{ displayName() }}
-                  </dd>
-                </div>
-                <div class="flex gap-2">
-                  <dt class="w-40 shrink-0 text-xs text-base-content-muted">Authentication</dt>
-                  <dd class="text-sm text-base-content" data-testid="wizard-review-auth">
-                    {{ authModeLabel() }}
-                  </dd>
-                </div>
-                <div class="flex gap-2">
-                  <dt class="w-40 shrink-0 text-xs text-base-content-muted">Credential</dt>
-                  <dd class="text-sm text-base-content" data-testid="wizard-review-credential">
-                    {{ credentialReviewLabel() }}
-                  </dd>
-                </div>
-                <div class="flex gap-2">
-                  <dt class="w-40 shrink-0 text-xs text-base-content-muted">Connection check</dt>
-                  <dd class="text-sm text-base-content" data-testid="wizard-review-probe">
-                    {{ probeReviewLabel() }}
-                  </dd>
-                </div>
-                @if (tiersApply()) {
-                  @for (tier of TIER_DEFS; track tier.key) {
-                    <div class="flex gap-2">
-                      <dt class="w-40 shrink-0 text-xs text-base-content-muted">{{ tier.label }}</dt>
-                      <dd class="text-sm text-base-content" data-testid="wizard-review-tier">
-                        {{ tierReview(tier.key) }}
-                      </dd>
-                    </div>
-                  }
-                }
-              </dl>
-
-              <fieldset class="mt-4 space-y-2" data-testid="wizard-activation">
-                <legend class="text-sm font-semibold text-base-content">After connecting</legend>
-                <label class="flex items-start gap-2 rounded-md bg-base-100 p-2">
-                  <input
-                    type="radio"
-                    class="radio radio-sm mt-0.5"
-                    name="wizard-activation"
-                    [checked]="activation() === 'connect-only'"
-                    (change)="onActivationChange('connect-only')"
-                    data-testid="wizard-activation-connect-only"
-                  />
-                  <span class="min-w-0">
-                    <span class="block text-sm text-base-content">Connect only</span>
-                    <span class="block text-xs text-base-content-muted"
-                      >The connection is available, but the main agent keeps its current
-                      provider.</span
-                    >
-                    @if (verifyProviderId() === 'anthropic' && !mainRouteExists()) {
-                      <span class="block text-xs text-base-content-muted">The main agent remains unconfigured until you choose a provider.</span>
-                    }
-                  </span>
-                </label>
-                <label class="flex items-start gap-2 rounded-md bg-base-100 p-2">
-                  <input
-                    type="radio"
-                    class="radio radio-sm mt-0.5"
-                    name="wizard-activation"
-                    [checked]="activation() === 'use-main-agent'"
-                    (change)="onActivationChange('use-main-agent')"
-                    data-testid="wizard-activation-use-main-agent"
-                  />
-                  <span class="min-w-0">
-                    <span class="block text-sm text-base-content">Use for main agent</span>
-                    <span class="block text-xs text-base-content-muted"
-                      >New main-agent requests use this connection. Background assignments follow
-                      the main agent.</span
-                    >
-                  </span>
-                </label>
-              </fieldset>
-              @if (activation() === 'use-main-agent' && affectedConsumers().length > 0) {
-                <p
-                  class="mt-1 text-xs text-base-content-muted"
-                  data-testid="wizard-affected-consumers"
-                >
-                  Background assignments that follow the main agent:
-                  {{ affectedConsumers().join(', ') }}.
-                </p>
-              }
-
-              <fieldset class="mt-4 space-y-2" data-testid="wizard-save-to">
-                <legend class="text-sm font-semibold text-base-content">Save to</legend>
-                @for (target of saveTargetOptions(); track target.scope) {
-                  <label class="flex items-start gap-2 rounded-md bg-base-100 p-2">
-                    <input
-                      type="radio"
-                      class="radio radio-sm mt-0.5"
-                      name="wizard-save-to"
-                      [checked]="saveTo() === target.scope"
-                      [disabled]="target.disabled"
-                      (change)="onSaveToChange(target.scope)"
-                      data-testid="wizard-save-to-option"
-                    />
-                    <span class="min-w-0">
-                      <span class="block text-sm text-base-content">{{ target.label }}</span>
-                      @if (target.reason; as reason) {
-                        <span class="block text-xs text-base-content-muted">{{ reason }}</span>
-                      }
-                    </span>
-                  </label>
-                }
-              </fieldset>
-
-              @if (commitState() === 'saved') {
-                <p
-                  class="mt-4 text-sm font-semibold text-base-content"
-                  role="status"
-                  data-testid="wizard-saved"
-                >
-                  {{ savedCopy() }}
-                </p>
-              }
-              @if (selectionId() === 'anthropic') { <p>{{ names.anthropic }} can be saved as a connection. Using it for the main agent switches main-agent requests to API billing.</p> }
-              @if (contextChanged()) { <p role="alert">The workspace changed. Review the destination before saving.</p><button type="button" ptahButton size="md" (click)="reviewContextRequested.emit()">Review current workspace</button> }
-              @if (commitDetail()) { <p role="status" class="break-words">{{ commitDetail() }}</p> }
-              @if (commitState() === 'failed') {
-                <p
-                  class="mt-4 text-sm text-base-content"
-                  role="alert"
-                  data-testid="wizard-save-failed"
-                >
-                  Could not save this connection. Review the error and retry. Your setup is still
-                  here.
-                </p>
-              }
-            </div>
-          }
-        }
-      </div>
+        </div>
       </div>
 
       <div
         drawer-footer
         class="flex flex-wrap items-center justify-between gap-2 border-t border-base-300 bg-base-100 px-4 py-3"
       >
-        @if (commitState() === 'saved' && step() === 'scope') {
+        @if (editingPi()) {
           <button
             type="button"
-            ptahButton variant="primary"
+            ptahButton
+            [disabled]="piEditor()?.saving()"
+            (click)="requestWizardClose()"
+          >
+            Close
+          </button>
+        } @else if (commitState() === 'saved' && step() === 'scope') {
+          <button
+            type="button"
+            ptahButton
+            variant="primary"
             class="wizard-end-aligned"
             (click)="onDone()"
             data-testid="wizard-done"
@@ -1486,7 +1997,8 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
             </button>
             <button
               type="button"
-              ptahButton variant="ghost"
+              ptahButton
+              variant="ghost"
               [disabled]="commitBusy()"
               #cancelButton
               (click)="requestWizardClose()"
@@ -1498,17 +2010,23 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
           @if (step() === 'scope') {
             <button
               type="button"
-              ptahButton variant="primary"
+              ptahButton
+              variant="primary"
               [disabled]="commitBusy() || !modelsValid() || contextChanged()"
               (click)="onCommit()"
               data-testid="wizard-commit"
             >
-              {{ commitState() === 'saving' ? 'Saving connection…' : commitButtonLabel() }}
+              {{
+                commitState() === 'saving'
+                  ? 'Saving connection…'
+                  : commitButtonLabel()
+              }}
             </button>
           } @else {
             <button
               type="button"
-              ptahButton variant="primary"
+              ptahButton
+              variant="primary"
               [disabled]="!canContinue()"
               (click)="goForward()"
               data-testid="wizard-continue"
@@ -1540,7 +2058,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   readonly verifyDraftConnection = input.required<DraftVerifyConnectionFn>();
 
   /** Draft-verification cancel seam; required by the probe contract. */
-  readonly cancelDraftVerification = input.required<DraftCancelVerificationFn>();
+  readonly cancelDraftVerification =
+    input.required<DraftCancelVerificationFn>();
 
   // -------------------------------------------------------------- host state
 
@@ -1548,6 +2067,13 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   readonly open = input.required<boolean>();
 
   /** Preselects this registry provider on open; the wizard still displays the Provider step. */
+  readonly piSettingsAvailable = input(false);
+  protected readonly editingPi = computed(
+    () =>
+      this.piSettingsAvailable() &&
+      this.selectionId() === 'ptah-pi' &&
+      this.step() !== 'provider',
+  );
   readonly deepLinkProviderId = input<string>('');
   /** Provider-session connections this host reports; any other provider-session entry is not offered. */
   readonly offeredProviderSessionIds = input<readonly string[]>([]);
@@ -1569,7 +2095,10 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   readonly mainRouteExists = input<boolean>(false);
 
   /** Write targets the backend supports for this connection. */
-  readonly supportedSaveTargets = input<readonly SettingScope[]>(['global', 'app']);
+  readonly supportedSaveTargets = input<readonly SettingScope[]>([
+    'global',
+    'app',
+  ]);
 
   /** Consumers that follow the main-agent route, for the Scope review. */
   readonly affectedConsumers = input<readonly string[]>([]);
@@ -1587,16 +2116,24 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   /** Parent closes the drawer (and thereby the wizard). */
   readonly closed = output<void>();
+  readonly piModelSaved = output<void>();
+  protected readonly piEditor = viewChild(PiSettingsComponent);
 
   /** The draft is complete and verified; the host persists and connects. */
   readonly commitRequested = output<ProviderWizardCommit>();
 
   /** Sign-in and CLI work the host must perform. */
-  readonly externalActionRequested = output<{ providerId: string; action: WizardExternalAction; silent?: true }>();
+  readonly externalActionRequested = output<{
+    providerId: string;
+    action: WizardExternalAction;
+    silent?: true;
+  }>();
   readonly signInShortcut = output<string>();
   readonly retryConnectionsRequested = output<void>();
   readonly connectedProviderIds = input<ReadonlySet<string>>(new Set<string>());
-  readonly providersWithDefaults = input<ReadonlySet<string>>(new Set<string>());
+  readonly providersWithDefaults = input<ReadonlySet<string>>(
+    new Set<string>(),
+  );
   readonly connectionsStatus = input<'loading' | 'ready' | 'error'>('ready');
   readonly saving = input(false);
   readonly providerChanged = output<string>();
@@ -1604,7 +2141,13 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   readonly contextChanged = input(false);
   readonly commitDetail = input('');
   readonly externalMessage = input<string | null>(null);
-  readonly initialSetup = input<{ providerId: string; baseUrl: string | null; tiers: { sonnet: string | null; opus: string | null; haiku: string | null }; customName?: string; customProtocol?: 'openai' | 'anthropic' } | null>(null);
+  readonly initialSetup = input<{
+    providerId: string;
+    baseUrl: string | null;
+    tiers: { sonnet: string | null; opus: string | null; haiku: string | null };
+    customName?: string;
+    customProtocol?: 'openai' | 'anthropic';
+  } | null>(null);
 
   // ------------------------------------------------------------ draft state
 
@@ -1614,7 +2157,9 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   private readonly _search = signal('');
   private readonly _customName = signal('');
   private readonly _customId = signal('');
-  private readonly _customProtocol = signal<'openai' | 'anthropic' | null>(null);
+  private readonly _customProtocol = signal<'openai' | 'anthropic' | null>(
+    null,
+  );
   /** In-memory credential draft; rendered only through a password input. */
   private readonly _apiKeyDraft = signal('');
   private readonly _showApiKey = signal(false);
@@ -1630,7 +2175,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
    */
   private readonly _loadedBaseUrl = signal<string | null>(null);
   private readonly _probeState = signal<WizardProbeState>('idle');
-  private readonly _probeResult = signal<AuthVerifyDraftConnectionResult | null>(null);
+  private readonly _probeResult =
+    signal<AuthVerifyDraftConnectionResult | null>(null);
   private readonly _probeId = signal<string | null>(null);
   private readonly _probeStartedAt = signal<number | null>(null);
   private readonly _tiers: Record<WizardTierKey, WritableSignal<string>> = {
@@ -1647,22 +2193,27 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   private readonly _scopeTouched = signal(false);
 
   private readonly logger = inject(LoggingService);
-  private readonly hostElement = viewChild.required<ElementRef<HTMLElement>>(
-    'wizardHost',
-  );
+  private readonly hostElement =
+    viewChild.required<ElementRef<HTMLElement>>('wizardHost');
 
   /** Non-signal: any settled probe (result applied or cancelled) discards late arrivals. */
   private probeSettled = true;
 
-  protected readonly stepHeading = viewChild<ElementRef<HTMLElement>>('stepHeading');
-  private readonly failureHeading = viewChild<ElementRef<HTMLElement>>('failureHeading');
-  private readonly providerSearch = viewChild<ElementRef<HTMLInputElement>>('providerSearch');
-  private readonly cancelButton = viewChild<ElementRef<HTMLButtonElement>>('cancelButton');
+  protected readonly stepHeading =
+    viewChild<ElementRef<HTMLElement>>('stepHeading');
+  private readonly failureHeading =
+    viewChild<ElementRef<HTMLElement>>('failureHeading');
+  private readonly providerSearch =
+    viewChild<ElementRef<HTMLInputElement>>('providerSearch');
+  private readonly cancelButton =
+    viewChild<ElementRef<HTMLButtonElement>>('cancelButton');
   private readonly providerChangeHeading = viewChild<ElementRef<HTMLElement>>(
     'providerChangeHeading',
   );
-  private readonly apiKeyModeToggle = viewChild<ElementRef<HTMLButtonElement>>('apiKeyModeToggle');
-  private readonly signInModeToggle = viewChild<ElementRef<HTMLButtonElement>>('signInModeToggle');
+  private readonly apiKeyModeToggle =
+    viewChild<ElementRef<HTMLButtonElement>>('apiKeyModeToggle');
+  private readonly signInModeToggle =
+    viewChild<ElementRef<HTMLButtonElement>>('signInModeToggle');
 
   protected readonly step = this._step.asReadonly();
   protected readonly search = this._search.asReadonly();
@@ -1673,11 +2224,15 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   protected readonly replacingKey = this._replacingKey.asReadonly();
   protected readonly baseUrlDraft = this._baseUrlDraft.asReadonly();
   protected readonly probeState = this._probeState.asReadonly();
-  protected readonly providerChangeReview = this._providerChangeReview.asReadonly();
+  protected readonly providerChangeReview =
+    this._providerChangeReview.asReadonly();
   protected readonly closeReview = this._closeReview.asReadonly();
 
-  protected readonly stepIndex = computed<number>(() => STEP_ORDER.indexOf(this._step()));
-  protected readonly credentialModeSwitch = this._credentialModeSwitch.asReadonly();
+  protected readonly stepIndex = computed<number>(() =>
+    STEP_ORDER.indexOf(this._step()),
+  );
+  protected readonly credentialModeSwitch =
+    this._credentialModeSwitch.asReadonly();
   protected readonly credentialModeEnterClass = computed(() =>
     this._credentialModeSwitch() ? 'ptah-motion-enter' : '',
   );
@@ -1686,12 +2241,15 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     () => STEP_DEFS[this.stepIndex()]?.label ?? 'Provider',
   );
 
-  protected readonly isCurrentStep = (id: WizardStepId): boolean => this._step() === id;
+  protected readonly isCurrentStep = (id: WizardStepId): boolean =>
+    this._step() === id;
 
   protected readonly isCompletedStep = (id: WizardStepId): boolean =>
     STEP_ORDER.indexOf(id) < this.stepIndex() && this.canVisitStep(id);
 
-  protected readonly hasSelection = computed<boolean>(() => this._selection() !== null);
+  protected readonly hasSelection = computed<boolean>(
+    () => this._selection() !== null,
+  );
 
   protected readonly selectionId = computed<string>(() => {
     const selection = this._selection();
@@ -1712,10 +2270,13 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     const selection = this._selection();
     if (selection?.kind === 'custom') return 'custom';
     const entry = this.selectedEntry();
-    if (entry && this.keyFallbackAvailable() && this._useKeyInstead()) return 'apiKey';
+    if (entry && this.keyFallbackAvailable() && this._useKeyInstead())
+      return 'apiKey';
     return entry ? deriveAuthMode(entry) : 'apiKey';
   });
-  protected readonly authModeIndex = computed<number>(() => AUTH_MODE_ORDER.indexOf(this.authMode()));
+  protected readonly authModeIndex = computed<number>(() =>
+    AUTH_MODE_ORDER.indexOf(this.authMode()),
+  );
 
   /** Hide the old mode's controls before its class-based leave overlaps the new mode. */
   private markLeavingCredentialModePanel(): void {
@@ -1732,14 +2293,18 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   );
   protected readonly useKeyInstead = this._useKeyInstead.asReadonly();
 
-  protected readonly authModeLabel = computed<string>(() => AUTH_MODE_LABELS[this.authMode()]);
+  protected readonly authModeLabel = computed<string>(
+    () => AUTH_MODE_LABELS[this.authMode()],
+  );
 
   protected readonly displayName = computed<string>(() => {
     const selection = this._selection();
     if (selection?.kind === 'custom') {
       return this._customName().trim() || 'Custom endpoint';
     }
-    return this.selectionId() === 'anthropic' ? CONNECTION_DISPLAY_NAMES.anthropic : this.selectedEntry()?.name ?? 'Connect provider';
+    return this.selectionId() === 'anthropic'
+      ? CONNECTION_DISPLAY_NAMES.anthropic
+      : (this.selectedEntry()?.name ?? 'Connect provider');
   });
 
   protected readonly wizardTitle = computed<string>(() => 'Connect provider');
@@ -1750,7 +2315,9 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     return this.displayName();
   });
 
-  protected readonly markProviderId = computed<string>(() => this.selectionId());
+  protected readonly markProviderId = computed<string>(() =>
+    this.selectionId(),
+  );
 
   protected readonly markFallback = computed<ProviderMarkLucideIcon>(() => {
     const entry = this.selectedEntry();
@@ -1759,21 +2326,25 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     return 'Bot';
   });
 
-  protected readonly providerOptions = computed<readonly WizardProviderOption[]>(() => {
+  protected readonly providerOptions = computed<
+    readonly WizardProviderOption[]
+  >(() => {
     const query = this._search().trim().toLowerCase();
     const connectedIds = this.connectedProviderIds();
     const offered = this.offeredProviderSessionIds();
     const options: WizardProviderOption[] = getAllAnthropicProviders()
       .filter((entry) => !entry.providerSession || offered.includes(entry.id))
       .map((entry) => ({
-      id: entry.id,
-      name: entry.name,
-      summary: authSummaryFor(entry),
-      description: entry.description,
-      connected: connectedIds.has(entry.id),
-      signIn: !entry.providerSession && (!!entry.nativeAuth || entry.authType === 'oauth'),
-      fallback: markFallbackFor(entry),
-    }));
+        id: entry.id,
+        name: entry.name,
+        summary: authSummaryFor(entry),
+        description: entry.description,
+        connected: connectedIds.has(entry.id),
+        signIn:
+          !entry.providerSession &&
+          (!!entry.nativeAuth || entry.authType === 'oauth'),
+        fallback: markFallbackFor(entry),
+      }));
     options.unshift({
       id: 'anthropic',
       name: CONNECTION_DISPLAY_NAMES.anthropic,
@@ -1783,29 +2354,41 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       fallback: 'Bot',
     });
     return options
-      .filter((option) => option.name.toLowerCase().includes(query) || option.id.toLowerCase().includes(query))
+      .filter(
+        (option) =>
+          option.name.toLowerCase().includes(query) ||
+          option.id.toLowerCase().includes(query),
+      )
       .sort((left, right) => Number(left.connected) - Number(right.connected));
   });
 
   protected readonly customNameError = computed<string | null>(() => {
     if (!this.isCustomSelected()) return null;
-    return this._customName().trim().length === 0 ? 'Enter a name for the connection.' : null;
+    return this._customName().trim().length === 0
+      ? 'Enter a name for the connection.'
+      : null;
   });
 
   protected readonly customProtocolError = computed<string | null>(() => {
     if (!this.isCustomSelected()) return null;
-    return this._customProtocol() === null ? 'Choose a compatibility protocol.' : null;
+    return this._customProtocol() === null
+      ? 'Choose a compatibility protocol.'
+      : null;
   });
 
   protected readonly selectionValid = computed<boolean>(() => {
     const selection = this._selection();
     if (!selection) return false;
     if (selection.kind === 'registry') return selection.id.length > 0;
-    return this.customNameError() === null && this.customProtocolError() === null;
+    return (
+      this.customNameError() === null && this.customProtocolError() === null
+    );
   });
 
   protected readonly apiKeyError = computed<string | null>(() =>
-    this._apiKeyDraft().trim().length === 0 ? 'Enter an API key to continue.' : null,
+    this._apiKeyDraft().trim().length === 0
+      ? 'Enter an API key to continue.'
+      : null,
   );
 
   protected readonly keyPrefixHint = computed<string | null>(() => {
@@ -1820,7 +2403,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   protected readonly baseUrlError = computed<string | null>(() => {
     const mode = this.authMode();
-    if (mode !== 'local-native' && mode !== 'local-proxy' && mode !== 'custom') return null;
+    if (mode !== 'local-native' && mode !== 'local-proxy' && mode !== 'custom')
+      return null;
     return validateProviderBaseUrl(this._baseUrlDraft()).ok
       ? null
       : 'Enter an http:// or https:// URL.';
@@ -1830,20 +2414,31 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     () => this.selectedEntry()?.supportsOptionalApiKey === true,
   );
 
-  protected readonly signInState = computed<WizardSignInState>(() => this.externalAuth().signInState);
+  protected readonly signInState = computed<WizardSignInState>(
+    () => this.externalAuth().signInState,
+  );
 
-  protected readonly accountLabel = computed<string | null>(() => this.externalAuth().accountLabel);
+  protected readonly accountLabel = computed<string | null>(
+    () => this.externalAuth().accountLabel,
+  );
 
-  protected readonly cliInstalled = computed<boolean | null>(() => this.externalAuth().cliInstalled);
+  protected readonly cliInstalled = computed<boolean | null>(
+    () => this.externalAuth().cliInstalled,
+  );
 
   /** Install and sign-in terminals run only where the host offers them (Electron). */
-  protected readonly cliSetupAvailable = inject(CliSetupService).available;
+  private readonly cliSetup = inject(CliSetupService);
+  protected readonly cliSetupAvailable = computed(
+    () => this.cliSetup.available,
+  );
 
   /** The setup-guide catalog id of the selected provider; null when the catalog has none. */
-  private readonly cliGuideProviderId = computed<CliSetupProviderId | null>(() => {
-    const id = this.selectionId();
-    return isCliSetupProviderId(id) ? id : null;
-  });
+  private readonly cliGuideProviderId = computed<CliSetupProviderId | null>(
+    () => {
+      const id = this.selectionId();
+      return isCliSetupProviderId(id) ? id : null;
+    },
+  );
 
   /**
    * Guide phase on the Credential step: `missing` when the host reports no CLI, otherwise
@@ -1852,13 +2447,25 @@ export class ProviderSetupWizardComponent implements OnDestroy {
    * Codex signs in in-app (`oauth`); its guide only offers the terminal as the second path.
    */
   private readonly cliGuidePhase = linkedSignal<
-    { id: CliSetupProviderId | null; mode: WizardAuthMode; auth: WizardExternalAuthState },
+    {
+      id: CliSetupProviderId | null;
+      mode: WizardAuthMode;
+      auth: WizardExternalAuthState;
+    },
     CliSetupGuidePhase | null
   >({
-    source: () => ({ id: this.cliGuideProviderId(), mode: this.authMode(), auth: this.externalAuth() }),
+    source: () => ({
+      id: this.cliGuideProviderId(),
+      mode: this.authMode(),
+      auth: this.externalAuth(),
+    }),
     computation: ({ id, mode, auth }, previous) => {
       if (!id || auth.signInState === 'signed-in') return null;
-      if (auth.signInState === 'in-flight' && previous?.source.id === id && previous.value)
+      if (
+        auth.signInState === 'in-flight' &&
+        previous?.source.id === id &&
+        previous.value
+      )
         return previous.value;
       if (mode === 'oauth') return 'signed-out';
       if (mode !== 'cli') return null;
@@ -1866,7 +2473,10 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     },
   });
 
-  protected readonly cliGuide = computed<{ providerId: CliSetupProviderId; phase: CliSetupGuidePhase } | null>(() => {
+  protected readonly cliGuide = computed<{
+    providerId: CliSetupProviderId;
+    phase: CliSetupGuidePhase;
+  } | null>(() => {
     const providerId = this.cliGuideProviderId();
     const phase = this.cliGuidePhase();
     return providerId && phase ? { providerId, phase } : null;
@@ -1887,7 +2497,10 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       const waiter: CliSignInCheckWaiter = {
         before,
         resolve,
-        timer: setTimeout(() => this.settleCliCheck(waiter, false), CLI_SIGN_IN_CHECK_TIMEOUT_MS),
+        timer: setTimeout(
+          () => this.settleCliCheck(waiter, false),
+          CLI_SIGN_IN_CHECK_TIMEOUT_MS,
+        ),
       };
       this._cliCheckWaiters.add(waiter);
     });
@@ -1904,7 +2517,11 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     const mode = this.authMode();
     const local = mode === 'local-native' || mode === 'local-proxy';
     if (
-      !(mode === 'apiKey' || mode === 'custom' || (local && this.supportsOptionalKey())) ||
+      !(
+        mode === 'apiKey' ||
+        mode === 'custom' ||
+        (local && this.supportsOptionalKey())
+      ) ||
       !this.existingCredentialPresent() ||
       this._replacingKey() ||
       this._apiKeyDraft().trim().length > 0
@@ -1924,17 +2541,21 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   );
 
   /** Stored main-agent tiers as loaded from `initialSetup`; compare-and-set baseline. */
-  private readonly _tierSnapshot = signal<Record<WizardTierKey, string | null>>({
-    everyday: null,
-    complex: null,
-    fast: null,
-  });
+  private readonly _tierSnapshot = signal<Record<WizardTierKey, string | null>>(
+    {
+      everyday: null,
+      complex: null,
+      fast: null,
+    },
+  );
 
   /** Per-tier dirty state: a tier is edited when it differs from the loaded snapshot. */
   protected readonly editedTiers = computed<readonly WizardTierKey[]>(() => {
     if (!this.tiersApply()) return [];
     const snapshot = this._tierSnapshot();
-    return TIER_KEYS.filter((key) => this._tiers[key]() !== (snapshot[key] ?? ''));
+    return TIER_KEYS.filter(
+      (key) => this._tiers[key]() !== (snapshot[key] ?? ''),
+    );
   });
 
   protected readonly credentialReady = computed<boolean>(() => {
@@ -1959,27 +2580,36 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     }
   });
 
-  protected readonly probeChecking = computed<boolean>(() => this._probeState() === 'checking');
+  protected readonly probeChecking = computed<boolean>(
+    () => this._probeState() === 'checking',
+  );
   private readonly now = injectWallClock('second', () => this.probeChecking());
   protected readonly elapsedSeconds = computed<number | null>(() => {
     const startedAt = this._probeStartedAt();
-    return startedAt === null ? null : Math.max(0, Math.floor((this.now() - startedAt) / 1000));
+    return startedAt === null
+      ? null
+      : Math.max(0, Math.floor((this.now() - startedAt) / 1000));
   });
 
   protected readonly authenticationCheckedOnOpen = computed(
     () => this._probeResult()?.authenticationCheckedOnOpen === true,
   );
-  protected readonly probeDetail = computed<string | null>(() => this._probeResult()?.detail ?? null);
+  protected readonly probeDetail = computed<string | null>(
+    () => this._probeResult()?.detail ?? null,
+  );
 
   protected readonly destinationHostname = computed<string>(() => {
     const entry = this.selectedEntry();
-    const fallback = this.isCustomSelected() ? this.displayName() : entry?.name ?? 'the provider';
+    const fallback = this.isCustomSelected()
+      ? this.displayName()
+      : (entry?.name ?? 'the provider');
     return hostnameOf(this._baseUrlDraft(), fallback);
   });
 
   protected readonly verifyDestinationSuffix = computed<string>(() => {
     const mode = this.authMode();
-    if (mode !== 'local-native' && mode !== 'local-proxy' && mode !== 'custom') return '';
+    if (mode !== 'local-native' && mode !== 'local-proxy' && mode !== 'custom')
+      return '';
     return ` at ${this.destinationHostname()}`;
   });
 
@@ -2002,11 +2632,12 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     const result = this._probeResult();
     const reason: ProbeFailureReason = result?.reason ?? 'unclassified';
     const mode = this.authMode();
-    const needsBaseUrl = mode === 'local-native' || mode === 'local-proxy' || mode === 'custom';
+    const needsBaseUrl =
+      mode === 'local-native' || mode === 'local-proxy' || mode === 'custom';
     const entry = this.selectedEntry();
     const hostname = needsBaseUrl
       ? hostnameOf(this._baseUrlDraft(), entry?.name ?? 'the service')
-      : entry?.name ?? 'the provider';
+      : (entry?.name ?? 'the provider');
     const copy = PROBE_FAILURE_COPY[reason];
     return copy({
       hostname,
@@ -2024,7 +2655,12 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   private readonly saveTargetLabels = saveTargetLabels(injectAppScopeName());
 
   protected readonly saveTargetOptions = computed<
-    readonly { scope: SettingScope; label: string; disabled: boolean; reason: string | null }[]
+    readonly {
+      scope: SettingScope;
+      label: string;
+      disabled: boolean;
+      reason: string | null;
+    }[]
   >(() => {
     const targets = this.supportedSaveTargets();
     const scopes: readonly SettingScope[] = ['global', 'app', 'workspace'];
@@ -2062,8 +2698,11 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   protected readonly credentialReviewLabel = computed<string>(() => {
     switch (this.authMode()) {
       case 'apiKey':
-        if (this._apiKeyDraft().trim().length > 0) return 'Key entered for this setup';
-        return this.usesStoredKey() ? 'Saved key (unchanged)' : 'No key entered';
+        if (this._apiKeyDraft().trim().length > 0)
+          return 'Key entered for this setup';
+        return this.usesStoredKey()
+          ? 'Saved key (unchanged)'
+          : 'No key entered';
       case 'oauth':
       case 'cli':
         return this.signInState() === 'signed-in'
@@ -2088,7 +2727,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   });
 
   protected readonly probeReviewLabel = computed<string>(() => {
-    if (this.authenticationCheckedOnOpen()) return 'Sign-in checked when a session opens';
+    if (this.authenticationCheckedOnOpen())
+      return 'Sign-in checked when a session opens';
     switch (this._probeState()) {
       case 'verified':
         return `Verified · checked ${this.checkedAtLabel()}`;
@@ -2111,7 +2751,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       ? `Provider default · ${TIER_DEFS.find((tier) => tier.key === key)?.tier ?? ''} tier`
       : `Set in this wizard · ${this._tiers[key]()}`;
 
-  protected readonly tierModel = (key: WizardTierKey): string => this._tiers[key]();
+  protected readonly tierModel = (key: WizardTierKey): string =>
+    this._tiers[key]();
 
   protected readonly hasUserDraft = computed<boolean>(() => {
     return (
@@ -2139,7 +2780,14 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     return next !== undefined && this.canVisitStep(next);
   });
 
-  protected readonly commitBusy = computed<boolean>(() => this.commitState() === 'saving');
+  protected readonly commitBusy = computed<boolean>(
+    () => this.commitState() === 'saving',
+  );
+
+  /** Leaving the Pi editor during a save would lose the result of the save. */
+  protected readonly piSaving = computed<boolean>(
+    () => this.piEditor()?.saving() ?? false,
+  );
 
   constructor() {
     // A settled external state newer than a waiter's request answers that waiter.
@@ -2148,22 +2796,37 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       if (auth.signInState === 'in-flight') return;
       untracked(() => {
         for (const waiter of [...this._cliCheckWaiters]) {
-          if (waiter.before !== auth) this.settleCliCheck(waiter, auth.signInState === 'signed-in');
+          if (waiter.before !== auth)
+            this.settleCliCheck(waiter, auth.signInState === 'signed-in');
         }
       });
     });
     let appliedSetup: unknown = null;
     effect(() => {
       const setup = this.initialSetup();
-      if (!setup || setup === appliedSetup || setup.providerId !== this.selectionId()) return;
+      if (
+        !setup ||
+        setup === appliedSetup ||
+        setup.providerId !== this.selectionId()
+      )
+        return;
       appliedSetup = setup;
       if (setup.customName && setup.customProtocol) {
-        this._selection.set({ kind: 'custom' }); this._customId.set(setup.providerId);
-        this._customName.set(setup.customName); this._customProtocol.set(setup.customProtocol);
+        this._selection.set({ kind: 'custom' });
+        this._customId.set(setup.providerId);
+        this._customName.set(setup.customName);
+        this._customProtocol.set(setup.customProtocol);
       }
-      this._loadedBaseUrl.set(setup.baseUrl ?? this.selectedEntry()?.baseUrl ?? '');
-      if (!this._baseUrlTouched()) this._baseUrlDraft.set(this._loadedBaseUrl() ?? '');
-      this._tierSnapshot.set({ everyday: setup.tiers.sonnet, complex: setup.tiers.opus, fast: setup.tiers.haiku });
+      this._loadedBaseUrl.set(
+        setup.baseUrl ?? this.selectedEntry()?.baseUrl ?? '',
+      );
+      if (!this._baseUrlTouched())
+        this._baseUrlDraft.set(this._loadedBaseUrl() ?? '');
+      this._tierSnapshot.set({
+        everyday: setup.tiers.sonnet,
+        complex: setup.tiers.opus,
+        fast: setup.tiers.haiku,
+      });
       this._tiers.everyday.set(setup.tiers.sonnet ?? '');
       this._tiers.complex.set(setup.tiers.opus ?? '');
       this._tiers.fast.set(setup.tiers.haiku ?? '');
@@ -2176,6 +2839,12 @@ export class ProviderSetupWizardComponent implements OnDestroy {
         return;
       }
       const deepLink = this.deepLinkProviderId();
+      if (
+        deepLink === 'ptah-pi' &&
+        (!this.piSettingsAvailable() ||
+          !this.offeredProviderSessionIds().includes(deepLink))
+      )
+        return;
       if (deepLink && !this._selection()) {
         const entry = getAnthropicProvider(deepLink);
         if (entry || deepLink === 'anthropic') {
@@ -2214,14 +2883,14 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       void this._credentialModeSwitch();
       void this._providerChangeReview();
       queueMicrotask(() => {
-        const target =
-          this._providerChangeReview()
-            ? this.providerChangeHeading()?.nativeElement
-            : this._step() === 'credential' && this._credentialModeSwitch()
-              ? (this.authMode() === 'apiKey'
-                  ? this.signInModeToggle()?.nativeElement
-                  : this.apiKeyModeToggle()?.nativeElement) ?? this.stepHeading()?.nativeElement
-              : this.stepHeading()?.nativeElement;
+        const target = this._providerChangeReview()
+          ? this.providerChangeHeading()?.nativeElement
+          : this._step() === 'credential' && this._credentialModeSwitch()
+            ? ((this.authMode() === 'apiKey'
+                ? this.signInModeToggle()?.nativeElement
+                : this.apiKeyModeToggle()?.nativeElement) ??
+              this.stepHeading()?.nativeElement)
+            : this.stepHeading()?.nativeElement;
         if (target && document.activeElement !== target) target.focus();
       });
     });
@@ -2229,10 +2898,14 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     this.invalidateVerification();
-    for (const waiter of [...this._cliCheckWaiters]) this.settleCliCheck(waiter, false);
+    for (const waiter of [...this._cliCheckWaiters])
+      this.settleCliCheck(waiter, false);
   }
 
-  private settleCliCheck(waiter: CliSignInCheckWaiter, signedIn: boolean): void {
+  private settleCliCheck(
+    waiter: CliSignInCheckWaiter,
+    signedIn: boolean,
+  ): void {
     if (!this._cliCheckWaiters.delete(waiter)) return;
     clearTimeout(waiter.timer);
     this.cliCheckPending.set(this._cliCheckWaiters.size > 0);
@@ -2253,16 +2926,17 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   };
 
   protected goToStep(target: WizardStepId): void {
-    if (this.probeChecking() || this.commitBusy()) return;
+    if (this.probeChecking() || this.commitBusy() || this.piSaving()) return;
     if (!this.canVisitStep(target)) return;
     if (target === 'scope') this.applyScopeDefaults();
     if (target !== this._step()) {
       if (this._step() === 'credential') {
         // Angular owns the class-based step leave, including zero-duration exits.
         // Hide its controls before the old and new switch cases overlap.
-        const panel = this.hostElement().nativeElement.querySelector<HTMLElement>(
-          '[data-testid="wizard-step-credential"]:not([inert])',
-        );
+        const panel =
+          this.hostElement().nativeElement.querySelector<HTMLElement>(
+            '[data-testid="wizard-step-credential"]:not([inert])',
+          );
         panel?.setAttribute('inert', '');
         panel?.setAttribute('aria-hidden', 'true');
       }
@@ -2285,11 +2959,15 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   protected onSearchInput(event: Event): void {
     const search = this.providerSearch()?.nativeElement;
-    const focusedProvider = search?.ownerDocument.activeElement
-      ?.closest<HTMLElement>('[data-provider]')
-      ?.dataset['provider'];
+    const focusedProvider =
+      search?.ownerDocument.activeElement?.closest<HTMLElement>(
+        '[data-provider]',
+      )?.dataset['provider'];
     this._search.set((event.target as HTMLInputElement).value);
-    if (focusedProvider && !this.providerOptions().some((option) => option.id === focusedProvider)) {
+    if (
+      focusedProvider &&
+      !this.providerOptions().some((option) => option.id === focusedProvider)
+    ) {
       search?.focus();
     }
   }
@@ -2359,9 +3037,10 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     this._pendingSelection.set(null);
     // Restore the selected radio: the browser set the clicked one, and the
     // unchanged [checked] binding values do not re-apply on their own.
-    const radios = this.hostElement().nativeElement.querySelectorAll<HTMLInputElement>(
-      'input[type="radio"][name="wizard-provider"]',
-    );
+    const radios =
+      this.hostElement().nativeElement.querySelectorAll<HTMLInputElement>(
+        'input[type="radio"][name="wizard-provider"]',
+      );
     for (const radio of radios) {
       radio.checked = radio.value === this.selectionId();
     }
@@ -2369,7 +3048,9 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   private applySelection(selection: WizardSelection): void {
     this._selection.set(selection);
-    this.providerChanged.emit(selection.kind === 'registry' ? selection.id : '');
+    this.providerChanged.emit(
+      selection.kind === 'registry' ? selection.id : '',
+    );
     this._customName.set('');
     this._customId.set('');
     this._customProtocol.set(null);
@@ -2419,7 +3100,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
    * its own credential, so a check of the other one no longer counts; a typed key is dropped.
    */
   protected setUseKeyInstead(useKey: boolean): void {
-    if (!this.keyFallbackAvailable() || this._useKeyInstead() === useKey) return;
+    if (!this.keyFallbackAvailable() || this._useKeyInstead() === useKey)
+      return;
     if (this._step() === 'credential') {
       this.markLeavingCredentialModePanel();
       this._credentialModeSwitch.set(true);
@@ -2431,7 +3113,10 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     this.invalidateVerification();
   }
 
-  protected emitExternalAction(action: WizardExternalAction, silent = false): void {
+  protected emitExternalAction(
+    action: WizardExternalAction,
+    silent = false,
+  ): void {
     this.externalActionRequested.emit({
       providerId: this.verifyProviderId(),
       action,
@@ -2514,7 +3199,11 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     if (!probeId || !this.probeChecking()) return;
     void this.cancelDraftVerification()({ probeId })
       .then((result) => {
-        if (result.cancelled && this._probeState() === 'checking' && this._probeId() === probeId) {
+        if (
+          result.cancelled &&
+          this._probeState() === 'checking' &&
+          this._probeId() === probeId
+        ) {
           this._probeStartedAt.set(null);
           this.probeSettled = true;
           this._probeResult.set(null);
@@ -2556,7 +3245,11 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       // The host reads the stored key itself; no secret crosses the boundary.
       params.credential = { kind: 'stored' };
     }
-    if (mode === 'local-native' || mode === 'local-proxy' || mode === 'custom') {
+    if (
+      mode === 'local-native' ||
+      mode === 'local-proxy' ||
+      mode === 'custom'
+    ) {
       params.baseUrl = this._baseUrlDraft().trim();
     }
     params.timeoutMs = this.probeTimeoutMs();
@@ -2565,13 +3258,24 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   protected verifyProviderId(): string {
     const selection = this._selection();
-    if (selection?.kind === 'custom') return this._customId() || this._customName().trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    if (selection?.kind === 'custom')
+      return (
+        this._customId() ||
+        this._customName()
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '')
+      );
     return this.selectionId();
   }
 
   // -------------------------------------------------------------- models step
 
-  protected onTierChange(key: WizardTierKey, selection: ProviderModelSelection): void {
+  protected onTierChange(
+    key: WizardTierKey,
+    selection: ProviderModelSelection,
+  ): void {
     this._tiers[key].set(selection.model);
   }
 
@@ -2587,7 +3291,9 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   }
 
   protected onSaveToChange(scope: SettingScope): void {
-    const target = this.saveTargetOptions().find((option) => option.scope === scope);
+    const target = this.saveTargetOptions().find(
+      (option) => option.scope === scope,
+    );
     if (!target || target.disabled) return;
     this._saveTo.set(scope);
     this._scopeTouched.set(true);
@@ -2600,11 +3306,16 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       ? 'app'
       : (targets[0] ?? 'app');
     this._saveTo.set(defaultTarget);
-    this._activation.set(this.verifyProviderId() === 'anthropic' || this.mainRouteExists() ? 'connect-only' : 'use-main-agent');
+    this._activation.set(
+      this.verifyProviderId() === 'anthropic' || this.mainRouteExists()
+        ? 'connect-only'
+        : 'use-main-agent',
+    );
   }
 
   protected onCommit(): void {
-    if (this.commitBusy() || !this.modelsValid() || this.contextChanged()) return;
+    if (this.commitBusy() || !this.modelsValid() || this.contextChanged())
+      return;
     this.commitRequested.emit(this.buildCommit());
   }
 
@@ -2617,7 +3328,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     const mode = this.authMode();
     const key = this._apiKeyDraft().trim();
     const isCustom = selection?.kind === 'custom';
-    const needsBaseUrl = mode === 'local-native' || mode === 'local-proxy' || mode === 'custom';
+    const needsBaseUrl =
+      mode === 'local-native' || mode === 'local-proxy' || mode === 'custom';
     const result = this._probeResult();
     return {
       providerId: this.verifyProviderId(),
@@ -2655,17 +3367,25 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   /** Drawer close, backdrop, Escape, and the Cancel button all land here. */
   protected requestWizardClose(signInProvider: string | null = null): void {
-    if (this.commitBusy()) return;
+    if (this.commitBusy() || this.piSaving()) return;
+    if (this.editingPi()) {
+      this.closed.emit();
+      return;
+    }
     if (this.probeChecking()) {
       // A close during the check cancels the probe first; the user stays on
       // Verify and can close again once the check is no longer in flight.
       this.onCancelProbe();
       return;
     }
-    if (this.hasUserDraft() || (signInProvider !== null && this._search().length > 0)) {
+    if (
+      this.hasUserDraft() ||
+      (signInProvider !== null && this._search().length > 0)
+    ) {
       const cancel = this.cancelButton()?.nativeElement;
       const panel = cancel?.closest('[role="dialog"]');
-      if (cancel && !panel?.contains(cancel.ownerDocument.activeElement)) cancel.focus();
+      if (cancel && !panel?.contains(cancel.ownerDocument.activeElement))
+        cancel.focus();
       this.pendingSignInProvider = signInProvider;
       this._closeReview.set(true);
       return;

@@ -3381,14 +3381,35 @@ END OF ANUBIS DESIGN SYSTEM
 /* Keep the glass palette while removing backdrop sampling for accessibility,
    the user's preference, or software GPU composition. */
 :root[data-glass-effects='off'] [data-glass-surface]::after,
-:root[data-glass-effects='off'] :is(.modal-box, .dropdown-content)::after,
+:root[data-glass-effects='off'] :is(.modal-box, .dropdown-content)::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: oklch(var(--b1) / 0.96) !important;
+}
+/* Software/disabled GPU compositing: use an opaque surface fill so Chromium's
+   software compositor does not alpha-composite scrolling frames against the
+   backdrop, and disable the heavy fixed SVG GaussianBlur/Turbulence scene. */
 :root[data-gpu-compositing='software'] [data-glass-surface]::after,
 :root[data-gpu-compositing='software'] :is(.modal-box, .dropdown-content)::after,
 :root[data-gpu-compositing='disabled'] [data-glass-surface]::after,
 :root[data-gpu-compositing='disabled'] :is(.modal-box, .dropdown-content)::after {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
-  background: oklch(var(--b1) / 0.96) !important;
+  background: oklch(var(--b1)) !important;
+}
+:root[data-glass='on'][data-gpu-compositing='software']::before,
+:root[data-glass='on'][data-gpu-compositing='disabled']::before {
+  display: none;
+}
+:root[data-glass-effects='off'] :is(ptah-file-section-header, [class*='backdrop-blur']),
+:root[data-gpu-compositing='software'] :is(ptah-file-section-header, [class*='backdrop-blur']),
+:root[data-gpu-compositing='disabled'] :is(ptah-file-section-header, [class*='backdrop-blur']) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+:root[data-gpu-compositing='software'] ptah-file-section-header,
+:root[data-gpu-compositing='disabled'] ptah-file-section-header {
+  background-color: oklch(var(--b2)) !important;
 }
 @media (prefers-reduced-transparency: reduce) {
   :root [data-glass-surface]::after,
@@ -3678,6 +3699,8 @@ END OF ANUBIS DESIGN SYSTEM
 
 :root[data-glass='on'] .progress { background-color: var(--glass-hover); }
 :root[data-glass='on'] .progress::-webkit-progress-bar { background-color: var(--glass-hover); border-radius: 9999px; }
+:root[data-glass='on'] .progress:indeterminate::-webkit-progress-bar { background-color: transparent; }
+:root[data-glass='on'][data-glass-mode='light'] .progress:indeterminate { background-color: oklch(var(--bc) / 0.2); }
 :root[data-glass='on'] .progress-primary { color: oklch(var(--p)); }
 :root[data-glass='on'] .progress-primary::-webkit-progress-value { background: linear-gradient(90deg, oklch(var(--p) / 0.75), oklch(var(--p))); }
 
@@ -4347,4 +4370,108 @@ ptah-message-bubble .cs-own-user-bubble,
 ptah-chat-transcript .cs-own-user-bubble,
 ptah-lane-transcript .cs-own-user-bubble {
   box-shadow: none;
+}
+
+/* ============================================================================
+   New Project flow: one type scale and one spacing scale (TASK_2026_2581_3947).
+   Measured on Settings, Setup Hub and Memory: page title 18-20px, section title
+   16px, item title 14px/600, body 12-14px, meta 11-12px. The flow uses five
+   text roles and three space steps. Use these tokens and classes in
+   libs/frontend/project-page and libs/frontend/onboarding/src/lib/proposal.
+   No raw font-size, no text-xl and larger classes there (a spec enforces it).
+   ============================================================================ */
+:root {
+  --np-text-title: 1.25rem; /* 20px  page title, weight 600 */
+  --np-text-section: 1rem; /* 16px  section title, weight 600 */
+  --np-text-body: var(--sidebar-font-size, 0.8125rem); /* 13px body; item title is body at 600 */
+  --np-text-meta: var(--compact-font-size, 0.75rem); /* 12px  label, meta, chip text */
+  --np-text-number: 1.5rem; /* 24px  the one key number, weight 700, rare */
+  --np-leading-title: 1.4;
+  --np-leading-section: 1.5;
+  --np-leading-body: 1.55;
+  --np-leading-meta: 1.45;
+  --np-space-group: 0.5rem; /* 8px  inside a group */
+  --np-space-item: 1rem; /* 16px between items */
+  --np-space-section: 1.75rem; /* 28px between sections */
+  --np-card-pad: 1rem; /* 16px, every card */
+  --np-measure: 70ch; /* text line length */
+}
+@layer components {
+  .np-title {
+    font-size: var(--np-text-title);
+    font-weight: 600;
+    line-height: var(--np-leading-title);
+  }
+  .np-section {
+    font-size: var(--np-text-section);
+    font-weight: 600;
+    line-height: var(--np-leading-section);
+  }
+  .np-body {
+    font-size: var(--np-text-body);
+    line-height: var(--np-leading-body);
+  }
+  .np-item-title {
+    font-size: var(--np-text-body);
+    font-weight: 600;
+    line-height: var(--np-leading-body);
+  }
+  .np-meta {
+    font-size: var(--np-text-meta);
+    line-height: var(--np-leading-meta);
+  }
+  .np-number {
+    font-size: var(--np-text-number);
+    font-weight: 700;
+    line-height: 1.2;
+  }
+  .np-measure {
+    max-inline-size: var(--np-measure);
+  }
+}
+
+/*
+ * A grid with no column list has one automatic column. That column grows to
+ * the widest unbreakable word inside it and pushes the page wider than its
+ * pane. On the project page every such grid gets one shrinkable column.
+ */
+@layer components {
+  ptah-project-page .grid:not([class*='grid-cols']) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ============================================================================
+   TASK_2026_2619 B1 — Phone viewport, safe areas, iOS zoom & touch hover guards
+   ============================================================================ */
+.ptah-safe-area {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
+  box-sizing: border-box;
+}
+
+/* iOS zooms on focus below 16 px; touch devices in compact only, desktop keeps its sizes.
+   Keep the compact query string verbatim in sync with LAYOUT_BREAKPOINT_QUERIES.compact. */
+@media (pointer: coarse) {
+  @media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
+    input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='hidden']):not([type='submit']):not([type='button']):not([type='reset']):not([type='file']),
+    textarea,
+    select {
+      font-size: 16px !important;
+    }
+  }
+}
+
+/* Touch devices have no hover, so hover-revealed controls stay visible and tappable. */
+@media (hover: none) {
+  .opacity-0.group-hover\:opacity-100,
+  .opacity-0.group-focus-within\:opacity-100,
+  .opacity-0.group-hover\/output\:opacity-100,
+  .opacity-0.group-hover\/pane\:opacity-100 {
+    opacity: 1;
+  }
+
+  .pointer-events-none.group-hover\:pointer-events-auto {
+    pointer-events: auto;
+  }
 }

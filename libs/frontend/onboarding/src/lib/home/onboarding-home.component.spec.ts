@@ -2,12 +2,19 @@ import { signal, type WritableSignal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { SetupStatusStore } from '@ptah-extension/chat-ui';
-import { AppStateManager, LoggingService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  GithubSetupService,
+  LoggingService,
+  VSCodeService,
+} from '@ptah-extension/core';
+import { KnowledgeStateService } from '@ptah-extension/memory-curator-ui/services';
 import type { SetupStatusGetResponse } from '@ptah-extension/shared';
 import {
   OnboardingFlagService,
   type OnboardingFlag,
 } from '../first-run/onboarding-flag.service';
+import { ConnectionLiveStore } from '../ready/connection-live.store';
 import { ProviderReadinessStore } from '../ready/provider-readiness.store';
 import {
   deriveChosen,
@@ -21,6 +28,27 @@ import {
   isTerminalSetupRunStatus,
   type SetupRunRecord,
 } from '@ptah-extension/setup-wizard';
+
+/** The `KnowledgeStateService` surface the knowledge section reads. */
+function knowledgeStateStub() {
+  return {
+    bases: signal([]),
+    hasWorkspace: signal(false),
+    workspaceRoot: signal<string | null>(null),
+    boundBaseId: signal<string | null>(null),
+    bindingEnabled: signal(false),
+    decisionBranch: signal<null>(null),
+    error: signal<string | null>(null),
+    decisionAreas: signal<readonly string[]>([]),
+    refreshBases: jest.fn().mockResolvedValue(undefined),
+    refreshBinding: jest.fn().mockResolvedValue(undefined),
+    refreshDecisionStates: jest.fn().mockResolvedValue(undefined),
+    setBinding: jest.fn().mockResolvedValue(undefined),
+    setDecisionBranch: jest.fn().mockResolvedValue(undefined),
+    setDecisionState: jest.fn().mockResolvedValue(undefined),
+    decisionStateFor: () => null,
+  };
+}
 
 /** The `SetupStatusStore` surface Home reads, as writable signals. */
 function createStatusStore() {
@@ -54,6 +82,7 @@ describe('OnboardingHomeComponent', () => {
   let readiness: ReturnType<typeof createReadinessStore>;
   let flag: WritableSignal<OnboardingFlag>;
   let workspacePath: WritableSignal<string>;
+  let knowledge: ReturnType<typeof knowledgeStateStub>;
   let workspaceReady: WritableSignal<boolean>;
   const runsByPath = signal<Record<string, readonly SetupRunRecord[]>>({});
   const runs = {
@@ -147,20 +176,41 @@ describe('OnboardingHomeComponent', () => {
     workspaceReady = signal(true);
     readiness = createReadinessStore(true);
     runsByPath.set({});
+    knowledge = knowledgeStateStub();
     TestBed.configureTestingModule({
       imports: [OnboardingHomeComponent],
       providers: [
         provideRouter([]),
         { provide: SetupStatusStore, useValue: store },
+        // The knowledge section is covered by its own spec. Here it would pull
+        // the real root `KnowledgeStateService`, which reads a part of
+        // `AppStateManager` this suite does not stub.
+        { provide: KnowledgeStateService, useValue: knowledge },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: true, isRemoteClient: false },
+        },
         { provide: OnboardingFlagService, useValue: { markDismissed, flag } },
         { provide: ProviderReadinessStore, useValue: readiness },
         { provide: AppStateManager, useValue: { setCurrentView } },
         { provide: LoggingService, useValue: { warn: jest.fn() } },
         { provide: SetupRunStore, useValue: runs },
         {
+          provide: GithubSetupService,
+          useValue: {
+            state: signal(null),
+            refresh: jest.fn().mockResolvedValue(undefined),
+          },
+        },
+        {
+          provide: ConnectionLiveStore,
+          useValue: { name: signal('Claude'), state: signal('Ready') },
+        },
+        {
           provide: OnboardingWorkspaceStore,
           useValue: {
-            isElectron: false,
+            isElectron: true,
+            hasProjectStep: true,
             active: signal(null),
             activePath: workspacePath,
             readyForActivePath: workspaceReady,
@@ -178,7 +228,7 @@ describe('OnboardingHomeComponent', () => {
     render();
     const headings = el().querySelectorAll('h1');
     expect(headings).toHaveLength(1);
-    expect(headings[0].textContent?.trim()).toBe('Set up Ptah for your work');
+    expect(headings[0].textContent?.trim()).toBe('Choose a path');
     expect(headings[0].getAttribute('tabindex')).toBe('-1');
     expect(store.refresh).toHaveBeenCalledTimes(1);
     // The runs store is the source of the runs list; Home never refreshes it.
@@ -220,6 +270,24 @@ describe('OnboardingHomeComponent', () => {
     expect(navigate).toHaveBeenCalledWith(['/onboarding', 'analyze'], {
       queryParams: { tab: 'setup-1' },
     });
+  });
+
+  it('renders the knowledge section in the local Electron window', () => {
+    render();
+    expect(byTestId('knowledge-base-selector')).not.toBeNull();
+    expect(knowledge.refreshBinding).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['outside Electron', { isElectron: false, isRemoteClient: false }],
+    ['on a remote client', { isElectron: true, isRemoteClient: true }],
+  ])('renders no knowledge section %s and reads nothing', (_name, host) => {
+    TestBed.overrideProvider(VSCodeService, { useValue: host });
+    render();
+    expect(byTestId('knowledge-base-selector')).toBeNull();
+    expect(knowledge.refreshBases).not.toHaveBeenCalled();
+    expect(knowledge.refreshBinding).not.toHaveBeenCalled();
+    expect(knowledge.refreshDecisionStates).not.toHaveBeenCalled();
   });
 
   it('renders no runs list while the store has no runs', () => {
@@ -373,8 +441,10 @@ describe('OnboardingHomeComponent', () => {
       ).toBe('Open a folder to use this path.');
     }
 
-    byTestId<HTMLButtonElement>('onboarding-open-folder')?.click();
-    expect(store.openFolder).toHaveBeenCalledTimes(1);
+    expect(byTestId('onboarding-open-folder')).toBeNull();
+    expect(byTestId('onboarding-change-folder')?.getAttribute('href')).toBe(
+      '/onboarding/ready/project',
+    );
   });
 
   it('Skip for now dismisses onboarding and returns to chat', () => {
@@ -391,31 +461,29 @@ describe('OnboardingHomeComponent', () => {
         node.getAttribute('data-glass-surface'),
       ),
     );
-    expect([...roles].sort()).toEqual(['chrome', 'tile']);
+    expect([...roles].sort()).toEqual(['bar', 'chrome', 'content', 'tile']);
   });
   describe('Get ready (Electron)', () => {
-    it('shows the strip before the h1 on step 3 and reads readiness on mount', () => {
+    it('shows the strip before the h1 on step 4 and reads readiness on mount', () => {
       render();
-      const strip = el().querySelector('ptah-ready-strip');
+      const strip = el().querySelector('ptah-setup-strip');
       const h1 = el().querySelector('h1');
       expect(strip).not.toBeNull();
       expect(
         strip!.compareDocumentPosition(h1!) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
-      expect(
-        strip!
-          .querySelector('li[aria-current="step"]')
-          ?.getAttribute('data-step'),
-      ).toBe('3');
+      const steps = [...strip!.querySelectorAll('li')];
+      expect(steps).toHaveLength(4);
+      expect(steps[3].classList.contains('current')).toBe(true);
       expect(readiness.refresh).toHaveBeenCalledWith('mount');
     });
 
-    it('item 2 reads Skipped on Home after a skip', () => {
-      flag.set({ ready: { skippedAt: '2026-10-01T10:00:00.000Z' } });
+    it('the CLI step reads Skipped on Home after a skip', () => {
+      flag.set({
+        ready: { steps: { cli: { skippedAt: '2026-10-01T10:00:00.000Z' } } },
+      });
       render();
-      expect(el().querySelector('li[data-step="2"]')?.textContent).toContain(
-        'Skipped',
-      );
+      expect(el().querySelectorAll('li')[2].textContent).toContain('Skipped');
     });
 
     it.each<[ProviderReadinessState, string]>([
@@ -451,21 +519,16 @@ describe('OnboardingHomeComponent', () => {
       expect(markDismissed).not.toHaveBeenCalled();
     });
 
-    it('shows Taking longer in the strip without a banner after a mount timeout', () => {
+    it('shows no banner after a mount timeout', () => {
       render();
       setReadiness('slow');
-      expect(el().querySelector('li[data-step="1"]')?.textContent).toContain(
-        'Taking longer',
-      );
       expect(byTestId('connection-readiness-banner')).toBeNull();
     });
 
-    it('links "Review your connection and settings" to stage 1 in the footer', () => {
+    it('links "Review your connection" to stage 1 in the footer', () => {
       render();
       const link = byTestId<HTMLAnchorElement>('onboarding-review-ready');
-      expect(link?.textContent?.trim()).toBe(
-        'Review your connection and settings',
-      );
+      expect(link?.textContent?.trim()).toBe('Review your connection');
       expect(link?.getAttribute('href')).toBe('/onboarding/ready');
     });
   });
@@ -483,7 +546,7 @@ describe('OnboardingHomeComponent', () => {
         ),
       );
       fixture.detectChanges();
-      expect(el().querySelector('ptah-ready-strip')).toBeNull();
+      expect(el().querySelector('ptah-setup-strip')).toBeNull();
       expect(el().querySelector('ptah-connection-readiness-banner')).toBeNull();
       expect(byTestId('onboarding-review-ready')).toBeNull();
       expect(readiness.refresh).not.toHaveBeenCalled();

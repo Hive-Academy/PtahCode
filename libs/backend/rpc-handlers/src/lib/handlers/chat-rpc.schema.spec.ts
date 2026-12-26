@@ -51,6 +51,21 @@ describe('chat-rpc.schema', () => {
       }).success,
     ).toBe(false);
   });
+  // The composer mints `msg_<ts>_<rand>` and sends it on the first turn of
+  // every new chat. A UUID-only rule refused that turn for all providers.
+  it.each([
+    ['msg_1798300000000_a1b2c3d', true],
+    [VALID_TAB_UUID, true],
+    ['', false],
+    ['../x y', false],
+    ['x'.repeat(65), false],
+  ])('chat:start clientMessageId %s is valid: %s', (clientMessageId, valid) => {
+    expect(
+      ChatStartParamsSchema.safeParse({ tabId: VALID_TAB_UUID, clientMessageId })
+        .success,
+    ).toBe(valid);
+  });
+
   describe('ChatCarryOverParamsSchema requestId (TASK_2026_865 R1)', () => {
     const base = {
       sessionId: VALID_SESSION_UUID,
@@ -139,6 +154,19 @@ describe('chat-rpc.schema', () => {
       const base = { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID };
       expect(schema.parse({ ...base, sessionRole: 'command-center' }).sessionRole).toBe('command-center');
       expect(schema.safeParse({ ...base, sessionRole: 'admin' }).success).toBe(false);
+    },
+  );
+
+  it.each([ChatStartParamsSchema, ChatContinueParamsSchema, ChatResumeParamsSchema])(
+    'accepts only page and cards as questionCards',
+    (schema) => {
+      const base = { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID };
+      expect(schema.parse({ ...base, questionCards: 'page' }).questionCards).toBe('page');
+      expect(schema.parse(base)).not.toHaveProperty('questionCards');
+      expect(schema.parse({ ...base, questionCards: 'cards' }).questionCards).toBe('cards');
+      for (const questionCards of ['sidebar', '', 'PAGE', null, true]) {
+        expect(schema.safeParse({ ...base, questionCards }).success).toBe(false);
+      }
     },
   );
 
@@ -488,11 +516,15 @@ describe.each([
     ChatStartParamsSchema,
     { tabId: VALID_TAB_UUID },
     [
+      'origin',
+      'authoredText',
       'tabId',
       'options',
       'surfaceMode',
+      'spaceTurn',
       'mcpToolProfile',
       'sessionRole',
+      'questionCards',
       'ptahUiFence',
       'accountSelection',
       'clientMessageId',
@@ -503,13 +535,17 @@ describe.each([
     ChatContinueParamsSchema,
     { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID },
     [
+      'origin',
+      'authoredText',
       'clientMessageId',
       'systemPrompt',
       'tabId',
       'sessionId',
       'surfaceMode',
+      'spaceTurn',
       'mcpToolProfile',
       'sessionRole',
+      'questionCards',
       'ptahUiFence',
       'accountSelection',
       // Backend-owned follow-up queue (TASK_2026_884).
@@ -534,6 +570,13 @@ describe.each([
       expect(() => schema.parse({ ...required, ptahUiFence })).toThrow(
         ZodError,
       );
+    });
+
+    it('validates generated and mixed prompt provenance', () => {
+      expect(schema.parse({ ...required, origin: 'generated' }).origin).toBe('generated');
+      expect(schema.parse({ ...required, authoredText: '' }).authoredText).toBe('');
+      expect(schema.safeParse({ ...required, origin: 'typed' }).success).toBe(false);
+      expect(schema.safeParse({ ...required, authoredText: 42 }).success).toBe(false);
     });
 
     it('declares the expected session keys', () => {

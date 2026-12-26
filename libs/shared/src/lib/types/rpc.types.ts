@@ -153,6 +153,16 @@ export * from './rpc/rpc-editor.types';
 export * from './rpc/rpc-memory.types';
 export * from './rpc/rpc-mem.types';
 export * from './rpc/rpc-corpus.types';
+/**
+ * The knowledge library's wire types (TASK_2026_2577_b7a3). The `knowledge:*`
+ * method names joined `RpcMethodRegistry` and `RPC_METHOD_ENTRIES` in batch
+ * B6a, together with `KnowledgeRpcHandlers` and the `knowledge` manifest entry,
+ * in one commit — `assertManifestInvariants` requires the union of host-profile
+ * manifest entries to be exactly `RPC_METHOD_NAMES`, and an enabled manifest
+ * entry with no handler makes `resolveRpcHandlerPlan` throw at boot. B4 tried
+ * the names alone and had to revert them.
+ */
+export * from './rpc/rpc-knowledge.types';
 import type {
   ArtifactListRequest,
   ArtifactListResponse,
@@ -179,6 +189,7 @@ export * from './rpc/rpc-surface.types';
 
 export * from './rpc/rpc-display-window.types';
 export * from './rpc/rpc-git-window.types';
+export * from './rpc/rpc-browser-profile.types';
 
 export * from './rpc/rpc-capability.types';
 
@@ -195,6 +206,8 @@ export * from './rpc/rpc-decision-model-catalog.types';
 // RpcMethodRegistry through `extends`.
 export * from './rpc/rpc-machines.types';
 export * from './rpc/rpc-remote-access.types';
+export * from './rpc/rpc-github-setup.types';
+export * from './rpc/rpc-space.types';
 
 import type {
   AgentGetLanePlanLimitsParams,
@@ -202,6 +215,8 @@ import type {
 } from './rpc/rpc-lane-plan-limits.types';
 import type { ProviderAccountRpcMethodRegistry } from './rpc/rpc-provider-accounts.types';
 import type { BotsRpcMethods } from './rpc-bots.types';
+import type { GithubSetupRpcMethodRegistry } from './rpc/rpc-github-setup.types';
+import type { SpaceRpcMethodRegistry } from './rpc/rpc-space.types';
 import type { MachinesRpcMethodRegistry } from './rpc/rpc-machines.types';
 import type { RemoteAccessRpcMethodRegistry } from './rpc/rpc-remote-access.types';
 export type {
@@ -212,6 +227,7 @@ import type {
   ReviewRpcMethodRegistry,
   ReviewP2RpcMethodRegistry,
 } from './rpc-review.types';
+import type { KnowledgeRpcMethodRegistry } from './rpc/rpc-knowledge.types';
 import type {
   AttentionGetSnapshotParams,
   AttentionGetSnapshotResult,
@@ -818,6 +834,12 @@ import type {
   HarnessGetProposalParams,
   HarnessGetProposalResult,
 } from './rpc/rpc-harness-proposal.types';
+import type {
+  HarnessExtractFactsParams,
+  HarnessExtractFactsResult,
+  HarnessGetProjectStateParams,
+  HarnessGetProjectStateResult,
+} from './rpc/rpc-project-state.types';
 
 // The reconciler's own surface (TASK_2026_278 Batch 4). It shares the
 // `harness:` namespace with the setup builder above but not its types: these
@@ -1037,6 +1059,11 @@ import type {
   GitWindowStatusParams,
   GitWindowStatusResult,
 } from './rpc/rpc-git-window.types';
+import type {
+  BrowserProfileSaveParams,
+  BrowserProfileSaveResult,
+  BrowserProfileStateResult,
+} from './rpc/rpc-browser-profile.types';
 
 // ---------------------------------------------------------------------------
 // Install scope (TASK_2026_853 Phase D)
@@ -1220,9 +1247,12 @@ export interface RpcMethodRegistry
     ProviderAccountRpcMethodRegistry,
     MachinesRpcMethodRegistry,
     RemoteAccessRpcMethodRegistry,
+    GithubSetupRpcMethodRegistry,
+    SpaceRpcMethodRegistry,
     BotsRpcMethods,
     ReviewRpcMethodRegistry,
     ReviewP2RpcMethodRegistry,
+    KnowledgeRpcMethodRegistry,
     Pick<
       InstallScopeRpcMethodRegistry,
       | 'mcpDirectory:makeGlobal'
@@ -1423,7 +1453,8 @@ export interface RpcMethodRegistry
         | 'closeCompleted'
         | 'unavailable';
       successorSessionId: string | null;
-      retirementDeferred?: 'live-work' | 'work-state-unknown' | 'turn-in-flight';
+      retirementDeferred?:
+        'live-work' | 'work-state-unknown' | 'turn-in-flight';
       retirementWorkCount?: number;
     };
   };
@@ -1432,7 +1463,14 @@ export interface RpcMethodRegistry
     result: {
       state: 'quiet' | 'busy' | 'unknown';
       work?: ReadonlyArray<{
-        kind: 'turn' | 'subagent' | 'background-task' | 'wakeup' | 'lane' | 'child' | 'sdk-work';
+        kind:
+          | 'turn'
+          | 'subagent'
+          | 'background-task'
+          | 'wakeup'
+          | 'lane'
+          | 'child'
+          | 'sdk-work';
         ids: readonly string[];
         items?: ReadonlyArray<{ id: string; label: string }>;
       }>;
@@ -1774,6 +1812,10 @@ export interface RpcMethodRegistry
   'llm:clearProviderBaseUrl': {
     params: LlmClearProviderBaseUrlParams;
     result: LlmClearProviderBaseUrlResponse;
+  };
+  'provider:piSettings': {
+    params: import('./rpc/rpc-providers.types').PiSettingsAction;
+    result: import('./rpc/rpc-providers.types').PiSettingsResult;
   };
   'provider:listModels': {
     params: ProviderListModelsParams;
@@ -2408,6 +2450,40 @@ export interface RpcMethodRegistry
       error?: string;
     };
   };
+  'browserProfile:getState': {
+    params: Record<string, never>;
+    result: BrowserProfileStateResult;
+  };
+  /** Saves the whole policy. A change that gives more rights needs a confirmation. */
+  'browserProfile:save': {
+    params: BrowserProfileSaveParams;
+    result: BrowserProfileSaveResult;
+  };
+  /** Accepts the rights that a change to the settings file added. */
+  'browserProfile:confirmPending': {
+    params: { seenFingerprint: string };
+    result: BrowserProfileStateResult;
+  };
+  /** Sets the settings file back to the rights that are in force. */
+  'browserProfile:discardPending': {
+    params: { seenFingerprint: string };
+    result: BrowserProfileStateResult;
+  };
+  /** Turns real profiles off and closes each Chrome that uses one. */
+  'browserProfile:revoke': {
+    params: Record<string, never>;
+    result: BrowserProfileStateResult;
+  };
+  /** Opens the profile in a plain Chrome window that agents cannot control. */
+  'browserProfile:signIn': {
+    params: { profileId: string };
+    result: BrowserProfileStateResult;
+  };
+  /** Deletes the profile directory: cookies, sign-ins and extensions. */
+  'browserProfile:erase': {
+    params: { profileId: string };
+    result: BrowserProfileStateResult;
+  };
   'settings:setMotion': {
     params: { preference: 'always' | 'system' | 'reduce' };
     result: { success: boolean; error?: string };
@@ -2601,6 +2677,14 @@ export interface RpcMethodRegistry
     params: HarnessGetProposalParams;
     result: HarnessGetProposalResult;
   };
+  'harness:get-project-state': {
+    params: HarnessGetProjectStateParams;
+    result: HarnessGetProjectStateResult;
+  };
+  'harness:extract-facts': {
+    params: HarnessExtractFactsParams;
+    result: HarnessExtractFactsResult;
+  };
   'harness:workflow-prompt': {
     params: HarnessWorkflowPromptParams;
     result: HarnessWorkflowPromptResponse;
@@ -2739,6 +2823,7 @@ export interface RpcMethodRegistry
     params: CorpusSuggestParams;
     result: CorpusSuggestResult;
   };
+
   'skillSynthesis:listClones': {
     params: SkillSynthesisListClonesParams;
     result: SkillSynthesisListClonesResult;
@@ -3451,7 +3536,15 @@ export interface VoiceTranscribeParams {
   audioBase64: string;
   /** MIME type of the recording, e.g. 'audio/webm' or 'audio/webm;codecs=opus'. */
   mimeType: string;
+  /**
+   * The provider that the user agreed to. If another one is active when the
+   * host is about to transcribe, the audio is not sent and the result has the
+   * code `VOICE_PROVIDER_CHANGED`. Absent: the active provider is used.
+   */
+  expectedProviderId?: 'local' | 'elevenlabs';
 }
+
+export const VOICE_PROVIDER_CHANGED = 'VOICE_PROVIDER_CHANGED';
 
 export type VoiceTranscribeResult =
   | { ok: true; transcript: string }
@@ -3534,6 +3627,12 @@ export interface VoiceSynthesizeParams {
   text: string;
   /** Voice id override; defaults to the configured TTS voice. */
   voice?: string;
+  /**
+   * The provider that the user agreed to. If another one is active when the
+   * host is about to synthesize, the text is not sent and the result has the
+   * code `VOICE_PROVIDER_CHANGED`. Absent: the active provider is used.
+   */
+  expectedProviderId?: 'local' | 'elevenlabs';
 }
 
 export type VoiceSynthesizeResult =
@@ -3652,8 +3751,7 @@ export type VoiceTestConnectionResult =
 
 /** A verdict marker must equal a whole trimmed line of the terminal result. */
 export type RequiredOutput =
-  | { kind: 'file'; path: string }
-  | { kind: 'verdict'; marker: string };
+  { kind: 'file'; path: string } | { kind: 'verdict'; marker: string };
 
 export interface ScheduledJobDto {
   requiredOutputs?: RequiredOutput[] | null;
@@ -4044,6 +4142,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'llm:setProviderBaseUrl': true,
   'llm:getProviderBaseUrl': true,
   'llm:clearProviderBaseUrl': true,
+  'provider:piSettings': true,
   'provider:listModels': true,
   'provider:setModelTier': true,
   'provider:getModelTiers': true,
@@ -4182,6 +4281,13 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'auth:getStatus': true,
   'auth:getApiKeyStatus': true,
   'settings:get': true,
+  'browserProfile:getState': true,
+  'browserProfile:save': true,
+  'browserProfile:confirmPending': true,
+  'browserProfile:discardPending': true,
+  'browserProfile:revoke': true,
+  'browserProfile:signIn': true,
+  'browserProfile:erase': true,
   'settings:getMotion': true,
   'settings:setMotion': true,
   'settings:set': true,
@@ -4243,6 +4349,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'harness:analyze-intent': true,
   'harness:start-new-project': true,
   'harness:get-proposal': true,
+  'harness:get-project-state': true,
+  'harness:extract-facts': true,
   'harness:workflow-prompt': true,
   'harness:health': true,
   'harness:reconcile': true,
@@ -4285,6 +4393,26 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'corpus:rebuild': true,
   'corpus:delete': true,
   'corpus:suggest': true,
+
+  // Knowledge (TASK_2026_2577_b7a3, batch B6a). Same order as
+  // `KNOWLEDGE_RPC_METHOD_NAMES`, which the `knowledge` manifest entry
+  // registers; the two lists must stay comparable by eye.
+  'knowledge:listBases': true,
+  'knowledge:createBase': true,
+  'knowledge:addSource': true,
+  'knowledge:listSources': true,
+  'knowledge:prepareSource': true,
+  'knowledge:cancelPrepare': true,
+  'knowledge:getReview': true,
+  'knowledge:setReviewDecision': true,
+  'knowledge:commitSource': true,
+  'knowledge:deleteSource': true,
+  'knowledge:getBinding': true,
+  'knowledge:setBinding': true,
+  'knowledge:listDecisionStates': true,
+  'knowledge:setDecisionState': true,
+  'knowledge:search': true,
+  'knowledge:coverage': true,
 
   // The runtime guard accepts the skillSynthesis prefix; this map lists its
   // retained methods individually for the compile-time contract.
@@ -4481,6 +4609,35 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'remoteAccess:setManualOrigin': true,
   'remoteAccess:recheckManualMapping': true,
   'remoteAccess:confirmManualMappingTarget': true,
+  'github:getState': true,
+  'github:getReadiness': true,
+  'github:installCli': true,
+  'github:cancelInstall': true,
+  'github:startSignIn': true,
+  'github:cancelSignIn': true,
+  'github:signOut': true,
+  'github:openPage': true,
+  'github:listRepositories': true,
+  'github:listOwners': true,
+  'github:chooseDestination': true,
+  'github:startOperation': true,
+  'github:cancelOperation': true,
+  'github:dismissOperation': true,
+  'github:checkCreated': true,
+  'github:checkGitAccess': true,
+  'github:answerGitAccess': true,
+  'github:showFolder': true,
+  // Space connections and runtime. Capability-gated to Electron in RPC_HANDLER_MANIFEST.
+  'space:listConnections': true,
+  'space:saveConnection': true,
+  'space:removeConnection': true,
+  'space:list': true,
+  'space:open': true,
+  'space:appRequest': true,
+  'space:close': true,
+  'space:reportState': true,
+  'space:bindSession': true,
+  'space:navigateResult': true,
 };
 
 /**

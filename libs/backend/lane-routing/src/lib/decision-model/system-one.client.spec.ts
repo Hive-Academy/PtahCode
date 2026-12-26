@@ -156,6 +156,31 @@ describe('SystemOneClient', () => {
     );
   });
 
+  it.each([[200, 'ok'], [402, 'provider-error']])('logs the time of a call that ends with http %i', async (status, outcome) => {
+    const info = jest.fn();
+    const logger = { debug: jest.fn(), info, warn: jest.fn(), error: jest.fn() };
+    const { fetch } = recordingFetch(status, successBody);
+    const client = new SystemOneClient(
+      { baseUrl: 'https://ollama.com', model: 'nimble', timeoutMs: 1000 },
+      { fetch, logger },
+    );
+    await client.decide(payload);
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith('[lane-routing] decision call finished', {
+      model: 'nimble', durationMs: expect.any(Number), timeoutMs: 1000, questions: 1, outcome,
+    });
+  });
+
+  it('keeps the answer when the logger throws', async () => {
+    const info = jest.fn(() => { throw new Error('broken'); });
+    const { fetch } = recordingFetch(200, successBody);
+    const client = new SystemOneClient(
+      { baseUrl: 'https://ollama.com', model: 'nimble' },
+      { fetch, logger: { debug: jest.fn(), info, warn: jest.fn(), error: jest.fn() } },
+    );
+    await expect(client.decide(payload)).resolves.toMatchObject({ ok: true });
+  });
+
   it('sends no authorization header when the key is absent', async () => {
     const { calls, fetch } = recordingFetch(200, successBody);
     const client = new SystemOneClient(
@@ -574,6 +599,7 @@ describe('SystemOneClient', () => {
 
   it('waits out a cold load and asks the daemon to keep the model', async () => {
     const daemon = residencyFetch(JSON.stringify({ models: [] }), 50);
+    const info = jest.fn();
     const client = new SystemOneClient(
       {
         baseUrl: 'http://127.0.0.1:11434',
@@ -582,10 +608,13 @@ describe('SystemOneClient', () => {
         coldTimeoutMs: 400,
         keepAlive: SYSTEM_ONE_KEEP_ALIVE,
       },
-      { fetch: daemon.fetch },
+      { fetch: daemon.fetch, logger: { debug: jest.fn(), info, warn: jest.fn(), error: jest.fn() } },
     );
 
     const result = requireSuccess(await client.decide(payload));
+    expect(info).toHaveBeenCalledWith(
+      '[lane-routing] decision call finished', expect.objectContaining({ timeoutMs: 400 }),
+    );
 
     expect(result.answers['implement'].choice).toBe('o1');
     expect(daemon.posts).toHaveLength(1);

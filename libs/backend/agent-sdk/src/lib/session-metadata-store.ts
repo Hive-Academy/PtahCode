@@ -30,6 +30,7 @@
  *     cost one `IStateStorage.update`, not ten.
  */
 
+import { isPiWorkingDirectory } from '@ptah-extension/provider-session-contracts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { injectable, inject } from 'tsyringe';
 import EventEmitter from 'eventemitter3';
@@ -43,6 +44,7 @@ import {
   isCodexConnectionId,
   nativeSessionCredentialKind,
   resolveNativeSessionProvider,
+  type ChatQuestionCards,
   type NativeSessionRestoreInput,
   type PhaseDispatchV1,
   type SessionCredentialKind,
@@ -51,6 +53,13 @@ import {
 } from '@ptah-extension/shared';
 
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
+import {
+  levelOfChildLimit,
+  narrowerChildLevel,
+  readChildLimit,
+  type ChildSessionLevel,
+  type SessionChildLimit,
+} from './permission/child-limit-record';
 import {
   PLATFORM_TOKENS,
   StateStorageCursorStaleError,
@@ -209,6 +218,7 @@ function codexSessionName(
 const providerSessionThreadRecordSchema = z
   .object({
     nativeSessionId: z.string().min(1),
+    piCwd: z.string().refine(isPiWorkingDirectory).optional(),
     processGeneration: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   })
   .strict();
@@ -257,10 +267,13 @@ function providerSessionCallerPath(
  * `undefined` for a Claude SDK or legacy session.
  */
 export function nativeExecutionOf(
-  metadata: (SessionEvidence & {
-    readonly codexExecution?: CodexExecution;
-    readonly providerSessionExecution?: ProviderSessionExecution;
-  }) | null | undefined,
+  metadata:
+    | (SessionEvidence & {
+        readonly codexExecution?: CodexExecution;
+        readonly providerSessionExecution?: ProviderSessionExecution;
+      })
+    | null
+    | undefined,
 ): CodexExecution | ProviderSessionExecution | undefined {
   if (!metadata) return undefined;
   const stored = metadata.codexExecution ?? metadata.providerSessionExecution;
@@ -281,24 +294,36 @@ interface SessionEvidence {
 // A malformed persisted value is neither absence nor proof of sign-in.
 const evidenceSchema = z.object({
   credentialKind: SessionCredentialKindSchema.optional(),
-  providerSessionSeed: z.object({
-    providerId: z.string(),
-    profile: z.string().optional(),
-    billingMode: z.enum(['api-key', 'subscription', 'unknown']).optional(),
-    billingBasis: z.literal('api-key').optional(),
-    credentialKind: SessionCredentialKindSchema.optional(),
-  }).optional(),
-  recordedBillingModes: z.array(z.enum(['api-key', 'subscription', 'unknown'])).optional(),
+  providerSessionSeed: z
+    .object({
+      providerId: z.string(),
+      profile: z.string().optional(),
+      billingMode: z.enum(['api-key', 'subscription', 'unknown']).optional(),
+      billingBasis: z.literal('api-key').optional(),
+      credentialKind: SessionCredentialKindSchema.optional(),
+    })
+    .optional(),
+  recordedBillingModes: z
+    .array(z.enum(['api-key', 'subscription', 'unknown']))
+    .optional(),
 });
 
-function restoreBinding(identity: SessionRuntimeIdentity, row?: SessionEvidence) {
+function restoreBinding(
+  identity: SessionRuntimeIdentity,
+  row?: SessionEvidence,
+) {
   const codex = identity.runtime === 'codex-app-server';
-  const checkpoint = codex && row?.codexUsageCheckpoint !== undefined
-    ? validCheckpoint(identity.sessionId, row.codexUsageCheckpoint) : undefined;
+  const checkpoint =
+    codex && row?.codexUsageCheckpoint !== undefined
+      ? validCheckpoint(identity.sessionId, row.codexUsageCheckpoint)
+      : undefined;
   if (
-    (row && (codex || nativeSessionCredentialKind(identity.providerId)) &&
+    (row &&
+      (codex || nativeSessionCredentialKind(identity.providerId)) &&
       !evidenceSchema.safeParse(row).success) ||
-    (codex && row?.sessionId !== undefined && row.sessionId !== identity.sessionId) ||
+    (codex &&
+      row?.sessionId !== undefined &&
+      row.sessionId !== identity.sessionId) ||
     (codex && row?.codexUsageCheckpoint !== undefined && !checkpoint)
   ) {
     throw new ProviderSessionMetadataError(
@@ -316,18 +341,44 @@ function restoreBinding(identity: SessionRuntimeIdentity, row?: SessionEvidence)
   });
   // Price data cannot establish the payer, but mixed coverage contradicts
   // a single-payer restore even when the last billing mode was known.
-  const bases = checkpoint?.pricing?.segments?.map(segment => segment.basis) ?? [];
+  const bases =
+    checkpoint?.pricing?.segments?.map((segment) => segment.basis) ?? [];
   if (checkpoint?.pricing?.basis) bases.push(checkpoint.pricing.basis);
-  if (!result.ok || (codex && (
-    !isCodexConnectionId(result.identity.providerId) ||
-    bases.includes(result.credentialKind === 'api-key' ? 'covered-by-subscription' : 'estimated')
-  ))) {
+  if (
+    !result.ok ||
+    (codex &&
+      (!isCodexConnectionId(result.identity.providerId) ||
+        bases.includes(
+          result.credentialKind === 'api-key'
+            ? 'covered-by-subscription'
+            : 'estimated',
+        )))
+  ) {
     throw new ProviderSessionMetadataError(
       'invalid-identity',
       'Cannot resume this session. Repair its provider binding or start a new session.',
     );
   }
   return { ...result, checkpoint };
+}
+
+/** The same limit with the level of the user set, or without one for `null`. */
+function withUserLevel(
+  limit: SessionChildLimit,
+  level: NonNullable<SessionChildLimit['userLevel']> | null,
+): SessionChildLimit {
+  const { userLevel: _replaced, ...rest } = limit;
+  return level ? { ...rest, userLevel: level } : rest;
+}
+
+function changedChildLimit(
+  limit: SessionChildLimit,
+  userLevel: SessionChildLimit['userLevel'] | null,
+  level: SessionChildLimit['level'] | undefined,
+): SessionChildLimit {
+  if (typeof limit !== 'object' || limit === null) return limit;
+  const next = level ? { ...limit, level } : limit;
+  return userLevel === undefined ? next : withUserLevel(next, userLevel);
 }
 
 function sessionView(row: SessionMetadata): SessionMetadata {
@@ -339,11 +390,21 @@ function sessionView(row: SessionMetadata): SessionMetadata {
   const { providerSessionSeed: _seed, ...view } = row;
   return execution.runtime === 'codex-app-server'
     ? {
-        ...view, providerId: execution.providerId, codexExecution: execution,
+        ...view,
+        providerId: execution.providerId,
+        codexExecution: execution,
         // The cache projects the view again. Retain only the seed's resolved label.
-        ...(_seed ? { credentialKind: nativeSessionCredentialKind(execution.providerId) } : {}),
+        ...(_seed
+          ? {
+              credentialKind: nativeSessionCredentialKind(execution.providerId),
+            }
+          : {}),
       }
-    : { ...view, providerId: execution.providerId, providerSessionExecution: execution };
+    : {
+        ...view,
+        providerId: execution.providerId,
+        providerSessionExecution: execution,
+      };
 }
 
 function summaryView(row: SessionMetadata): SessionMetadata {
@@ -357,34 +418,73 @@ function summaryView(row: SessionMetadata): SessionMetadata {
   }
 }
 
-const codexMessageCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional();
+const codexMessageCountSchema = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(Number.MAX_SAFE_INTEGER)
+  .optional();
 
 function codexMessageCount(value: unknown): number {
   const parsed = codexMessageCountSchema.safeParse(value);
-  return parsed.success ? parsed.data ?? 0 : 0;
+  return parsed.success ? (parsed.data ?? 0) : 0;
 }
 
-function checkpointRegresses(next: CodexUsageCheckpoint, current: CodexUsageCheckpoint): boolean {
-  const classes = ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens',
-    'cacheCreationTokens', 'reasoningOutputTokens', 'totalTokens'] as const;
-  if (next.rootThreadId !== current.rootThreadId || next.revision < current.revision ||
-    (current.childInclusion === 'disjoint' && next.childInclusion !== 'disjoint')) return true;
-  if (current.pricing && (!next.pricing ||
-    next.pricing.throughRevision < current.pricing.throughRevision ||
-    next.pricing.knownCost < current.pricing.knownCost ||
-    (next.revision === current.revision && current.pricing.complete &&
-      !next.pricing.complete))) return true;
-  if (next.revision === current.revision &&
+function checkpointRegresses(
+  next: CodexUsageCheckpoint,
+  current: CodexUsageCheckpoint,
+): boolean {
+  const classes = [
+    'uncachedInputTokens',
+    'outputTokens',
+    'cacheReadTokens',
+    'cacheCreationTokens',
+    'reasoningOutputTokens',
+    'totalTokens',
+  ] as const;
+  if (
+    next.rootThreadId !== current.rootThreadId ||
+    next.revision < current.revision ||
+    (current.childInclusion === 'disjoint' &&
+      next.childInclusion !== 'disjoint')
+  )
+    return true;
+  if (
+    current.pricing &&
+    (!next.pricing ||
+      next.pricing.throughRevision < current.pricing.throughRevision ||
+      next.pricing.knownCost < current.pricing.knownCost ||
+      (next.revision === current.revision &&
+        current.pricing.complete &&
+        !next.pricing.complete))
+  )
+    return true;
+  if (
+    next.revision === current.revision &&
     (next.threads.length !== current.threads.length ||
-      classes.some((key) => next.total[key] !== current.total[key] ||
-        next.childTotal[key] !== current.childTotal[key]))) return true;
-  if (classes.some((key) => next.total[key] < current.total[key] ||
-    next.childTotal[key] < current.childTotal[key])) return true;
+      classes.some(
+        (key) =>
+          next.total[key] !== current.total[key] ||
+          next.childTotal[key] !== current.childTotal[key],
+      ))
+  )
+    return true;
+  if (
+    classes.some(
+      (key) =>
+        next.total[key] < current.total[key] ||
+        next.childTotal[key] < current.childTotal[key],
+    )
+  )
+    return true;
   const byId = new Map(next.threads.map((thread) => [thread.threadId, thread]));
   return current.threads.some((thread) => {
     const updated = byId.get(thread.threadId);
-    return !updated || updated.epoch < thread.epoch ||
-      classes.some((key) => updated.accrued[key] < thread.accrued[key]);
+    return (
+      !updated ||
+      updated.epoch < thread.epoch ||
+      classes.some((key) => updated.accrued[key] < thread.accrued[key])
+    );
   });
 }
 
@@ -398,35 +498,55 @@ function nextTurnDuration(
   stored: unknown,
 ): CodexTurnDuration | undefined {
   const current = codexTurnDurationSchema.safeParse(stored);
-  const incoming = next === undefined ? undefined : codexTurnDurationSchema.safeParse(next);
+  const incoming =
+    next === undefined ? undefined : codexTurnDurationSchema.safeParse(next);
   const kept = current.success ? current.data : undefined;
   const offered = incoming?.success ? incoming.data : undefined;
   if (!offered) return kept;
   if (!kept) return offered;
-  return codexTurnDurationTotal(offered) >= codexTurnDurationTotal(kept) ? offered : kept;
+  return codexTurnDurationTotal(offered) >= codexTurnDurationTotal(kept)
+    ? offered
+    : kept;
 }
 
-function validCheckpoint(sessionId: string, raw: unknown): CodexUsageCheckpoint | undefined {
+function validCheckpoint(
+  sessionId: string,
+  raw: unknown,
+): CodexUsageCheckpoint | undefined {
   const parsed = codexUsageCheckpointSchema.safeParse(raw);
   return parsed.success &&
     CodexSessionUsageOwner.restore(
-      sessionId, parsed.data.rootThreadId, parsed.data,
+      sessionId,
+      parsed.data.rootThreadId,
+      parsed.data,
     ).isRestoredCheckpoint()
-    ? parsed.data : undefined;
+    ? parsed.data
+    : undefined;
 }
 
-function nativeCheckpointCostBasis(checkpoint: CodexUsageCheckpoint): 'covered-by-subscription' | 'estimated' | 'unknown' {
-  return checkpoint.pricing?.basis ?? (checkpoint.billingMode === 'subscription'
-    ? 'covered-by-subscription' : checkpoint.billingMode === 'api-key'
-      ? 'estimated' : 'unknown');
+function nativeCheckpointCostBasis(
+  checkpoint: CodexUsageCheckpoint,
+): 'covered-by-subscription' | 'estimated' | 'unknown' {
+  return (
+    checkpoint.pricing?.basis ??
+    (checkpoint.billingMode === 'subscription'
+      ? 'covered-by-subscription'
+      : checkpoint.billingMode === 'api-key'
+        ? 'estimated'
+        : 'unknown')
+  );
 }
 
 function nativeCheckpointCost(checkpoint: CodexUsageCheckpoint): number | null {
   const price = checkpoint.pricing;
-  return checkpoint.revision > 0 && checkpoint.threads.length > 0 &&
-    checkpoint.coverage === 'complete' && price?.complete &&
+  return checkpoint.revision > 0 &&
+    checkpoint.threads.length > 0 &&
+    checkpoint.coverage === 'complete' &&
+    price?.complete &&
     nativeCheckpointCostBasis(checkpoint) !== 'unknown' &&
-    price.throughRevision === checkpoint.revision ? price.knownCost : null;
+    price.throughRevision === checkpoint.revision
+    ? price.knownCost
+    : null;
 }
 
 /**
@@ -474,9 +594,12 @@ function checkpointTurnContribution(
       continue;
     }
     const key = thread.modelId ?? null;
-    const row =
-      rowsByModel.get(key) ??
-      { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 };
+    const row = rowsByModel.get(key) ?? {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheCreation: 0,
+    };
     row.input += input;
     row.output += output;
     row.cacheRead += cacheRead;
@@ -503,7 +626,9 @@ function checkpointTurnContribution(
       ? acceptedCost
       : previousCost !== null && acceptedCost !== null
         ? acceptedCost - previousCost
-        : previousCost === null ? acceptedCost : null;
+        : previousCost === null
+          ? acceptedCost
+          : null;
   const totalCostMicroUsd =
     costDeltaUsd === null ? null : usdToMicroUsd(costDeltaUsd);
   if (models.length === 0 && (totalCostMicroUsd ?? 0) === 0) return null;
@@ -543,7 +668,10 @@ function checkpointTurnContribution(
     // the provider never reports dollars on a native checkpoint.
     totalCostAuthority:
       totalCostMicroUsd === null ? 'unpriced' : 'model-priced',
-    totalCostBasis: totalCostMicroUsd === null ? 'unknown' : nativeCheckpointCostBasis(accepted),
+    totalCostBasis:
+      totalCostMicroUsd === null
+        ? 'unknown'
+        : nativeCheckpointCostBasis(accepted),
     pricingVersion:
       accepted.pricing?.provenance.at(-1)?.catalogVersion ??
       accepted.catalogVersion ??
@@ -764,6 +892,35 @@ export interface SessionMetadata extends SessionEvidence {
   /** When true, this session is a child/subagent session (e.g., Ptah CLI agent spawned
    *  by a parent orchestrator). Child sessions are hidden from the sidebar session list. */
   readonly isChildSession?: boolean;
+
+  /**
+   * The limit of a child session, written once by the spawner when the real
+   * session id is known. Present for every new child, also an unlimited one.
+   * Absent on a session older than this field: it keeps the user's own mode.
+   * Read it with `readChildLimit`; a malformed value counts as limited.
+   * A later save never replaces a value that is already stored.
+   */
+  readonly childLimit?: SessionChildLimit;
+
+  /**
+   * `page` for a session that started with its questions on the project page
+   * (the New Project wizard). Written only for such sessions, so a normal chat
+   * never carries it. Optional: older records and older readers ignore it. Read
+   * it through {@link sessionQuestionCards}, which drops any other value. The
+   * per-turn `cards` override is never stored.
+   */
+  readonly questionCards?: 'page';
+}
+
+/**
+ * The stored question-card mode of a session, or `undefined` when the record
+ * has none or holds a value this build does not know. An unknown value is
+ * dropped, never an error: the record stays readable.
+ */
+export function sessionQuestionCards(
+  metadata: Pick<SessionMetadata, 'questionCards'> | null | undefined,
+): 'page' | undefined {
+  return metadata?.questionCards === 'page' ? 'page' : undefined;
 }
 
 export type SessionPluginConfigAncestorRootsRead =
@@ -1131,74 +1288,104 @@ function countReferencesWithBulk(metadata: SessionMetadata): number {
   ).length;
 }
 
-const laneCapabilitySupportSchema = z.object({
-  state: z.enum(['supported', 'unsupported']),
-  reason: z.string().optional(),
-}).strict();
-const lanePermissionCapabilitySchema = laneCapabilitySupportSchema.extend({
-  nativeMode: z.string().optional(),
-  networkModes: z.array(z.enum(['allow', 'deny'])),
-}).strict();
+const laneCapabilitySupportSchema = z
+  .object({
+    state: z.enum(['supported', 'unsupported']),
+    reason: z.string().optional(),
+  })
+  .strict();
+const lanePermissionCapabilitySchema = laneCapabilitySupportSchema
+  .extend({
+    nativeMode: z.string().optional(),
+    networkModes: z.array(z.enum(['allow', 'deny'])),
+  })
+  .strict();
 /** `LaneTurnInputCapabilities` and its item types (shared `agent-process.types.ts`). */
-const laneTurnSettingSchema = laneCapabilitySupportSchema.extend({
-  appliesAt: z.enum(['next-turn', 'next-spawn']).optional(),
-}).strict();
-const laneTurnInputSchema = z.object({
-  model: laneTurnSettingSchema,
-  effort: laneTurnSettingSchema,
-  images: laneCapabilitySupportSchema.extend({
-    onSteer: z.boolean().optional(),
-    onResume: z.boolean().optional(),
-  }).strict(),
-  files: laneCapabilitySupportSchema.extend({
-    delivery: z.enum(['reference', 'path-text']).optional(),
-  }).strict(),
-  commands: laneCapabilitySupportSchema.extend({
-    blocked: z.array(z.string().max(200)).max(200).optional(),
-  }).strict(),
-  skills: laneCapabilitySupportSchema,
-}).strict();
-const cliAdapterManifestSchema = z.object({
-  messaging: z.object({
-    steer: laneCapabilitySupportSchema,
-    interrupt: laneCapabilitySupportSchema,
-    continuation: laneCapabilitySupportSchema,
-    resume: laneCapabilitySupportSchema,
-  }).strict(),
-  roleChannel: z.enum([
-    'task-prompt',
-    'developer-instructions',
-    'system-prompt',
-    'agent-selection',
-  ]),
-  permissionModes: z.object({
-    plan: lanePermissionCapabilitySchema.optional(),
-    ask: lanePermissionCapabilitySchema.optional(),
-    'auto-edit': lanePermissionCapabilitySchema.optional(),
-    yolo: lanePermissionCapabilitySchema.optional(),
-  }).strict(),
-  networkModes: z.object({
-    allow: laneCapabilitySupportSchema,
-    deny: laneCapabilitySupportSchema,
-  }).strict(),
-  limitReader: z.object({
-    state: z.enum(['available', 'no-reliable-source']),
-    source: z.string().optional(),
-    reason: z.string().optional(),
-  }).strict(),
-  mcp: laneCapabilitySupportSchema,
-  // Optional sections (`CliAdapterManifest` in shared): absent in manifests
-  // persisted before they existed, exact and strict when present.
-  turnInput: laneTurnInputSchema.optional(),
-  usage: z.object({
-    timing: z.enum(['live', 'turn-end']),
-    reason: z.string().optional(),
-  }).strict().optional(),
-  prompts: z.object({
-    approvals: laneCapabilitySupportSchema,
-    questions: laneCapabilitySupportSchema,
-  }).strict().optional(),
-}).strict();
+const laneTurnSettingSchema = laneCapabilitySupportSchema
+  .extend({
+    appliesAt: z.enum(['next-turn', 'next-spawn']).optional(),
+  })
+  .strict();
+const laneTurnInputSchema = z
+  .object({
+    model: laneTurnSettingSchema,
+    effort: laneTurnSettingSchema,
+    images: laneCapabilitySupportSchema
+      .extend({
+        onSteer: z.boolean().optional(),
+        onResume: z.boolean().optional(),
+      })
+      .strict(),
+    files: laneCapabilitySupportSchema
+      .extend({
+        delivery: z.enum(['reference', 'path-text']).optional(),
+      })
+      .strict(),
+    commands: laneCapabilitySupportSchema
+      .extend({
+        blocked: z.array(z.string().max(200)).max(200).optional(),
+      })
+      .strict(),
+    skills: laneCapabilitySupportSchema,
+  })
+  .strict();
+const cliAdapterManifestSchema = z
+  .object({
+    messaging: z
+      .object({
+        steer: laneCapabilitySupportSchema,
+        interrupt: laneCapabilitySupportSchema,
+        continuation: laneCapabilitySupportSchema,
+        resume: laneCapabilitySupportSchema,
+      })
+      .strict(),
+    roleChannel: z.enum([
+      'task-prompt',
+      'developer-instructions',
+      'system-prompt',
+      'agent-selection',
+    ]),
+    permissionModes: z
+      .object({
+        plan: lanePermissionCapabilitySchema.optional(),
+        ask: lanePermissionCapabilitySchema.optional(),
+        'auto-edit': lanePermissionCapabilitySchema.optional(),
+        yolo: lanePermissionCapabilitySchema.optional(),
+      })
+      .strict(),
+    networkModes: z
+      .object({
+        allow: laneCapabilitySupportSchema,
+        deny: laneCapabilitySupportSchema,
+      })
+      .strict(),
+    limitReader: z
+      .object({
+        state: z.enum(['available', 'no-reliable-source']),
+        source: z.string().optional(),
+        reason: z.string().optional(),
+      })
+      .strict(),
+    mcp: laneCapabilitySupportSchema,
+    // Optional sections (`CliAdapterManifest` in shared): absent in manifests
+    // persisted before they existed, exact and strict when present.
+    turnInput: laneTurnInputSchema.optional(),
+    usage: z
+      .object({
+        timing: z.enum(['live', 'turn-end']),
+        reason: z.string().optional(),
+      })
+      .strict()
+      .optional(),
+    prompts: z
+      .object({
+        approvals: laneCapabilitySupportSchema,
+        questions: laneCapabilitySupportSchema,
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 const restoredWorkspaceKeySchema = z.string().min(1).max(2_048);
 /** A persisted Ptah CLI agent name: a non-blank, bounded label (TASK_2026_905). */
 const restoredPtahCliNameSchema = z
@@ -1230,7 +1417,10 @@ function failClosedLanePolicy(
  * checks below would throw on it, and restore must never throw.
  */
 /** Told when a persisted manifest fails validation and is dropped from the restored reference. */
-type DroppedManifestReport = (agentId: unknown, issuePaths: readonly string[]) => void;
+type DroppedManifestReport = (
+  agentId: unknown,
+  issuePaths: readonly string[],
+) => void;
 
 function restoreQuotaOwner(
   ref: CliSessionReference,
@@ -1264,11 +1454,15 @@ function restoreQuotaOwner(
   const owner = parseQuotaOwnerRef(quotaOwner);
   const scope =
     modelScope === null || typeof modelScope === 'string' ? { modelScope } : {};
-  const capabilities = cliAdapterManifestSchema.safeParse(potentialCapabilities);
+  const capabilities = cliAdapterManifestSchema.safeParse(
+    potentialCapabilities,
+  );
   if (!capabilities.success && potentialCapabilities !== undefined)
     onDroppedManifest?.(
       rest.agentId,
-      capabilities.error.issues.slice(0, 8).map((issue) => issue.path.join('.') || '(root)'),
+      capabilities.error.issues
+        .slice(0, 8)
+        .map((issue) => issue.path.join('.') || '(root)'),
     );
   const workspace = restoredWorkspaceKeySchema.safeParse(workspaceKey);
   const agentName = restoredPtahCliNameSchema.safeParse(ptahCliName);
@@ -1360,8 +1554,7 @@ function restoreInterruptedReference(
   const activity = persistedActivitySchema.safeParse(ref.lastActivityAt);
   const interruptedAt =
     activity.success &&
-    Date.parse(activity.data) <=
-      Date.parse(restoredAt) + RESTORE_CLOCK_SKEW_MS
+    Date.parse(activity.data) <= Date.parse(restoredAt) + RESTORE_CLOCK_SKEW_MS
       ? activity.data
       : restoredAt;
   return {
@@ -1412,7 +1605,9 @@ export async function flushSessionMetadataStores(): Promise<void> {
  */
 @injectable()
 export class SessionMetadataStore {
-  private readonly codexStartLineage = new AsyncLocalStorage<readonly string[]>();
+  private readonly codexStartLineage = new AsyncLocalStorage<
+    readonly string[]
+  >();
 
   /** Carry validated start lineage to the native metadata write in this async launch. */
   withCodexStartLineage<T>(
@@ -1732,12 +1927,15 @@ export class SessionMetadataStore {
    * A non-empty `title` (the caller's chat title, the way `create` receives the
    * Claude name) fills a missing name and replaces a name that is still the
    * session id; a stored name that differs from the session id always wins.
+   * `questionCards: 'page'` is stored in the same queued write as the identity,
+   * so a failed or concurrent write never leaves the mode out of the row.
    */
   async updateCodexExecution(
     sessionId: SessionId,
     updater: (current: CodexExecution | undefined) => CodexExecution,
     thread?: CodexThreadRecordUpdater,
     title?: string,
+    questionCards?: ChatQuestionCards,
   ): Promise<void> {
     const startLineage = this.codexStartLineage.getStore();
     let kind: SessionMetadataChangeKind = 'created';
@@ -1747,7 +1945,10 @@ export class SessionMetadataStore {
       const existing = await this.readRuntimeWriteDetail(sessionId);
       const stored = existing?.codexExecution;
       const restored = stored && restoreBinding(stored, existing);
-      const current = restored?.identity.runtime === 'codex-app-server' ? restored.identity : undefined;
+      const current =
+        restored?.identity.runtime === 'codex-app-server'
+          ? restored.identity
+          : undefined;
       // The thread updater runs inside the queued write, so its compare and
       // the write are atomic; returning the current record skips the write.
       const currentThread = parseCodexThreadRecord(existing?.codexThread);
@@ -1772,9 +1973,7 @@ export class SessionMetadataStore {
         );
       }
       kind = existing ? 'updated' : 'created';
-      const proposed = updater(
-        current ? structuredClone(current) : undefined,
-      );
+      const proposed = updater(current ? structuredClone(current) : undefined);
       const parsed = SessionRuntimeIdentitySchema.safeParse({
         ...proposed,
         workspaceId: normalizeCodexWorkspaceKey(
@@ -1852,33 +2051,45 @@ export class SessionMetadataStore {
       const checkpoint = restored?.checkpoint;
       const detail: SessionMetadata = {
         ...existing,
-        ...(existing?.pluginConfigAncestorRoots === undefined && startLineage !== undefined
+        ...(existing?.pluginConfigAncestorRoots === undefined &&
+        startLineage !== undefined
           ? { pluginConfigAncestorRoots: startLineage }
           : {}),
         sessionId,
         name: codexSessionName(existing?.name, sessionId, title),
         workspaceId,
-        providerId: existing?.providerId ?? stored?.providerId ?? execution.providerId,
+        providerId:
+          existing?.providerId ?? stored?.providerId ?? execution.providerId,
         codexExecution: stored ?? execution,
-        ...(!stored ? { credentialKind: nativeSessionCredentialKind(execution.providerId) } : {}),
+        ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
+        ...(!stored
+          ? {
+              credentialKind: nativeSessionCredentialKind(execution.providerId),
+            }
+          : {}),
         ...(existing?.codexUsageCheckpoint
           ? { codexUsageCheckpoint: existing.codexUsageCheckpoint }
           : {}),
         ...(threadRecord?.success ? { codexThread: threadRecord.data } : {}),
         ...(threadRecord?.success && threadRecord.data.consumer === 'lane'
-          ? { isChildSession: true } : {}),
+          ? { isChildSession: true }
+          : {}),
         createdAt: existing?.createdAt ?? now,
         lastActiveAt: now,
-        totalCost: checkpoint ? nativeCheckpointCost(checkpoint) :
-          existing?.codexExecution ? null : existing?.totalCost ?? null,
+        totalCost: checkpoint
+          ? nativeCheckpointCost(checkpoint)
+          : existing?.codexExecution
+            ? null
+            : (existing?.totalCost ?? null),
         totalTokens: checkpoint
           ? {
-              input: checkpoint.total.uncachedInputTokens +
+              input:
+                checkpoint.total.uncachedInputTokens +
                 checkpoint.total.cacheReadTokens +
                 checkpoint.total.cacheCreationTokens,
               output: checkpoint.total.outputTokens,
             }
-          : existing?.totalTokens ?? { input: 0, output: 0 },
+          : (existing?.totalTokens ?? { input: 0, output: 0 }),
       };
       await this.persistMetadata(detail);
       // Identity is a launch checkpoint, durable even when other writes are queued.
@@ -1931,6 +2142,7 @@ export class SessionMetadataStore {
     ) => ProviderSessionExecution,
     thread?: ProviderSessionThreadRecordUpdater,
     title?: string,
+    questionCards?: ChatQuestionCards,
   ): Promise<void> {
     let kind: SessionMetadataChangeKind = 'created';
     let workspaceId = '';
@@ -1939,12 +2151,22 @@ export class SessionMetadataStore {
       const existing = await this.readRuntimeWriteDetail(sessionId);
       const stored = existing?.providerSessionExecution;
       const restored = stored && restoreBinding(stored, existing);
-      const current = restored?.identity.runtime === 'provider-session'
-        ? restored.identity
-        : undefined;
+      const current =
+        restored?.identity.runtime === 'provider-session'
+          ? restored.identity
+          : undefined;
       const currentThread = parseProviderSessionThreadRecord(
         existing?.providerSessionThread,
       );
+      if (
+        stored?.providerSession.profile === 'pi' &&
+        existing?.providerSessionThread !== undefined &&
+        !currentThread
+      )
+        throw new ProviderSessionMetadataError(
+          'invalid-identity',
+          'Invalid saved Pi thread',
+        );
       const nextThread = thread?.(
         currentThread,
         current && structuredClone(current),
@@ -1966,9 +2188,7 @@ export class SessionMetadataStore {
         );
       }
       kind = existing ? 'updated' : 'created';
-      const proposed = updater(
-        current && structuredClone(current),
-      );
+      const proposed = updater(current && structuredClone(current));
       let workspaceKey: string;
       try {
         workspaceKey = normalizeCodexWorkspaceKey(
@@ -1996,7 +2216,8 @@ export class SessionMetadataStore {
         );
       }
       const execution = parsed.data;
-      const credentialKind = !stored && nativeSessionCredentialKind(execution.providerId);
+      const credentialKind =
+        !stored && nativeSessionCredentialKind(execution.providerId);
       if (!stored) restoreBinding(execution);
       if (
         stored &&
@@ -2027,6 +2248,22 @@ export class SessionMetadataStore {
           'Invalid provider-session thread mapping',
         );
       }
+      if (threadRecord?.success) {
+        const next = threadRecord.data;
+        if (
+          execution.providerSession.profile === 'pi' &&
+          next.piCwd === proposed.workspaceId
+        )
+          delete next.piCwd;
+        if (
+          (next.piCwd && execution.providerSession.profile !== 'pi') ||
+          (currentThread && next.piCwd !== currentThread.piCwd)
+        )
+          throw new ProviderSessionMetadataError(
+            'binding-change',
+            'Cannot change a provider-session working directory',
+          );
+      }
       workspaceId = providerSessionCallerPath(
         existing?.workspaceId,
         execution.workspaceId,
@@ -2044,6 +2281,7 @@ export class SessionMetadataStore {
         ...(threadRecord?.success
           ? { providerSessionThread: threadRecord.data }
           : {}),
+        ...(questionCards === 'page' ? { questionCards } : {}),
         createdAt: existing?.createdAt ?? now,
         lastActiveAt: now,
         totalCost: existing?.totalCost ?? null,
@@ -2065,46 +2303,78 @@ export class SessionMetadataStore {
   ): Promise<void> {
     const validated = codexUsageCheckpointSchema.parse(checkpoint);
     if (validated.sessionId !== sessionId) {
-      throw new CodexSessionMetadataError('invalid-identity', 'Usage checkpoint session mismatch');
+      throw new CodexSessionMetadataError(
+        'invalid-identity',
+        'Usage checkpoint session mismatch',
+      );
     }
-    if (!CodexSessionUsageOwner.restore(
-      sessionId, validated.rootThreadId, validated,
-    ).isRestoredCheckpoint()) {
-      throw new CodexSessionMetadataError('invalid-identity', 'Invalid usage checkpoint aggregate');
+    if (
+      !CodexSessionUsageOwner.restore(
+        sessionId,
+        validated.rootThreadId,
+        validated,
+      ).isRestoredCheckpoint()
+    ) {
+      throw new CodexSessionMetadataError(
+        'invalid-identity',
+        'Invalid usage checkpoint aggregate',
+      );
     }
     let workspaceId: string | undefined;
     await this.enqueueWrite(async () => {
       const current = await this.storedDetail(sessionId);
       if (current?.codexExecution?.runtime !== 'codex-app-server') {
-        throw new CodexSessionMetadataError('invalid-identity', 'Cannot store native usage for a non-native session');
+        throw new CodexSessionMetadataError(
+          'invalid-identity',
+          'Cannot store native usage for a non-native session',
+        );
       }
       const stored = validCheckpoint(sessionId, current.codexUsageCheckpoint);
       // A damaged checkpoint can only be replaced with independent payer proof.
       const restored = restoreBinding(current.codexExecution, {
-        ...current, codexUsageCheckpoint: stored,
+        ...current,
+        codexUsageCheckpoint: stored,
       });
       if (current.codexUsageCheckpoint !== undefined && !stored) {
         // A valid replacement can repair corrupt stored usage.
-        this.logger.warn('[SessionMetadataStore] Replacing invalid native usage checkpoint', { sessionId });
+        this.logger.warn(
+          '[SessionMetadataStore] Replacing invalid native usage checkpoint',
+          { sessionId },
+        );
       }
       if (stored && checkpointRegresses(validated, stored)) {
-        this.logger.warn('[SessionMetadataStore] Rejected regressing native usage checkpoint', { sessionId });
+        this.logger.warn(
+          '[SessionMetadataStore] Rejected regressing native usage checkpoint',
+          { sessionId },
+        );
         throw new CodexSessionMetadataError(
-          'usage-regression', 'Native usage checkpoint regression',
+          'usage-regression',
+          'Native usage checkpoint regression',
         );
       }
       workspaceId = current.workspaceId;
       // Older callers may supply the admitted mode only on the write. Never
       // use retained restore evidence to attribute an unknown dispatch.
       const mode = attribution?.billingMode;
-      if (mode && mode !== 'unknown' && validated.billingMode &&
-          validated.billingMode !== 'unknown' && validated.billingMode !== mode) {
-        throw new CodexSessionMetadataError('invalid-identity', 'Conflicting usage billing modes');
+      if (
+        mode &&
+        mode !== 'unknown' &&
+        validated.billingMode &&
+        validated.billingMode !== 'unknown' &&
+        validated.billingMode !== mode
+      ) {
+        throw new CodexSessionMetadataError(
+          'invalid-identity',
+          'Conflicting usage billing modes',
+        );
       }
       const nextCheckpoint = validated;
       if (mode && mode !== 'unknown') {
         nextCheckpoint.billingMode = mode;
-      } else if (stored?.billingMode && (!validated.billingMode || validated.billingMode === 'unknown')) {
+      } else if (
+        stored?.billingMode &&
+        (!validated.billingMode || validated.billingMode === 'unknown')
+      ) {
         nextCheckpoint.billingMode = stored.billingMode;
       }
       const accepted = restoreBinding(current.codexExecution, {
@@ -2112,14 +2382,20 @@ export class SessionMetadataStore {
         credentialKind: restored.credentialKind,
         codexUsageCheckpoint: nextCheckpoint,
       });
-      const turnDuration = nextTurnDuration(duration, current.codexTurnDuration);
+      const turnDuration = nextTurnDuration(
+        duration,
+        current.codexTurnDuration,
+      );
       await this.persistMetadata({
         ...current,
         codexUsageCheckpoint: nextCheckpoint,
         ...(turnDuration ? { codexTurnDuration: turnDuration } : {}),
         totalCost: nativeCheckpointCost(nextCheckpoint),
         totalTokens: {
-          input: validated.total.uncachedInputTokens + validated.total.cacheReadTokens + validated.total.cacheCreationTokens,
+          input:
+            validated.total.uncachedInputTokens +
+            validated.total.cacheReadTokens +
+            validated.total.cacheCreationTokens,
           output: validated.total.outputTokens,
         },
       });
@@ -2128,7 +2404,13 @@ export class SessionMetadataStore {
       // checkpoint is in scope: a failed write captures nothing, and the
       // next delivery of the same checkpoint recomputes the same deltas
       // against the old base. Capture never undoes the write above.
-      this.captureCheckpointUsage(sessionId, accepted.identity.providerId, nextCheckpoint, stored, attribution);
+      this.captureCheckpointUsage(
+        sessionId,
+        accepted.identity.providerId,
+        nextCheckpoint,
+        stored,
+        attribution,
+      );
     });
     if (workspaceId) this.emitChange('updated', sessionId, workspaceId);
   }
@@ -2153,7 +2435,11 @@ export class SessionMetadataStore {
       }
       const next = nextTurnDuration(offered, current.codexTurnDuration);
       // Nothing new: the stored record already wins (or equals the offer).
-      if (!next || JSON.stringify(next) === JSON.stringify(current.codexTurnDuration)) return;
+      if (
+        !next ||
+        JSON.stringify(next) === JSON.stringify(current.codexTurnDuration)
+      )
+        return;
       await this.persistMetadata({ ...current, codexTurnDuration: next });
       await this.flush();
     });
@@ -2192,9 +2478,14 @@ export class SessionMetadataStore {
         );
         return;
       }
-      void Promise.resolve(this.usageSink.recordUsage(contribution)).catch((error: unknown) => {
-        this.logger.error('[SessionMetadataStore] Native usage capture failed', error instanceof Error ? error : new Error(String(error)));
-      });
+      void Promise.resolve(this.usageSink.recordUsage(contribution)).catch(
+        (error: unknown) => {
+          this.logger.error(
+            '[SessionMetadataStore] Native usage capture failed',
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        },
+      );
     } catch (error: unknown) {
       this.logger.error(
         '[SessionMetadataStore] Native usage capture failed; the checkpoint write is unaffected',
@@ -2239,12 +2530,17 @@ export class SessionMetadataStore {
     metadata: SessionMetadata,
     providerOverride?: string,
     allowLineageUpgrade = false,
+    /** `null` clears the stored level of the user; `undefined` keeps it. */
+    childUserLevel?: SessionChildLimit['userLevel'] | null,
+    /** Only `narrowChildLevel` gives it; the caller checked that it is narrower. */
+    childLevel?: SessionChildLimit['level'],
   ): Promise<void> {
     metadata = validateAccountLinkage(metadata);
     const existing = await this.storedDetail(metadata.sessionId);
     const view = existing && sessionView(existing);
     if (
-      (metadata.codexUsageCheckpoint !== undefined && !existing?.codexUsageCheckpoint) ||
+      (metadata.codexUsageCheckpoint !== undefined &&
+        !existing?.codexUsageCheckpoint) ||
       (metadata.codexExecution !== undefined &&
         JSON.stringify(metadata.codexExecution) !==
           JSON.stringify(view?.codexExecution)) ||
@@ -2276,11 +2572,14 @@ export class SessionMetadataStore {
       );
     }
     if (
-      (metadata.credentialKind !== undefined && metadata.credentialKind !== view?.credentialKind) ||
+      (metadata.credentialKind !== undefined &&
+        metadata.credentialKind !== view?.credentialKind) ||
       (metadata.providerSessionSeed !== undefined &&
-        JSON.stringify(metadata.providerSessionSeed) !== JSON.stringify(existing?.providerSessionSeed)) ||
+        JSON.stringify(metadata.providerSessionSeed) !==
+          JSON.stringify(existing?.providerSessionSeed)) ||
       (metadata.recordedBillingModes !== undefined &&
-        JSON.stringify(metadata.recordedBillingModes) !== JSON.stringify(existing?.recordedBillingModes)) ||
+        JSON.stringify(metadata.recordedBillingModes) !==
+          JSON.stringify(existing?.recordedBillingModes)) ||
       (metadata.providerSessionExecution !== undefined &&
         JSON.stringify(metadata.providerSessionExecution) !==
           JSON.stringify(view?.providerSessionExecution)) ||
@@ -2317,20 +2616,31 @@ export class SessionMetadataStore {
     ) {
       throw new SessionAccountBindingError('binding-conflict');
     }
-    const checkpoint = validCheckpoint(metadata.sessionId, existing?.codexUsageCheckpoint);
+    const checkpoint = validCheckpoint(
+      metadata.sessionId,
+      existing?.codexUsageCheckpoint,
+    );
     if (existing?.codexUsageCheckpoint !== undefined && !checkpoint) {
       // Keep existing sidebar totals when usage is corrupt.
-      this.logger.warn('[SessionMetadataStore] Invalid native usage checkpoint', { sessionId: metadata.sessionId });
+      this.logger.warn(
+        '[SessionMetadataStore] Invalid native usage checkpoint',
+        { sessionId: metadata.sessionId },
+      );
     }
     const merged: SessionMetadata = {
       ...metadata,
       ...(existing?.codexExecution
         ? {
             codexExecution: existing.codexExecution,
-            providerId: existing.providerId ?? existing.codexExecution.providerId,
+            providerId:
+              existing.providerId ?? existing.codexExecution.providerId,
             credentialKind: existing.credentialKind,
-            ...(existing.providerSessionSeed ? { providerSessionSeed: existing.providerSessionSeed } : {}),
-            ...(existing.recordedBillingModes ? { recordedBillingModes: existing.recordedBillingModes } : {}),
+            ...(existing.providerSessionSeed
+              ? { providerSessionSeed: existing.providerSessionSeed }
+              : {}),
+            ...(existing.recordedBillingModes
+              ? { recordedBillingModes: existing.recordedBillingModes }
+              : {}),
             workspaceId: existing.workspaceId,
           }
         : {}),
@@ -2338,9 +2648,15 @@ export class SessionMetadataStore {
       ...(existing?.providerSessionExecution
         ? {
             providerSessionExecution: existing.providerSessionExecution,
-            ...(existing.credentialKind ? { credentialKind: existing.credentialKind } : {}),
-            ...(existing.providerSessionSeed ? { providerSessionSeed: existing.providerSessionSeed } : {}),
-            ...(existing.recordedBillingModes ? { recordedBillingModes: existing.recordedBillingModes } : {}),
+            ...(existing.credentialKind
+              ? { credentialKind: existing.credentialKind }
+              : {}),
+            ...(existing.providerSessionSeed
+              ? { providerSessionSeed: existing.providerSessionSeed }
+              : {}),
+            ...(existing.recordedBillingModes
+              ? { recordedBillingModes: existing.recordedBillingModes }
+              : {}),
             workspaceId: existing.workspaceId,
           }
         : {}),
@@ -2353,11 +2669,18 @@ export class SessionMetadataStore {
       ...(existing?.codexTurnDuration
         ? { codexTurnDuration: existing.codexTurnDuration }
         : {}),
-      ...(checkpoint ? { totalTokens: {
-        input: checkpoint.total.uncachedInputTokens + checkpoint.total.cacheReadTokens +
-          checkpoint.total.cacheCreationTokens,
-        output: checkpoint.total.outputTokens,
-      }, totalCost: nativeCheckpointCost(checkpoint) } : {}),
+      ...(checkpoint
+        ? {
+            totalTokens: {
+              input:
+                checkpoint.total.uncachedInputTokens +
+                checkpoint.total.cacheReadTokens +
+                checkpoint.total.cacheCreationTokens,
+              output: checkpoint.total.outputTokens,
+            },
+            totalCost: nativeCheckpointCost(checkpoint),
+          }
+        : {}),
       ...(existing?.codexExecution && existing.codexMessageCount !== undefined
         ? { codexMessageCount: existing.codexMessageCount }
         : {}),
@@ -2366,6 +2689,20 @@ export class SessionMetadataStore {
         : {}),
       ...(existing?.isChildSession && !metadata.isChildSession
         ? { isChildSession: true }
+        : {}),
+      // The limit is write-once. Only `setChildUserLevel` adds the level of the
+      // user, and only `narrowChildLevel` makes the level narrower.
+      ...(existing?.childLimit !== undefined
+        ? {
+            childLimit: changedChildLimit(
+              existing.childLimit,
+              childUserLevel,
+              childLevel,
+            ),
+          }
+        : {}),
+      ...(metadata.questionCards === undefined && sessionQuestionCards(existing)
+        ? { questionCards: sessionQuestionCards(existing) }
         : {}),
       ...(existing?.cliSessions && !metadata.cliSessions
         ? { cliSessions: existing.cliSessions }
@@ -2385,7 +2722,11 @@ export class SessionMetadataStore {
       ...(existing && !allowLineageUpgrade
         ? { pluginConfigAncestorRoots: existing.pluginConfigAncestorRoots }
         : {}),
-      ...(providerOverride && !existing?.providerSessionExecution && !existing?.codexExecution ? { providerId: providerOverride } : {}),
+      ...(providerOverride &&
+      !existing?.providerSessionExecution &&
+      !existing?.codexExecution
+        ? { providerId: providerOverride }
+        : {}),
       ...(existing?.resumableSdkSubagents &&
       metadata.resumableSdkSubagents === undefined
         ? { resumableSdkSubagents: existing.resumableSdkSubagents }
@@ -2528,7 +2869,9 @@ export class SessionMetadataStore {
     return row && sessionView(row);
   }
 
-  private async storedDetail(sessionId: string): Promise<SessionMetadata | null> {
+  private async storedDetail(
+    sessionId: string,
+  ): Promise<SessionMetadata | null> {
     const stray = this.strays.get(sessionId);
     if (stray) return validateAccountLinkage({ ...stray });
     if (this.records) {
@@ -2683,7 +3026,8 @@ export class SessionMetadataStore {
       const rows = await this.records.listForWorkspace(workspaceId, {
         includeChildren,
       });
-      return rows.map((r) => summaryView(listAccountLinkage(r.summary)))
+      return rows
+        .map((r) => summaryView(listAccountLinkage(r.summary)))
         .filter((row) => row.codexThread?.consumer !== 'lane');
     }
     const all = await this.getAll();
@@ -2769,7 +3113,9 @@ export class SessionMetadataStore {
     > = {
       ...(output.cli !== undefined ? { cli: output.cli } : {}),
       ...(output.model !== undefined ? { model: output.model } : {}),
-      ...(output.startedAt !== undefined ? { startedAt: output.startedAt } : {}),
+      ...(output.startedAt !== undefined
+        ? { startedAt: output.startedAt }
+        : {}),
       ...(output.segmentsTruncated !== undefined
         ? { segmentsTruncated: output.segmentsTruncated }
         : {}),
@@ -3045,7 +3391,10 @@ export class SessionMetadataStore {
     const entries = await Promise.all(
       [...hostRunIds].map(
         async (hostRunId) =>
-          [hostRunId, await this.readOneHostRunLiveness(hostRunId, now)] as const,
+          [
+            hostRunId,
+            await this.readOneHostRunLiveness(hostRunId, now),
+          ] as const,
       ),
     );
     return new Map(entries);
@@ -3084,12 +3433,17 @@ export class SessionMetadataStore {
    * The restore projection with a warning for a dropped manifest: the lane id
    * and the failing schema paths only, never the persisted values.
    */
-  private readonly projectRestored = (ref: CliSessionReference): CliSessionReference =>
+  private readonly projectRestored = (
+    ref: CliSessionReference,
+  ): CliSessionReference =>
     projectForRestore(ref, (agentId, issuePaths) => {
-      this.logger.warn('[SessionMetadataStore] Dropped an invalid persisted lane manifest', {
-        agentId: typeof agentId === 'string' ? agentId.slice(0, 128) : null,
-        issuePaths,
-      });
+      this.logger.warn(
+        '[SessionMetadataStore] Dropped an invalid persisted lane manifest',
+        {
+          agentId: typeof agentId === 'string' ? agentId.slice(0, 128) : null,
+          issuePaths,
+        },
+      );
     });
 
   async getCliSessionsForRestore(
@@ -3156,7 +3510,7 @@ export class SessionMetadataStore {
 
   /**
    * Add a CLI session reference to a parent session's metadata.
-    * Called on CLI agent lifecycle updates with a captured cliSessionId.
+   * Called on CLI agent lifecycle updates with a captured cliSessionId.
    *
    * Serialized through writeQueue to prevent race conditions when
    * multiple CLI agents exit simultaneously and try to add their
@@ -3181,16 +3535,21 @@ export class SessionMetadataStore {
       const existing = metadata.cliSessions ?? [];
       // A spawn write can arrive after the fallback has already replaced its
       // thread. The newer reference is authoritative for that abandoned ID.
-      if (existing.some((s) => s.replacesCliSessionIds?.includes(cliSession.cliSessionId))) {
+      if (
+        existing.some((s) =>
+          s.replacesCliSessionIds?.includes(cliSession.cliSessionId),
+        )
+      ) {
         return;
       }
       const replacedIds = new Set(cliSession.replacesCliSessionIds ?? []);
       const exactIndex = existing.findIndex(
         (s) => s.cliSessionId === cliSession.cliSessionId,
       );
-      const existingIndex = exactIndex >= 0 ? exactIndex : existing.findIndex(
-        (s) => replacedIds.has(s.cliSessionId),
-      );
+      const existingIndex =
+        exactIndex >= 0
+          ? exactIndex
+          : existing.findIndex((s) => replacedIds.has(s.cliSessionId));
       const prior = existingIndex >= 0 ? existing[existingIndex] : undefined;
       const allReplacedIds = new Set([
         ...replacedIds,
@@ -3214,22 +3573,34 @@ export class SessionMetadataStore {
       const displacedAgentIds: string[] = [];
       if (existingIndex >= 0) {
         updated = existing.flatMap((entry, index) =>
-          index === existingIndex ? [replacement] :
-            allReplacedIds.has(entry.cliSessionId) ? [] : [entry],
+          index === existingIndex
+            ? [replacement]
+            : allReplacedIds.has(entry.cliSessionId)
+              ? []
+              : [entry],
         );
         this.logger.info(
           `[SessionMetadataStore] Updated CLI session ${cliSession.cliSessionId} (${cliSession.cli}) in session ${sessionId}`,
         );
       } else {
-        updated = [...existing.filter((entry) => !allReplacedIds.has(entry.cliSessionId)), replacement];
+        updated = [
+          ...existing.filter(
+            (entry) => !allReplacedIds.has(entry.cliSessionId),
+          ),
+          replacement,
+        ];
         this.logger.info(
           `[SessionMetadataStore] Linked CLI session ${cliSession.cliSessionId} (${cliSession.cli}) to session ${sessionId}`,
         );
       }
       for (const entry of existing) {
-        if (updated.includes(entry) || blankToUndefined(entry.agentId) === undefined ||
+        if (
+          updated.includes(entry) ||
+          blankToUndefined(entry.agentId) === undefined ||
           updated.some((retained) => retained.agentId === entry.agentId) ||
-          displacedAgentIds.includes(entry.agentId)) continue;
+          displacedAgentIds.includes(entry.agentId)
+        )
+          continue;
         displacedAgentIds.push(entry.agentId);
       }
 
@@ -3271,9 +3642,19 @@ export class SessionMetadataStore {
    */
   async delete(sessionId: string): Promise<void> {
     const existing = await this.storedDetail(sessionId);
-    await this.enqueueWrite(() => this._deleteInternal(sessionId));
-    if (existing) {
-      this.emitChange('deleted', sessionId, existing.workspaceId);
+    let rowRemoved = false;
+    try {
+      await this.enqueueWrite(() =>
+        this._deleteInternal(sessionId, () => {
+          rowRemoved = true;
+        }),
+      );
+      rowRemoved = true;
+    } finally {
+      // A cleanup that fails after the row is gone is still a deletion.
+      if (existing && rowRemoved) {
+        this.emitChange('deleted', sessionId, existing.workspaceId);
+      }
     }
   }
 
@@ -3281,7 +3662,10 @@ export class SessionMetadataStore {
    * Internal delete implementation (NOT serialized).
    * Public callers must use delete() which wraps this in enqueueWrite().
    */
-  private async _deleteInternal(sessionId: string): Promise<void> {
+  private async _deleteInternal(
+    sessionId: string,
+    onRowRemoved?: () => void,
+  ): Promise<void> {
     this.strays.delete(sessionId);
     if (this.records) {
       const removed = await this.storedDetail(sessionId);
@@ -3289,6 +3673,7 @@ export class SessionMetadataStore {
       // Row first, output second: a failure can leak output, never leave a
       // live reference to output that is gone.
       await this.records.delete(sessionId);
+      onRowRemoved?.();
       // Agent output and any other per-session files go with the session.
       await this.blobs?.removeAll(sessionId);
       this.logger.info(
@@ -3356,6 +3741,9 @@ export class SessionMetadataStore {
    * to its parent's workspace (TASK_2026_584). Omitted, it defaults to
    * `workspaceId`, so every existing caller's record is unchanged. It applies
    * to a NEW record only; an existing record keeps its own value.
+   *
+   * `childLimit` never sets `isChildSession`: a limited child, and a fork of
+   * one, stay in the default workspace list.
    */
   async create(
     sessionId: string,
@@ -3366,6 +3754,8 @@ export class SessionMetadataStore {
     providerId?: string,
     pluginConfigAncestorRoots?: readonly string[],
     phase?: PhaseDispatchV1,
+    childLimit?: SessionChildLimit,
+    questionCards?: ChatQuestionCards,
   ): Promise<SessionMetadata> {
     // Same invariant SessionRegistry.bindRealSessionId enforces on the same
     // value three lines away in SdkAgentAdapter. A record keyed by '' is not a
@@ -3377,62 +3767,90 @@ export class SessionMetadataStore {
         'Cannot create session metadata with an empty sessionId — the SDK session UUID from the system init message is the only valid key.',
       );
     }
-    const existing = await this.get(sessionId);
-    if (existing) {
-      this.logger.info(
-        `[SessionMetadataStore] Metadata already exists for ${sessionId}, preserving name "${existing.name}"`,
-      );
-      const knownProviderId = blankToUndefined(providerId);
-      const updated = {
-        ...existing,
+    // The read and the write run in one queued step, so a concurrent
+    // `setChildLimit` cannot land between them and be overwritten.
+    let result: SessionMetadata | undefined;
+    let emitted: { kind: SessionMetadataChangeKind } | undefined;
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (existing) {
+        this.logger.info(
+          `[SessionMetadataStore] Metadata already exists for ${sessionId}, preserving name "${existing.name}"`,
+        );
+        const knownProviderId = blankToUndefined(providerId);
+        const updated = {
+          ...existing,
+          // A limit given with the create is kept only when none is stored.
+          ...(childLimit !== undefined && existing.childLimit === undefined
+            ? { childLimit }
+            : {}),
+          ...(questionCards === 'page'
+            ? { questionCards: 'page' as const }
+            : {}),
+          ...(phase ? { phase } : {}),
+          phaseState:
+            phase || existing.phase
+              ? ('present' as const)
+              : (existing.phaseState ?? ('none' as const)),
+          lastActiveAt: Date.now(),
+          ...(knownProviderId ? { providerId: knownProviderId } : {}),
+        };
+        await this._saveInternal(updated, knownProviderId);
+        result = updated;
+        emitted = { kind: 'updated' };
+        return;
+      }
+
+      if (
+        pluginConfigAncestorRoots !== undefined &&
+        !isSessionPluginConfigAncestorRoots(pluginConfigAncestorRoots)
+      ) {
+        throw new SdkError(
+          'Cannot create session metadata with malformed plugin configuration lineage',
+        );
+      }
+
+      const now = Date.now();
+      const metadata: SessionMetadata = {
+        sessionId,
+        name,
+        workspaceId,
+        workingDirectory: blankToUndefined(workingDirectory) ?? workspaceId,
+        createdAt: now,
+        lastActiveAt: now,
+        totalCost: 0,
+        totalTokens: { input: 0, output: 0 },
+        ...(pluginConfigAncestorRoots !== undefined
+          ? { pluginConfigAncestorRoots }
+          : {}),
         ...(phase ? { phase } : {}),
-        phaseState: phase || existing.phase ? 'present' as const : existing.phaseState ?? 'none' as const,
-        lastActiveAt: Date.now(),
-        ...(knownProviderId ? { providerId: knownProviderId } : {}),
+        phaseState: phase ? 'present' : 'none',
+        ...(blankToUndefined(providerId)
+          ? { providerId: blankToUndefined(providerId) }
+          : {}),
+        // The limit goes into the first write, so no record exists without it.
+        ...(childLimit !== undefined ? { childLimit } : {}),
+        // Written with the record itself, so a crash cannot leave a page
+        // session without its mode.
+        ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
       };
-      await this.enqueueWrite(() =>
-        this._saveInternal(updated, knownProviderId),
+      await this._saveInternal(metadata);
+      this.logger.info(
+        `[SessionMetadataStore] Created metadata for session ${sessionId}: "${name}"`,
       );
-      this.emitChange('updated', updated.sessionId, updated.workspaceId);
-      return updated;
+      result = metadata;
+      emitted = { kind };
+    });
+    const saved = result as SessionMetadata | undefined;
+    if (!saved || !emitted) {
+      throw new SdkError(`Session metadata write for ${sessionId} did not run`);
     }
-
-    if (
-      pluginConfigAncestorRoots !== undefined &&
-      !isSessionPluginConfigAncestorRoots(pluginConfigAncestorRoots)
-    ) {
-      throw new SdkError(
-        'Cannot create session metadata with malformed plugin configuration lineage',
-      );
-    }
-
-    const now = Date.now();
-    const metadata: SessionMetadata = {
-      sessionId,
-      name,
-      workspaceId,
-      workingDirectory: blankToUndefined(workingDirectory) ?? workspaceId,
-      createdAt: now,
-      lastActiveAt: now,
-      totalCost: 0,
-      totalTokens: { input: 0, output: 0 },
-      ...(pluginConfigAncestorRoots !== undefined
-        ? { pluginConfigAncestorRoots }
-        : {}),
-      ...(phase ? { phase } : {}),
-      phaseState: phase ? 'present' : 'none',
-      ...(blankToUndefined(providerId)
-        ? { providerId: blankToUndefined(providerId) }
-        : {}),
-    };
-
-    await this.enqueueWrite(() => this._saveInternal(metadata));
-    this.logger.info(
-      `[SessionMetadataStore] Created metadata for session ${sessionId}: "${name}"`,
+    this.emitChange(
+      (emitted as { kind: SessionMetadataChangeKind }).kind,
+      saved.sessionId,
+      saved.workspaceId,
     );
-    this.emitChange(kind, sessionId, workspaceId);
-
-    return metadata;
+    return saved;
   }
 
   /** Upgrade only a legacy record; existing lineage, including corrupt data, is immutable. */
@@ -3554,6 +3972,144 @@ export class SessionMetadataStore {
     if (emitKind) {
       this.emitChange(emitKind, sessionId, workspaceId);
     }
+  }
+
+  /**
+   * Store the limit of a child session. Write once: a record that is already
+   * stored stays, so a child cannot change it with a later save. A missing
+   * record is created in the same serialized write when `create` is given
+   * (with the limit, and without `isChildSession`, so the session stays in the
+   * default list), so a crash right after the real session id resolves cannot
+   * leave a limited child with no record. Without `create`, a missing record
+   * returns `'missing'`.
+   */
+  async setChildLimit(
+    sessionId: string,
+    limit: SessionChildLimit,
+    create?: {
+      readonly workspaceId: string;
+      readonly name: string;
+      readonly workingDirectory?: string;
+    },
+  ): Promise<'written' | 'kept' | 'missing'> {
+    let outcome: 'written' | 'kept' | 'missing' = 'missing';
+    let created: SessionMetadata | null = null;
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (existing?.childLimit !== undefined) {
+        outcome = 'kept';
+        return;
+      }
+      if (existing) {
+        await this._saveInternal({ ...existing, childLimit: limit });
+        outcome = 'written';
+        return;
+      }
+      if (!create) return;
+      const now = Date.now();
+      const metadata: SessionMetadata = {
+        sessionId,
+        name: create.name,
+        workspaceId: create.workspaceId,
+        createdAt: now,
+        lastActiveAt: now,
+        totalCost: 0,
+        totalTokens: { input: 0, output: 0 },
+        ...(blankToUndefined(create.workingDirectory)
+          ? { workingDirectory: create.workingDirectory }
+          : {}),
+        childLimit: limit,
+      };
+      await this._saveInternal(metadata);
+      created = metadata;
+      outcome = 'written';
+    });
+    await this.flushChildLevel(outcome);
+    if (created) {
+      const m = created as SessionMetadata;
+      this.emitChange('created', m.sessionId, m.workspaceId);
+    }
+    return outcome;
+  }
+
+  /**
+   * The level that the user set in the tab of a child session. A damaged
+   * record reads as `ask`, the level it resumes at, so that writing the result
+   * back never makes the child wider.
+   */
+  async getChildUserLevel(
+    sessionId: string,
+  ): Promise<SessionChildLimit['userLevel']> {
+    const read = readChildLimit((await this.get(sessionId))?.childLimit);
+    if (read.status === 'damaged') return 'ask';
+    return read.status === 'valid' ? read.limit.userLevel : undefined;
+  }
+
+  /**
+   * Store the level that the user set in the tab of a child session, next to
+   * its limit. The level stays over stop, resume, restart, succession and
+   * slash relaunch. Only a record that already holds a limit changes; the
+   * limit itself stays as it is. `undefined` clears the level.
+   */
+  async setChildUserLevel(
+    sessionId: string,
+    level: SessionChildLimit['userLevel'],
+  ): Promise<'written' | 'not-a-child' | 'missing'> {
+    let outcome: 'written' | 'not-a-child' | 'missing' = 'missing';
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (!existing) return;
+      const limit = existing.childLimit;
+      if (typeof limit !== 'object' || limit === null) {
+        outcome = 'not-a-child';
+        return;
+      }
+      await this._saveInternal(existing, undefined, false, level ?? null);
+      outcome = 'written';
+    });
+    await this.flushChildLevel(outcome);
+    return outcome;
+  }
+
+  /**
+   * Lower the stored level of a child that was lowered with its parent, so a
+   * later resume without a live parent does not start it wider again. A level
+   * that is not narrower changes nothing (`'kept'`), and so does a damaged
+   * record, which has its own limit. The level of the user stays as it is.
+   */
+  async narrowChildLevel(
+    sessionId: string,
+    level: ChildSessionLevel,
+  ): Promise<'written' | 'kept' | 'not-a-child' | 'missing'> {
+    let outcome: 'written' | 'kept' | 'not-a-child' | 'missing' = 'missing';
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (!existing) return;
+      const read = readChildLimit(existing.childLimit);
+      if (read.status !== 'valid') {
+        outcome = read.status === 'absent' ? 'not-a-child' : 'kept';
+        return;
+      }
+      const { userLevel: _user, ...start } = read.limit;
+      const stored = levelOfChildLimit({ status: 'valid', limit: start });
+      if (level === 'yolo' || narrowerChildLevel(stored, level) === stored) {
+        outcome = 'kept';
+        return;
+      }
+      await this._saveInternal(existing, undefined, false, undefined, level);
+      outcome = 'written';
+    });
+    await this.flushChildLevel(outcome);
+    return outcome;
+  }
+
+  /**
+   * Report a child level as written only when it reached storage. A write with
+   * another one queued behind it returns before the shared flush. Call this
+   * after the queued step, not inside it.
+   */
+  private async flushChildLevel(outcome: string): Promise<void> {
+    if (outcome === 'written') await this.flush();
   }
 
   /**

@@ -14,7 +14,7 @@ import type { IStateStorage } from '@ptah-extension/platform-core';
 import type { LaneOutcomeRecord } from '@ptah-extension/shared';
 import { z, ZodError } from 'zod';
 import { isSubagentRunId } from '../subagent-join';
-import { LaneOutcomeRowSchema } from '../lane-outcome.schema';
+import { LaneOutcomeRecordSchema } from '../lane-outcome.schema';
 import type { LaneOutcomeLogger } from '../lane-outcome-logger';
 import type {
   HeldOutcomeReport,
@@ -627,7 +627,7 @@ export class OutcomeWritePipeline {
 
   private async apply(op: OutcomeWriteOp): Promise<boolean> {
     if ('row' in op) {
-      const row = LaneOutcomeRowSchema.parse(op.row);
+      const row = LaneOutcomeRecordSchema.parse(op.row);
       // One insert path for lane and subagent rows: it joins every report
       // held for the run, so an early review applies on its target insert.
       const result = await this.store.insertStopWithHeldReports(
