@@ -144,6 +144,7 @@ export function activeWindowExhaustion(
   }
   if (
     ctx?.status === 'available' &&
+    window.overageAllowed !== true &&
     (window.usedSource === 'provider-api' ||
       (window.usedSource !== undefined && window.usedSource !== 'estimated' &&
         (window.resetsAt !== undefined ||
