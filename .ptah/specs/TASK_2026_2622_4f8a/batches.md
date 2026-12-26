@@ -105,3 +105,11 @@ Steer and close passed in the first run. Stop failed there at its first message 
 - Major finding 1 stays a follow-up. In `acp-session-update-mapper.ts` (`trackTool`), `isTaskTool` stays false when the task data comes in a later `tool_call_update`. The runtime uses the value only in `isBackgroundTool`, which also needs `kind === 'execute'` and a command field. A task tool with these fields gets a background tile by mistake. This changes no turn, process or prompt. Correction: classify again while the value is false, and send the value with `toolUpdated`.
 - Minor finding 5 stays a follow-up (point 2 of the #2050 review). The menu handler refuses a session worktree outside the open folders. The worktree rule of `file-link-root-policy.ts` needs the Git worktree list, which this handler does not have.
 - Follow-up from the independent review of cc108c1666 (approved, low): if a tab starts a new chat while the old stream loop under the tab id still runs, the old loop treats the new loop as newer. It then does not clear the turn state of the old session or send its `chat:sessionEnded`. Not verified that a reset can reach this, because `resetTabToFresh` aborts the old stream first.
+
+## Bot review of #2050 at bd6d289d56, and the review of the corrections
+
+- Major finding 1 (a typed Antigravity command kept a lowered inherited level) is corrected in #2050 (aabe66d451) with a test. Minor finding 3 (Windows root case in the live command lookup) is corrected (3509b5828a).
+- Major finding 2 stays a follow-up: the command scan of a typed command is not linked to `session.abort`. The turn checks `session.closing` after the scan, so no turn starts after a close.
+- Review follow-up, serious, existed before: `publishTurn` in `provider-session-chat-adapter.ts` does not refresh the inherited level. A queued message or a peer turn can run at the old level if the saved level was lowered during a running turn.
+- Review follow-up, moderate: Stop cannot end admission while the refresh waits for an unanswered `session/set_mode`. `prepareCommand` races its own mode call against Stop, and the refresh does not.
+- Review follow-up, minor: `sameConnection` in `provider-session-pool.ts` still compares roots exactly, so on Windows a different letter case reopens the process. No test covers Stop or a refused level during the refresh.
