@@ -39,7 +39,18 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+/** Set while a test runs on Jest's fake timers, so `flush` advances them instead of waiting. */
+let timersFaked = false;
+
+/** One timer turn: every due timer and the promise chains behind it have run. */
+async function flush(): Promise<void> {
+  if (timersFaked) {
+    // Node runs a 0 ms timer after 1 ms, so this matches the real-timer turn.
+    await jest.advanceTimersByTimeAsync(1);
+    return;
+  }
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
 
 function clip(name: string): PcmClip {
   return { audioBase64: name, mimeType: 'audio/wav' };
@@ -940,6 +951,18 @@ describe('VoiceSessionLoop', () => {
   });
 
   describe('hands-free endpointing', () => {
+    // The send window, the rechecks and the waits below share one fake clock, so a slow
+    // runner cannot change which of them comes first. `h.advance` moves the loop's own now().
+    beforeEach(() => {
+      jest.useFakeTimers();
+      timersFaked = true;
+    });
+
+    afterEach(() => {
+      timersFaked = false;
+      jest.useRealTimers();
+    });
+
     function say(h: Harness, name: string): void {
       h.frame('start');
       endUtteranceClip = clip(name);
@@ -957,7 +980,7 @@ describe('VoiceSessionLoop', () => {
       endUtteranceClip = clip('b');
       h.frame('end');
       await h.transcribe('b', 'and then the lint');
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      await jest.advanceTimersByTimeAsync(120);
       expect(h.submitDraft).toHaveBeenCalledTimes(1);
       expect(h.submitDraft).toHaveBeenCalledWith(
         'Check the build and then the lint',
@@ -970,11 +993,11 @@ describe('VoiceSessionLoop', () => {
       await h.loop.start();
       say(h, 'a');
       await h.transcribe('a', 'Run the tests and');
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await jest.advanceTimersByTimeAsync(100);
       expect(h.submitDraft).not.toHaveBeenCalled();
       say(h, 'b');
       await h.transcribe('b', 'fix what fails');
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await jest.advanceTimersByTimeAsync(100);
       expect(h.submitDraft).toHaveBeenCalledTimes(1);
       expect(h.submitDraft).toHaveBeenCalledWith(
         'Run the tests and fix what fails',
@@ -987,10 +1010,10 @@ describe('VoiceSessionLoop', () => {
       await h.loop.start();
       say(h, 'a');
       await h.transcribe('a', 'Run the tests and');
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await jest.advanceTimersByTimeAsync(100);
       expect(h.submitDraft).not.toHaveBeenCalled();
       h.advance(3000);
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests and', 'voice');
     });
 
@@ -999,7 +1022,7 @@ describe('VoiceSessionLoop', () => {
       await h.loop.start();
       say(h, 'a');
       await h.transcribe('a', 'First update the parser,');
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await jest.advanceTimersByTimeAsync(100);
       expect(h.submitDraft).not.toHaveBeenCalled();
     });
 
@@ -1013,38 +1036,32 @@ describe('VoiceSessionLoop', () => {
         get: () => true,
       });
       await h.transcribe('a', 'Check the build');
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await jest.advanceTimersByTimeAsync(150);
       expect(h.submitDraft).not.toHaveBeenCalled();
       Object.defineProperty(h.loop['vad'], 'isOnsetPending', {
         configurable: true,
         get: () => false,
       });
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await jest.advanceTimersByTimeAsync(200);
       expect(h.submitDraft).toHaveBeenCalledWith('Check the build', 'voice');
     });
 
     it('stops waiting for an onset the VAD never confirms', async () => {
       const h = createHarness('hands-free', { continueWindowMs: 10 });
       await h.loop.start();
-      jest.useFakeTimers();
-      try {
-        say(h, 'a');
-        // Set the onset before the transcript's timer turns can expire the window.
-        Object.defineProperty(h.loop['vad'], 'isOnsetPending', {
-          configurable: true,
-          get: () => true,
-        });
-        const transcript = h.transcribe('a', 'Check the build');
-        await jest.advanceTimersByTimeAsync(100);
-        await transcript;
-        expect(h.submitDraft).not.toHaveBeenCalled();
-        // Frames stopped: after the defer limit the draft goes out anyway.
-        h.advance(2000);
-        await jest.advanceTimersByTimeAsync(200);
-        expect(h.submitDraft).toHaveBeenCalledWith('Check the build', 'voice');
-      } finally {
-        jest.useRealTimers();
-      }
+      say(h, 'a');
+      // Set the onset before the transcript's timer turns can expire the window.
+      Object.defineProperty(h.loop['vad'], 'isOnsetPending', {
+        configurable: true,
+        get: () => true,
+      });
+      await h.transcribe('a', 'Check the build');
+      await jest.advanceTimersByTimeAsync(100);
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      // Frames stopped: after the defer limit the draft goes out anyway.
+      h.advance(2000);
+      await jest.advanceTimersByTimeAsync(200);
+      expect(h.submitDraft).toHaveBeenCalledWith('Check the build', 'voice');
     });
 
     it('does not hold the send for an echo clip that ends in and', async () => {
@@ -1062,10 +1079,12 @@ describe('VoiceSessionLoop', () => {
       await h.loop.start();
       say(h, 'a');
       await h.transcribe('a', 'Run the tests and');
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await jest.advanceTimersByTimeAsync(100);
       h.advance(2400);
       const spy = jest.spyOn(h.loop, 'scheduleAutoFinish' as never);
-      await new Promise((resolve) => setTimeout(resolve, 450));
+      await jest.advanceTimersByTimeAsync(450);
+      // 100 ms of the hold is left, so each recheck asks for exactly that.
+      expect(spy).toHaveBeenCalledWith(100);
       expect(spy.mock.calls.every((args) => (args[0] as number) <= 100)).toBe(
         true,
       );
@@ -1077,11 +1096,11 @@ describe('VoiceSessionLoop', () => {
       await h.loop.start();
       say(h, 'a');
       await h.transcribe('a', 'أنا شايف إن الـ');
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await jest.advanceTimersByTimeAsync(100);
       expect(h.submitDraft).not.toHaveBeenCalled();
       say(h, 'b');
       await h.transcribe('b', 'مشروع لازم يتغير');
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await jest.advanceTimersByTimeAsync(100);
       expect(h.submitDraft).toHaveBeenCalledTimes(1);
       expect(h.submitDraft).toHaveBeenCalledWith(
         'أنا شايف إن الـ مشروع لازم يتغير',
@@ -1094,10 +1113,10 @@ describe('VoiceSessionLoop', () => {
       await h.loop.start();
       say(h, 'a');
       await h.transcribe('a', 'أنا شايف إن الـ');
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await jest.advanceTimersByTimeAsync(100);
       expect(h.submitDraft).not.toHaveBeenCalled();
       h.advance(3000);
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
       expect(h.submitDraft).toHaveBeenCalledWith('أنا شايف إن الـ', 'voice');
     });
 
@@ -1125,7 +1144,7 @@ describe('VoiceSessionLoop', () => {
       await h.loop.start();
       say(h, 'a');
       await h.transcribe('a', 'Run the tests now');
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
     });
 
@@ -1136,13 +1155,11 @@ describe('VoiceSessionLoop', () => {
       await h.loop.start();
       say(h, 'a');
       await h.transcribe('a', 'Run the tests now');
-      await new Promise((resolve) =>
-        setTimeout(resolve, DEFAULT_CONTINUE_WINDOW_MS - 400),
-      );
+      await jest.advanceTimersByTimeAsync(DEFAULT_CONTINUE_WINDOW_MS - 400);
       expect(h.submitDraft).not.toHaveBeenCalled();
-      await new Promise((resolve) => setTimeout(resolve, 800));
+      await jest.advanceTimersByTimeAsync(800);
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
-    }, 10000);
+    });
 
     it('adds the open-clause hold on top of the real default wait, not inside it', async () => {
       const h = createHarness('hands-free', {
@@ -1152,26 +1169,24 @@ describe('VoiceSessionLoop', () => {
       say(h, 'a');
       await h.transcribe('a', 'Run the tests and');
       // Just past the real default wait: the clause is open, so it must not have sent yet.
-      await new Promise((resolve) =>
-        setTimeout(resolve, DEFAULT_CONTINUE_WINDOW_MS + 300),
-      );
+      await jest.advanceTimersByTimeAsync(DEFAULT_CONTINUE_WINDOW_MS + 300);
       expect(h.submitDraft).not.toHaveBeenCalled();
-      // Jump the logical clock past the open-clause hold limit; the next short real
-      // recheck (scheduled in real time) then forces the send.
+      // Jump the logical clock past the open-clause hold limit; the next short recheck
+      // then forces the send.
       h.advance(3000);
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests and', 'voice');
-    }, 10000);
+    });
 
     it('sends a dangling joiner-plus-full-stop clause after the hold limit, not before', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
       say(h, 'a');
       await h.transcribe('a', 'Run the tests and.');
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await jest.advanceTimersByTimeAsync(100);
       expect(h.submitDraft).not.toHaveBeenCalled();
       h.advance(3000);
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests and.', 'voice');
     });
 
@@ -1194,7 +1209,7 @@ describe('VoiceSessionLoop', () => {
       await h.transcribe('a', 'Check the build');
       h.frame('start');
       h.frame('discard');
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      await jest.advanceTimersByTimeAsync(80);
       expect(h.submitDraft).toHaveBeenCalledWith('Check the build', 'voice');
     });
 
@@ -1205,13 +1220,13 @@ describe('VoiceSessionLoop', () => {
       h.submitDraft.mockImplementationOnce(() => send.promise);
       say(h, 'a');
       await h.transcribe('a', 'Run the tests');
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await jest.advanceTimersByTimeAsync(200);
       h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
       send.resolve('sent');
       await flush();
       await h.transcribe('b', 'then lint the lib');
       expect(h.submitDraft).toHaveBeenCalledTimes(1);
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await jest.advanceTimersByTimeAsync(250);
       expect(h.submitDraft).toHaveBeenCalledTimes(2);
     });
 
