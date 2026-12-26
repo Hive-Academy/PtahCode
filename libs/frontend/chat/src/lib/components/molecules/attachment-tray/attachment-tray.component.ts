@@ -45,13 +45,11 @@ import {
           />
         }
         @for (image of attachments.images(); track image.id) {
-          <div
-            class="relative group compact:flex compact:flex-col compact:items-end compact:gap-1"
-          >
+          <div class="relative group">
             <div class="relative">
               @if (image.data) {
                 <div
-                  class="w-16 h-16 rounded-lg border border-base-300 bg-cover bg-center"
+                  class="w-16 h-16 compact:w-12 compact:h-12 rounded-lg border border-base-300 bg-cover bg-center"
                   [style.background-image]="'url(' + image.dataUrl + ')'"
                   [attr.aria-label]="image.name"
                   role="img"
@@ -59,7 +57,7 @@ import {
               } @else {
                 <!-- No bytes here (a remote upload, or another device's queued image): no empty data: URL. -->
                 <div
-                  class="w-16 h-16 rounded-lg border border-base-300 bg-base-200 flex items-center justify-center text-base-content-muted"
+                  class="w-16 h-16 compact:w-12 compact:h-12 rounded-lg border border-base-300 bg-base-200 flex items-center justify-center text-base-content-muted"
                   [attr.aria-label]="image.name"
                   role="img"
                   data-testid="attachment-image-placeholder"
@@ -87,7 +85,7 @@ import {
                 }}</span>
               </div>
             </div>
-            <span class="absolute -top-1.5 -right-1.5 compact:static"
+            <span class="absolute -top-1.5 -right-1.5"
               ><button
                 ptahIconButton
                 variant="danger"
