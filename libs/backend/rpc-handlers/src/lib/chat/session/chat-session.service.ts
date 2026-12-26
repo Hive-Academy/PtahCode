@@ -394,6 +394,9 @@ type ChatFollowUpQueue = Pick<
   | 'adoptTab'
   | 'noteTabSession'
   | 'isTabBoundToSession'
+  | 'hasOtherBoundTab'
+  | 'beginProviderReplay'
+  | 'providerStreamTab'
   | 'clearTabBinding'
   | 'beginAdmission'
   | 'acceptedRetry'
@@ -3508,6 +3511,7 @@ export class ChatSessionService {
   ): Promise<ChatResumeResult> {
     const admissionDeadline = namedAdmissionDeadline();
     const timing = new ChatAdmissionTiming(this.logger, 'chat:resume');
+    let endProviderReplay: (() => void) | undefined;
     let timingResult: 'ok' | 'error' = 'ok';
     let driveAttempt: string | undefined;
     try {
@@ -3574,6 +3578,12 @@ export class ChatSessionService {
               : 'The saved working directory no longer exists',
           };
         }
+      }
+      if (params.tabId && metadata?.providerSessionExecution) {
+        endProviderReplay = this.followUpQueue?.beginProviderReplay?.(
+          sessionId,
+          params.tabId,
+        );
       }
       const historyPromise = timing.measure('jsonlRead', () =>
         this.historyRead.readForResume(sessionId, {
@@ -3866,6 +3876,7 @@ export class ChatSessionService {
         ...this.authErrorFields(error),
       };
     } finally {
+      endProviderReplay?.();
       timing.emit(timingResult);
       if (driveAttempt)
         await this.driverLock.settleDrive(params.sessionId, driveAttempt);
@@ -3885,6 +3896,18 @@ export class ChatSessionService {
         source: params.source ?? 'unspecified',
         cause,
       });
+      // A streaming tab closes via chat:abort, which carries only a session
+      // id. Other views close via chat:tab-closed with their explicit tab id.
+      if (cause === 'tab-close') {
+        const tabId = this.followUpQueue?.providerStreamTab?.(sessionId);
+        if (
+          tabId &&
+          this.followUpQueue?.isTabBoundToSession(sessionId, tabId) &&
+          this.followUpQueue.hasOtherBoundTab(sessionId, tabId)
+        ) {
+          return this.noteTabClosed({ sessionId, tabId });
+        }
+      }
       this.recordSessionStop(sessionId);
       if (cause === 'tab-close' || cause === 'workspace-close')
         this.userLanePins?.clear(sessionId);
@@ -4793,9 +4816,12 @@ export class ChatSessionService {
     if (!this.sdkAdapter.isSessionActive(sessionId)) {
       return false;
     }
+    const providerTab = this.followUpQueue?.providerStreamTab?.(sessionId);
     return (
       this.streamBroadcaster.isStreaming(sessionId as string) ||
       this.streamBroadcaster.isStreaming(tabId) ||
+      (providerTab !== undefined &&
+        this.streamBroadcaster.isStreaming(providerTab)) ||
       this.sessionRuntimeRouter?.acceptsFollowUpWithoutStream(sessionId) ===
         true
     );

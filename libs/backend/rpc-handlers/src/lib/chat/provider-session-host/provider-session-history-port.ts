@@ -3,13 +3,16 @@
  * reads Pi directly from the local journal. Other providers open through
  * the pool with `load` and keep the process for the next send.
  *
- * Every failure rejects; `SessionHistoryRouter` maps any port rejection to
+ * Transcript failures reject; `SessionHistoryRouter` maps any port rejection to
  * `nativeReadFailed`, so no host error, path or payload reaches the caller.
  */
 import { piWorkingDirectory } from '@ptah-extension/provider-session-contracts';
-import type {
-  ProviderSessionHistoryPort,
-  SessionMetadataStore,
+import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  readProviderSessionStats,
+  type SessionUsageSink,
+  type ProviderSessionHistoryPort,
+  type SessionMetadataStore,
 } from '@ptah-extension/agent-sdk';
 import { normalizeCodexWorkspaceKey } from '@ptah-extension/codex-runtime';
 import { SessionId, type FlatStreamEventUnion } from '@ptah-extension/shared';
@@ -26,6 +29,8 @@ export class PiHistoryReadError extends ProviderSessionHistoryError {
 }
 
 export interface ProviderSessionHistoryPortDeps {
+  readonly usageSink?: SessionUsageSink | null;
+  readonly logger?: Pick<Logger, 'warn' | 'error'>;
   readonly metadata: Pick<SessionMetadataStore, 'get'>;
   readonly pool: Pick<ProviderSessionPool, 'acquireForHistory'>;
   readonly readPi?: (
@@ -108,8 +113,52 @@ export function createProviderSessionHistoryPort(
         nativeSessionId,
       });
       const { events } = await deps.pool.acquireForHistory(id, request, signal);
-      // Native replay carries no Ptah usage accounting.
-      return { events, stats: null };
+      signal?.throwIfAborted();
+      const stats =
+        profile === 'antigravity' &&
+        (execution.providerId === 'antigravity-cli' ||
+          execution.providerId === 'gemini-api')
+          ? await historyStats(deps, id, execution.providerId, signal)
+          : null;
+      signal?.throwIfAborted();
+      return { events, stats };
     },
   };
+}
+
+/** The SDK's restore deadline is longer than a transcript read can wait. */
+async function historyStats(
+  deps: ProviderSessionHistoryPortDeps,
+  id: string,
+  providerId: string,
+  signal?: AbortSignal,
+) {
+  const { usageSink, logger } = deps;
+  if (!usageSink || !logger) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stop: (() => void) | undefined;
+  const interrupted = new Promise<null>((resolve) => {
+    stop = () => resolve(null);
+    timer = setTimeout(stop, 2000);
+    signal?.addEventListener('abort', stop, { once: true });
+  });
+  try {
+    return await Promise.race([
+      readProviderSessionStats(
+        id,
+        usageSink,
+        logger,
+        'antigravity',
+        providerId,
+        providerId === 'gemini-api' ? 'api-key' : undefined,
+      ),
+      interrupted,
+    ]);
+  } catch {
+    logger.warn('Provider history totals unavailable.');
+    return null;
+  } finally {
+    clearTimeout(timer);
+    if (stop) signal?.removeEventListener('abort', stop);
+  }
 }

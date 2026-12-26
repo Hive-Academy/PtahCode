@@ -95,6 +95,56 @@ interface BufferedLiveEvent {
   readonly arrival: number;
 }
 
+interface ProviderHistory {
+  readonly sessionId: string;
+  readonly ids: Set<string>;
+  liveStart?: number;
+}
+
+// The projector uses the original tool_start id for later presentations.
+// A changed presentation is an update, even if the card id already exists.
+function providerEventKey(event: FlatStreamEventUnion): string {
+  return event.eventType === 'tool_start'
+    ? JSON.stringify([event.id, event.toolName, event.toolInput])
+    : event.id;
+}
+
+// The pool journals the same event ids the SDK broadcasts. Native replay
+// before the first admitted prompt cannot overlap with this process's stream.
+function providerHistory(
+  events: readonly FlatStreamEventUnion[],
+  sessionId: string,
+): ProviderHistory | undefined {
+  let history: ProviderHistory | undefined;
+  for (const [index, event] of events.entries()) {
+    if (
+      event.eventType === 'message_start' &&
+      event.role === 'user' &&
+      (event.id?.startsWith(`provider-session-user:${sessionId}:`) ||
+        event.id?.startsWith(`provider-session-peer:${sessionId}:`))
+    ) {
+      history ??= { sessionId, ids: new Set() };
+      history.liveStart = undefined;
+    }
+    if (!history) continue;
+    history.ids.add(providerEventKey(event));
+    if (
+      event.eventType === 'message_start' &&
+      event.role === 'assistant' &&
+      !event.parentToolUseId
+    ) {
+      history.liveStart = index;
+    } else if (
+      event.eventType === 'message_complete' &&
+      history.liveStart !== undefined &&
+      events[history.liveStart].messageId === event.messageId
+    ) {
+      history.liveStart = undefined;
+    }
+  }
+  return history;
+}
+
 interface HistoryIndex {
   readonly history: Map<string, BlockSignature[]>;
   readonly toolResults: Map<
@@ -180,7 +230,10 @@ export class SessionHistoryReplayer {
   private readonly seeds = new Map<number, ReplayLiveSeed | (() => void)>();
   private readonly filterInputs = new Map<number, PersistedFilterInputs>();
   private readonly historyIndexes = new Map<number, HistoryIndex>();
-  private readonly persistedFilters = new Map<string, PersistedContentFilter>();
+  private readonly persistedFilters = new Map<
+    string,
+    PersistedContentFilter | ProviderHistory
+  >();
   private readonly filterToolIds = new WeakMap<
     PersistedContentFilter,
     ReadonlySet<string>
@@ -293,11 +346,17 @@ export class SessionHistoryReplayer {
     if (this.isCurrent(claim)) this.filterInputs.set(claim.claim, inputs);
   }
 
+  hasProviderHistory(tabId: string): boolean {
+    const filter = this.persistedFilters.get(tabId);
+    return !!filter && 'ids' in filter;
+  }
+
   /** Retire a tab's filter before a new resync or claim replaces its state. */
   retirePersistedFilter(tabId: string): void {
     const filter = this.persistedFilters.get(tabId);
     if (!filter) return;
     this.persistedFilters.delete(tabId);
+    if ('ids' in filter) return;
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
     try {
       filter.retire(!tab || tab.claudeSessionId !== filter.sessionId);
@@ -345,10 +404,19 @@ export class SessionHistoryReplayer {
         return 'superseded';
       }
 
+      const provider = providerHistory(events, sessionId);
       for (let start = 0; start < events.length; start += chunkSize) {
         const end = Math.min(start + chunkSize, events.length);
         for (let index = start; index < end; index++) {
           const event = events[index];
+          // Finalization clears the accumulators. Leave the open reply in
+          // streaming state so fenced and subsequent chunks append to it.
+          if (index === provider?.liveStart) {
+            this.streamingHandler.finalizeSessionHistory(
+              tabId,
+              resumableSubagents,
+            );
+          }
           this.streamingHandler.processStreamEvent(event, tabId, sessionId, {
             isReplay: true,
             fanOut: false,
@@ -362,12 +430,17 @@ export class SessionHistoryReplayer {
         }
       }
 
-      this.restoreNativeCompletedChildren(events, tabId, sessionId, resumeProviderId);
+      this.restoreNativeCompletedChildren(
+        events,
+        tabId,
+        sessionId,
+        resumeProviderId,
+      );
 
       const seed = this.seeds.get(claim.claim);
       const historyToolIds = this.historyIndexes.get(claim.claim)?.toolIds;
       const seededSubagents =
-        seed && typeof seed !== 'function'
+        !provider && seed && typeof seed !== 'function'
           ? seed.events.filter(
               (event) =>
                 event.eventType === 'agent_start' &&
@@ -378,7 +451,9 @@ export class SessionHistoryReplayer {
       const historyState = seededSubagents?.length
         ? this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.streamingState
         : undefined;
-      this.streamingHandler.finalizeSessionHistory(tabId, resumableSubagents);
+      if (provider?.liveStart === undefined) {
+        this.streamingHandler.finalizeSessionHistory(tabId, resumableSubagents);
+      }
       if (seededSubagents?.length) {
         const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
         const tools = new Map(
@@ -564,6 +639,8 @@ export class SessionHistoryReplayer {
           this.tabManager.setStreamingState(tabId, liveState);
         }
       }
+      if (provider && this.isCurrent(claim))
+        this.persistedFilters.set(tabId, provider);
       this.closeFence(claim);
       return 'replayed';
     } finally {
@@ -1034,6 +1111,10 @@ export class SessionHistoryReplayer {
             let filter = this.persistedFilters.get(claim.tabId);
             const kept: FlatStreamEventUnion[] = [];
             for (const event of seed.events) {
+              if (filter && 'ids' in filter) {
+                if (!filter.ids.has(providerEventKey(event))) kept.push(event);
+                continue;
+              }
               if (
                 !filter ||
                 !seed.liveSeedBlocks ||
@@ -1083,6 +1164,7 @@ export class SessionHistoryReplayer {
       if (!tab || tab.claudeSessionId !== filter.sessionId)
         this.retirePersistedFilter(tabId);
     }
+    if (this.hasProviderHistory(claim.tabId)) return;
     const inputs = this.filterInputs.get(claim.claim);
     const index = this.historyIndexes.get(claim.claim);
     if (
@@ -1257,6 +1339,13 @@ export class SessionHistoryReplayer {
       const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
       if (!tab || tab.claudeSessionId !== sessionId) {
         this.retirePersistedFilter(tabId);
+        continue;
+      }
+      if ('ids' in filter) {
+        if (filter.ids.has(providerEventKey(event))) {
+          consulted = true;
+          excluded.add(tabId);
+        }
         continue;
       }
       if (

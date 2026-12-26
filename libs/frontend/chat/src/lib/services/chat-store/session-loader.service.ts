@@ -1448,6 +1448,18 @@ export class SessionLoaderService {
         }
 
         this.historyPaging.recordTail(resolvedTabId, resumeResult.data);
+        // The turn may have started before this tab joined the stream.
+        if (
+          !isResync &&
+          opts?.reason !== 'compaction' &&
+          this.historyReplayer.hasProviderHistory(resolvedTabId)
+        ) {
+          if (this.historyReplayer.overflowedDuring(replayClaim)) {
+            void this.streamViewport.requestStreamResync(resolvedTabId);
+          } else {
+            void this.livenessReconciler.reconcileTab(resolvedTabId, sessionId);
+          }
+        }
         if (!isCurrentSwitch()) return { staleSnapshot: false };
         this.sessionManager.setStatus('loaded');
         this._resumableSubagents.set(

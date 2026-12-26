@@ -8,6 +8,11 @@ import {
 } from './provider-session-pool';
 
 jest.mock('@ptah-extension/agent-sdk', () => ({
+  readProviderSessionStats: jest.requireActual<
+    typeof import('../../../../../agent-sdk/src/lib/provider-session/provider-session-usage-capture')
+  >(
+    '../../../../../agent-sdk/src/lib/provider-session/provider-session-usage-capture',
+  ).readProviderSessionStats,
   ProviderSessionChatAdapterError: jest.requireActual<
     typeof import('../../../../../agent-sdk/src/lib/provider-session/provider-session-chat-adapter-error')
   >(
@@ -41,6 +46,8 @@ function harness(metadata: unknown = stored()) {
   const events = [{ id: 'e1' } as FlatStreamEventUnion];
   const request = { profile: 'antigravity' } as ProviderSessionPoolRequest;
   const deps = {
+    logger: { warn: jest.fn(), error: jest.fn() },
+    usageSink: { readSessionUsage: jest.fn().mockResolvedValue(null) },
     metadata: { get: jest.fn(async () => metadata) },
     readPi: jest.fn(async () => events),
     pool: { acquireForHistory: jest.fn(async () => ({ events })) },
@@ -53,6 +60,100 @@ function harness(metadata: unknown = stored()) {
 }
 
 describe('provider-session history port', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+  it.each(['antigravity-cli', 'gemini-api'])(
+    'restores saved totals after acquiring %s history',
+    async (providerId) => {
+      const row = stored();
+      row.providerSessionExecution.providerId = providerId;
+      const h = harness(row);
+      const read = h.deps.usageSink.readSessionUsage;
+      read.mockResolvedValue({
+        events: 1,
+        maxRevision: 1,
+        durationMs: 500,
+        models: [
+          {
+            modelId: 'gemini-pro',
+            inputTokens: 10,
+            outputTokens: 4,
+            cacheReadTokens: 2,
+            cacheCreationTokens: 0,
+            knownCostMicroUsd: 1000,
+            events: 1,
+            unpricedEvents: 0,
+            costAuthorities: ['model-priced'],
+          },
+        ],
+      });
+      await expect(h.port.read(id)).resolves.toMatchObject({
+        events: h.events,
+        stats: {
+          sessionId: id,
+          messageCount: 1,
+          tokenCount: 16,
+          durationMs: 500,
+        },
+      });
+      expect(read).toHaveBeenCalledWith(id, 'provider-session');
+      expect(read.mock.invocationCallOrder[0]).toBeGreaterThan(
+        h.deps.pool.acquireForHistory.mock.invocationCallOrder[0],
+      );
+    },
+  );
+  it.each(['absent', 'failed'])(
+    'returns history when usage is %s',
+    async (state) => {
+      const h = harness();
+      if (state === 'failed')
+        h.deps.usageSink.readSessionUsage.mockRejectedValue(
+          new Error('offline'),
+        );
+      await expect(h.port.read(id)).resolves.toEqual({
+        events: h.events,
+        stats: null,
+      });
+      expect(h.deps.usageSink.readSessionUsage).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('waits at most two seconds for saved usage', async () => {
+    jest.useFakeTimers();
+    const h = harness();
+    h.deps.usageSink.readSessionUsage.mockReturnValue(
+      new Promise(() => undefined),
+    );
+    const done = jest.fn();
+    void h.port.read(id).then(done);
+    await jest.advanceTimersByTimeAsync(1999);
+    expect(done).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledWith({ events: h.events, stats: null });
+  });
+  it('propagates cancellation while waiting for saved usage', async () => {
+    jest.useFakeTimers();
+    const h = harness();
+    h.deps.usageSink.readSessionUsage.mockReturnValue(
+      new Promise(() => undefined),
+    );
+    const controller = new AbortController();
+    const result = h.port.read(id, controller.signal);
+    await jest.advanceTimersByTimeAsync(0);
+    controller.abort(new Error('stop'));
+    await expect(result).rejects.toThrow('stop');
+  });
+  it('skips saved usage for Copilot', async () => {
+    const row = stored();
+    row.providerSessionExecution.providerSession.profile = 'copilot';
+    row.providerSessionExecution.providerId = 'copilot-cli';
+    const h = harness(row);
+    await expect(h.port.read(id)).resolves.toEqual({
+      events: h.events,
+      stats: null,
+    });
+    expect(h.deps.usageSink.readSessionUsage).not.toHaveBeenCalled();
+  });
   it('routes Pi to local history before opening any provider', async () => {
     const row = stored();
     row.workspaceId = '/work/repo';
@@ -76,6 +177,7 @@ describe('provider-session history port', () => {
     row.providerSessionExecution.sessionId = SessionId.create();
     await expect(h.port.read(id)).rejects.toThrow();
     expect(h.deps.readPi).toHaveBeenCalledTimes(2);
+    expect(h.deps.usageSink.readSessionUsage).not.toHaveBeenCalled();
     expect(h.deps.openRequests.request).not.toHaveBeenCalled();
     expect(h.deps.pool.acquireForHistory).not.toHaveBeenCalled();
   });

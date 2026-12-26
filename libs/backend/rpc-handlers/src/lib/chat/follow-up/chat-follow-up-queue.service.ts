@@ -24,6 +24,10 @@
  */
 
 import { inject, injectable } from 'tsyringe';
+import {
+  PLATFORM_TOKENS,
+  type LiveChatSessionResolver,
+} from '@ptah-extension/platform-core';
 import { Logger, RpcUserError, TOKENS } from '@ptah-extension/vscode-core';
 import {
   SDK_TOKENS,
@@ -83,6 +87,7 @@ export class ChatFollowUpQueueService {
    * when it binds another session or the bound is reached.
    */
   private readonly tabSessions = new Map<string, string>();
+  private readonly providerReplays = new Map<string, { sessionId: string }>();
   private readonly unsubscribe: (() => void) | null;
   private readonly unsubscribeResolved: (() => void) | null;
 
@@ -107,18 +112,26 @@ export class ChatFollowUpQueueService {
       UserLaneSubmissionRecorder,
       'settleFollowUp'
     >,
+    @inject(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, { isOptional: true })
+    private readonly liveChatSessions?: LiveChatSessionResolver,
   ) {
     this.unsubscribeResolved =
-      sessionIdResolved?.register(({ tabId, realSessionId, previousSessionId }) => {
-        // A compaction or resume gave the same conversation a new id: every
-        // tab that showed the previous id now shows the new one.
-        if (previousSessionId !== undefined && previousSessionId !== realSessionId) {
-          for (const [boundTab, boundSession] of this.tabSessions) {
-            if (boundSession === previousSessionId) this.tabSessions.set(boundTab, realSessionId);
+      sessionIdResolved?.register(
+        ({ tabId, realSessionId, previousSessionId }) => {
+          // A compaction or resume gave the same conversation a new id: every
+          // tab that showed the previous id now shows the new one.
+          if (
+            previousSessionId !== undefined &&
+            previousSessionId !== realSessionId
+          ) {
+            for (const [boundTab, boundSession] of this.tabSessions) {
+              if (boundSession === previousSessionId)
+                this.tabSessions.set(boundTab, realSessionId);
+            }
           }
-        }
-        if (tabId) this.noteTabSession(realSessionId, tabId);
-      }) ?? null;
+          if (tabId) this.noteTabSession(realSessionId, tabId);
+        },
+      ) ?? null;
     this.unsubscribe =
       this.sdkAdapter.onQueuedFollowUpState?.((change) =>
         this.onStateChange(change),
@@ -130,6 +143,7 @@ export class ChatFollowUpQueueService {
     this.unsubscribe?.();
     this.unsubscribeResolved?.();
     this.tabSessions.clear();
+    this.providerReplays.clear();
     this.bindings.clear();
     this.states.clear();
     this.receiptOwners.clear();
@@ -273,14 +287,53 @@ export class ChatFollowUpQueueService {
     return this.abandoned.get(sessionId)?.has(id) === true;
   }
 
-  /**
-   * Throw when `sessionId` is open in a different tab: a live Claude
-   * registration under another tab, or items held for another tab. A session
-   * with neither is unowned and accepted.
-   */
+  providerStreamTab(sessionId: string): string | undefined {
+    const live = this.liveChatSessions?.resolve(sessionId);
+    if (
+      live?.kind === 'resolved' &&
+      live.session.runtime === 'provider-session' &&
+      live.session.sessionId === sessionId
+    )
+      return live.session.tabId;
+    return undefined;
+  }
+
+  hasOtherBoundTab(sessionId: string, tabId: string): boolean {
+    for (const [tab, session] of this.tabSessions) {
+      if (tab !== tabId && session === sessionId) return true;
+    }
+    return false;
+  }
+
+  // Route chunks to the renderer's fence while history is in flight. Only
+  // successful reads promote this temporary view to a follow-up binding.
+  beginProviderReplay(
+    sessionId: string,
+    tabId: string,
+  ): (() => void) | undefined {
+    if (!this.providerStreamTab(sessionId)) return undefined;
+    const replay = { sessionId };
+    this.providerReplays.set(tabId, replay);
+    return () => {
+      if (this.providerReplays.get(tabId) === replay)
+        this.providerReplays.delete(tabId);
+    };
+  }
+
+  isProviderView(sessionId: string, tabId: string): boolean {
+    return (
+      this.providerReplays.get(tabId)?.sessionId === sessionId ||
+      (this.isTabBoundToSession(sessionId, tabId) &&
+        this.providerStreamTab(sessionId) !== undefined)
+    );
+  }
+
   assertTabOwnsSession(sessionId: string, tabId: string): void {
-    const owner = this.ownerTab(sessionId);
-    if (owner === undefined || owner === tabId) {
+    // Provider sessions have no Claude registration. Require a binding from
+    // start or successful resume even before anyone has queued the first item.
+    const providerTab = this.providerStreamTab(sessionId);
+    const owner = providerTab ?? this.ownerTab(sessionId);
+    if (providerTab === undefined && (owner === undefined || owner === tabId)) {
       if (owner !== undefined) this.noteTabSession(sessionId, tabId);
       return;
     }
@@ -288,16 +341,22 @@ export class ChatFollowUpQueueService {
     // session (for example the stream owner restarted a dead record): its
     // queued follow-ups belong to the session, so accept them. The stream
     // stays where it is.
-    if (this.liveIdentity(sessionId) && this.tabSessions.get(tabId) === sessionId) {
+    if (
+      (providerTab !== undefined || this.liveIdentity(sessionId)) &&
+      this.isTabBoundToSession(sessionId, tabId)
+    ) {
       // Refresh the binding so a tab in use is never the oldest one.
       this.noteTabSession(sessionId, tabId);
       return;
     }
-    this.logger.warn('[RPC] follow-up refused: tab is not bound to the session', {
-      sessionId,
-      tabId,
-      ownerTabId: owner,
-    });
+    this.logger.warn(
+      '[RPC] follow-up refused: tab is not bound to the session',
+      {
+        sessionId,
+        tabId,
+        ownerTabId: owner,
+      },
+    );
     throw new RpcUserError(NOT_THIS_TAB_MESSAGE, 'SESSION_NOT_FOUND');
   }
 
@@ -326,7 +385,10 @@ export class ChatFollowUpQueueService {
    * newer session before this notification lands keeps that newer binding.
    */
   clearTabBinding(tabId: string, sessionId: string): void {
-    if (this.tabSessions.get(tabId) === sessionId) this.tabSessions.delete(tabId);
+    if (this.providerReplays.get(tabId)?.sessionId === sessionId)
+      this.providerReplays.delete(tabId);
+    if (this.tabSessions.get(tabId) === sessionId)
+      this.tabSessions.delete(tabId);
   }
 
   /** Capture the actual registration object so replacement under the same id is visible. */

@@ -912,6 +912,15 @@ export function bindElectronProviderSessionChat(
   const historyPort: ProviderSessionHistoryPort =
     createProviderSessionHistoryPort({
       readPi: piRuntime?.readHistory,
+      logger,
+      usageSink: container.isRegistered(
+        PLATFORM_TOKENS.SESSION_USAGE_SINK,
+        true,
+      )
+        ? container.resolve<SessionUsageSink | null>(
+            PLATFORM_TOKENS.SESSION_USAGE_SINK,
+          )
+        : null,
       metadata: metadataStore,
       pool,
       openRequests,

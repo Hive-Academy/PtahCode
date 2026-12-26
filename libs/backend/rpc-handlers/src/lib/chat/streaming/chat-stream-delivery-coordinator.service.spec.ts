@@ -68,6 +68,106 @@ function makeBlockedCoordinator() {
 }
 
 describe('ChatStreamDeliveryCoordinator', () => {
+  const providerDelta = (index: number): FlatStreamEventUnion => ({
+    ...event(index),
+    source: 'stream',
+  });
+  it('requests history in the visible provider tab if the hidden owner overflowed', async () => {
+    const sent: Sent[] = [];
+    const coordinator = new ChatStreamDeliveryCoordinator(
+      { warn: jest.fn() } as unknown as Logger,
+      {
+        sendMessage: jest.fn(),
+        broadcastMessage: async (type, payload) => {
+          sent.push({ type, payload });
+        },
+      },
+      {
+        providerStreamTab: () => TAB_ID,
+        isProviderView: (sessionId: string, tabId: string) =>
+          sessionId === SESSION_ID && tabId === 'reader',
+      },
+    );
+    coordinator.configureForTest({ maxTailEvents: 1 });
+    await coordinator.updateViewport({ protocolVersion: 2, visibleTabIds: [] });
+    coordinator.publish(TAB_ID, SESSION_ID, providerDelta(1));
+    coordinator.publish(TAB_ID, SESSION_ID, providerDelta(2));
+    await coordinator.updateViewport({
+      protocolVersion: 2,
+      visibleTabIds: ['reader'],
+    });
+    expect(sent).toContainEqual({
+      type: MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
+      payload: expect.objectContaining({
+        tabId: 'reader',
+        sessionId: SESSION_ID,
+        resyncRequired: true,
+      }),
+    });
+  });
+
+  it('routes a hidden provider stream through one visible sibling, including when it becomes visible later', async () => {
+    const sent: Sent[] = [];
+    const coordinator = new ChatStreamDeliveryCoordinator(
+      { warn: jest.fn() } as unknown as Logger,
+      {
+        sendMessage: jest.fn(),
+        broadcastMessage: async (type, payload) => {
+          sent.push({ type, payload });
+        },
+      },
+      {
+        providerStreamTab: () => TAB_ID,
+        isProviderView: (sessionId: string, tabId: string) =>
+          sessionId === SESSION_ID && tabId === 'reader',
+      },
+    );
+    await coordinator.updateViewport({
+      protocolVersion: 2,
+      visibleTabIds: ['unrelated'],
+    });
+    coordinator.publish(TAB_ID, SESSION_ID, providerDelta(1));
+    coordinator.publish(TAB_ID, SESSION_ID, providerDelta(2));
+    await coordinator.updateViewport({
+      protocolVersion: 2,
+      visibleTabIds: ['reader'],
+    });
+    coordinator.publish(TAB_ID, SESSION_ID, providerDelta(3));
+    await coordinator.flushBeforeTerminal(TAB_ID);
+    expect(
+      sent.flatMap(({ type, payload }) =>
+        type === MESSAGE_TYPES.BATCH
+          ? (payload as { events: Sent[] }).events
+          : [{ type, payload }],
+      ),
+    ).toEqual([
+      {
+        type: MESSAGE_TYPES.CHAT_CHUNK,
+        payload: {
+          tabId: 'reader',
+          sessionId: SESSION_ID,
+          event: providerDelta(1),
+        },
+      },
+      {
+        type: MESSAGE_TYPES.CHAT_CHUNK,
+        payload: {
+          tabId: 'reader',
+          sessionId: SESSION_ID,
+          event: providerDelta(2),
+        },
+      },
+      {
+        type: MESSAGE_TYPES.CHAT_CHUNK,
+        payload: {
+          tabId: 'reader',
+          sessionId: SESSION_ID,
+          event: providerDelta(3),
+        },
+      },
+    ]);
+  });
+
   it.each([false, true])('confirms a real turn including visible-to-hidden delivery (%s)', async (visibleStart) => {
     const { coordinator, sent } = makeCoordinator();
     await coordinator.updateViewport({ protocolVersion: 2, visibleTabIds: visibleStart ? [TAB_ID] : [] });

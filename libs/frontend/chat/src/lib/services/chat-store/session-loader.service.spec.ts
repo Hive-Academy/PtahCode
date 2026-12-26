@@ -5180,6 +5180,64 @@ describe('SessionLoaderService targeted replay with the real streaming state pip
     TestBed.resetTestingModule();
   });
 
+  it('appends a running provider turn to the replayed prefix exactly once on a cold switch', async () => {
+    reconcileTabMock.mockClear();
+    const sessionId = SessionId.create();
+    const prompt = `provider-session-user:${sessionId}:t`;
+    const first = event(sessionId, 't:1:1:text', 'text_delta', 't:assistant', {
+      blockIndex: 0,
+      delta: 'same',
+    });
+    const history = [
+      event(sessionId, prompt, 'message_start', 'user', {
+        source: 'history',
+        role: 'user',
+      }),
+      event(sessionId, prompt + ':text', 'text_delta', 'user', {
+        source: 'history',
+        blockIndex: 0,
+        delta: 'question',
+      }),
+      event(sessionId, prompt + ':complete', 'message_complete', 'user', {
+        source: 'history',
+      }),
+      event(sessionId, 't:1:1:start', 'message_start', 't:assistant', {
+        role: 'assistant',
+      }),
+      first,
+    ];
+    const rpcCall = jest.fn(async (method: string) =>
+      method === 'chat:resume'
+        ? {
+            success: true,
+            data: { providerId: 'antigravity-cli', events: history },
+          }
+        : { success: true, data: {} },
+    );
+    const { loader, tabManager, streamingHandler } =
+      configureRealPipeline(rpcCall);
+    tabManager.switchWorkspace('D:/repo');
+    await loader.switchSession(sessionId);
+    const tabId = tabManager.findTabBySessionId(sessionId)?.id;
+    if (!tabId) throw new Error('Missing resumed tab');
+    const replayer = TestBed.inject(SessionHistoryReplayer);
+    for (const chunk of [first, { ...first, id: 't:1:2:text' }]) {
+      const deliver = (excluded?: ReadonlySet<string>) => {
+        if (!excluded?.has(tabId))
+          streamingHandler.processStreamEvent(chunk, tabId, sessionId);
+      };
+      if (!replayer.deferLiveEvent(chunk, 'owner', sessionId, deliver))
+        deliver();
+    }
+    const tab = tabManager.findTabBySessionId(sessionId);
+    if (!tab?.streamingState) throw new Error('Missing streaming state');
+    expect(JSON.stringify(tab.messages)).toContain('question');
+    expect([...tab.streamingState.textAccumulators.values()]).toEqual([
+      'samesame',
+    ]);
+    expect(reconcileTabMock).toHaveBeenCalledWith(tabId, sessionId);
+  });
+
   it('R-A1 keeps a live message started during compaction session:load through the reset', async () => {
     const sessionId = SessionId.create();
     let finishLoad: ((value: unknown) => void) | undefined;
