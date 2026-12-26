@@ -390,6 +390,17 @@ describe('chat-rpc.schema', () => {
   });
 
   describe('ChatAbortParamsSchema', () => {
+    it.each([{ tabId: 'bad' }, { stillDisplayed: 'false' }])(
+      'rejects malformed viewer metadata %o',
+      (fields) => {
+        expect(() =>
+          ChatAbortParamsSchema.parse({
+            sessionId: VALID_SESSION_UUID,
+            ...fields,
+          }),
+        ).toThrow(ZodError);
+      },
+    );
     it('accepts a known source and rejects an unknown source', () => {
       const valid = {
         sessionId: '00000000-0000-4000-8000-000000000001',

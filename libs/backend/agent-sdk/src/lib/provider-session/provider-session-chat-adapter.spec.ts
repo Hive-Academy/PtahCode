@@ -20,6 +20,7 @@ import {
   updatePricingMap,
   type AppliedSettings,
   type FlatStreamEventUnion,
+  type LiveStatsCallback,
   type ProviderSessionSeed,
   type QueuedFollowUpStateChange,
   type ResultStatsPayload,
@@ -2413,6 +2414,267 @@ describe('ProviderSessionChatAdapter durable usage', () => {
       ),
     };
   }
+
+  // agy 1.6.4 turn, compact and postcompact captures, stripped of session data.
+  const windowSize = 1048576;
+  const progress = {
+    inputTokens: 22293,
+    outputTokens: 579,
+    cacheReadTokens: 17664,
+    cacheWriteTokens: 0,
+  };
+  const final = {
+    inputTokens: 24537,
+    outputTokens: 726,
+    cacheReadTokens: 35859,
+    cacheWriteTokens: 0,
+  };
+  function context(
+    live: FakeProviderSession,
+    contextTokens: number,
+    model = 'gemini-pro',
+  ) {
+    live.emit({
+      type: 'sessionUsage',
+      usage: { model, contextTokens, contextWindow: windowSize },
+    });
+  }
+  function report(live: FakeProviderSession, usage: typeof final) {
+    if (!live.currentTurn) throw new Error('Expected a turn in flight');
+    live.emit({
+      type: 'usageProgress',
+      turnId: live.currentTurn,
+      provider: 'Antigravity',
+      cumulative: true,
+      usage,
+    });
+  }
+
+  it('replaces agy progress and carries session context through the single billed response', async () => {
+    const sink = fakeSink();
+    const h = setup({ usageSink: sink });
+    const updates = jest.fn<void, Parameters<LiveStatsCallback>>();
+    h.adapter.setLiveStatsCallback(updates);
+    const events = collect(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' }),
+    );
+    const live = h.lives[0];
+    await promptedTurn(live);
+    context(live, 20315);
+    report(live, progress);
+    context(live, 20586);
+    report(live, final);
+    await flush();
+    expect(h.stats).not.toHaveBeenCalled();
+    expect(sink.recordUsage).not.toHaveBeenCalled();
+    const latest = updates.mock.calls.at(-1)?.[0];
+    expect(latest).toMatchObject({
+      context: { model: 'gemini-pro', contextTokens: 20586 },
+      sessionStats: {
+        provisional: true,
+        tokenCount: 61122,
+        contextSnapshot: { contextWindow: windowSize, contextTokens: 20586 },
+      },
+    });
+    live.emit({
+      type: 'usage',
+      turnId: 'turn-1',
+      provider: 'Antigravity',
+      usage: final,
+    });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+      usage: final,
+    });
+    await events;
+    expect(sink.recordUsage).toHaveBeenCalledTimes(1);
+    expect(h.stats).toHaveBeenCalledTimes(1);
+    const result = h.stats.mock.calls[0][0];
+    expect(result).toMatchObject({
+      tokens: { input: 24537, output: 726, cacheRead: 35859 },
+      modelUsage: [
+        {
+          contextWindow: windowSize,
+          contextCapacity: { source: 'sdk-native', tokens: windowSize },
+          lastTurnContextTokens: 20586,
+        },
+      ],
+      sessionStats: { tokenCount: 61122, messageCount: 1 },
+    });
+    expect(result.sessionStats?.revision).toBeGreaterThan(
+      latest?.sessionStats.revision ?? 0,
+    );
+  });
+
+  it.each(['completed', 'interrupted'] as const)(
+    'preserves observed zero and omits unknown cache counts on a %s turn',
+    async (status) => {
+      const h = setup();
+      const events = collect(
+        await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' }),
+      );
+      const live = h.lives[0];
+      await promptedTurn(live);
+      live.emit({ type: 'textDelta', itemId: 'a', delta: 'partial' });
+      const usage = { inputTokens: 12, outputTokens: 3, cacheWriteTokens: 0 };
+      live.emit({
+        type: 'usageProgress',
+        provider: 'Antigravity',
+        turnId: 'turn-1',
+        cumulative: true,
+        usage,
+      });
+      live.emit({
+        type: 'terminal',
+        status,
+        disposition: 'reusable',
+        ...(status === 'completed' && { usage }),
+      });
+      const complete = (await events).find(
+        (row) => row.eventType === 'message_complete',
+      );
+      const expected = { input: 12, output: 3, cacheCreation: 0 };
+      expect(complete?.tokenUsage).toStrictEqual(expected);
+      expect(h.stats.mock.calls[0][0].tokens).toStrictEqual(expected);
+    },
+  );
+
+  it('publishes one preview per agy frame and rolls a late frame back to committed totals', async () => {
+    const sink = fakeSink();
+    const h = setup({ usageSink: sink });
+    const updates = jest.fn<void, Parameters<LiveStatsCallback>>();
+    h.adapter.setLiveStatsCallback(updates);
+    const first = await h.adapter.startChatSession({
+      tabId: 'tab',
+      prompt: 'hi',
+    });
+    const live = h.lives[0];
+    await usageTurn(first, live, 1);
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    const next = collect(await h.adapter.resumeSession(id, { prompt: 'next' }));
+    await promptedTurn(live, 2);
+    live.emit({
+      type: 'usageProgress',
+      provider: 'Antigravity',
+      turnId: 'turn-2',
+      cumulative: true,
+      usage: {
+        ...final,
+        model: 'gemini-pro',
+        contextTokens: 20586,
+        contextWindow: windowSize,
+      },
+    });
+    context(live, 20586);
+    live.emit({ type: 'usage', turnId: 'turn-2', provider: 'Antigravity' });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await next;
+    expect(
+      updates.mock.calls.map(([payload]) => payload.sessionStats.tokenCount),
+    ).toEqual([160 + 61122, 160]);
+    expect(updates.mock.calls[1][0].sessionStats.provisional).toBeUndefined();
+    expect(h.stats).toHaveBeenCalledTimes(1);
+    expect(sink.recordUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['failed', 'interrupted'] as const)(
+    'shows unconfirmed agy usage on %s without billing it to this or another turn',
+    async (status) => {
+      const sink = fakeSink();
+      const h = setup({ usageSink: sink });
+      const events = collect(
+        await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' }),
+      );
+      const live = h.lives[0];
+      await promptedTurn(live);
+      live.emit({ type: 'textDelta', itemId: 'a', delta: 'partial' });
+      context(live, 20315);
+      report(live, progress);
+      live.emit({ type: 'terminal', status, disposition: 'reusable' });
+      expect(await events).toContainEqual(
+        expect.objectContaining({
+          eventType: 'message_complete',
+          tokenUsage: expect.objectContaining({
+            input: 22293,
+            output: 579,
+            cacheRead: 17664,
+          }),
+        }),
+      );
+      expect(h.stats.mock.calls[0][0]).toMatchObject({
+        turnCost: null,
+        tokens: { input: 22293, output: 579 },
+        modelUsage: [{ lastTurnContextTokens: 20315 }],
+      });
+      expect(sink.recordUsage).not.toHaveBeenCalled();
+      const id = h.resolved.mock.calls[0][1] as SessionId;
+      await usageTurn(
+        await h.adapter.resumeSession(id, { prompt: 'next' }),
+        live,
+        2,
+      );
+      expect(h.stats.mock.calls[1][0].sessionStats?.tokens.input).toBe(120);
+      expect(sink.recordUsage).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['/compact', 12955, 'gemini-pro', 'manual'],
+    ['hello', 12955, 'gemini-pro', 'auto'],
+    ['/compactly', 23000, 'gemini-pro', null],
+    ['hello', 15500, 'gemini-pro', null],
+    ['hello', 12955, 'gemini-flash', null],
+    ['hello', 0, 'gemini-pro', null],
+  ] as const)(
+    'marks %s then %s on %s exactly once when appropriate',
+    async (prompt, used, model, trigger) => {
+      const h = setup();
+      const events = collect(
+        await h.adapter.startChatSession({ tabId: 'tab', prompt }),
+      );
+      const live = h.lives[0];
+      await promptedTurn(live);
+      context(live, 23504);
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+        usage: turnUsage,
+      });
+      const first = await events;
+      const id = h.resolved.mock.calls[0][1] as SessionId;
+      const next = collect(
+        await h.adapter.resumeSession(id, { prompt: 'next' }),
+      );
+      await promptedTurn(live, 2);
+      if (trigger === 'manual') context(live, 23504);
+      context(live, used, model);
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+        usage: { ...turnUsage, model },
+      });
+      const second = await next;
+      const markers = (rows: FlatStreamEventUnion[]) =>
+        rows.filter((row) => row.eventType.startsWith('compaction_'));
+      expect(markers(first)).toHaveLength(trigger === 'manual' ? 2 : 0);
+      expect(markers([...first, ...second])).toMatchObject(
+        trigger
+          ? [
+              { eventType: 'compaction_start', trigger },
+              { eventType: 'compaction_complete', trigger },
+            ]
+          : [],
+      );
+    },
+  );
 
   /** Run one turn of an open session to its terminal with usage. */
   async function usageTurn(

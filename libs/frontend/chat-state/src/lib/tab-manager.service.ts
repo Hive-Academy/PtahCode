@@ -692,6 +692,30 @@ export class TabManagerService {
     return direct ? [direct] : [];
   }
 
+  /** A close can run before or after removal, and before routing binds a reader. */
+  sessionViewOnClose(
+    tabId: string,
+    sessionId: SessionId,
+  ): { tabId: string; sessionId: SessionId; stillDisplayed: boolean } {
+    // An active-workspace lookup can return the first-turn placeholder for
+    // a background tab whose real session has already been assigned.
+    if (sessionId === tabId) {
+      sessionId =
+        this.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ?? sessionId;
+    }
+    const record = this.conversationRegistry.findContainingSession(sessionId);
+    const stillDisplayed =
+      this.findTabsBySessionId(sessionId).some((tab) => tab.id !== tabId) ||
+      this.tabs().some(
+        (tab) => tab.id !== tabId && tab.claudeSessionId === sessionId,
+      ) ||
+      this.findBackgroundTabsBySessionId(sessionId).some(
+        (tab) => tab.id !== tabId,
+      ) ||
+      (record !== null && this.tabSessionBinding.surfacesFor(record.id).length > 0);
+    return { tabId, sessionId, stillDisplayed };
+  }
+
   /**
    * Find a tab by session ID with workspace context.
    * Returns both the tab and the workspace it belongs to.
@@ -2917,7 +2941,7 @@ export class TabManagerService {
    * `context` is a `session:stats-live` estimate's context-window reading
    * (TASK_2026_626). It is applied in the same update, so a rejected snapshot
    * carries no fill with it, and only when the snapshot is provisional and
-   * the tab already shows a reading for the same model (see
+   * a same-model reading is available from the tab or Antigravity (see
    * {@link liveContextStats}). An authoritative snapshot never writes the
    * fill. A Pi model switch discards the previous model's reading.
    *
@@ -2942,7 +2966,17 @@ export class TabManagerService {
       piModel && tab?.liveModelStats?.model !== piModel
         ? modelWithoutContext(piModel)
         : snapshot.provisional === true && context
-          ? liveContextStats(tab?.liveModelStats, context)
+          ? liveContextStats(
+              tab?.liveModelStats,
+              context,
+              tab?.claudeSessionId === snapshot.sessionId &&
+                (tab.providerId === 'antigravity-cli' ||
+                  tab.providerId === 'gemini-api') &&
+                snapshot.contextSnapshot?.contextCapacity?.providerId ===
+                  tab.providerId
+                ? snapshot.contextSnapshot
+                : undefined,
+            )
           : null;
     this.updateTabInternal(tabId, {
       sessionStats: snapshot,

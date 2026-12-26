@@ -74,6 +74,7 @@ const ID_1 = '33333333-4444-4555-8666-777777777777';
 const ID_2 = '44444444-5555-4666-8777-888888888888';
 
 interface HarnessOptions {
+  provider?: boolean | 'pi';
   pins?: ReturnType<typeof createPinFixture>;
   /** A turn runs: a queued send is held instead of admitted. */
   busy?: boolean;
@@ -173,13 +174,30 @@ function makeHarness(opts: HarnessOptions = {}) {
     listQueuedFollowUps: () => held,
     withdrawQueuedFollowUp,
   };
+  const liveSessions = opts.provider
+    ? {
+        resolve: () =>
+          ({
+            kind: 'resolved',
+            session: {
+              runtime: 'provider-session',
+              sessionId: SESSION_ID,
+              tabId: TAB_ID,
+            },
+          }) as const,
+      }
+    : undefined;
   const followUpQueue = new ChatFollowUpQueueService(
     logger as never,
     { sendMessage: jest.fn(), broadcastMessage },
     adapter as never,
     {
-      find: (id: string) => id === SESSION_ID ? registration : undefined,
+      find: (id: string) => (id === SESSION_ID ? registration : undefined),
     } as never,
+    null,
+    null,
+    undefined,
+    liveSessions,
   );
   const driverLock = createFakeDriverLockCoordinator();
 
@@ -198,16 +216,37 @@ function makeHarness(opts: HarnessOptions = {}) {
     adapter as never,
     { captureException: jest.fn() } as never,
     { getPort: jest.fn().mockReturnValue(0) } as never,
-    { resolveSessionFolder: jest.fn().mockResolvedValue(WORKSPACE) } as never,
+    {
+      resolveSessionFolder: jest.fn().mockResolvedValue(WORKSPACE),
+      readForResume: jest.fn().mockResolvedValue({
+        resolvedWorkspacePath: WORKSPACE,
+        events: [{ id: 'partial' }],
+        stats: null,
+      }),
+    } as never,
     {
       hydrateResumeState: jest.fn().mockReturnValue(0),
+      registerFromHistoryEvents: jest.fn().mockReturnValue(0),
       isResumeStateHydrated: jest.fn().mockReturnValue(true),
       getResumableBySession: jest.fn().mockReturnValue([]),
       getInterruptedBySession: jest.fn().mockReturnValue([]),
     } as never,
-    { intercept: jest.fn().mockReturnValue({ action: 'passthrough' }) } as never,
     {
-      get: jest.fn().mockResolvedValue(null),
+      intercept: jest.fn().mockReturnValue({ action: 'passthrough' }),
+    } as never,
+    {
+      get: jest.fn().mockResolvedValue(
+        opts.provider
+          ? {
+              providerId: 'antigravity-cli',
+              providerSessionExecution: {
+                runtime: 'provider-session',
+                providerSession: { profile: opts.provider === 'pi' ? 'pi' : 'antigravity' },
+              },
+            }
+          : null,
+      ),
+      getCliSessionsForRestore: jest.fn().mockResolvedValue([]),
       saveResumeState: jest.fn().mockResolvedValue(undefined),
     } as never,
     createMockWorkspaceProvider({ folders: [WORKSPACE] }) as never,
@@ -226,7 +265,9 @@ function makeHarness(opts: HarnessOptions = {}) {
     {
       streamEventsToWebview: jest.fn(),
       // A live broadcast loop: the session is mid-turn or idle-but-attached.
-      isStreaming: jest.fn().mockReturnValue(opts.streamAttached !== false),
+      isStreaming: jest.fn((id: string) =>
+        opts.provider ? id === TAB_ID : opts.streamAttached !== false,
+      ),
     } as never,
     {
       injectInterruptedAgentsContext: jest
@@ -265,7 +306,7 @@ function makeHarness(opts: HarnessOptions = {}) {
     undefined,
     opts.lifecycle as never,
     undefined, // turn state registry
-    undefined, // live chat sessions
+    liveSessions,
     opts.pins?.recorder,
   );
   const bind = jest.spyOn(followUpQueue, 'bind');
@@ -694,6 +735,164 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
   });
 
   describe('chat:tab-closed (#1577)', () => {
+    it('keeps the Pi streaming close path', async () => {
+      const h = makeHarness({ busy: true, provider: 'pi' });
+      await h.service.abortSession({
+        sessionId: SESSION_ID,
+        source: 'tab-close',
+        tabId: TAB_ID,
+        stillDisplayed: true,
+      });
+      expect(h.interruptSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('forgets pending reader resync on a tab reset or rebind', () => {
+      const h = makeHarness({ busy: true, provider: true });
+      for (const tabId of [TAB_ID, OTHER_TAB, 'reset', 'rebound']) {
+        h.followUpQueue.noteTabSession(SESSION_ID, tabId);
+      }
+      h.followUpQueue.markProviderOverflow(SESSION_ID, TAB_ID);
+      h.followUpQueue.clearTabBinding('reset', SESSION_ID);
+      h.followUpQueue.noteTabSession('other', 'rebound');
+      expect(h.followUpQueue.takeProviderResync('reset')).toBeUndefined();
+      expect(h.followUpQueue.takeProviderResync('rebound')).toBeUndefined();
+      expect(h.followUpQueue.takeProviderResync(TAB_ID)).toBeUndefined();
+      expect(h.followUpQueue.takeProviderResync(OTHER_TAB)).toBe(SESSION_ID);
+      expect(h.followUpQueue.takeProviderResync(OTHER_TAB)).toBeUndefined();
+    });
+
+  it('binds the admitted provider tab even after a failed history read', () => {
+    const h = makeHarness({ busy: true, provider: true });
+    h.followUpQueue.noteTabSession('old', TAB_ID);
+    h.followUpQueue.assertTabOwnsSession(SESSION_ID, TAB_ID);
+    expect(h.followUpQueue.isTabBoundToSession(SESSION_ID, TAB_ID)).toBe(true);
+    expect(() =>
+      h.followUpQueue.assertTabOwnsSession(SESSION_ID, OTHER_TAB),
+    ).toThrow();
+  });
+
+  it.each(['tab-close', 'tab-reset'] as const)(
+    'releases the actual tab before admission on %s',
+    async (source) => {
+      const h = makeHarness({ busy: true, provider: true });
+      h.followUpQueue.noteTabSession(SESSION_ID, TAB_ID);
+      h.followUpQueue.noteTabSession(SESSION_ID, OTHER_TAB);
+      await h.service.abortSession({
+        sessionId: SESSION_ID,
+        source,
+        tabId: OTHER_TAB,
+        stillDisplayed: true,
+      });
+      expect(h.interruptSession).not.toHaveBeenCalled();
+      expect(h.followUpQueue.isTabBoundToSession(SESSION_ID, TAB_ID)).toBe(
+        true,
+      );
+      expect(h.followUpQueue.isTabBoundToSession(SESSION_ID, OTHER_TAB)).toBe(
+        false,
+      );
+    },
+  );
+
+  it.each([true, false])(
+    'stops despite a stale binding (legacy caller %s)',
+    async (legacy) => {
+      const h = makeHarness({ busy: true, provider: true });
+      h.followUpQueue.noteTabSession(SESSION_ID, TAB_ID);
+      h.followUpQueue.noteTabSession(SESSION_ID, OTHER_TAB);
+      await h.service.abortSession({
+        sessionId: SESSION_ID,
+        source: 'tab-close',
+        ...(legacy ? {} : { tabId: TAB_ID, stillDisplayed: false }),
+      });
+      expect(h.interruptSession).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('ends the session on a carry-over abort without a tab id, and keeps other sessions bound', async () => {
+    const h = makeHarness({ busy: true, provider: true });
+    const otherSession = '7f0c2f0e-5a53-4a0b-9a51-0d5b8b6f3c11';
+    h.followUpQueue.noteTabSession(SESSION_ID, TAB_ID);
+    h.followUpQueue.noteTabSession(otherSession, OTHER_TAB);
+    await h.service.abortSession({
+      sessionId: SESSION_ID,
+      source: 'carry-over',
+    });
+    expect(h.interruptSession).toHaveBeenCalledTimes(1);
+    expect(h.followUpQueue.isTabBoundToSession(otherSession, OTHER_TAB)).toBe(
+      true,
+    );
+  });
+
+  it('queues only for tabs that opened a running provider session, even before the first item', async () => {
+    const h = makeHarness({ busy: true, provider: true });
+    h.followUpQueue.noteTabSession(SESSION_ID, TAB_ID);
+    const release = h.followUpQueue.beginProviderReplay(SESSION_ID, OTHER_TAB);
+    expect(h.followUpQueue.isProviderView(SESSION_ID, OTHER_TAB)).toBe(true);
+    expect(() =>
+      h.followUpQueue.assertTabOwnsSession(SESSION_ID, OTHER_TAB),
+    ).toThrow();
+    release?.();
+    expect(h.followUpQueue.isProviderView(SESSION_ID, OTHER_TAB)).toBe(false);
+    await h.service.continueSession(queued('first'));
+    await expect(
+      h.service.resumeSession({
+        sessionId: SESSION_ID,
+        tabId: OTHER_TAB,
+        workspacePath: WORKSPACE,
+        activate: true,
+      }),
+    ).resolves.toMatchObject({ success: true, events: [{ id: 'partial' }] });
+    await expect(
+      h.service.continueSession({
+        ...queued('second', ID_2),
+        tabId: OTHER_TAB,
+      }),
+    ).resolves.toMatchObject({ success: true, queueState: 'queued' });
+    expect(h.held.map((item) => item.content)).toEqual(['first', 'second']);
+    await h.service.noteTabClosed({ tabId: OTHER_TAB, sessionId: SESSION_ID });
+    expect(() =>
+      h.followUpQueue.assertTabOwnsSession(SESSION_ID, OTHER_TAB),
+    ).toThrow();
+    expect(h.interruptSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps the running provider and queue when the streaming tab closes, then stops on last close', async () => {
+    const h = makeHarness({ busy: true, provider: true });
+    h.followUpQueue.noteTabSession(SESSION_ID, TAB_ID);
+    await h.service.continueSession(queued('first'));
+    await expect(
+      h.service.resumeSession({
+        sessionId: SESSION_ID,
+        tabId: OTHER_TAB,
+        workspacePath: WORKSPACE,
+      }),
+    ).resolves.toMatchObject({ success: true });
+    await h.service.abortSession({
+      sessionId: SESSION_ID,
+      source: 'tab-close',
+      tabId: TAB_ID,
+      stillDisplayed: true,
+    });
+    expect(h.interruptSession).not.toHaveBeenCalled();
+    expect(h.withdrawAll).not.toHaveBeenCalled();
+    expect(h.followUpQueue.isTabBoundToSession(SESSION_ID, TAB_ID)).toBe(false);
+    expect(h.followUpQueue.isTabBoundToSession(SESSION_ID, OTHER_TAB)).toBe(
+      true,
+    );
+    await expect(
+      h.service.continueSession({
+        ...queued('second', ID_2),
+        tabId: OTHER_TAB,
+      }),
+    ).resolves.toMatchObject({ success: true, queueState: 'queued' });
+    await h.service.abortSession({
+      sessionId: SESSION_ID,
+      source: 'tab-close',
+      tabId: OTHER_TAB,
+      stillDisplayed: false,
+    });
+    expect(h.interruptSession).toHaveBeenCalledTimes(1);
+  });
     it('drops only the closed tab\'s binding and never interrupts the session', async () => {
       const h = makeHarness();
       h.followUpQueue.noteTabSession(SESSION_ID, OTHER_TAB);
@@ -713,6 +912,32 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
         h.service.noteTabClosed({ tabId: OTHER_TAB, sessionId: SESSION_ID }),
       ).resolves.toEqual({ success: true });
     });
+  });
+
+  it.each([
+    ['carry-over', 'internal-abort'],
+    ['tab-close', 'tab-close'],
+    ['tab-reset', 'internal-abort'],
+  ] as const)('never infers a tab for %s without a tab id', async (source, cause) => {
+    const h = makeHarness({ busy: true, provider: true });
+    h.followUpQueue.noteTabSession(SESSION_ID, TAB_ID);
+    h.followUpQueue.noteTabSession(SESSION_ID, 'stale');
+    const lookup = jest.spyOn(h.followUpQueue, 'providerStreamTab');
+    const clear = jest.spyOn(h.followUpQueue, 'clearTabBinding');
+
+    await expect(
+      h.service.abortSession({
+        sessionId: SESSION_ID,
+        source,
+        ...(source === 'carry-over' ? {} : { stillDisplayed: true }),
+      }),
+    ).resolves.toEqual({ success: true });
+
+    expect(lookup).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+    expect(h.withdrawAll).toHaveBeenCalledWith(SESSION_ID);
+    expect(h.interruptSession).toHaveBeenCalledTimes(1);
+    expect(h.interruptSession).toHaveBeenCalledWith(SESSION_ID, cause);
   });
 });
 

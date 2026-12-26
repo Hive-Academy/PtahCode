@@ -1,7 +1,9 @@
+import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { z } from 'zod';
 import {
   ANALYTICS_VALUATION_LIMIT, billableAnalyticsUsageSql, canonicalProviderSql, costAuthoritySchema, insideLiveCoverageSql,
-  nativeIdOwnsReplaySql, safeInteger, text, workspaceKeyInput, type UsageStore,
+  nativeIdOwnsReplaySql, nonOverlappingReplaySql, safeInteger, text, timeChunks, workspaceKeyInput, workspaceTurnsArgs,
+  workspaceTurnsCteSql, type UsageStore,
 } from './usage-analytics-sql';
 
 /**
@@ -154,8 +156,24 @@ export async function getGrokReplayCostEvidence(
   const from = safeInteger.parse(fromMs);
   const until = safeInteger.parse(untilMs);
   if (until <= from) throw new Error('Usage range must be increasing');
+  const scope = workspaceKeyInput.parse(workspaceKey);
   const db = await store.ready();
-  const rows: unknown[] = db.prepare(`SELECT t.rowid AS liveRowId, t.revision AS liveRevision,
+  const limit = ANALYTICS_VALUATION_LIMIT + 1;
+  // Workspace-indexed CTE over existing v16 indexes (idx_sessions_ledger_workspace_key,
+  // idx_session_usage_billable_session, idx_session_usage_workspace_time), sliced by 3-day chunks.
+  const chunkSql = `WITH ${workspaceTurnsCteSql(false)},
+    live_candidates AS MATERIALIZED (
+      SELECT t.rowid AS turn_rowid
+      FROM ws_turns w
+      JOIN session_usage_turns t ON t.rowid = w.turn_rowid
+      WHERE t.source = 'live'
+        AND t.known_cost_micro_usd IS NULL
+        AND t.cost_authority = 'unpriced'
+        AND ${canonicalProviderSql('t')} = 'grok'
+        AND (t.input_tokens IS NOT NULL OR t.output_tokens IS NOT NULL
+          OR t.cache_read_tokens IS NOT NULL OR t.cache_write_tokens IS NOT NULL)
+    )
+    SELECT t.rowid AS liveRowId, t.revision AS liveRevision,
       t.occurred_at_ms AS liveOccurredAtMs, t.input_tokens AS liveInputTokens,
       t.output_tokens AS liveOutputTokens, t.cache_read_tokens AS liveCacheReadTokens,
       t.cache_write_tokens AS liveCacheWriteTokens,
@@ -163,19 +181,23 @@ export async function getGrokReplayCostEvidence(
       r.output_tokens AS outputTokens, r.cache_read_tokens AS cacheReadTokens,
       r.cache_write_tokens AS cacheWriteTokens, r.known_cost_micro_usd AS knownCostMicroUsd,
       r.cost_authority AS costAuthority
-    FROM session_usage_turns t
-    LEFT JOIN sessions s ON s.session_id = t.session_id
+    FROM live_candidates c
+    JOIN session_usage_turns t ON t.rowid = c.turn_rowid
     JOIN session_usage_turns r ON r.source = 'replay' AND ${canonicalProviderSql('r')} = 'grok'
       AND ${nativeIdOwnsReplaySql('t', 'r')} AND ${insideLiveCoverageSql('t', 'r')}
-    WHERE t.source = 'live' AND ${canonicalProviderSql('t')} = 'grok' AND ${billableAnalyticsUsageSql('t')}
-      AND t.known_cost_micro_usd IS NULL AND t.cost_authority = 'unpriced'
-      AND (t.input_tokens IS NOT NULL OR t.output_tokens IS NOT NULL
-        OR t.cache_read_tokens IS NOT NULL OR t.cache_write_tokens IS NOT NULL)
-      AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
-      AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
     ORDER BY t.rowid, r.rowid
-    LIMIT ?`).all(workspaceKeyInput.parse(workspaceKey), from, until, ANALYTICS_VALUATION_LIMIT + 1);
-  const pairs = rows.map((row) => grokEvidenceRowSchema.parse(row));
+    LIMIT ?`;
+  const pairs: Array<z.infer<typeof grokEvidenceRowSchema>> = [];
+  const chunks = timeChunks(from, until);
+  for (let i = 0; i < chunks.length && pairs.length < limit; i++) {
+    const [chunkFrom, chunkUntil] = chunks[i];
+    const rows: unknown[] = db
+      .prepare(chunkSql)
+      .all(...workspaceTurnsArgs(scope, chunkFrom, chunkUntil), limit - pairs.length);
+    for (const row of rows) pairs.push(grokEvidenceRowSchema.parse(row));
+    if (i + 1 < chunks.length && pairs.length < limit) await yieldImmediate();
+  }
+  pairs.sort((a, b) => a.liveRowId - b.liveRowId || a.rowId - b.rowId);
   if (pairs.length > ANALYTICS_VALUATION_LIMIT) {
     const cut = pairs.at(-1)?.liveRowId;
     while (pairs.length > 0 && pairs.at(-1)?.liveRowId === cut) pairs.pop();
@@ -339,12 +361,52 @@ export function readHasWorkspaceCodexRun(
  * the same database state. Run it inside the caller's read transaction to tie
  * it to other reads.
  */
+export type MutableCodexOwnershipEvidence = Map<
+  string,
+  Map<string, { checkpoint: boolean; laneWindows: CodexLaneWindow[]; replayCounts: Map<number, number> }>
+>;
+
+/** Merge one slice's Codex ownership evidence into `target`. */
+export function mergeCodexOwnershipEvidence(
+  target: MutableCodexOwnershipEvidence,
+  slice: CodexOwnershipEvidence,
+): void {
+  for (const [account, byThread] of slice) {
+    let targetThreads = target.get(account);
+    if (!targetThreads) {
+      targetThreads = new Map();
+      target.set(account, targetThreads);
+    }
+    for (const [thread, evidence] of byThread) {
+      let existing = targetThreads.get(thread);
+      if (!existing) {
+        existing = { checkpoint: false, laneWindows: [], replayCounts: new Map() };
+        targetThreads.set(thread, existing);
+      }
+      if (evidence.checkpoint) existing.checkpoint = true;
+      for (const win of evidence.laneWindows) existing.laneWindows.push(win);
+      for (const [time, count] of evidence.replayCounts) {
+        existing.replayCounts.set(time, (existing.replayCounts.get(time) ?? 0) + count);
+      }
+    }
+  }
+}
+
+const codexEvidenceRowSchema = z.object({
+  producer: z.enum(['codex-checkpoint', 'cli-lane', 'transcript-replay']),
+  thread: z.string().nullable(),
+  account: z.string(),
+  startMs: safeInteger.nullable(),
+  endMs: safeInteger.nullable(),
+  occurredAtMs: safeInteger,
+});
+
 export function readCodexOwnershipEvidence(
   db: UsageDb, workspaceKey: string, fromMs: number, untilMs: number,
 ): CodexOwnershipEvidence {
-  const scope = codexScopeArgs(workspaceKey, fromMs, untilMs);
-  if (scope[2] <= scope[1]) throw new Error('Usage range must be increasing');
-  const threads = new Map<string, Map<string, { checkpoint: boolean; laneWindows: CodexLaneWindow[]; replayCounts: Map<number, number> }>>();
+  const [scope, from, until] = codexScopeArgs(workspaceKey, fromMs, untilMs);
+  if (until <= from) throw new Error('Usage range must be increasing');
+  const threads: MutableCodexOwnershipEvidence = new Map();
   const entry = (account: string, thread: string) => {
     let byThread = threads.get(account);
     if (!byThread) { byThread = new Map(); threads.set(account, byThread); }
@@ -352,29 +414,46 @@ export function readCodexOwnershipEvidence(
     if (!evidence) { evidence = { checkpoint: false, laneWindows: [], replayCounts: new Map() }; byThread.set(thread, evidence); }
     return evidence;
   };
-  // A key the per-thread reads could never match (empty thread, overlong account) is skipped, not fatal.
+  // Single workspace-indexed scan covering checkpoints, CLI lanes and replays.
+  // Materializing ws_turns + codex_candidates ensures overlappingLiveUsageSql
+  // only evaluates on Codex replay rows inside this workspace and range.
+  const rows = db.prepare(`WITH ${workspaceTurnsCteSql(false)},
+    codex_candidates AS MATERIALIZED (
+      SELECT t.rowid AS turn_rowid
+      FROM ws_turns w
+      JOIN session_usage_turns t ON t.rowid = w.turn_rowid
+      WHERE t.producer = 'codex-checkpoint'
+        OR (t.producer IN ('cli-lane', 'transcript-replay') AND ${canonicalProviderSql('t')} = 'openai-codex')
+    )
+    SELECT t.producer,
+      CASE t.producer
+        WHEN 'codex-checkpoint' THEN ${CHECKPOINT_THREAD_SQL}
+        WHEN 'cli-lane' THEN ${LANE_THREAD_SQL}
+        ELSE ${REPLAY_THREAD_SQL}
+      END AS thread,
+      ${CODEX_ACCOUNT_SQL} AS account,
+      t.coverage_start_ms AS startMs,
+      t.coverage_end_ms AS endMs,
+      t.occurred_at_ms AS occurredAtMs
+    FROM codex_candidates c
+    JOIN session_usage_turns t ON t.rowid = c.turn_rowid
+    LEFT JOIN session_usage_turn_accounts a
+      ON a.session_id = t.session_id AND a.producer = t.producer AND a.event_key = t.event_key
+    WHERE ${nonOverlappingReplaySql('t')}`).all(...workspaceTurnsArgs(scope, from, until));
   const keySchema = z.object({ thread: text, account: accountRefInput });
-  for (const row of db.prepare(`SELECT DISTINCT ${CHECKPOINT_THREAD_SQL} AS thread, ${CODEX_ACCOUNT_SQL} AS account
-    ${CODEX_TURN_FROM_SQL}
-    WHERE ${CODEX_CHECKPOINT_WHERE_SQL}`).all(...scope)) {
-    const key = keySchema.safeParse(row);
-    if (key.success) entry(key.data.account, key.data.thread).checkpoint = true;
-  }
-  for (const row of db.prepare(`SELECT ${LANE_THREAD_SQL} AS thread, ${CODEX_ACCOUNT_SQL} AS account,
-      t.coverage_start_ms AS startMs, t.coverage_end_ms AS endMs
-    ${CODEX_TURN_FROM_SQL}
-    WHERE ${CODEX_LANE_WHERE_SQL}`).all(...scope)) {
-    const key = keySchema.safeParse(row);
-    if (key.success) entry(key.data.account, key.data.thread).laneWindows.push(laneWindowRowSchema.parse(row));
-  }
-  for (const row of db.prepare(`SELECT ${REPLAY_THREAD_SQL} AS thread, ${CODEX_ACCOUNT_SQL} AS account,
-      t.occurred_at_ms AS time, COUNT(*) AS count
-    ${CODEX_TURN_FROM_SQL}
-    WHERE ${CODEX_REPLAY_WHERE_SQL} AND ${REPLAY_THREAD_SQL} IS NOT NULL
-    GROUP BY 1, 2, 3`).all(...scope)) {
-    const key = keySchema.safeParse(row);
-    const { time, count } = replayCountRowSchema.parse(row);
-    if (key.success) entry(key.data.account, key.data.thread).replayCounts.set(time, count);
+  for (const rawRow of rows) {
+    const row = codexEvidenceRowSchema.parse(rawRow);
+    if (row.thread === null) continue;
+    const key = keySchema.safeParse({ thread: row.thread, account: row.account });
+    if (!key.success) continue;
+    const target = entry(key.data.account, key.data.thread);
+    if (row.producer === 'codex-checkpoint') {
+      target.checkpoint = true;
+    } else if (row.producer === 'cli-lane') {
+      target.laneWindows.push({ startMs: row.startMs, endMs: row.endMs });
+    } else {
+      target.replayCounts.set(row.occurredAtMs, (target.replayCounts.get(row.occurredAtMs) ?? 0) + 1);
+    }
   }
   return threads;
 }
