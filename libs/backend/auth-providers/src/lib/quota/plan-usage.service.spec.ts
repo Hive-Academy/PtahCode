@@ -981,14 +981,30 @@ describe('PlanUsageService', () => {
       const localReader = jest.fn(async () => ({
         status: 'available', windowSetEstablished: false, windows: [], localUsage,
       }));
-      (h.service as unknown as { localReaders: Record<string, jest.Mock> }).localReaders.grok = localReader;
+      const weekly = {
+        key: 'weekly', kind: 'weekly', label: 'Weekly', durationMins: 10_080,
+        used: { kind: 'percent', percent: 67.1 }, usedSource: 'provider-api',
+        usedObservedAt: T0, observedAt: T0,
+      };
+      const accountReader = jest.fn(async () => ({
+        status: 'available', fetchedAt: T0, windowSetEstablished: true, windows: [weekly],
+      }));
+      const services = h.service as unknown as {
+        localReaders: Record<string, jest.Mock>;
+        readers: Record<string, jest.Mock>;
+      };
+      services.localReaders.grok = localReader;
+      services.readers.grok = accountReader;
 
+      // The account plan limit comes from `grok usage --json`; the session
+      // totals stay local and need a Ptah-started session.
       await expect(h.service.getOwnerSnapshot(target)).resolves.toMatchObject({
-        owner: ownerRef, status: 'no-usage-source', windows: [],
+        owner: ownerRef, status: 'available', windows: [expect.objectContaining({ key: 'weekly' })],
       });
+      expect(accountReader).toHaveBeenCalled();
       expect(localReader).not.toHaveBeenCalled();
       await expect(h.service.getOwnerSnapshot({ ...target, cliSessionId: 'session1' })).resolves.toMatchObject({
-        owner: ownerRef, windows: [], localUsage,
+        owner: ownerRef, windows: [expect.objectContaining({ key: 'weekly' })], localUsage,
       });
     });
 

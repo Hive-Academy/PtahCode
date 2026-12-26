@@ -146,9 +146,15 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       color: var(--base-content, oklch(var(--bc)));
       font-size: 11px;
     }
+    /* Each provider sits in its own light card: a thin border, no fill, so the
+       rows of one provider no longer run into the next. */
+    .provider {
+      padding: var(--ptah-space-1) var(--ptah-space-2);
+      border: 1px solid var(--surface-border);
+      border-radius: var(--ptah-card-radius);
+    }
     .provider + .provider {
-      margin-top: var(--ptah-space-1);
-      border-top: 1px solid var(--surface-border);
+      margin-top: var(--ptah-space-2);
     }
     .disclose {
       display: flex;
