@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { spawn as nodeSpawn, type SpawnOptions } from 'node:child_process';
+import { join, resolve } from 'node:path';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
@@ -162,6 +163,29 @@ describe('readAntigravityCliUsage', () => {
     expect(spawnOptions.env).toEqual({ PATH: '/bin' });
     await new Promise((resolve) => setImmediate(resolve));
     expect(temporaryCwd.remove).toHaveBeenCalledWith('fake-agy-usage-cwd');
+  });
+
+  it('answers "not signed in" without spawning when the profile holds no account', async () => {
+    const { options, spawnProcess } = harness([answer(antigravityUsageJsonFixture())]);
+    const reading = await readAntigravityCliUsage(undefined, options({
+      env: { PATH: '/bin', HOME: resolve('empty-profile') },
+      exists: () => false,
+    }));
+    expect(reading).toMatchObject({
+      status: 'service-unavailable', statusReason: 'cli-not-signed-in', windows: [],
+    });
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it('runs agy when the profile holds account material', async () => {
+    const { options, spawnProcess } = harness([answer(antigravityUsageJsonFixture())]);
+    const home = resolve('signed-in-profile');
+    const reading = await readAntigravityCliUsage(undefined, options({
+      env: { PATH: '/bin', HOME: home },
+      exists: (path) => path === join(home, '.gemini', 'google_accounts.json'),
+    }));
+    expect(reading).toMatchObject({ status: 'available' });
+    expect(spawnProcess).toHaveBeenCalledTimes(1);
   });
 
   it('falls back to the tab-separated response only when command is absent', async () => {
@@ -743,7 +767,38 @@ describe('agy process inputs', () => {
   it('forwards only the allow-listed environment, without API keys or ADC', () => {
     expect(antigravityCliEnv({ Path: 'p', SystemRoot: 'C:\\Windows', HOME: '/h',
       PTAH_SESSION_ID: 's', ANTHROPIC_API_KEY: 'k', GEMINI_API_KEY: 'k', GOOGLE_API_KEY: 'k',
-      GOOGLE_APPLICATION_CREDENTIALS: '/adc.json', GOOGLE_CLOUD_PROJECT: 'p' }))
+      GOOGLE_APPLICATION_CREDENTIALS: '/adc.json', GOOGLE_CLOUD_PROJECT: 'p' }, 'linux'))
       .toEqual({ Path: 'p', SystemRoot: 'C:\\Windows', HOME: '/h' });
+  });
+
+  it('pins the Windows child home to the profile home', () => {
+    expect(antigravityCliEnv({
+      Path: 'p', HOME: 'C:\\isolated', USERPROFILE: 'C:\\Users\\dev',
+      HOMEDRIVE: 'C:', HOMEPATH: '\\Users\\dev',
+      APPDATA: 'C:\\Users\\dev\\AppData\\Roaming',
+      LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local',
+      XDG_RUNTIME_DIR: 'C:\\run',
+    }, 'win32')).toEqual({
+      Path: 'p', HOME: 'C:\\isolated', USERPROFILE: 'C:\\isolated',
+      HOMEDRIVE: 'C:', HOMEPATH: '\\isolated',
+      APPDATA: 'C:\\Users\\dev\\AppData\\Roaming',
+      LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local',
+      XDG_RUNTIME_DIR: 'C:\\run',
+    });
+  });
+
+  it('drops config directories outside the home and keeps the ones inside it', () => {
+    expect(antigravityCliEnv({
+      HOME: '/isolated',
+      XDG_CONFIG_HOME: '/real/.config', XDG_DATA_HOME: '/isolated/data',
+      // A descendant whose name merely starts with dots is still inside.
+      XDG_CACHE_HOME: '/isolated/..cache',
+      // Parent traversal and a sibling prefix are not.
+      XDG_STATE_HOME: '/isolated/../real/state',
+      XDG_RUNTIME_DIR: '/run/user/1000', ANTIGRAVITY_HOME: '/real/.gemini',
+    }, 'linux')).toEqual({
+      HOME: '/isolated', XDG_DATA_HOME: '/isolated/data', XDG_CACHE_HOME: '/isolated/..cache',
+      XDG_RUNTIME_DIR: '/run/user/1000',
+    });
   });
 });

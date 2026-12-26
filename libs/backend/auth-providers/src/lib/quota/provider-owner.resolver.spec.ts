@@ -558,8 +558,10 @@ describe('ProviderOwnerResolver', () => {
   it('keys CLI stores by their on-disk root', () => {
     const previous = process.env['XDG_DATA_HOME'];
     const previousGrokHome = process.env['GROK_HOME'];
+    const previousHome = process.env['HOME'];
     process.env['XDG_DATA_HOME'] = resolve('xdg-data');
     process.env['GROK_HOME'] = resolve('grok-home');
+    process.env['HOME'] = resolve('isolated-home');
     try {
       const { resolver } = harness();
       const opencode = resolver.ownerForCliStore('opencode');
@@ -570,6 +572,11 @@ describe('ProviderOwnerResolver', () => {
       const antigravity = resolver.ownerForCliStore('antigravity');
       expect(antigravity.identityKind).toBe('cli-store');
       expect(antigravity.label).toBe('Antigravity CLI login');
+      // The Antigravity profile follows the effective home, so an isolated
+      // profile cannot be attributed the developer's CLI store (issue #1795).
+      expect(antigravity.key).toBe(
+        cliStoreOwnerKey('antigravity', join(resolve('isolated-home'), '.gemini')),
+      );
       const grok = resolver.ownerForCliStore('grok');
       expect(grok.key).toBe(cliStoreOwnerKey('grok', resolve('grok-home')));
       expect(grok.identityKind).toBe('cli-store');
@@ -589,6 +596,8 @@ describe('ProviderOwnerResolver', () => {
       else process.env['XDG_DATA_HOME'] = previous;
       if (previousGrokHome === undefined) delete process.env['GROK_HOME'];
       else process.env['GROK_HOME'] = previousGrokHome;
+      if (previousHome === undefined) delete process.env['HOME'];
+      else process.env['HOME'] = previousHome;
     }
   });
 
