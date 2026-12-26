@@ -7,6 +7,7 @@ import {
 } from '../session-stats/session-usage-sink';
 import {
   createPricingGate,
+  readProviderSessionStats,
   createProviderSessionUsagePersistence,
   providerSessionUsageContribution,
 } from './provider-session-usage-capture';
@@ -27,6 +28,50 @@ function sink(
     readSessionUsage: read,
   };
 }
+
+it('reads saved provider totals without reopening the session or adding a turn', async () => {
+  const target = sink(
+    jest.fn(async () => ({
+      ...totals,
+      durationMs: 500,
+      models: [
+        {
+          modelId: 'gemini-pro',
+          inputTokens: 24537,
+          outputTokens: 726,
+          cacheReadTokens: 35859,
+          cacheCreationTokens: 0,
+          knownCostMicroUsd: 1000,
+          events: 1,
+          unpricedEvents: 0,
+          costAuthorities: ['model-priced' as const],
+        },
+      ],
+    })),
+  );
+  expect(
+    await readProviderSessionStats(
+      'id',
+      target,
+      createMockLogger(),
+      'antigravity',
+      'antigravity-cli',
+    ),
+  ).toMatchObject({
+    sessionId: 'id',
+    messageCount: 1,
+    tokenCount: 61122,
+    coverage: 'partial',
+    durationMs: 500,
+    knownCost: 0.001,
+    totalCost: null,
+  });
+  expect(target.readSessionUsage).toHaveBeenCalledWith(
+    'id',
+    'provider-session',
+  );
+  expect(target.resumeSession).not.toHaveBeenCalled();
+});
 
 it.each([0, 0.003])(
   'persists an incomplete Pi turn with subtotal %s as unpriced',

@@ -159,6 +159,11 @@ export {
 
 export * from './autocomplete/agent-discovery.service';
 export * from './autocomplete/command-discovery.service';
+export {
+  ContainedCommandTemplates,
+  type ContainedCommandTemplateScope,
+  type ContainedCommandTemplatesOptions,
+} from './autocomplete/contained-command-templates';
 export * from './quality';
 export {
   registerWorkspaceIntelligenceServices,

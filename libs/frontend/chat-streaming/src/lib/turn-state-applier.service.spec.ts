@@ -31,6 +31,7 @@ import {
   type SessionTurnPhase,
   type TurnStateEvent,
 } from '@ptah-extension/shared';
+import { BackgroundTaskStore } from './background-task.store';
 import { MessageFinalizationService } from './message-finalization.service';
 import { PermissionHandlerService } from './permission-handler.service';
 import { TurnStateApplier } from './turn-state-applier.service';
@@ -832,6 +833,199 @@ describe('TurnStateApplier', () => {
       for (const other of Object.keys(liveness) as (keyof typeof liveness)[]) {
         if (other !== mark) expect(liveness[other]).not.toHaveBeenCalled();
       }
+    });
+  });
+
+  describe('Antigravity generatingTasks and BackgroundTaskStore reconciliation (B4b-2)', () => {
+    const shellTask = {
+      taskId: 'shell-1',
+      taskType: 'shell',
+      description: 'npm test',
+      command: 'npm test',
+      status: 'running' as const,
+    };
+
+    it('populates and clears BackgroundTaskStore for an accepted Antigravity generating session', () => {
+      activeTabs = [makeTab({ providerId: 'antigravity-cli' })];
+      const taskStore = TestBed.inject(BackgroundTaskStore);
+
+      applier.apply(
+        turnState({
+          phase: 'generating',
+          revision: 1,
+          terminalReason: null,
+          generatingTasks: [shellTask],
+        }),
+        'tab-1',
+      );
+      expect(taskStore.tasksForSession(SESSION_ID)).toEqual([shellTask]);
+
+      applier.apply(
+        turnState({
+          phase: 'generating',
+          revision: 2,
+          terminalReason: null,
+          generatingTasks: [],
+        }),
+        'tab-1',
+      );
+      expect(taskStore.tasksForSession(SESSION_ID)).toEqual([]);
+    });
+
+    it('restores generatingTasks on reload reconciliation and clears tiles on accepted Antigravity terminal state', () => {
+      activeTabs = [
+        makeTab({
+          providerId: 'antigravity-cli',
+          status: 'loaded',
+          lastTurnStateRevision: undefined,
+        }),
+      ];
+      const taskStore = TestBed.inject(BackgroundTaskStore);
+
+      applier.apply(
+        turnState({
+          phase: 'generating',
+          revision: 4,
+          terminalReason: null,
+          generatingTasks: [shellTask],
+        }),
+        'tab-1',
+        { ordered: false },
+      );
+      expect(taskStore.tasksForSession(SESSION_ID)).toEqual([shellTask]);
+
+      applier.apply(
+        turnState({
+          phase: 'idle',
+          revision: 5,
+          backgroundTasks: [],
+        }),
+        'tab-1',
+        { ordered: false },
+      );
+      expect(taskStore.tasksForSession(SESSION_ID)).toEqual([]);
+    });
+
+    it('never clears another provider store when generatingTasks is absent or backgroundTasks is empty', () => {
+      activeTabs = [makeTab({ providerId: 'claude-cli' })];
+      const taskStore = TestBed.inject(BackgroundTaskStore);
+      const sdkTask = {
+        taskId: 'sdk-1',
+        taskType: 'local_bash',
+        description: 'SDK command',
+        status: 'running' as const,
+      };
+      taskStore.replace({
+        id: 'snap-sdk',
+        eventType: 'background_tasks_snapshot',
+        timestamp: 1,
+        source: 'stream',
+        sessionId: SESSION_ID,
+        tasks: [sdkTask],
+      });
+
+      applier.apply(
+        turnState({
+          phase: 'generating',
+          revision: 1,
+          terminalReason: null,
+          backgroundTasks: [],
+        }),
+        'tab-1',
+      );
+      applier.apply(
+        turnState({
+          phase: 'idle',
+          revision: 2,
+          backgroundTasks: [],
+        }),
+        'tab-1',
+      );
+
+      expect(taskStore.tasksForSession(SESSION_ID)).toEqual([sdkTask]);
+    });
+
+    it('ignores a stale terminal revision so an old turn cannot clear a new turn tiles', () => {
+      activeTabs = [
+        makeTab({
+          providerId: 'antigravity-cli',
+          lastTurnStateRevision: 10,
+          lastTurnStateSessionId: SESSION_ID,
+        }),
+      ];
+      const taskStore = TestBed.inject(BackgroundTaskStore);
+      taskStore.replace({
+        id: 'snap-new',
+        eventType: 'background_tasks_snapshot',
+        timestamp: 20,
+        source: 'stream',
+        sessionId: SESSION_ID,
+        tasks: [shellTask],
+      });
+
+      applier.apply(
+        turnState({
+          phase: 'idle',
+          revision: 9,
+          backgroundTasks: [],
+        }),
+        'tab-1',
+        { ordered: false },
+      );
+
+      expect(taskStore.tasksForSession(SESSION_ID)).toEqual([shellTask]);
+      expect(applyTurnState).not.toHaveBeenCalled();
+    });
+
+    it('reconciles a hidden background-workspace tab in the same way', () => {
+      activeTabs = [];
+      bgLookup = {
+        tab: makeTab({
+          id: 'bg-tab',
+          providerId: 'gemini-api',
+          status: 'loaded',
+          lastTurnStateRevision: 2,
+          lastTurnStateSessionId: SESSION_ID,
+        }),
+        workspacePath: BG_WS,
+      };
+      const taskStore = TestBed.inject(BackgroundTaskStore);
+
+      applier.apply(
+        turnState({
+          phase: 'generating',
+          revision: 3,
+          terminalReason: null,
+          generatingTasks: [shellTask],
+        }),
+        'bg-tab',
+        { ordered: false },
+      );
+      expect(taskStore.tasksForSession(SESSION_ID)).toEqual([shellTask]);
+
+      // Stale terminal revision for hidden tab must not clear
+      applier.apply(
+        turnState({
+          phase: 'idle',
+          revision: 2,
+          backgroundTasks: [],
+        }),
+        'bg-tab',
+        { ordered: false },
+      );
+      expect(taskStore.tasksForSession(SESSION_ID)).toEqual([shellTask]);
+
+      // Current terminal revision clears
+      applier.apply(
+        turnState({
+          phase: 'idle',
+          revision: 4,
+          backgroundTasks: [],
+        }),
+        'bg-tab',
+        { ordered: false },
+      );
+      expect(taskStore.tasksForSession(SESSION_ID)).toEqual([]);
     });
   });
 });

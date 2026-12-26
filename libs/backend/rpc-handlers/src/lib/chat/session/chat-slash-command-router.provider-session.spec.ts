@@ -35,6 +35,7 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
   ContextEnrichmentService: class ContextEnrichmentServiceStub {},
 }));
 import {
+  SlashCommandInterceptor,
   ProviderSessionChatAdapter,
   ProviderSessionChatAdapterError,
   SessionTurnStateRegistry,
@@ -154,8 +155,10 @@ function harness(commandName: string) {
       'tab',
       '/workspace',
       { prompt: '/' + commandName, sessionId, tabId: 'tab' },
+      identity.providerId,
     );
   return {
+    requestManualCompact,
     route,
     prepare,
     publishRuntimeNotices,
@@ -169,8 +172,42 @@ function harness(commandName: string) {
 }
 
 describe('provider-session slash routing', () => {
+  it('settles coalesced compact without starting the broadcaster', async () => {
+    const h = harness('compact');
+    const coalesced = jest
+      .spyOn(ProviderSessionChatAdapter, 'isCompactCoalesced')
+      .mockReturnValue(true);
+    h.resumeSession.mockRejectedValue(new Error('coalesced'));
+    try {
+      await expect(h.route()).resolves.toEqual({
+        sessionId,
+        success: true,
+        settled: true,
+      });
+      expect(h.streamEventsToWebview).not.toHaveBeenCalled();
+    } finally {
+      coalesced.mockRestore();
+    }
+  });
+  it.each(['usage', 'compact'])(
+    'resumes Antigravity /%s without early admission',
+    async (name) => {
+      const h = harness(name);
+      await expect(h.route()).resolves.toMatchObject({ startedQuery: true });
+      expect(h.resumeSession).toHaveBeenCalledWith(
+        sessionId,
+        expect.objectContaining({ prompt: '/' + name, userTypedSlash: true }),
+      );
+      expect(h.requestManualCompact).not.toHaveBeenCalled();
+      expect(h.admitManualCompact).not.toHaveBeenCalled();
+    },
+  );
   it('refuses /compact as unsupported before any reservation or adapter call', async () => {
     const h = harness('compact');
+    h.prepare.mockResolvedValue({
+      ...execution,
+      seed: { ...execution.seed, profile: 'grok' },
+    });
 
     await expect(h.route()).resolves.toEqual({
       success: false,
@@ -223,6 +260,10 @@ describe('provider-session slash routing', () => {
 
   it('relaunches another command with the seed model and no Codex notice', async () => {
     const h = harness('review');
+    h.prepare.mockResolvedValue({
+      ...execution,
+      seed: { ...execution.seed, profile: 'grok' },
+    });
 
     await expect(h.route()).resolves.toEqual({
       success: true,
@@ -245,7 +286,7 @@ describe('provider-session slash routing', () => {
     ['runtime-failed', 'PROVIDER_SESSION_RUNTIME_FAILED'],
   ] as const)('maps a %s adapter failure to %s', async (code, errorCode) => {
     const h = harness('review');
-    h.executeSlashCommand.mockRejectedValue(
+    h.resumeSession.mockRejectedValue(
       new ProviderSessionChatAdapterError(code, 'slash', {
         cause: new Error('/home/dev/private'),
       }),
@@ -282,14 +323,14 @@ describe('provider-session /clear (P6 review M-1)', () => {
         nativeAdapter: codex,
         providerSessionAdapter: providerSessions,
         webviewManager: { broadcastMessage },
-        slashCommandInterceptor: {
-          intercept: () => ({ action: 'native', commandName: 'clear' }),
-        },
+        slashCommandInterceptor: new SlashCommandInterceptor(
+          createMockLogger() as unknown as Logger,
+        ),
       },
     );
     const route = () =>
       service.routeFollowUpSlashCommand(
-        '/clear',
+        owner === 'provider-session' ? '/ClEaR' : '/clear',
         sessionId,
         'tab',
         '/workspace',
@@ -298,6 +339,7 @@ describe('provider-session /clear (P6 review M-1)', () => {
           sessionId,
           tabId: 'tab',
         },
+        owner === 'provider-session' ? 'gemini-api' : undefined,
       );
     return {
       route,

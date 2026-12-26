@@ -9,6 +9,7 @@ import type { SessionAgent } from '../../../services/session-agents/session-agen
 import {
   TranscriptTurnContexts,
   liveTurnIdsOf,
+  resolveCurrentAssistantTurn,
   turnAgentKeysOf,
   turnAgentsOf,
 } from './transcript-turn-contexts';
@@ -16,9 +17,21 @@ import {
 describe('assistant header owner', () => {
   it('moves to the first visible assistant when a finalized empty record comes first', () => {
     const messages = [
-      createExecutionChatMessage({ id: 'user', role: 'user', rawContent: 'go' }),
-      createExecutionChatMessage({ id: 'empty', role: 'assistant', rawContent: '' }),
-      createExecutionChatMessage({ id: 'answer', role: 'assistant', rawContent: 'done' }),
+      createExecutionChatMessage({
+        id: 'user',
+        role: 'user',
+        rawContent: 'go',
+      }),
+      createExecutionChatMessage({
+        id: 'empty',
+        role: 'assistant',
+        rawContent: '',
+      }),
+      createExecutionChatMessage({
+        id: 'answer',
+        role: 'assistant',
+        rawContent: 'done',
+      }),
     ];
     const contexts = new TranscriptTurnContexts().compute(messages);
     expect(contexts.get('empty')?.isFirstAssistant).toBe(false);
@@ -108,25 +121,52 @@ describe('turnAgentKeysOf store trees', () => {
   });
 });
 
-function messagesWithSpawn(toolName: string, toolOutput: unknown,
-  status: ExecutionStatus = 'complete', isError = false): ExecutionChatMessage[] {
+function messagesWithSpawn(
+  toolName: string,
+  toolOutput: unknown,
+  status: ExecutionStatus = 'complete',
+  isError = false,
+): ExecutionChatMessage[] {
   return [
     createExecutionChatMessage({ id: 'u1', role: 'user', timestamp: 1 }),
-    createExecutionChatMessage({ id: 'a1', role: 'assistant', timestamp: 2,
-      streamingState: createExecutionNode({ id: 'root', type: 'message', status: 'complete',
-        children: [createExecutionNode({ id: 'spawn', type: 'tool', toolName, toolOutput, status, isError })] }),
+    createExecutionChatMessage({
+      id: 'a1',
+      role: 'assistant',
+      timestamp: 2,
+      streamingState: createExecutionNode({
+        id: 'root',
+        type: 'message',
+        status: 'complete',
+        children: [
+          createExecutionNode({
+            id: 'spawn',
+            type: 'tool',
+            toolName,
+            toolOutput,
+            status,
+            isError,
+          }),
+        ],
+      }),
     }),
   ];
 }
 
 describe('turn CLI lanes', () => {
   it.each(['ptah_agent_spawn', 'mcp__ptah__ptah_agent_spawn'])(
-    'links a successful %s result to its spawning turn', (toolName) => {
-      const messages = messagesWithSpawn(toolName, '## Agent Spawned\n**Agent ID:** agent-42\n**Status:** running');
+    'links a successful %s result to its spawning turn',
+    (toolName) => {
+      const messages = messagesWithSpawn(
+        toolName,
+        '## Agent Spawned\n**Agent ID:** agent-42\n**Status:** running',
+      );
       const contexts = new TranscriptTurnContexts().compute(messages);
       const keys = turnAgentKeysOf(messages, contexts);
-      expect([...keys.get(contexts.get('a1')!.turnId)!]).toEqual(['cli:agent-42']);
-    });
+      expect([...keys.get(contexts.get('a1')!.turnId)!]).toEqual([
+        'cli:agent-42',
+      ]);
+    },
+  );
 
   it('reads replayed MCP text content and resolves the roster lane', () => {
     const messages = messagesWithSpawn('mcp__ptah__ptah_agent_spawn', {
@@ -135,8 +175,18 @@ describe('turn CLI lanes', () => {
     const contexts = new TranscriptTurnContexts().compute(messages);
     const turnId = contexts.get('a1')!.turnId;
     const keys = turnAgentKeysOf(messages, contexts);
-    const cli: SessionAgent = { key: 'cli:replayed-7', kind: 'cli', name: 'CLI', cliId: 'codex',
-      agentType: null, status: 'running', startedAt: 1, endedAt: null, activity: null, openRequestIds: [] };
+    const cli: SessionAgent = {
+      key: 'cli:replayed-7',
+      kind: 'cli',
+      name: 'CLI',
+      cliId: 'codex',
+      agentType: null,
+      status: 'running',
+      startedAt: 1,
+      endedAt: null,
+      activity: null,
+      openRequestIds: [],
+    };
     expect(turnAgentsOf(keys, [cli], new Map()).get(turnId)).toEqual([cli]);
   });
 
@@ -144,26 +194,110 @@ describe('turn CLI lanes', () => {
     ['error', false, '**Agent ID:** failed-1'],
     ['complete', true, '**Agent ID:** failed-2'],
     ['complete', false, 'Spawn failed'],
-  ] as const)('ignores failed or missing spawn output (%s, %s)', (status, isError, output) => {
-    const messages = messagesWithSpawn('ptah_agent_spawn', output, status, isError);
-    expect(turnAgentKeysOf(messages, new TranscriptTurnContexts().compute(messages)).size).toBe(0);
-  });
+  ] as const)(
+    'ignores failed or missing spawn output (%s, %s)',
+    (status, isError, output) => {
+      const messages = messagesWithSpawn(
+        'ptah_agent_spawn',
+        output,
+        status,
+        isError,
+      );
+      expect(
+        turnAgentKeysOf(
+          messages,
+          new TranscriptTurnContexts().compute(messages),
+        ).size,
+      ).toBe(0);
+    },
+  );
 
   it('keeps a running CLI lane from making its completed turn live', () => {
-    const cli: SessionAgent = { key: 'cli:agent-42', kind: 'cli', name: 'CLI', cliId: 'codex',
-      agentType: null, status: 'running', startedAt: 1, endedAt: null, activity: null, openRequestIds: [] };
+    const cli: SessionAgent = {
+      key: 'cli:agent-42',
+      kind: 'cli',
+      name: 'CLI',
+      cliId: 'codex',
+      agentType: null,
+      status: 'running',
+      startedAt: 1,
+      endedAt: null,
+      activity: null,
+      openRequestIds: [],
+    };
     const turnAgents = new Map([['turn', [cli]]]);
     expect(liveTurnIdsOf(new Set(), turnAgents).size).toBe(0);
-    expect(liveTurnIdsOf(new Set(['turn']), new Map([['turn', [cli]]])).has('turn')).toBe(true);
-    expect(liveTurnIdsOf(new Set(), new Map([['turn', [{ ...cli, key: 'sub:call', kind: 'subagent' }]]])).has('turn')).toBe(true);
-    expect(liveTurnIdsOf(
-      new Set(),
-      new Map([['turn', [{
-        ...cli,
-        key: 'sub:starting',
-        kind: 'subagent',
-        status: 'starting',
-      }]]]),
-    ).has('turn')).toBe(true);
+    expect(
+      liveTurnIdsOf(new Set(['turn']), new Map([['turn', [cli]]])).has('turn'),
+    ).toBe(true);
+    expect(
+      liveTurnIdsOf(
+        new Set(),
+        new Map([['turn', [{ ...cli, key: 'sub:call', kind: 'subagent' }]]]),
+      ).has('turn'),
+    ).toBe(true);
+    expect(
+      liveTurnIdsOf(
+        new Set(),
+        new Map([
+          [
+            'turn',
+            [
+              {
+                ...cli,
+                key: 'sub:starting',
+                kind: 'subagent',
+                status: 'starting',
+              },
+            ],
+          ],
+        ]),
+      ).has('turn'),
+    ).toBe(true);
+  });
+});
+
+describe('Antigravity current generating turn selection (B4b-2)', () => {
+  it('marks pending when a steered user prompt has no assistant reply yet even if earlier trees exist', () => {
+    const messages = [
+      createExecutionChatMessage({ id: 'u1', role: 'user', timestamp: 1 }),
+      createExecutionChatMessage({
+        id: 'a1',
+        role: 'assistant',
+        rawContent: 'first',
+      }),
+      createExecutionChatMessage({ id: 'u2', role: 'user', timestamp: 2 }),
+    ];
+    const contexts = new TranscriptTurnContexts().compute(messages);
+    expect(resolveCurrentAssistantTurn(messages, contexts)).toEqual({
+      currentTurnId: null,
+      hasPendingAssistant: true,
+    });
+  });
+
+  it('attaches generatingStatus only to the one current turn after a steer', () => {
+    const messages = [
+      createExecutionChatMessage({ id: 'u1', role: 'user', timestamp: 1 }),
+      createExecutionChatMessage({
+        id: 'a1',
+        role: 'assistant',
+        rawContent: 'first',
+      }),
+      createExecutionChatMessage({ id: 'u2', role: 'user', timestamp: 2 }),
+      createExecutionChatMessage({
+        id: 'a2',
+        role: 'assistant',
+        rawContent: '',
+      }),
+    ];
+    const status = {
+      startedAt: 100,
+      backgroundWorking: true,
+      stallNotice: null,
+    } as const;
+    const contexts = new TranscriptTurnContexts().compute(messages, status);
+    expect(contexts.get('a1')?.generatingStatus).toBeUndefined();
+    expect(contexts.get('a2')?.generatingStatus).toEqual(status);
+    expect(contexts.get('a2')?.isFirstAssistant).toBe(true);
   });
 });

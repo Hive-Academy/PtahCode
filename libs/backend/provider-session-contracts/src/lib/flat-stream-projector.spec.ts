@@ -1,4 +1,7 @@
-import type { FlatStreamEventUnion } from '@ptah-extension/shared';
+import type {
+  FlatStreamEventUnion,
+  MessageTokenUsage,
+} from '@ptah-extension/shared';
 import { createFlatStreamProjector } from './flat-stream-projector';
 import type {
   ProviderSessionEvent,
@@ -391,6 +394,81 @@ describe('createFlatStreamProjector', () => {
     ).toEqual([]);
   });
 
+  it.each([
+    [{}, {}],
+    [{ cacheReadTokens: 0 }, { cacheRead: 0 }],
+    [{ cacheWriteTokens: 0 }, { cacheCreation: 0 }],
+  ] as const)(
+    'keeps reported zeros and omits unreported cache counts for %j',
+    (cache, expected) => {
+      const projector = createFlatStreamProjector();
+      projector.project(
+        event({ type: 'textDelta', itemId: 'm1', delta: 'Hi' }),
+      );
+      const [complete] = projector.project(
+        event({
+          type: 'terminal',
+          status: 'completed',
+          disposition: 'reusable',
+          usage: { inputTokens: 12, outputTokens: 3, ...cache },
+        }),
+      );
+      if (complete.eventType !== 'message_complete')
+        throw new Error('Expected a completion');
+      const nodeUsage: MessageTokenUsage | undefined = complete.tokenUsage;
+      expect(nodeUsage).toStrictEqual({ input: 12, output: 3, ...expected });
+    },
+  );
+
+  it.each(['usage', 'terminal'] as const)(
+    'projects cumulative progress and both cache classes on %s',
+    (type) => {
+      const projector = createFlatStreamProjector();
+      const project = (body: ProviderSessionEventBody) =>
+        projector.project(event(body));
+      project({ type: 'textDelta', itemId: 'm1', delta: 'Hi' });
+      const provider = 'Antigravity';
+      const turnId = 'sess-1:agent-1:1';
+      const usage = {
+        inputTokens: 24537,
+        outputTokens: 726,
+        cacheReadTokens: 35859,
+        cacheWriteTokens: 7,
+      };
+      expect(
+        project({
+          type: 'usageProgress',
+          provider,
+          turnId,
+          usage,
+          cumulative: true,
+        }),
+      ).toMatchObject([
+        {
+          eventType: 'message_delta',
+          tokenUsage: { input: 24537, output: 726 },
+        },
+      ]);
+      expect(
+        project(
+          type === 'usage'
+            ? { type, provider, turnId, usage }
+            : { type, status: 'interrupted', disposition: 'reusable', usage },
+        ),
+      ).toMatchObject([
+        {
+          eventType: 'message_complete',
+          tokenUsage: {
+            input: 24537,
+            output: 726,
+            cacheRead: 35859,
+            cacheCreation: 7,
+          },
+        },
+      ]);
+    },
+  );
+
   it('ignores mid-turn usage: the open message completes only on the turn usage', () => {
     const projector = createFlatStreamProjector();
     projector.project(event({ type: 'textDelta', itemId: 'm1', delta: 'Hi' }));
@@ -635,3 +713,33 @@ it.each(['failed', 'cancelled'] as const)(
     );
   },
 );
+
+it('ignores backgroundActivity and turnStalled without emitting stream events', () => {
+  const p = createFlatStreamProjector();
+  expect(
+    p.project(
+      event({
+        type: 'backgroundActivity',
+        active: true,
+        tasks: [
+          {
+            taskId: 'bg-1',
+            taskType: 'local_bash',
+            description: 'Sleep',
+            command: 'sleep 30',
+          },
+        ],
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    p.project(
+      event({
+        type: 'turnStalled',
+        active: true,
+        reason: 'inactive',
+        silentMs: 900_000,
+      }),
+    ),
+  ).toEqual([]);
+});

@@ -161,6 +161,8 @@ describe('ChatInputComponent', () => {
     Array<{
       id: string;
       status: string;
+      claudeSessionId?: string;
+      providerId?: string;
       streamingState?: { currentMessageId: string | null } | null;
     }>
   >([]);
@@ -337,6 +339,20 @@ describe('ChatInputComponent', () => {
 
   it('should be created', () => {
     expect(component).toBeTruthy();
+  });
+
+  it('closes the command list on send', async () => {
+    component.handleInput({ target: { value: '/usage' } } as unknown as Event);
+    component.composerInput.handleSlashActivated({
+      query: 'usage',
+      cursorPosition: 6,
+    });
+    expect(component.composerInput.showSuggestions()).toBe(true);
+
+    await component.handleSend();
+
+    expect(component.currentMessage()).toBe('');
+    expect(component.composerInput.showSuggestions()).toBe(false);
   });
 
   it('keeps the canvas draft and attachments when nine other sessions run', async () => {
@@ -1225,6 +1241,29 @@ describe('ChatInputComponent', () => {
       });
 
       expect(mockCommandDiscovery.fetchCommands).toHaveBeenCalled();
+    });
+
+    it('scopes command discovery to the active tab session, workspaceRoot, and provider', () => {
+      activeTabIdSignal.set('tab-1');
+      tabsSignal.set([
+        {
+          id: 'tab-1',
+          status: 'loaded',
+          claudeSessionId: 'sess-tab-1',
+          providerId: 'antigravity-cli',
+        },
+      ]);
+
+      component.composerInput.handleSlashActivated({
+        query: '',
+        cursorPosition: 1,
+      });
+
+      expect(mockCommandDiscovery.fetchCommands).toHaveBeenCalledWith({
+        sessionId: 'sess-tab-1',
+        workspaceRoot: '/ws',
+        providerId: 'antigravity-cli',
+      });
     });
   });
 

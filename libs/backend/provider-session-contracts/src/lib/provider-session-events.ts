@@ -88,6 +88,14 @@ export interface ProviderPlanEntry {
   readonly status: string;
 }
 
+/** A running non-agent command inside a turn (e.g. Antigravity shell execute). */
+export interface ProviderBackgroundTask {
+  readonly taskId: string;
+  readonly taskType: string;
+  readonly description: string;
+  readonly command?: string;
+}
+
 /**
  * The payload of one event, without its identity. A mapper returns bodies;
  * the runtime stamps the identity ({@link ProviderSessionEventIdentity}).
@@ -159,12 +167,12 @@ export type ProviderSessionEventBody =
       readonly usage?: ProviderUsage;
     }
   /**
-   * One model call inside a running turn; never completes the turn. The
-   * turn's `usage` still follows and is the authoritative total, so a
-   * consumer that sums these must treat that total as a correction.
+   * Progress inside a running turn. Only the response supplies billable
+   * usage. Per-call by default, or a replacement snapshot when cumulative.
    */
   | {
       readonly type: 'usageProgress';
+      readonly cumulative?: true;
       /** The provider's display name, used in labels and the fallback model id. */
       readonly provider: string;
       readonly turnId: string;
@@ -204,6 +212,17 @@ export type ProviderSessionEventBody =
       readonly line: string;
     }
   | { readonly type: 'error'; readonly error: ProviderSessionError }
+  | {
+      readonly type: 'backgroundActivity';
+      readonly active: boolean;
+      readonly tasks: readonly ProviderBackgroundTask[];
+    }
+  | {
+      readonly type: 'turnStalled';
+      readonly active: boolean;
+      readonly reason?: 'reply-unsettled' | 'inactive';
+      readonly silentMs?: number;
+    }
   | {
       readonly type: 'terminal';
       readonly status: 'completed' | 'interrupted' | 'failed';

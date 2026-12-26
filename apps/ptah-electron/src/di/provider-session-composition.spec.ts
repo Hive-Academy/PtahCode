@@ -28,6 +28,7 @@ import {
   type BackgroundRunRequest,
   type BackgroundRunTarget,
   type NativeSessionControls,
+  type ProviderSessionHistoryPort,
 } from '@ptah-extension/agent-sdk';
 import {
   CHAT_TOKENS,
@@ -56,6 +57,7 @@ import {
   SessionId,
   type ProviderSessionProfileId,
 } from '@ptah-extension/shared';
+import { ContainedCommandTemplates } from '@ptah-extension/workspace-intelligence';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import {
   ELECTRON_PROVIDER_SESSION_PROFILES,
@@ -171,6 +173,45 @@ const lookup = { lookup: jest.fn(() => undefined) };
 describe('Electron provider-session composition', () => {
   afterEach(() => jest.restoreAllMocks());
 
+  it('reads provider history totals from the chat usage sink', async () => {
+    const h = harness();
+    const id = '22222222-2222-4222-8222-222222222222';
+    const readSessionUsage = jest.fn().mockResolvedValue(null);
+    h.scope.registerInstance(PLATFORM_TOKENS.SESSION_USAGE_SINK, {
+      readSessionUsage,
+    });
+    h.scope.registerInstance(SDK_TOKENS.SDK_SESSION_METADATA_STORE, {
+      get: async () => ({
+        sessionId: id,
+        workspaceId: '/work',
+        providerSessionExecution: {
+          runtime: 'provider-session',
+          providerId: 'antigravity-cli',
+          providerSession: { profile: 'antigravity' },
+        },
+        providerSessionThread: { nativeSessionId: 'native' },
+      }),
+    });
+    jest
+      .spyOn(ProviderSessionPool.prototype, 'acquireForHistory')
+      .mockResolvedValue({ events: [] });
+    const binding = bindElectronProviderSessionChat(
+      h.scope,
+      { lookup } as never,
+      input(),
+    );
+    binding.register();
+    try {
+      const history = h.scope.resolve<ProviderSessionHistoryPort>(
+        SDK_TOKENS.PROVIDER_SESSION_HISTORY_PORT,
+      );
+      await history.read(id);
+      expect(readSessionUsage).toHaveBeenCalledWith(id, 'provider-session');
+    } finally {
+      await binding.dispose();
+    }
+  });
+
   it('offers Pi setup before first use and after disable', async () => {
     const h = harness();
     let generation: number | undefined;
@@ -208,6 +249,38 @@ describe('Electron provider-session composition', () => {
     await h.scope.dispose();
   });
 
+  it('passes the registered compact coordinator through the host ports', async () => {
+    const h = harness();
+    const coordinator = { admitManualCompact: jest.fn() };
+    h.scope.registerInstance(
+      SDK_TOKENS.SDK_COMPACTION_COORDINATOR,
+      coordinator,
+    );
+    const binding = bindElectronProviderSessionChat(
+      h.scope,
+      { lookup } as never,
+      input(),
+    );
+    binding.register();
+    const ports = h.scope.resolve<{ manualCompactAdmission: unknown }>(
+      SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS,
+    );
+    expect(ports.manualCompactAdmission).toBe(coordinator);
+    const commands = h.scope.resolve<{
+      peekAvailableCommands(scope: {
+        workspaceRoot: string;
+        providerId: string;
+      }): unknown;
+    }>(Symbol.for('AutocompleteAntigravityLookup'));
+    expect(
+      commands.peekAvailableCommands({
+        workspaceRoot: '/work',
+        providerId: 'gemini-api',
+      }),
+    ).toBeUndefined();
+    await binding.dispose();
+    await h.scope.dispose();
+  });
   it('builds the runtime for the admitted profiles and registers nothing until register', async () => {
     const h = harness();
     const binding = bindElectronProviderSessionChat(
@@ -1121,6 +1194,7 @@ describe('Gemini launch credentials', () => {
           .map((fn) => fn.mock.calls),
       );
     return {
+      scope: h.scope,
       agent,
       binding,
       keys,
@@ -1136,6 +1210,63 @@ describe('Gemini launch credentials', () => {
       recordUsage,
     };
   }
+
+  it.each(['gemini-api', 'antigravity-cli'] as const)(
+    'shares draft and live command lookup with %s dispatch',
+    async (providerId) => {
+      const list = jest
+        .spyOn(ContainedCommandTemplates.prototype, 'list')
+        .mockResolvedValue([]);
+      const adopt = jest.spyOn(
+        ContainedCommandTemplates.prototype,
+        'adoptDraft',
+      );
+      const factory = jest.spyOn(
+        ContainedCommandTemplates.prototype,
+        'forScope',
+      );
+      const h = setup(providerId);
+      const lookup = h.scope.resolve<{
+        listTemplates(scope: {
+          workspaceRoot: string;
+          providerId: string;
+        }): Promise<unknown>;
+        peekAvailableCommands(scope: {
+          sessionId: string;
+          workspaceRoot: string;
+          providerId: string;
+        }): unknown;
+      }>(Symbol.for('AutocompleteAntigravityLookup'));
+      const draft = { workspaceRoot: __dirname, providerId };
+      await lookup.listTemplates(draft);
+      const live = await h.open();
+      const scope = { ...draft, sessionId: SESSION };
+      expect(adopt).toHaveBeenCalledWith(scope);
+      expect(factory).toHaveBeenCalledWith(scope);
+      expect(factory.mock.contexts[0]).toBe(list.mock.contexts[0]);
+      expect(lookup.peekAvailableCommands(scope)).toBeUndefined();
+      const send = jest.fn(() => ({ result: { stopReason: 'end_turn' } }));
+      h.agent.handle('session/prompt', send);
+      h.agent.handle('session/set_mode', async () => {
+        await h.agent.sessionUpdate('native', {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+        });
+        return { result: {} };
+      });
+      if (!live.prepareSlashTurn) throw new Error('Missing command support');
+      await expect(
+        live.prepareSlashTurn(
+          { text: '/compact', userTypedSlash: true },
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({
+        errorCode: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+      });
+      expect(send).not.toHaveBeenCalled();
+      expect(lookup.peekAvailableCommands(scope)).toEqual([]);
+    },
+  );
 
   it('round trips the launch key to the exact Gemini credential required for snapshot lookup', async () => {
     const h = setup();

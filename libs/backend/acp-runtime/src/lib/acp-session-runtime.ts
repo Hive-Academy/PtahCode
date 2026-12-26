@@ -52,7 +52,9 @@ import type {
 import type { IProcessSpawner } from '@ptah-extension/platform-core';
 import type { EffortSupport, LanePermissionMode } from '@ptah-extension/shared';
 import type {
+  ProviderAvailableCommand,
   ProviderApprovalSink,
+  ProviderBackgroundTask,
   ProviderSessionErrorCode,
   ProviderSessionEvent,
   ProviderSessionEventBody,
@@ -251,6 +253,10 @@ export interface AcpSession {
    * {@link getTurnId} names it as soon as this returns.
    */
   prompt(input: string | readonly ContentBlock[]): Promise<number>;
+  /** Prepare the chat mode and return a guarded synchronous submission. */
+  prepareSlashMode(
+    signal: AbortSignal,
+  ): Promise<(input: readonly ContentBlock[]) => void>;
   /** The running turn's id (the `turnId` its events carry), else undefined. */
   getTurnId(): string | undefined;
   /**
@@ -302,6 +308,14 @@ export interface AcpSession {
    * order (empty until one arrives). Each update replaces the whole list.
    */
   getAvailableCommands(): readonly AcpAvailableCommand[];
+  /** Pathless chat list, undefined until the first update. */
+  getAvailableCommandsSnapshot():
+    readonly ProviderAvailableCommand[] | undefined;
+  getCommandsVersion(): number;
+  hasPendingInstructions(): boolean;
+  onCommandsUpdated(
+    listener: (commands: readonly ProviderAvailableCommand[]) => void,
+  ): () => void;
   /** Resolves when the current agent process ends. Never rejects. */
   readonly exited: Promise<AcpProcessExit>;
   readonly stopped: Promise<void>;
@@ -392,7 +406,10 @@ function promptErrorForObserver(error: AcpPromptError): AcpPromptError {
   if (data !== undefined) {
     try {
       const json = JSON.stringify(data);
-      if (json !== undefined && Buffer.byteLength(json) <= ACP_PROMPT_ERROR_DATA_LIMIT) {
+      if (
+        json !== undefined &&
+        Buffer.byteLength(json) <= ACP_PROMPT_ERROR_DATA_LIMIT
+      ) {
         return { code, message, data };
       }
     } catch {
@@ -435,7 +452,9 @@ interface ModelWrite {
   reportedModel?: string;
 }
 
-const activeConfigValue = (option: Record<string, unknown> | undefined): string | null => {
+const activeConfigValue = (
+  option: Record<string, unknown> | undefined,
+): string | null => {
   const value = option?.['currentValue'];
   return typeof value === 'string' && value.trim() ? value : null;
 };
@@ -472,8 +491,11 @@ interface Generation {
 export function createAcpSession(config: AcpSessionConfig): AcpSession {
   const { profile, options, logger, signal } = config;
   const apiSession = options.credentialKind === 'api-key';
-  const key = apiSession ? options.apiKeyEnv?.['GEMINI_API_KEY']?.trim() : undefined;
-  const redact = (text: string): string => key ? text.replaceAll(key, '[redacted]') : text;
+  const key = apiSession
+    ? options.apiKeyEnv?.['GEMINI_API_KEY']?.trim()
+    : undefined;
+  const redact = (text: string): string =>
+    key ? text.replaceAll(key, '[redacted]') : text;
   /**
    * Error data with the key removed. Rate-limit status and reset fields stay
    * readable; data that cannot round-trip through JSON is dropped.
@@ -511,13 +533,18 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     });
   };
 
+  const isAntigravityChat =
+    profile.vendor === 'antigravity' && options.consumer === 'chat';
+
   const mapper = createAcpSessionUpdateMapper({
     extractExitCode: (rawOutput) => profile.extractExitCode?.(rawOutput),
+    classifyAntigravityTaskTool: isAntigravityChat,
   });
 
   /** A separate mapper for history, so the replay never touches live tool state. */
   const replayMapper = createAcpSessionUpdateMapper({
     extractExitCode: (rawOutput) => profile.extractExitCode?.(rawOutput),
+    classifyAntigravityTaskTool: isAntigravityChat,
   });
 
   let sessionId: string | undefined;
@@ -536,6 +563,11 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   let advertisedModels: readonly AcpModelEntry[] = [];
   let reportedModelId: string | null = null;
   /** Latest `available_commands_update` list (session state, not history). */
+  let chatCommandsSnapshot: readonly ProviderAvailableCommand[] | undefined;
+  let commandsVersion = 0;
+  const commandsListeners = new Set<
+    (commands: readonly ProviderAvailableCommand[]) => void
+  >();
   let availableCommands: readonly AcpAvailableCommand[] = [];
   /**
    * Instructions still owed to a new session that took none on `session/new`:
@@ -586,6 +618,204 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   const reportedExtensionMethods = new Set<string>();
   let reportedMalformedUsage = false;
 
+  const ANTIGRAVITY_REPLY_UNSETTLED_MS = 30_000;
+  const ANTIGRAVITY_INACTIVITY_MS = 15 * 60 * 1000;
+  const ANTIGRAVITY_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
+    'agent_message_chunk',
+    'agent_thought_chunk',
+    'tool_call',
+    'tool_call_update',
+    'plan',
+    'usage_update',
+  ]);
+  const ANTIGRAVITY_FOREGROUND_UPDATES: ReadonlySet<string> = new Set([
+    'agent_message_chunk',
+    'agent_thought_chunk',
+    'plan',
+    // agy reports the usage of a model step before the tools of that step.
+    'tool_call',
+  ]);
+
+  interface AntigravityTurnMonitor {
+    readonly target: Generation;
+    readonly turnId: string;
+    active: boolean;
+    replyClosedByUsage: boolean;
+    /** The agent sent something in this turn, so a usage update can close it. */
+    sawOutput: boolean;
+    lastBgKey: string;
+    activeStallReason: 'reply-unsettled' | 'inactive' | undefined;
+    lastActivityAt: number;
+    inactivityTimer: ReturnType<typeof setTimeout> | undefined;
+    unsettledTimer: ReturnType<typeof setTimeout> | undefined;
+    readonly openTools: Map<
+      string,
+      {
+        readonly title: string;
+        readonly kind?: string;
+        readonly isTaskTool?: boolean;
+        tile?: ProviderBackgroundTask;
+      }
+    >;
+  }
+
+  let turnMonitor: AntigravityTurnMonitor | undefined;
+
+  const buildBackgroundTask = (
+    toolId: string,
+    title: string,
+    input: Record<string, unknown> | undefined,
+    presentation:
+      | { readonly toolName: string; readonly input?: Record<string, unknown> }
+      | undefined,
+  ): ProviderBackgroundTask => {
+    const command =
+      typeof input?.['command'] === 'string'
+        ? input['command']
+        : typeof input?.['CommandLine'] === 'string'
+          ? input['CommandLine']
+          : typeof presentation?.input?.['command'] === 'string'
+            ? presentation.input['command']
+            : undefined;
+    const summary =
+      typeof input?.['toolSummary'] === 'string' && input['toolSummary'].trim()
+        ? input['toolSummary'].trim()
+        : typeof input?.['description'] === 'string' &&
+            input['description'].trim()
+          ? input['description'].trim()
+          : title || command || 'Shell command';
+    return {
+      taskId: toolId,
+      taskType: 'local_bash',
+      description: summary,
+      ...(command !== undefined ? { command } : {}),
+    };
+  };
+
+  const clearMonitorTimers = (monitor: AntigravityTurnMonitor): void => {
+    clearTimeout(monitor.inactivityTimer);
+    monitor.inactivityTimer = undefined;
+    clearTimeout(monitor.unsettledTimer);
+    monitor.unsettledTimer = undefined;
+  };
+
+  const clearStallNotice = (monitor: AntigravityTurnMonitor): void => {
+    if (monitor.activeStallReason === undefined) return;
+    monitor.activeStallReason = undefined;
+    emit({ type: 'turnStalled', active: false });
+  };
+
+  const syncBackgroundActivity = (monitor: AntigravityTurnMonitor): void => {
+    const tasks = Array.from(monitor.openTools.values()).flatMap((entry) =>
+      entry.tile ? [entry.tile] : [],
+    );
+    const active = monitor.replyClosedByUsage && monitor.openTools.size > 0;
+    const key = `${active ? 1 : 0}:${JSON.stringify(tasks)}`;
+    if (key === monitor.lastBgKey) return;
+    monitor.lastBgKey = key;
+    emit({ type: 'backgroundActivity', active, tasks });
+  };
+
+  const refreshMonitorTimers = (monitor: AntigravityTurnMonitor): void => {
+    clearMonitorTimers(monitor);
+    if (
+      !monitor.active ||
+      monitor.target !== gen ||
+      !promptInFlight ||
+      currentTurnId !== monitor.turnId
+    ) {
+      return;
+    }
+    if (monitor.openTools.size > 0 || pendingApprovals.size > 0) return;
+    monitor.lastActivityAt = Date.now();
+    monitor.inactivityTimer = setTimeout(() => {
+      if (
+        !monitor.active ||
+        monitor.target !== gen ||
+        !promptInFlight ||
+        currentTurnId !== monitor.turnId ||
+        monitor.openTools.size > 0 ||
+        pendingApprovals.size > 0
+      ) {
+        return;
+      }
+      monitor.activeStallReason = 'inactive';
+      emit({
+        type: 'turnStalled',
+        active: true,
+        reason: 'inactive',
+        silentMs: Math.max(
+          ANTIGRAVITY_INACTIVITY_MS,
+          Date.now() - monitor.lastActivityAt,
+        ),
+      });
+    }, ANTIGRAVITY_INACTIVITY_MS);
+    monitor.inactivityTimer.unref?.();
+    if (monitor.replyClosedByUsage) {
+      monitor.unsettledTimer = setTimeout(() => {
+        if (
+          !monitor.active ||
+          monitor.target !== gen ||
+          !promptInFlight ||
+          currentTurnId !== monitor.turnId ||
+          !monitor.replyClosedByUsage ||
+          monitor.openTools.size > 0 ||
+          pendingApprovals.size > 0
+        ) {
+          return;
+        }
+        monitor.activeStallReason = 'reply-unsettled';
+        emit({
+          type: 'turnStalled',
+          active: true,
+          reason: 'reply-unsettled',
+          silentMs: Math.max(
+            ANTIGRAVITY_REPLY_UNSETTLED_MS,
+            Date.now() - monitor.lastActivityAt,
+          ),
+        });
+      }, ANTIGRAVITY_REPLY_UNSETTLED_MS);
+      monitor.unsettledTimer.unref?.();
+    }
+  };
+
+  const startTurnMonitor = (
+    target: Generation,
+    turnId: string,
+  ): AntigravityTurnMonitor | undefined => {
+    if (!isAntigravityChat) return undefined;
+    const monitor: AntigravityTurnMonitor = {
+      target,
+      turnId,
+      active: true,
+      replyClosedByUsage: false,
+      sawOutput: false,
+      lastBgKey: '0:[]',
+      activeStallReason: undefined,
+      lastActivityAt: Date.now(),
+      inactivityTimer: undefined,
+      unsettledTimer: undefined,
+      openTools: new Map(),
+    };
+    turnMonitor = monitor;
+    refreshMonitorTimers(monitor);
+    return monitor;
+  };
+
+  const disposeTurnMonitor = (emitCleanup: boolean): void => {
+    const monitor = turnMonitor;
+    if (!monitor) return;
+    monitor.active = false;
+    clearMonitorTimers(monitor);
+    monitor.openTools.clear();
+    monitor.replyClosedByUsage = false;
+    if (emitCleanup) {
+      clearStallNotice(monitor);
+      syncBackgroundActivity(monitor);
+    }
+    turnMonitor = undefined;
+  };
+
   /** The current process generation; replaced only by a respawn. */
   let gen!: Generation;
 
@@ -595,7 +825,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       processGeneration: gen.number,
       sequence: ++eventSequence,
       ...(sessionId ? { sessionId } : {}),
-      ...(currentTurnId && body.type !== 'sessionUsage' ? { turnId: currentTurnId } : {}),
+      ...(currentTurnId && body.type !== 'sessionUsage'
+        ? { turnId: currentTurnId }
+        : {}),
       ...body,
     });
   };
@@ -625,7 +857,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     target: Generation,
     updated: readonly Record<string, unknown>[],
   ): void => {
-    const option = updated.find((item) => item['id'] === 'mode' || item['category'] === 'mode');
+    const option = updated.find(
+      (item) => item['id'] === 'mode' || item['category'] === 'mode',
+    );
     if (option) target.mode = { id: activeConfigValue(option) };
   };
 
@@ -633,7 +867,11 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     updated: readonly Record<string, unknown>[],
     configId: string,
   ): string | null =>
-    activeConfigValue(updated.find((item) => item['id'] === configId || item['category'] === 'model'));
+    activeConfigValue(
+      updated.find(
+        (item) => item['id'] === configId || item['category'] === 'model',
+      ),
+    );
 
   const noteModelUpdate = (
     target: Generation,
@@ -651,7 +889,11 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     }
     // A reply to another config write cannot establish the model write's receipt.
     if (source === 'config-reply' || target.modelUpdatesAmbiguous) return;
-    if (write.acceptUpdatesUntil !== undefined && Date.now() > write.acceptUpdatesUntil) return;
+    if (
+      write.acceptUpdatesUntil !== undefined &&
+      Date.now() > write.acceptUpdatesUntil
+    )
+      return;
     write.model = modelFromConfig(updated, write.configId);
   };
 
@@ -678,7 +920,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     target: Generation,
     request: RequestPermissionRequest,
   ): Promise<RequestPermissionResponse> => {
-    if (signal.aborted || target.closed || target.retired || turnCancelledByPtah) {
+    if (
+      signal.aborted ||
+      target.closed ||
+      target.retired ||
+      turnCancelledByPtah
+    ) {
       return cancelledResponse();
     }
     if (!config.approvals) {
@@ -718,6 +965,15 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           mode: livePermission,
         });
         if (!decision.refused) {
+          if (
+            turnMonitor?.active &&
+            turnMonitor.target === target &&
+            promptInFlight &&
+            currentTurnId === turnMonitor.turnId
+          ) {
+            clearStallNotice(turnMonitor);
+            refreshMonitorTimers(turnMonitor);
+          }
           return decision.response;
         }
       }
@@ -748,6 +1004,15 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       asked.signal,
     );
     pendingApprovals.add(asking);
+    if (
+      turnMonitor?.active &&
+      turnMonitor.target === target &&
+      promptInFlight &&
+      currentTurnId === turnMonitor.turnId
+    ) {
+      clearStallNotice(turnMonitor);
+      clearMonitorTimers(turnMonitor);
+    }
     try {
       const outcome = await asking;
       if (target === gen) {
@@ -766,6 +1031,14 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       signal.removeEventListener('abort', stopAsking);
       target.gone.signal.removeEventListener('abort', stopAsking);
       turn?.removeEventListener('abort', stopAsking);
+      if (
+        turnMonitor?.active &&
+        turnMonitor.target === target &&
+        promptInFlight &&
+        currentTurnId === turnMonitor.turnId
+      ) {
+        refreshMonitorTimers(turnMonitor);
+      }
     }
   };
 
@@ -776,7 +1049,25 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       // The command list is session state, not history: an update sent while
       // `session/load` replays is still the agent's current list.
       const commands = readAvailableCommands(notification.update);
-      if (commands) availableCommands = commands;
+      if (commands) {
+        availableCommands = commands;
+        const previous = chatCommandsSnapshot;
+        if (
+          previous?.length !== commands.length ||
+          commands.some(
+            ({ name, description }, index) =>
+              name !== previous[index]?.name ||
+              description !== previous[index]?.description,
+          )
+        ) {
+          chatCommandsSnapshot = commands.map(({ name, description }) =>
+            description ? { name, description } : { name },
+          );
+          commandsVersion++;
+          for (const listener of commandsListeners)
+            listener(chatCommandsSnapshot);
+        }
+      }
       if (replayCollector) {
         // Everything `session/load` sends before it answers is history.
         replayCollector.add(replayMapper.map(notification.update));
@@ -798,8 +1089,23 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         const modeId = modeIdFrom(notification.update);
         if (modeId) target.mode = { id: modeId };
       }
+      const monitor =
+        turnMonitor?.active &&
+        turnMonitor.target === target &&
+        promptInFlight &&
+        currentTurnId === turnMonitor.turnId
+          ? turnMonitor
+          : undefined;
+      const sessionUpdateType = notification.update.sessionUpdate;
+      if (monitor && ANTIGRAVITY_FOREGROUND_UPDATES.has(sessionUpdateType)) {
+        monitor.replyClosedByUsage = false;
+        monitor.sawOutput = true;
+      }
       const update = acpUsageUpdateSchema.safeParse(notification.update);
       if (update.success) {
+        if (monitor?.sawOutput && profile.replyEndsWithUsageUpdate) {
+          monitor.replyClosedByUsage = true;
+        }
         const { used, size, cost, _meta } = update.data;
         const usage = readAcpUsageFields(_meta?.usage, profile.vendor);
         // ACP identifies the session only. A notification may arrive during
@@ -816,9 +1122,91 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
             ? { contextWindow: size }
             : {}),
         };
-        emit({ type: 'sessionUsage', usage: evidence });
+        if (profile.vendor === 'antigravity' && options.consumer === 'chat') {
+          const model = sessionModel();
+          const context = {
+            ...(model ? { model } : {}),
+            contextTokens: used,
+            ...(typeof size === 'number' ? { contextWindow: size } : {}),
+          };
+          const meta = _meta?.['antigravity'];
+          // agy 1.6.4 sends the same disjoint counters as PromptResponse.usage.
+          // Input excludes cache, output includes thoughts. Each frame replaces
+          // the previous one. Never promote a session notification to turnUsage.
+          const progress =
+            isRecord(meta) && readAcpStandardUsage(meta['turnUsage']);
+          if (progress && promptInFlight && currentTurnId) {
+            emit({
+              type: 'usageProgress',
+              provider: name,
+              turnId: currentTurnId,
+              cumulative: true,
+              usage: { ...progress, ...context },
+            });
+          }
+          emit({ type: 'sessionUsage', usage: { ...evidence, ...context } });
+        } else {
+          emit({ type: 'sessionUsage', usage: evidence });
+        }
       }
-      for (const body of mapper.map(notification.update)) emit(body);
+      for (const body of mapper.map(notification.update)) {
+        emit(body);
+        if (!monitor) continue;
+        if (body.type === 'toolStarted') {
+          const isBg =
+            profile.isBackgroundTool?.({
+              title: body.toolName,
+              kind: body.kind,
+              input: body.input,
+              isTaskTool: body.isTaskTool,
+              presentation: body.presentation,
+            }) === true;
+          monitor.openTools.set(body.toolId, {
+            title: body.toolName,
+            kind: body.kind,
+            isTaskTool: body.isTaskTool,
+            ...(isBg
+              ? {
+                  tile: buildBackgroundTask(
+                    body.toolId,
+                    body.toolName,
+                    body.input,
+                    body.presentation,
+                  ),
+                }
+              : {}),
+          });
+        } else if (body.type === 'toolUpdated') {
+          const entry = monitor.openTools.get(body.toolId);
+          if (entry && body.presentation) {
+            const isBg =
+              profile.isBackgroundTool?.({
+                title: entry.title,
+                kind: entry.kind,
+                input: body.presentation.input,
+                isTaskTool: entry.isTaskTool,
+                presentation: body.presentation,
+              }) === true;
+            entry.tile = isBg
+              ? buildBackgroundTask(
+                  body.toolId,
+                  entry.title,
+                  body.presentation.input,
+                  body.presentation,
+                )
+              : undefined;
+          }
+        } else if (body.type === 'toolCompleted') {
+          monitor.openTools.delete(body.toolId);
+          // The agent now reads the result, so its reply is open again.
+          if (monitor.openTools.size === 0) monitor.replyClosedByUsage = false;
+        }
+      }
+      if (monitor && ANTIGRAVITY_ACTIVITY_UPDATES.has(sessionUpdateType)) {
+        clearStallNotice(monitor);
+        syncBackgroundActivity(monitor);
+        refreshMonitorTimers(monitor);
+      }
     },
     requestPermission: async (request) => {
       if (dropStale(target, 'session/request_permission')) {
@@ -1107,7 +1495,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     } catch (error: unknown) {
       const raw = readJsonRpcError(error);
       if (!raw) throw error;
-      const rejected = apiSession && method !== 'initialize' && raw.code === ACP_AUTH_REQUIRED_CODE;
+      const rejected =
+        apiSession &&
+        method !== 'initialize' &&
+        raw.code === ACP_AUTH_REQUIRED_CODE;
       if (apiSession && method === 'authenticate' && !rejected) {
         throw new AcpTurnFailure(
           `${CONNECTION_DISPLAY_NAMES['gemini-api']} authentication unavailable. Retry.`,
@@ -1117,11 +1508,15 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       }
       // Nested wire data can echo the child environment: remove the key from
       // it, but keep it so a rate limit still maps to quota with its reset.
-      const rpc = apiSession ? {
-        code: raw.code,
-        message: rejected ? 'Gemini API key rejected.' : redact(raw.message),
-        data: rejected ? undefined : redactData(raw.data),
-      } : raw;
+      const rpc = apiSession
+        ? {
+            code: raw.code,
+            message: rejected
+              ? 'Gemini API key rejected.'
+              : redact(raw.message),
+            data: rejected ? undefined : redactData(raw.data),
+          }
+        : raw;
       logger?.warn('[AcpSessionHandle] ACP request failed', {
         ...logContext,
         method,
@@ -1139,7 +1534,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         try {
           config.onPromptError(promptErrorForObserver(rpc));
         } catch {
-          logger?.warn('[AcpSessionHandle] prompt error observer failed', logContext);
+          logger?.warn(
+            '[AcpSessionHandle] prompt error observer failed',
+            logContext,
+          );
         }
       }
       if (rejected) throw rejectKey();
@@ -1329,12 +1727,17 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     writesModel = false,
   ): Promise<void> => {
     const target = gen;
-    const write: ModelWrite | undefined = writesModel ? { configId, model: null } : undefined;
+    const write: ModelWrite | undefined = writesModel
+      ? { configId, model: null }
+      : undefined;
     if (write) {
       const previous = target.modelWrite;
       // A late update for an earlier unconfirmed write could describe this
       // write too. Only a response to this request can resolve the ambiguity.
-      if (previous && (previous.acceptUpdatesUntil === undefined || previous.model === null)) {
+      if (
+        previous &&
+        (previous.acceptUpdatesUntil === undefined || previous.model === null)
+      ) {
         target.modelUpdatesAmbiguous = true;
       }
       target.modelWrite = write;
@@ -1353,7 +1756,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       if (updated) {
         advertisedConfig = updated;
         noteConfigMode(target, updated);
-        if (!writesModel && isLive(target)) noteModelUpdate(target, updated, 'config-reply');
+        if (!writesModel && isLive(target))
+          noteModelUpdate(target, updated, 'config-reply');
       }
       if (write && target.modelWrite === write) {
         const confirmed = updated ? modelFromConfig(updated, configId) : null;
@@ -1393,11 +1797,15 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     value: string | boolean,
   ): void => {
     if (!option || typeof option['id'] !== 'string') {
-      throw new AcpTurnFailure(`${name} does not advertise the "${configId}" setting.`);
+      throw new AcpTurnFailure(
+        `${name} does not advertise the "${configId}" setting.`,
+      );
     }
     const values = advertisedValuesOf(option);
     if (typeof value === 'string' && !values.includes(value)) {
-      const available = values.length ? ` Available: ${values.join(', ')}.` : '';
+      const available = values.length
+        ? ` Available: ${values.join(', ')}.`
+        : '';
       throw new AcpTurnFailure(
         `${name} does not offer "${value}" for "${configId}".${available}`,
       );
@@ -1411,7 +1819,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       (!advertisedModels.some((model) => model.id === value) &&
         !(option && advertisedValuesOf(option).includes(value)))
     ) {
-      throw new AcpTurnFailure(`${name} does not advertise the requested model`);
+      throw new AcpTurnFailure(
+        `${name} does not advertise the requested model`,
+      );
     }
   };
 
@@ -1427,9 +1837,11 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       const option = advertisedConfig.find(
         (item) =>
           item['id'] === entry.configId ||
-          (profile.strictAdvertisedControls && item['category'] === entry.configId),
+          (profile.strictAdvertisedControls &&
+            item['category'] === entry.configId),
       );
-      const writesModel = entry.configId === 'model' || option?.['category'] === 'model';
+      const writesModel =
+        entry.configId === 'model' || option?.['category'] === 'model';
       if (profile.strictAdvertisedControls && binding) {
         requireAdvertisedConfig(option, entry.configId, entry.value);
       } else if (writesModel && config.requireAdvertisedModel) {
@@ -1462,7 +1874,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
             : entry.configId;
         await writeConfig(conn, id, configId, entry.value, values, writesModel);
       } catch (error: unknown) {
-        if (keyRejected || binding || !(error instanceof AcpTurnFailure)) throw error;
+        if (keyRejected || binding || !(error instanceof AcpTurnFailure))
+          throw error;
         emitInfo(
           `${error.message}; continuing without the "${entry.configId}" setting`,
         );
@@ -1491,7 +1904,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       const selected = modelFromConfig(advertisedConfig, 'model');
       if (selected && selected !== 'default') return selected;
       if (configured && configured !== 'default') return configured;
-      return reportedModelId && reportedModelId !== 'default' ? reportedModelId : undefined;
+      return reportedModelId && reportedModelId !== 'default'
+        ? reportedModelId
+        : undefined;
     }
     if (configured) return configured;
     const current = optionFor('model')?.['currentValue'];
@@ -1512,7 +1927,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     if (config.requireConfirmedMode) target.requiredModeId = mode;
     const outcome = await switchMode(conn, id, mode);
     if (outcome.ok) {
-      return !config.requireConfirmedMode || (isLive(target) && target.mode?.id === mode);
+      return (
+        !config.requireConfirmedMode ||
+        (isLive(target) && target.mode?.id === mode)
+      );
     }
     emitInfo(
       outcome.unoffered
@@ -1548,7 +1966,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         );
         // A successful dedicated mode RPC confirms the negotiation unless
         // the agent explicitly reported another live mode during the switch.
-        if (target.mode === previous) target.mode = { id: modeIdFrom(response) ?? mode };
+        if (target.mode === previous)
+          target.mode = { id: modeIdFrom(response) ?? mode };
       } else {
         const option = optionFor('mode');
         const values = option ? advertisedValuesOf(option) : [];
@@ -1694,7 +2113,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           'protocol-unsupported',
         );
       }
-      if (signal.aborted || !isLive(target)) throw new AcpTurnFailure('Authentication stopped.');
+      if (signal.aborted || !isLive(target))
+        throw new AcpTurnFailure('Authentication stopped.');
     }
     const mcpServers = profile.strictAdvertisedControls
       ? profile.buildMcpServers(options, init.agentCapabilities)
@@ -1764,7 +2184,11 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     const mode =
       acknowledgedMode ??
       profile.modeFor?.({ ...options, permission: livePermission });
-    if (mode && !(await applyMode(conn, id, mode)) && config.requireConfirmedMode) {
+    if (
+      mode &&
+      !(await applyMode(conn, id, mode)) &&
+      config.requireConfirmedMode
+    ) {
       throw new AcpModeUnconfirmed(name);
     }
     // `onSessionResolved` or the config writes may have aborted the session
@@ -1912,7 +2336,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   const reportedUsage = (response: unknown): ProviderUsage | undefined => {
     if (!isRecord(response)) return undefined;
     const meta = response['_meta'];
-    const extension = readAcpUsageFields(isRecord(meta) ? meta['usage'] : undefined, profile.vendor);
+    const extension = readAcpUsageFields(
+      isRecord(meta) ? meta['usage'] : undefined,
+      profile.vendor,
+    );
     const standard = readAcpStandardUsage(response['usage']);
     const usage = acpPromptUsageSchema.safeParse({
       ...extension,
@@ -1929,6 +2356,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
    */
   const runPromptTurn = async (
     input: string | readonly ContentBlock[],
+    modePrepared = false,
   ): Promise<number> => {
     // Allocated first, so a respawn failure's error carries the turn id too.
     const turnId = `${sessionId ?? budgetRunId}:${budgetRunId}:${runtimeInstance}:${++promptSequence}`;
@@ -2011,10 +2439,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       // or is not sent at all. Set on every prompt, never from a cached mode:
       // the agent can change mode without telling the client (an approval
       // with no `kind`, a standing grant), and one `set_mode` per turn is cheap.
-      const startMode = profile.turnStartMode?.({
-        ...options,
-        permission: livePermission,
-      });
+      const startMode = modePrepared
+        ? undefined
+        : profile.turnStartMode?.({
+            ...options,
+            permission: livePermission,
+          });
       if (startMode) {
         const switched = await switchMode(conn, id, startMode);
         if (dropStale(target, 'session/set_mode reply')) return 1;
@@ -2030,8 +2460,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           return 1;
         }
       }
-      if (config.requireConfirmedMode &&
-          (!isLive(target) || !target.requiredModeId || target.mode?.id !== target.requiredModeId)) {
+      if (
+        config.requireConfirmedMode &&
+        (!isLive(target) ||
+          !target.requiredModeId ||
+          target.mode?.id !== target.requiredModeId)
+      ) {
         notStarted = true;
         emitError(new AcpModeUnconfirmed(name).message);
         stopProcess(target);
@@ -2043,22 +2477,34 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           : [...input];
       const isKimi = profile.vendor === 'kimi';
       const kimiCursor = isKimi
-        ? await captureKimiWireCursor(id, options.workingDirectory, config.baseEnv, approvals.signal)
+        ? await captureKimiWireCursor(
+            id,
+            options.workingDirectory,
+            config.baseEnv,
+            approvals.signal,
+          )
         : undefined;
-      if (isKimi && (timedOut || turnCancelledByPtah || signal.aborted ||
-          dropStale(target, 'Kimi wire cursor'))) return 1;
+      if (
+        isKimi &&
+        (timedOut ||
+          turnCancelledByPtah ||
+          signal.aborted ||
+          dropStale(target, 'Kimi wire cursor'))
+      )
+        return 1;
       const selectedModel = isKimi ? sessionModel() : undefined;
       const owed = pendingInstructions;
       // Sent once: whatever this prompt's outcome, the agent has seen them.
       pendingInstructions = undefined;
-      const response: unknown = await call('session/prompt', () =>
+      startTurnMonitor(target, turnId);
+      const submit = () =>
         conn.prompt({
           sessionId: id,
           prompt: owed
             ? [{ type: 'text', text: acpInstructionsPrefix(owed) }, ...content]
             : content,
-        }),
-      );
+        });
+      const response: unknown = await call('session/prompt', submit);
       // The prompt has answered, so the watchdog can be cleared.
       clearTimeout(watchdog);
       if (target === gen) turnUsage = reportedUsage(response);
@@ -2129,11 +2575,13 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       }
       return exitCode;
     } catch (error: unknown) {
-      if (target === gen && error instanceof AcpTurnFailure) turnUsage = error.usage;
+      if (target === gen && error instanceof AcpTurnFailure)
+        turnUsage = error.usage;
       if (timedOut || dropStale(target, 'session/prompt failure')) return 1;
       return await reportFailure(error);
     } finally {
       clearTimeout(watchdog);
+      disposeTurnMonitor(target === gen);
       if (target === gen) {
         if (exitCode === 0) {
           emit({ type: 'usage', provider: name, turnId, usage: turnUsage });
@@ -2143,7 +2591,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           status:
             exitCode === 0
               ? 'completed'
-              : (signal.aborted || turnCancelledByPtah || stoppedByAgent) && !timedOut
+              : (signal.aborted || turnCancelledByPtah || stoppedByAgent) &&
+                  !timedOut
                 ? 'interrupted'
                 : 'failed',
           // A retired process (a failed cancel write, a kill-style interrupt)
@@ -2166,7 +2615,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
 
   /** A prompt was accepted and has not settled (covers a respawn before it). */
   let turnAccepted = false;
-  const prompt = (input: string | readonly ContentBlock[]): Promise<number> => {
+  const prompt = (
+    input: string | readonly ContentBlock[],
+    modePrepared = false,
+  ): Promise<number> => {
     if (turnAccepted) {
       // Overlapping prompts would share one turn's state (PR #1444 review).
       return Promise.reject(
@@ -2176,7 +2628,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       );
     }
     turnAccepted = true;
-    const pending = runPromptTurn(input).finally(() => {
+    const pending = runPromptTurn(input, modePrepared).finally(() => {
       turnAccepted = false;
     });
     promptSettled = pending;
@@ -2323,7 +2775,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       if (entries.length > 0) emit({ type: 'configChanged' });
       return applied;
     } catch (error: unknown) {
-      if ((!keyRejected && !profile.strictAdvertisedControls) || !(error instanceof AcpTurnFailure)) {
+      if (
+        (!keyRejected && !profile.strictAdvertisedControls) ||
+        !(error instanceof AcpTurnFailure)
+      ) {
         throw error;
       }
       emitError(error.message, error.code);
@@ -2360,7 +2815,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         : advertisedConfig.find(
             (option) =>
               option['id'] === effortConfigId ||
-              (profile.strictAdvertisedControls && option['category'] === effortConfigId),
+              (profile.strictAdvertisedControls &&
+                option['category'] === effortConfigId),
           );
     const currentEffort = effortOption?.['currentValue'];
     const effort =
@@ -2400,7 +2856,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     getTurnId: () => currentTurnId,
     setMode: setModeOnSession,
     get currentModeId() {
-      return isLive(gen) ? gen.mode?.id ?? null : null;
+      return isLive(gen) ? (gen.mode?.id ?? null) : null;
     },
     trackPermission: (permission) => {
       livePermission = permission;
@@ -2409,7 +2865,11 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     confirmedModel: () => {
       const write = gen.modelWrite;
       if (!isLive(gen) || write?.acceptUpdatesUntil === undefined) return null;
-      if (write.reportedModel !== undefined && write.reportedModel !== write.model) return null;
+      if (
+        write.reportedModel !== undefined &&
+        write.reportedModel !== write.model
+      )
+        return null;
       return write.model;
     },
     setEffort,
@@ -2417,12 +2877,59 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     getModes,
     getModels,
     getReportedState,
+    prepareSlashMode: async (abort) => {
+      const target = gen;
+      const conn = target.connection;
+      const id = sessionId;
+      const permission = livePermission;
+      const sequence = promptSequence;
+      const ready = () =>
+        !abort.aborted &&
+        !signal.aborted &&
+        !keyRejected &&
+        target === gen &&
+        isLive(target) &&
+        setupComplete &&
+        sessionId === id &&
+        !turnAccepted &&
+        !promptInFlight &&
+        livePermission === permission &&
+        sequence === promptSequence;
+      if (profile.vendor !== 'antigravity' || !conn || !id || !ready())
+        throw new Error('Session unavailable for command');
+      const mode = profile.turnStartMode?.({ ...options, permission });
+      if (mode && !(await switchMode(conn, id, mode)).ok)
+        throw new Error('Command mode switch failed');
+      const expectedMode = mode ?? target.mode?.id;
+      // This closure is the only path that skips the ordinary per-turn mode RPC.
+      // Check before allocating a turn. Antigravity has no other pre-send awaits.
+      return (input) => {
+        if (
+          !ready() ||
+          target.mode?.id !== expectedMode ||
+          (config.requireConfirmedMode &&
+            (!target.requiredModeId ||
+              target.mode?.id !== target.requiredModeId))
+        )
+          throw new Error('Session changed during command preparation');
+        void prompt(input, true);
+      };
+    },
+    getAvailableCommandsSnapshot: () => chatCommandsSnapshot,
+    getCommandsVersion: () => commandsVersion,
+    hasPendingInstructions: () => !!pendingInstructions,
+    onCommandsUpdated: (listener) => {
+      commandsListeners.add(listener);
+      return () => commandsListeners.delete(listener);
+    },
     getAvailableCommands: () => availableCommands,
     get exited() {
       return gen.transport.exited;
     },
     get stopped() {
-      return gen.transport.stopped ?? gen.transport.exited.then(() => undefined);
+      return (
+        gen.transport.stopped ?? gen.transport.exited.then(() => undefined)
+      );
     },
     get spawned() {
       // An in-memory transport (specs) has no spawn to wait for.

@@ -1,6 +1,10 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { ProviderSessionEventBody } from '@ptah-extension/provider-session-contracts';
-import { antigravityMcpToolName } from '@ptah-extension/shared';
+import {
+  antigravityMcpToolName,
+  isAgentDispatchTool,
+  isTaskToolInput,
+} from '@ptah-extension/shared';
 
 const MAX_TOOL_OUTPUT_CHARS = 64 * 1024;
 const TRUNCATION_MARKER = '\n… [output truncated]';
@@ -16,12 +20,14 @@ const USER_MESSAGE_ITEM = 'user-message';
  * the terminal update falls back to these (PR #1450 review).
  */
 interface ToolCallDetails {
+  readonly name?: string;
   readonly kind?: string;
   readonly title?: string;
   readonly output?: string;
   readonly input?: Record<string, unknown>;
   readonly path?: string;
   readonly diffs?: ReadonlyMap<string, ToolDiff>;
+  readonly isTaskTool?: boolean;
 }
 
 interface ToolDiff {
@@ -44,6 +50,8 @@ export interface AcpSessionUpdateMapper {
 
 export interface AcpSessionUpdateMapperOptions {
   readonly extractExitCode?: (rawOutput: unknown) => number | undefined;
+  /** Classify subagent/task calls from supported Antigravity tool metadata. */
+  readonly classifyAntigravityTaskTool?: boolean;
 }
 
 /** A notice a stop reason adds to the turn (rendered as an info or error row). */
@@ -173,6 +181,31 @@ function presentAgyMcpTool(
   };
 }
 
+/**
+ * Explicit Antigravity task/subagent classification from supported tool
+ * metadata only (never by `title` alone, and never capturing MCP tools).
+ */
+function classifyAgyTaskTool(details: {
+  readonly name?: string;
+  readonly kind?: string;
+  readonly input?: Record<string, unknown>;
+  readonly isMcp: boolean;
+}): boolean {
+  if (details.isMcp) return false;
+  if (isTaskToolInput(details.input)) return true;
+  const camelType = details.input?.['subagentType'];
+  if (typeof camelType === 'string' && camelType.trim().length > 0) return true;
+  if (
+    typeof details.name === 'string' &&
+    (isAgentDispatchTool(details.name) ||
+      details.name === 'invoke_subagent' ||
+      details.name === 'browser_subagent')
+  ) {
+    return true;
+  }
+  return details.kind === 'agent' || details.kind === 'subagent';
+}
+
 function presentTool(details: ToolCallDetails): {
   toolName: string;
   input?: Record<string, unknown>;
@@ -180,6 +213,12 @@ function presentTool(details: ToolCallDetails): {
   const { kind, title, input } = details;
   const mcpCall = presentAgyMcpTool(title, input);
   if (mcpCall) return mcpCall;
+  if (details.isTaskTool) {
+    return {
+      toolName: title && isAgentDispatchTool(title) ? title : (title ?? 'Task'),
+      ...(input === undefined ? {} : { input }),
+    };
+  }
   const diffs = Array.from(details.diffs?.values() ?? []);
   if (kind === 'execute') {
     const command =
@@ -222,7 +261,11 @@ function presentTool(details: ToolCallDetails): {
       ...(diffs.length === 1 ? { file_path: diffs[0].path } : {}),
       changes: diffs.map(({ path, oldText, newText, patch }) => {
         if (kind === 'delete')
-          return { path, kind: { type: 'delete' }, diff: oldText ?? patch ?? '' };
+          return {
+            path,
+            kind: { type: 'delete' },
+            diff: oldText ?? patch ?? '',
+          };
         if (oldText === undefined && newText !== undefined)
           return { path, kind: { type: 'add' }, diff: newText };
         return {
@@ -271,7 +314,9 @@ function outputFromToolUpdate(
 function isTerminalToolStatus(
   status: unknown,
 ): status is 'completed' | 'failed' | 'cancelled' {
-  return status === 'completed' || status === 'failed' || status === 'cancelled';
+  return (
+    status === 'completed' || status === 'failed' || status === 'cancelled'
+  );
 }
 
 /** Updates that belong to the agent's side of a turn. */
@@ -326,6 +371,8 @@ export function createAcpSessionUpdateMapper(
     toolCallId: string,
   ): ProviderSessionEventBody[] => {
     const remembered = tools.get(toolCallId);
+    const name =
+      typeof update['name'] === 'string' ? update['name'] : remembered?.name;
     const kind =
       typeof update['kind'] === 'string' ? update['kind'] : remembered?.kind;
     const title =
@@ -345,23 +392,35 @@ export function createAcpSessionUpdateMapper(
       remembered?.path;
     const content = update['content'];
     const changes = toolDiffs(content);
-    const replacesDiffs = Array.isArray(content) &&
+    const replacesDiffs =
+      Array.isArray(content) &&
       (changes.length > 0 || remembered?.diffs !== undefined);
     const diffs = replacesDiffs
       ? new Map(changes.map((change) => [change.path, change]))
       : remembered?.diffs;
+    const isMcp =
+      Boolean(presentAgyMcpTool(title, input)) ||
+      (typeof name === 'string' && /^mcp_/.test(name));
+    const isTaskTool =
+      remembered?.isTaskTool ??
+      (options.classifyAntigravityTaskTool
+        ? classifyAgyTaskTool({ name, kind, input, isMcp })
+        : undefined);
     const details: ToolCallDetails = {
+      name,
       kind,
       title,
       output,
       input,
       path,
       diffs,
+      ...(isTaskTool !== undefined ? { isTaskTool } : {}),
     };
     const events: ProviderSessionEventBody[] = [];
     if (update['sessionUpdate'] === 'tool_call' && title !== undefined) {
       events.push({
         type: 'toolStarted',
+        ...(isTaskTool ? { isTaskTool: true } : {}),
         toolId: toolCallId,
         toolName: kind === 'edit' || kind === 'delete' ? kind : title,
         kind,
@@ -393,22 +452,26 @@ export function createAcpSessionUpdateMapper(
     const isCommand = status === 'completed' && kind === 'execute';
     // A shell card reads only the command in its input. Put a reported patch
     // in its output so a shell edit still has one card.
-    const commandDiffs = kind === 'execute' && details.diffs
-      ? Array.from(details.diffs.values(), ({ path, oldText, newText }) =>
-          `${path}\n${snapshotDiff(oldText, newText)}`,
-        ).join('\n')
-      : undefined;
+    const commandDiffs =
+      kind === 'execute' && details.diffs
+        ? Array.from(
+            details.diffs.values(),
+            ({ path, oldText, newText }) =>
+              `${path}\n${snapshotDiff(oldText, newText)}`,
+          ).join('\n')
+        : undefined;
     events.push({
       type: 'toolCompleted',
       toolId: toolCallId,
       status,
       toolName: title,
       kind,
-      output: status === 'cancelled'
-        ? 'Tool cancelled.'
-        : commandDiffs
-          ? capOutput(output ? `${output}\n${commandDiffs}` : commandDiffs)
-          : output ?? '',
+      output:
+        status === 'cancelled'
+          ? 'Tool cancelled.'
+          : commandDiffs
+            ? capOutput(output ? `${output}\n${commandDiffs}` : commandDiffs)
+            : (output ?? ''),
       exitCode: isCommand
         ? options.extractExitCode?.(update['rawOutput'])
         : undefined,

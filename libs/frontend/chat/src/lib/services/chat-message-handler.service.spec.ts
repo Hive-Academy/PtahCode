@@ -25,6 +25,7 @@ import {
   SurfaceId,
   TabManagerService,
 } from '@ptah-extension/chat-state';
+import { CommandDiscoveryFacade } from '@ptah-extension/core';
 import { ChatMessageHandler } from './chat-message-handler.service';
 import { StreamFlushScheduler } from './stream-flush-scheduler.service';
 import { StreamViewportController } from './stream-viewport-controller.service';
@@ -109,6 +110,7 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
   let surfaceRegistry: StreamingSurfaceRegistry;
   let consoleWarnSpy: jest.SpyInstance;
   let handleQueuedState: jest.Mock;
+  let invalidateCommands: jest.Mock;
 
   function registerSurfaceAdapter(surfaceId: SurfaceId): void {
     surfaceRegistry.register(
@@ -120,6 +122,7 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
 
   beforeEach(() => {
     handleQueuedState = jest.fn();
+    invalidateCommands = jest.fn();
     chatStore = {
       permissionRequests: jest.fn(() => []),
       handlePermissionAutoResolved: jest.fn(),
@@ -188,6 +191,10 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
         { provide: SessionOrganizerService, useValue: organizer },
         { provide: SessionOrganizationCache, useValue: organizationCache },
         { provide: HandoffChainClient, useValue: handoffChain },
+        {
+          provide: CommandDiscoveryFacade,
+          useValue: { invalidateCommands },
+        },
       ],
     });
 
@@ -1421,6 +1428,37 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
       });
       expect(consoleWarnSpy).toHaveBeenCalled();
       expect(chatStore.resyncStream.mock.calls[0][2].liveSeedBlocks).toBeUndefined();
+    });
+  });
+
+  describe('AUTOCOMPLETE_COMMANDS_INVALIDATED', () => {
+    it('subscribes to AUTOCOMPLETE_COMMANDS_INVALIDATED and forwards valid payloads', () => {
+      expect(handler.handledMessageTypes).toContain(
+        MESSAGE_TYPES.AUTOCOMPLETE_COMMANDS_INVALIDATED,
+      );
+
+      handler.handleMessage({
+        type: MESSAGE_TYPES.AUTOCOMPLETE_COMMANDS_INVALIDATED,
+        payload: { sessionId: 'sess-1', providerId: 'antigravity-cli' },
+      });
+
+      expect(invalidateCommands).toHaveBeenCalledWith({
+        sessionId: 'sess-1',
+        providerId: 'antigravity-cli',
+      });
+    });
+
+    it('drops malformed invalidation payloads without calling invalidateCommands', () => {
+      handler.handleMessage({
+        type: MESSAGE_TYPES.AUTOCOMPLETE_COMMANDS_INVALIDATED,
+        payload: { sessionId: '' },
+      });
+      handler.handleMessage({
+        type: MESSAGE_TYPES.AUTOCOMPLETE_COMMANDS_INVALIDATED,
+        payload: null,
+      });
+
+      expect(invalidateCommands).not.toHaveBeenCalled();
     });
   });
 });

@@ -19,8 +19,31 @@
  * failure line) and completes it, so a turn that failed before any output (a
  * refused handshake, a rejected prompt) is not an empty row.
  */
-import type { EventSource, FlatStreamEventUnion } from '@ptah-extension/shared';
-import type { ProviderSessionEvent } from './provider-session-events';
+import type {
+  EventSource,
+  FlatStreamEventUnion,
+  MessageTokenUsage,
+} from '@ptah-extension/shared';
+import type {
+  ProviderSessionEvent,
+  ProviderUsage,
+} from './provider-session-events';
+
+/** The same optional counters go to stream messages and turn results. */
+export function providerMessageTokenUsage(
+  usage: ProviderUsage,
+): MessageTokenUsage {
+  return {
+    input: usage.inputTokens,
+    output: usage.outputTokens,
+    ...(typeof usage.cacheReadTokens === 'number' && {
+      cacheRead: usage.cacheReadTokens,
+    }),
+    ...(typeof usage.cacheWriteTokens === 'number' && {
+      cacheCreation: usage.cacheWriteTokens,
+    }),
+  };
+}
 
 export interface FlatStreamProjectorIds {
   /** Used when an event carries no session id; omitted when neither is known. */
@@ -285,6 +308,18 @@ export function createFlatStreamProjector(
         });
         return out;
       }
+      case 'usageProgress': {
+        if (!event.cumulative) return [];
+        const state = turnFor(event);
+        if (state.completed) return [];
+        return [
+          {
+            ...base(state.messageId, 'progress'),
+            eventType: 'message_delta',
+            tokenUsage: providerMessageTokenUsage(event.usage),
+          },
+        ];
+      }
       case 'usage': {
         const state = turnFor(event);
         if (!state.started || state.completed) return [];
@@ -296,10 +331,7 @@ export function createFlatStreamProjector(
             eventType: 'message_complete',
             ...(usage
               ? {
-                  tokenUsage: {
-                    input: usage.inputTokens,
-                    output: usage.outputTokens,
-                  },
+                  tokenUsage: providerMessageTokenUsage(usage),
                   ...(usage.model ? { model: usage.model } : {}),
                   ...(usage.costUsd === undefined
                     ? {}
@@ -347,10 +379,7 @@ export function createFlatStreamProjector(
           eventType: 'message_complete',
           stopReason: event.status,
           ...(event.usage && {
-            tokenUsage: {
-              input: event.usage.inputTokens,
-              output: event.usage.outputTokens,
-            },
+            tokenUsage: providerMessageTokenUsage(event.usage),
           }),
         });
         return out;
@@ -364,8 +393,8 @@ export function createFlatStreamProjector(
       case 'configChanged':
       case 'info':
       case 'diagnostic':
-      case 'usageProgress':
-        // Mid-turn usage never completes the message; the turn's `usage` does.
+      case 'backgroundActivity':
+      case 'turnStalled':
         return [];
       default: {
         const unknownEvent: never = event;

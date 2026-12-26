@@ -50,7 +50,12 @@ import {
   SessionLivenessRegistry,
   TabManagerService,
 } from '@ptah-extension/chat-state';
-import type { TabState } from '@ptah-extension/chat-types';
+import {
+  isAntigravityProviderId,
+  isAntigravityTurnState,
+  type TabState,
+} from '@ptah-extension/chat-types';
+import { BackgroundTaskStore } from './background-task.store';
 import { MessageFinalizationService } from './message-finalization.service';
 import { PermissionHandlerService } from './permission-handler.service';
 import { QueuedPromptRecord } from './queued-prompt-record.service';
@@ -71,6 +76,13 @@ export class TurnStateApplier {
   private readonly liveness = inject(SessionLivenessRegistry);
   private readonly permissionHandler = inject(PermissionHandlerService);
   private readonly queuedPrompts = inject(QueuedPromptRecord);
+  private readonly backgroundTasks = inject(BackgroundTaskStore);
+  /**
+   * Sessions observed with Antigravity `generatingTasks` so a subsequent
+   * terminal revision (which omits `generatingTasks`) can still clear their
+   * tiles even when no tab resolves or `tab.providerId` was unset.
+   */
+  private readonly antigravityTileSessions = new Set<string>();
   /**
    * Last accepted revision per session for events that resolve no tab. Keyed
    * by session id; bounded by `SURFACE_REVISION_MAP_LIMIT`.
@@ -171,6 +183,15 @@ export class TurnStateApplier {
       }
     }
 
+    const hasAntigravityTarget = targets.some(({ tab }) =>
+      isAntigravityTurnState(tab, event),
+    );
+    const hasNonAntigravityTarget = targets.some(
+      ({ tab }) =>
+        tab.providerId !== undefined &&
+        !isAntigravityProviderId(tab.providerId),
+    );
+
     for (const { tab } of targets) {
       const finalAssistantMessageId = finalIds.get(tab.id);
       if (finalAssistantMessageId === undefined) {
@@ -185,6 +206,11 @@ export class TurnStateApplier {
     if (!event.sessionId) return;
 
     if (targets.length > 0) {
+      this.reconcileGeneratingTiles(
+        event,
+        hasAntigravityTarget,
+        hasNonAntigravityTarget,
+      );
       const workspacePath = targets.find(
         (t) => t.workspacePath !== undefined,
       )?.workspacePath;
@@ -212,7 +238,57 @@ export class TurnStateApplier {
       });
       return;
     }
+    this.reconcileGeneratingTiles(event, false, false);
     this.markLiveness(event.sessionId, event.phase, undefined);
+  }
+
+  /**
+   * Sync or clear `BackgroundTaskStore` for accepted Antigravity revisions
+   * without touching another provider's tiles on absent `generatingTasks` or
+   * empty SDK `backgroundTasks`.
+   */
+  private reconcileGeneratingTiles(
+    event: TurnStateEvent,
+    hasAntigravityTarget: boolean,
+    hasNonAntigravityTarget: boolean,
+  ): void {
+    const sessionId = event.sessionId;
+    if (!sessionId || hasNonAntigravityTarget) return;
+
+    if (event.phase === 'generating') {
+      if (event.generatingTasks === undefined) return;
+      this.rememberAntigravityTileSession(sessionId);
+      this.backgroundTasks.replace({
+        id: event.id,
+        eventType: 'background_tasks_snapshot',
+        timestamp: event.timestamp,
+        source: event.source,
+        messageId: event.messageId,
+        sessionId,
+        tasks: event.generatingTasks,
+      });
+      return;
+    }
+
+    if (
+      isTerminalTurnPhase(event.phase) &&
+      (hasAntigravityTarget ||
+        this.antigravityTileSessions.has(sessionId) ||
+        (event.generatingTasks !== undefined &&
+          event.generatingTasks.length === 0))
+    ) {
+      this.backgroundTasks.clearSession(sessionId);
+      this.antigravityTileSessions.delete(sessionId);
+    }
+  }
+
+  private rememberAntigravityTileSession(sessionId: string): void {
+    if (this.antigravityTileSessions.has(sessionId)) return;
+    if (this.antigravityTileSessions.size >= SURFACE_REVISION_MAP_LIMIT) {
+      const oldest = this.antigravityTileSessions.values().next().value;
+      if (oldest !== undefined) this.antigravityTileSessions.delete(oldest);
+    }
+    this.antigravityTileSessions.add(sessionId);
   }
 
   /** Revision guard for sessions without an accepted tab (see `apply`). */

@@ -13,9 +13,11 @@ export type {
   ProviderSessionCapabilities,
   ProviderSessionLogger,
   AcpProviderSessionOpenRequest,
+  AntigravityTemplateLookup,
   PiChatRuntimePort,
   PiProviderSessionOpenRequest,
   PiSourceSelection,
+  PreparedProviderSlashTurn,
   ProviderSessionOpenRequest,
   ProviderSessionSpawnedProcess,
   ProviderSessionPermission,
@@ -28,9 +30,25 @@ export type {
   ProviderTurnReceipt,
 } from './lib/provider-session.types';
 export type {
+  AntigravitySlashCommandKind,
+  AntigravitySlashResolution,
+  AntigravitySlashTemplateRef,
+  ProviderAvailableCommand,
+  ProviderSlashTemplateScan,
+} from './lib/provider-slash-command';
+export {
+  ANTIGRAVITY_COLD_START_CHAT_COMMANDS,
+  expandSlashCommandTemplate,
+  isProviderSlashTraversal,
+  isValidProviderSlashCommandName,
+  parseProviderSlashCommand,
+  resolveAntigravitySlashCommand,
+} from './lib/provider-slash-command';
+export type {
   ProviderApprovalDecision,
   ProviderApprovalRequest,
   ProviderApprovalSink,
+  ProviderBackgroundTask,
   ProviderPlanEntry,
   ProviderReplayAttachment,
   ProviderSessionError,
@@ -42,7 +60,10 @@ export type {
   ProviderUsage,
 } from './lib/provider-session-events';
 export { projectToCliSegments } from './lib/cli-segment-projector';
-export { createFlatStreamProjector } from './lib/flat-stream-projector';
+export {
+  createFlatStreamProjector,
+  providerMessageTokenUsage,
+} from './lib/flat-stream-projector';
 export type {
   FlatStreamProjector,
   FlatStreamProjectorIds,
