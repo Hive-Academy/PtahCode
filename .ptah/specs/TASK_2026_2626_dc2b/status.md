@@ -14,6 +14,8 @@ Worktree `.claude-worktrees/provider-switch-context`, branch `feat/provider-swit
 ## Known limits
 - A turn or message that starts in the old chat while the new chat starts ends with the old session. A Claude to Claude-SDK switch logs no warning for it.
 - A late notice of a closing Codex session can still reach the tab.
+- If the end of the old session fails after a switch, its stream stays detached. Another tab that shows the old chat can then get no output.
+- The late end of an older turn can refuse one switch as busy. The next click works.
 - The redaction works with known patterns. `chat-carry-over-redaction.ts` lists its limits.
 
 ## With the Antigravity PR #2049
