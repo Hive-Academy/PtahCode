@@ -167,4 +167,87 @@ describe('AttachmentTrayComponent', () => {
     ).not.toBeNull();
     fixture.destroy();
   });
+
+  it('scrolls a focused chip button into view without smooth scrolling', () => {
+    TestBed.configureTestingModule({
+      imports: [TrayHost],
+      providers: [
+        { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
+        {
+          provide: FilePickerService,
+          useValue: { isFileSupported: () => true },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(TrayHost);
+    fixture.componentInstance.attachments.images.set([
+      {
+        id: 'img-focus',
+        data: 'aGk=',
+        mediaType: 'image/png',
+        dataUrl: 'data:image/png;base64,aGk=',
+        name: 'shot.png',
+      },
+    ]);
+    fixture.detectChanges();
+    const element = fixture.nativeElement as HTMLElement;
+    const row = element.querySelector('.ptah-fold-fade') as HTMLElement;
+    const remove = element.querySelector(
+      'button[aria-label="Remove shot.png"]',
+    ) as HTMLButtonElement;
+    expect(remove).not.toBeNull();
+    expect(remove.classList.contains('compact:scroll-m-1')).toBe(true);
+
+    const scrollSpy = jest.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollSpy;
+    try {
+      remove.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      expect(scrollSpy).toHaveBeenCalledWith({
+        block: 'nearest',
+        inline: 'nearest',
+      });
+
+      scrollSpy.mockClear();
+      row.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      expect(scrollSpy).not.toHaveBeenCalled();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
+    fixture.destroy();
+  });
+
+  it('gives a blocked image chip the full name as its title and accessible name', () => {
+    TestBed.configureTestingModule({
+      imports: [TrayHost],
+      providers: [
+        { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
+        {
+          provide: FilePickerService,
+          useValue: { isFileSupported: () => true },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(TrayHost);
+    fixture.componentInstance.blocked.set(true);
+    fixture.componentInstance.attachments.images.set([
+      {
+        id: 'img-long',
+        data: 'aGk=',
+        mediaType: 'image/png',
+        dataUrl: 'data:image/png;base64,aGk=',
+        name: 'screenshot-of-the-very-long-mobile-layout-check-final.png',
+      },
+    ]);
+    fixture.detectChanges();
+    const element = fixture.nativeElement as HTMLElement;
+    const name = 'screenshot-of-the-very-long-mobile-layout-check-final.png';
+    const chip = element.querySelector(`[title="${name}"]`);
+    expect(chip).not.toBeNull();
+    expect(
+      element.querySelector(`[role="img"][aria-label="${name}"]`),
+    ).not.toBeNull();
+    fixture.destroy();
+  });
 });

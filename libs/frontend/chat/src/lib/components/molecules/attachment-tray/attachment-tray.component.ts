@@ -37,6 +37,7 @@ import {
     ) {
       <div
         class="ptah-fold-fade flex flex-wrap gap-2 px-3 pt-3 compact:flex-nowrap compact:overflow-x-auto compact:overflow-y-hidden compact:pb-1"
+        (focusin)="scrollFocusedChipIntoView($event)"
       >
         @for (file of attachments.files(); track file.path) {
           <ptah-file-tag
@@ -47,6 +48,7 @@ import {
         @for (image of attachments.images(); track image.id) {
           <div
             class="relative group compact:flex compact:shrink-0 compact:items-center compact:gap-1"
+            [attr.title]="image.name"
           >
             <div class="relative">
               @if (image.data) {
@@ -101,7 +103,7 @@ import {
                   (imagesBlocked()
                     ? 'opacity-100'
                     : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100') +
-                  ' compact:!opacity-100'
+                  ' compact:!opacity-100 compact:scroll-m-1'
                 "
                 type="button"
                 (click)="attachments.remove(image.id)"
@@ -154,4 +156,15 @@ export class AttachmentTrayComponent {
   readonly imagesBlocked = input(false);
   protected readonly XIcon = X;
   protected readonly ImageIcon = Image;
+
+  /**
+   * Keyboard focus can reach a button that a compact scrolling row has moved out of view.
+   * Bring that button into view, with no smooth scroll, so its focus ring stays visible.
+   */
+  scrollFocusedChipIntoView(event: FocusEvent): void {
+    const target = event.target;
+    if (target instanceof HTMLButtonElement) {
+      target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }
 }
