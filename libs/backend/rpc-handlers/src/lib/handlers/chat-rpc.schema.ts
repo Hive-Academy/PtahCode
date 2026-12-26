@@ -307,6 +307,8 @@ export const ChatAbortParamsSchema = z
   .object({
     sessionId: uuidString('sessionId'),
     source: z.enum(CHAT_ABORT_SOURCES).optional(),
+    tabId: uuidString('tabId').optional(),
+    stillDisplayed: z.boolean().optional(),
   })
   .passthrough();
 

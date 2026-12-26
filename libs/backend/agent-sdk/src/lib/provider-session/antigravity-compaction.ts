@@ -42,10 +42,14 @@ export class AntigravityCompaction {
     // Automatic compaction was not observed live. Require both a large
     // absolute drop and a third of the prior fill. The captured manual
     // boundary (23,504 -> 12,955) clears both, small fluctuations do not.
-    const reduction = before.used - used;
-    if (reduction >= 8192 && reduction >= before.used / 3) {
-      this.drop = { before, after };
-    }
+    // Recheck the original baseline until the turn settles. A temporary
+    // dip that recovers is not a transcript boundary. Partial growth after
+    // a real compaction keeps the boundary.
+    const baseline = this.drop?.before ?? before;
+    const reduction = baseline.used - used;
+    if (reduction < 8192) this.drop = undefined;
+    else if (reduction >= baseline.used / 3)
+      this.drop = { before: baseline, after };
   }
 
   finish(

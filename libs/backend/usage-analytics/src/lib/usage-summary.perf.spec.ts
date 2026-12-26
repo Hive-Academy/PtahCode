@@ -467,7 +467,12 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
     });
     const statsRepo = new SessionStatsRepository({ ready: async () => wrappedDb });
     const pricing = new UsagePricingService({
-      getPricing: async () => null,
+      getPricing: async () => ({
+        inputCostPerToken: 3e-6,
+        outputCostPerToken: 15e-6,
+        cacheReadCostPerToken: 0.3e-6,
+        cacheCreationCostPerToken: 3.75e-6,
+      }),
       ensureHydrated: async () => false,
     });
     const emptyClaude = {
@@ -559,7 +564,12 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
     });
     const statsRepo = new SessionStatsRepository({ ready: async () => wrappedDb });
     const pricing = new UsagePricingService({
-      getPricing: async () => null,
+      getPricing: async () => ({
+        inputCostPerToken: 3e-6,
+        outputCostPerToken: 15e-6,
+        cacheReadCostPerToken: 0.3e-6,
+        cacheCreationCostPerToken: 3.75e-6,
+      }),
       ensureHydrated: async () => false,
     });
     const emptyClaude = {
@@ -580,10 +590,10 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
     );
 
     try {
-      // 1. Two concurrent identical calls share one computation.
+      // 1. Two concurrent identical calls share one computation (90d covers seeded rows so pricing resolves).
       const [first, second] = await Promise.all([
-        service.summarize({ range: 30 }, targetWorkspace),
-        service.summarize({ range: 30 }, targetWorkspace),
+        service.summarize({ range: 90 }, targetWorkspace),
+        service.summarize({ range: 90 }, targetWorkspace),
       ]);
       expect(first).toEqual(second);
       const queriesAfterFirst = turnQueries;
@@ -591,7 +601,7 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
 
       // 2. Repeated call on unchanged ledger answers from cache with zero turn queries.
       turnQueries = 0;
-      const third = await service.summarize({ range: 30 }, targetWorkspace);
+      const third = await service.summarize({ range: 90 }, targetWorkspace);
       expect(turnQueries).toBe(0);
       expect(third).toEqual(first);
 
@@ -620,7 +630,7 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
         host: 'electron',
       });
       turnQueries = 0;
-      const afterSameConn = await service.summarize({ range: 30 }, targetWorkspace);
+      const afterSameConn = await service.summarize({ range: 90 }, targetWorkspace);
       expect(turnQueries).toBeGreaterThan(0);
       const totalInputBefore = first.facts.reduce((s, f) => s + f.inputUncachedTokens, 0);
       const totalInputAfterSame = afterSameConn.facts.reduce((s, f) => s + f.inputUncachedTokens, 0);
@@ -646,7 +656,7 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
         otherConn.close();
       }
       turnQueries = 0;
-      const afterCrossConn = await service.summarize({ range: 30 }, targetWorkspace);
+      const afterCrossConn = await service.summarize({ range: 90 }, targetWorkspace);
       expect(turnQueries).toBeGreaterThan(0);
       const totalInputAfterCross = afterCrossConn.facts.reduce((s, f) => s + f.inputUncachedTokens, 0);
       expect(totalInputAfterCross).toBe(totalInputAfterSame + 8888);
@@ -710,6 +720,184 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
       }
     } finally {
       seeded.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads one consistent 90d snapshot with zero discarded passes and bounded event-loop delay while another connection commits between slices (S5)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-s5-concurrent-'));
+    const dbFile = path.join(tmpDir, 'sessions.sqlite');
+    const targetWorkspace = '/synthetic/repo-alpha/wt-1';
+    const nowMs = Date.now();
+    const TOTAL_ROWS = 100_000;
+
+    const seeded = await seedSyntheticDb(dbFile, nowMs, TOTAL_ROWS, targetWorkspace);
+    seeded.close();
+
+    let maxSqlMs = 0;
+    let groupSliceQueries = 0;
+    let snapshotStarts = 0;
+    let maxGroupRangeMs = 0;
+    let activeConnections = 0;
+    let openedConnections = 0;
+    let commitCount = 0;
+
+    const writer = new DatabaseSync(dbFile);
+    writer.exec('PRAGMA busy_timeout = 5000');
+    const insertMidFlight = writer.prepare(`INSERT INTO session_usage_turns (
+      session_id, producer, run_id, turn_id, model_id, event_key, occurred_at_ms,
+      provider_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+      known_cost_micro_usd, cost_authority, cost_basis, source, pricing_version, revision,
+      workspace_key, host, billable
+    ) VALUES (?, 'sdk-owner', 'run-mid', 'turn-mid', 'claude-sonnet-4-5', ?, ?,
+      'anthropic', 10000, 500, 0, 0, 50000, 'provider-reported', 'reported', 'live', NULL, 1,
+      ?, 'electron', 1)`);
+    const targetKey = worktreePathKey(targetWorkspace);
+    const today = Math.floor(nowMs / 86_400_000) * 86_400_000;
+    const windowSince = today - 89 * 86_400_000;
+
+    let commitBetweenSlices = false;
+    const store = new SessionStoreDatabase(dbFile, NOOP_LOGGER, (file) => {
+      const raw = new DatabaseSync(file);
+      openedConnections++;
+      activeConnections++;
+      const wrapped = wrapRawDb(raw, (_sql, ms) => {
+        if (ms > maxSqlMs) maxSqlMs = ms;
+      });
+      return {
+        open: true,
+        inTransaction: false,
+        exec: (sql: string) => wrapped.exec(sql),
+        prepare: (sql: string) => {
+          const stmt = wrapped.prepare(sql);
+          if (!sql.includes('GROUP BY 1, 2, 3, 4, 5, 6')) return stmt;
+          return {
+            ...stmt,
+            all: (...params: unknown[]) => {
+              groupSliceQueries++;
+              const from = typeof params[1] === 'number' ? params[1] : 0;
+              const until = typeof params[2] === 'number' ? params[2] : 0;
+              if (from === windowSince) snapshotStarts++;
+              if (until - from > maxGroupRangeMs) maxGroupRangeMs = until - from;
+              const rows = stmt.all(...params);
+              if (commitBetweenSlices) {
+                commitCount++;
+                insertMidFlight.run(
+                  `mid-flight-sess-${commitCount}`,
+                  `mid-flight-ev-${commitCount}`,
+                  today + commitCount,
+                  targetKey,
+                );
+              }
+              return rows;
+            },
+          };
+        },
+        pragma: () => undefined,
+        transaction: <F extends (...args: unknown[]) => unknown>(fn: F) => fn,
+        close: () => {
+          activeConnections--;
+          raw.close();
+        },
+      };
+    });
+
+    const statsRepo = new SessionStatsRepository(store, NOOP_LOGGER);
+    const pricing = new UsagePricingService({
+      getPricing: async () => null,
+      ensureHydrated: async () => false,
+    });
+    const emptyClaude = {
+      read: async (): Promise<UsageSourceResult> => ({
+        contributions: [],
+        status: { sourceId: 'claude-ledger', status: 'complete' },
+      }),
+    };
+    const noCodex = { listCodexRoots: async () => ({ roots: [], coverage: 'complete' as const }) };
+    const service = new UsageAnalyticsService(
+      emptyClaude,
+      pricing,
+      { warn: () => undefined },
+      statsRepo,
+      undefined,
+      { getImportHealth: () => 'running' },
+      undefined,
+      noCodex,
+    );
+
+    try {
+      await store.ready();
+      const rawBefore = new DatabaseSync(dbFile);
+      let expectedPreMid: UsageSummary;
+      try {
+        const legacyRepo = referenceLegacyRepository(rawBefore, statsRepo);
+        const legacyService = new UsageAnalyticsService(
+          emptyClaude,
+          pricing,
+          { warn: () => undefined },
+          legacyRepo,
+          undefined,
+          { getImportHealth: () => 'running' },
+          undefined,
+          noCodex,
+        );
+        expectedPreMid = await legacyService.summarize({ range: 90 }, targetWorkspace);
+      } finally {
+        rawBefore.close();
+      }
+
+      groupSliceQueries = 0;
+      snapshotStarts = 0;
+      maxGroupRangeMs = 0;
+      maxSqlMs = 0;
+      commitCount = 0;
+      commitBetweenSlices = true;
+
+      const eld = monitorEventLoopDelay({ resolution: 1 });
+      eld.enable();
+      let maxTickGapMs = 0;
+      let lastTick = performance.now();
+      const tickTimer = setInterval(() => {
+        const now = performance.now();
+        const gap = now - lastTick;
+        if (gap > maxTickGapMs) maxTickGapMs = gap;
+        lastTick = now;
+      }, 5);
+
+      const t0 = performance.now();
+      const summary = await service.summarize({ range: 90 }, targetWorkspace);
+      const wallMs = performance.now() - t0;
+
+      clearInterval(tickTimer);
+      eld.disable();
+      commitBetweenSlices = false;
+
+      const eldMaxMs = eld.max / 1e6;
+      const expectedSlices = 30;
+      const discardedPasses = Math.max(0, snapshotStarts - 1);
+      console.log(
+        `[S5 concurrent] wall=${wallMs.toFixed(1)}ms sqlMax=${maxSqlMs.toFixed(1)}ms eldMax=${eldMaxMs.toFixed(1)}ms tickGapMax=${maxTickGapMs.toFixed(1)}ms slices=${groupSliceQueries} discardedPasses=${discardedPasses} commits=${commitCount} openedConns=${openedConnections} activeConns=${activeConnections}`,
+      );
+
+      expect(commitCount).toBe(expectedSlices);
+      expect(discardedPasses).toBe(0);
+      expect(groupSliceQueries).toBe(expectedSlices);
+      expect(maxGroupRangeMs).toBeLessThanOrEqual(3 * 86_400_000);
+      expect(maxSqlMs).toBeLessThan(200);
+      expect(maxTickGapMs).toBeLessThan(250);
+      expect(activeConnections).toBe(1);
+      // The 30-slice WAL snapshot must match the pre-write facts identically (zero mid-flight leaks).
+      expect(summary.facts).toEqual(expectedPreMid.facts);
+      expect(summary.sources).toEqual(expectedPreMid.sources);
+
+      // The next summarize sees all mid-flight commits.
+      const after = await service.summarize({ range: 90 }, targetWorkspace);
+      const totalInputBefore = summary.facts.reduce((s, f) => s + f.inputUncachedTokens, 0);
+      const totalInputAfter = after.facts.reduce((s, f) => s + f.inputUncachedTokens, 0);
+      expect(totalInputAfter).toBe(totalInputBefore + commitCount * 10_000);
+    } finally {
+      writer.close();
+      store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

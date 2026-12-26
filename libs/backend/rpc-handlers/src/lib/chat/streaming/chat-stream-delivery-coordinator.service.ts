@@ -101,7 +101,10 @@ export class ChatStreamDeliveryCoordinator {
     @inject(CHAT_TOKENS.FOLLOW_UP_QUEUE, { isOptional: true })
     private readonly views?: Pick<
       ChatFollowUpQueueService,
-      'isProviderView' | 'providerStreamTab'
+      | 'isProviderView'
+      | 'providerStreamTab'
+      | 'markProviderOverflow'
+      | 'takeProviderResync'
     >,
   ) {
     this.maxTailEvents = STREAM_HIDDEN_TAIL_MAX_EVENTS;
@@ -207,7 +210,7 @@ export class ChatStreamDeliveryCoordinator {
     if (!surfaceMode && sessionId && this.views?.providerStreamTab(sessionId)) {
       state.tail.barrier();
     }
-    this.retain(state, event);
+    this.retain(tabId, state, event);
     // The rail needs the terminal phase now. Keep the original event in the
     // tail so reveal still finalizes the message after its retained deltas.
     if (
@@ -285,6 +288,7 @@ export class ChatStreamDeliveryCoordinator {
           if (
             state.resyncRequired &&
             state.sessionId &&
+            this.views.providerStreamTab(state.sessionId) === owner &&
             !nextVisible.has(owner) &&
             this.views.isProviderView(state.sessionId, tabId)
           ) {
@@ -381,7 +385,11 @@ export class ChatStreamDeliveryCoordinator {
     return state;
   }
 
-  private retain(state: TabDeliveryState, event: FlatStreamEventUnion): void {
+  private retain(
+    tabId: string,
+    state: TabDeliveryState,
+    event: FlatStreamEventUnion,
+  ): void {
     if (state.resyncRequired) return;
     if (state.tail.append(event, state.lastSequence)) {
       this.metrics.coalescedHiddenDeltas++;
@@ -393,6 +401,8 @@ export class ChatStreamDeliveryCoordinator {
       state.tail.clear();
       state.resyncRequired = true;
       this.metrics.snapshotOverflowResyncs++;
+      if (state.sessionId)
+        this.views?.markProviderOverflow(state.sessionId, tabId);
     }
   }
 
@@ -402,6 +412,13 @@ export class ChatStreamDeliveryCoordinator {
       generation !== this.viewportGeneration ||
       !this.requestedVisibleTabIds.has(tabId)
     ) return;
+    const sessionId = this.views?.takeProviderResync(tabId);
+    if (sessionId) {
+      const reader = this.getState(tabId, sessionId);
+      reader.sessionId = sessionId;
+      reader.tail.clear();
+      reader.resyncRequired = true;
+    }
     const state = this.states.get(tabId) ??
       (this.pendingUnknownResyncTabIds.has(tabId) ? this.getState(tabId) : undefined);
     if (!state) {

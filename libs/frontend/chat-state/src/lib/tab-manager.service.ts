@@ -692,6 +692,30 @@ export class TabManagerService {
     return direct ? [direct] : [];
   }
 
+  /** A close can run before or after removal, and before routing binds a reader. */
+  sessionViewOnClose(
+    tabId: string,
+    sessionId: SessionId,
+  ): { tabId: string; sessionId: SessionId; stillDisplayed: boolean } {
+    // An active-workspace lookup can return the first-turn placeholder for
+    // a background tab whose real session has already been assigned.
+    if (sessionId === tabId) {
+      sessionId =
+        this.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ?? sessionId;
+    }
+    const record = this.conversationRegistry.findContainingSession(sessionId);
+    const stillDisplayed =
+      this.findTabsBySessionId(sessionId).some((tab) => tab.id !== tabId) ||
+      this.tabs().some(
+        (tab) => tab.id !== tabId && tab.claudeSessionId === sessionId,
+      ) ||
+      this.findBackgroundTabsBySessionId(sessionId).some(
+        (tab) => tab.id !== tabId,
+      ) ||
+      (record !== null && this.tabSessionBinding.surfacesFor(record.id).length > 0);
+    return { tabId, sessionId, stillDisplayed };
+  }
+
   /**
    * Find a tab by session ID with workspace context.
    * Returns both the tab and the workspace it belongs to.

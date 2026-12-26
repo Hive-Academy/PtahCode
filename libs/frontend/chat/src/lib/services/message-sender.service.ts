@@ -682,7 +682,7 @@ export class MessageSenderService {
         const sessionId = tab?.claudeSessionId ?? (tabId as SessionId);
         this.claudeRpcService
           .call('chat:abort', {
-            sessionId,
+            ...this.tabManager.sessionViewOnClose(tabId, sessionId),
             source:
               signal.reason === ABORT_REASON_TAB_RESET
                 ? 'tab-reset'

@@ -9,9 +9,19 @@ import { ledgerWorkspaceKey } from './ledger-workspace-key';
  * Every fragment takes a fixed table alias chosen by the query, never input.
  */
 
+/**
+ * Read-only connection handle opened for a multi-slice snapshot read.
+ * The caller owns its transaction and must call `close()` when finished.
+ */
+export interface ReadOnlyUsageConnection
+  extends Pick<SqliteDatabase, 'exec' | 'prepare' | 'close'> {
+  readonly isOpen: boolean;
+}
+
 /** The connection source every usage query reads through. */
 export interface UsageStore {
   ready(): Promise<Pick<SqliteDatabase, 'exec' | 'prepare'>>;
+  openReadOnlyConnection?(): Promise<ReadOnlyUsageConnection | null>;
 }
 
 export const safeInteger = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);

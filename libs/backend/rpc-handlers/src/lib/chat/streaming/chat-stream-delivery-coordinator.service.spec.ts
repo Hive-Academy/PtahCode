@@ -72,39 +72,57 @@ describe('ChatStreamDeliveryCoordinator', () => {
     ...event(index),
     source: 'stream',
   });
-  it('requests history in the visible provider tab if the hidden owner overflowed', async () => {
-    const sent: Sent[] = [];
-    const coordinator = new ChatStreamDeliveryCoordinator(
-      { warn: jest.fn() } as unknown as Logger,
-      {
-        sendMessage: jest.fn(),
-        broadcastMessage: async (type, payload) => {
-          sent.push({ type, payload });
+  it.each([true, false])(
+    'resyncs a provider reader after overflow (owner revealed first %s)',
+    async (ownerFirst) => {
+      const sent: Sent[] = [];
+      const markProviderOverflow = jest.fn();
+      const coordinator = new ChatStreamDeliveryCoordinator(
+        { warn: jest.fn() } as unknown as Logger,
+        {
+          sendMessage: jest.fn(),
+          broadcastMessage: async (type, payload) => {
+            sent.push({ type, payload });
+          },
         },
-      },
-      {
-        providerStreamTab: () => TAB_ID,
-        isProviderView: (sessionId: string, tabId: string) =>
-          sessionId === SESSION_ID && tabId === 'reader',
-      },
-    );
-    coordinator.configureForTest({ maxTailEvents: 1 });
-    await coordinator.updateViewport({ protocolVersion: 2, visibleTabIds: [] });
-    coordinator.publish(TAB_ID, SESSION_ID, providerDelta(1));
-    coordinator.publish(TAB_ID, SESSION_ID, providerDelta(2));
-    await coordinator.updateViewport({
-      protocolVersion: 2,
-      visibleTabIds: ['reader'],
-    });
-    expect(sent).toContainEqual({
-      type: MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
-      payload: expect.objectContaining({
-        tabId: 'reader',
-        sessionId: SESSION_ID,
-        resyncRequired: true,
-      }),
-    });
-  });
+        {
+          providerStreamTab: () => TAB_ID,
+          markProviderOverflow,
+          takeProviderResync: (tabId) =>
+            tabId === 'reader' && markProviderOverflow.mock.calls.length
+              ? SESSION_ID
+              : undefined,
+          isProviderView: (sessionId: string, tabId: string) =>
+            sessionId === SESSION_ID && tabId === 'reader',
+        },
+      );
+      coordinator.configureForTest({ maxTailEvents: 1 });
+      await coordinator.updateViewport({
+        protocolVersion: 2,
+        visibleTabIds: [],
+      });
+      coordinator.publish(TAB_ID, SESSION_ID, providerDelta(1));
+      coordinator.publish(TAB_ID, SESSION_ID, providerDelta(2));
+      expect(markProviderOverflow).toHaveBeenCalledWith(SESSION_ID, TAB_ID);
+      if (ownerFirst)
+        await coordinator.updateViewport({
+          protocolVersion: 2,
+          visibleTabIds: [TAB_ID],
+        });
+      await coordinator.updateViewport({
+        protocolVersion: 2,
+        visibleTabIds: ['reader'],
+      });
+      expect(sent).toContainEqual({
+        type: MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
+        payload: expect.objectContaining({
+          tabId: 'reader',
+          sessionId: SESSION_ID,
+          resyncRequired: true,
+        }),
+      });
+    },
+  );
 
   it('routes a hidden provider stream through one visible sibling, including when it becomes visible later', async () => {
     const sent: Sent[] = [];
@@ -118,6 +136,8 @@ describe('ChatStreamDeliveryCoordinator', () => {
       },
       {
         providerStreamTab: () => TAB_ID,
+        markProviderOverflow: jest.fn(),
+        takeProviderResync: jest.fn(),
         isProviderView: (sessionId: string, tabId: string) =>
           sessionId === SESSION_ID && tabId === 'reader',
       },
