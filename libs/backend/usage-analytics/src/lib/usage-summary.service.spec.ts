@@ -1969,6 +1969,39 @@ describe('UsageAnalyticsService with the session store', () => {
     expect(repository.readWorkspaceUsageSnapshot).not.toHaveBeenCalled();
   });
 
+  it('returns a valid cached summary when the caller aborts during the change token read', async () => {
+    const controller = new AbortController();
+    const token = jest
+      .spyOn(repository, 'getLedgerChangeToken')
+      .mockResolvedValue('token');
+    // Only a priced summary is cached.
+    jest
+      .mocked(CodexSource.prototype.read)
+      .mockResolvedValue(liveResult('codex', [turn('codex', 'priced', today)]));
+    const service = new UsageAnalyticsService(
+      { read: async () => empty },
+      {
+        price: async () => ({
+          costUsd: 1,
+          cacheSavingsUsd: null,
+          costSource: 'model-priced',
+          priceSource: 'bundled',
+        }),
+      },
+      { warn: jest.fn() },
+      repository,
+    );
+    const first = await service.summarize({ range: 7 }, 'C:/workspace');
+    token.mockImplementation(async () => {
+      controller.abort();
+      return 'token';
+    });
+
+    await expect(
+      service.summarize({ range: 7 }, 'C:/workspace', controller.signal),
+    ).resolves.toBe(first);
+  });
+
   it('falls back to the per-thread reads when the ledger snapshot fails', async () => {
     jest
       .mocked(repository.readWorkspaceUsageSnapshot)

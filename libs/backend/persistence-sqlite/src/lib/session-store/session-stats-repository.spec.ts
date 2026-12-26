@@ -3698,6 +3698,8 @@ describe('usage import statuses', () => {
 });
 
 describe('Grok replay cost evidence', () => {
+  /** Time limit for the tests that insert more rows than the valuation limit. */
+  const VALUATION_LIMIT_TIMEOUT_MS = 60_000;
   const NATIVE_ID = 'grok-native';
   const WINDOW = 172_800_000;
   const live: SessionUsageContribution = {
@@ -3839,98 +3841,106 @@ describe('Grok replay cost evidence', () => {
     }
   });
 
-  it('drops the live turn whose replay set would cross the valuation limit', async () => {
-    const store = openTestStore();
-    try {
-      const repository = new SessionStatsRepository(store);
-      await repository.recordUsage(live);
-      await repository.recordUsage({
-        ...live,
-        sessionId: 'second',
-        eventKey: 'second',
-        nativeThreadId: 'grok-second',
-      });
-      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+  it(
+    'drops the live turn whose replay set would cross the valuation limit',
+    async () => {
+      const store = openTestStore();
+      try {
+        const repository = new SessionStatsRepository(store);
+        await repository.recordUsage(live);
+        await repository.recordUsage({
+          ...live,
+          sessionId: 'second',
+          eventKey: 'second',
+          nativeThreadId: 'grok-second',
+        });
+        const insert = store.raw.prepare(`INSERT INTO session_usage_turns
         (session_id, producer, run_id, turn_id, event_key, revision, occurred_at_ms, workspace_key,
          provider_id, model_id, source, cost_authority, input_tokens, output_tokens,
          cache_read_tokens, cache_write_tokens, known_cost_micro_usd, native_thread_id, billable)
         VALUES (?, 'transcript-replay', ?, ?, ?, 1, ?, '/work/a', 'grok', 'grok-4.5', 'replay',
                 'provider-reported', 1, 1, 0, 0, 1, ?, 0)`);
-      store.raw.exec('BEGIN');
-      insert.run(
-        NATIVE_ID,
-        NATIVE_ID,
-        'first',
-        'first',
-        contribution.occurredAtMs,
-        NATIVE_ID,
-      );
-      for (let index = 0; index < ANALYTICS_VALUATION_LIMIT; index += 1) {
+        store.raw.exec('BEGIN');
         insert.run(
-          'grok-second',
-          'grok-second',
-          `t${index}`,
-          `e${index}`,
+          NATIVE_ID,
+          NATIVE_ID,
+          'first',
+          'first',
           contribution.occurredAtMs,
-          'grok-second',
+          NATIVE_ID,
         );
+        for (let index = 0; index < ANALYTICS_VALUATION_LIMIT; index += 1) {
+          insert.run(
+            'grok-second',
+            'grok-second',
+            `t${index}`,
+            `e${index}`,
+            contribution.occurredAtMs,
+            'grok-second',
+          );
+        }
+        store.raw.exec('COMMIT');
+        const evidence = await repository.getGrokReplayCostEvidence(
+          '/work/a',
+          0,
+          WINDOW,
+        );
+        expect(evidence).toHaveLength(1);
+        expect(evidence[0]?.replays).toHaveLength(1);
+      } finally {
+        store.close();
       }
-      store.raw.exec('COMMIT');
-      const evidence = await repository.getGrokReplayCostEvidence(
-        '/work/a',
-        0,
-        WINDOW,
-      );
-      expect(evidence).toHaveLength(1);
-      expect(evidence[0]?.replays).toHaveLength(1);
-    } finally {
-      store.close();
-    }
-  });
+    },
+    VALUATION_LIMIT_TIMEOUT_MS,
+  );
 
-  it('drops the turn that the limit cut, not the turn with the highest row id', async () => {
-    const DAY = 86_400_000;
-    const later = contribution.occurredAtMs + 5 * DAY;
-    const store = openTestStore();
-    try {
-      const repository = new SessionStatsRepository(store);
-      // The later turn is recorded first, so it has the lower row id.
-      await repository.recordUsage({
-        ...live,
-        sessionId: 'later',
-        eventKey: 'later',
-        nativeThreadId: 'grok-later',
-        occurredAtMs: later,
-        coverageStartMs: later - 1_000,
-        coverageEndMs: later + 1_000,
-      });
-      await repository.recordUsage(live);
-      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+  it(
+    'drops the turn that the limit cut, not the turn with the highest row id',
+    async () => {
+      const DAY = 86_400_000;
+      const later = contribution.occurredAtMs + 5 * DAY;
+      const store = openTestStore();
+      try {
+        const repository = new SessionStatsRepository(store);
+        // The later turn is recorded first, so it has the lower row id.
+        await repository.recordUsage({
+          ...live,
+          sessionId: 'later',
+          eventKey: 'later',
+          nativeThreadId: 'grok-later',
+          occurredAtMs: later,
+          coverageStartMs: later - 1_000,
+          coverageEndMs: later + 1_000,
+        });
+        await repository.recordUsage(live);
+        const insert = store.raw.prepare(`INSERT INTO session_usage_turns
         (session_id, producer, run_id, turn_id, event_key, revision, occurred_at_ms, workspace_key,
          provider_id, model_id, source, cost_authority, input_tokens, output_tokens,
          cache_read_tokens, cache_write_tokens, known_cost_micro_usd, native_thread_id, billable)
         VALUES (?1, 'transcript-replay', ?1, ?2, ?2, 1, ?3, '/work/a', 'grok', 'grok-4.5', 'replay',
                 'provider-reported', 1, 1, 0, 0, 1, ?1, 0)`);
-      store.raw.exec('BEGIN');
-      insert.run(NATIVE_ID, 'first', contribution.occurredAtMs);
-      for (let index = 0; index <= ANALYTICS_VALUATION_LIMIT; index += 1) {
-        insert.run('grok-later', `e${index}`, later);
+        store.raw.exec('BEGIN');
+        insert.run(NATIVE_ID, 'first', contribution.occurredAtMs);
+        for (let index = 0; index <= ANALYTICS_VALUATION_LIMIT; index += 1) {
+          insert.run('grok-later', `e${index}`, later);
+        }
+        store.raw.exec('COMMIT');
+        const evidence = await repository.getGrokReplayCostEvidence(
+          '/work/a',
+          0,
+          contribution.occurredAtMs + 10 * DAY,
+        );
+        expect(evidence).toHaveLength(1);
+        expect(evidence[0]?.liveTurn.occurredAtMs).toBe(
+          contribution.occurredAtMs,
+        );
+        expect(evidence[0]?.replays).toHaveLength(1);
+      } finally {
+        store.close();
       }
-      store.raw.exec('COMMIT');
-      const evidence = await repository.getGrokReplayCostEvidence(
-        '/work/a',
-        0,
-        contribution.occurredAtMs + 10 * DAY,
-      );
-      expect(evidence).toHaveLength(1);
-      expect(evidence[0]?.liveTurn.occurredAtMs).toBe(
-        contribution.occurredAtMs,
-      );
-      expect(evidence[0]?.replays).toHaveLength(1);
-    } finally {
-      store.close();
-    }
-  });
+    },
+    VALUATION_LIMIT_TIMEOUT_MS,
+  );
 });
 
 describe('readWorkspaceUsageSnapshot', () => {

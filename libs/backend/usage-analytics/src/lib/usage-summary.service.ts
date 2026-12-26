@@ -265,18 +265,6 @@ export class UsageAnalyticsService {
     const cacheKey = JSON.stringify([validated.range, workspacePath]);
     const health = this.importHealth?.getImportHealth() ?? 'stopped';
     const ledgerTokenBefore = await this.readLedgerChangeToken();
-    // An abort during the token read fires before this caller joins the shared
-    // work, so its listener below would never release that work.
-    if (signal?.aborted) {
-      return this.computeSummary(
-        validated,
-        workspacePath,
-        now,
-        utcDay,
-        null,
-        signal,
-      );
-    }
     if (ledgerTokenBefore !== null) {
       const cached = this.summaryCache.get(cacheKey);
       if (cached !== undefined) {
@@ -294,6 +282,19 @@ export class UsageAnalyticsService {
         }
         this.summaryCache.delete(cacheKey);
       }
+    }
+
+    // An abort during the token read fires before this caller joins the shared
+    // work, so its listener below would never release that work.
+    if (signal?.aborted) {
+      return this.computeSummary(
+        validated,
+        workspacePath,
+        now,
+        utcDay,
+        null,
+        signal,
+      );
     }
 
     const flightKey = JSON.stringify([validated.range, workspacePath, utcDay]);
