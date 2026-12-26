@@ -28,7 +28,11 @@ import { SpaceTurnContextSchema } from '@ptah-extension/shared/mcp-apps-contract
  */
 
 import { z } from 'zod';
-import { CHAT_ABORT_SOURCES, CLIENT_MESSAGE_ID_PATTERN } from '@ptah-extension/shared';
+import {
+  CARRY_OVER_VISIBLE_TURNS_LIMITS,
+  CHAT_ABORT_SOURCES,
+  CLIENT_MESSAGE_ID_PATTERN,
+} from '@ptah-extension/shared';
 import {
   HISTORY_PAGE_MAX_EVENTS,
   MCP_TOOL_PROFILES,
@@ -273,6 +277,7 @@ export const ChatCarryOverCheckParamsSchema = z
   .object({
     sessionId: uuidString('sessionId'),
     workspacePath: z.string().min(1).max(CARRY_OVER_WORKSPACE_PATH_MAX_LENGTH),
+    sourceOnly: z.literal(true).optional(),
   })
   .strict();
 
@@ -289,6 +294,24 @@ export const ChatCarryOverParamsSchema = z
     ptahUiFence: z.boolean().optional(),
     /** Per-launch id stamped on this launch's session resolution (R1). */
     requestId: uuidString('requestId').optional(),
+    /** The prose the tab shows: the fallback for, or addition to, the host's read. */
+    visibleTurns: z
+      .array(
+        z
+          .object({
+            role: z.enum(['user', 'assistant']),
+            text: z.string().max(CARRY_OVER_VISIBLE_TURNS_LIMITS.maxCharsPerTurn),
+          })
+          .strict(),
+      )
+      .max(CARRY_OVER_VISIBLE_TURNS_LIMITS.maxTurns)
+      .refine(
+        (turns) =>
+          turns.reduce((total, turn) => total + turn.text.length, 0) <=
+          CARRY_OVER_VISIBLE_TURNS_LIMITS.maxTotalChars,
+        'visibleTurns is too long',
+      )
+      .optional(),
   })
   .strict();
 
@@ -302,6 +325,8 @@ export const ChatAbortParamsSchema = z
   .object({
     sessionId: uuidString('sessionId'),
     source: z.enum(CHAT_ABORT_SOURCES).optional(),
+    tabId: uuidString('tabId').optional(),
+    stillDisplayed: z.boolean().optional(),
   })
   .passthrough();
 

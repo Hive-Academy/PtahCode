@@ -1,5 +1,6 @@
 import { Injectable, inject, type Signal } from '@angular/core';
 import {
+  AppStateManager,
   ClaudeRpcService,
   LoggingService,
   type MessageHandler,
@@ -33,6 +34,12 @@ export const USAGE_VITALS_ERROR_RETRY_MS = 30_000;
 export const USAGE_VITALS_ERROR_RETRY_MAX_MS = 300_000;
 
 /**
+ * Minimum interval between consecutive `usage:ledgerChanged` invalidations so
+ * rapid import passes do not force vitals screens to refetch on every tick.
+ */
+export const USAGE_VITALS_LEDGER_INVALIDATE_MIN_INTERVAL_MS = 120_000;
+
+/**
  * Most entries kept. The screens read at most four keys at once (all
  * workspaces and the open one, 7 and 90 days); the rest are workspaces left
  * behind, evicted oldest first. A screen still holding an evicted entry's
@@ -46,19 +53,27 @@ export const USAGE_VITALS_MAX_ENTRIES = 8;
  * call. `scope` is a workspace path, or `null` for all workspaces; it is keyed
  * by `normalizeWorkspaceRoot`, so two spellings of one folder share an entry.
  * The answer is re-validated with `UsageSummarySchema`.
+ *
+ * Fetches are gated on surface visibility (document visible and a vitals-capable
+ * view active) so hidden tabs, Space overlays, and backgrounded windows do not
+ * poll `analytics:spendSummary`.
  */
 @Injectable({ providedIn: 'root' })
 export class UsageVitalsCache implements MessageHandler {
   /**
-   * `usage:ledgerChanged` marks every entry stale, so the screens' next
-   * periodic read refetches (one call per entry) instead of waiting out the
-   * ready TTL. Nothing is fetched by the push itself.
+   * `usage:ledgerChanged` marks cached entries stale (rate-limited by
+   * {@link USAGE_VITALS_LEDGER_INVALIDATE_MIN_INTERVAL_MS} and deferred while
+   * hidden), so visible screens refetch on their next read. Nothing is fetched
+   * by the push itself.
    */
   readonly handledMessageTypes = [MESSAGE_TYPES.USAGE_LEDGER_CHANGED] as const;
 
   private readonly rpc = inject(ClaudeRpcService);
   private readonly logger = inject(LoggingService);
+  private readonly appState = inject(AppStateManager, { optional: true });
   private readonly entries = new Map<string, VitalsLoadCache<UsageSummary>>();
+  private lastLedgerInvalidationAt = Number.NEGATIVE_INFINITY;
+  private pendingLedgerInvalidation = false;
 
   /** See {@link VitalsLoadCache.read}: safe in an effect, not in `computed()`. */
   summary(
@@ -80,12 +95,53 @@ export class UsageVitalsCache implements MessageHandler {
     }
     this.entries.set(key, entry);
     this.evictOverflow();
+    if (!this.isVitalsSurfaceVisible()) {
+      return entry.value;
+    }
+    this.applyPendingInvalidationIfDue();
     return entry.read();
   }
 
   handleMessage(message: { type: string; payload?: unknown }): void {
     if (message.type !== MESSAGE_TYPES.USAGE_LEDGER_CHANGED) return;
+    this.pendingLedgerInvalidation = true;
+    if (this.isVitalsSurfaceVisible()) {
+      this.applyPendingInvalidationIfDue();
+    }
+  }
+
+  private applyPendingInvalidationIfDue(): void {
+    if (!this.pendingLedgerInvalidation) return;
+    const now = Date.now();
+    if (
+      now - this.lastLedgerInvalidationAt <
+      USAGE_VITALS_LEDGER_INVALIDATE_MIN_INTERVAL_MS
+    ) {
+      return;
+    }
+    this.pendingLedgerInvalidation = false;
+    this.lastLedgerInvalidationAt = now;
     for (const entry of this.entries.values()) entry.invalidate();
+  }
+
+  private isVitalsSurfaceVisible(): boolean {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return false;
+    }
+    if (!this.appState) return true;
+    const view = this.appState.currentView?.();
+    if (view === undefined) return true;
+    if (view === 'space') return false;
+    const hasWorkspace = Boolean(this.appState.workspaceInfo?.()?.path);
+    if (!hasWorkspace) {
+      return (
+        view !== 'machines' &&
+        view !== 'bots' &&
+        view !== 'apps' &&
+        (this.appState.openConfigurationSurface?.() ?? null) === null
+      );
+    }
+    return view === 'chat' || view === 'orchestra-canvas';
   }
 
   private evictOverflow(): void {

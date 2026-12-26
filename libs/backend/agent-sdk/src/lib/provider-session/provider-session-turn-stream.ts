@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import {
   createFlatStreamProjector,
+  providerMessageTokenUsage,
   type FlatStreamProjector,
   type ProviderSession,
   type ProviderSessionEvent,
@@ -15,6 +16,7 @@ import {
   type ChatQuestionCards,
   type EffortLevel,
   type FlatStreamEventUnion,
+  type LiveStatsCallback,
   type ResultStatsPayload,
   type SessionId,
 } from '@ptah-extension/shared';
@@ -22,6 +24,7 @@ import {
   toTurnStateEvent,
   type SessionTurnStateRegistry,
 } from '../helpers/session-turn-state.registry';
+import { AntigravityCompaction } from './antigravity-compaction';
 import type { ProviderSessionApprovalSink } from './provider-session-approval-sink';
 import type { ProviderSessionChatPrepared } from './provider-session-chat-ports';
 import { ProviderSessionChatAdapterError } from './provider-session-chat-adapter-error';
@@ -29,6 +32,8 @@ import { providerSessionRuntimeErrorCode } from './provider-session-error-mappin
 import {
   ProviderSessionUsageLedger,
   providerSessionBillingMode,
+  modelUsageDetails,
+  withContext,
   type ProviderSessionTurnUsage,
   type ProviderSessionUsageSeed,
 } from './provider-session-usage-ledger';
@@ -67,6 +72,7 @@ export interface ProviderSessionChatSession {
   /** Last applied workspace default, when the session has no explicit choice. */
   inheritedPermission?: ProviderSessionPermission;
   lastRequestTokens?: number;
+  compaction?: AntigravityCompaction;
   busy: boolean;
   turnId?: string;
   /** Stop arrived before the prompt receipt; interrupt as soon as it lands. */
@@ -145,6 +151,7 @@ export interface ProviderSessionTurnDependencies {
   /** Resolves when no lower permission level is pending; rejects if refused. */
   waitForLowerPermission(session: ProviderSessionChatSession): Promise<void>;
   stats(payload: ResultStatsPayload): void;
+  readonly liveStats?: LiveStatsCallback;
   /** Durable usage; absent on a host without a usage sink. */
   readonly usage?: Pick<ProviderSessionUsagePersistence, 'record'>;
   /**
@@ -192,6 +199,12 @@ export async function* streamProviderSessionTurn(
   let terminal = false;
   let turnId: string | undefined;
   let usage: ProviderUsage | undefined;
+  const antigravity = session.prepared.seed.profile === 'antigravity';
+  let progress: ProviderUsage | undefined;
+  let context:
+    | Pick<ProviderUsage, 'contextTokens' | 'contextWindow' | 'model'>
+    | undefined;
+  let pendingPreview = false;
   let lastEvent: ProviderSessionEvent | undefined;
   const consumed =
     options.clientMessageId === undefined
@@ -280,7 +293,53 @@ export async function* streamProviderSessionTurn(
         : next.value;
       if (!next.done) lastEvent = event;
       if (event.turnId !== undefined && event.turnId !== turnId) continue;
-      if (event.type === 'usageProgress') {
+      if (
+        antigravity &&
+        (event.type === 'sessionUsage' || event.type === 'usageProgress')
+      ) {
+        const u = event.usage;
+        const model =
+          u.model ??
+          context?.model ??
+          session.settings.model ??
+          session.prepared.seed.model;
+        if (context && context.model !== model) {
+          context = undefined;
+          progress = undefined;
+        }
+        const used = u.contextTokens ?? context?.contextTokens;
+        const window = u.contextWindow ?? context?.contextWindow;
+        if (event.type === 'sessionUsage' && u.contextTokens !== undefined) {
+          session.compaction ??= new AntigravityCompaction();
+          session.compaction.observe(model, u.contextTokens, window);
+        }
+        // The runtime sends progress and session context for the same frame.
+        // Publish one estimate, even when only the context was reported.
+        if (
+          event.type === 'usageProgress' ||
+          !context ||
+          context.model !== model ||
+          context.contextTokens !== used ||
+          context.contextWindow !== window
+        ) {
+          context = { model, contextTokens: used, contextWindow: window };
+          if (event.type === 'usageProgress') progress = event.usage;
+          session.usage ??= createProviderSessionUsageLedger(session);
+          const snapshot = session.usage.preview(
+            { ...progress, ...context },
+            capacityFor(session, context),
+          );
+          pendingPreview = true;
+          deps.liveStats?.({
+            sessionId: session.id,
+            sessionStats: snapshot,
+            ...(model &&
+              used !== undefined && {
+                context: { model, contextTokens: used },
+              }),
+          });
+        }
+      } else if (event.type === 'usageProgress') {
         const u = event.usage;
         session.lastRequestTokens =
           u.contextTokens ??
@@ -294,9 +353,16 @@ export async function* streamProviderSessionTurn(
         terminal = true;
         usage ??= event.usage;
       }
+      // A failed prompt can end before its response carries usage. The latest
+      // observation belongs only on the display, never in recordProviderUsage.
+      const observed =
+        event.type === 'terminal' && event.status !== 'completed' && !usage
+          ? progress
+          : undefined;
       // FlatStream rows carry the Ptah session id, never the native one.
       for (const mapped of session.projector.project({
         ...event,
+        ...(observed && { usage: observed }),
         sessionId: session.id,
       })) {
         if (
@@ -309,8 +375,40 @@ export async function* streamProviderSessionTurn(
         yield mapped;
       }
       if (event.type !== 'terminal') continue;
+      if (antigravity) {
+        session.compaction ??= new AntigravityCompaction();
+        yield* session.compaction.finish(
+          session.id,
+          turnId,
+          input.text,
+          event.status === 'completed',
+          usage?.model,
+        );
+      }
       if (usage) {
-        await recordProviderUsage(session, live, turnId, usage, started, deps);
+        await recordProviderUsage(
+          session,
+          live,
+          turnId,
+          withContext(usage, context),
+          started,
+          deps,
+        );
+        pendingPreview = false;
+      } else if (observed && session.usage) {
+        deps.stats({
+          sessionId: session.id,
+          duration: Date.now() - started,
+          turnCost: null,
+          sessionStats: session.usage.settlePreview(),
+          tokens: providerMessageTokenUsage(observed),
+          ...modelUsageDetails(
+            withContext(observed, context),
+            capacityFor(session, context ?? observed),
+            null,
+          ),
+        });
+        pendingPreview = false;
       }
       yield {
         ...toTurnStateEvent(session.id, settle(session.id, event, deps)),
@@ -320,12 +418,19 @@ export async function* streamProviderSessionTurn(
     }
   } finally {
     subscription.abort();
+    if (pendingPreview && session.usage) {
+      deps.liveStats?.({
+        sessionId: session.id,
+        sessionStats: session.usage.settlePreview(),
+      });
+    }
     try {
       await events?.return?.();
     } catch (error) {
       deps.failure(error, 'event subscription cleanup');
     }
     if (admitted && !terminal) {
+      if (antigravity) session.compaction = undefined;
       // The consumer detached mid-turn: stop the turn rather than leave the
       // provider running with nobody reading it.
       if (live && turnId && !session.closing)
@@ -509,6 +614,23 @@ export async function recordProviderUsage(
   });
 }
 
+function capacityFor(
+  session: ProviderSessionChatSession,
+  usage: Partial<ProviderUsage>,
+) {
+  const model =
+    usage.model ?? session.settings.model ?? session.prepared.seed.model;
+  return model
+    ? resolveContextCapacity({
+        route: { kind: 'native', providerId: session.prepared.seed.providerId },
+        model,
+        ...(usage.contextWindow === undefined
+          ? {}
+          : { sdkContextWindow: usage.contextWindow }),
+      })
+    : undefined;
+}
+
 /** Count one turn in the session ledger: the payload plus what to persist. */
 function recordTurnUsage(
   session: ProviderSessionChatSession,
@@ -521,25 +643,7 @@ function recordTurnUsage(
 } {
   const model =
     usage.model ?? session.settings.model ?? session.prepared.seed.model;
-  const tokens = {
-    input: usage.inputTokens,
-    output: usage.outputTokens,
-    ...(usage.cacheReadTokens === undefined
-      ? {}
-      : { cacheRead: usage.cacheReadTokens }),
-    ...(usage.cacheWriteTokens === undefined
-      ? {}
-      : { cacheCreation: usage.cacheWriteTokens }),
-  };
-  const contextCapacity = model
-    ? resolveContextCapacity({
-        route: { kind: 'native', providerId: session.prepared.seed.providerId },
-        model,
-        ...(usage.contextWindow === undefined
-          ? {}
-          : { sdkContextWindow: usage.contextWindow }),
-      })
-    : undefined;
+  const contextCapacity = capacityFor(session, usage);
   session.usage ??= createProviderSessionUsageLedger(session);
   const recorded = session.usage.record(
     model,
@@ -563,38 +667,13 @@ function recordTurnUsage(
       ? { priceProvenance: [turnPrice.priceProvenance] }
       : {}),
   };
-  if (!model || !contextCapacity)
-    return {
-      model,
-      recorded,
-      payload: {
-        sessionId: session.id,
-        ...pricing,
-        sessionStats: snapshot,
-        tokens,
-        duration,
-      },
-    };
   const payload: ResultStatsPayload = {
     sessionId: session.id,
     ...pricing,
     sessionStats: snapshot,
-    tokens,
+    tokens: providerMessageTokenUsage(usage),
+    ...modelUsageDetails(usage, contextCapacity, turnPrice.totalCost),
     duration,
-    modelUsage: [
-      {
-        model,
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        contextWindow: contextCapacity.tokens ?? 0,
-        contextCapacity,
-        costUSD: turnPrice.totalCost,
-        cacheReadInputTokens: usage.cacheReadTokens ?? 0,
-        ...(usage.contextTokens === undefined
-          ? {}
-          : { lastTurnContextTokens: usage.contextTokens }),
-      },
-    ],
   };
   return { model, recorded, payload };
 }

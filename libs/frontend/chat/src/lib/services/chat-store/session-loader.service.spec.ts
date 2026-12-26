@@ -5180,6 +5180,313 @@ describe('SessionLoaderService targeted replay with the real streaming state pip
     TestBed.resetTestingModule();
   });
 
+  it('appends a running provider turn to the replayed prefix exactly once on a cold switch', async () => {
+    reconcileTabMock.mockClear();
+    const sessionId = SessionId.create();
+    const prompt = `provider-session-user:${sessionId}:t`;
+    const first = event(sessionId, 't:1:1:text', 'text_delta', 't:assistant', {
+      blockIndex: 0,
+      delta: 'same',
+    });
+    const history = [
+      event(sessionId, prompt, 'message_start', 'user', {
+        source: 'history',
+        role: 'user',
+      }),
+      event(sessionId, prompt + ':text', 'text_delta', 'user', {
+        source: 'history',
+        blockIndex: 0,
+        delta: 'question',
+      }),
+      event(sessionId, prompt + ':complete', 'message_complete', 'user', {
+        source: 'history',
+      }),
+      event(sessionId, 't:1:1:start', 'message_start', 't:assistant', {
+        role: 'assistant',
+      }),
+      first,
+    ];
+    const rpcCall = jest.fn(async (method: string) =>
+      method === 'chat:resume'
+        ? {
+            success: true,
+            data: { providerId: 'antigravity-cli', events: history },
+          }
+        : { success: true, data: {} },
+    );
+    const { loader, tabManager, streamingHandler } =
+      configureRealPipeline(rpcCall);
+    tabManager.switchWorkspace('D:/repo');
+    await loader.switchSession(sessionId);
+    const tabId = tabManager.findTabBySessionId(sessionId)?.id;
+    if (!tabId) throw new Error('Missing resumed tab');
+    const replayer = TestBed.inject(SessionHistoryReplayer);
+    for (const chunk of [first, { ...first, id: 't:1:2:text' }]) {
+      const deliver = (excluded?: ReadonlySet<string>) => {
+        if (!excluded?.has(tabId))
+          streamingHandler.processStreamEvent(chunk, tabId, sessionId);
+      };
+      if (!replayer.deferLiveEvent(chunk, 'owner', sessionId, deliver))
+        deliver();
+    }
+    const tab = tabManager.findTabBySessionId(sessionId);
+    if (!tab?.streamingState) throw new Error('Missing streaming state');
+    expect(JSON.stringify(tab.messages)).toContain('question');
+    expect([...tab.streamingState.textAccumulators.values()]).toEqual([
+      'samesame',
+    ]);
+    expect(reconcileTabMock).toHaveBeenCalledWith(tabId, sessionId);
+  });
+
+  describe('a tab restored from storage during a provider turn', () => {
+    const sessionId = SessionId.create();
+    const prompt = `provider-session-user:${sessionId}:t`;
+    const userRows = [
+      event(sessionId, prompt, 'message_start', 'user', {
+        source: 'history',
+        role: 'user',
+      }),
+      event(sessionId, prompt + ':text', 'text_delta', 'user', {
+        source: 'history',
+        blockIndex: 0,
+        delta: 'question',
+      }),
+      event(sessionId, prompt + ':complete', 'message_complete', 'user', {
+        source: 'history',
+      }),
+    ];
+    const start = event(sessionId, 't:1:1:start', 'message_start', 't:assistant', {
+      role: 'assistant',
+    });
+    const text = (id: string, delta: string) =>
+      event(sessionId, id, 'text_delta', 't:assistant', { blockIndex: 0, delta });
+    const generating = {
+      phase: 'generating',
+      revision: 1,
+      backgroundTasks: [],
+      sessionCrons: [],
+    } as unknown as Parameters<TabManagerService['applyTurnState']>[1];
+
+    const restore = async (
+      events: FlatStreamEventUnion[],
+      messages: ReturnType<typeof createExecutionChatMessage>[] = [],
+      order: 'probe-first' | 'check-first' = 'check-first',
+      options: {
+        providerId?: string;
+        unknownProvider?: boolean;
+        respond?: (method: string, call: number) => Promise<unknown> | undefined;
+      } = {},
+    ) => {
+      const providerId = options.providerId ?? 'antigravity-cli';
+      const counts = new Map<string, number>();
+      const rpcCall = jest.fn(async (method: string) => {
+        const call = (counts.get(method) ?? 0) + 1;
+        counts.set(method, call);
+        return (
+          (await options.respond?.(method, call)) ??
+          (method === 'chat:resume'
+            ? { success: true, data: { success: true, providerId, events } }
+            : { success: true, data: {} })
+        );
+      });
+      const bed = configureRealPipeline(rpcCall);
+      bed.tabManager.switchWorkspace('D:/repo');
+      const tabId = bed.tabManager.openSessionTab(sessionId, 'restored') as TabId;
+      const cached = [
+        createExecutionChatMessage({
+          id: 'client',
+          role: 'user',
+          rawContent: 'question',
+          streamingState: null,
+        }),
+        ...messages,
+      ];
+      bed.tabManager.applyFinalizedHistory(tabId, cached);
+      if (!options.unknownProvider)
+        bed.tabManager.setSessionProvider(tabId, sessionId, providerId);
+      if (order === 'probe-first') {
+        // The tab is hidden at first. The probe answers before it is shown.
+        const other = bed.tabManager.createTab('other');
+        bed.tabManager.switchTab(other);
+        TestBed.tick();
+        bed.tabManager.applyTurnState(tabId, generating, sessionId);
+        bed.tabManager.switchTab(tabId);
+        TestBed.tick();
+      } else {
+        TestBed.tick();
+        bed.tabManager.applyTurnState(tabId, generating, sessionId);
+      }
+      for (let i = 0; i < 60; i++) await Promise.resolve();
+      const replayer = TestBed.inject(SessionHistoryReplayer);
+      const live = (chunk: FlatStreamEventUnion) => {
+        const deliver = (excluded?: ReadonlySet<string>) => {
+          if (!excluded?.has(tabId))
+            bed.streamingHandler.processStreamEvent(chunk, tabId, sessionId);
+        };
+        if (!replayer.deferLiveEvent(chunk, tabId, sessionId, deliver)) deliver();
+      };
+      const calls = (name: string) =>
+        rpcCall.mock.calls.filter(([method]) => method === name).length;
+      const loads = () => calls('session:load');
+      const settle = async () => {
+        for (let i = 0; i < 60; i++) await Promise.resolve();
+      };
+      return { ...bed, tabId, live, loads, calls, settle };
+    };
+
+    it.each(['check-first', 'probe-first'] as const)(
+      'replays the open reply so later chunks and the final answer show (%s)',
+      async (order) => {
+        const { streamingHandler, tabManager, tabId, live, loads } = await restore(
+          [...userRows, start, text('t:1:2:text', 'first ')],
+          [],
+          order,
+        );
+        live(text('t:1:2:text', 'first '));
+        live(text('t:1:3:text', 'last'));
+        const state = tabManager.tabs().find((tab) => tab.id === tabId)?.streamingState;
+        expect([...(state?.textAccumulators.values() ?? [])]).toEqual(['first last']);
+
+        streamingHandler.finalizeCurrentMessage(tabId);
+        const messages = tabManager.tabs().find((tab) => tab.id === tabId)?.messages ?? [];
+        expect(messages.map((message) => message.role)).toEqual(['user', 'assistant']);
+        expect(JSON.stringify(messages)).toContain('first last');
+        expect(loads()).toBe(1);
+      },
+    );
+
+    it('loads a short reply that finished before the check', async () => {
+      const { tabManager, tabId } = await restore([
+        ...userRows,
+        start,
+        text('t:1:2:text', 'ok'),
+        event(sessionId, 't:1:3:complete', 'message_complete', 't:assistant'),
+      ]);
+      const messages = tabManager.tabs().find((tab) => tab.id === tabId)?.messages ?? [];
+      expect(messages.map((message) => message.role)).toEqual(['user', 'assistant']);
+    });
+
+    it('buffers chunks that arrive while the reload reads the journal', async () => {
+      let finish: (value: unknown) => void = () => undefined;
+      const events = [...userRows, start, text('t:1:2:text', 'first ')];
+      const { tabManager, tabId, live, calls, settle } = await restore(
+        events,
+        [],
+        'check-first',
+        {
+          respond: (method, call) =>
+            method === 'chat:resume' && call === 2
+              ? new Promise((resolve) => { finish = resolve; })
+              : undefined,
+        },
+      );
+      expect(calls('chat:resume')).toBe(2);
+      live(text('t:1:2:text', 'first '));
+      live(text('t:1:3:text', 'last'));
+      finish({ success: true, data: { success: true, providerId: 'antigravity-cli', events } });
+      await settle();
+      const state = tabManager.tabs().find((tab) => tab.id === tabId)?.streamingState;
+      expect([...(state?.textAccumulators.values() ?? [])]).toEqual(['first last']);
+    });
+
+    it('keeps the cached messages when the reload fails', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const { tabManager, tabId, loads } = await restore(
+        [...userRows, start],
+        [],
+        'check-first',
+        {
+          respond: (method) =>
+            method === 'session:load'
+              ? Promise.resolve({ success: false, error: 'busy' })
+              : undefined,
+        },
+      );
+      const messages = tabManager.tabs().find((tab) => tab.id === tabId)?.messages ?? [];
+      expect(messages.map((message) => message.id)).toEqual(['client']);
+      expect(tabManager.tabs().find((tab) => tab.id === tabId)?.status).toBe('loaded');
+      expect(loads()).toBe(1);
+      warn.mockRestore();
+    });
+
+    it('checks again on return when the workspace changed during the reload', async () => {
+      let finish: (value: unknown) => void = () => undefined;
+      const { tabManager, tabId, loads, settle } = await restore(
+        [...userRows, start, text('t:1:2:text', 'first ')],
+        [],
+        'check-first',
+        {
+          respond: (method, call) =>
+            method === 'session:load' && call === 1
+              ? new Promise((resolve) => { finish = resolve; })
+              : undefined,
+        },
+      );
+      tabManager.switchWorkspace('D:/other');
+      TestBed.tick();
+      finish({ success: true, data: {} });
+      await settle();
+      const away = tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+      expect(away?.messages.map((message) => message.id)).toEqual(['client']);
+
+      tabManager.switchWorkspace('D:/repo');
+      TestBed.tick();
+      await settle();
+      expect(loads()).toBe(2);
+      const state = tabManager.tabs().find((tab) => tab.id === tabId)?.streamingState;
+      expect([...(state?.textAccumulators.values() ?? [])]).toEqual(['first ']);
+    });
+
+    it('decides at turn end when the provider was unknown at first', async () => {
+      const { tabManager, tabId, calls, settle } = await restore(
+        [
+          ...userRows,
+          start,
+          text('t:1:2:text', 'ok'),
+          event(sessionId, 't:1:3:complete', 'message_complete', 't:assistant'),
+        ],
+        [],
+        'probe-first',
+        { unknownProvider: true },
+      );
+      expect(calls('chat:resume')).toBe(0);
+      tabManager.setSessionProvider(tabId, sessionId, 'antigravity-cli');
+      tabManager.applyTurnState(
+        tabId,
+        { ...generating, phase: 'idle', revision: 2 },
+        sessionId,
+      );
+      TestBed.tick();
+      await settle();
+      const messages = tabManager.tabs().find((tab) => tab.id === tabId)?.messages ?? [];
+      expect(messages.map((message) => message.role)).toEqual(['user', 'assistant']);
+    });
+
+    it('does not check a hidden JSONL tab that is already streaming when shown', async () => {
+      const { calls } = await restore(
+        [event(sessionId, 'tool', 'tool_start' as 'text_delta', 'a', { toolCallId: 'new' })],
+        [],
+        'probe-first',
+        { providerId: 'claude-cli' },
+      );
+      expect(calls('chat:resume')).toBe(0);
+      expect(calls('session:load')).toBe(0);
+    });
+
+    it('does not reload when the cache holds the last reply', async () => {
+      const { loads } = await restore(
+        [
+          ...userRows,
+          start,
+          text('t:1:2:text', 'ok'),
+          event(sessionId, 't:1:3:complete', 'message_complete', 't:assistant'),
+        ],
+        [createExecutionChatMessage({ id: start.id, role: 'assistant', streamingState: null })],
+      );
+      expect(loads()).toBe(0);
+    });
+  });
+
   it('R-A1 keeps a live message started during compaction session:load through the reset', async () => {
     const sessionId = SessionId.create();
     let finishLoad: ((value: unknown) => void) | undefined;

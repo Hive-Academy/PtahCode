@@ -99,6 +99,9 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
     findTabIdsBySessionId: jest.Mock;
     markTabAttached: jest.Mock;
     markTabDetached: jest.Mock;
+    findBackgroundTabsBySessionId: jest.Mock;
+    setPendingBackgroundTasks: jest.Mock;
+    markLoaded: jest.Mock;
   };
   let turnStateApplier: { apply: jest.Mock };
   let agentSessionAdoption: { adopt: jest.Mock; adoptHandoff: jest.Mock };
@@ -153,6 +156,9 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
       findTabIdsBySessionId: jest.fn(() => []),
       markTabAttached: jest.fn(),
       markTabDetached: jest.fn(),
+      findBackgroundTabsBySessionId: jest.fn(() => []),
+      setPendingBackgroundTasks: jest.fn(),
+      markLoaded: jest.fn(),
       applyHiddenTurnStateStatus: jest.fn(),
     };
     turnStateApplier = { apply: jest.fn() };
@@ -692,6 +698,40 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
     });
     expect(liveness.status('old-session')()).toBe('idle');
     expect(liveness.status('tab-1')()).toBe('idle');
+  });
+
+  it('chat:sessionEnded clears the background work of its own tabs only', () => {
+    const pendingBackgroundTasks = [{ id: 'bg-1', type: 'subagent' }];
+    const claudeSessionId = 'old-session';
+    tabManager.tabs.mockReturnValue([
+      {
+        id: 'waiting',
+        claudeSessionId,
+        status: 'awaiting-background',
+        pendingBackgroundTasks,
+      },
+      // A refused send set this one to `loaded` while the work went on.
+      { id: 'idle', claudeSessionId, status: 'loaded', pendingBackgroundTasks },
+      // The payload names this tab, but it holds a new chat by now.
+      {
+        id: 'tab-1',
+        claudeSessionId: 'new-session',
+        status: 'awaiting-background',
+        pendingBackgroundTasks,
+      },
+    ]);
+    tabManager.findBackgroundTabsBySessionId.mockReturnValue([
+      { id: 'hidden', claudeSessionId, status: 'awaiting-background' },
+    ]);
+    handler.handleMessage({
+      type: MESSAGE_TYPES.CHAT_SESSION_ENDED,
+      payload: { tabId: 'tab-1', sessionId: 'old-session' },
+    });
+    expect(tabManager.setPendingBackgroundTasks.mock.calls).toEqual([
+      ['waiting', []],
+      ['idle', []],
+    ]);
+    expect(tabManager.markLoaded.mock.calls).toEqual([['waiting'], ['hidden']]);
   });
 
   it('chat:sessionEnded without a string sessionId marks nothing', () => {

@@ -42,10 +42,13 @@ import {
 } from './message-sender.service';
 import {
   CARRY_OVER_BUSY_TEXT,
+  CARRY_OVER_IN_FLIGHT_TEXT,
   CARRY_OVER_CHECK_TIMEOUT_MS,
   ProviderCarryOverService,
 } from './provider-carry-over.service';
+import { BACKGROUND_WORK_TEXT } from './chat-store/background-work';
 import { PromptDeliveryStore } from './prompt-delivery.store';
+import { UsageLimitNoticeStore } from './usage-limit-notice.store';
 import { ProviderSessionResumeNoticeService } from './provider-session-resume-notice.service';
 import { SessionAgentRosterService } from './session-agents/session-agent-roster.service';
 import { UltracodeStateService } from './ultracode-state.service';
@@ -59,6 +62,7 @@ import {
   StreamingHandlerService,
   AgentMonitorStore,
   BackgroundAgentStore,
+  BackgroundTaskStore,
   PermissionHandlerService,
 } from '@ptah-extension/chat-streaming';
 import { MessageValidationService } from './message-validation.service';
@@ -105,6 +109,7 @@ describe('MessageSenderService', () => {
     markTabIdle: jest.Mock;
     isTabStreaming: jest.Mock;
     // AbortController plumbing for tab-close → stream-cancel.
+    sessionViewOnClose: jest.Mock;
     createAbortController: jest.Mock;
     getAbortSignal: jest.Mock;
     applyNewConversationStreaming: jest.Mock;
@@ -193,6 +198,11 @@ describe('MessageSenderService', () => {
       setFirstMessagePreamble: jest.fn(),
       // Stub returns a real AbortSignal so the wireAbortDispatch listener
       // can attach without throwing.
+      sessionViewOnClose: jest.fn((tabId: string, sessionId: string) => ({
+        tabId,
+        sessionId,
+        stillDisplayed: false,
+      })),
       createAbortController: jest.fn(() => new AbortController().signal),
       // No existing controller tracked by default; individual tests override
       // this to simulate an in-flight (still-tracked) AbortController.
@@ -663,6 +673,20 @@ describe('MessageSenderService', () => {
         expect(tabsSignal()[0].messages.map((m) => m.id)).toEqual([
           recordedBubbleId(),
         ]);
+      });
+
+      it('records a usage limit that refuses the send', async () => {
+        const limits = TestBed.inject(UsageLimitNoticeStore);
+        failContinue({ success: false, error: 'turn rejected' });
+        await service.send('follow up', { tabId: 'tab-1' });
+        expect(limits.noticeKey(tabsSignal()[0], 'claude-cli')).toBeNull();
+
+        failContinue({
+          success: true,
+          data: { success: false, error: 'Usage limit reached.' },
+        });
+        await service.send('follow up again', { tabId: 'tab-1' });
+        expect(limits.noticeKey(tabsSignal()[0], 'claude-cli')).not.toBeNull();
       });
 
       it('raises the resume-failed notice for the tab when a provider session cannot be reopened', async () => {
@@ -1726,7 +1750,12 @@ describe('MessageSenderService', () => {
 
       const aborts = rpcCall.mock.calls.filter((c) => c[0] === 'chat:abort');
       expect(aborts).toHaveLength(1);
-      expect(aborts[0][1]).toEqual({ sessionId: tabId, source: 'tab-close' });
+      expect(aborts[0][1]).toEqual({
+        sessionId: tabId,
+        source: 'tab-close',
+        tabId,
+        stillDisplayed: false,
+      });
     });
 
     it('with a bound session id it still sends the session id', () => {
@@ -1739,6 +1768,25 @@ describe('MessageSenderService', () => {
       expect(aborts[0][1]).toEqual({
         sessionId: 'sess-X',
         source: 'tab-close',
+        tabId: 'tab-1',
+        stillDisplayed: false,
+      });
+    });
+
+    it('reports a surviving viewer in a background workspace', () => {
+      tabsSignal.set([makeTab({ id: 'tab-1', claudeSessionId: 'sess-X' })]);
+      tabManager.sessionViewOnClose.mockReturnValueOnce({
+        tabId: 'tab-1',
+        sessionId: 'sess-X',
+        stillDisplayed: true,
+      });
+      wireAndAbort('tab-1');
+      expect(tabManager.sessionViewOnClose).toHaveBeenCalledWith('tab-1', 'sess-X');
+      expect(rpcCall).toHaveBeenCalledWith('chat:abort', {
+        source: 'tab-close',
+        sessionId: 'sess-X',
+        tabId: 'tab-1',
+        stillDisplayed: true,
       });
     });
 
@@ -1752,6 +1800,8 @@ describe('MessageSenderService', () => {
       expect(aborts[0][1]).toEqual({
         sessionId: 'sess-X',
         source: 'tab-reset',
+        tabId: 'tab-1',
+        stillDisplayed: false,
       });
     });
   });
@@ -2184,10 +2234,15 @@ describe('MessageSenderService', () => {
       it('refuses a continue on the pending tab with no RPC', async () => {
         await expect(
           service.send('hello', { tabId: 'tab-1' }),
-        ).resolves.toEqual({ success: false, error: CARRY_OVER_BUSY_TEXT });
+        ).resolves.toEqual({
+          success: false,
+          error: CARRY_OVER_BUSY_TEXT,
+          keepDraft: true,
+        });
         await expect(service.send('/compact')).resolves.toEqual({
           success: false,
           error: CARRY_OVER_BUSY_TEXT,
+          keepDraft: true,
         });
         expect(rpcCall).not.toHaveBeenCalled();
       });
@@ -2197,7 +2252,11 @@ describe('MessageSenderService', () => {
 
         await expect(
           service.send('hello', { tabId: 'tab-1' }),
-        ).resolves.toEqual({ success: false, error: CARRY_OVER_BUSY_TEXT });
+        ).resolves.toEqual({
+          success: false,
+          error: CARRY_OVER_BUSY_TEXT,
+          keepDraft: true,
+        });
         expect(rpcCall).not.toHaveBeenCalled();
       });
 
@@ -2207,6 +2266,93 @@ describe('MessageSenderService', () => {
         ).resolves.toEqual({ success: true });
         expect(callsOf('chat:continue')).toHaveLength(1);
       });
+    });
+
+    describe('/compact and work of the old session', () => {
+      it('launches nothing while background agents run, and says why', async () => {
+        TestBed.inject(BackgroundTaskStore).replace({
+          sessionId: 'sess-X',
+          tasks: [{ taskId: 't1', status: 'running' }],
+        } as never);
+        routeRpc({
+          'chat:carry-over-check': () => Promise.resolve(ELIGIBLE_CODEX),
+        });
+        await expect(
+          service.send('/compact', { tabId: 'tab-1' }),
+        ).resolves.toEqual({
+          success: false,
+          error: BACKGROUND_WORK_TEXT,
+          errorIsFullText: true,
+          keepDraft: true,
+        });
+        expect(callsOf('chat:carry-over')).toHaveLength(0);
+        expect(callsOf('chat:continue')).toHaveLength(0);
+      });
+
+      it('says to wait when the host reports a running turn, and can retry', async () => {
+        routeRpc({
+          'chat:carry-over-check': () => Promise.resolve(ELIGIBLE_CODEX),
+          'chat:carry-over': () =>
+            Promise.resolve(
+              rpcSuccess({ success: false, reason: 'IN_FLIGHT', error: 'x' }),
+            ),
+        });
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          await expect(
+            service.send('/compact', { tabId: 'tab-1' }),
+          ).resolves.toEqual({
+            success: false,
+            error: CARRY_OVER_IN_FLIGHT_TEXT,
+            errorIsFullText: true,
+            keepDraft: true,
+          });
+          expect(callsOf('chat:carry-over')).toHaveLength(attempt);
+        }
+      });
+    });
+
+    describe('provider switch in progress', () => {
+      const refused = {
+        success: false,
+        error: CARRY_OVER_BUSY_TEXT,
+        keepDraft: true,
+      };
+
+      it('refuses a send and a queued follow-up with no RPC and no bubble', async () => {
+        routeRpc({});
+        carryOver.setSwitching('tab-1', true);
+        tabManager.setMessages.mockClear();
+        await expect(
+          service.send('hello', { tabId: 'tab-1' }),
+        ).resolves.toEqual(refused);
+        const queued = await service.submitQueuedFollowUp({
+          content: 'queued',
+          sessionId: 'sess-X' as SessionId,
+          tabId: 'tab-1',
+          clientMessageId: 'c1',
+        });
+        expect(queued.success).toBe(false);
+        expect(queued.error).toBe(CARRY_OVER_BUSY_TEXT);
+        expect(rpcCall).not.toHaveBeenCalled();
+        expect(tabManager.setMessages).not.toHaveBeenCalled();
+      });
+
+      it.each([true, false])(
+        'refuses a send whose session check was running at the click (file exists: %s)',
+        async (exists) => {
+          routeRpc({
+            'session:validate': async () => {
+              carryOver.setSwitching('tab-1', true);
+              return { success: true, data: { exists } };
+            },
+          });
+          await expect(
+            service.send('hello', { tabId: 'tab-1' }),
+          ).resolves.toEqual(refused);
+          expect(callsOf('chat:continue')).toHaveLength(0);
+          expect(callsOf('chat:start')).toHaveLength(0);
+        },
+      );
     });
 
     describe('/compact trigger', () => {
@@ -2357,6 +2503,7 @@ describe('MessageSenderService', () => {
             success: false,
             error: CARRY_OVER_CHECK_FAILED_TEXT,
             errorIsFullText: true,
+            keepDraft: true,
           });
 
           expect(callsOf('chat:continue')).toHaveLength(0);
@@ -2458,7 +2605,11 @@ describe('MessageSenderService', () => {
 
         await expect(
           service.send('/compact', { tabId: 'tab-1' }),
-        ).resolves.toEqual({ success: false, error: CARRY_OVER_BUSY_TEXT });
+        ).resolves.toEqual({
+          success: false,
+          error: CARRY_OVER_BUSY_TEXT,
+          keepDraft: true,
+        });
 
         expect(callsOf('chat:carry-over')).toHaveLength(0);
         expect(callsOf('chat:continue')).toHaveLength(0);
@@ -2481,6 +2632,9 @@ describe('MessageSenderService', () => {
 
         expect(outcome.success).toBe(false);
         expect(outcome.error).toEqual(expect.any(String));
+        // No bubble holds the command, so the composer must keep it.
+        expect(outcome.keepDraft).toBe(true);
+        expect(tabsSignal()[0].messages).toEqual([]);
         expect(callsOf('chat:continue')).toHaveLength(0);
       });
 

@@ -63,8 +63,8 @@ function stubCodexThread(repository: SessionStatsRepository, accountRef: string,
  * repositories in the later suites read the real snapshot.
  */
 async function stubSnapshot(this: SessionStatsRepository,
-  ...args: Parameters<SessionStatsRepository['readWorkspaceUsageSnapshot']>): Promise<UsageSnapshot> {
-  return { groups: await this.getWorkspaceUsageGroups(...args), codexThreads: stubCodexThreads.get(this) ?? new Map() };
+  ...[workspaceKey, fromMs, untilMs, overrides, filter]: Parameters<SessionStatsRepository['readWorkspaceUsageSnapshot']>): Promise<UsageSnapshot> {
+  return { groups: await this.getWorkspaceUsageGroups(workspaceKey, fromMs, untilMs, overrides, filter), codexThreads: stubCodexThreads.get(this) ?? new Map() };
 }
 
 describe('UsageAnalyticsService', () => {
@@ -382,6 +382,7 @@ describe('UsageAnalyticsService', () => {
 
     beforeEach(() => {
       repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
+      jest.spyOn(repository, 'getLedgerChangeToken').mockResolvedValue(null);
       jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue({
         first_captured_at_ms: now, last_captured_at_ms: now,
       });
@@ -401,6 +402,19 @@ describe('UsageAnalyticsService', () => {
         { price: async () => { throw new Error('unused'); } },
         { warn },
         repository,
+      );
+    });
+
+    it('reports a change token that cannot be read and still returns the summary', async () => {
+      jest.spyOn(repository, 'getLedgerChangeToken').mockRejectedValue(new TypeError('locked'));
+      jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([{ ...group, model_id: 'model-a' }]);
+      jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([]);
+
+      await expect(service.summarize({ range: 7 }, 'C:/workspace')).resolves.toBeDefined();
+
+      expect(warn).toHaveBeenCalledWith(
+        '[UsageAnalytics] Ledger change token unavailable',
+        { reason: 'TypeError' },
       );
     });
 
@@ -806,7 +820,7 @@ describe('UsageAnalyticsService with the session store', () => {
     await summarize(signal);
     expect(repository.readWorkspaceUsageSnapshot).toHaveBeenCalledTimes(1);
     expect(repository.readWorkspaceUsageSnapshot).toHaveBeenCalledWith('C:/workspace', today - 6 * DAY, today + DAY, [],
-      { excludeReplayProviders: ['grok', 'kimi-cli', 'opencode'] });
+      { excludeReplayProviders: ['grok', 'kimi-cli', 'opencode'] }, expect.any(AbortSignal));
     // The same filter as the other ledger reads of this summary.
     expect(jest.mocked(repository.readWorkspaceUsageSnapshot).mock.calls[0][4])
       .toEqual(jest.mocked(repository.getWorkspaceTopSessions).mock.calls[0][4]);
@@ -1731,5 +1745,324 @@ describe('UsageAnalyticsService ledger valuation', () => {
       expect(tokens(next, 'claude-ledger')).toBe(0);
       expect(tokens(next, 'codex')).toBe(40);
     });
+  });
+});
+
+describe('UsageAnalyticsService summary cache, abort coalescing, and contention fallback (M1, M3, S5)', () => {
+  const empty: UsageSourceResult = { contributions: [], status: { sourceId: 'external', status: 'complete' } };
+  const workspace = '/tmp/usage-m1-m3';
+  const today = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+
+  beforeEach(() => {
+    for (const source of [CodexSource, OpenCodeSource, GrokSource, KimiSource, CliSessionSource]) {
+      jest.spyOn(source.prototype, 'read').mockResolvedValue(empty);
+    }
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function createStubRepo(): jest.Mocked<SessionStatsRepository> {
+    return {
+      getLedgerChangeToken: jest.fn(async () => '1:1'),
+      getUsageImportStatuses: jest.fn(async () => []),
+      getWorkspaceCoverage: jest.fn(async () => null),
+      getWorkspaceRepositoryIds: jest.fn(async () => []),
+      getAnalyticsValuationRows: jest.fn(async () => []),
+      getGrokReplayCostEvidence: jest.fn(async () => []),
+      readWorkspaceUsageSnapshot: jest.fn(async () => ({
+        groups: [{
+          day: new Date(today).toISOString().slice(0, 10),
+          provider_id: 'anthropic',
+          model_id: 'claude-sonnet-4',
+          source: 'live',
+          cost_authority: 'provider-reported',
+          cost_basis: 'reported',
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          known_cost_micro_usd: 10_000,
+          has_unpriced: 0,
+          session_count: 1,
+        }],
+        codexThreads: new Map(),
+      })),
+      getWorkspaceSessionCount: jest.fn(async () => 1),
+      getWorkspaceMessageCount: jest.fn(async () => 1),
+      getWorkspaceTopSessions: jest.fn(async () => []),
+    } as unknown as jest.Mocked<SessionStatsRepository>;
+  }
+
+  it('does not cache summaries with valuation-partial status (M1)', async () => {
+    const repo = createStubRepo();
+    repo.getAnalyticsValuationRows
+      .mockResolvedValueOnce(
+        Array.from({ length: ANALYTICS_VALUATION_LIMIT + 1 }, (_, i) => ({
+          rowId: i + 1,
+          revision: 1,
+          timestampMs: today,
+          providerId: 'anthropic',
+          modelId: 'claude-sonnet-4',
+          accountRef: 'ambient',
+          nativeSessionId: null,
+          inputTokens: 10,
+          outputTokens: 5,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          needsPrice: 0,
+        })),
+      )
+      .mockResolvedValueOnce([]);
+    const service = new UsageAnalyticsService(
+      { read: async () => empty },
+      {
+        price: async () => ({
+          costUsd: 0.01,
+          cacheSavingsUsd: null,
+          costSource: 'model-priced',
+          priceSource: 'bundled',
+        }),
+      },
+      { warn: jest.fn() },
+      repo,
+    );
+
+    const first = await service.summarize({ range: 7 }, workspace);
+    expect(first.sources.find((s) => s.sourceId === 'claude-ledger')?.reasonCode).toBe('valuation-partial');
+
+    const second = await service.summarize({ range: 7 }, workspace);
+    expect(repo.readWorkspaceUsageSnapshot).toHaveBeenCalledTimes(2);
+    expect(second.sources.find((s) => s.sourceId === 'claude-ledger')?.reasonCode).toBe('permanent-caveat');
+  });
+
+  it('does not cache summaries when pricing source is unavailable (M1)', async () => {
+    const repo = createStubRepo();
+    repo.getAnalyticsValuationRows.mockResolvedValue([
+      {
+        rowId: 1,
+        revision: 1,
+        timestampMs: today,
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-4',
+        accountRef: 'ambient',
+        nativeSessionId: null,
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        needsPrice: 1,
+      },
+    ]);
+    const price = jest
+      .fn()
+      .mockResolvedValueOnce({
+        costUsd: null,
+        cacheSavingsUsd: null,
+        costSource: 'unpriced' as const,
+        priceSource: 'unavailable' as const,
+      })
+      .mockResolvedValueOnce({
+        costUsd: 1.5,
+        cacheSavingsUsd: null,
+        costSource: 'model-priced' as const,
+        priceSource: 'bundled' as const,
+      });
+    const service = new UsageAnalyticsService(
+      { read: async () => empty },
+      { price },
+      { warn: jest.fn() },
+      repo,
+    );
+
+    const first = await service.summarize({ range: 7 }, workspace);
+    expect(first.pricing.source).toBe('unavailable');
+
+    const second = await service.summarize({ range: 7 }, workspace);
+    expect(repo.readWorkspaceUsageSnapshot).toHaveBeenCalledTimes(2);
+    expect(second.pricing.source).toBe('bundled');
+  });
+
+  it('expires cached summaries after 60 seconds (M1)', async () => {
+    const repo = createStubRepo();
+    repo.getAnalyticsValuationRows.mockResolvedValue([
+      {
+        rowId: 1,
+        revision: 1,
+        timestampMs: today,
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-4',
+        accountRef: 'ambient',
+        nativeSessionId: null,
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        needsPrice: 1,
+      },
+    ]);
+    let fakeNow = today + 1_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    const service = new UsageAnalyticsService(
+      { read: async () => empty },
+      {
+        price: async () => ({
+          costUsd: 0.5,
+          cacheSavingsUsd: null,
+          costSource: 'model-priced',
+          priceSource: 'bundled',
+        }),
+      },
+      { warn: jest.fn() },
+      repo,
+    );
+
+    await service.summarize({ range: 7 }, workspace);
+    expect(repo.readWorkspaceUsageSnapshot).toHaveBeenCalledTimes(1);
+
+    fakeNow += 59_999;
+    await service.summarize({ range: 7 }, workspace);
+    expect(repo.readWorkspaceUsageSnapshot).toHaveBeenCalledTimes(1);
+
+    fakeNow += 1;
+    await service.summarize({ range: 7 }, workspace);
+    expect(repo.readWorkspaceUsageSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('removes the in-flight entry before aborting so a new caller does not receive the aborted result (M3)', async () => {
+    const repo = createStubRepo();
+    let callCount = 0;
+    let releaseFirstSnapshot: (() => void) | undefined;
+    repo.readWorkspaceUsageSnapshot.mockImplementation(async () => {
+      callCount++;
+      if (callCount === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstSnapshot = resolve;
+        });
+      }
+      return { groups: [], codexThreads: new Map() };
+    });
+    const service = new UsageAnalyticsService(
+      { read: async () => empty },
+      {
+        price: async () => ({
+          costUsd: 0.1,
+          cacheSavingsUsd: null,
+          costSource: 'model-priced',
+          priceSource: 'bundled',
+        }),
+      },
+      { warn: jest.fn() },
+      repo,
+    );
+
+    const caller1 = new AbortController();
+    const firstPromise = service.summarize({ range: 7 }, workspace, caller1.signal);
+    while (!releaseFirstSnapshot) {
+      await new Promise((r) => setImmediate(r));
+    }
+
+    // Abort caller 1 while its underlying read settles asynchronously.
+    caller1.abort();
+    // Immediately start caller 2 before caller 1's promise settles.
+    const caller2 = new AbortController();
+    const secondPromise = service.summarize({ range: 7 }, workspace, caller2.signal);
+
+    setTimeout(() => releaseFirstSnapshot?.(), 10);
+    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+
+    expect(callCount).toBe(2);
+    expect(first.sources.find((s) => s.sourceId === 'claude-ledger')?.status).toBe('partial');
+    expect(second.sources.find((s) => s.sourceId === 'claude-ledger')?.status).toBe('complete');
+  });
+
+  it('returns the last complete summary marked as partial when snapshot contention prevents a consistent read (S5)', async () => {
+    const repo = createStubRepo();
+    const claudeLive: UsageContribution = {
+      key: 'live-s5',
+      sourceId: 'claude-ledger',
+      sessionId: 'sess-s5',
+      timestampMs: today,
+      providerId: 'anthropic',
+      modelId: 'claude-sonnet-4',
+      inputUncachedTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    };
+    const contention = Object.assign(new Error('Ledger updated concurrently during snapshot read'), {
+      code: 'USAGE_SNAPSHOT_CONTENTION',
+    });
+    repo.getLedgerChangeToken
+      .mockResolvedValueOnce('1:1')
+      .mockResolvedValueOnce('1:1')
+      .mockResolvedValueOnce('1:2')
+      .mockResolvedValue('1:2');
+    repo.readWorkspaceUsageSnapshot
+      .mockResolvedValueOnce({
+        groups: [{
+          day: new Date(today).toISOString().slice(0, 10),
+          provider_id: 'anthropic',
+          model_id: 'claude-sonnet-4',
+          source: 'live',
+          cost_authority: 'provider-reported',
+          cost_basis: 'reported',
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          known_cost_micro_usd: 10_000,
+          has_unpriced: 0,
+          session_count: 1,
+        }],
+        codexThreads: new Map(),
+      })
+      .mockRejectedValueOnce(contention)
+      .mockResolvedValueOnce({
+        groups: [{
+          day: new Date(today).toISOString().slice(0, 10),
+          provider_id: 'anthropic',
+          model_id: 'claude-sonnet-4',
+          source: 'live',
+          cost_authority: 'provider-reported',
+          cost_basis: 'reported',
+          input_tokens: 150,
+          output_tokens: 50,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          known_cost_micro_usd: 15_000,
+          has_unpriced: 0,
+          session_count: 1,
+        }],
+        codexThreads: new Map(),
+      });
+
+    const service = new UsageAnalyticsService(
+      { read: async () => ({ contributions: [claudeLive], status: { sourceId: 'claude-ledger', status: 'complete' } }) },
+      {
+        price: async () => ({
+          costUsd: 0.5,
+          cacheSavingsUsd: null,
+          costSource: 'model-priced',
+          priceSource: 'bundled',
+        }),
+      },
+      { warn: jest.fn() },
+      repo,
+    );
+
+    const first = await service.summarize({ range: 7 }, workspace);
+    expect(first.sources.find((s) => s.sourceId === 'claude-ledger')?.status).toBe('complete');
+
+    // Token changed -> cache miss -> contention error -> falls back to last complete summary marked partial (and not cached).
+    const second = await service.summarize({ range: 7 }, workspace);
+    expect(second.facts).toEqual(first.facts);
+    expect(second.sources.find((s) => s.sourceId === 'claude-ledger')?.status).toBe('partial');
+
+    // Next call with same token does not serve the partial fallback from cache.
+    const third = await service.summarize({ range: 7 }, workspace);
+    expect(repo.readWorkspaceUsageSnapshot).toHaveBeenCalledTimes(3);
+    expect(third.facts.find((f) => f.inputUncachedTokens === 150)).toBeDefined();
   });
 });
