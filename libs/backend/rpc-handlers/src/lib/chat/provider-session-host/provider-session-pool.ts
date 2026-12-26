@@ -34,6 +34,7 @@ import type {
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { ProviderSessionPidLedger } from './provider-session-pid-ledger';
 import { ProviderLiveHistory } from './provider-live-history';
+import { sameWorkspaceRoot } from '../../utils/workspace-authorization';
 
 /** Host-wide live process cap (agy unpacks about 1 GB per process). */
 export const PROVIDER_SESSION_MAX_LIVE = 3;
@@ -269,7 +270,7 @@ export class ProviderSessionPool {
       entry.profile !== 'antigravity' ||
       entry.profile !== scope.profile ||
       entry.providerId !== scope.providerId ||
-      entry.workspaceRoot !== resolve(scope.workspaceRoot)
+      !sameWorkspaceRoot(entry.workspaceRoot, scope.workspaceRoot)
     )
       return undefined;
     return entry.session.getAvailableCommands?.();
