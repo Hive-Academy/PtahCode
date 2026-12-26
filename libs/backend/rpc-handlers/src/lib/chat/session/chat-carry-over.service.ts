@@ -202,6 +202,8 @@ function providerDisplayName(providerId: string): string {
 export class ChatCarryOverService implements CarryOverResolutionTags {
   /** Session ids with a carry-over running; one at a time per session (AC 5.4). */
   private readonly inFlight = new Set<string>();
+  /** The tabs of those carry-overs: two old chats must not start in one tab. */
+  private readonly inFlightTabs = new Set<string>();
   /**
    * Per tab: the request ID of the latest launch the adapter was asked to
    * start, until the tab's next resolution claims it (R1). While it is held,
@@ -333,15 +335,17 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
    */
   async carryOver(params: ChatCarryOverParams): Promise<ChatCarryOverResult> {
     const receivedAt = Date.now();
-    const { sessionId } = params;
+    const { sessionId, tabId } = params;
     if (
       this.inFlight.has(sessionId) ||
-      this.holdsTicket(params.tabId, receivedAt) ||
+      this.inFlightTabs.has(tabId) ||
+      this.holdsTicket(tabId, receivedAt) ||
       this.oldSession.isBusy(sessionId)
     ) {
       return failure('IN_FLIGHT');
     }
     this.inFlight.add(sessionId);
+    this.inFlightTabs.add(tabId);
     // Before the history is read: a later turn is not in the copy.
     const turns = this.oldSession.watchTurns(sessionId);
     try {
@@ -349,6 +353,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     } finally {
       turns.stop();
       this.inFlight.delete(sessionId);
+      this.inFlightTabs.delete(tabId);
     }
   }
 
