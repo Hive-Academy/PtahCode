@@ -34,6 +34,7 @@ import type { ExecutionChatMessage } from '@ptah-extension/shared';
 import { ActionBannerService } from '../action-banner.service';
 import { ComposerRestoreService } from '../composer-restore.service';
 import { MessageSenderService } from '../message-sender.service';
+import { CARRY_OVER_BUSY_TEXT } from '../provider-carry-over.service';
 import { StreamViewportController } from '../stream-viewport-controller.service';
 import {
   FollowUpQueueService,
@@ -1899,7 +1900,63 @@ describe('FollowUpQueueService', () => {
     });
   });
 
+  it('returns a follow-up to the composer while the tab moves to a new chat', async () => {
+    submit.mockResolvedValue({ success: false, error: CARRY_OVER_BUSY_TEXT });
+    service.enqueue('tab-1', 'later');
+    await flush();
+    expect(restore.pendingFor('tab-1')).toBe('later');
+    expect(showError).toHaveBeenCalledWith(
+      expect.stringContaining('a new chat is starting in this tab'),
+      'tab-1',
+    );
+  });
+
   describe('held slash commands', () => {
+    it('says why a command was refused before it was sent', async () => {
+      send.mockResolvedValue({
+        success: false,
+        error: 'Agents still run.',
+        keepDraft: true,
+      });
+      service.enqueue('tab-1', '/compact');
+      patchTab('tab-1', { status: 'loaded' });
+      await flush();
+      expect(restore.pendingFor('tab-1')).toBe('/compact');
+      expect(showError).toHaveBeenCalledWith(
+        'Agents still run. The command is back in the composer.',
+        'tab-1',
+      );
+    });
+
+    it('returns a command to the composer while the tab moves to a new chat', async () => {
+      send.mockResolvedValue({
+        success: false,
+        error: CARRY_OVER_BUSY_TEXT,
+        keepDraft: true,
+      });
+      service.enqueue('tab-1', '/compact');
+      patchTab('tab-1', { status: 'loaded' });
+      await flush();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(restore.pendingFor('tab-1')).toBe('/compact');
+    });
+
+    it('returns a command whose failure a banner already shows', async () => {
+      send.mockResolvedValue({
+        success: false,
+        errorAlreadyShown: true,
+        keepDraft: true,
+      });
+      service.enqueue('tab-1', '/compact');
+      patchTab('tab-1', { status: 'loaded' });
+      await flush();
+      expect(restore.pendingFor('tab-1')).toBe('/compact');
+      expect(showError).toHaveBeenCalledWith(
+        'A queued command was not sent. The command is back in the composer.',
+        'tab-1',
+      );
+    });
+
     it('restores a held command when the session folder becomes unavailable', async () => {
       send.mockResolvedValueOnce({
         success: false,
@@ -2129,6 +2186,28 @@ describe('FollowUpQueueService', () => {
       });
       await service.sendNow(ref);
       expect(store.get(ref.clientMessageId)?.note).toBeDefined();
+    });
+
+    it('keeps a follow-up queued while the tab moves to a new chat', async () => {
+      patchTab('tab-1', { providerId: 'antigravity-cli' });
+      const ref = service.enqueue('tab-1', 'steer me')!;
+      await flush();
+      rpcCall.mockClear();
+      const isMovingToNewChat = jest.fn(() => true);
+      Object.assign(TestBed.inject(MessageSenderService), {
+        isMovingToNewChat,
+      });
+
+      await service.sendNow(ref);
+
+      expect(isMovingToNewChat).toHaveBeenCalledWith('tab-1');
+      expect(rpcCall).not.toHaveBeenCalled();
+      expect(store.get(ref.clientMessageId)).toEqual(
+        expect.objectContaining({
+          phase: 'queued',
+          note: 'Could not send it now. It stays queued.',
+        }),
+      );
     });
 
     it('steers into the running turn, or keeps it queued with a note on TURN_CHANGED', async () => {

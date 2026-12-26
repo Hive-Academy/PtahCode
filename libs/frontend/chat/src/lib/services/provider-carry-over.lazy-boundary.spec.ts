@@ -56,4 +56,32 @@ describe('carry-over lazy boundaries', () => {
       2,
     );
   });
+
+  it('renders the provider-switch banner only inside a deferred block', () => {
+    expect(importersOf('provider-switch-banner.component')).toEqual([
+      'chat-view.component',
+    ]);
+    // Its service and the prose reader follow it, or the lazy launch path.
+    expect(importersOf('provider-switch.service')).toEqual([
+      'provider-switch-banner.component',
+    ]);
+    expect(importersOf('carry-over-visible-turns').sort()).toEqual([
+      'provider-carry-over-launch',
+      'provider-switch.service',
+    ]);
+    const templates = join(__dirname, '..', 'components', 'templates');
+    const view = withoutComments(
+      readFileSync(join(templates, 'chat-view.component.html'), 'utf8'),
+    );
+    expect(view).toMatch(
+      /@defer\s*\(on idle\)\s*\{\s*<ptah-provider-switch-banner/,
+    );
+    expect(view.match(/<ptah-provider-switch-banner/g)).toHaveLength(1);
+    const controller = withoutComments(
+      readFileSync(join(templates, 'chat-view.component.ts'), 'utf8'),
+    );
+    expect(controller.match(/\bProviderSwitchBannerComponent\b/g)).toHaveLength(
+      2,
+    );
+  });
 });

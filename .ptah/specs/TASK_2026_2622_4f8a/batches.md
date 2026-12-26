@@ -26,6 +26,8 @@ Write sets of parallel lanes are disjoint. A lane reports a needed file outside 
 
 ## Merge notes for #2047 (provider switch), from the release session
 
+Done on 2026-12-26 in the merges into #2052 and #2056. Each point has a test.
+
 - #2052: conflict in `chat-stream-broadcaster.service.ts`. `publish` must respect `isDetached()`, also for `clearOutstandingAntigravityTiles` and `pushTurnState`. Add a test.
 - #2056: conflict in `follow-up-queue.service.ts` at the end of the held slash command. Keep the new `else if (outcome?.keepDraft)` branch and our format of `this.fail(...)`.
 - #2056: #2047 adds `!this.sender.isMovingToNewChat?.(tab.id)` to the "can send" check of the follow-up queue. The steer path must use the same check. Add a test: a steer during a move is refused or stays queued.

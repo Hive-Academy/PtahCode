@@ -1665,6 +1665,134 @@ describe('ChatStreamBroadcaster.noteTabClosed (#1577)', () => {
   });
 });
 
+describe('ChatStreamBroadcaster.detachTab', () => {
+  /** An idle stream of `SESSION_ID`, started under the tab id, that the test ends. */
+  async function openStream(h: Harness) {
+    let end!: (error?: Error) => void;
+    const ended = new Promise<Error | undefined>((settle) => {
+      end = settle;
+    });
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+      const error = await ended;
+      if (error) throw error;
+    }
+    const running = h.broadcaster.streamEventsToWebview(
+      TAB_ID as SessionId,
+      stream(),
+      TAB_ID,
+    );
+    // Until the first event left the batch: an idle stream has none pending.
+    while (h.webviewManager.broadcastMessage.mock.calls.length === 0)
+      await new Promise((settle) => setTimeout(settle, 5));
+    return { running, end };
+  }
+
+  it.each([
+    ['an abort', new Error('Operation aborted')],
+    ['an error', new Error('process died')],
+    ['a clean exit', undefined],
+  ])(
+    'sends the tab nothing after %s, and names only the old session',
+    async (_label, error) => {
+      const h = makeHarness();
+      h.sdkAdapter.getSessionToken.mockReturnValueOnce('old-token');
+      h.turnState.markGenerating(SESSION_ID);
+      const { running, end } = await openStream(h);
+
+      h.broadcaster.detachTab(TAB_ID, SESSION_ID);
+      h.webviewManager.broadcastMessage.mockClear();
+      end(error);
+      await running;
+
+      expect(h.webviewManager.broadcastMessage.mock.calls).toEqual([
+        ['chat:sessionEnded', { sessionId: SESSION_ID }],
+      ]);
+    },
+  );
+
+  it('covers a turn stream that starts while detached, and not one after the end', async () => {
+    const h = makeHarness();
+    async function* turn(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+    }
+    const detached = h.broadcaster.detachTab(TAB_ID, SESSION_ID);
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, turn(), TAB_ID);
+    expect(broadcastsFor(h, 'chat:complete')).toHaveLength(0);
+
+    detached.ended();
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, turn(), TAB_ID);
+    expect(broadcastsFor(h, 'chat:complete')).toHaveLength(1);
+  });
+
+  it.each([
+    ['an error', new Error('process died')],
+    ['a clean exit', undefined],
+  ])(
+    'sends the tab no tile cleanup and no idle state of an Antigravity turn after %s',
+    async (_label, error) => {
+      const h = makeHarness();
+      h.sdkAdapter.getSessionToken.mockReturnValueOnce('old-token');
+      const tasks = [
+        {
+          taskId: 'cmd-1',
+          taskType: 'shell',
+          description: 'npm test',
+          status: 'running' as const,
+        },
+      ];
+      const state = h.turnState.markGenerating(SESSION_ID, {
+        generatingTasks: tasks,
+      });
+      if (!state) throw new Error('expected a generating transition');
+      let end!: () => void;
+      const ended = new Promise<void>((settle) => {
+        end = settle;
+      });
+      let reachedWait!: () => void;
+      const waiting = new Promise<void>((settle) => {
+        reachedWait = settle;
+      });
+      async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+        yield makeEvent('message_start');
+        yield toTurnStateEvent(SESSION_ID, state as NonNullable<typeof state>);
+        reachedWait();
+        await ended;
+        if (error) throw error;
+      }
+      const observed = jest.fn();
+      const running = h.broadcaster.streamEventsToWebview(
+        TAB_ID as SessionId,
+        stream(),
+        TAB_ID,
+      );
+      await waiting;
+      while (h.webviewManager.broadcastMessage.mock.calls.length === 0)
+        await new Promise((settle) => setTimeout(settle, 5));
+
+      h.broadcaster.detachTab(TAB_ID, SESSION_ID);
+      h.broadcaster.onTurnState(observed);
+      h.webviewManager.broadcastMessage.mockClear();
+      end();
+      await running;
+
+      expect(h.webviewManager.broadcastMessage.mock.calls).toEqual([
+        ['chat:sessionEnded', { sessionId: SESSION_ID }],
+      ]);
+      expect(observed).not.toHaveBeenCalled();
+    },
+  );
+
+  it('leaves another session of the tab attached', async () => {
+    const h = makeHarness();
+    const { running, end } = await openStream(h);
+    h.broadcaster.detachTab(TAB_ID, 'another-session');
+    end(new Error('process died'));
+    await running;
+    expect(broadcastsFor(h, 'chat:error')).toHaveLength(1);
+  });
+});
+
 describe('ChatStreamBroadcaster.onTurnState (P2-D28)', () => {
   /** The same harness, but routed through a real delivery coordinator. */
   function makeCoordinatedHarness(): {

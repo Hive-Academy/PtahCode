@@ -27,6 +27,9 @@ jest.mock('../../config/build-identity', () => ({
   isMicrosoftStoreBuild: jest.fn(() => false),
 }));
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { app, net } from 'electron';
 import { MICROSOFT_STORE_URL, UpdateManager } from './update-manager';
 import type { UpdateLifecycleState } from '@ptah-extension/shared';
@@ -149,8 +152,7 @@ function availablePayload(
     ([, payload]) => (payload as UpdateLifecycleState).state === 'available',
   );
   return call?.[1] as
-    | Extract<UpdateLifecycleState, { state: 'available' }>
-    | undefined;
+    Extract<UpdateLifecycleState, { state: 'available' }> | undefined;
 }
 
 function lastState(webviewManager: ReturnType<typeof makeWebviewManager>) {
@@ -367,6 +369,80 @@ describe('UpdateManager', () => {
       expect(availablePayload(webviewManager)?.downloadUrl).toBe(
         'https://dl.example/0.1.49.AppImage',
       );
+    });
+
+    describe('Linux package types', () => {
+      const originalResourcesPath = process.resourcesPath;
+      const originalAppImage = process.env['APPIMAGE'];
+      const originalAppDir = process.env['APPDIR'];
+      const linuxAssets = ['deb', 'AppImage'].map((ext) => ({
+        name: `Ptah-0.1.49.${ext}`,
+        browser_download_url: `https://dl.example/0.1.49.${ext}`,
+      }));
+      let resourcesPath: string;
+
+      const setResourcesPath = (value: string | undefined): void => {
+        Object.defineProperty(process, 'resourcesPath', {
+          value,
+          configurable: true,
+        });
+      };
+
+      const downloadUrl = async (
+        assets = linuxAssets,
+      ): Promise<string | null | undefined> => {
+        mockFetchReleases([release('0.1.49', { assets })]);
+        const { manager, webviewManager } = createUpdateManager();
+        await manager.checkViaGitHub();
+        return availablePayload(webviewManager)?.downloadUrl;
+      };
+
+      beforeEach(() => {
+        setPlatform('linux');
+        delete process.env['APPIMAGE'];
+        delete process.env['APPDIR'];
+        resourcesPath = mkdtempSync(join(tmpdir(), 'ptah-package-type-'));
+        setResourcesPath(resourcesPath);
+      });
+
+      afterEach(() => {
+        rmSync(resourcesPath, { recursive: true, force: true });
+        setResourcesPath(originalResourcesPath);
+        if (originalAppImage === undefined) delete process.env['APPIMAGE'];
+        else process.env['APPIMAGE'] = originalAppImage;
+        if (originalAppDir === undefined) delete process.env['APPDIR'];
+        else process.env['APPDIR'] = originalAppDir;
+      });
+
+      it('selects the .deb for a .deb installation', async () => {
+        writeFileSync(join(resourcesPath, 'package-type'), 'deb');
+        expect(await downloadUrl([...linuxAssets].reverse())).toBe(
+          'https://dl.example/0.1.49.deb',
+        );
+      });
+
+      it('selects the .AppImage without a package-type file', async () => {
+        expect(await downloadUrl()).toBe('https://dl.example/0.1.49.AppImage');
+      });
+
+      it('selects the .AppImage when the app runs from an AppImage', async () => {
+        writeFileSync(join(resourcesPath, 'package-type'), 'deb');
+        process.env['APPIMAGE'] = '/home/user/Ptah.AppImage';
+        process.env['APPDIR'] = tmpdir();
+        expect(await downloadUrl()).toBe('https://dl.example/0.1.49.AppImage');
+      });
+
+      it('selects the .deb when another AppImage started the app', async () => {
+        writeFileSync(join(resourcesPath, 'package-type'), 'deb');
+        process.env['APPIMAGE'] = '/home/user/Terminal.AppImage';
+        process.env['APPDIR'] = '/tmp/.mount_Terminal';
+        expect(await downloadUrl()).toBe('https://dl.example/0.1.49.deb');
+      });
+
+      it('opens the release page when the .deb is missing', async () => {
+        writeFileSync(join(resourcesPath, 'package-type'), 'deb');
+        expect(await downloadUrl([linuxAssets[1]])).toBeNull();
+      });
     });
 
     it('points win32 to the Microsoft Store when the release has no .exe', async () => {

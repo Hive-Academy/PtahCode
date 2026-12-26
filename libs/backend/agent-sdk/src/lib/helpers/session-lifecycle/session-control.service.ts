@@ -73,11 +73,19 @@ function authWorkspaceOf(rec: SessionRecord): string | undefined {
   return rec.config.workspaceId?.trim() || rec.config.projectPath;
 }
 
+/** The shared port, and the option the end of a handed-over tab needs. */
+type SessionPermissionHandler = ISdkPermissionHandler & {
+  cleanupPendingPermissions(
+    sessionId?: string,
+    options?: { readonly keepPlanMode?: boolean },
+  ): void;
+};
+
 export class SessionControl {
   constructor(
     private readonly logger: Logger,
     private readonly registry: SessionRegistry,
-    private readonly permissionHandler: ISdkPermissionHandler,
+    private readonly permissionHandler: SessionPermissionHandler,
     private readonly subagentRegistry: SubagentRegistryService,
     private readonly modelResolver: IModelResolver,
     private readonly sessionEndRegistry: SessionEndCallbackRegistry,
@@ -471,7 +479,13 @@ export class SessionControl {
     };
 
     try {
-      this.permissionHandler.cleanupPendingPermissions(rec.tabId);
+      if (rec.tabHandedOver && rec.realSessionId) {
+        this.permissionHandler.cleanupPendingPermissions(rec.realSessionId, {
+          keepPlanMode: true,
+        });
+      } else {
+        this.permissionHandler.cleanupPendingPermissions(rec.tabId);
+      }
       this.subagentRegistry.beginSessionTeardown(registrySessionId);
       try {
         this.subagentRegistry.markAllInterrupted(registrySessionId);

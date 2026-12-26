@@ -1007,11 +1007,12 @@ describe('VoiceSessionLoop', () => {
       const h = createHarness('hands-free', { continueWindowMs: 20 });
       await h.loop.start();
       say(h, 'a');
-      await h.transcribe('a', 'Check the build');
+      // Set the onset before the transcript's timer turns can expire the window.
       Object.defineProperty(h.loop['vad'], 'isOnsetPending', {
         configurable: true,
         get: () => true,
       });
+      await h.transcribe('a', 'Check the build');
       await new Promise((resolve) => setTimeout(resolve, 150));
       expect(h.submitDraft).not.toHaveBeenCalled();
       Object.defineProperty(h.loop['vad'], 'isOnsetPending', {
