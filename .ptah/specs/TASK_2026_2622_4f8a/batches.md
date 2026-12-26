@@ -55,3 +55,7 @@ The review approved both parts. None of these points blocks the release.
 
 1. `acp-session-runtime.ts:2930` and `2951-2973`: if agy exits and the user clicks Stop before stdout ends (at most about 500 ms), `cancelPrompt` returns false. The adapter then closes the session as broken, and the last part of the reply is lost. This is not worse than before. Solution: in `work()`, if `target.closed`, wait for `settled` and send no cancel. The present test does not check the return value of `interrupt()`.
 2. `follow-up-queue.service.ts:1211-1212`: the "Could not send it now" note stays after the move to a new chat ends.
+
+## Follow-up from the bot review of #2050
+
+- `composer-input.controller.ts` (`handleCommandScopeChanged`): `clearCache()` of one composer clears the shared command list during the fetch of another composer. The menu is then empty or late until it opens again. The list is shared by design, so this needs a design change.
