@@ -39,6 +39,12 @@ files:
   # Clipboard helpers of the Pi terminal, for six systems. The worker has no
   # terminal, and each native file would need a signature.
   - '!**/node_modules/@earendil-works/pi-tui/native/**'
+  # The Node build of transformers loads onnxruntime-node only.
+  - '!**/node_modules/onnxruntime-web/**'
+  # SQLite sources and compiler output. The app loads one prebuilds/*.node.
+  - '!**/node_modules/better-sqlite3/deps/**'
+  - '!**/node_modules/better-sqlite3/build/Release/{obj,obj.target}/**'
+  - '!**/node_modules/better-sqlite3/build/Release/{sqlite3.a,test_extension.node}'
 
 # No Codex here on purpose (TASK_2025_261 unpacked it until
 # `.ptah/specs/drop-bundled-codex-sdk/`): Ptah no longer ships a Codex copy, so
@@ -190,6 +196,14 @@ mac:
     - '!**/node_modules/@img/sharp-linux*/**'
     - '!**/node_modules/@img/sharp-libvips-win32-*/**'
     - '!**/node_modules/@img/sharp-libvips-linux*/**'
+    - '!**/node_modules/onnxruntime-node/bin/napi-v6/linux/**'
+    - '!**/node_modules/onnxruntime-node/bin/napi-v6/win32/**'
+    - '!**/node_modules/better-sqlite3/prebuilds/linux-x64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/linux-arm64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/linuxmusl-x64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/linuxmusl-arm64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/win32-x64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/win32-arm64.node'
 
 # Windows default target stays nsis for LOCAL packaging only (`package` and
 # `package-local-production` produce a testable installer). Windows is NOT
@@ -215,6 +229,14 @@ win:
     - '!**/node_modules/@img/sharp-linux*/**'
     - '!**/node_modules/@img/sharp-libvips-darwin-*/**'
     - '!**/node_modules/@img/sharp-libvips-linux*/**'
+    - '!**/node_modules/onnxruntime-node/bin/napi-v6/linux/**'
+    - '!**/node_modules/onnxruntime-node/bin/napi-v6/darwin/**'
+    - '!**/node_modules/better-sqlite3/prebuilds/linux-x64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/linux-arm64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/linuxmusl-x64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/linuxmusl-arm64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/darwin-x64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/darwin-arm64.node'
 
 # Microsoft Store (MSIX/appx) - Store-only, selected with `--win appx`.
 # Never sign the appx: Microsoft re-signs the package after certification.
@@ -254,6 +276,8 @@ linux:
         - 'node'
         - 'LICENSE'
   category: Development
+  synopsis: Desktop workspace for AI coding agents
+  description: PtahCode runs Claude Code, Codex and other coding agents in one desktop workspace.
   desktop:
     entry:
       Name: PtahCode
@@ -272,11 +296,33 @@ linux:
     - '!**/node_modules/@img/sharp-win32-*/**'
     - '!**/node_modules/@img/sharp-libvips-darwin-*/**'
     - '!**/node_modules/@img/sharp-libvips-win32-*/**'
+    # GPU providers (about 300 MB). Both ONNX workers run on the CPU.
+    - '!**/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime_providers_cuda.so'
+    - '!**/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime_providers_tensorrt.so'
+    - '!**/node_modules/onnxruntime-node/bin/napi-v6/darwin/**'
+    - '!**/node_modules/onnxruntime-node/bin/napi-v6/win32/**'
+    - '!**/node_modules/onnxruntime-node/bin/napi-v6/linux/arm64/**'
+    - '!**/node_modules/better-sqlite3/prebuilds/linux-arm64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/linuxmusl-x64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/linuxmusl-arm64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/darwin-x64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/darwin-arm64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/win32-x64.node'
+    - '!**/node_modules/better-sqlite3/prebuilds/win32-arm64.node'
 
 deb:
   # FPM assigns ownership throughout the payload, including the helper's
   # parent directories. Stage helper modes from the Linux checkout.
-  fpm: ['--deb-user', 'root', '--deb-group', 'root']
+  # The last two entries are payload files. Their paths are relative to the
+  # repository root, where every packaging command runs.
+  packageCategory: devel
+  fpm:
+    - '--deb-user'
+    - 'root'
+    - '--deb-group'
+    - 'root'
+    - 'apps/ptah-electron/resources/linux/com.ptah.desktop.metainfo.xml=/usr/share/metainfo/com.ptah.desktop.metainfo.xml'
+    - 'LICENSE.md=/usr/share/doc/ptah-desktop/copyright'
 
 nsis:
   oneClick: false

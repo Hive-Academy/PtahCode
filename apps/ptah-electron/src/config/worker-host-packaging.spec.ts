@@ -135,7 +135,12 @@ it('ships the executable launcher and systemd template outside app.asar', () => 
 
 it('maps the tunnel-key helper and core into the root-owned Debian resource tree', () => {
   expect(builder.linux?.target).toContain('deb');
-  expect(builder.deb?.fpm).toEqual(['--deb-user', 'root', '--deb-group', 'root']);
+  expect(builder.deb?.fpm?.slice(0, 4)).toEqual([
+    '--deb-user',
+    'root',
+    '--deb-group',
+    'root',
+  ]);
 
   const stage = builder.linux?.extraResources?.find(({ to }) => to === 'bin');
   if (!stage) throw new Error('Missing Linux worker resource mapping');
