@@ -35,13 +35,20 @@ runs:
       shell: bash
       run: npm ci --ignore-scripts --no-audit --no-fund
 
-    # Always run: cached node_modules may be missing Linux platform binaries
-    # (npm/cli#4828). Pure binary packages with no lifecycle scripts, so
+    # Cached node_modules may be missing Linux platform binaries
+    # (npm/cli#4828). Install them only when a fresh cache hit lacks them:
+    # the probe below requires both modules, so a stale cache still repairs
+    # itself. Pure binary packages with no lifecycle scripts, so
     # --ignore-scripts is safe. Versions pinned to the package-lock.json
     # resolution; bump them together with rollup / unrs-resolver.
     - name: Install Linux platform binaries
       shell: bash
-      run: npm install @rollup/rollup-linux-x64-gnu@4.63.4 @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
+      run: |
+        if node -e "require('@rollup/rollup-linux-x64-gnu'); require('@unrs/resolver-binding-linux-x64-gnu')" >/dev/null 2>&1; then
+          echo "Linux platform binaries already present; skipping install."
+          exit 0
+        fi
+        npm install @rollup/rollup-linux-x64-gnu@4.63.4 @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
 
     # Cache key is keyed on package-lock.json only. When the runner Node
     # ABI changes (or when the cache was populated by a different OS), the
@@ -59,10 +66,13 @@ runs:
     # alone, 97 once the root eslint.config.mjs is counted). The key carries
     # the SHA because GitHub cache entries are immutable — the prefix
     # restore-key is what actually reuses the previous run's results.
+    # Nx writes to ~/.nx/<workspace-id>/ (nx.json sets no cacheDirectory), so
+    # cache that path. The old `.nx/cache` path never existed, and nothing was
+    # saved from the checks, test and git jobs.
     - name: Cache Nx task results
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        path: .nx/cache
+        path: ~/.nx
         key: ${{ inputs.NX_CACHE_KEY }}
         restore-keys: |
           ${{ inputs.NX_CACHE_RESTORE_KEY }}
