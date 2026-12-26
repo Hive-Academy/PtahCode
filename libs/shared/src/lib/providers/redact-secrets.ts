@@ -99,6 +99,19 @@ const NAMES_AFTER_EMPTY = new RegExp(
 );
 const NAME_AFTER_EMPTY_EACH = new RegExp(NAME_AFTER_EMPTY, 'g');
 
+/**
+ * A masked text that reads as an ordinary variable name: `api_key`,
+ * `DB_PASSWORD`. Any other text (`x9.token`, `/app/password`) can be the value
+ * of the empty assignment before it, so it counts as a value. A false count
+ * only asks the user to check; a missed one hides a credential.
+ */
+const PLAIN_NAME = /^["']?[A-Za-z_-]+$/;
+
+const maskName = (match: string, gap: string, end: string): string => {
+  const name = match.slice(gap.length, match.length - end.length);
+  return gap + (PLAIN_NAME.test(name) ? REDACTED_NAME : REDACTED) + end;
+};
+
 /** A quoted value through its closing quote; the two branches are disjoint. */
 const QUOTED_VALUE = `(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`;
 
@@ -217,6 +230,6 @@ export function redactSecrets(text: string): string {
   return result.replace(
     NAMES_AFTER_EMPTY,
     (_match, first: string, names: string) =>
-      first + names.replace(NAME_AFTER_EMPTY_EACH, `$1${REDACTED_NAME}$2`),
+      first + names.replace(NAME_AFTER_EMPTY_EACH, maskName),
   );
 }

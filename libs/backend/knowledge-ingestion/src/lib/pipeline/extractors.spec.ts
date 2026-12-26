@@ -222,7 +222,10 @@ describe('the secret scan', () => {
 
   it.each([
     ['only empty names', 'password:\napi_key:\n', 0],
+    ['empty environment names', 'DB_PASSWORD=\nAPI_KEY=\n', 0],
     ['one value after an empty name', 'secretKey=\ntoken: abc123', 1],
+    ['a value that ends like a name', 'password:\n  abc123.token=', 1],
+    ['a value with a slash', 'password:\n  abc123/password:', 1],
   ])('counts values, not masked names: %s', (_label, text, count) => {
     const scanned = scanSecrets(text);
     expect(scanned.redactedCount).toBe(count);
