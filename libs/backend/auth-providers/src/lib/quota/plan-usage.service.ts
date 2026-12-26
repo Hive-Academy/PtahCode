@@ -84,6 +84,7 @@ import { createOllamaCloudPlanUsageReader } from './readers/ollama-cloud-plan-us
 import { createOpenCodeLocalUsageReader } from './readers/opencode-local-usage.reader';
 import { createOpenCodeGoPlanUsageReader } from './readers/opencode-go-plan-usage.reader';
 import { createGrokSessionUsageReader } from './readers/grok-session-usage.reader';
+import { createGrokPlanUsageReader } from './readers/grok-plan-usage.reader';
 import type {
   PlanOwnerTarget,
   PlanUsageReader,
@@ -94,9 +95,6 @@ import type {
 export const PLAN_USAGE_CACHE_TTL_MS = 30_000;
 /** Maximum number of owner readings retained in the bounded cache. */
 export const PLAN_USAGE_MAX_OWNERS = 64;
-
-/** Providers that have an owner but no source reporting its limits. */
-const NO_USAGE_SOURCE_PROVIDERS: ReadonlySet<string> = new Set(['grok']);
 
 /**
  * Providers whose local reading describes one CLI session, not the account.
@@ -145,6 +143,7 @@ const READER_SOURCE_LABELS: Readonly<Record<string, UsageSourceLabel>> = {
   anthropic: 'session-sdk',
   'openai-codex': 'provider-api',
   'ollama-cloud': 'provider-api',
+  grok: 'cli-command',
   antigravity: 'cli-command',
   kimi: 'provider-cli',
   opencode: 'local-state',
@@ -326,6 +325,7 @@ export class PlanUsageService {
       'openai-codex': createCodexPlanUsageReader(codexUsage, now, undefined, logger),
       'ollama-cloud': createOllamaCloudPlanUsageReader(logger, now),
       antigravity: createAntigravityCliUsageReader(logger, now),
+      grok: createGrokPlanUsageReader(logger, now),
       kimi: createKimiCliUsageReader(logger, now),
       opencode: createOpenCodeLocalUsageReader(logger, now),
       'opencode-go': createOpenCodeGoPlanUsageReader(now),
@@ -551,8 +551,7 @@ export class PlanUsageService {
     const owner = target.ownerRef;
     const providerId = normaliseOwnerProviderId(target.providerId);
     const reader = this.readers[providerId];
-    const noAccountSource = NO_USAGE_SOURCE_PROVIDERS.has(providerId);
-    if (!reader && !noAccountSource) {
+    if (!reader) {
       return this.settle(target, statusOnly('provider-unsupported'), sequence);
     }
 

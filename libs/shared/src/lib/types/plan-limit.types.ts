@@ -109,6 +109,12 @@ export interface PlanLimitWindow {
   /** Instant the current window began; absent when it cannot be determined. */
   readonly lastResetAt?: number;
   readonly exhaustion?: OwnerLimitEvidence;
+  /**
+   * The provider lets use continue past this window's limit (paid overage).
+   * A full window then shows its percent but does not count as a limit: no
+   * derived exhaustion, no full-window lane block.
+   */
+  readonly overageAllowed?: boolean;
   readonly observedAt: number;
 }
 

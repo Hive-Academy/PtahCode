@@ -40,6 +40,14 @@ function windowOf(
   };
 }
 
+/**
+ * PTAH_SHOT_LONG_NAME=1 gives the Codex owner a long placeholder name, to check
+ * how a long provider name wraps in the rail. Unset, the fixture is unchanged.
+ */
+const LONG_NAME_OWNER_PROVIDER = 'codex';
+const LONG_OWNER_LABEL =
+  'Codex Pro (long placeholder account name for layout checks only, example.invalid)';
+
 function owner(
   now: number,
   key: string,
@@ -48,8 +56,12 @@ function owner(
   windows: readonly PlanLimitWindow[],
   extra: Partial<PlanLimitOwnerSnapshot> = {},
 ): PlanLimitOwnerSnapshot {
+  const shownLabel =
+    process.env['PTAH_SHOT_LONG_NAME'] === '1' && providerId === LONG_NAME_OWNER_PROVIDER
+      ? LONG_OWNER_LABEL
+      : label;
   return {
-    owner: { key, providerId, identityKind: 'account', label },
+    owner: { key, providerId, identityKind: 'account', label: shownLabel },
     status: 'available',
     fetchedAt: now,
     source: 'provider-api',
@@ -172,11 +184,20 @@ export function fiveStateSnapshot(now: number): PlanLimitsSnapshot {
         status: 'available',
       }),
       // 4. No-source: Grok CLI not signed in, reused verbatim from usage-dashboard.fixtures.ts.
-      owner(now, 'grok:cli', 'grok', 'Grok CLI', [], {
-        status: 'cli-unavailable',
-        windowSetEstablished: false,
-        statusReason: 'cli-not-signed-in',
-      }),
+      // PTAH_SHOT_GROK_OVERAGE=1: a Grok plan at 100% with paid overage, to check
+      // that the card shows the real percent and the owner is not blocked.
+      process.env['PTAH_SHOT_GROK_OVERAGE'] === '1'
+        ? owner(now, 'grok:cli', 'grok', 'Grok CLI', [
+            windowOf(now, {
+              key: 'weekly', kind: 'weekly', label: 'Weekly', durationMins: 10_080,
+              overageAllowed: true,
+            }, 100, 3 * 3_600_000),
+          ], { status: 'available', windowSetEstablished: true })
+        : owner(now, 'grok:cli', 'grok', 'Grok CLI', [], {
+            status: 'cli-unavailable',
+            windowSetEstablished: false,
+            statusReason: 'cli-not-signed-in',
+          }),
       // 5. Missing-key: configured provider with no credential (plan-limits-snapshot.service.ts merge site).
       owner(now, 'gemini:nokey', 'gemini-api', 'Gemini (API key unavailable)', [], {
         status: 'service-unavailable',

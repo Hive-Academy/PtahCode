@@ -549,6 +549,23 @@ describe('inspectorLimitProvider', () => {
     expect(cellFor(140)?.filledSegments).toBe(9);
   });
 
+  it('shows the real percent for paid overage, and still caps a window without it at 99', () => {
+    const cellFor = (percent: number, overageAllowed?: boolean) =>
+      inspectorLimitProvider(
+        provider({
+          windows: [
+            windowTile('plan:grok:weekly', { windowKey: 'weekly', percent, overageAllowed }),
+          ],
+        }),
+      ).cells[0];
+    // A window with overage keeps 100 and 130 as they are, and lights every segment.
+    expect(cellFor(100, true)?.percentText).toBe('100');
+    expect(cellFor(130, true)?.percentText).toBe('130');
+    expect(cellFor(130, true)?.filledSegments).toBe(LEDGER_SEGMENTS);
+    // Without overage, the same readings stay at 99 (the state is not limit-reached).
+    expect(cellFor(130)?.percentText).toBe('99');
+  });
+
   it.each<[number, PlanWindowState, number]>([
     [72, 'not-confirmed', 7],
     [30, 'ok', 3],

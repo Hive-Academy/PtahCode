@@ -199,6 +199,7 @@ function fullWindow(
   return limit.state.windows.find(
     ({ window, state }) =>
       (state === 'near-limit' || state === 'ok') &&
+      window.overageAllowed !== true &&
       (usedPercent(window.used) ?? 0) >= 100 &&
       (window.resetsAt === undefined || window.resetsAt > now),
   );
