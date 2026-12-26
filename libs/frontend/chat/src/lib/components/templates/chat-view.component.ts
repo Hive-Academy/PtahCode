@@ -41,6 +41,7 @@ import { ResumeNotificationBannerComponent } from '../molecules/notifications/re
 import { AuthRequiredBannerComponent } from '../molecules/notifications/auth-required-banner.component';
 import { CodexSignInBlockComponent } from '../../settings/providers/connection-drawer/codex-sign-in-block.component';
 import { SessionBudgetBannerComponent } from '../molecules/notifications/session-budget-banner.component';
+import { ProviderSwitchBannerComponent } from '../molecules/notifications/provider-switch-banner.component';
 import { SessionOverdueBannerComponent } from '../molecules/notifications/session-overdue-banner.component';
 import { SessionOverdueStore } from '../../services/session-overdue.store';
 import {
@@ -216,6 +217,7 @@ const VIEW_PANEL_KEY = '';
     AuthRequiredBannerComponent,
     CodexSignInBlockComponent,
     SessionBudgetBannerComponent,
+    ProviderSwitchBannerComponent,
     SessionOverdueBannerComponent,
     InstallScopeMigrationNoticeComponent,
     CompactionNotificationComponent,
@@ -1392,6 +1394,17 @@ export class ChatViewComponent implements OnDestroy {
     );
   });
 
+  /**
+   * Cheap gate for the deferred provider banner (TASK_2026_2626): a writable
+   * chat with a session and no running turn. The banner decides the rest.
+   */
+  protected readonly showProviderSwitch = computed(
+    () =>
+      !this.readOnly &&
+      !!this.resolvedActiveTab()?.claudeSessionId &&
+      !this.resolvedIsStreaming(),
+  );
+
   private readonly _overdue = inject(SessionOverdueStore);
 
   /**
@@ -1735,55 +1748,77 @@ export class ChatViewComponent implements OnDestroy {
     }
   }
 
+  /** Agents whose resume prompt is being sent: a second click skips them. */
+  private readonly resumingAgents = new Set<string>();
+
   /**
    * Handle per-agent resume action from the resume notification banner.
-   * Builds a structured resume prompt and sends it via ChatStore,
-   * then clears the resumable subagents to dismiss the banner.
-   *
+   * Sends a structured resume prompt, then drops the agent from the banner.
+   */
+  handleResumeAgent(agent: SubagentRecord): Promise<void> {
+    return this.resumeAgents([agent]);
+  }
+
+  /**
+   * Handle "Resume All" - one combined prompt for all interrupted agents,
+   * sent as one message to the existing session.
+   */
+  handleResumeAllAgents(agents: SubagentRecord[]): Promise<void> {
+    return this.resumeAgents(agents);
+  }
+
+  /**
    * Uses sendOrQueueMessage instead of sendMessage so that:
    * - If streaming: message is queued and auto-sent when the turn completes
    * - If not streaming: message is sent immediately to the existing session
    * This prevents creating a new session when the tab is in streaming status.
+   *
+   * An agent leaves the banner only after its prompt was sent or queued, so a
+   * refused send can be retried.
    */
-  handleResumeAgent(agent: SubagentRecord): void {
-    const reason = this._sessionStartGuard?.();
-    if (reason) {
-      this.showActionError(reason, this._sessionContext?.() ?? null);
-      return;
-    }
-    const prompt = `Resume agent ${agent.agentId} (the interrupted ${agent.agentType} agent) and have it continue its previous work from where it was interrupted.`;
-    const tabId = this._sessionContext?.() ?? undefined;
-    this.chatStore.sendOrQueueMessage(prompt, { tabId, origin: 'generated' });
-    this.chatStore.removeResumableSubagent(agent.toolCallId);
-  }
-
-  /**
-   * Handle "Resume All" — builds a single combined prompt for all interrupted agents
-   * and sends it as one message to the existing session.
-   */
-  handleResumeAllAgents(agents: SubagentRecord[]): void {
+  private async resumeAgents(requested: SubagentRecord[]): Promise<void> {
+    const agents = requested.filter(
+      (agent) => !this.resumingAgents.has(agent.toolCallId),
+    );
     if (agents.length === 0) return;
 
-    if (agents.length === 1) {
-      this.handleResumeAgent(agents[0]);
-      return;
-    }
-
+    const tabId = this._sessionContext?.() ?? undefined;
     const reason = this._sessionStartGuard?.();
     if (reason) {
-      this.showActionError(reason, this._sessionContext?.() ?? null);
+      this.showActionError(reason, tabId ?? null);
       return;
     }
 
+    for (const agent of agents) this.resumingAgents.add(agent.toolCallId);
+    try {
+      const outcome = await this.chatStore.sendOrQueueMessage(
+        this.resumePrompt(agents),
+        { tabId, origin: 'generated' },
+      );
+      if (!outcome?.success) return;
+      for (const agent of agents) {
+        this.chatStore.removeResumableSubagent(agent.toolCallId);
+      }
+    } catch {
+      // degradation-audit: reported - the user sees the error and the banner keeps the agents.
+      this.showActionError(
+        'Could not send the resume request. Please try again.',
+        tabId ?? null,
+      );
+    } finally {
+      for (const agent of agents) this.resumingAgents.delete(agent.toolCallId);
+    }
+  }
+
+  private resumePrompt(agents: readonly SubagentRecord[]): string {
+    if (agents.length === 1) {
+      const [agent] = agents;
+      return `Resume agent ${agent.agentId} (the interrupted ${agent.agentType} agent) and have it continue its previous work from where it was interrupted.`;
+    }
     const agentList = agents
       .map((a) => `- Resume agent ${a.agentId} (${a.agentType})`)
       .join('\n');
-    const prompt = `Resume all ${agents.length} interrupted agents and have each continue its previous work from where it was interrupted:\n${agentList}`;
-    const tabId = this._sessionContext?.() ?? undefined;
-    this.chatStore.sendOrQueueMessage(prompt, { tabId, origin: 'generated' });
-    for (const agent of agents) {
-      this.chatStore.removeResumableSubagent(agent.toolCallId);
-    }
+    return `Resume all ${agents.length} interrupted agents and have each continue its previous work from where it was interrupted:\n${agentList}`;
   }
 
   /**

@@ -568,6 +568,37 @@ describe('ProviderSessionChatAdapter', () => {
       expect(live.interrupt).toHaveBeenCalledTimes(1);
     },
   );
+  it('stays busy after the reply while a command of the turn still runs', async () => {
+    // The provider switch asks `canSendFollowUp`, so it must refuse here.
+    const h = setup();
+    const { id, live } = await startCompleted(h);
+    const events = collect(
+      await h.adapter.resumeSession(id, { prompt: 'run the tests' }),
+    );
+    await promptedTurn(live, 2);
+    live.emit({
+      type: 'backgroundActivity',
+      active: true,
+      tasks: [
+        {
+          taskId: 'sh-1',
+          taskType: 'local_bash',
+          description: 'npm test',
+          command: 'npm test',
+        },
+      ],
+    });
+    await flush();
+    expect(h.adapter.canSendFollowUp(id)).toBe(false);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await events;
+    expect(h.adapter.canSendFollowUp(id)).toBe(true);
+  });
+
   it('publishes a start before compact and a boundary only on success', async () => {
     const h = setup();
     jest.mocked(h.ports.prepare).mockResolvedValueOnce({
