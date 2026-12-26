@@ -3,7 +3,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import matter from 'gray-matter';
 import { injectable } from 'tsyringe';
-import { normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
+import {
+  normalizeWorkspaceRoot,
+  YAML_FRONTMATTER_OPTIONS,
+} from '@ptah-extension/platform-core';
 import { RpcUserError } from '@ptah-extension/vscode-core';
 import {
   isValidProviderSlashCommandName,
@@ -71,26 +74,10 @@ const FRONTMATTER_ENTRY = /^([A-Za-z0-9_-]+)[ \t]*:[ \t]*(.*)$/;
 /** The format name after the opening delimiter, for example `---yaml`. */
 const FRONTMATTER_LANGUAGE = /^\uFEFF?---([^\n]*)/;
 
-const refuseEngine = {
-  parse: (): never => {
-    throw new Error('Only YAML frontmatter is supported');
-  },
-};
-
 /**
- * Only YAML frontmatter is accepted: the files come from the opened folder.
- * Any options object also opts out of the gray-matter cache of failed parses.
+ * Only YAML frontmatter is accepted here. The shared options also read a JSON
+ * header, so this check stays in front of the parser.
  */
-const MATTER_OPTIONS = {
-  language: 'yaml',
-  engines: {
-    js: refuseEngine,
-    javascript: refuseEngine,
-    json: refuseEngine,
-    coffee: refuseEngine,
-  },
-};
-
 function hasYamlFrontmatter(raw: string): boolean {
   const language = FRONTMATTER_LANGUAGE.exec(raw)?.[1].trim().toLowerCase();
   return !language || language === 'yaml' || language === 'yml';
@@ -136,7 +123,7 @@ function parseFrontmatterLenient(raw: string): ParsedFrontmatter {
   // The tolerant reader only splits text, so any other format stays text.
   if (!hasYamlFrontmatter(raw)) return parseFrontmatterTolerant(raw);
   try {
-    const parsed = matter(raw, MATTER_OPTIONS);
+    const parsed = matter(raw, YAML_FRONTMATTER_OPTIONS);
     const data: Record<string, string> = {};
     for (const [key, value] of Object.entries(parsed.data)) {
       if (typeof value === 'string') {
