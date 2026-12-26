@@ -1,46 +1,18 @@
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
+  GROK_PLAN_USAGE_FAILURE_TTL_MS,
   GROK_PLAN_USAGE_SUCCESS_TTL_MS,
   GROK_PLAN_USAGE_TIMEOUT_MS,
   createGrokPlanUsageReader,
+  disposeGrokPlanUsageRuns,
+  type GrokPlanRun,
+  type GrokPlanRunner,
 } from './grok-plan-usage.reader';
-import { disposeFallbackRuns, type FallbackExecutor } from './fallback-usage.runner';
 
 const logger = { warn: jest.fn(), debug: jest.fn(), info: jest.fn(), error: jest.fn() } as unknown as Logger;
+const target = { providerId: 'grok', ownerRef: { providerId: 'grok' } } as never;
 const NOW = Date.parse('2026-12-26T19:00:00Z');
-
-let keySeq = 0;
-/** A fresh owner per test: the shared runner caches by owner key across tests. */
-const newTarget = () => ({
-  providerId: 'grok',
-  ownerRef: { providerId: 'grok', key: `grok-test-${++keySeq}` },
-}) as never;
-
-type Step = { output: string } | { error: Error & { code?: unknown; stderr?: string } } | 'hang';
-
-/** A fake process executor: each start runs the next scripted step. */
-function fakeExecutor(steps: () => Step) {
-  const starts: string[][] = [];
-  const kills: jest.Mock[] = [];
-  const executor: FallbackExecutor = {
-    start(executable, args) {
-      starts.push([executable, ...args]);
-      const step = steps();
-      let settle!: (output: string) => void;
-      let fail!: (error: unknown) => void;
-      const result = new Promise<string>((resolve, reject) => {
-        settle = resolve;
-        fail = reject;
-      });
-      const kill = jest.fn(() => fail(Object.assign(new Error('killed'), { code: 'SIGKILL' })));
-      kills.push(kill);
-      if (step !== 'hang' && 'output' in step) settle(step.output);
-      if (step !== 'hang' && 'error' in step) fail(step.error);
-      return { result, closed: result.then(() => undefined, () => undefined), kill: () => kill() };
-    },
-  };
-  return { executor, starts, kills };
-}
+const noTreeKill = async (): Promise<void> => undefined;
 
 const okPayload = (extra: Record<string, unknown> = {}): string =>
   JSON.stringify({
@@ -54,20 +26,49 @@ const okPayload = (extra: Record<string, unknown> = {}): string =>
     ...extra,
   });
 
-/** One reading for one owner, from a single scripted output. */
-async function readOnce(output: Step) {
-  const { executor, starts } = fakeExecutor(() => output);
-  const reader = createGrokPlanUsageReader(logger, () => NOW, executor);
-  const reading = await reader({ target: newTarget(), refresh: true });
-  return { reading, starts };
+interface FakeRun {
+  readonly pid: number;
+  readonly kill: jest.Mock;
+  settle(stdout: string): void;
+  fail(error: unknown): void;
 }
 
-describe('createGrokPlanUsageReader', () => {
-  it('maps grok usage --json to one weekly percent window', async () => {
-    const { reading, starts } = await readOnce({ output: okPayload() });
+/** A runner whose runs settle only when the test says so, like a slow CLI. */
+function fakeRunner(): { runner: GrokPlanRunner; runs: FakeRun[] } {
+  const runs: FakeRun[] = [];
+  const runner: GrokPlanRunner = () => {
+    let settle!: (stdout: string) => void;
+    let fail!: (error: unknown) => void;
+    const result = new Promise<string>((resolve, reject) => {
+      settle = resolve;
+      fail = reject;
+    });
+    const kill = jest.fn();
+    const pid = 4000 + runs.length;
+    const run: GrokPlanRun = { pid, result, kill };
+    runs.push({ pid, kill, settle, fail });
+    return run;
+  };
+  return { runner, runs };
+}
 
-    expect(starts).toHaveLength(1);
-    expect(starts[0]?.slice(-2)).toEqual(['usage', '--json']);
+const exitError = (stderr: string, code = 1): Error =>
+  Object.assign(new Error(`exit ${code}`), { code: 'EXIT', exitCode: code, stderr });
+
+afterEach(async () => {
+  await disposeGrokPlanUsageRuns();
+  jest.useRealTimers();
+});
+
+describe('createGrokPlanUsageReader: reading', () => {
+  it('maps grok usage --json to one weekly percent window', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
+
+    const pending = reader({ target, refresh: true });
+    runs[0]?.settle(okPayload());
+    const reading = await pending;
+
     expect(reading).toMatchObject({ status: 'available', windowSetEstablished: true, fetchedAt: NOW });
     expect(reading.windows).toEqual([
       expect.objectContaining({
@@ -81,153 +82,243 @@ describe('createGrokPlanUsageReader', () => {
     ]);
   });
 
-  it('keeps 100% visible but marks paid overage as not blocking', async () => {
-    const { reading } = await readOnce({ output: okPayload({ usedPercent: 100 }) });
-    const [window] = reading.windows;
+  it('keeps 100% visible and marks paid overage as not blocking', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
+
+    const pending = reader({ target, refresh: true });
+    runs[0]?.settle(okPayload({ usedPercent: 100 }));
+    const [window] = (await pending).windows;
+
     expect(window).toMatchObject({ used: { kind: 'percent', percent: 100 }, overageAllowed: true });
   });
 
-  it('treats an absent mode as not blocking (overageAllowed is set)', async () => {
-    const { reading } = await readOnce({ output: okPayload({ usedPercent: 100, payAsYouGo: undefined }) });
-    expect(reading.windows[0]?.overageAllowed).toBe(true);
+  it('treats an absent payAsYouGo as not blocking', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
+
+    const pending = reader({ target, refresh: true });
+    runs[0]?.settle(okPayload({ usedPercent: 100, payAsYouGo: null }));
+    const [window] = (await pending).windows;
+
+    expect(window?.overageAllowed).toBe(true);
   });
 
-  it('accepts a null payAsYouGo without rejecting the reading', async () => {
-    const { reading } = await readOnce({ output: okPayload({ payAsYouGo: null }) });
-    expect(reading.status).toBe('available');
-    expect(reading.windows[0]?.overageAllowed).toBe(true);
+  it('omits resetsAt when the reset time cannot be parsed', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
+
+    const pending = reader({ target, refresh: true });
+    runs[0]?.settle(okPayload({ resetsAt: 'not a date' }));
+    const [window] = (await pending).windows;
+
+    expect(window?.resetsAt).toBeUndefined();
   });
 
-  it('keeps a past reset as a past reset', async () => {
-    const { reading } = await readOnce({ output: okPayload({ resetsAt: '2026-12-01T00:00:00Z' }) });
-    expect(reading.windows[0]?.resetsAt).toBe(Date.parse('2026-12-01T00:00:00Z'));
-    expect(reading.windows[0]?.resetsAt).toBeLessThan(NOW);
+  it('rejects a negative percent as a parse failure', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
+
+    const pending = reader({ target, refresh: true });
+    runs[0]?.settle(okPayload({ usedPercent: -3 }));
+
+    expect(await pending).toMatchObject({ status: 'service-unavailable', statusReason: 'cli-parse-failed' });
   });
 
-  it('rejects a negative percent instead of showing it as free room', async () => {
-    const { reading } = await readOnce({ output: okPayload({ usedPercent: -5 }) });
-    expect(reading).toMatchObject({ statusReason: 'cli-parse-failed', windows: [] });
+  it('rejects an unknown period as a parse failure', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
+
+    const pending = reader({ target, refresh: true });
+    runs[0]?.settle(okPayload({ period: 'daily' }));
+
+    expect(await pending).toMatchObject({ statusReason: 'cli-parse-failed' });
   });
 
-  it('rejects an unknown period instead of labelling it weekly', async () => {
-    const { reading } = await readOnce({
-      output: JSON.stringify({ status: 'ok', period: 'daily', usedPercent: 10 }),
-    });
-    expect(reading).toMatchObject({ statusReason: 'cli-parse-failed', windows: [] });
+  it('maps non-JSON output to a parse failure', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
+
+    const pending = reader({ target, refresh: true });
+    runs[0]?.settle('not json');
+
+    expect(await pending).toMatchObject({ statusReason: 'cli-parse-failed' });
   });
 
-  it('reports cli-parse-failed on output that is not JSON', async () => {
-    const { reading } = await readOnce({ output: 'not json' });
-    expect(reading).toMatchObject({ status: 'service-unavailable', statusReason: 'cli-parse-failed' });
+  it('maps a signed-out status to cli-not-signed-in', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
+
+    const pending = reader({ target, refresh: true });
+    runs[0]?.settle(JSON.stringify({ status: 'login-required' }));
+
+    expect(await pending).toMatchObject({ statusReason: 'cli-not-signed-in' });
   });
 
-  it('maps a logged-out status to cli-not-signed-in', async () => {
-    const { reading } = await readOnce({ output: JSON.stringify({ status: 'not_authenticated' }) });
-    expect(reading).toMatchObject({ statusReason: 'cli-not-signed-in' });
-  });
+  it('maps a non-ok status without a sign-in cause to cli-exit-error', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
 
-  it('reports cli-exit-error for a non-ok status even without the usage fields', async () => {
-    const { reading } = await readOnce({ output: JSON.stringify({ status: 'error' }) });
-    expect(reading).toMatchObject({ statusReason: 'cli-exit-error' });
+    const pending = reader({ target, refresh: true });
+    runs[0]?.settle(JSON.stringify({ status: 'error' }));
+
+    expect(await pending).toMatchObject({ statusReason: 'cli-exit-error' });
   });
 
   it('maps a missing binary (ENOENT) to cli-not-found', async () => {
-    const { reading } = await readOnce({ error: Object.assign(new Error('spawn grok ENOENT'), { code: 'ENOENT' }) });
-    expect(reading).toMatchObject({ status: 'service-unavailable', statusReason: 'cli-not-found', windows: [] });
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
+
+    const pending = reader({ target, refresh: true });
+    runs[0]?.fail(Object.assign(new Error('spawn grok ENOENT'), { code: 'ENOENT' }));
+
+    expect(await pending).toMatchObject({ statusReason: 'cli-not-found' });
   });
 
-  it('maps a non-zero exit to cli-exit-error', async () => {
-    const { reading } = await readOnce({ error: Object.assign(new Error('exit 1'), { code: 1 }) });
-    expect(reading).toMatchObject({ statusReason: 'cli-exit-error' });
+  it('maps a Windows missing binary, which exits through cmd.exe, to cli-not-found', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
+
+    const pending = reader({ target, refresh: true });
+    runs[0]?.fail(
+      exitError("'grok' is not recognized as an internal or external command,\r\noperable program or batch file."),
+    );
+
+    expect(await pending).toMatchObject({ statusReason: 'cli-not-found' });
   });
 
-  it('shares one run between two sessions while the success is cached', async () => {
-    const { executor, starts } = fakeExecutor(() => ({ output: okPayload() }));
-    const reader = createGrokPlanUsageReader(logger, () => NOW, executor);
-    const target = newTarget();
+  it('maps any other non-zero exit to cli-exit-error', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
 
-    await reader({ target, refresh: true });
-    await reader({ target: { ...(target as object), cliSessionId: 'session1' } as never, refresh: false });
+    const pending = reader({ target, refresh: true });
+    runs[0]?.fail(exitError('network unreachable', 2));
 
-    expect(starts).toHaveLength(1);
+    expect(await pending).toMatchObject({ statusReason: 'cli-exit-error' });
+  });
+});
+
+describe('createGrokPlanUsageReader: caching and sharing', () => {
+  it('serves a success from cache for 60 s, then reads again', async () => {
+    let clock = NOW;
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => clock, runner, noTreeKill);
+
+    const first = reader({ target, refresh: true });
+    runs[0]?.settle(okPayload());
+    await first;
+    expect(await reader({ target, refresh: true })).toMatchObject({ status: 'available' });
+    expect(runs).toHaveLength(1);
+
+    clock = NOW + GROK_PLAN_USAGE_SUCCESS_TTL_MS + 1;
+    const second = reader({ target, refresh: true });
+    expect(runs).toHaveLength(2);
+    runs[1]?.settle(okPayload());
+    await second;
   });
 
-  it('shares one in-flight run between concurrent callers', async () => {
-    const { executor, starts } = fakeExecutor(() => ({ output: okPayload() }));
-    const reader = createGrokPlanUsageReader(logger, () => NOW, executor);
-    const target = newTarget();
+  it('serves a failure from cache for 15 s, then reads again', async () => {
+    let clock = NOW;
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => clock, runner, noTreeKill);
 
-    await Promise.all([reader({ target, refresh: true }), reader({ target, refresh: true })]);
+    const first = reader({ target, refresh: true });
+    runs[0]?.fail(exitError('login required'));
+    await first;
+    expect(await reader({ target, refresh: true })).toMatchObject({ statusReason: 'cli-exit-error' });
+    expect(runs).toHaveLength(1);
 
-    expect(starts).toHaveLength(1);
+    clock = NOW + GROK_PLAN_USAGE_FAILURE_TTL_MS + 1;
+    const second = reader({ target, refresh: true });
+    expect(runs).toHaveLength(2);
+    runs[1]?.settle(okPayload());
+    await second;
   });
 
-  it('runs the command again once the success TTL has passed', async () => {
-    let at = NOW;
-    const { executor, starts } = fakeExecutor(() => ({ output: okPayload() }));
-    const reader = createGrokPlanUsageReader(logger, () => at, executor);
-    const target = newTarget();
+  it('shares one run between concurrent callers', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
 
-    await reader({ target, refresh: true });
-    at += GROK_PLAN_USAGE_SUCCESS_TTL_MS + 1;
-    await reader({ target, refresh: true });
+    const a = reader({ target, refresh: true });
+    const b = reader({ target, refresh: true });
+    expect(runs).toHaveLength(1);
+    runs[0]?.settle(okPayload());
 
-    expect(starts).toHaveLength(2);
+    expect(await a).toMatchObject({ status: 'available' });
+    expect(await b).toMatchObject({ status: 'available' });
   });
 
-  it('does not start the command again at once after a failure', async () => {
-    const { executor, starts } = fakeExecutor(() => ({
-      error: Object.assign(new Error('exit 1'), { code: 1 }),
-    }));
-    const reader = createGrokPlanUsageReader(logger, () => NOW, executor);
-    const target = newTarget();
+  it('one caller aborting ends only its own wait; the other still gets the result', async () => {
+    const { runner, runs } = fakeRunner();
+    const treeKill = jest.fn(noTreeKill);
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, treeKill);
+    const controller = new AbortController();
 
-    await reader({ target, refresh: true });
-    await reader({ target, refresh: true });
+    const aborted = reader({ target, refresh: true, signal: controller.signal });
+    const kept = reader({ target, refresh: true });
+    controller.abort();
 
-    expect(starts).toHaveLength(1);
+    await expect(aborted).rejects.toMatchObject({ name: 'AbortError' });
+    expect(runs).toHaveLength(1);
+    expect(treeKill).not.toHaveBeenCalled();
+    expect(runs[0]?.kill).not.toHaveBeenCalled();
+
+    runs[0]?.settle(okPayload());
+    expect(await kept).toMatchObject({ status: 'available' });
   });
 
-  it('maps a timeout to cli-timeout and kills the run', async () => {
-    jest.useFakeTimers();
-    try {
-      const { executor, kills } = fakeExecutor(() => 'hang');
-      const reader = createGrokPlanUsageReader(logger, () => NOW, executor);
-      const pending = reader({ target: newTarget(), refresh: true });
-      await jest.advanceTimersByTimeAsync(GROK_PLAN_USAGE_TIMEOUT_MS + 1);
-
-      await expect(pending).resolves.toMatchObject({
-        status: 'service-unavailable',
-        statusReason: 'cli-timeout',
-        windows: [],
-      });
-      expect(kills[0]).toHaveBeenCalled();
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('kills a hung run when the provider is disposed', async () => {
-    const { executor, kills } = fakeExecutor(() => 'hang');
-    const reader = createGrokPlanUsageReader(logger, () => NOW, executor);
-    const pending = reader({ target: newTarget(), refresh: true });
-    await new Promise((resolve) => setImmediate(resolve));
-
-    await disposeFallbackRuns();
-
-    expect(kills[0]).toHaveBeenCalled();
-    await expect(pending).resolves.toMatchObject({ status: 'service-unavailable', windows: [] });
-  });
-
-  it('rejects a call whose signal is already aborted, without starting the command', async () => {
-    const { executor, starts } = fakeExecutor(() => ({ output: okPayload() }));
-    const reader = createGrokPlanUsageReader(logger, () => NOW, executor);
+  it('throws without starting a run when the signal is already aborted', async () => {
+    const { runner, runs } = fakeRunner();
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, noTreeKill);
     const controller = new AbortController();
     controller.abort();
 
-    await expect(
-      reader({ target: newTarget(), refresh: true, signal: controller.signal }),
-    ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(starts).toHaveLength(0);
+    await expect(reader({ target, refresh: true, signal: controller.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(runs).toHaveLength(0);
+  });
+});
+
+describe('createGrokPlanUsageReader: process ownership', () => {
+  it('a timeout kills the whole process tree and reports cli-timeout', async () => {
+    jest.useFakeTimers();
+    const { runner, runs } = fakeRunner();
+    const treeKill = jest.fn(noTreeKill);
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, treeKill);
+
+    const pending = reader({ target, refresh: true });
+    await jest.advanceTimersByTimeAsync(GROK_PLAN_USAGE_TIMEOUT_MS);
+
+    expect(await pending).toMatchObject({ status: 'service-unavailable', statusReason: 'cli-timeout' });
+    expect(treeKill).toHaveBeenCalledWith(runs[0]?.pid);
+    expect(runs[0]?.kill).toHaveBeenCalled();
+  });
+
+  it('dispose ends a blocked run and its process tree', async () => {
+    const { runner, runs } = fakeRunner();
+    const treeKill = jest.fn(noTreeKill);
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, treeKill);
+
+    const pending = reader({ target, refresh: true });
+    await disposeGrokPlanUsageRuns();
+
+    expect(await pending).toMatchObject({ status: 'service-unavailable', statusReason: 'cli-unavailable' });
+    expect(treeKill).toHaveBeenCalledWith(runs[0]?.pid);
+    expect(runs[0]?.kill).toHaveBeenCalled();
+  });
+
+  it('a finished run is no longer tracked for dispose', async () => {
+    const { runner, runs } = fakeRunner();
+    const treeKill = jest.fn(noTreeKill);
+    const reader = createGrokPlanUsageReader(logger, () => NOW, runner, treeKill);
+
+    const pending = reader({ target, refresh: true });
+    runs[0]?.settle(okPayload());
+    await pending;
+    await disposeGrokPlanUsageRuns();
+
+    expect(treeKill).not.toHaveBeenCalled();
+    expect(runs[0]?.kill).not.toHaveBeenCalled();
   });
 });

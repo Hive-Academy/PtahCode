@@ -84,7 +84,7 @@ import { createOllamaCloudPlanUsageReader } from './readers/ollama-cloud-plan-us
 import { createOpenCodeLocalUsageReader } from './readers/opencode-local-usage.reader';
 import { createOpenCodeGoPlanUsageReader } from './readers/opencode-go-plan-usage.reader';
 import { createGrokSessionUsageReader } from './readers/grok-session-usage.reader';
-import { createGrokPlanUsageReader } from './readers/grok-plan-usage.reader';
+import { createGrokPlanUsageReader, disposeGrokPlanUsageRuns } from './readers/grok-plan-usage.reader';
 import type {
   PlanOwnerTarget,
   PlanUsageReader,
@@ -461,6 +461,11 @@ export class PlanUsageService {
     this.claudeProbeCache.clear();
     try {
       await disposeFallbackRuns();
+    } catch (_error: unknown) {
+      // degradation-audit: optional-capability - shutdown continues after a failed process kill.
+    }
+    try {
+      await disposeGrokPlanUsageRuns();
     } catch (_error: unknown) {
       // degradation-audit: optional-capability - shutdown continues after a failed process kill.
     }
