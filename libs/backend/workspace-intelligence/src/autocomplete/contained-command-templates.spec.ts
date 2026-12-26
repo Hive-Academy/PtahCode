@@ -455,6 +455,10 @@ describe('ContainedCommandTemplates', () => {
     const slowGate = new Promise<void>((resolve) => {
       releaseSlow = resolve;
     });
+    let reachGate!: () => void;
+    const atGate = new Promise<void>((resolve) => {
+      reachGate = resolve;
+    });
 
     let slowCall = true;
     const gatedTemplates = new ContainedCommandTemplates({
@@ -462,6 +466,7 @@ describe('ContainedCommandTemplates', () => {
       onBeforeScanDir: async () => {
         if (slowCall) {
           slowCall = false;
+          reachGate();
           await slowGate;
         }
       },
@@ -473,6 +478,9 @@ describe('ContainedCommandTemplates', () => {
       providerId: 'antigravity-cli',
       sessionId: 's1',
     });
+
+    // List #1 must hold the gate, or list #2 can take it and never end.
+    await atGate;
 
     // Delete project/foo.md and run fast list #2.
     unlinkSync(projectFoo);
