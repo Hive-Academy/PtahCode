@@ -281,6 +281,9 @@ describe('Antigravity chat background state and generator cleanup (B4b)', () => 
       phase: 'generating',
       stallNotice: { reason: 'reply-unsettled', silentMs: 30_000 },
     });
+    // The command still runs, so `canSendFollowUp` must stay false and a
+    // provider switch is refused as busy.
+    expect(h.session.busy).toBe(true);
 
     // Terminal without prior empty backgroundActivity still emits empty snapshot before terminal turn_state
     h.pushEvent({
@@ -307,6 +310,7 @@ describe('Antigravity chat background state and generator cleanup (B4b)', () => 
     expect('backgroundWorking' in (settled.value as object)).toBe(false);
     expect('stallNotice' in (settled.value as object)).toBe(false);
     expect((await gen.next()).done).toBe(true);
+    expect(h.session.busy).toBe(false);
   });
 
   it('does not emit markGenerating at admission for non-Antigravity profiles', async () => {
