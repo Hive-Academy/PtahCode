@@ -59,3 +59,4 @@ The review approved both parts. None of these points blocks the release.
 ## Follow-up from the bot review of #2050
 
 - `composer-input.controller.ts` (`handleCommandScopeChanged`): `clearCache()` of one composer clears the shared command list during the fetch of another composer. The menu is then empty or late until it opens again. The list is shared by design, so this needs a design change.
+- `contained-command-templates.ts` (`list`): a list after a failed scan replaces the ledger, so dispatch no longer compares a command that an earlier menu showed. The new menu does not show that command.
