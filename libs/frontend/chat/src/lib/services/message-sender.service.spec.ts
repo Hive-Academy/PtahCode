@@ -65,6 +65,7 @@ import { MessageValidationService } from './message-validation.service';
 import type { TabState } from '@ptah-extension/chat-types';
 import {
   CHAT_ADMISSION_RPC_MARGIN_MS,
+  CLIENT_MESSAGE_ID_PATTERN,
   type ExecutionChatMessage,
   type SessionId,
 } from '@ptah-extension/shared';
@@ -380,7 +381,8 @@ describe('MessageSenderService', () => {
         tabManager.appendUserMessageAndResetStreaming.mock.calls[0]?.[1]?.at(
           -1,
         ) as ExecutionChatMessage;
-      expect(message.id).toEqual(expect.any(String));
+      // The host refuses the first turn if this id leaves the shared format.
+      expect(message.id).toMatch(CLIENT_MESSAGE_ID_PATTERN);
       expect(rpcCall).toHaveBeenCalledWith(
         'chat:start',
         expect.objectContaining({

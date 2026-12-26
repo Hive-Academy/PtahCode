@@ -51,6 +51,21 @@ describe('chat-rpc.schema', () => {
       }).success,
     ).toBe(false);
   });
+  // The composer mints `msg_<ts>_<rand>` and sends it on the first turn of
+  // every new chat. A UUID-only rule refused that turn for all providers.
+  it.each([
+    ['msg_1798300000000_a1b2c3d', true],
+    [VALID_TAB_UUID, true],
+    ['', false],
+    ['../x y', false],
+    ['x'.repeat(65), false],
+  ])('chat:start clientMessageId %s is valid: %s', (clientMessageId, valid) => {
+    expect(
+      ChatStartParamsSchema.safeParse({ tabId: VALID_TAB_UUID, clientMessageId })
+        .success,
+    ).toBe(valid);
+  });
+
   describe('ChatCarryOverParamsSchema requestId (TASK_2026_865 R1)', () => {
     const base = {
       sessionId: VALID_SESSION_UUID,
