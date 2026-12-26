@@ -17,6 +17,7 @@ import {
   Folder as FolderIcon,
   ImageIcon,
 } from 'lucide-angular';
+import type { AutocompleteCommandsInvalidatedPayload } from '@ptah-extension/shared';
 import {
   CommandDiscoveryFacade,
   type CommandSuggestion,
@@ -78,6 +79,12 @@ export type ComposerSuggestionsPanel = Pick<
   'listboxId' | 'getActiveDescendantId' | 'onKeyDown'
 >;
 
+export interface ComposerCommandScope {
+  readonly sessionId?: string | null;
+  readonly workspaceRoot?: string | null;
+  readonly providerId?: string | null;
+}
+
 /** What the owning composer wires into the controller. */
 export interface ComposerInputSources {
   /**
@@ -89,6 +96,7 @@ export interface ComposerInputSources {
   readonly textarea: Signal<ElementRef<HTMLTextAreaElement> | undefined>;
   readonly dropdown: Signal<ComposerSuggestionsPanel | undefined>;
   readonly commands: Signal<ComposerCommandSource>;
+  readonly commandScope?: Signal<ComposerCommandScope | undefined>;
   readonly fileMode: Signal<ComposerFileMode>;
   /**
    * Why the target takes no files; null or absent when it does. While set,
@@ -137,6 +145,8 @@ export class ComposerInputController {
   private readonly _localSuggestions = signal<SuggestionItem[]>([]);
   private readonly _fileSuggestionCache = new Map<string, SuggestionItem[]>();
   private _commandSuggestions: CommandSuggestionItem[] | null = null;
+  private _commandFetchSeq = 0;
+  private _lastCommandScopeKey: string | null = null;
   private _triggerProjectionTimeout: ReturnType<typeof setTimeout> | null =
     null;
   private readonly _isFetching = signal(false);
@@ -249,12 +259,38 @@ export class ComposerInputController {
   });
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => this.clearTriggerProjectionTimeout());
+    const destroyRef = inject(DestroyRef);
+    const offInvalidated = (
+      this.commandDiscovery as unknown as {
+        onInvalidated?: (
+          listener: (payload: AutocompleteCommandsInvalidatedPayload) => void,
+        ) => () => void;
+      }
+    ).onInvalidated?.((payload) => this.handleCommandsInvalidated(payload));
+    destroyRef.onDestroy(() => {
+      this.clearTriggerProjectionTimeout();
+      offInvalidated?.();
+    });
     // The path-text note belongs to the draft it describes.
     effect(() => {
       if (this.sources()?.text() === '') {
         untracked(() => this._statusNote.set(null));
       }
+    });
+    effect(() => {
+      const scope = this.sources()?.commandScope?.();
+      const nextKey = JSON.stringify([
+        scope?.sessionId ?? null,
+        scope?.providerId ?? null,
+        scope?.workspaceRoot ?? null,
+      ]);
+      if (
+        this._lastCommandScopeKey !== null &&
+        nextKey !== this._lastCommandScopeKey
+      ) {
+        untracked(() => this.handleCommandScopeChanged());
+      }
+      this._lastCommandScopeKey = nextKey;
     });
   }
 
@@ -406,6 +442,7 @@ export class ComposerInputController {
 
   handleSlashClosed(): void {
     if (this._suggestionMode() === 'slash-trigger') {
+      this._commandFetchSeq++;
       this._showSuggestions.set(false);
       this._suggestionMode.set(null);
       this.clearTriggerProjectionTimeout();
@@ -447,11 +484,26 @@ export class ComposerInputController {
   }
 
   closeSuggestions(): void {
+    this._commandFetchSeq++;
     this._showSuggestions.set(false);
     this._suggestionMode.set(null);
     this._currentQuery.set('');
     this.clearTriggerProjectionTimeout();
     this.filePicker.clearRemoteResults();
+  }
+
+  /**
+   * Reset the trigger state after a send cleared the draft. A programmatic
+   * clear fires no `input`, so the trigger directives would still treat the
+   * sent command as open and ignore the next `/` or `@`.
+   */
+  resetTriggers(): void {
+    const textarea = this.textareaElement();
+    if (textarea) {
+      textarea.value = '';
+      textarea.dispatchEvent(new Event('input'));
+    }
+    this.closeSuggestions();
   }
 
   /**
@@ -654,9 +706,17 @@ export class ComposerInputController {
 
   /** Fetch suggestions for / trigger (workspace commands). */
   private async fetchCommandSuggestions(): Promise<void> {
+    const scope = this.sources()?.commandScope?.();
+    const fetchSeq = ++this._commandFetchSeq;
     this._isFetching.set(true);
     try {
-      await this.commandDiscovery.fetchCommands();
+      const fetchFn = this.commandDiscovery.fetchCommands as (
+        scope?: ComposerCommandScope,
+      ) => Promise<void>;
+      await fetchFn.call(this.commandDiscovery, scope);
+      if (fetchSeq !== this._commandFetchSeq) {
+        return;
+      }
       this._commandSuggestions = null;
       this.refreshSuggestions(this._currentQuery());
     } catch (error) {
@@ -665,8 +725,55 @@ export class ComposerInputController {
         error,
       );
     } finally {
-      this._isFetching.set(false);
+      if (fetchSeq === this._commandFetchSeq) {
+        this._isFetching.set(false);
+      }
     }
+  }
+
+  private handleCommandScopeChanged(): void {
+    this._commandFetchSeq++;
+    this._commandSuggestions = null;
+    (
+      this.commandDiscovery as unknown as { clearCache?: () => void }
+    ).clearCache?.();
+    if (
+      this._showSuggestions() &&
+      this._suggestionMode() === 'slash-trigger' &&
+      this.commandSource().state === 'discovery'
+    ) {
+      this._localSuggestions.set(
+        this.sources()?.prompts
+          ? this.toPromptSuggestionItems(this._currentQuery())
+          : [],
+      );
+      void this.fetchCommandSuggestions();
+    }
+  }
+
+  private handleCommandsInvalidated(
+    payload: AutocompleteCommandsInvalidatedPayload,
+  ): void {
+    if (
+      !this._showSuggestions() ||
+      this._suggestionMode() !== 'slash-trigger' ||
+      this.commandSource().state !== 'discovery'
+    ) {
+      return;
+    }
+    const scope = this.sources()?.commandScope?.();
+    if (!scope?.sessionId || scope.sessionId !== payload.sessionId) {
+      return;
+    }
+    if (
+      payload.providerId &&
+      scope.providerId &&
+      payload.providerId !== scope.providerId
+    ) {
+      return;
+    }
+    this._commandSuggestions = null;
+    void this.fetchCommandSuggestions();
   }
 
   /** Add a file tag above the textarea (no duplicates). */

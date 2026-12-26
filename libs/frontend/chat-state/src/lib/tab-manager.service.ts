@@ -17,6 +17,7 @@ import {
   type TabHandoffLink,
   type WorkflowKind,
   isWorkflowKind,
+  isAntigravityTurnState,
 } from '@ptah-extension/chat-types';
 import {
   ExecutionChatMessage,
@@ -690,6 +691,32 @@ export class TabManagerService {
     // tabs must keep flowing through the `updateBackgroundTab` partition path.
     const direct = this._tabs().find((t) => t.claudeSessionId === sessionId);
     return direct ? [direct] : [];
+  }
+
+  /** A close can run before or after removal, and before routing binds a reader. */
+  sessionViewOnClose(
+    tabId: string,
+    sessionId: SessionId,
+  ): { tabId: string; sessionId: SessionId; stillDisplayed: boolean } {
+    // An active-workspace lookup can return the first-turn placeholder for
+    // a background tab whose real session has already been assigned.
+    if (sessionId === tabId) {
+      sessionId =
+        this.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ??
+        sessionId;
+    }
+    const record = this.conversationRegistry.findContainingSession(sessionId);
+    const stillDisplayed =
+      this.findTabsBySessionId(sessionId).some((tab) => tab.id !== tabId) ||
+      this.tabs().some(
+        (tab) => tab.id !== tabId && tab.claudeSessionId === sessionId,
+      ) ||
+      this.findBackgroundTabsBySessionId(sessionId).some(
+        (tab) => tab.id !== tabId,
+      ) ||
+      (record !== null &&
+        this.tabSessionBinding.surfacesFor(record.id).length > 0);
+    return { tabId, sessionId, stillDisplayed };
   }
 
   /**
@@ -1804,6 +1831,9 @@ export class TabManagerService {
       // one out. Dropping the session id with it is what keeps that honest.
       lastTurnStateRevision: undefined,
       lastTurnStateSessionId: undefined,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
 
     this.emitTabClosed({
@@ -2048,6 +2078,7 @@ export class TabManagerService {
       lastTurnStateRevision: state.revision,
       lastTurnStateSessionId: sessionId,
     };
+    const isAntigravity = isAntigravityTurnState(tab, state);
     let streaming = false;
     switch (state.phase) {
       case 'generating':
@@ -2056,6 +2087,17 @@ export class TabManagerService {
         updates.hasLiveSession = true;
         updates.lastTerminalReason = undefined;
         updates.pendingBackgroundTasks = [];
+        if (isAntigravity) {
+          updates.generatingStartedAt = Number.isFinite(state.timestamp)
+            ? state.timestamp
+            : null;
+          updates.backgroundWorking = state.backgroundWorking ?? false;
+          updates.stallNotice = state.stallNotice ?? null;
+        } else {
+          updates.generatingStartedAt = null;
+          updates.backgroundWorking = undefined;
+          updates.stallNotice = null;
+        }
         streaming = true;
         break;
       case 'awaiting-background':
@@ -2071,6 +2113,9 @@ export class TabManagerService {
       updates.pendingBackgroundTasks = state.backgroundTasks;
       updates.pendingSessionCrons = state.sessionCrons;
       updates.lastTerminalReason = state.terminalReason;
+      updates.backgroundWorking = undefined;
+      updates.stallNotice = null;
+      updates.generatingStartedAt = null;
     }
 
     this._streamingTabIds.update((set) => {
@@ -2160,6 +2205,9 @@ export class TabManagerService {
     this.updateTabInternal(tabId, {
       status: 'loaded',
       lastTerminalReason: state.terminalReason,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
   }
 
@@ -2325,6 +2373,9 @@ export class TabManagerService {
       // exactly right for a conversation whose id does not exist yet.
       lastTurnStateRevision: undefined,
       lastTurnStateSessionId: undefined,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
   }
 
@@ -2343,6 +2394,9 @@ export class TabManagerService {
       // one) still rises monotonically. See `applyTurnState`.
       lastTurnStateRevision: undefined,
       lastTurnStateSessionId: undefined,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
   }
 
@@ -2917,7 +2971,7 @@ export class TabManagerService {
    * `context` is a `session:stats-live` estimate's context-window reading
    * (TASK_2026_626). It is applied in the same update, so a rejected snapshot
    * carries no fill with it, and only when the snapshot is provisional and
-   * the tab already shows a reading for the same model (see
+   * a same-model reading is available from the tab or Antigravity (see
    * {@link liveContextStats}). An authoritative snapshot never writes the
    * fill. A Pi model switch discards the previous model's reading.
    *
@@ -2942,7 +2996,17 @@ export class TabManagerService {
       piModel && tab?.liveModelStats?.model !== piModel
         ? modelWithoutContext(piModel)
         : snapshot.provisional === true && context
-          ? liveContextStats(tab?.liveModelStats, context)
+          ? liveContextStats(
+              tab?.liveModelStats,
+              context,
+              tab?.claudeSessionId === snapshot.sessionId &&
+                (tab.providerId === 'antigravity-cli' ||
+                  tab.providerId === 'gemini-api') &&
+                snapshot.contextSnapshot?.contextCapacity?.providerId ===
+                  tab.providerId
+                ? snapshot.contextSnapshot
+                : undefined,
+            )
           : null;
     this.updateTabInternal(tabId, {
       sessionStats: snapshot,
@@ -3126,6 +3190,9 @@ export class TabManagerService {
       liveBudgetStage: null,
       liveModelStats: null,
       compactionCount: 0,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
 
     const wsPath = this.workspacePartition.activeWorkspacePath;
@@ -3237,6 +3304,9 @@ export class TabManagerService {
       // revision and accepts the first thing the resumed query emits.
       lastTurnStateRevision: undefined,
       lastTurnStateSessionId: undefined,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
   }
 

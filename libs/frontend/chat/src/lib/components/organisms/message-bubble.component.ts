@@ -54,6 +54,7 @@ import {
   type TurnMessageSplit,
 } from '../../utils/turn-answer-split.utils';
 import {
+  formatTurnStallNotice,
   summarizeTurnMetrics,
   turnElapsedLabel,
   type TurnContext,
@@ -84,7 +85,10 @@ function railClampPx(): number {
   return RAIL_CLAMP_REM * (Number.isFinite(root) && root > 0 ? root : 16);
 }
 
-import { PtahIconButtonDirective, PtahBadgeDirective } from '@ptah-extension/ui';
+import {
+  PtahIconButtonDirective,
+  PtahBadgeDirective,
+} from '@ptah-extension/ui';
 /** The disclosure toggle of a turn, emitted for the transcript's per-turn flag. */
 export interface TurnLogToggle {
   readonly turnId: string;
@@ -183,12 +187,18 @@ export class MessageBubbleComponent {
   readonly message = input.required<ExecutionChatMessage>();
   protected readonly interruptedLabel = computed(() => {
     switch (this.message().stopCause) {
-      case 'user-stop': return 'Stopped by you';
-      case 'parent-steer': return 'Stopped by parent session';
-      case 'runtime-cap': return 'Runtime cap reached';
-      case 'host-stop': return 'Stopped by host';
-      case 'send-now': return 'Interrupted to send your queued message';
-      default: return this.message().isInterrupted ? 'Response interrupted' : null;
+      case 'user-stop':
+        return 'Stopped by you';
+      case 'parent-steer':
+        return 'Stopped by parent session';
+      case 'runtime-cap':
+        return 'Runtime cap reached';
+      case 'host-stop':
+        return 'Stopped by host';
+      case 'send-now':
+        return 'Interrupted to send your queued message';
+      default:
+        return this.message().isInterrupted ? 'Response interrupted' : null;
     }
   });
   /** Lane hosts route permissions to their owning session. Main chat keeps its store path. */
@@ -442,11 +452,20 @@ export class MessageBubbleComponent {
       (!this.wizardTab() && this.isStreaming() && this.viewMode() === 'full'),
   );
 
-  /** Disclosure row: first message of a turn with any non-text row. */
+  /** Disclosure row: first message of a turn with any non-text row, or active Antigravity generating turn. */
   protected readonly disclosureLabel = computed((): TurnElapsedLabel | null => {
     const turn = this.turn();
-    if (!turn || !turn.isFirstAssistant || !turn.hasActivity) return null;
-    const label = turnElapsedLabel(turn, this.turnLive(), this.now());
+    const generating = turn?.generatingStatus;
+    if (!turn || !turn.isFirstAssistant) return null;
+    if (!turn.hasActivity && !generating) return null;
+    const label = generating
+      ? turnElapsedLabel(turn, true, this.now(), {
+          verb: generating.backgroundWorking
+            ? 'Working in background'
+            : 'Working',
+          primaryStartTs: generating.startedAt,
+        })
+      : turnElapsedLabel(turn, this.turnLive(), this.now());
     if (!this.wizardTab()) return label;
     const steps = this.turnCounts().tools;
     const count = `${steps} ${steps === 1 ? 'step' : 'steps'}`;
@@ -457,6 +476,15 @@ export class MessageBubbleComponent {
         : `Done: ${count}`,
     };
   });
+
+  /** Advisory stall warning shown on the active Antigravity generating row. */
+  protected readonly disclosureExtraMeta = computed((): readonly string[] =>
+    formatTurnStallNotice(this.turn()?.generatingStatus?.stallNotice),
+  );
+
+  protected readonly disclosureMetaTone = computed<'muted' | 'warning'>(() =>
+    this.turn()?.generatingStatus?.stallNotice ? 'warning' : 'muted',
+  );
 
   /** Count meta of the disclosure row, summed over the turn (B-4). */
   protected readonly turnCounts = computed(() => {
@@ -475,8 +503,15 @@ export class MessageBubbleComponent {
 
   /** Action row: last message of a settled turn (§3.6). */
   protected readonly showActions = computed(
-    () => this.isLastOfTurn() && !this.turnLive() && !this.isStreaming() &&
-      !(this.message().isInterrupted && !this.message().streamingState && !this.message().rawContent),
+    () =>
+      this.isLastOfTurn() &&
+      !this.turnLive() &&
+      !this.isStreaming() &&
+      !(
+        this.message().isInterrupted &&
+        !this.message().streamingState &&
+        !this.message().rawContent
+      ),
   );
 
   /** `Show activity` is hidden when every panel item is unknown (§3.11). */

@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -28,7 +29,7 @@ const LIVE_TIMER_SEPARATOR = ' · ';
 @Component({
   selector: 'ptah-turn-disclosure-row',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [LucideAngularModule, NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   styles: [
@@ -45,18 +46,7 @@ const LIVE_TIMER_SEPARATOR = ' · ';
     `,
   ],
   template: `
-    <button
-      type="button"
-      [class]="
-        'flex w-full min-w-0 items-center gap-1 rounded-t px-0.5 text-[13px] text-base-content-muted hover:text-base-content ' +
-        (viewMode() === 'compact' ? 'h-7' : 'h-[30px]')
-      "
-      data-test="turn-disclosure-row"
-      [attr.aria-expanded]="open()"
-      [attr.aria-controls]="controlsId()"
-      [attr.aria-label]="accessibleName()"
-      (click)="toggled.emit(!open())"
-    >
+    <ng-template #rowContent>
       @if (live()) {
         <span
           class="turn-disclosure-dot mr-1 h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-state-run motion-reduce:animate-none"
@@ -70,12 +60,14 @@ const LIVE_TIMER_SEPARATOR = ' · ';
           separator + timer
         }}</span>
       }
-      <lucide-angular
-        [img]="ChevronRightIcon"
-        class="turn-disclosure-chevron h-4 w-4 shrink-0"
-        [class.rotate-90]="open()"
-        aria-hidden="true"
-      />
+      @if (collapsible()) {
+        <lucide-angular
+          [img]="ChevronRightIcon"
+          class="turn-disclosure-chevron h-4 w-4 shrink-0"
+          [class.rotate-90]="open()"
+          aria-hidden="true"
+        />
+      }
       @if (peek(); as peekText) {
         <span
           class="min-w-0 flex-1 truncate text-[12px] text-base-content-muted"
@@ -93,7 +85,36 @@ const LIVE_TIMER_SEPARATOR = ' · ';
           >{{ metaParts().join(separator) }}</span
         >
       }
-    </button>
+    </ng-template>
+
+    @if (collapsible()) {
+      <button
+        type="button"
+        [class]="
+          'flex w-full min-w-0 items-center gap-1 rounded-t px-0.5 text-[13px] text-base-content-muted hover:text-base-content ' +
+          (viewMode() === 'compact' ? 'h-7' : 'h-[30px]')
+        "
+        data-test="turn-disclosure-row"
+        [attr.aria-expanded]="open()"
+        [attr.aria-controls]="controlsId()"
+        [attr.aria-label]="accessibleName()"
+        (click)="toggled.emit(!open())"
+      >
+        <ng-container *ngTemplateOutlet="rowContent" />
+      </button>
+    } @else {
+      <div
+        role="status"
+        [class]="
+          'flex w-full min-w-0 items-center gap-1 rounded-t px-0.5 text-[13px] text-base-content-muted ' +
+          (viewMode() === 'compact' ? 'h-7' : 'h-[30px]')
+        "
+        data-test="turn-disclosure-row"
+        [attr.aria-label]="accessibleName()"
+      >
+        <ng-container *ngTemplateOutlet="rowContent" />
+      </div>
+    }
   `,
 })
 export class TurnDisclosureRowComponent {
@@ -124,8 +145,11 @@ export class TurnDisclosureRowComponent {
   /** Compact-mode peek of the newest log row; `null` hides it. */
   readonly peek = input<string | null>(null);
 
-  /** Id of the work log this row controls (`aria-controls`). */
-  readonly controlsId = input.required<string>();
+  /** Whether the row toggles a work log (`<button>`) or renders a static status row (`<div role="status">`). */
+  readonly collapsible = input(true);
+
+  /** Id of the work log this row controls (`aria-controls`), null when non-collapsible. */
+  readonly controlsId = input<string | null>(null);
 
   /** Density: `compact` is 28 px tall (design-spec §3.8). */
   readonly viewMode = input<'full' | 'compact'>('full');

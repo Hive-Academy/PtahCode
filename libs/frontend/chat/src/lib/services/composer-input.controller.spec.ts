@@ -43,9 +43,17 @@ describe('ComposerInputController', () => {
     clearRemoteResults: jest.fn(),
     ensureFilesLoaded: jest.fn().mockResolvedValue(undefined),
   };
+  let invalidationCallbacks: Array<(payload: { sessionId: string; providerId?: string }) => void>;
   const discovery = {
     searchCommands: jest.fn(() => [command('compact'), command('review')]),
     fetchCommands: jest.fn().mockResolvedValue(undefined),
+    clearCache: jest.fn(),
+    onInvalidated: jest.fn((cb: (payload: { sessionId: string; providerId?: string }) => void) => {
+      invalidationCallbacks.push(cb);
+      return () => {
+        invalidationCallbacks = invalidationCallbacks.filter((item) => item !== cb);
+      };
+    }),
   };
   const attachments = {
     files: signal<Array<{ path: string }>>([]),
@@ -64,6 +72,10 @@ describe('ComposerInputController', () => {
   let submit: jest.Mock;
   let submitNow: jest.Mock | undefined;
 
+  let commandScope: ReturnType<
+    typeof signal<{ sessionId?: string; workspaceRoot?: string; providerId?: string } | undefined>
+  >;
+
   function setup(
     opts: {
       cache?: boolean;
@@ -72,6 +84,7 @@ describe('ComposerInputController', () => {
       withoutTextarea?: boolean;
     } = {},
   ): void {
+    invalidationCallbacks = [];
     jest.clearAllMocks();
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
@@ -86,6 +99,7 @@ describe('ComposerInputController', () => {
     controller = TestBed.inject(ComposerInputController);
     text = signal('');
     commands = signal<ComposerCommandSource>({ state: 'discovery' });
+    commandScope = signal(undefined);
     fileMode = signal<ComposerFileMode>('reference');
     dropdown = signal<ComposerSuggestionsPanel | undefined>(undefined);
     textarea = document.createElement('textarea');
@@ -98,6 +112,7 @@ describe('ComposerInputController', () => {
       ),
       dropdown,
       commands,
+      commandScope,
       fileMode,
       prompts: opts.prompts ?? true,
       submit,
@@ -128,6 +143,18 @@ describe('ComposerInputController', () => {
       expect(items.some((item) => item.type === 'prompt')).toBe(true);
       expect(controller.suggestionGroups()).toBeNull();
       expect(controller.suggestionNotice()).toBeNull();
+    });
+
+    it('tells the triggers that a sent draft is gone', () => {
+      typeText('/usage');
+      controller.handleSlashActivated({ query: 'usage', cursorPosition: 6 });
+      const seen: string[] = [];
+      textarea.addEventListener('input', () => seen.push(textarea.value));
+
+      controller.resetTriggers();
+
+      expect(seen).toEqual(['']);
+      expect(controller.showSuggestions()).toBe(false);
     });
 
     it('leaves the prompt catalogue out when the owner offers none', () => {
@@ -376,6 +403,90 @@ describe('ComposerInputController', () => {
       expect(attachments.showError).toHaveBeenCalledWith(
         'Microphone access denied',
       );
+    });
+  });
+
+  describe('scoped command discovery and invalidation', () => {
+    it('forwards commandScope to fetchCommands and clears/re-fetches on scope switch', async () => {
+      setup({ prompts: false });
+      commandScope.set({
+        sessionId: 'sess-1',
+        workspaceRoot: '/ws-a',
+        providerId: 'antigravity-cli',
+      });
+      TestBed.flushEffects();
+
+      controller.handleSlashActivated({ query: '', cursorPosition: 1 });
+      await Promise.resolve();
+
+      expect(discovery.fetchCommands).toHaveBeenCalledWith({
+        sessionId: 'sess-1',
+        workspaceRoot: '/ws-a',
+        providerId: 'antigravity-cli',
+      });
+
+      discovery.searchCommands.mockReturnValueOnce([command('usage')]);
+      commandScope.set({
+        sessionId: 'sess-2',
+        workspaceRoot: '/ws-b',
+        providerId: 'antigravity-cli',
+      });
+      TestBed.flushEffects();
+      await Promise.resolve();
+
+      expect(discovery.clearCache).toHaveBeenCalled();
+      expect(discovery.fetchCommands).toHaveBeenLastCalledWith({
+        sessionId: 'sess-2',
+        workspaceRoot: '/ws-b',
+        providerId: 'antigravity-cli',
+      });
+    });
+
+    it('re-fetches open matching slash menu on invalidation including in-flight races and ignores other sessions', async () => {
+      setup({ prompts: false });
+      commandScope.set({
+        sessionId: 'sess-1',
+        workspaceRoot: '/ws-a',
+        providerId: 'antigravity-cli',
+      });
+      TestBed.flushEffects();
+
+      // Re-open with a known resolver so TS tracks it cleanly without non-null assertions.
+      let resolveFirst: () => void = () => undefined;
+      discovery.fetchCommands.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          resolveFirst = resolve;
+        }),
+      );
+      controller.handleSlashActivated({ query: '', cursorPosition: 1 });
+      expect(discovery.fetchCommands).toHaveBeenCalledTimes(1);
+
+      // Different session invalidation must not re-fetch.
+      invalidationCallbacks.forEach((cb) =>
+        cb({ sessionId: 'sess-other', providerId: 'antigravity-cli' }),
+      );
+      expect(discovery.fetchCommands).toHaveBeenCalledTimes(1);
+
+      // Matching session invalidation while fetch #1 is still in flight triggers fetch #2.
+      discovery.searchCommands.mockReturnValueOnce([command('fresh-cmd')]);
+      discovery.fetchCommands.mockResolvedValueOnce(undefined);
+      invalidationCallbacks.forEach((cb) =>
+        cb({ sessionId: 'sess-1', providerId: 'antigravity-cli' }),
+      );
+      expect(discovery.fetchCommands).toHaveBeenCalledTimes(2);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(controller.filteredSuggestions().map((s) => s.name)).toEqual([
+        'fresh-cmd',
+      ]);
+
+      // Resolving stale fetch #1 must not overwrite fresh suggestions.
+      discovery.searchCommands.mockReturnValueOnce([command('stale-cmd')]);
+      resolveFirst();
+      await Promise.resolve();
+      expect(controller.filteredSuggestions().map((s) => s.name)).toEqual([
+        'fresh-cmd',
+      ]);
     });
   });
 });

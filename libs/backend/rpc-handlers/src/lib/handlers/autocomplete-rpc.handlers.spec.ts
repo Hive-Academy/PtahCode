@@ -43,8 +43,15 @@ import type {
   AutocompleteCommandInfo,
   AutocompleteCommandsResult,
 } from '@ptah-extension/shared';
+import type {
+  AntigravitySlashTemplateRef,
+  ProviderAvailableCommand,
+} from '@ptah-extension/provider-session-contracts';
 
-import { AutocompleteRpcHandlers } from './autocomplete-rpc.handlers';
+import {
+  AutocompleteRpcHandlers,
+  type AntigravityCommandLookup,
+} from './autocomplete-rpc.handlers';
 
 // ---------------------------------------------------------------------------
 // Narrow mock surfaces — only what the handler touches.
@@ -98,7 +105,11 @@ interface Harness {
 
 function makeHarness(
   codexRuntime?: { list: jest.Mock },
-  workspaceProvider?: { getWorkspaceRoot: jest.Mock },
+  workspaceProvider?: {
+    getWorkspaceRoot: jest.Mock;
+    getWorkspaceFolders?: jest.Mock;
+  },
+  antigravityLookup?: jest.Mocked<AntigravityCommandLookup>,
 ): Harness {
   const logger = createMockLogger();
   const rpcHandler = createMockRpcHandler();
@@ -114,6 +125,7 @@ function makeHarness(
     sentry as unknown as SentryService,
     codexRuntime,
     workspaceProvider,
+    antigravityLookup,
   );
 
   return {
@@ -474,6 +486,225 @@ describe('AutocompleteRpcHandlers', () => {
       expect(h.agentDiscovery.searchAgents).not.toHaveBeenCalled();
       // A caller-side validation failure is not a backend fault.
       expect(h.sentry.captureException).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Antigravity commands (antigravity-cli and gemini-api)', () => {
+    function createMockAntigravityLookup(
+      snapshot: readonly ProviderAvailableCommand[] | undefined = undefined,
+      templates: readonly AntigravitySlashTemplateRef[] = [],
+    ): jest.Mocked<AntigravityCommandLookup> {
+      return {
+        peekAvailableCommands: jest.fn().mockReturnValue(snapshot),
+        listTemplates: jest.fn().mockResolvedValue(templates),
+      };
+    }
+
+    it('returns [] cleanly when no Antigravity lookup is bound (other hosts)', async () => {
+      const workspaceProvider = {
+        getWorkspaceRoot: jest.fn().mockReturnValue('/ws'),
+        getWorkspaceFolders: jest.fn().mockReturnValue(['/ws']),
+      };
+      const h = makeHarness(undefined, workspaceProvider);
+      h.handlers.register();
+
+      const result = await call<AutocompleteCommandsResult>(
+        h,
+        'autocomplete:commands',
+        { providerId: 'antigravity-cli', workspaceRoot: '/ws' },
+      );
+      expect(result.commands).toEqual([]);
+    });
+
+    it('rejects an unauthorized workspaceRoot before scanning templates', async () => {
+      const lookup = createMockAntigravityLookup();
+      const workspaceProvider = {
+        getWorkspaceRoot: jest.fn().mockReturnValue('/ws-open'),
+        getWorkspaceFolders: jest.fn().mockReturnValue(['/ws-open']),
+      };
+      const h = makeHarness(undefined, workspaceProvider, lookup);
+      h.handlers.register();
+
+      const response = await h.rpcHandler.handleMessage({
+        method: 'autocomplete:commands',
+        params: {
+          providerId: 'antigravity-cli',
+          workspaceRoot: '/outside-ws',
+          sessionId: 'sess-1',
+        },
+        correlationId: 'corr-unauth',
+      });
+
+      expect(response.success).toBe(false);
+      expect(response.errorCode).toBe('UNAUTHORIZED_WORKSPACE');
+      expect(lookup.peekAvailableCommands).not.toHaveBeenCalled();
+      expect(lookup.listTemplates).not.toHaveBeenCalled();
+      expect(h.sentry.captureException).not.toHaveBeenCalled();
+    });
+
+    it.each(['antigravity-cli', 'gemini-api'])(
+      'lists clear, cold-start seeds, and unshadowed templates without paths for %s',
+      async (providerId) => {
+        const lookup = createMockAntigravityLookup(undefined, [
+          {
+            name: 'clear',
+            folded: 'clear',
+            scope: 'project',
+            description: 'Shadowed clear',
+          },
+          {
+            name: 'compact',
+            folded: 'compact',
+            scope: 'project',
+            description: 'Shadowed compact',
+          },
+          {
+            name: 'review.v2',
+            folded: 'review.v2',
+            scope: 'project',
+            description: 'Project review',
+          },
+          {
+            name: 'helper',
+            folded: 'helper',
+            scope: 'user',
+            description: 'User helper',
+          },
+        ]);
+        const workspaceProvider = {
+          getWorkspaceRoot: jest.fn().mockReturnValue('/ws'),
+          getWorkspaceFolders: jest.fn().mockReturnValue(['/ws']),
+        };
+        const h = makeHarness(undefined, workspaceProvider, lookup);
+        h.handlers.register();
+
+        const result = await call<AutocompleteCommandsResult>(
+          h,
+          'autocomplete:commands',
+          { providerId, workspaceRoot: '/ws', sessionId: 'sess-1' },
+        );
+
+        expect(lookup.peekAvailableCommands).toHaveBeenCalledWith({
+          sessionId: 'sess-1',
+          providerId,
+          workspaceRoot: '/ws',
+        });
+        expect(lookup.listTemplates).toHaveBeenCalledWith({
+          sessionId: 'sess-1',
+          providerId,
+          workspaceRoot: '/ws',
+        });
+        const commands = result.commands ?? [];
+        expect(commands[0]).toMatchObject({
+          name: 'clear',
+          scope: 'builtin',
+          source: 'builtin',
+        });
+        expect(commands.some((c) => c.name === 'compact' && c.scope === 'builtin')).toBe(true);
+        expect(commands.some((c) => c.name === 'usage' && c.scope === 'builtin')).toBe(true);
+        expect(commands).toContainEqual({
+          name: 'review.v2',
+          description: 'Project review',
+          scope: 'project',
+          source: 'command',
+        });
+        expect(commands).toContainEqual({
+          name: 'helper',
+          description: 'User helper',
+          scope: 'user',
+          source: 'command',
+        });
+        // Shadowed clear/compact templates must not appear twice.
+        expect(commands.filter((c) => c.name === 'clear')).toHaveLength(1);
+        expect(commands.filter((c) => c.name === 'compact')).toHaveLength(1);
+        for (const cmd of commands) {
+          expect('filePath' in cmd).toBe(false);
+          expect('path' in cmd).toBe(false);
+        }
+      },
+    );
+
+    it('lets project compact.md appear when live snapshot is authoritative empty [] and applies query/maxResults', async () => {
+      const lookup = createMockAntigravityLookup([], [
+        {
+          name: 'compact',
+          folded: 'compact',
+          scope: 'project',
+          description: 'Project compact override',
+        },
+        {
+          name: 'custom-one',
+          folded: 'custom-one',
+          scope: 'user',
+          description: 'Custom command',
+        },
+      ]);
+      const workspaceProvider = {
+        getWorkspaceRoot: jest.fn().mockReturnValue('/ws'),
+        getWorkspaceFolders: jest.fn().mockReturnValue(['/ws']),
+      };
+      const h = makeHarness(undefined, workspaceProvider, lookup);
+      h.handlers.register();
+
+      const all = await call<AutocompleteCommandsResult>(
+        h,
+        'autocomplete:commands',
+        { providerId: 'antigravity-cli', workspaceRoot: '/ws', sessionId: 's1' },
+      );
+      expect(all.commands).toEqual([
+        {
+          name: 'clear',
+          description: expect.any(String),
+          scope: 'builtin',
+          source: 'builtin',
+        },
+        {
+          name: 'compact',
+          description: 'Project compact override',
+          scope: 'project',
+          source: 'command',
+        },
+        {
+          name: 'custom-one',
+          description: 'Custom command',
+          scope: 'user',
+          source: 'command',
+        },
+      ]);
+
+      const filtered = await call<AutocompleteCommandsResult>(
+        h,
+        'autocomplete:commands',
+        {
+          providerId: 'antigravity-cli',
+          workspaceRoot: '/ws',
+          sessionId: 's1',
+          query: 'c',
+          maxResults: 2,
+        },
+      );
+      expect(filtered.commands?.map((c) => c.name)).toEqual(['clear', 'compact']);
+    });
+
+    it('passes the exact providerId when listing draft menus without sessionId', async () => {
+      const lookup = createMockAntigravityLookup(undefined, []);
+      const workspaceProvider = {
+        getWorkspaceRoot: jest.fn().mockReturnValue('/ws'),
+        getWorkspaceFolders: jest.fn().mockReturnValue(['/ws']),
+      };
+      const h = makeHarness(undefined, workspaceProvider, lookup);
+      h.handlers.register();
+
+      await call<AutocompleteCommandsResult>(h, 'autocomplete:commands', {
+        providerId: 'gemini-api',
+        workspaceRoot: '/ws',
+      });
+
+      expect(lookup.listTemplates).toHaveBeenCalledWith({
+        sessionId: undefined,
+        providerId: 'gemini-api',
+        workspaceRoot: '/ws',
+      });
     });
   });
 });

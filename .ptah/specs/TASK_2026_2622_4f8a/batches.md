@@ -1,0 +1,25 @@
+# Batches
+
+| Batch | Outcome | Executor | Depends on | State |
+| --- | --- | --- | --- | --- |
+| B1 | Load and continue a session during a running turn | codex | - | COMMITTED |
+| B1b | A failed history load does not block a send | codex | B1 | COMMITTED |
+| B2 | Live usage, context window, reload totals, compaction marker | codex | - | COMMITTED |
+| B3 | Remove main-process stalls from analytics:spendSummary | gemini | - | COMMITTED |
+| D4 | Design for long turns and slash commands | gemini | - | B5 APPROVED (round 2); B4 not approved |
+| B5a | Slash command contracts, templates, menu | gemini | commit of B1-B3 | COMMITTED (PR #2050) |
+| B5b | Slash command runtime, dispatch, /compact | codex | commit of B1-B3, B5a contracts | COMMITTED (PR #2050) |
+| B4a | Steer inside a running turn | codex | B5 | COMMITTED (branch feat/antigravity-steer) |
+| B4b-1 | Background state and stuck notice: runtime, turn state, reload | gemini (router) | B5, shared contracts | COMMITTED (PR #2052) |
+| B4b-2 | Background state and stuck notice: renderer | gemini | B5, shared contracts | COMMITTED (PR #2052) |
+
+Write sets of parallel lanes are disjoint. A lane reports a needed file outside its set.
+
+## Follow-ups (minor, from the lifecycle review of PR #2049, not fixed)
+
+- `usage-summary.service.ts:178`: the in-flight key has no ledger token. A refetch after a ledger write can join a computation that started before the write. That caller keeps old numbers until the next change.
+- `provider-session-pool.ts:354`: after a failed `load` and a `resume`, a history read of the idle chat closes the process and tries `load` again. If `load` fails again, the turns after the resume are not shown.
+- `usage-summary.service.ts:773`: a partial summary is not cached. On a slow host with a large ledger each call reads the ledger again. A partial result could be kept for a short time.
+- `provider-session-turn-stream.ts` `endedWithoutTerminal`: if the user closes a chat and agy does not answer the cancel, the turn is recorded as `failed`, not `interrupted` (R2 of `b4a-review-2.md`). Not a regression.
+- A steered turn shows "Worked" without a duration on the part before the steered message.
+- Codex can update itself while Ptah runs. Ptah keeps the old path, and then no lane of any vendor starts ("Codex executable does not match the selected executable").

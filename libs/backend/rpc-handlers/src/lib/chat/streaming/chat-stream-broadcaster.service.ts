@@ -43,6 +43,7 @@
  * anything: turn boundaries and errors log their own totals regardless.
  */
 
+import { randomUUID } from 'node:crypto';
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
@@ -66,7 +67,7 @@ import type {
   BackgroundAgentStartedEvent,
   TurnStateEvent,
 } from '@ptah-extension/shared';
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { isTerminalTurnPhase, MESSAGE_TYPES } from '@ptah-extension/shared';
 
 import { CHAT_TOKENS } from '../tokens';
 import type { ChatPtahCliService } from '../ptah-cli/chat-ptah-cli.service';
@@ -132,14 +133,21 @@ export class ChatStreamBroadcaster {
   ) {}
 
   private readonly streamingSessionIds = new Map<string, object>();
-  private readonly streamRunsByTab = new Map<string, { sessionId: string; stopped: boolean }>();
-  private readonly streamEnds = new Map<string, {
-    readonly tabId: string;
-    readonly endedAt: number;
-    readonly clean: boolean;
-    stopped: boolean;
-    tabRebound?: boolean;
-  }>();
+  private readonly activeTileStreamBySession = new Map<string, object>();
+  private readonly streamRunsByTab = new Map<
+    string,
+    { sessionId: string; stopped: boolean }
+  >();
+  private readonly streamEnds = new Map<
+    string,
+    {
+      readonly tabId: string;
+      readonly endedAt: number;
+      readonly clean: boolean;
+      stopped: boolean;
+      tabRebound?: boolean;
+    }
+  >();
   // One wrapper object per registration, so registering the same function
   // twice yields two independent disposers.
   private readonly turnStateListeners = new Set<{
@@ -188,7 +196,8 @@ export class ChatStreamBroadcaster {
 
   invalidateStreamEndsForTab(tabId: string, boundSessionId: string): void {
     for (const [sessionId, end] of this.streamEnds) {
-      if (end.tabId === tabId && sessionId !== boundSessionId) end.tabRebound = true;
+      if (end.tabId === tabId && sessionId !== boundSessionId)
+        end.tabRebound = true;
     }
   }
 
@@ -270,6 +279,10 @@ export class ChatStreamBroadcaster {
       if (id === sessionId || end.tabId === tabId) this.streamEnds.delete(id);
     }
     this.streamingSessionIds.set(sessionId, run);
+    this.activeTileStreamBySession.set(turnSessionId, run);
+    let isAntigravityGeneratingStream = false;
+    let hasOutstandingTiles = false;
+    let streamTurnRevision = this.turnState.get(turnSessionId)?.revision ?? 0;
     // Identity of the record this loop is the consumer OF, captured before the
     // first event. The finally block compares against it so teardown can only
     // ever hit the record streamed here.
@@ -341,15 +354,80 @@ export class ChatStreamBroadcaster {
     const pushTurnState = (
       state: ReturnType<SessionTurnStateRegistry['forceIdle']>,
     ): void => {
+      streamTurnRevision = Math.max(streamTurnRevision, state.revision);
       void publish(toTurnStateEvent(turnSessionId, state), turnSessionId);
+    };
+    const isStreamCurrentOwner = (): boolean => {
+      if (this.streamingSessionIds.get(sessionId) !== run) return false;
+      if (this.activeTileStreamBySession.get(turnSessionId) !== run)
+        return false;
+      if (recordReplaced) return false;
+      if (recordToken !== null) {
+        const currentToken = this.sdkAdapter.getSessionToken(sessionId);
+        if (currentToken !== null && currentToken !== recordToken) return false;
+      }
+      const currentState = this.turnState.get(turnSessionId);
+      if (
+        currentState?.phase === 'generating' &&
+        currentState.revision > streamTurnRevision
+      ) {
+        return false;
+      }
+      return true;
+    };
+    // Only an Antigravity stream can overlap the next turn of its session.
+    // Every other stream ends its own turn, as before.
+    const mayForceIdle = (): boolean =>
+      !isAntigravityGeneratingStream || isStreamCurrentOwner();
+    const clearOutstandingAntigravityTiles = (): boolean => {
+      if (!hasOutstandingTiles || !isStreamCurrentOwner()) return false;
+      hasOutstandingTiles = false;
+      void publish(
+        {
+          id: randomUUID(),
+          eventType: 'background_tasks_snapshot',
+          timestamp: Date.now(),
+          sessionId: turnSessionId,
+          source: 'stream',
+          messageId: `bg-tasks-${turnSessionId}`,
+          tasks: [],
+        },
+        turnSessionId,
+      );
+      return true;
     };
     try {
       for await (const event of stream) {
         eventCount++;
         if (event.sessionId && event.sessionId !== turnSessionId) {
+          if (this.activeTileStreamBySession.get(turnSessionId) === run) {
+            this.activeTileStreamBySession.delete(turnSessionId);
+          }
           turnSessionId = event.sessionId;
           run.sessionId = turnSessionId;
-          if (this.streamRunsByTab.get(tabId) === run) this.streamEnds.delete(turnSessionId);
+          this.activeTileStreamBySession.set(turnSessionId, run);
+          if (streamTurnRevision === 0) {
+            streamTurnRevision =
+              this.turnState.get(turnSessionId)?.revision ?? 0;
+          }
+          if (this.streamRunsByTab.get(tabId) === run)
+            this.streamEnds.delete(turnSessionId);
+        }
+        if (event.eventType === 'turn_state') {
+          streamTurnRevision = Math.max(streamTurnRevision, event.revision);
+          if (event.generatingTasks !== undefined) {
+            isAntigravityGeneratingStream = true;
+            hasOutstandingTiles = event.generatingTasks.length > 0;
+          } else if (isTerminalTurnPhase(event.phase)) {
+            hasOutstandingTiles = false;
+          }
+        } else if (
+          event.eventType === 'background_tasks_snapshot' &&
+          (isAntigravityGeneratingStream ||
+            this.turnState.get(turnSessionId)?.generatingTasks !== undefined)
+        ) {
+          isAntigravityGeneratingStream = true;
+          hasOutstandingTiles = event.tasks.length > 0;
         }
         if (eventCount % DEBUG_LOG_EVERY_N_EVENTS === 0) {
           this.logger.debug(
@@ -467,21 +545,22 @@ export class ChatStreamBroadcaster {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
       const lowerMessage = errorMessage.toLowerCase();
-      const providerFailure = error instanceof ProviderTurnEndError ? error : null;
-      const isUserAbort = !providerFailure && (
-        lowerMessage.includes('abort') ||
-        lowerMessage.includes('cancelled') ||
-        lowerMessage.includes('canceled')
-      );
-      endCause = providerFailure?.endCause ?? (
-        lowerMessage.includes('compaction did not finish')
+      const providerFailure =
+        error instanceof ProviderTurnEndError ? error : null;
+      const isUserAbort =
+        !providerFailure &&
+        (lowerMessage.includes('abort') ||
+          lowerMessage.includes('cancelled') ||
+          lowerMessage.includes('canceled'));
+      endCause =
+        providerFailure?.endCause ??
+        (lowerMessage.includes('compaction did not finish')
           ? 'compaction-abort'
           : lowerMessage.includes('no stream activity')
             ? 'no-activity-timeout'
             : isUserAbort
               ? 'internal-abort'
-              : 'provider-error'
-      );
+              : 'provider-error');
 
       if (isUserAbort) {
         this.logger.info(
@@ -500,7 +579,11 @@ export class ChatStreamBroadcaster {
       }
       // The turn is over whatever happened; tell the UI IN the chunk stream so
       // the idle state lands after the chunks and before CHAT_ERROR.
-      if (this.turnState.get(turnSessionId)?.phase !== 'failed')
+      clearOutstandingAntigravityTiles();
+      if (
+        this.turnState.get(turnSessionId)?.phase !== 'failed' &&
+        mayForceIdle()
+      )
         pushTurnState(
           this.turnState.forceIdle(
             turnSessionId,
@@ -520,7 +603,10 @@ export class ChatStreamBroadcaster {
         // Token-owned streams use the single atomic teardown in finally.
         // Preserve cleanup for adapters that do not expose a token. The SDK
         // adapter has no record to end when neither token lookup finds one.
-        if (recordToken === null && this.sdkAdapter.getSessionToken(sessionId) === null) {
+        if (
+          recordToken === null &&
+          this.sdkAdapter.getSessionToken(sessionId) === null
+        ) {
           try {
             await this.sdkAdapter.endSession(sessionId, endCause);
           } catch (cleanupErr) {
@@ -537,11 +623,12 @@ export class ChatStreamBroadcaster {
         await publishTerminal(MESSAGE_TYPES.CHAT_ERROR, {
           tabId,
           sessionId,
-          error: providerFailure || !isZeroEventFailure
-            ? errorMessage
-            : isFailedStart
-              ? `The session could not start: ${errorMessage}`
-              : 'Session could not be resumed. The conversation data may be corrupted. Please start a new session.',
+          error:
+            providerFailure || !isZeroEventFailure
+              ? errorMessage
+              : isFailedStart
+                ? `The session could not start: ${errorMessage}`
+                : 'Session could not be resumed. The conversation data may be corrupted. Please start a new session.',
           ...(surfaceMode ? { surfaceMode: true } : {}),
         });
       }
@@ -549,15 +636,35 @@ export class ChatStreamBroadcaster {
       const endedAt = Date.now();
       // A loop that exits mid-turn (clean end with no `result`) leaves the UI
       // believing the agent still generates. Settle it before teardown.
-      if (this.turnState.get(turnSessionId)?.phase === 'generating') {
+      const clearedTiles = clearOutstandingAntigravityTiles();
+      const forcedIdle =
+        this.turnState.get(turnSessionId)?.phase === 'generating' &&
+        mayForceIdle();
+      if (forcedIdle) {
         pushTurnState(this.turnState.forceIdle(turnSessionId));
+      }
+      if (clearedTiles || forcedIdle) {
         await flush();
       }
+      const supersededByNewStream =
+        isAntigravityGeneratingStream &&
+        ((this.streamingSessionIds.has(sessionId) &&
+          this.streamingSessionIds.get(sessionId) !== run) ||
+          (this.activeTileStreamBySession.has(turnSessionId) &&
+            this.activeTileStreamBySession.get(turnSessionId) !== run));
+      if (supersededByNewStream) recordReplaced = true;
       // Release the timer and let any size-triggered flush that is still in
       // flight land before teardown ends the session underneath it.
       batch?.dispose();
       await settle();
-      if (this.streamingSessionIds.get(sessionId) === run) this.streamingSessionIds.delete(sessionId);
+      if (this.streamingSessionIds.get(sessionId) === run)
+        this.streamingSessionIds.delete(sessionId);
+      if (this.activeTileStreamBySession.get(turnSessionId) === run) {
+        this.activeTileStreamBySession.delete(turnSessionId);
+      }
+      if (this.activeTileStreamBySession.get(sessionId) === run) {
+        this.activeTileStreamBySession.delete(sessionId);
+      }
       this.ptahCli.deleteSession(sessionId as string);
       this.ptahCli.deleteSession(tabId);
       // This loop is the session's ONLY consumer, so its exit — for any
@@ -630,7 +737,10 @@ export class ChatStreamBroadcaster {
       // under the same id is already streaming its own (slash follow-up race).
       if (this.streamRunsByTab.get(tabId) === run) {
         this.streamRunsByTab.delete(tabId);
-        if (!recordReplaced && this.sdkAdapter.getSessionToken(sessionId) === null) {
+        if (
+          !recordReplaced &&
+          this.sdkAdapter.getSessionToken(sessionId) === null
+        ) {
           this.streamEnds.delete(turnSessionId);
           this.streamEnds.set(turnSessionId, {
             tabId,

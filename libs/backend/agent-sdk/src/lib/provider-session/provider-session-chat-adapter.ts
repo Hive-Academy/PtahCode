@@ -12,6 +12,7 @@ import {
   type AgentSessionStartConfig,
   type FlatStreamEventUnion,
   type IAgentAdapter,
+  type LiveStatsCallback,
   type QueuedFollowUpSnapshot,
   type QueuedFollowUpStateChange,
   type ResultStatsCallback,
@@ -42,6 +43,7 @@ import {
   providerSessionBinding,
 } from './provider-session-chat-session';
 import {
+  CompactCoalesced,
   brokenSessionNotice,
   createProviderSessionUsageLedger,
   publishProviderSessionTurn,
@@ -62,6 +64,7 @@ import type { IPricingProvider } from '../pricing.port';
 
 /** Host ports plus what agent-sdk composition adds (logger, approval router). */
 export interface ProviderSessionChatAdapterDependencies extends ProviderSessionChatPorts {
+  readonly manualCompactAdmission?: ProviderSessionTurnDependencies['manualCompactAdmission'];
   readonly logger: Logger;
   readonly approvals: Pick<SessionApprovalRouter, 'register' | 'cancelPrompt'>;
   /** Canonicalises a turn's file references; `fs.promises.realpath` when absent. */
@@ -89,6 +92,9 @@ const peerOriginSchema = z
  * next send re-acquires and attaches to the same native session.
  */
 export class ProviderSessionChatAdapter implements NativeChatAdapter {
+  static isCompactCoalesced(error: unknown): boolean {
+    return error instanceof CompactCoalesced;
+  }
   private readonly sessions = new Map<SessionId, Session>();
   private readonly opening = new Map<string, ProviderSessionOpening>();
   private readonly followUps: ProviderSessionFollowUpQueue;
@@ -101,12 +107,17 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     IAgentAdapter['setSessionIdResolvedCallback']
   >[0];
   private stats?: ResultStatsCallback;
+  private liveStats?: LiveStatsCallback;
 
   constructor(
     private readonly ports: ProviderSessionChatAdapterDependencies,
     turnState: Pick<
       SessionTurnStateRegistry,
-      'markGenerating' | 'settleTurn' | 'recordFailure' | 'forceIdle'
+      | 'markGenerating'
+      | 'updateGeneratingActivity'
+      | 'settleTurn'
+      | 'recordFailure'
+      | 'forceIdle'
     >,
     private readonly sessionIdResolvedRegistry?: Pick<
       SessionIdResolvedCallbackRegistry,
@@ -122,7 +133,10 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       acquire: (session) => this.live(session),
       turnDependencies: () => this.turnDeps,
       onIdle: (session) => this.drain(session),
-      onStop: (session) => this.followUps.noteStop(session),
+      onStop: (session) => {
+        session.preAdmissionAbort?.abort();
+        this.followUps.noteStop(session);
+      },
       onPermissionRefused: (session, error) =>
         this.followUps.refuseHeld(session, error),
       current: (session) => this.current(session),
@@ -150,6 +164,8 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         this.controls.turnKeepsOldPermission(session),
     });
     this.turnDeps = {
+      manualCompactAdmission: this.ports.manualCompactAdmission,
+      current: (session) => this.current(session),
       turnState,
       logger: this.ports.logger,
       realpath,
@@ -158,6 +174,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       waitForLowerPermission: (session) =>
         this.controls.waitForLowerPermission(session),
       stats: (payload) => this.stats?.(payload),
+      liveStats: (payload) => this.liveStats?.(payload),
       usage: this.usage,
       pricingReady,
       failure: (error, operation) => this.failure(error, operation),
@@ -398,7 +415,9 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         'Wait for the current turn before sending a command.',
       );
     }
-    return checkBeforeDispatch || session.prepared.seed.profile === 'pi'
+    return checkBeforeDispatch ||
+      session.prepared.seed.profile === 'pi' ||
+      slash.userTypedSlash
       ? startUntilAdmitted((admission) =>
           this.turn(session, first, {
             ...options,
@@ -525,7 +544,9 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       });
       if (isEmptyTurn(input)) return emptyStream();
       const first = { ...input, ...typedSlash(config, session) };
-      return checkBeforeDispatch || prepared.seed.profile === 'pi'
+      return checkBeforeDispatch ||
+        prepared.seed.profile === 'pi' ||
+        first.userTypedSlash
         ? await startUntilAdmitted((admission) =>
             this.turn(session, first, {
               admission,
@@ -547,7 +568,8 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         await this.releaseQuietly(opening.session.id, 'tab-closed');
       }
       releaseLimit?.();
-      if (error instanceof RpcUserError) throw error;
+      if (error instanceof CompactCoalesced || error instanceof RpcUserError)
+        throw error;
       throw this.failure(error, 'open', prepared);
     } finally {
       this.opening.delete(key);
@@ -940,11 +962,10 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     this.stats = cb;
   }
   setCompactionStartCallback(): void {
-    // Provider sessions report no compaction; the routing adapter keeps the
-    // callback on the Claude adapter only.
+    // Provider sessions carry compaction boundaries in the flat stream.
   }
-  setLiveStatsCallback(): void {
-    this.unsupported('liveStats');
+  setLiveStatsCallback(cb: LiveStatsCallback): void {
+    this.liveStats = cb;
   }
   setWorktreeCreatedCallback(): void {
     this.unsupported('worktreeCreated');
@@ -1093,7 +1114,8 @@ function typedSlash(
   config: AgentSessionStartConfig | AgentSessionResumeConfig,
   session: Session,
 ) {
-  return session.prepared.seed.profile === 'pi' &&
+  return (session.prepared.seed.profile === 'pi' ||
+    session.prepared.seed.profile === 'antigravity') &&
     'userTypedSlash' in config &&
     config.userTypedSlash === true
     ? { userTypedSlash: true as const }

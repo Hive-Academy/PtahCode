@@ -191,6 +191,61 @@ describe('AssistantMessageTransformer', () => {
     );
   });
 
+  it('omits null SDK cache counts and keeps explicit zeros without changing cost', () => {
+    const model = 'claude-sonnet-4-6';
+    const pricing = {
+      inputCostPerToken: 3e-6,
+      outputCostPerToken: 15e-6,
+      cacheReadCostPerToken: 0.3e-6,
+      cacheCreationCostPerToken: 3.75e-6,
+    };
+    jest.spyOn(helpers.modelResolver, 'resolveForCost').mockReturnValue({
+      modelId: model,
+      pricing,
+      subscriptionCovered: false,
+    });
+    const expectedCost = calculateMessageCost(
+      model,
+      { input: 100, output: 50, cacheHit: 0, cacheCreation: 0 },
+      pricing,
+    );
+
+    for (const [read, creation, expected] of [
+      [null, 0, { cacheCreation: 0 }],
+      [0, null, { cacheRead: 0 }],
+    ] as const) {
+      const msg = {
+        uuid: `u-cache-${read}`,
+        message: {
+          id: `m-cache-${read}`,
+          model,
+          content: [{ type: 'text', text: 'response' }],
+          usage: {
+            input_tokens: 100,
+            output_tokens: 50,
+            cache_read_input_tokens: read,
+            cache_creation_input_tokens: creation,
+          },
+          stop_reason: 'end_turn',
+        },
+      } as never;
+
+      const events = transformer.transform(
+        msg,
+        state,
+        helpers,
+        'sess-cache' as never,
+      );
+      const complete = events.find((e) => e.eventType === 'message_complete');
+      expect(complete?.tokenUsage).toStrictEqual({
+        input: 100,
+        output: 50,
+        ...expected,
+      });
+      expect(complete?.cost).toBe(expectedCost);
+    }
+  });
+
   describe('subagent contextTokens (F11)', () => {
     function completeFor(
       usage: Record<string, number>,

@@ -95,6 +95,8 @@ export interface FlatStreamEvent {
  * Message start event - creates message node
  */
 export interface MessageStartEvent extends FlatStreamEvent {
+  readonly steeredText?: string;
+  readonly attachmentNames?: readonly string[];
   /** Opaque client id of the prompt bubble acknowledged by this echo. */
   readonly clientMessageId?: string;
   /** The provider consumed a follow-up at this position in the live stream. */
@@ -231,6 +233,9 @@ export interface MessageCompleteEvent extends FlatStreamEvent {
   readonly tokenUsage?: {
     input: number;
     output: number;
+    /** Omit unknown cache counts. A reported zero is meaningful. */
+    cacheRead?: number;
+    cacheCreation?: number;
     /**
      * Subagent messages only (`parentToolUseId` set): the subagent's context
      * size for this request = input + cache read + cache write. Absent on

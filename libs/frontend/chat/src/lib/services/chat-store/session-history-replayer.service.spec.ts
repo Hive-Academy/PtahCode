@@ -61,7 +61,11 @@ describe('SessionHistoryReplayer', () => {
   let setMessages: jest.Mock;
   let setStreamingState: jest.Mock;
   let replayer: SessionHistoryReplayer;
-  let monitor: { subagents: jest.Mock; onAgentStart: jest.Mock; onTaskToolResult: jest.Mock };
+  let monitor: {
+    subagents: jest.Mock;
+    onAgentStart: jest.Mock;
+    onTaskToolResult: jest.Mock;
+  };
   let execution: { restoreHistoryChild: jest.Mock };
   let consoleWarn: jest.SpyInstance;
   /** 1-based post that throws, or `null` for none. */
@@ -152,6 +156,85 @@ describe('SessionHistoryReplayer', () => {
     TestBed.resetTestingModule();
   });
 
+  it('recognizes a retained steer without the opener and materializes its user bubble while roots stay live', async () => {
+    const base = {
+      sessionId: SESSION,
+      timestamp: 10,
+      source: 'history' as const,
+    };
+    const events: FlatStreamEventUnion[] = [
+      {
+        ...base,
+        id: 'boundary',
+        messageId: 'steer-1',
+        eventType: 'message_start',
+        role: 'user',
+        steeredText: '',
+        clientMessageId: 'steer-1',
+        imageCount: 1,
+        attachmentNames: ['diagram.png'],
+      },
+      {
+        ...base,
+        id: 'boundary:text',
+        messageId: 'steer-1',
+        eventType: 'text_delta',
+        blockIndex: 0,
+        delta: '',
+      },
+      {
+        ...base,
+        id: 'boundary:complete',
+        messageId: 'steer-1',
+        eventType: 'message_complete',
+      },
+      {
+        ...base,
+        id: 'root1',
+        messageId: 'turn:steer-root:1',
+        eventType: 'message_start',
+        role: 'assistant',
+      },
+      {
+        ...base,
+        id: 'root2',
+        messageId: 'turn:steer-root:2',
+        eventType: 'message_start',
+        role: 'assistant',
+      },
+    ];
+    const claim = replayer.claim(TAB, SESSION);
+    await replayer.replay(events, claim, SESSION, []);
+    expect(tabs[0].messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'steer-1',
+          imageCount: 1,
+          files: ['diagram.png'],
+        }),
+      ]),
+    );
+    expect(streamingHandler.finalizeSessionHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('B4a does not materialize an incomplete retained steer group', async () => {
+    const events: FlatStreamEventUnion[] = [
+      {
+        sessionId: SESSION,
+        timestamp: 10,
+        source: 'history',
+        id: 'boundary',
+        messageId: 'steer-incomplete',
+        eventType: 'message_start',
+        role: 'user',
+        steeredText: 'next',
+        clientMessageId: 'steer-incomplete',
+      },
+    ];
+    await replayer.replay(events, replayer.claim(TAB, SESSION), SESSION, []);
+    expect(setMessages).not.toHaveBeenCalled();
+  });
+
   function historyEvents(count: number, prefix = 'e'): FlatStreamEventUnion[] {
     return Array.from(
       { length: count },
@@ -182,43 +265,81 @@ describe('SessionHistoryReplayer', () => {
     return [
       {
         id: nativeMarker
-          ? JSON.stringify(['thread', 'turn', 'item', 'agent_start', 'item/started', 0])
+          ? JSON.stringify([
+              'thread',
+              'turn',
+              'item',
+              'agent_start',
+              'item/started',
+              0,
+            ])
           : 'claude-agent',
         source: nativeMarker ? 'history' : 'stream',
-        eventType: 'agent_start', messageId: 'parent',
-        timestamp: 1, sessionId: SESSION, toolCallId: 'spawn-1',
-        agentId: 'child-1', agentType: 'codex',
+        eventType: 'agent_start',
+        messageId: 'parent',
+        timestamp: 1,
+        sessionId: SESSION,
+        toolCallId: 'spawn-1',
+        agentId: 'child-1',
+        agentType: 'codex',
       },
       {
-        id: 'message', eventType: 'message_start', messageId: 'child-message',
-        timestamp: 2, sessionId: SESSION, parentToolUseId: 'spawn-1',
+        id: 'message',
+        eventType: 'message_start',
+        messageId: 'child-message',
+        timestamp: 2,
+        sessionId: SESSION,
+        parentToolUseId: 'spawn-1',
         role: 'assistant',
       },
       {
-        id: 'answer', eventType: 'text_delta', messageId: 'child-message',
-        timestamp: 3, sessionId: SESSION, parentToolUseId: 'spawn-1',
-        blockIndex: 0, delta: 'Synthetic answer',
+        id: 'answer',
+        eventType: 'text_delta',
+        messageId: 'child-message',
+        timestamp: 3,
+        sessionId: SESSION,
+        parentToolUseId: 'spawn-1',
+        blockIndex: 0,
+        delta: 'Synthetic answer',
       },
       {
-        id: 'done', eventType: 'message_complete', messageId: 'child-message',
-        timestamp: 4, sessionId: SESSION, parentToolUseId: 'spawn-1',
+        id: 'done',
+        eventType: 'message_complete',
+        messageId: 'child-message',
+        timestamp: 4,
+        sessionId: SESSION,
+        parentToolUseId: 'spawn-1',
       },
       {
-        id: 'tool-result', eventType: 'tool_result', messageId: 'parent',
-        timestamp: 5, sessionId: SESSION, toolCallId: 'spawn-1',
-        output: 'Synthetic answer', isError: false,
+        id: 'tool-result',
+        eventType: 'tool_result',
+        messageId: 'parent',
+        timestamp: 5,
+        sessionId: SESSION,
+        toolCallId: 'spawn-1',
+        output: 'Synthetic answer',
+        isError: false,
       },
     ] satisfies FlatStreamEventUnion[];
   }
 
   it('restores a completed native child card transcript and agents entry on resume', async () => {
     const events = completedChildEvents();
-    await replayer.replay(events, replayer.claim(TAB, SESSION), SESSION, [], 'openai-codex');
+    await replayer.replay(
+      events,
+      replayer.claim(TAB, SESSION),
+      SESSION,
+      [],
+      'openai-codex',
+    );
 
     expect(monitor.onAgentStart).toHaveBeenCalledWith(events[0]);
     expect(monitor.onTaskToolResult).toHaveBeenCalledWith('spawn-1', false, 5);
     expect(execution.restoreHistoryChild).toHaveBeenCalledWith(
-      'spawn-1', SESSION, 'child-1', events.slice(1, 4),
+      'spawn-1',
+      SESSION,
+      'child-1',
+      events.slice(1, 4),
     );
   });
 
@@ -227,22 +348,40 @@ describe('SessionHistoryReplayer', () => {
     await replayer.replay(events, replayer.claim(TAB, SESSION), SESSION, []);
     expect(monitor.onAgentStart).toHaveBeenCalledWith(events[0]);
     expect(execution.restoreHistoryChild).toHaveBeenCalledWith(
-      'spawn-1', SESSION, 'child-1', events.slice(1, 4),
+      'spawn-1',
+      SESSION,
+      'child-1',
+      events.slice(1, 4),
     );
   });
 
   it('uses the supplied provider for Codex history without a native marker', async () => {
     const events = completedChildEvents(false);
-    await replayer.replay(events, replayer.claim(TAB, SESSION), SESSION, [], 'openai-codex');
+    await replayer.replay(
+      events,
+      replayer.claim(TAB, SESSION),
+      SESSION,
+      [],
+      'openai-codex',
+    );
     expect(monitor.onAgentStart).toHaveBeenCalledWith(events[0]);
     expect(execution.restoreHistoryChild).toHaveBeenCalledWith(
-      'spawn-1', SESSION, 'child-1', events.slice(1, 4),
+      'spawn-1',
+      SESSION,
+      'child-1',
+      events.slice(1, 4),
     );
   });
 
   it('leaves Claude monitor and execution state unchanged', async () => {
     tabs[0].providerId = 'anthropic';
-    await replayer.replay(completedChildEvents(false), replayer.claim(TAB, SESSION), SESSION, [], 'anthropic');
+    await replayer.replay(
+      completedChildEvents(false),
+      replayer.claim(TAB, SESSION),
+      SESSION,
+      [],
+      'anthropic',
+    );
     expect(monitor.onAgentStart).not.toHaveBeenCalled();
     expect(monitor.onTaskToolResult).not.toHaveBeenCalled();
     expect(execution.restoreHistoryChild).not.toHaveBeenCalled();
@@ -250,8 +389,15 @@ describe('SessionHistoryReplayer', () => {
 
   it('preserves an existing monitor record and a running native child', async () => {
     tabs[0].providerId = 'openai-codex';
-    monitor.subagents.mockReturnValue(new Map([['spawn-1', { status: 'running' }]]));
-    await replayer.replay(completedChildEvents(), replayer.claim(TAB, SESSION), SESSION, []);
+    monitor.subagents.mockReturnValue(
+      new Map([['spawn-1', { status: 'running' }]]),
+    );
+    await replayer.replay(
+      completedChildEvents(),
+      replayer.claim(TAB, SESSION),
+      SESSION,
+      [],
+    );
     expect(monitor.onAgentStart).not.toHaveBeenCalled();
     expect(monitor.onTaskToolResult).not.toHaveBeenCalled();
     expect(execution.restoreHistoryChild).not.toHaveBeenCalled();
@@ -898,6 +1044,106 @@ describe('SessionHistoryReplayer', () => {
       jest.fn((excluded?: ReadonlySet<string>) => {
         if (!excluded?.has(TAB)) received.push(event.id);
       });
+
+    it('leaves the provider reply open and filters exact history ids only in the loaded tab', async () => {
+      const prompt = e(`provider-session-user:${SESSION}:t`, 'message_start', {
+        role: 'user',
+        source: 'history',
+        messageId: 'client',
+      });
+      const start = e('t:1:1:start', 'message_start', { role: 'assistant' });
+      const first = e('t:1:1:text', 'text_delta', {
+        delta: 'same',
+        blockIndex: 0,
+      });
+      const later = e('t:1:2:text', 'text_delta', {
+        delta: 'same',
+        blockIndex: 0,
+      });
+      const received: string[] = [];
+      const claim = replayer.claim(TAB, SESSION);
+      const overlap = route(first, received);
+      replayer.deferLiveEvent(first, 'owner', SESSION, overlap);
+      replayer.deferLiveEvent(later, 'owner', SESSION, route(later, received));
+      await replayer.replay(
+        [prompt, start, first],
+        claim,
+        SESSION,
+        undefined,
+        'antigravity-cli',
+      );
+      replayer.release(claim);
+      expect(log).toEqual([
+        `history:${prompt.id}`,
+        'finalize',
+        `history:${start.id}`,
+        `history:${first.id}`,
+      ]);
+      expect(overlap).toHaveBeenCalledWith(new Set([TAB]));
+      expect(received).toEqual([later.id]);
+      const delayed = route(start, received);
+      expect(replayer.deferLiveEvent(start, 'owner', SESSION, delayed)).toBe(
+        true,
+      );
+      expect(delayed).toHaveBeenCalledWith(new Set([TAB]));
+    });
+
+    it('keeps new tool presentations that reuse the original provider tool id', async () => {
+      const prompt = e(`provider-session-user:${SESSION}:t`, 'message_start', {
+        role: 'user',
+        source: 'history',
+      });
+      const start = e('t:1:1:start', 'message_start', { role: 'assistant' });
+      const tool = e('t:1:1:tool-start', 'tool_start', {
+        toolCallId: 't',
+        toolName: 'Edit',
+        toolInput: { file: 'file' },
+      });
+      const update = e(tool.id, 'tool_start', {
+        toolCallId: 't',
+        toolName: 'Edit',
+        toolInput: { file: 'file', text: 'update' },
+      });
+      const apply = jest.fn();
+      const claim = replayer.claim(TAB, SESSION, {
+        events: [tool, update],
+        apply,
+      });
+      await replayer.replay(
+        [prompt, start, tool],
+        claim,
+        SESSION,
+        undefined,
+        'antigravity-cli',
+      );
+      replayer.release(claim);
+      expect(apply).toHaveBeenCalledWith([update]);
+    });
+
+    it('finalizes a provider reply already completed in the snapshot and skips its overlapping seed', async () => {
+      const prompt = e(`provider-session-user:${SESSION}:t`, 'message_start', {
+        role: 'user',
+        source: 'history',
+        messageId: 'client',
+      });
+      const start = e('t:1:1:start', 'message_start', { role: 'assistant' });
+      const end = e('t:1:2:complete', 'message_complete');
+      const apply = jest.fn();
+      const claim = replayer.claim(TAB, SESSION, {
+        events: [start, end],
+        apply,
+      });
+      await replayer.replay(
+        [prompt, start, end],
+        claim,
+        SESSION,
+        undefined,
+        'antigravity-cli',
+      );
+      replayer.release(claim);
+      expect(log.at(-1)).toBe('finalize');
+      expect(apply).toHaveBeenCalledWith([]);
+    });
 
     it('runs a claim seed after finalization and before buffered events exactly once', async () => {
       const seedEvent = e('seed', 'text_delta', {

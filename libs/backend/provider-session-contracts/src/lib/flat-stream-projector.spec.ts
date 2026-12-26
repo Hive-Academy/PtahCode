@@ -1,4 +1,7 @@
-import type { FlatStreamEventUnion } from '@ptah-extension/shared';
+import type {
+  FlatStreamEventUnion,
+  MessageTokenUsage,
+} from '@ptah-extension/shared';
 import { createFlatStreamProjector } from './flat-stream-projector';
 import type {
   ProviderSessionEvent,
@@ -391,6 +394,81 @@ describe('createFlatStreamProjector', () => {
     ).toEqual([]);
   });
 
+  it.each([
+    [{}, {}],
+    [{ cacheReadTokens: 0 }, { cacheRead: 0 }],
+    [{ cacheWriteTokens: 0 }, { cacheCreation: 0 }],
+  ] as const)(
+    'keeps reported zeros and omits unreported cache counts for %j',
+    (cache, expected) => {
+      const projector = createFlatStreamProjector();
+      projector.project(
+        event({ type: 'textDelta', itemId: 'm1', delta: 'Hi' }),
+      );
+      const [complete] = projector.project(
+        event({
+          type: 'terminal',
+          status: 'completed',
+          disposition: 'reusable',
+          usage: { inputTokens: 12, outputTokens: 3, ...cache },
+        }),
+      );
+      if (complete.eventType !== 'message_complete')
+        throw new Error('Expected a completion');
+      const nodeUsage: MessageTokenUsage | undefined = complete.tokenUsage;
+      expect(nodeUsage).toStrictEqual({ input: 12, output: 3, ...expected });
+    },
+  );
+
+  it.each(['usage', 'terminal'] as const)(
+    'projects cumulative progress and both cache classes on %s',
+    (type) => {
+      const projector = createFlatStreamProjector();
+      const project = (body: ProviderSessionEventBody) =>
+        projector.project(event(body));
+      project({ type: 'textDelta', itemId: 'm1', delta: 'Hi' });
+      const provider = 'Antigravity';
+      const turnId = 'sess-1:agent-1:1';
+      const usage = {
+        inputTokens: 24537,
+        outputTokens: 726,
+        cacheReadTokens: 35859,
+        cacheWriteTokens: 7,
+      };
+      expect(
+        project({
+          type: 'usageProgress',
+          provider,
+          turnId,
+          usage,
+          cumulative: true,
+        }),
+      ).toMatchObject([
+        {
+          eventType: 'message_delta',
+          tokenUsage: { input: 24537, output: 726 },
+        },
+      ]);
+      expect(
+        project(
+          type === 'usage'
+            ? { type, provider, turnId, usage }
+            : { type, status: 'interrupted', disposition: 'reusable', usage },
+        ),
+      ).toMatchObject([
+        {
+          eventType: 'message_complete',
+          tokenUsage: {
+            input: 24537,
+            output: 726,
+            cacheRead: 35859,
+            cacheCreation: 7,
+          },
+        },
+      ]);
+    },
+  );
+
   it('ignores mid-turn usage: the open message completes only on the turn usage', () => {
     const projector = createFlatStreamProjector();
     projector.project(event({ type: 'textDelta', itemId: 'm1', delta: 'Hi' }));
@@ -635,3 +713,153 @@ it.each(['failed', 'cancelled'] as const)(
     );
   },
 );
+
+it('ignores backgroundActivity and turnStalled without emitting stream events', () => {
+  const p = createFlatStreamProjector();
+  expect(
+    p.project(
+      event({
+        type: 'backgroundActivity',
+        active: true,
+        tasks: [
+          {
+            taskId: 'bg-1',
+            taskType: 'local_bash',
+            description: 'Sleep',
+            command: 'sleep 30',
+          },
+        ],
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    p.project(
+      event({
+        type: 'turnStalled',
+        active: true,
+        reason: 'inactive',
+        silentMs: 900_000,
+      }),
+    ),
+  ).toEqual([]);
+});
+
+it('B4a rotates only the root and keeps surviving tool identity outside numeric child namespaces', () => {
+  const projector = createFlatStreamProjector();
+  const root = projector.project(
+    event({
+      type: 'toolStarted',
+      toolId: 'shell',
+      toolName: 'Bash',
+      presentation: { toolName: 'Bash', input: {} },
+    }),
+  );
+  const child = projector.project(
+    event({
+      type: 'textDelta',
+      parentToolUseId: '1',
+      itemId: 'c',
+      delta: 'child',
+    }),
+  );
+  const boundary = projector.project(
+    event({
+      type: 'steerInjected',
+      clientMessageId: 'client-1',
+      text: '',
+      attachments: [{ kind: 'image' }, { kind: 'file', name: 'notes.md' }],
+    }),
+  );
+  expect(boundary).toEqual([
+    expect.objectContaining({
+      eventType: 'message_start',
+      messageId: 'client-1',
+      clientMessageId: 'client-1',
+      promptBoundary: 'steered',
+      steeredText: '',
+      imageCount: 1,
+      attachmentNames: ['notes.md'],
+      source: 'complete',
+    }),
+  ]);
+  const next = projector.project(
+    event({ type: 'textDelta', itemId: 'next', delta: 'after' }),
+  );
+  expect(next[0].messageId).not.toBe(child[0].messageId);
+  expect(next[0].messageId).not.toBe(root[0].messageId);
+  const update = projector.project(
+    event({
+      type: 'toolUpdated',
+      toolId: 'shell',
+      presentation: { toolName: 'Bash', input: { command: 'echo done' } },
+    }),
+  );
+  expect(update[0]).toMatchObject({
+    id: root[1].id,
+    messageId: root[1].messageId,
+  });
+});
+
+it('B4a closes the last assistant root when a steer ends without more output', () => {
+  const projector = createFlatStreamProjector();
+  const before = projector.project(
+    event({ type: 'textDelta', itemId: 'first', delta: 'before' }),
+  );
+  projector.project(
+    event({ type: 'steerInjected', clientMessageId: 's1', text: 'continue' }),
+  );
+  const done = projector.project(
+    event({
+      type: 'usage',
+      turnId: 'sess-1:agent-1:1',
+      provider: 'Antigravity',
+      usage: { inputTokens: 12000, outputTokens: 1 },
+    }),
+  );
+  expect(done).toEqual([
+    expect.objectContaining({
+      eventType: 'message_complete',
+      messageId: before[0].messageId,
+    }),
+  ]);
+  expect(
+    projector.project(
+      event({ type: 'terminal', status: 'completed', disposition: 'reusable' }),
+    ),
+  ).toEqual([]);
+});
+
+it('B4a keeps ignoring a late presentation of a tool that started without one', () => {
+  const projector = createFlatStreamProjector();
+  const started = projector.project(
+    event({ type: 'toolStarted', toolId: 'plain', toolName: 'Bash' }),
+  );
+  expect(
+    projector.project(
+      event({
+        type: 'toolUpdated',
+        toolId: 'plain',
+        presentation: { toolName: 'Bash', input: { command: 'ls' } },
+      }),
+    ),
+  ).toEqual([]);
+  // The owner is still known, so the result stays in its root after a steer.
+  projector.project(
+    event({ type: 'steerInjected', clientMessageId: 's1', text: 'next' }),
+  );
+  expect(
+    projector.project(
+      event({
+        type: 'toolCompleted',
+        toolId: 'plain',
+        status: 'completed',
+        output: 'done',
+      }),
+    ),
+  ).toEqual([
+    expect.objectContaining({
+      eventType: 'tool_result',
+      messageId: started[0].messageId,
+    }),
+  ]);
+});

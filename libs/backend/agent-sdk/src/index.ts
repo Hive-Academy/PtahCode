@@ -325,6 +325,7 @@ export {
 export {
   createProviderSessionUsagePersistence,
   providerSessionUsageContribution,
+  readProviderSessionStats,
 } from './lib/provider-session/provider-session-usage-capture';
 export { ProviderSessionUsageLedger } from './lib/provider-session/provider-session-usage-ledger';
 export type {

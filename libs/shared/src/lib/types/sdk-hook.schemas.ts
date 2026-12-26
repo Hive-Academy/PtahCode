@@ -142,6 +142,21 @@ export const SessionTurnPhaseSchema = z.enum([
   'failed',
 ]);
 
+/** Zod schema for {@link TurnStallNotice}. */
+export const TurnStallNoticeSchema = z.object({
+  reason: z.enum(['reply-unsettled', 'inactive']),
+  silentMs: z.number().int().nonnegative(),
+});
+
+/** Zod schema for {@link BackgroundTaskSnapshotEntry}. */
+export const BackgroundTaskSnapshotEntrySchema = z.object({
+  taskId: z.string().min(1),
+  taskType: z.string(),
+  description: z.string(),
+  command: z.string().optional(),
+  status: z.literal('running'),
+});
+
 /** Zod schema for {@link SessionTurnState}, used at the `session:status` RPC boundary. */
 export const SessionTurnStateSchema = z.object({
   phase: SessionTurnPhaseSchema,
@@ -151,4 +166,10 @@ export const SessionTurnStateSchema = z.object({
   terminalReason: SdkTerminalReasonSchema.nullable(),
   error: SdkAssistantMessageErrorSchema.optional(),
   timestamp: z.number().int().nonnegative(),
+  backgroundWorking: z.boolean().optional(),
+  stallNotice: TurnStallNoticeSchema.nullable().optional(),
+  generatingTasks: z
+    .array(BackgroundTaskSnapshotEntrySchema)
+    .readonly()
+    .optional(),
 });

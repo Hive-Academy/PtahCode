@@ -343,6 +343,8 @@ const safeReceivers: Record<string, string[]> = {
   'handlers/cron-rpc.handlers.ts › CronRpcHandlers.register.cron:update': [
     'this.jobs.update',
   ],
+  'handlers/autocomplete-rpc.handlers.ts › AutocompleteRpcHandlers.listAntigravityCommands':
+    ['templatesByFolded.set = new Map'],
   'handlers/enhanced-prompts-rpc.handlers.ts › EnhancedPromptsRpcHandlers.registerRegenerate.enhancedPrompts:regenerate':
     ['this.regenerationsInFlight.set = new Map'],
   'handlers/indexing-rpc.handlers.ts › IndexingRpcHandlers.register.indexing:start':
@@ -609,8 +611,11 @@ const reviewed: Record<string, Review> = {
       count: 1,
       nonRpcCaller: 'createNativeSessionControls.setPermission.apply',
     },
-  'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.constructor › set:dynamic':
-    { count: 1, nonRpcCaller: 'ChatFollowUpQueueService.constructor' },
+  'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.beginProviderReplay › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'ChatFollowUpQueueService.beginProviderReplay',
+    },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.trackSubmission › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatFollowUpQueueService.trackSubmission' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.advanceStopGeneration › set:dynamic':
@@ -753,7 +758,7 @@ const reviewed: Record<string, Review> = {
   'chat/session/user-lane-submission-recorder.ts › UserLaneSubmissionRecorder.bind › set:dynamic':
     { count: 1, nonRpcCaller: 'UserLaneSubmissionRecorder.bind' },
   'chat/streaming/chat-stream-broadcaster.service.ts › ChatStreamBroadcaster.streamEventsToWebview › set:dynamic':
-    { count: 3, nonRpcCaller: 'ChatStreamBroadcaster.streamEventsToWebview' },
+    { count: 5, nonRpcCaller: 'ChatStreamBroadcaster.streamEventsToWebview' },
   'chat/streaming/chat-stream-broadcaster.service.ts › ChatStreamBroadcaster.streamEventsToWebview › update:dynamic':
     { count: 1, nonRpcCaller: 'ChatStreamBroadcaster.streamEventsToWebview' },
   'chat/streaming/chat-stream-delivery-coordinator.service.ts › ChatStreamDeliveryCoordinator.getState › set:dynamic':
@@ -766,6 +771,12 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'StreamDeltaCoalescer.append' },
   'handlers/agent-rpc.handlers.ts › AgentRpcHandlers.migrateAgentOrchestrationSettings › setConfiguration:dynamic':
     { count: 1, nonRpcCaller: 'AgentRpcHandlers.register startup migration' },
+  'handlers/autocomplete-rpc.handlers.ts › AutocompleteRpcHandlers.listAntigravityCommands › set:dynamic':
+    {
+      count: 1,
+      reviewedSafe:
+        'templatesByFolded is a local Map of command templates keyed by folded name. It builds one menu answer and holds no permission key.',
+    },
   'handlers/auth/auth-status-cache.ts › AuthStatusCache.compute › set:dynamic':
     { count: 2, nonRpcCaller: 'AuthStatusCache.compute' },
   'handlers/child-tab-close-coordinator.ts › ChildTabCloseCoordinator.closeBatch › set:dynamic':

@@ -19,8 +19,31 @@
  * failure line) and completes it, so a turn that failed before any output (a
  * refused handshake, a rejected prompt) is not an empty row.
  */
-import type { EventSource, FlatStreamEventUnion } from '@ptah-extension/shared';
-import type { ProviderSessionEvent } from './provider-session-events';
+import type {
+  EventSource,
+  FlatStreamEventUnion,
+  MessageTokenUsage,
+} from '@ptah-extension/shared';
+import type {
+  ProviderSessionEvent,
+  ProviderUsage,
+} from './provider-session-events';
+
+/** The same optional counters go to stream messages and turn results. */
+export function providerMessageTokenUsage(
+  usage: ProviderUsage,
+): MessageTokenUsage {
+  return {
+    input: usage.inputTokens,
+    output: usage.outputTokens,
+    ...(typeof usage.cacheReadTokens === 'number' && {
+      cacheRead: usage.cacheReadTokens,
+    }),
+    ...(typeof usage.cacheWriteTokens === 'number' && {
+      cacheCreation: usage.cacheWriteTokens,
+    }),
+  };
+}
 
 export interface FlatStreamProjectorIds {
   /** Used when an event carries no session id; omitted when neither is known. */
@@ -36,7 +59,8 @@ export interface FlatStreamProjector {
 
 interface TurnState {
   readonly turnKey: string;
-  readonly messageId: string;
+  messageId: string;
+  priorRootId?: string;
   started: boolean;
   completed: boolean;
   textBlock: number;
@@ -47,6 +71,8 @@ interface TurnState {
     string,
     Extract<FlatStreamEventUnion, { eventType: 'tool_start' }>
   >;
+  /** The message each open tool started in; a steer can rotate the root before the result. */
+  readonly toolOwners: Map<string, string>;
 }
 
 export function createFlatStreamProjector(
@@ -75,6 +101,7 @@ export function createFlatStreamProjector(
         thinkingBlock: -1,
         thinkingItemId: undefined,
         toolStarts: new Map(),
+        toolOwners: new Map(),
       };
       if (parent) children.set(parent, state);
       else turn = state;
@@ -125,6 +152,36 @@ export function createFlatStreamProjector(
     };
 
     switch (event.type) {
+      case 'steerInjected': {
+        const state = turnFor(event);
+        if (state.started) state.priorRootId = state.messageId;
+        state.messageId = `${state.turnKey}:steer-root:${event.sequence}`;
+        state.started = false;
+        state.completed = false;
+        state.textBlock = -1;
+        state.textItemId = undefined;
+        state.thinkingBlock = -1;
+        state.thinkingItemId = undefined;
+        return [
+          {
+            ...base(event.clientMessageId, 'steer-start'),
+            source: 'complete',
+            eventType: 'message_start',
+            role: 'user',
+            messageId: event.clientMessageId,
+            clientMessageId: event.clientMessageId,
+            promptBoundary: 'steered',
+            steeredText: event.text,
+            imageCount:
+              event.attachments?.filter((item) => item.kind === 'image')
+                .length ?? 0,
+            attachmentNames:
+              event.attachments?.flatMap((item) =>
+                item.kind === 'file' && item.name ? [item.name] : [],
+              ) ?? [],
+          },
+        ];
+      }
       case 'userText': {
         const messageId = `${event.turnId ?? event.contextId}:user:${event.itemId}`;
         return [
@@ -212,6 +269,7 @@ export function createFlatStreamProjector(
         };
         if (event.presentation || event.isTaskTool)
           state.toolStarts.set(event.toolId, start);
+        state.toolOwners.set(event.toolId, state.messageId);
         out.push(start);
         if (event.isTaskTool)
           out.push({
@@ -239,9 +297,14 @@ export function createFlatStreamProjector(
         return [updated];
       }
       case 'toolCompleted': {
-        const { state, out } = assistant();
+        const state = turnFor(event);
+        const owner = state.toolOwners.get(event.toolId);
+        // A result for an earlier root must not open the root after the steer.
+        const out: FlatStreamEventUnion[] =
+          owner && owner !== state.messageId ? [] : assistant().out;
         const task = state.toolStarts.get(event.toolId)?.isTaskTool;
         state.toolStarts.delete(event.toolId);
+        state.toolOwners.delete(event.toolId);
         const child = children.get(event.toolId);
         if (child) {
           children.delete(event.toolId);
@@ -277,7 +340,7 @@ export function createFlatStreamProjector(
           );
         }
         out.push({
-          ...base(state.messageId, 'tool-result'),
+          ...base(owner ?? state.messageId, 'tool-result'),
           eventType: 'tool_result',
           toolCallId: event.toolId,
           output,
@@ -285,8 +348,24 @@ export function createFlatStreamProjector(
         });
         return out;
       }
+      case 'usageProgress': {
+        if (!event.cumulative) return [];
+        const state = turnFor(event);
+        if (state.completed) return [];
+        return [
+          {
+            ...base(state.messageId, 'progress'),
+            eventType: 'message_delta',
+            tokenUsage: providerMessageTokenUsage(event.usage),
+          },
+        ];
+      }
       case 'usage': {
         const state = turnFor(event);
+        if (!state.started && state.priorRootId) {
+          state.messageId = state.priorRootId;
+          state.started = true;
+        }
         if (!state.started || state.completed) return [];
         state.completed = true;
         const usage = event.usage;
@@ -296,10 +375,7 @@ export function createFlatStreamProjector(
             eventType: 'message_complete',
             ...(usage
               ? {
-                  tokenUsage: {
-                    input: usage.inputTokens,
-                    output: usage.outputTokens,
-                  },
+                  tokenUsage: providerMessageTokenUsage(usage),
                   ...(usage.model ? { model: usage.model } : {}),
                   ...(usage.costUsd === undefined
                     ? {}
@@ -323,7 +399,12 @@ export function createFlatStreamProjector(
       }
       case 'terminal': {
         const state = turnFor(event);
+        if (!state.started && state.priorRootId && event.status !== 'failed') {
+          state.messageId = state.priorRootId;
+          state.started = true;
+        }
         state.toolStarts.clear();
+        state.toolOwners.clear();
         if (state.completed) return [];
         if (!state.started && event.status !== 'failed') return [];
         // A failed turn with no output yet: the message it opens says why,
@@ -347,10 +428,7 @@ export function createFlatStreamProjector(
           eventType: 'message_complete',
           stopReason: event.status,
           ...(event.usage && {
-            tokenUsage: {
-              input: event.usage.inputTokens,
-              output: event.usage.outputTokens,
-            },
+            tokenUsage: providerMessageTokenUsage(event.usage),
           }),
         });
         return out;
@@ -364,8 +442,8 @@ export function createFlatStreamProjector(
       case 'configChanged':
       case 'info':
       case 'diagnostic':
-      case 'usageProgress':
-        // Mid-turn usage never completes the message; the turn's `usage` does.
+      case 'backgroundActivity':
+      case 'turnStalled':
         return [];
       default: {
         const unknownEvent: never = event;

@@ -1,6 +1,7 @@
 import type {
   ExecutionChatMessage,
   MessageTokenUsage,
+  TurnStallNotice,
 } from '@ptah-extension/shared';
 import { isValidTokenCount, messageTokenTotal } from '@ptah-extension/shared';
 import { formatAgentDuration } from '@ptah-extension/chat-ui';
@@ -68,6 +69,51 @@ export interface TurnContext {
    * have both finite; `null` when none do (decision D-A1-2).
    */
   readonly settledEndTs: number | null;
+  /**
+   * Live generating status for the one current Antigravity chat turn; absent
+   * on settled turns, non-current turns and all other providers.
+   */
+  readonly generatingStatus?: TurnGeneratingStatus;
+}
+
+/**
+ * Live generating status attached only to the current Antigravity chat turn.
+ */
+export interface TurnGeneratingStatus {
+  readonly startedAt: number | null;
+  readonly backgroundWorking: boolean;
+  readonly stallNotice: TurnStallNotice | null;
+}
+
+/** Options controlling live verb and primary start timestamp. */
+export interface TurnElapsedLabelOptions {
+  readonly verb?: 'Working' | 'Working in background';
+  readonly primaryStartTs?: number | null;
+}
+
+/** Exact advisory stall copy from plan §2.2.3 (no contractions). */
+export function formatTurnStallNotice(
+  notice: TurnStallNotice | null | undefined,
+): readonly string[] {
+  if (!notice) return [];
+  return [
+    notice.reason === 'inactive'
+      ? 'No updates for 15m · click Stop to end'
+      : 'Waiting for turn to finish · click Stop to end',
+  ];
+}
+
+/** Formats a live turn verb with optional elapsed duration from `startTs`. */
+export function formatLiveTurnLabel(
+  verb: 'Working' | 'Working in background',
+  startTs: number | null,
+  now: number,
+): string {
+  const elapsed =
+    startTs === null || !Number.isFinite(startTs)
+      ? null
+      : formatAgentDuration(now - startTs);
+  return elapsed ? `${verb} · ${elapsed}` : verb;
 }
 
 /** A turn's disclosure label (design-spec §3.2, §3.9). */
@@ -237,13 +283,24 @@ export function turnElapsedLabel(
   ctx: TurnContext,
   live: boolean,
   now: number,
+  options?: TurnElapsedLabelOptions,
 ): TurnElapsedLabel {
   const { startTs, settledEndTs } = ctx;
 
   if (live) {
-    const elapsed =
-      startTs === null ? null : formatAgentDuration(now - startTs);
-    return { text: elapsed ? `Working · ${elapsed}` : 'Working', live: true };
+    const primary = options?.primaryStartTs;
+    const effectiveStart =
+      typeof primary === 'number' && Number.isFinite(primary)
+        ? primary
+        : startTs;
+    return {
+      text: formatLiveTurnLabel(
+        options?.verb ?? 'Working',
+        effectiveStart,
+        now,
+      ),
+      live: true,
+    };
   }
 
   const worked =
@@ -289,7 +346,9 @@ export function summarizeTurnMetrics(ctx: TurnContext): TurnMetricsSummary {
     messageCount,
     tokens:
       tokenCount > 0 &&
-      isValidTokenCount(messageTokenTotal({ input, output, cacheRead, cacheCreation }))
+      isValidTokenCount(
+        messageTokenTotal({ input, output, cacheRead, cacheCreation }),
+      )
         ? { input, output, cacheRead, cacheCreation, knownCount: tokenCount }
         : null,
     cost: costCount > 0 ? { value: cost, knownCount: costCount } : null,

@@ -25,6 +25,13 @@
  *   {@link ACP_PROVIDER_SESSION_CLOSE_MS} for the process. It revokes no
  *   credential: the pool that minted the MCP bearer owns its revocation.
  */
+
+import {
+  expandSlashCommandTemplate,
+  isProviderSlashTraversal,
+  resolveAntigravitySlashCommand,
+  type PreparedProviderSlashTurn,
+} from '@ptah-extension/provider-session-contracts';
 import type { IProcessSpawner } from '@ptah-extension/platform-core';
 import type {
   ProviderSession,
@@ -44,7 +51,11 @@ import type {
   AcpTransportFactory,
 } from './acp-process-transport';
 import { toAcpPromptContent } from './acp-prompt-content';
-import { createAcpSession, type AcpPromptError } from './acp-session-runtime';
+import {
+  AcpSteerNotSentError,
+  createAcpSession,
+  type AcpPromptError,
+} from './acp-session-runtime';
 import type { AcpSessionOptions, AcpVendorProfile } from './acp-vendor-profile';
 
 /** Bound on `close()` waiting for the agent process after the stop began. */
@@ -55,6 +66,7 @@ export class AcpProviderSessionError extends Error {
   constructor(
     readonly code: ProviderSessionErrorCode,
     message: string,
+    readonly preSend?: true,
   ) {
     super(message);
     this.name = 'AcpProviderSessionError';
@@ -266,8 +278,7 @@ async function openAcpProviderSession(
     const advertised = acp.getAgentCapabilities();
     const modes = acp.getModes();
     return {
-      // An ACP agent queues a mid-turn prompt instead of injecting it.
-      steer: false,
+      steer: acp.canSteer(),
       interrupt: (profile.cancelBehavior ?? 'kill') === 'await-reply',
       setModel: acp.getModels().length > 0,
       setMode: modes.length > 0,
@@ -276,6 +287,98 @@ async function openAcpProviderSession(
       load: advertised?.loadSession === true,
       modes,
     };
+  };
+
+  const slashEnabled =
+    request.profile === 'antigravity' && request.consumer === 'chat';
+  const prepared = new WeakMap<
+    PreparedProviderSlashTurn,
+    (input: ProviderTurnInput) => void
+  >();
+  const unsupported = (message: string) =>
+    Object.assign(new Error(message), {
+      errorCode: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+    });
+  const prepareSlashTurn = async (
+    input: ProviderTurnInput,
+    abort: AbortSignal,
+  ) => {
+    if (!input.userTypedSlash) return undefined;
+    requireOpen('slash');
+    abort.throwIfAborted();
+    const text = input.text;
+    if (isProviderSlashTraversal(text))
+      throw unsupported('Invalid command path.');
+    const resolvedSnapshotVersion = acp.getCommandsVersion();
+    const source = {
+      text,
+      snapshot: acp.getAvailableCommandsSnapshot(),
+      seeds: profile.coldStartChatCommands ?? [],
+    };
+    let resolution = resolveAntigravitySlashCommand({
+      ...source,
+      templates: new Map(),
+    });
+    if (resolution.kind === 'local-clear')
+      throw unsupported('/clear is a local command.');
+    let dispatchText = text;
+    const lookup = request.antigravityTemplates;
+    const unchanged = () => {
+      requireOpen('slash');
+      abort.throwIfAborted();
+      if (acp.getCommandsVersion() !== resolvedSnapshotVersion)
+        throw unsupported('Available commands changed. Try the command again.');
+    };
+    if (resolution.kind === 'unknown' && lookup && resolution.name) {
+      const command = resolution.name;
+      const invalid = () => unsupported('Cannot safely load /' + command + '.');
+      try {
+        const scan = await lookup.scanForDispatch(abort);
+        unchanged();
+        const folded = command.toLowerCase();
+        if (
+          scan.errored.has(folded) ||
+          (scan.scanFailed && !scan.entries.has(folded))
+        )
+          throw invalid();
+        resolution = resolveAntigravitySlashCommand({
+          ...source,
+          templates: scan.entries,
+        });
+        if (resolution.kind === 'template') {
+          const body = await lookup.read(resolution.template, abort);
+          unchanged();
+          const expanded = expandSlashCommandTemplate(body, resolution.args);
+          if (!expanded) throw invalid();
+          dispatchText = expanded;
+        }
+      } catch {
+        unchanged();
+        throw invalid();
+      }
+    }
+    const kind = resolution.kind;
+    const check = () => {
+      unchanged();
+      // Only a command that agy must read first cannot follow the
+      // instructions. An unknown name is sent as ordinary text.
+      if (
+        kind !== 'template' &&
+        kind !== 'unknown' &&
+        acp.hasPendingInstructions()
+      )
+        throw unsupported('Send a regular message before running a command.');
+    };
+    check();
+    const send = await acp.prepareSlashMode(abort);
+    check();
+    const turn = Object.freeze({ kind, resolvedSnapshotVersion, dispatchText });
+    prepared.set(turn, (original) => {
+      if (original.text !== text) throw unsupported('Command changed.');
+      check();
+      send(toAcpPromptContent({ ...original, text: dispatchText }));
+    });
+    return turn;
   };
 
   const prompt = async (
@@ -297,7 +400,14 @@ async function openAcpProviderSession(
       );
     }
     // `done` never rejects; the turn's outcome is its terminal event.
-    void acp.prompt(toAcpPromptContent(input));
+    const turn =
+      slashEnabled && input.userTypedSlash ? input.preparedSlash : undefined;
+    if (slashEnabled && input.userTypedSlash) {
+      const submit = turn && prepared.get(turn);
+      if (!turn || !submit) throw unsupported('Command was not prepared.');
+      prepared.delete(turn);
+      submit(input);
+    } else void acp.prompt(toAcpPromptContent(input));
     const turnId = acp.getTurnId();
     if (!turnId) {
       throw new AcpProviderSessionError(
@@ -305,7 +415,7 @@ async function openAcpProviderSession(
         `${name} did not start the turn`,
       );
     }
-    return { turnId };
+    return { turnId, ...(turn && { slashCommandKind: turn.kind }) };
   };
 
   const close = (): Promise<void> => {
@@ -353,9 +463,52 @@ async function openAcpProviderSession(
     restoredContext: start.restoredContext,
     replay: acp.getReplay(),
     capabilities,
+    ...(slashEnabled && {
+      prepareSlashTurn,
+      getAvailableCommands: acp.getAvailableCommandsSnapshot,
+      onCommandsUpdated: acp.onCommandsUpdated,
+    }),
     listModels: async () => acp.getModels(),
     events: (eventsSignal) => hub.subscribe(eventsSignal),
     prompt,
+    steer: async (input, expectedTurnId, onAccepted) => {
+      let dispatching = false;
+      try {
+        requireOpen('steer');
+        if (
+          !input.clientMessageId ||
+          input.userTypedSlash ||
+          (input.images?.length && !capabilities().images)
+        )
+          throw new Error('This message cannot steer the running turn.');
+        const content = toAcpPromptContent(input);
+        dispatching = true;
+        acp.steer(content, expectedTurnId, {
+          type: 'steerInjected',
+          clientMessageId: input.clientMessageId,
+          text: input.text,
+          attachments: [
+            ...(input.images ?? []).map(() => ({ kind: 'image' as const })),
+            ...(input.files ?? []).map((file) => ({
+              kind: 'file' as const,
+              name: file.name.split(/[\\/]/).at(-1),
+            })),
+          ],
+        });
+      } catch (error: unknown) {
+        throw new AcpProviderSessionError(
+          'turn-failed',
+          error instanceof Error ? error.message : 'Steer refused.',
+          // The queue sends a pre-send refusal again. After the dispatch that
+          // would send the message twice.
+          !dispatching || error instanceof AcpSteerNotSentError
+            ? true
+            : undefined,
+        );
+      }
+      onAccepted?.();
+      return { turnId: expectedTurnId };
+    },
     interrupt: async (turnId) => {
       if (closing || acp.getTurnId() !== turnId) return false;
       return acp.interrupt();

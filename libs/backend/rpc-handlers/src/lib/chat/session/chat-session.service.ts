@@ -60,7 +60,11 @@ import {
   type ActiveProviderResolver,
   type WorkspaceProviderProfileResolver,
 } from '@ptah-extension/auth-providers';
-import { piWorkingDirectory } from '@ptah-extension/provider-session-contracts';
+import {
+  isProviderSlashTraversal,
+  piWorkingDirectory,
+  parseProviderSlashCommand,
+} from '@ptah-extension/provider-session-contracts';
 import type {
   CodeExecutionMCP,
   SpaceStateService,
@@ -124,6 +128,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   MESSAGE_TYPES,
+  isGeminiConnectionId,
   codexSandboxModeSchema,
   DEFAULT_CODEX_SANDBOX_MODE,
   NAMED_ACCOUNT_ADMISSION_BUDGET_MS,
@@ -364,6 +369,10 @@ class CarryOverProviderChangedError extends Error {
   }
 }
 
+function isAntigravitySlashInput(text: string): boolean {
+  return !!parseProviderSlashCommand(text) || isProviderSlashTraversal(text);
+}
+
 /**
  * One host deadline for a whole renderer-awaited RPC that may run a named
  * account admission (`chat:start`, `chat:continue` auto-resume, `chat:resume`
@@ -394,6 +403,8 @@ type ChatFollowUpQueue = Pick<
   | 'adoptTab'
   | 'noteTabSession'
   | 'isTabBoundToSession'
+  | 'beginProviderReplay'
+  | 'providerStreamTab'
   | 'clearTabBinding'
   | 'beginAdmission'
   | 'acceptedRetry'
@@ -1622,9 +1633,20 @@ export class ChatSessionService {
         if (!dispatch.result.success) timingResult = 'error';
         return dispatch.result;
       }
-      const interceptResult = prompt
-        ? this.slashCommandInterceptor.intercept(prompt)
-        : { action: 'passthrough' as const };
+      const preparationProviderId = this.runtimeProfile
+        ? this.activeProvider?.resolveActiveAuthForPath(workspacePath)
+            .providerId
+        : undefined;
+      const antigravity = isGeminiConnectionId(preparationProviderId);
+      const slashCandidate =
+        !antigravity || isAntigravitySlashInput(prompt ?? '');
+      const interceptResult =
+        prompt && slashCandidate
+          ? this.slashCommandInterceptor.intercept(
+              prompt,
+              ...(antigravity ? [true] : []),
+            )
+          : { action: 'passthrough' as const };
 
       if (interceptResult.action === 'native') {
         this.logger.info('[RPC] chat:start - native command intercepted', {
@@ -1651,10 +1673,6 @@ export class ChatSessionService {
         localCommandPin?.accept?.();
         return { success: true, settled: true };
       }
-      const preparationProviderId = this.runtimeProfile
-        ? this.activeProvider?.resolveActiveAuthForPath(workspacePath)
-            .providerId
-        : undefined;
       const pi = preparationProviderId === 'ptah-pi';
       const accountSelection = pi
         ? undefined
@@ -1695,7 +1713,8 @@ export class ChatSessionService {
         ),
         logLabel: 'chat:start',
         ...(!launch &&
-          prompt?.trimStart().startsWith('/') && {
+          prompt?.trimStart().startsWith('/') &&
+          slashCandidate && {
             userTypedSlash: true as const,
           }),
         preparationProviderId,
@@ -2683,7 +2702,8 @@ export class ChatSessionService {
       const nativeStartConfig = {
         ...startConfig,
         ...(execution.runtime === 'provider-session' &&
-          execution.seed.profile === 'pi' &&
+          (execution.seed.profile === 'pi' ||
+            execution.seed.profile === 'antigravity') &&
           input.userTypedSlash && { userTypedSlash: true as const }),
         pluginConfigAncestorRoots: undefined,
       };
@@ -2977,7 +2997,15 @@ export class ChatSessionService {
       if (followUp) {
         // A slash command may end or replace the session, so it is never held
         // behind a turn; the renderer keeps it as its own ordered item.
-        if (SlashCommandInterceptor.isSlashCommand(prompt)) {
+        // The generic interceptor also matches absolute paths. Consult the
+        // stored provider only for ambiguous inputs before taking the lock.
+        if (
+          SlashCommandInterceptor.isSlashCommand(prompt) &&
+          (isAntigravitySlashInput(prompt) ||
+            !isGeminiConnectionId(
+              await this.storedPreparationProvider(sessionId, true),
+            ))
+        ) {
           followUpRefusalCode = 'INVALID_PARAMS';
           return {
             success: false,
@@ -3040,13 +3068,13 @@ export class ChatSessionService {
       // record — `SessionControl.endSession` returns on `if (!rec)` with no
       // interrupt. So the whole fix is to not ask for the resume.
       //
-      // The pure static regex is used rather than `intercept()` so this decision
-      // cannot drift from the router's, and so the interceptor still logs
-      // `Command intercepted` exactly once.
+      // Classify without intercepting so only the router logs the command.
       //
       // Every non-passthrough action of `routeFollowUpSlashCommand` is terminal,
       // so nothing downstream of it needs a live session either.
-      const isSlashCommand = SlashCommandInterceptor.isSlashCommand(prompt);
+      const isSlashCommand = isGeminiConnectionId(preparationProviderId)
+        ? isAntigravitySlashInput(prompt)
+        : SlashCommandInterceptor.isSlashCommand(prompt);
       const readHandoffBlocker = /^\/session-handoff(?:\s|$)/.test(
         prompt.trim(),
       )
@@ -3161,6 +3189,9 @@ export class ChatSessionService {
                   : {}),
               }
             : params,
+          ...(isGeminiConnectionId(preparationProviderId)
+            ? [preparationProviderId]
+            : []),
         );
       if (slashResult) {
         sent = slashResult.success;
@@ -3508,6 +3539,7 @@ export class ChatSessionService {
   ): Promise<ChatResumeResult> {
     const admissionDeadline = namedAdmissionDeadline();
     const timing = new ChatAdmissionTiming(this.logger, 'chat:resume');
+    let endProviderReplay: (() => void) | undefined;
     let timingResult: 'ok' | 'error' = 'ok';
     let driveAttempt: string | undefined;
     try {
@@ -3574,6 +3606,12 @@ export class ChatSessionService {
               : 'The saved working directory no longer exists',
           };
         }
+      }
+      if (params.tabId && metadata?.providerSessionExecution) {
+        endProviderReplay = this.followUpQueue?.beginProviderReplay?.(
+          sessionId,
+          params.tabId,
+        );
       }
       const historyPromise = timing.measure('jsonlRead', () =>
         this.historyRead.readForResume(sessionId, {
@@ -3866,6 +3904,7 @@ export class ChatSessionService {
         ...this.authErrorFields(error),
       };
     } finally {
+      endProviderReplay?.();
       timing.emit(timingResult);
       if (driveAttempt)
         await this.driverLock.settleDrive(params.sessionId, driveAttempt);
@@ -3885,6 +3924,26 @@ export class ChatSessionService {
         source: params.source ?? 'unspecified',
         cause,
       });
+      // During cold admission the stream can still point at the previous
+      // tab. Only the renderer knows which view closed and which remain.
+      if (
+        (cause === 'tab-close' || params.source === 'tab-reset') &&
+        params.tabId &&
+        this.followUpQueue?.providerStreamTab?.(sessionId) !== undefined
+      ) {
+        if (params.stillDisplayed === true) {
+          const metadata = await this.sessionMetadataStore.get(sessionId);
+          if (
+            metadata?.providerSessionExecution?.providerSession?.profile !==
+              'pi' &&
+            metadata?.providerId !== 'ptah-pi' &&
+            metadata?.providerSessionExecution?.providerId !== 'ptah-pi'
+          ) {
+            return this.noteTabClosed({ sessionId, tabId: params.tabId });
+          }
+        }
+        this.followUpQueue.clearTabBinding(params.tabId, sessionId);
+      }
       this.recordSessionStop(sessionId);
       if (cause === 'tab-close' || cause === 'workspace-close')
         this.userLanePins?.clear(sessionId);
@@ -4793,9 +4852,12 @@ export class ChatSessionService {
     if (!this.sdkAdapter.isSessionActive(sessionId)) {
       return false;
     }
+    const providerTab = this.followUpQueue?.providerStreamTab?.(sessionId);
     return (
       this.streamBroadcaster.isStreaming(sessionId as string) ||
       this.streamBroadcaster.isStreaming(tabId) ||
+      (providerTab !== undefined &&
+        this.streamBroadcaster.isStreaming(providerTab)) ||
       this.sessionRuntimeRouter?.acceptsFollowUpWithoutStream(sessionId) ===
         true
     );

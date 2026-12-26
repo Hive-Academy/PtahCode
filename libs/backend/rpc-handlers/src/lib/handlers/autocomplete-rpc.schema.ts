@@ -40,6 +40,7 @@ export const AutocompleteCommandsParamsSchema = z.object({
   maxResults: z.number().int().nonnegative().optional(),
   workspaceRoot: PickerWorkspaceRootSchema,
   providerId: z.string().trim().min(1).max(128).optional(),
+  sessionId: z.string().trim().min(1).max(256).optional(),
 });
 
 /**

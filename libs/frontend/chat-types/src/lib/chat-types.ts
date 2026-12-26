@@ -12,9 +12,12 @@ import {
   GatewayPlatformId,
   SessionStatsEntry,
   SessionBudgetState,
+  getProviderSessionProfile,
   type ChatPromptProvenance,
   type ChildSettingSource,
   type ContextCapacity,
+  type SessionTurnState,
+  type TurnStallNotice,
 } from '@ptah-extension/shared';
 
 /**
@@ -892,6 +895,95 @@ export interface TabState {
    * Sentry NODE-NESTJS-2Y / 2N / 2X.
    */
   hasLiveSession?: boolean;
+
+  /**
+   * True while an Antigravity chat turn closed its foreground reply and at
+   * least one tool continues running in the background.
+   */
+  backgroundWorking?: boolean;
+
+  /**
+   * Advisory stall notice emitted while a live Antigravity turn appears silent
+   * (`reply-unsettled` or `inactive`). Never implies the turn ended.
+   */
+  stallNotice?: TurnStallNotice | null;
+
+  /**
+   * Admission timestamp (Unix epoch ms) of the active generating Antigravity
+   * turn, anchored from `SessionTurnState.timestamp` across steers and reloads.
+   */
+  generatingStartedAt?: number | null;
+}
+
+/** True when `providerId` belongs to the Antigravity ACP chat profile. */
+export function isAntigravityProviderId(
+  providerId: string | undefined,
+): boolean {
+  return (
+    typeof providerId === 'string' &&
+    getProviderSessionProfile(providerId) === 'antigravity'
+  );
+}
+
+/**
+ * True when a tab and incoming `SessionTurnState` belong to an Antigravity
+ * chat turn. Explicitly non-Antigravity tabs never match; draft tabs without a
+ * `providerId` match only when Antigravity-only fields are present.
+ */
+export function isAntigravityTurnState(
+  tab:
+    | Pick<
+        TabState,
+        | 'providerId'
+        | 'generatingStartedAt'
+        | 'backgroundWorking'
+        | 'stallNotice'
+      >
+    | undefined,
+  state: Pick<
+    SessionTurnState,
+    'backgroundWorking' | 'stallNotice' | 'generatingTasks'
+  >,
+): boolean {
+  if (tab?.providerId !== undefined) {
+    return isAntigravityProviderId(tab.providerId);
+  }
+  return (
+    state.generatingTasks !== undefined ||
+    state.backgroundWorking !== undefined ||
+    state.stallNotice !== undefined ||
+    tab?.generatingStartedAt != null ||
+    tab?.backgroundWorking !== undefined ||
+    tab?.stallNotice != null
+  );
+}
+
+/**
+ * True while a tab is an Antigravity chat currently in the `generating`
+ * (`streaming`) state.
+ */
+export function isAntigravityGeneratingTab(
+  tab:
+    | Pick<
+        TabState,
+        | 'status'
+        | 'providerId'
+        | 'generatingStartedAt'
+        | 'backgroundWorking'
+        | 'stallNotice'
+      >
+    | null
+    | undefined,
+): boolean {
+  if (!tab || tab.status !== 'streaming') return false;
+  if (tab.providerId !== undefined) {
+    return isAntigravityProviderId(tab.providerId);
+  }
+  return (
+    tab.generatingStartedAt != null ||
+    tab.backgroundWorking !== undefined ||
+    tab.stallNotice != null
+  );
 }
 
 export type WorkflowKind =

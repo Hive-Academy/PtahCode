@@ -738,7 +738,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    * With no tab yet, the webview root, where a new session starts.
    */
   protected readonly workspaceRoot = computed<string | null>(() => {
-    const fallback = this.vscodeService.config().workspaceRoot || undefined;
+    const fallback =
+      typeof this.vscodeService.config === 'function'
+        ? this.vscodeService.config().workspaceRoot || undefined
+        : undefined;
     const tab = this.resolvedTab();
     if (!tab) return fallback ?? null;
     return sessionWorkingRoot(
@@ -789,7 +792,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   protected readonly tabSessionId = computed(() =>
     this._sessionContext
       ? (this.resolvedTab()?.claudeSessionId ?? null)
-      : this.chatStore.currentSessionId(),
+      : typeof this.chatStore.currentSessionId === 'function'
+        ? this.chatStore.currentSessionId()
+        : null,
   );
 
   /**
@@ -1492,6 +1497,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       ) {
         this._currentMessage.set('');
         this.attachments.clear();
+        this.composerInput.resetTriggers();
       }
       // The emptied `[value]` binding plus `field-sizing: content` shrink the
       // textarea back to its resting height — no manual height reset.
@@ -1546,6 +1552,15 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       textarea: this.textareaRef,
       dropdown: this.dropdownRef,
       commands: signal(DISCOVERY_COMMANDS).asReadonly(),
+      commandScope: computed(() => {
+        const tab = this.resolvedTab();
+        const sessionId = tab?.claudeSessionId ?? this.tabSessionId() ?? undefined;
+        return {
+          sessionId,
+          workspaceRoot: this.workspaceRoot() ?? undefined,
+          ...(tab?.providerId ? { providerId: tab.providerId } : {}),
+        };
+      }),
       fileMode: signal<ComposerFileMode>('reference').asReadonly(),
       prompts: true,
       // Read-only while attached to messaging or held by Command Center:

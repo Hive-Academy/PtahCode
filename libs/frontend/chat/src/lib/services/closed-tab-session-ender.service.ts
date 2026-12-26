@@ -1,9 +1,7 @@
 import { DestroyRef, Injectable, inject, untracked } from '@angular/core';
 import { ClaudeRpcService } from '@ptah-extension/core';
 import {
-  ConversationRegistry,
   TabManagerService,
-  TabSessionBinding,
   type ClosedTabEvent,
 } from '@ptah-extension/chat-state';
 import type { SessionId } from '@ptah-extension/shared';
@@ -16,7 +14,7 @@ import type { SessionId } from '@ptah-extension/shared';
  * closed tab's session, so closing a tab stops its claude process instead of
  * leaving it alive until app exit. It acts only on a real `close`:
  *   - `forceClose` (pop-out transfer) and `reset` (`/clear`) never end a
- *     session, and a workspace switch never emits a close event at all.
+ *     session here. Reset releases the previous tab binding on the host.
  *   - A streaming close already sent `chat:abort` through the abort listener
  *     in `MessageSenderService` (`streamAbortDispatched`); a second abort could
  *     overwrite the first one's persisted resume state, so it is skipped.
@@ -35,8 +33,6 @@ import type { SessionId } from '@ptah-extension/shared';
 @Injectable({ providedIn: 'root' })
 export class ClosedTabSessionEnderService {
   private readonly tabManager = inject(TabManagerService);
-  private readonly conversations = inject(ConversationRegistry);
-  private readonly binding = inject(TabSessionBinding);
   private readonly claudeRpcService = inject(ClaudeRpcService);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -51,17 +47,26 @@ export class ClosedTabSessionEnderService {
   }
 
   private endSessionIfOrphaned(closed: ClosedTabEvent): void {
-    if (closed.kind !== 'close') return;
+    if (closed.kind === 'forceClose') return;
     if (closed.streamAbortDispatched === true) return;
     if (typeof closed.sessionId !== 'string' || closed.sessionId.length === 0)
       return;
-    const sessionId = closed.sessionId as SessionId;
-    if (this.isStillDisplayed(sessionId, closed.tabId)) {
+    if (closed.kind === 'reset') {
+      this.notifyTabClosed(closed.tabId, closed.sessionId as SessionId);
+      return;
+    }
+
+    const view = this.tabManager.sessionViewOnClose(
+      closed.tabId,
+      closed.sessionId as SessionId,
+    );
+    const { sessionId } = view;
+    if (view.stillDisplayed) {
       this.notifyTabClosed(closed.tabId, sessionId);
       return;
     }
 
-    const params = { sessionId, source: 'tab-close' as const };
+    const params = { ...view, source: 'tab-close' as const };
     try {
       this.claudeRpcService.call('chat:abort', params).catch((error) => {
         this.warn(closed.tabId, sessionId, error);
@@ -72,7 +77,7 @@ export class ClosedTabSessionEnderService {
   }
 
   /**
-   * Tell the host this tab closed without aborting `sessionId`, which another
+   * Release this view when the tab resets or another
    * tab or surface still shows (#1577). Fire-and-forget, same as `chat:abort`.
    */
   private notifyTabClosed(tabId: string, sessionId: SessionId): void {
@@ -84,23 +89,6 @@ export class ClosedTabSessionEnderService {
     } catch (error) {
       this.warn(tabId, sessionId, error);
     }
-  }
-
-  /**
-   * True when another tab or a non-tab surface still shows the session. The
-   * closed tab is excluded explicitly, so this remains correct regardless of
-   * whether StreamRouter has unbound it yet.
-   */
-  private isStillDisplayed(sessionId: SessionId, closedTabId: string): boolean {
-    if (
-      this.tabManager
-        .findTabsBySessionId(sessionId)
-        .some((tab) => tab.id !== closedTabId)
-    ) {
-      return true;
-    }
-    const record = this.conversations.findContainingSession(sessionId);
-    return record !== null && this.binding.surfacesFor(record.id).length > 0;
   }
 
   private warn(tabId: string, sessionId: string, error: unknown): void {

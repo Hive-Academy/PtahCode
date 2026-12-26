@@ -402,10 +402,10 @@ export class AssistantMessageTransformer {
         ? {
             input: message.usage.input_tokens,
             output: message.usage.output_tokens,
-            ...(message.usage.cache_read_input_tokens !== undefined
+            ...(typeof message.usage.cache_read_input_tokens === 'number'
               ? { cacheRead: message.usage.cache_read_input_tokens }
               : {}),
-            ...(message.usage.cache_creation_input_tokens !== undefined
+            ...(typeof message.usage.cache_creation_input_tokens === 'number'
               ? { cacheCreation: message.usage.cache_creation_input_tokens }
               : {}),
             // Per-subagent context figure (same definition as the agent

@@ -878,7 +878,9 @@ export class FollowUpQueueService {
     const sanitized = this.validator.sanitize(content);
     const sendOptions: SendMessageOptions = {
       ...(options?.origin && { origin: options.origin }),
-      ...(options?.authoredText !== undefined && { authoredText: options.authoredText }),
+      ...(options?.authoredText !== undefined && {
+        authoredText: options.authoredText,
+      }),
       ...(options?.files?.length ? { files: options.files } : {}),
       ...(options?.images?.length ? { images: options.images } : {}),
       ...(options?.effort !== undefined ? { effort: options.effort } : {}),
@@ -997,7 +999,54 @@ export class FollowUpQueueService {
     clientMessageId: string,
     outcome: 'delivered' | 'steered',
     timestamp: number,
+    payload?: {
+      readonly steeredText?: string;
+      readonly imageCount?: number;
+      readonly attachmentNames?: readonly string[];
+      readonly excludeTabIds?: ReadonlySet<string>;
+    },
   ): void {
+    if (outcome === 'steered' && payload?.steeredText !== undefined) {
+      this.cancelReceiptCheck(clientMessageId);
+      const entry = this.store.get(clientMessageId);
+      const owned = entry?.sessionId === sessionId ? entry : undefined;
+      if (owned) this.store.settle(clientMessageId, outcome);
+      // `tabs()` has only the active workspace. The user can change it between
+      // Send now and the boundary, and no later event adds the bubble.
+      const owner = owned && this.findTab(owned.tabId);
+      const bound = new Map(
+        [
+          ...this.tabManager.tabs(),
+          ...this.tabManager.findBackgroundTabsBySessionId(sessionId),
+          ...(owner ? [owner] : []),
+        ].map((tab) => [tab.id, tab]),
+      );
+      for (const tab of bound.values()) {
+        if (
+          tab.claudeSessionId !== sessionId ||
+          payload.excludeTabIds?.has(tab.id)
+        )
+          continue;
+        if (tab.messages.some((message) => message.id === clientMessageId))
+          continue;
+        const local = owned?.tabId === tab.id ? owned : undefined;
+        const message = createExecutionChatMessage({
+          id: clientMessageId,
+          role: 'user',
+          rawContent: payload.steeredText,
+          timestamp,
+          sessionId,
+          files:
+            local?.options?.files ??
+            (payload.attachmentNames
+              ? [...payload.attachmentNames]
+              : undefined),
+          imageCount: local?.options?.images?.length ?? payload.imageCount,
+        });
+        this.tabManager.setMessages(tab.id, [...tab.messages, message]);
+      }
+      return;
+    }
     const advisory = this.budgetAdvisories.get(sessionId);
     if (advisory?.automatic && advisory.clientMessageId === clientMessageId) {
       this.settleBudgetAdvisory(advisory, 'delivered', timestamp);
@@ -1716,7 +1765,10 @@ export class FollowUpQueueService {
       this.store.settle(clientMessageId, 'delivered');
     } else if (outcome?.errorCode === SESSION_FOLDER_UNAVAILABLE_CODE) {
       // The sender withdraws the prompt when the folder is unavailable.
-      this.fail(clientMessageId, FAILURE_REASON[SESSION_FOLDER_UNAVAILABLE_CODE]);
+      this.fail(
+        clientMessageId,
+        FAILURE_REASON[SESSION_FOLDER_UNAVAILABLE_CODE],
+      );
     } else if (this.store.settle(clientMessageId, 'failed')) {
       // The sender kept the prompt as the failed bubble; do not duplicate it.
       this.actionBanner.showError('A queued command was not sent.', tabId);
