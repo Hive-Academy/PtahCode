@@ -112,6 +112,10 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 
      After creating a worktree, link its `node_modules` directory to the primary checkout's `node_modules`. Use a directory junction on Windows and a directory symlink on other platforms. Verify the target before using the worktree.
 
+     Then run `npx husky` in the worktree. `.husky/_` is git-ignored, so a new worktree does not
+     have it, and Git then runs no hooks and gives no message. Make sure that `.husky/_/pre-commit`
+     exists before the first commit.
+
   3. Create the task in that worktree. Use only `ptah_task_create { worktreePath }`,
      the task board, or the `tasks:create` RPC. If none is available, report the failure
      and stop. Do not create the task folder or `task.md` manually.
