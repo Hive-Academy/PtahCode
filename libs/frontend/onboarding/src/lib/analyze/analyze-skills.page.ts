@@ -561,7 +561,7 @@ export class AnalyzeSkillsPage implements OnInit {
     effect(() => {
       const id = this.reviewRecordId();
       if (!id || !this.summary()) return;
-      const selection = this.state.selectedSelectionKeys();
+      const selection = this.persistedSelectionKeys();
       untracked(() => this.saveSelection(id, selection));
     });
     this.destroyRef.onDestroy(() => {
@@ -766,10 +766,20 @@ export class AnalyzeSkillsPage implements OnInit {
   private releaseReview(): void {
     const id = this.reviewRecordId();
     if (!id) return;
-    if (this.summary())
-      this.saveSelection(id, this.state.selectedSelectionKeys());
+    if (this.summary()) this.saveSelection(id, this.persistedSelectionKeys());
     this.setupRuns.release(id);
     this.reviewRecordId.set(null);
+  }
+
+  /**
+   * The selection to persist downstream. The review can only act on keys that
+   * still exist in the current pool, and a load error shows no selection at
+   * all, so hidden retained keys are never written.
+   */
+  private persistedSelectionKeys(): readonly string[] {
+    if (this.loadError()) return [];
+    if (this.state.loading()) return this.state.selectedSelectionKeys();
+    return this.state.pooledSelectionKeys();
   }
 
   private saveSelection(id: string, selection: readonly string[]): void {
@@ -1178,7 +1188,8 @@ export class AnalyzeSkillsPage implements OnInit {
     }
     if (this.selectionBusy() || this.leaving() || this.state.draftOpen())
       return;
-    if (this.loadError() || !this.state.selectedIds().size) {
+    const selected = new Set(this.state.pooledSelectionKeys());
+    if (this.loadError() || !selected.size) {
       await this.continueToGuidance();
       return;
     }
@@ -1189,16 +1200,15 @@ export class AnalyzeSkillsPage implements OnInit {
     try {
       const response = await this.rpc.call(
         'wizard:preview-skills-for-consent',
-        { skills: [...this.state.selectedIds()] },
-        { timeout: skillPreviewRpcTimeoutMs(this.state.selectedIds().size) },
+        { skills: [...selected] },
+        { timeout: skillPreviewRpcTimeoutMs(selected.size) },
       );
       if (version !== this.version) return;
       if (
         !response.isSuccess() ||
-        response.data.skills.length !== this.state.selectedIds().size ||
+        response.data.skills.length !== selected.size ||
         response.data.skills.some(
-          (item) =>
-            !this.state.selectedIds().has(item.skillName) || !item.contentHash,
+          (item) => !selected.has(item.skillName) || !item.contentHash,
         )
       )
         throw new Error('Preview incomplete');
@@ -1347,7 +1357,7 @@ export class AnalyzeSkillsPage implements OnInit {
             !isTerminalSetupRunStatus(record.status),
         );
       if (parent) {
-        this.saveSelection(parent.id, this.state.selectedSelectionKeys());
+        this.saveSelection(parent.id, this.persistedSelectionKeys());
         this.setupRuns.report(parent.id, {
           status: 'completed',
           step: 'selecting',

@@ -797,6 +797,90 @@ describe('AnalyzeSkillsPage', () => {
     );
   });
 
+  it('persists no hidden retained selection when continuing after a load error', async () => {
+    recommendResponse = () =>
+      Promise.resolve({
+        isSuccess: () => true,
+        data: makeJudgedResultWithInstallAndBuild(),
+      });
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.componentInstance;
+    expect([...page.state.selectedIds()]).toEqual(['owner/repo/angular']);
+
+    recommendResponse = () => Promise.reject(new Error('offline'));
+    page.retry();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(page.loadError()).toBe(true);
+    expect([...page.state.selectedIds()]).toEqual(['owner/repo/angular']);
+
+    await page.continueToGuidance();
+    const review = runsFor('/ws').find(
+      (record) => record.workflow === 'skill-review',
+    );
+    expect(get(review?.id ?? '')?.selection).toEqual({ skillIds: [] });
+
+    fixture.destroy();
+    expect(get(review?.id ?? '')?.selection).toEqual({ skillIds: [] });
+  });
+
+  it('persists no retained selection when the pool is empty', async () => {
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.componentInstance;
+    page.state.setSelectedIds(new Set(['owner/repo/old-skill']));
+    fixture.detectChanges();
+
+    primaryButton(fixture.nativeElement).click();
+    await fixture.whenStable();
+
+    const review = runsFor('/ws').find(
+      (record) => record.workflow === 'skill-review',
+    );
+    expect(get(review?.id ?? '')?.selection).toEqual({ skillIds: [] });
+  });
+
+  it('previews only selected keys that exist in the pool', async () => {
+    seedRoutedReview();
+    jest.mocked(TestBed.inject(Router).navigate).mockResolvedValue(true);
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const page = fixture.componentInstance;
+    page.state.setSelectedIds(
+      new Set(['owner/repo/angular', 'owner/repo/stale']),
+    );
+    fixture.detectChanges();
+    call.mockImplementationOnce((method: string) => {
+      expect(method).toBe('wizard:preview-skills-for-consent');
+      return Promise.resolve({
+        isSuccess: () => true,
+        data: {
+          skills: [
+            {
+              skillName: 'owner/repo/angular',
+              contentHash: 'hash',
+              hasScripts: false,
+            },
+          ],
+        },
+      });
+    });
+
+    primaryButton(fixture.nativeElement).click();
+    await fixture.whenStable();
+
+    expect(call).toHaveBeenCalledWith(
+      'wizard:preview-skills-for-consent',
+      { skills: ['owner/repo/angular'] },
+      { timeout: 165_000 },
+    );
+  });
+
   it('reviews selected skills, installs with consent, and continues to guidance', async () => {
     recommendResponse = () =>
       Promise.resolve({
@@ -1478,6 +1562,18 @@ describe('AnalyzeSkillsPage', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     const page = fixture.componentInstance;
+    // The selected candidate must exist in the review pool: stale retained
+    // keys are not previewed (issue #1636 M3).
+    page.state.setSearchResults([
+      {
+        source: 'owner/repo',
+        skillId: 'one',
+        name: 'One',
+        description: 'One description',
+        installs: 1,
+        isInstalled: false,
+      },
+    ]);
     page.state.setSelectedIds(new Set(['owner/repo/one']));
     call.mockRejectedValueOnce(new Error('offline'));
     await page.preview();

@@ -585,12 +585,22 @@ export class StackSkillReviewComponent {
     ]).size;
   });
 
+  /**
+   * Selected keys the current pool can still show. Retained keys restored from
+   * a saved selection but absent from the pool are stale: the rail cannot act
+   * on them, so they must not drive the preview either.
+   */
+  protected readonly pooledSelectedKeys = computed<ReadonlySet<string>>(() => {
+    const pool = this.availableSkills();
+    return new Set([...this.selectedKeys()].filter((key) => pool.has(key)));
+  });
+
   protected onContinue(): void {
     if (
       !this.loadError() &&
-      !this.availableSkills().size &&
       !this.loading() &&
-      this.selectedKeys().size
+      this.selectedKeys().size &&
+      !this.pooledSelectedKeys().size
     ) {
       this.skip.emit();
       return;
