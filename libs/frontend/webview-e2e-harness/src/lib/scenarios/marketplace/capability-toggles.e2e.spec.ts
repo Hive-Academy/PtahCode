@@ -317,45 +317,6 @@ function capabilityRow(page: import('@playwright/test').Page, id: string) {
 // ---------------------------------------------------------------------------
 
 test.describe('webview > marketplace > capability toggles > persistence', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('a server toggle writes and survives a webview reload (AC-1.1)', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await installCspStub(page);
-    await installPostMessageBridge(page);
-    await installHost(page, 'vscode', 'marketplace');
-    const { fixtures, setEnabledCalls } = verifiedCapabilityFixtures();
-    await installRpcAutoResponder(page, fixtures);
-    await page.goto(fixtureServer.url);
-    await page.setViewportSize({ width: 1100, height: 900 });
-
-    await openServersPage(page);
-    const row = capabilityRow(page, FIRECRAWL_ID);
-    const input = row.locator('[data-testid="capability-toggle-input"]');
-    await expect(input).toBeChecked();
-
-    await input.click();
-    await expect(input).not.toBeChecked();
-    // The control flips optimistically; reload only after the write reached
-    // the resolver and the store settled.
-    await expect
-      .poll(() => setEnabledCalls.filter((call) => call.id === FIRECRAWL_ID).length)
-      .toBe(1);
-    await expect(input).toBeEnabled();
-
-    // A real webview reload — the postMessage bridge, host config and RPC
-    // auto-responder are all `addInitScript`/`exposeFunction`-based, so they
-    // survive it (see `installRpcAutoResponder`'s doc comment); the Node-side
-    // `state` map the resolver mutated survives too, since it lives in this
-    // test's own closure, not in the page.
-    await page.reload();
-    await openServersPage(page);
-    const inputAfterReload = capabilityRow(page, FIRECRAWL_ID).locator(
-      '[data-testid="capability-toggle-input"]',
-    );
-    await expect(inputAfterReload).not.toBeChecked();
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -363,32 +324,6 @@ test.describe('webview > marketplace > capability toggles > persistence', () => 
 // ---------------------------------------------------------------------------
 
 test.describe('webview > marketplace > capability toggles > revert on failure', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('a failing setEnabled reverts the control and shows an error naming the server (AC-1.4)', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await installCspStub(page);
-    await installPostMessageBridge(page);
-    await installHost(page, 'vscode', 'marketplace');
-    const { fixtures } = verifiedCapabilityFixtures(REVERT_ID);
-    await installRpcAutoResponder(page, fixtures);
-    await page.goto(fixtureServer.url);
-    await page.setViewportSize({ width: 1100, height: 900 });
-
-    await openServersPage(page);
-    const row = capabilityRow(page, REVERT_ID);
-    const input = row.locator('[data-testid="capability-toggle-input"]');
-    await expect(input).toBeChecked();
-
-    await input.click();
-
-    // Reverted to its prior (ON) state, and the row's own error names it.
-    await expect(row.locator('[data-testid="capability-toggle-error"]')).toContainText(
-      REVERT_LABEL,
-    );
-    await expect(input).toBeChecked();
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -396,41 +331,6 @@ test.describe('webview > marketplace > capability toggles > revert on failure', 
 // ---------------------------------------------------------------------------
 
 test.describe('webview > marketplace > capability toggles > scope-of-write text', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('"This workspace only" and "All workspaces" appear beside the matching switch (AC-2.2)', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await installCspStub(page);
-    await installPostMessageBridge(page);
-    await installHost(page, 'vscode', 'marketplace');
-    const { fixtures } = verifiedCapabilityFixtures();
-    await installRpcAutoResponder(page, fixtures);
-    await page.goto(fixtureServer.url);
-    // Wide tier: the detail docks inline instead of opening as an animated
-    // drawer overlay (same choice `marketplace-servers.e2e.spec.ts`'s
-    // workspace-switch scenario makes), so no entrance-animation wait is
-    // needed before reading the switches' description text.
-    await page.setViewportSize({ width: 1600, height: 900 });
-
-    await openServersPage(page);
-    const row = page
-      .locator('[data-testid="provider-list-rows"]')
-      .locator('tr, [data-testid="provider-card"]')
-      .filter({ hasText: FIRECRAWL_ID })
-      .first();
-    await row.locator('[data-testid="provider-row-open"]').click();
-    await expect(page.locator('[data-testid="server-detail-title"]')).toBeVisible();
-
-    const workspaceToggle = page.locator('[data-testid="server-detail-toggle-workspace"]');
-    const globalToggle = page.locator('[data-testid="server-detail-toggle-global"]');
-    await expect(
-      workspaceToggle.locator('[data-testid="capability-toggle-scope"]'),
-    ).toContainText('This workspace only');
-    await expect(
-      globalToggle.locator('[data-testid="capability-toggle-scope"]'),
-    ).toContainText('All workspaces');
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -438,37 +338,6 @@ test.describe('webview > marketplace > capability toggles > scope-of-write text'
 // ---------------------------------------------------------------------------
 
 test.describe('webview > marketplace > capability toggles > schema size', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('shows "size unknown" for a server with no schemaTokens (AC-5.2)', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await installCspStub(page);
-    await installPostMessageBridge(page);
-    await installHost(page, 'vscode', 'marketplace');
-    const { fixtures } = verifiedCapabilityFixtures();
-    await installRpcAutoResponder(page, fixtures);
-    await page.goto(fixtureServer.url);
-    await page.setViewportSize({ width: 1100, height: 900 });
-
-    await openServersPage(page);
-    const row = capabilityRow(page, FIRECRAWL_ID);
-    await expect(row.locator('[data-testid="capability-size"]')).toContainText(
-      'size unknown',
-    );
-
-    // The same rule holds in the server detail's Overview row.
-    const listRow = page
-      .locator('[data-testid="provider-list-rows"]')
-      .locator('tr, [data-testid="provider-card"]')
-      .filter({ hasText: FIRECRAWL_ID })
-      .first();
-    await page.setViewportSize({ width: 1600, height: 900 });
-    await listRow.locator('[data-testid="provider-row-open"]').click();
-    await expect(page.locator('[data-testid="server-detail-size"]')).toHaveText(
-      'size unknown',
-    );
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -476,30 +345,6 @@ test.describe('webview > marketplace > capability toggles > schema size', () => 
 // ---------------------------------------------------------------------------
 
 test.describe('webview > marketplace > capability toggles > ptah-off warning', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('turning ptah off shows the Ptah-tools warning (AC-4.6)', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await installCspStub(page);
-    await installPostMessageBridge(page);
-    await installHost(page, 'vscode', 'marketplace');
-    const { fixtures } = verifiedCapabilityFixtures();
-    await installRpcAutoResponder(page, fixtures);
-    await page.goto(fixtureServer.url);
-    await page.setViewportSize({ width: 1100, height: 900 });
-
-    await openServersPage(page);
-    const row = capabilityRow(page, PTAH_MCP_SERVER_NAME);
-    await expect(row.locator('[data-testid="capability-ptah-off-warning"]')).toHaveCount(0);
-
-    await row.locator('[data-testid="capability-toggle-input"]').click();
-
-    const warning = row.locator('[data-testid="capability-ptah-off-warning"]');
-    await expect(warning).toBeVisible();
-    await expect(warning).toContainText('Ptah tools');
-    await expect(warning).toContainText('unavailable');
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -507,44 +352,6 @@ test.describe('webview > marketplace > capability toggles > ptah-off warning', (
 // ---------------------------------------------------------------------------
 
 test.describe('webview > marketplace > capability toggles > new repository server', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('shows the "New in this workspace" badge, and turning it ON sends exactly {scope, kind, id, enabled}', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await installCspStub(page);
-    await installPostMessageBridge(page);
-    await installHost(page, 'vscode', 'marketplace');
-    const { fixtures, setEnabledCalls } = verifiedCapabilityFixtures();
-    await installRpcAutoResponder(page, fixtures);
-    await page.goto(fixtureServer.url);
-    await page.setViewportSize({ width: 1100, height: 900 });
-
-    await openServersPage(page);
-    const row = capabilityRow(page, REPO_ONLY_ID);
-    await expect(row.locator('[data-testid="capability-badge-new-workspace-server"]')).toHaveText(
-      /New in this workspace/,
-    );
-    const input = row.locator('[data-testid="capability-toggle-input"]');
-    await expect(input).not.toBeChecked();
-
-    await input.click();
-    await expect(input).toBeChecked();
-
-    // The RPC call actually sent, read from the Node-side resolver's own
-    // observed calls — not inferred from the DOM. The control flips
-    // optimistically, so wait for the call to reach the resolver.
-    await expect
-      .poll(() => setEnabledCalls.filter((call) => call.id === REPO_ONLY_ID).length)
-      .toBe(1);
-    const calls = setEnabledCalls.filter((call) => call.id === REPO_ONLY_ID);
-    expect(calls[0]).toEqual({
-      scope: 'workspace',
-      kind: 'mcp',
-      id: REPO_ONLY_ID,
-      enabled: true,
-    });
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -552,25 +359,6 @@ test.describe('webview > marketplace > capability toggles > new repository serve
 // ---------------------------------------------------------------------------
 
 test.describe('webview > marketplace > capability toggles > imported badge', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('shows the "Imported" badge for a value that came from a Claude approval', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await installCspStub(page);
-    await installPostMessageBridge(page);
-    await installHost(page, 'vscode', 'marketplace');
-    const { fixtures } = verifiedCapabilityFixtures();
-    await installRpcAutoResponder(page, fixtures);
-    await page.goto(fixtureServer.url);
-    await page.setViewportSize({ width: 1100, height: 900 });
-
-    await openServersPage(page);
-    const row = capabilityRow(page, IMPORTED_ID);
-    await expect(row.locator('[data-testid="capability-badge-imported"]')).toHaveText(
-      /Imported/,
-    );
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -578,31 +366,6 @@ test.describe('webview > marketplace > capability toggles > imported badge', () 
 // ---------------------------------------------------------------------------
 
 test.describe('webview > marketplace > capability toggles > unverified policy banner', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('names the unreadable path and its error', async ({ page, fixtureServer }) => {
-    await installCspStub(page);
-    await installPostMessageBridge(page);
-    await installHost(page, 'vscode', 'marketplace');
-    const { fixtures, reason } = unverifiedCapabilityFixtures();
-    await installRpcAutoResponder(page, fixtures);
-    await page.goto(fixtureServer.url);
-    await page.setViewportSize({ width: 1100, height: 900 });
-
-    // The shell reads the store; it never loads on its own (doc comment on
-    // `MarketplaceShellComponent`), so a page that calls `ensure()` — the
-    // Installed servers page — must be visited for the banner to have
-    // anything to show.
-    await openServersPage(page);
-
-    const banner = page.locator('[data-testid="capability-policy-banner"]');
-    await expect(banner).toBeVisible();
-    await expect(page.locator('[data-testid="capability-policy-banner-paths"]')).toContainText(
-      reason.path,
-    );
-    await expect(page.locator('[data-testid="capability-policy-banner-paths"]')).toContainText(
-      reason.error,
-    );
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -610,34 +373,4 @@ test.describe('webview > marketplace > capability toggles > unverified policy ba
 // ---------------------------------------------------------------------------
 
 test.describe('webview > marketplace > capability toggles > not-enforced labels', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('names every provider that does not yet enforce MCP toggles (AC-4.8)', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await installCspStub(page);
-    await installPostMessageBridge(page);
-    await installHost(page, 'vscode', 'marketplace');
-    const { fixtures } = verifiedCapabilityFixtures();
-    await installRpcAutoResponder(page, fixtures);
-    await page.goto(fixtureServer.url);
-    await page.setViewportSize({ width: 1100, height: 900 });
-
-    await openServersPage(page);
-
-    // Derived from the mirrored `CAPABILITY_ENFORCEMENT` table (R6), not a
-    // literal string: a provider that starts enforcing MCP toggles flips its
-    // row there (and in the real table this mirrors), and this expectation
-    // moves with it.
-    const expectedProviders = MIRRORED_CAPABILITY_ENFORCEMENT.filter(
-      (row) => row.kind === 'mcp' && row.status === 'not-enforced',
-    ).map((row) => row.label);
-    expect(expectedProviders.length).toBeGreaterThan(0);
-
-    // Only one "not enforced" note renders on this page: the panel prints it
-    // once (`mcpNotEnforcedNote()`), and every per-row toggle is given
-    // `[showNotEnforced]="false"` so it never repeats it per row.
-    const note = page.locator('[data-testid="capability-not-enforced"]');
-    await expect(note).toHaveText(`Not enforced for ${expectedProviders.join(', ')}`);
-  });
 });

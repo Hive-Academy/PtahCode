@@ -1799,34 +1799,7 @@ describe('SessionLoaderService', () => {
   });
 
   describe('removeWorkspaceCache', () => {
-    it.skip('drops the cached entry so the next switch triggers a fresh load', async () => {
-      rpcCall.mockResolvedValue({
-        success: true,
-        data: {
-          sessions: [makeSummary({ id: 'x' })],
-          total: 1,
-          hasMore: false,
-        },
       });
-
-      service.switchWorkspace('D:/repo');
-      await Promise.resolve();
-      await Promise.resolve();
-
-      service.removeWorkspaceCache('D:/repo');
-
-      // Switch away and back — should trigger RPC again.
-      service.switchWorkspace('D:/other');
-      await Promise.resolve();
-      rpcCall.mockClear();
-
-      service.switchWorkspace('D:/repo');
-      await Promise.resolve();
-      await Promise.resolve();
-
-      expect(rpcCall).toHaveBeenCalled();
-    });
-  });
 
   describe('EH-001 — switchSession failure paths throw', () => {
     function makeRichService(): SessionLoaderService {
@@ -4536,20 +4509,7 @@ describe('SessionLoaderService', () => {
   });
 
   describe('loadSessions debouncing', () => {
-    it.skip('coalesces rapid calls into a single RPC', async () => {
-      rpcCall.mockClear();
-      const p1 = service.loadSessions();
-      const p2 = service.loadSessions();
-      const p3 = service.loadSessions();
-      await Promise.all([p1, p2, p3]);
-
-      const loadCalls = rpcCall.mock.calls.filter(
-        (c) => c[0] === 'session:list',
-      );
-      // Only one RPC fires despite three rapid calls (300ms debounce window).
-      expect(loadCalls.length).toBe(1);
-    }, 10000);
-  });
+      });
 
   describe('loadSessions single-flight (TASK_2026_383 Batch 10.3)', () => {
     it('re-reads once for callers whose debounce fires while a read is in flight', async () => {

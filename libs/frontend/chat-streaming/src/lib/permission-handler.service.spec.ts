@@ -1039,20 +1039,7 @@ describe('PermissionHandlerService', () => {
       expect(service.getQuestionForTool('missing')).toBeNull();
     });
 
-    it.skip('cleanup effect removes expired requests (needs component harness)', () => {
-      // The cleanup effect runs on change detection in zoneless Angular 21.
-      // Firing it from a pure service spec requires a host component + detectChanges,
-      // which is out of scope for a unit spec. Left as .skip() — the behavior is
-      // exercised end-to-end in the chat flow integration specs.
-      const q = makeQuestionRequest({
-        id: 'q-expire',
-        timeoutAt: Date.now() - 1000,
       });
-      service.handleQuestionRequest(q);
-      TestBed.inject(ApplicationRef).tick();
-      expect(service.questionRequests()).toEqual([]);
-    });
-  });
 
   describe('cleanupSession', () => {
     it('clears permission and question requests matching the sessionId', () => {

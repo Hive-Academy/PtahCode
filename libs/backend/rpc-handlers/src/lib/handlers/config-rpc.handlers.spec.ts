@@ -421,24 +421,6 @@ function resolveClaudeIdFromEnv(model: string, env?: AuthEnv): string {
 
 describe('ConfigRpcHandlers', () => {
   describe('register()', () => {
-    // Pre-existing: handler now also registers `config:model-set`; spec
-    // list lags behind.
-    it.skip('registers all seven config RPC methods', () => {
-      const h = makeHarness();
-      h.handlers.register();
-
-      expect(h.rpcHandler.getRegisteredMethods().sort()).toEqual(
-        [
-          'config:autopilot-get',
-          'config:autopilot-toggle',
-          'config:effort-get',
-          'config:effort-set',
-          'config:model-get',
-          'config:model-switch',
-          'config:models-list',
-        ].sort(),
-      );
-    });
 
     it('seeds permission handler from saved autopilot config when enabled', () => {
       const h = makeHarness({

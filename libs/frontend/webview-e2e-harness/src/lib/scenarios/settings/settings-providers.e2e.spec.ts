@@ -251,10 +251,7 @@ for (const host of HOSTS) {
       ).toBe(false);
     });
 
-    test.fixme('deep link main-model opens the popover on the model control', () => {
-      // No in-app trigger inside the settings harness (see the file header); covered by unit specs.
-    });
-
+    
     test('popover model search filters the models; keys move, Enter picks, Esc closes the list before the popover', async ({
       page,
     }) => {

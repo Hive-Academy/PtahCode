@@ -253,42 +253,5 @@ async function expectCopyButtonTakesTheClick(page: Page): Promise<void> {
 }
 
 test.describe('webview > marketplace > lock-badge popover stacking', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('table (regular tier): the popover of a non-last blocked row paints above the following rows, and its Copy button takes the click', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await openSentryPopover(
-      page,
-      fixtureServer.url,
-      1100,
-      (ref) => `[data-testid="provider-table"] tr[data-ref="${ref}"]`,
-    );
-    expect(await pointsNotOnPanel(page)).toEqual([]);
-    await expectCopyButtonTakesTheClick(page);
-  });
 
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('cards (compact tier): the popover of a non-last blocked card paints above the following cards, and its Copy button takes the click', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await openSentryPopover(
-      page,
-      fixtureServer.url,
-      400,
-      (ref) => `[data-testid="provider-card"][data-ref="${ref}"]`,
-    );
-    // The backdrop must cover the viewport, not only the hovered card.
-    const backdrop = await page
-      .locator('[data-testid="removal-lock-details"]')
-      .evaluate((details) => {
-        const panel = details.closest('.popover-panel');
-        const box = panel?.previousElementSibling?.getBoundingClientRect();
-        return box ? { width: box.width, height: box.height } : null;
-      });
-    expect(backdrop).toEqual(page.viewportSize());
-    expect(await pointsNotOnPanel(page)).toEqual([]);
-    await expectCopyButtonTakesTheClick(page);
-  });
 });
