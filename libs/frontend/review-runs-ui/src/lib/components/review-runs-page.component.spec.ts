@@ -57,6 +57,11 @@ describe('ReviewRunsPageComponent', () => {
       fixture.detectChanges();
       await fixture.whenStable();
       fixture.detectChanges();
+       runRows(fixture.nativeElement)[0].click();
+       fixture.detectChanges();
+       const back = fixture.nativeElement.querySelector('[aria-label="Close run details"]') as HTMLButtonElement;
+       expect(back.classList.contains('min-[768px]:hidden')).toBe(true);
+       expect(back.classList.contains('compact:!inline-flex')).toBe(true);
       const layout = fixture.nativeElement.querySelector('[data-testid="inbox-layout"] > div') as HTMLElement;
       expect(layout.style.getPropertyValue('--ptah-list-width')).toBe('320px');
       expect(fixture.nativeElement.querySelector('[data-testid="inbox-layout-leading"]')).toBeNull();
