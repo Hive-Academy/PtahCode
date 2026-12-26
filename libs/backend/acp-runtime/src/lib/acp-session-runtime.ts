@@ -52,6 +52,7 @@ import type {
 import type { IProcessSpawner } from '@ptah-extension/platform-core';
 import type { EffortSupport, LanePermissionMode } from '@ptah-extension/shared';
 import type {
+  ProviderAvailableCommand,
   ProviderApprovalSink,
   ProviderSessionErrorCode,
   ProviderSessionEvent,
@@ -251,6 +252,10 @@ export interface AcpSession {
    * {@link getTurnId} names it as soon as this returns.
    */
   prompt(input: string | readonly ContentBlock[]): Promise<number>;
+  /** Prepare the chat mode and return a guarded synchronous submission. */
+  prepareSlashMode(
+    signal: AbortSignal,
+  ): Promise<(input: readonly ContentBlock[]) => void>;
   /** The running turn's id (the `turnId` its events carry), else undefined. */
   getTurnId(): string | undefined;
   /**
@@ -302,6 +307,14 @@ export interface AcpSession {
    * order (empty until one arrives). Each update replaces the whole list.
    */
   getAvailableCommands(): readonly AcpAvailableCommand[];
+  /** Pathless chat list, undefined until the first update. */
+  getAvailableCommandsSnapshot():
+    readonly ProviderAvailableCommand[] | undefined;
+  getCommandsVersion(): number;
+  hasPendingInstructions(): boolean;
+  onCommandsUpdated(
+    listener: (commands: readonly ProviderAvailableCommand[]) => void,
+  ): () => void;
   /** Resolves when the current agent process ends. Never rejects. */
   readonly exited: Promise<AcpProcessExit>;
   readonly stopped: Promise<void>;
@@ -536,6 +549,11 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   let advertisedModels: readonly AcpModelEntry[] = [];
   let reportedModelId: string | null = null;
   /** Latest `available_commands_update` list (session state, not history). */
+  let chatCommandsSnapshot: readonly ProviderAvailableCommand[] | undefined;
+  let commandsVersion = 0;
+  const commandsListeners = new Set<
+    (commands: readonly ProviderAvailableCommand[]) => void
+  >();
   let availableCommands: readonly AcpAvailableCommand[] = [];
   /**
    * Instructions still owed to a new session that took none on `session/new`:
@@ -776,7 +794,25 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       // The command list is session state, not history: an update sent while
       // `session/load` replays is still the agent's current list.
       const commands = readAvailableCommands(notification.update);
-      if (commands) availableCommands = commands;
+      if (commands) {
+        availableCommands = commands;
+        const previous = chatCommandsSnapshot;
+        if (
+          previous?.length !== commands.length ||
+          commands.some(
+            ({ name, description }, index) =>
+              name !== previous[index]?.name ||
+              description !== previous[index]?.description,
+          )
+        ) {
+          chatCommandsSnapshot = commands.map(({ name, description }) =>
+            description ? { name, description } : { name },
+          );
+          commandsVersion++;
+          for (const listener of commandsListeners)
+            listener(chatCommandsSnapshot);
+        }
+      }
       if (replayCollector) {
         // Everything `session/load` sends before it answers is history.
         replayCollector.add(replayMapper.map(notification.update));
@@ -816,7 +852,31 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
             ? { contextWindow: size }
             : {}),
         };
-        emit({ type: 'sessionUsage', usage: evidence });
+        if (profile.vendor === 'antigravity' && options.consumer === 'chat') {
+          const model = sessionModel();
+          const context = {
+            ...(model ? { model } : {}),
+            contextTokens: used,
+            ...(typeof size === 'number' ? { contextWindow: size } : {}),
+          };
+          const meta = _meta?.['antigravity'];
+          // agy 1.6.4 sends the same disjoint counters as PromptResponse.usage.
+          // Input excludes cache, output includes thoughts. Each frame replaces
+          // the previous one. Never promote a session notification to turnUsage.
+          const progress = isRecord(meta) && readAcpStandardUsage(meta['turnUsage']);
+          if (progress && promptInFlight && currentTurnId) {
+            emit({
+              type: 'usageProgress',
+              provider: name,
+              turnId: currentTurnId,
+              cumulative: true,
+              usage: { ...progress, ...context },
+            });
+          }
+          emit({ type: 'sessionUsage', usage: { ...evidence, ...context } });
+        } else {
+          emit({ type: 'sessionUsage', usage: evidence });
+        }
       }
       for (const body of mapper.map(notification.update)) emit(body);
     },
@@ -1929,6 +1989,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
    */
   const runPromptTurn = async (
     input: string | readonly ContentBlock[],
+    modePrepared = false,
   ): Promise<number> => {
     // Allocated first, so a respawn failure's error carries the turn id too.
     const turnId = `${sessionId ?? budgetRunId}:${budgetRunId}:${runtimeInstance}:${++promptSequence}`;
@@ -2011,10 +2072,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       // or is not sent at all. Set on every prompt, never from a cached mode:
       // the agent can change mode without telling the client (an approval
       // with no `kind`, a standing grant), and one `set_mode` per turn is cheap.
-      const startMode = profile.turnStartMode?.({
-        ...options,
-        permission: livePermission,
-      });
+      const startMode = modePrepared
+        ? undefined
+        : profile.turnStartMode?.({
+            ...options,
+            permission: livePermission,
+          });
       if (startMode) {
         const switched = await switchMode(conn, id, startMode);
         if (dropStale(target, 'session/set_mode reply')) return 1;
@@ -2166,7 +2229,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
 
   /** A prompt was accepted and has not settled (covers a respawn before it). */
   let turnAccepted = false;
-  const prompt = (input: string | readonly ContentBlock[]): Promise<number> => {
+  const prompt = (
+    input: string | readonly ContentBlock[],
+    modePrepared = false,
+  ): Promise<number> => {
     if (turnAccepted) {
       // Overlapping prompts would share one turn's state (PR #1444 review).
       return Promise.reject(
@@ -2176,7 +2242,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       );
     }
     turnAccepted = true;
-    const pending = runPromptTurn(input).finally(() => {
+    const pending = runPromptTurn(input, modePrepared).finally(() => {
       turnAccepted = false;
     });
     promptSettled = pending;
@@ -2417,6 +2483,51 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     getModes,
     getModels,
     getReportedState,
+    prepareSlashMode: async (abort) => {
+      const target = gen;
+      const conn = target.connection;
+      const id = sessionId;
+      const permission = livePermission;
+      const sequence = promptSequence;
+      const ready = () =>
+        !abort.aborted &&
+        !signal.aborted &&
+        !keyRejected &&
+        target === gen &&
+        isLive(target) &&
+        setupComplete &&
+        sessionId === id &&
+        !turnAccepted &&
+        !promptInFlight &&
+        livePermission === permission &&
+        sequence === promptSequence;
+      if (profile.vendor !== 'antigravity' || !conn || !id || !ready())
+        throw new Error('Session unavailable for command');
+      const mode = profile.turnStartMode?.({ ...options, permission });
+      if (mode && !(await switchMode(conn, id, mode)).ok)
+        throw new Error('Command mode switch failed');
+      const expectedMode = mode ?? target.mode?.id;
+      // This closure is the only path that skips the ordinary per-turn mode RPC.
+      // Check before allocating a turn. Antigravity has no other pre-send awaits.
+      return (input) => {
+        if (
+          !ready() ||
+          target.mode?.id !== expectedMode ||
+          (config.requireConfirmedMode &&
+            (!target.requiredModeId ||
+              target.mode?.id !== target.requiredModeId))
+        )
+          throw new Error('Session changed during command preparation');
+        void prompt(input, true);
+      };
+    },
+    getAvailableCommandsSnapshot: () => chatCommandsSnapshot,
+    getCommandsVersion: () => commandsVersion,
+    hasPendingInstructions: () => !!pendingInstructions,
+    onCommandsUpdated: (listener) => {
+      commandsListeners.add(listener);
+      return () => commandsListeners.delete(listener);
+    },
     getAvailableCommands: () => availableCommands,
     get exited() {
       return gen.transport.exited;

@@ -469,6 +469,12 @@ export const MESSAGE_TYPES = {
    * higher revision. Carries `GithubSetupPush`.
    */
   GITHUB_SETUP_CHANGED: 'github:setupChanged',
+  /**
+   * Backend → Frontend: an Antigravity chat session's live `/` command
+   * catalog changed (load, update, or session removal/replacement).
+   * Pathless payload: `{ sessionId: string; providerId?: string }`.
+   */
+  AUTOCOMPLETE_COMMANDS_INVALIDATED: 'autocomplete:commandsInvalidated',
 } as const;
 
 /**

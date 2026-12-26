@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { DatabaseSync } from 'node:sqlite';
 import {
   canonicalUsageProviderId,
@@ -7,6 +8,7 @@ import {
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { SessionStoreDatabase } from './session-store-database';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { SESSION_STORE_MIGRATIONS } from './session-store-migrations';
 import { SqliteSessionUsageSink } from './sqlite-session-usage-sink';
@@ -1386,11 +1388,28 @@ describe('SessionStatsRepository', () => {
       expect(aggregateSql).toContain('FROM session_usage_turns');
       const plan = store.raw
         .prepare(`EXPLAIN QUERY PLAN ${aggregateSql}`)
-        .all(JSON.stringify(overrides), '/work/a', 0, 86_400_000);
+        .all(
+          JSON.stringify(overrides),
+          '/work/a',
+          0,
+          86_400_000,
+          '/work/a',
+          0,
+          86_400_000,
+          '[]',
+        );
+      // Workspace-scoped indexed CTE: uses existing v16 workspace + session indexes instead of scanning all workspaces.
       expect(
         plan.some((row) =>
           String(row['detail']).includes(
-            'USING INDEX idx_session_usage_turns_time',
+            'USING INDEX idx_session_usage_workspace_time',
+          ),
+        ),
+      ).toBe(true);
+      expect(
+        plan.some((row) =>
+          /USING (?:COVERING )?INDEX idx_sessions_ledger_workspace_key/.test(
+            String(row['detail']),
           ),
         ),
       ).toBe(true);
@@ -3590,7 +3609,7 @@ describe('repository worktree totals', () => {
     }
   });
 
-  it('throws between the count and the rows statements when the signal aborts', async () => {
+  it('throws between slices when the signal aborts', async () => {
     const store = openTestStore();
     try {
       const repository = new SessionStatsRepository(store);
@@ -3599,14 +3618,14 @@ describe('repository worktree totals', () => {
       const db = await store.ready();
       const prepare = db.prepare.bind(db);
       jest.spyOn(db, 'prepare').mockImplementation((sql: string) => {
-        if (sql.includes('COUNT(DISTINCT')) controller.abort();
+        if (sql.includes('GROUP BY pathKey')) controller.abort();
         return prepare(sql);
       });
       await expect(
         repository.getRepositoryWorktreeTotals(
           'repo-a',
           0,
-          WINDOW,
+          WINDOW * 5,
           [],
           controller.signal,
         ),
@@ -4216,6 +4235,328 @@ describe('readWorkspaceUsageSnapshot', () => {
       expect(
         after.groups.find((group) => group.source === 'replay')?.input_tokens,
       ).toBe(before[0]?.input_tokens);
+    } finally {
+      writerRaw.close();
+      opened.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads multi-slice WAL snapshots in one read-only connection across yields without discarding passes on concurrent writes (S5)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ptah-usage-wal-ro-'));
+    const file = join(dir, 'sessions.sqlite');
+    const logger = {
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+    } as unknown as import('@ptah-extension/vscode-core').Logger;
+    let activeConnections = 0;
+    let openedConnections = 0;
+    let groupQueries = 0;
+    let maxRangeQueriedMs = 0;
+    let onSliceRead: (() => void) | undefined;
+
+    const store = new SessionStoreDatabase(file, logger, (dbFile) => {
+      const raw = new DatabaseSync(dbFile);
+      openedConnections++;
+      activeConnections++;
+      const adapted = adaptTestDatabase(raw);
+      return {
+        open: true,
+        inTransaction: false,
+        exec: (sql: string) => adapted.exec(sql),
+        prepare: (sql: string) => {
+          const stmt = adapted.prepare(sql);
+          if (!sql.includes('GROUP BY 1, 2, 3, 4, 5, 6')) return stmt;
+          return {
+            ...stmt,
+            all: (...params: unknown[]) => {
+              groupQueries++;
+              // workspaceTurnsArgs: [scope, from, until, scope, from, until, excluded]
+              const from = typeof params[1] === 'number' ? params[1] : 0;
+              const until = typeof params[2] === 'number' ? params[2] : 0;
+              if (until - from > maxRangeQueriedMs) {
+                maxRangeQueriedMs = until - from;
+              }
+              const rows = stmt.all(...params);
+              onSliceRead?.();
+              return rows;
+            },
+          };
+        },
+        pragma: () => undefined,
+        transaction: <F extends (...args: unknown[]) => unknown>(fn: F) => fn,
+        close: () => {
+          activeConnections--;
+          raw.close();
+        },
+      };
+    });
+
+    const writerRaw = new DatabaseSync(file);
+    try {
+      await store.ready();
+      writerRaw.exec('PRAGMA busy_timeout = 5000');
+      const writerDb = adaptTestDatabase(writerRaw);
+      const writerRepo = new SessionStatsRepository({
+        ready: async () => writerDb,
+      });
+      const reader = new SessionStatsRepository(store, logger);
+
+      // Seed 4 slices across 10 days: [0, 10*T)
+      await reader.recordUsage({
+        ...contribution,
+        workspaceKey: '/work/a',
+        occurredAtMs: T,
+        eventKey: 'initial-1',
+        inputTokens: 100,
+      });
+      await reader.recordUsage({
+        ...contribution,
+        workspaceKey: '/work/a',
+        occurredAtMs: 5 * T,
+        eventKey: 'initial-2',
+        inputTokens: 200,
+      });
+
+      const multiRange: [number, number] = [0, 10 * T];
+      let writeSeq = 0;
+      onSliceRead = () => {
+        writeSeq++;
+        writerDb.exec('BEGIN IMMEDIATE');
+        writerRepo.writeEventsInTransaction(writerDb, [
+          [
+            {
+              ...contribution,
+              workspaceKey: '/work/a',
+              occurredAtMs: 7 * T + writeSeq,
+              eventKey: `mid-flight-${writeSeq}`,
+              inputTokens: 9_000,
+            },
+          ],
+        ]);
+        writerDb.exec('COMMIT');
+      };
+
+      const snapshot = await reader.readWorkspaceUsageSnapshot(
+        '/work/a',
+        ...multiRange,
+      );
+      onSliceRead = undefined;
+
+      // Expect 4 slices (0-3d, 3-6d, 6-9d, 9-10d) read in ONE pass with 0 discarded passes.
+      expect(groupQueries).toBe(4);
+      expect(maxRangeQueriedMs).toBeLessThanOrEqual(3 * T);
+      expect(openedConnections).toBe(2); // primary + 1 read-only connection
+      expect(activeConnections).toBe(1); // read-only connection was closed
+      const totalInput = snapshot.groups.reduce(
+        (sum, row) => sum + row.input_tokens,
+        0,
+      );
+      expect(totalInput).toBe(300);
+
+      // Next read sees all mid-flight writes.
+      const after = await reader.readWorkspaceUsageSnapshot(
+        '/work/a',
+        ...multiRange,
+      );
+      expect(
+        after.groups.reduce((sum, row) => sum + row.input_tokens, 0),
+      ).toBe(300 + writeSeq * 9_000);
+      expect(activeConnections).toBe(1);
+    } finally {
+      writerRaw.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('releases the read-only snapshot connection on abort, slice error, and store dispose (S5)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ptah-usage-ro-release-'));
+    const file = join(dir, 'sessions.sqlite');
+    const logger = {
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+    } as unknown as import('@ptah-extension/vscode-core').Logger;
+    let activeConnections = 0;
+    let sliceIndex = 0;
+    let failOnSlice: number | null = null;
+    let abortOnSlice: AbortController | null = null;
+    let closeStoreOnSlice: SessionStoreDatabase | null = null;
+
+    const store = new SessionStoreDatabase(file, logger, (dbFile) => {
+      const raw = new DatabaseSync(dbFile);
+      activeConnections++;
+      const adapted = adaptTestDatabase(raw);
+      return {
+        open: true,
+        inTransaction: false,
+        exec: (sql: string) => adapted.exec(sql),
+        prepare: (sql: string) => {
+          const stmt = adapted.prepare(sql);
+          if (!sql.includes('GROUP BY 1, 2, 3, 4, 5, 6')) return stmt;
+          return {
+            ...stmt,
+            all: (...params: unknown[]) => {
+              sliceIndex++;
+              if (failOnSlice === sliceIndex) {
+                throw new Error('injected slice read failure');
+              }
+              if (abortOnSlice && sliceIndex === 1) {
+                abortOnSlice.abort();
+              }
+              if (closeStoreOnSlice && sliceIndex === 1) {
+                closeStoreOnSlice.close();
+              }
+              return stmt.all(...params);
+            },
+          };
+        },
+        pragma: () => undefined,
+        transaction: <F extends (...args: unknown[]) => unknown>(fn: F) => fn,
+        close: () => {
+          activeConnections--;
+          raw.close();
+        },
+      };
+    });
+
+    try {
+      const reader = new SessionStatsRepository(store, logger);
+      await reader.recordUsage({
+        ...contribution,
+        workspaceKey: '/work/a',
+        occurredAtMs: T,
+      });
+
+      // 1. Abort between slices
+      sliceIndex = 0;
+      abortOnSlice = new AbortController();
+      await expect(
+        reader.readWorkspaceUsageSnapshot(
+          '/work/a',
+          0,
+          10 * T,
+          undefined,
+          undefined,
+          abortOnSlice.signal,
+        ),
+      ).rejects.toThrow();
+      abortOnSlice = null;
+      expect(activeConnections).toBe(1);
+
+      // 2. Error on slice 2
+      sliceIndex = 0;
+      failOnSlice = 2;
+      await expect(
+        reader.readWorkspaceUsageSnapshot('/work/a', 0, 10 * T),
+      ).rejects.toThrow('injected slice read failure');
+      failOnSlice = null;
+      expect(activeConnections).toBe(1);
+
+      // 3. Dispose store mid-yield
+      sliceIndex = 0;
+      closeStoreOnSlice = store;
+      await expect(
+        reader.readWorkspaceUsageSnapshot('/work/a', 0, 10 * T),
+      ).rejects.toThrow();
+      closeStoreOnSlice = null;
+      expect(activeConnections).toBe(0);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads on the primary connection when the read-only connection cannot open', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ptah-usage-ro-open-'));
+    const opened = openTestStore(join(dir, 'sessions.sqlite'));
+    try {
+      const store = Object.assign(Object.create(opened), {
+        openReadOnlyConnection: () =>
+          Promise.reject(new Error('unable to open database file')),
+      }) as typeof opened;
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({
+        ...contribution,
+        workspaceKey: '/work/a',
+        occurredAtMs: T,
+      });
+      const day = 86_400_000;
+      const snapshot = await repository.readWorkspaceUsageSnapshot(
+        '/work/a',
+        T,
+        T + 20 * day,
+      );
+      expect(snapshot.groups).toHaveLength(1);
+    } finally {
+      opened.raw.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never falls back to a full-range synchronous transaction when a fallback store has concurrent writes between slices (S5)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ptah-usage-fallback-s5-'));
+    const file = join(dir, 'sessions.sqlite');
+    const opened = openTestStore(file);
+    const writerRaw = new DatabaseSync(file);
+    try {
+      opened.raw.exec('PRAGMA journal_mode = WAL');
+      const writer = openTestStoreOn(writerRaw);
+      const writerDb = await writer.ready();
+      const writerRepository = new SessionStatsRepository(writer);
+      const reader = new SessionStatsRepository(opened);
+      await reader.recordUsage({
+        ...contribution,
+        workspaceKey: '/work/a',
+        occurredAtMs: T,
+      });
+
+      const base = await opened.ready();
+      let maxRangeQueriedMs = 0;
+      let writeSeq = 0;
+      const db: Pick<SqliteDatabase, 'exec' | 'prepare'> = {
+        exec: (sql) => base.exec(sql),
+        prepare: (sql) => {
+          const stmt = base.prepare(sql);
+          if (!sql.includes('GROUP BY 1, 2, 3, 4, 5, 6')) return stmt;
+          return {
+            ...stmt,
+            all: (...params: unknown[]) => {
+              const from = typeof params[1] === 'number' ? params[1] : 0;
+              const until = typeof params[2] === 'number' ? params[2] : 0;
+              if (until - from > maxRangeQueriedMs) {
+                maxRangeQueriedMs = until - from;
+              }
+              const rows = stmt.all(...params);
+              writeSeq++;
+              writerDb.exec('BEGIN IMMEDIATE');
+              writerRepository.writeEventsInTransaction(writerDb, [
+                [
+                  {
+                    ...contribution,
+                    workspaceKey: '/work/a',
+                    occurredAtMs: T + writeSeq,
+                    eventKey: `contend-${writeSeq}`,
+                  },
+                ],
+              ]);
+              writerDb.exec('COMMIT');
+              return rows;
+            },
+          };
+        },
+      };
+      const contendedRepo = new SessionStatsRepository({
+        ready: async () => db,
+      });
+      await expect(
+        contendedRepo.readWorkspaceUsageSnapshot('/work/a', 0, 10 * T),
+      ).rejects.toMatchObject({ code: 'USAGE_SNAPSHOT_CONTENTION' });
+      expect(maxRangeQueriedMs).toBeLessThanOrEqual(3 * T);
     } finally {
       writerRaw.close();
       opened.close();

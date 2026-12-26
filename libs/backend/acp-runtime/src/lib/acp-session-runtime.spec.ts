@@ -439,6 +439,130 @@ describe('createAcpSession', () => {
     h.abort.abort();
   });
 
+  // Sanitized usage fields from agy 1.6.4 turn.ndjson, second prompt.
+  const calls = [
+    {
+      used: 20221,
+      inputTokens: 19713,
+      outputTokens: 508,
+      cachedReadTokens: 0,
+      thoughtTokens: 366,
+      totalTokens: 20221,
+    },
+    {
+      used: 20315,
+      inputTokens: 22293,
+      outputTokens: 579,
+      cachedReadTokens: 17664,
+      thoughtTokens: 399,
+      totalTokens: 40536,
+    },
+    {
+      used: 20586,
+      inputTokens: 24537,
+      outputTokens: 726,
+      cachedReadTokens: 35859,
+      thoughtTokens: 441,
+      totalTokens: 61122,
+    },
+  ].map(({ used, ...tokens }) => ({
+    sessionUpdate: 'usage_update',
+    used,
+    size: 1048576,
+    _meta: { antigravity: { turnUsage: { ...tokens, cachedWriteTokens: 0 } } },
+  }));
+
+  it('omits null agy cache counts but keeps explicit zero on progress and response', async () => {
+    const frame = calls[0];
+    const usage = {
+      ...frame._meta.antigravity.turnUsage,
+      cachedWriteTokens: null,
+    };
+    const h = start(
+      {},
+      (agent) => {
+        agent.handle('session/prompt', async (_params, fake) => {
+          await fake.sessionUpdate(SESSION_ID, {
+            ...frame,
+            _meta: { antigravity: { turnUsage: usage } },
+          });
+          return { result: { stopReason: 'end_turn', usage } };
+        });
+      },
+      antigravityAcpProfile,
+      { consumer: 'chat' },
+    );
+    await h.session.start();
+    await h.session.prompt('usage');
+    const readings = h.events.filter(
+      (e) => e.type === 'usageProgress' || e.type === 'usage',
+    );
+    expect(readings).toHaveLength(2);
+    for (const reading of readings) {
+      expect(reading.usage).toHaveProperty('cacheReadTokens', 0);
+      expect(reading.usage).not.toHaveProperty('cacheWriteTokens');
+    }
+    h.abort.abort();
+  });
+
+  it.each(['chat', 'lane'] as const)(
+    'keeps agy cumulative progress separate from %s billing',
+    async (consumer) => {
+      let turn = 0;
+      const h = start(
+        {},
+        (agent) => {
+          agent.handle('session/prompt', async (_params, fake) => {
+            turn++;
+            const usage = calls[2]._meta.antigravity.turnUsage;
+            if (turn === 1) {
+              for (const frame of calls)
+                await fake.sessionUpdate(SESSION_ID, frame);
+              return { result: { stopReason: 'end_turn', usage } };
+            }
+            // A delayed frame has no turn identity and cannot be a billing source.
+            await fake.sessionUpdate(SESSION_ID, calls[2]);
+            return { result: { stopReason: 'end_turn' } };
+          });
+        },
+        antigravityAcpProfile,
+        { consumer },
+      );
+      await h.session.start();
+      await h.session.prompt('first');
+      const progress = h.events.filter((e) => e.type === 'usageProgress');
+      expect(progress).toEqual(
+        consumer === 'lane'
+          ? []
+          : calls.map(({ used, _meta }) =>
+              expect.objectContaining({
+                cumulative: true,
+                usage: expect.objectContaining({
+                  inputTokens: _meta.antigravity.turnUsage.inputTokens,
+                  outputTokens: _meta.antigravity.turnUsage.outputTokens,
+                  cacheReadTokens: _meta.antigravity.turnUsage.cachedReadTokens,
+                  cacheWriteTokens: 0,
+                  contextTokens: used,
+                  contextWindow: 1048576,
+                }),
+              }),
+            ),
+      );
+      await h.session.prompt('second');
+      expect(
+        h.events.filter((e) => e.type === 'usage').map((e) => e.usage),
+      ).toEqual([
+        expect.objectContaining({
+          inputTokens: 24537,
+          outputTokens: 726,
+          cacheReadTokens: 35859,
+        }),
+        undefined,
+      ]);
+      h.abort.abort();
+    },
+  );
+
   it('does not bill a Kimi turn from a delayed usage update of the previous prompt', async () => {
     const selectedModel = 'kimi-code/kimi-for-coding';
     // Turn A's complete snapshot and USD cost, as Kimi sends it after the fact.
@@ -1349,6 +1473,42 @@ describe('available commands', () => {
     await h.session.prompt('hi');
     return h.session;
   }
+
+  it('publishes pathless changes including first empty while refreshing lane paths', async () => {
+    const h = start({}, (agent) =>
+      agent.handle('session/prompt', async (params, fake) => {
+        for (const availableCommands of [
+          [],
+          [],
+          ...[1, 2].map((n) => [
+            {
+              name: 'test',
+              description: 'desc',
+              _meta: { path: 'private' + n },
+            },
+          ]),
+        ]) {
+          await fake.sessionUpdate(String(params['sessionId']), {
+            sessionUpdate: 'available_commands_update',
+            availableCommands,
+          });
+        }
+        return { result: { stopReason: 'end_turn' } };
+      }),
+    );
+    await h.session.start();
+    const updated = jest.fn();
+    expect(h.session.getAvailableCommandsSnapshot()).toBeUndefined();
+    const off = h.session.onCommandsUpdated(updated);
+    await h.session.prompt('hi');
+    off();
+    expect(updated.mock.calls).toEqual([
+      [[]],
+      [[{ name: 'test', description: 'desc' }]],
+    ]);
+    expect(h.session.getCommandsVersion()).toBe(2);
+    expect(h.session.getAvailableCommands()[0]?.path).toBe('private2');
+  });
 
   it('keeps the latest Grok list: 55 entries, skills carry their SKILL.md path', async () => {
     const commands = (await captured('grok-plain-turn.ndjson')).getAvailableCommands();

@@ -407,6 +407,10 @@ export interface ChatAbortParams {
   sessionId: SessionId;
   /** Caller of the abort. A missing source records `internal-abort`. */
   source?: ChatAbortSource;
+  /** Closing or resetting tab, which may differ from the stream owner. */
+  tabId?: string;
+  /** Whether another renderer view still shows this session. */
+  stillDisplayed?: boolean;
 }
 
 /** Response from chat:abort RPC method */
