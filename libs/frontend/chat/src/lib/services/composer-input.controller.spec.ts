@@ -224,21 +224,24 @@ describe('ComposerInputController', () => {
       expect(discovery.fetchCommands).not.toHaveBeenCalled();
     });
 
-    it('stops the loading state when the menu closes during a fetch', async () => {
-      let finish!: () => void;
-      discovery.fetchCommands.mockReturnValueOnce(
-        new Promise<void>((resolve) => {
-          finish = resolve;
-        }),
-      );
-      controller.handleSlashActivated({ query: '', cursorPosition: 1 });
-      expect(controller.isLoadingSuggestions()).toBe(true);
-      controller.closeSuggestions();
-      expect(controller.isLoadingSuggestions()).toBe(false);
-      finish();
-      await Promise.resolve();
-      expect(controller.isLoadingSuggestions()).toBe(false);
-    });
+    it.each(['closeSuggestions', 'handleSlashClosed'] as const)(
+      'stops the loading state when %s runs during a fetch',
+      async (close) => {
+        let finish!: () => void;
+        discovery.fetchCommands.mockReturnValueOnce(
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+        );
+        controller.handleSlashActivated({ query: '', cursorPosition: 1 });
+        expect(controller.isLoadingSuggestions()).toBe(true);
+        controller[close]();
+        expect(controller.isLoadingSuggestions()).toBe(false);
+        finish();
+        await Promise.resolve();
+        expect(controller.isLoadingSuggestions()).toBe(false);
+      },
+    );
 
     it('drops an older list while the source is loading', async () => {
       controller.handleSlashActivated({ query: '', cursorPosition: 1 });

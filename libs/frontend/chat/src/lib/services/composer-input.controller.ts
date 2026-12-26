@@ -443,6 +443,7 @@ export class ComposerInputController {
   handleSlashClosed(): void {
     if (this._suggestionMode() === 'slash-trigger') {
       this._commandFetchSeq++;
+      this._isFetching.set(false);
       this._showSuggestions.set(false);
       this._suggestionMode.set(null);
       this.clearTriggerProjectionTimeout();
@@ -735,6 +736,7 @@ export class ComposerInputController {
 
   private handleCommandScopeChanged(): void {
     this._commandFetchSeq++;
+    if (this._suggestionMode() !== 'at-trigger') this._isFetching.set(false);
     this._commandSuggestions = null;
     (
       this.commandDiscovery as unknown as { clearCache?: () => void }

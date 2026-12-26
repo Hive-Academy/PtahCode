@@ -267,6 +267,8 @@ describe('ContainedCommandTemplates', () => {
     'JavaScript',
     ' js',
     'js ',
+    '\rjs',
+    '\rJavaScript',
     'coffee',
     'json',
     'toml',

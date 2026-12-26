@@ -69,7 +69,7 @@ const FRONTMATTER_BLOCK =
 const FRONTMATTER_ENTRY = /^([A-Za-z0-9_-]+)[ \t]*:[ \t]*(.*)$/;
 
 /** The format name after the opening delimiter, for example `---yaml`. */
-const FRONTMATTER_LANGUAGE = /^\uFEFF?---([^\r\n]*)/;
+const FRONTMATTER_LANGUAGE = /^\uFEFF?---([^\n]*)/;
 
 const refuseEngine = {
   parse: (): never => {
