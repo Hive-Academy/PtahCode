@@ -272,6 +272,13 @@ export interface TaskLinkedSession {
   prLinks: SessionPrLinkSummary[];
   /** The session's latest todo progress; null when none was recorded. */
   todos: SessionTodoProgress | null;
+  /**
+   * The worktree the session runs in, as the organization record stored it;
+   * null (or absent from an older host) when it runs outside a linked
+   * worktree. The board uses it to keep a worktree copy badge only for the
+   * worktrees that are linked to the task.
+   */
+  worktreePath?: string | null;
 }
 
 /** Parameters for session:listForTasks */

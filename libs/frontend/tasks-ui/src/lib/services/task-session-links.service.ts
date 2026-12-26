@@ -285,8 +285,13 @@ function isLinkedSession(value: unknown): value is TaskLinkedSession {
 /** Keep a session row whose optional parts are malformed, minus those parts. */
 function withValidParts(session: TaskLinkedSession): TaskLinkedSession {
   const prLinks: unknown = session.prLinks;
+  const worktreePath: unknown = session.worktreePath;
   return {
     ...session,
+    worktreePath:
+      typeof worktreePath === 'string' && worktreePath.length > 0
+        ? worktreePath
+        : null,
     todos: validTodos(session.todos),
     prLinks: Array.isArray(prLinks)
       ? prLinks.filter(

@@ -1,11 +1,14 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type {
   TaskGraph,
+  TaskLinkedSession,
   TaskSpecSummary,
   TaskStatus,
 } from '@ptah-extension/shared';
 import type { TaskBoardColumn } from '../../services/tasks-store.service';
 import type { TaskStartRequest } from '../../types/task-agent.types';
+import { TaskSessionLinksService } from '../../services/task-session-links.service';
 import { TaskListComponent } from './task-list.component';
 
 function makeTask(
@@ -48,8 +51,35 @@ function makeGraph(rollup: TaskGraph['rollup']): TaskGraph {
 }
 
 describe('TaskListComponent', () => {
+  let links: ReturnType<typeof signal<Map<string, TaskLinkedSession[]>>>;
+
+  function linked(worktreePath: string | null): TaskLinkedSession {
+    return {
+      sessionId: 'sess-1',
+      name: 'Board start',
+      role: 'primary',
+      source: 'board-start',
+      livePhase: null,
+      prLinks: [],
+      todos: null,
+      worktreePath,
+    };
+  }
+
   beforeEach(() => {
-    TestBed.configureTestingModule({ imports: [TaskListComponent] });
+    links = signal(new Map<string, TaskLinkedSession[]>());
+    TestBed.configureTestingModule({
+      imports: [TaskListComponent],
+      providers: [
+        {
+          provide: TaskSessionLinksService,
+          useValue: {
+            retain: () => () => {},
+            linksFor: (taskId: string) => links().get(taskId) ?? [],
+          },
+        },
+      ],
+    });
   });
 
   function render(
@@ -767,6 +797,17 @@ describe('TaskListComponent', () => {
   // ---------------------------------------------------------------------------
 
   it('shows worktree and copy badges even when the task cannot start', () => {
+    links.set(
+      new Map([
+        [
+          'TASK_2026_201',
+          [
+            linked('C:/repo/worktrees/feature-x'),
+            linked('C:/repo/worktrees/feature-y'),
+          ],
+        ],
+      ]),
+    );
     const { host } = render([
       column('done', [
         makeTask('TASK_2026_200', 'done', {
@@ -800,6 +841,31 @@ describe('TaskListComponent', () => {
     expect(
       local.querySelector('[data-testid="task-row-worktree-row"]'),
     ).toBeNull();
+  });
+
+  it('GitHub #1771 D1: hides copies in worktrees with no session linked to the task', () => {
+    links.set(
+      new Map([['TASK_2026_201', [linked('C:/repo/worktrees/feature-x')]]]),
+    );
+    const { host } = render([
+      column('done', [
+        makeTask('TASK_2026_201', 'done', {
+          siblingCopies: [
+            { path: 'C:/repo/worktrees/feature-x', branch: 'feature/x' },
+            { path: 'C:/repo/worktrees/feature-y', branch: 'feature/y' },
+          ],
+        }),
+      ]),
+    ]);
+    const copies = host.querySelector(
+      '[data-testid="task-row-sibling-copies"]',
+    );
+
+    expect(copies?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'also in 1 worktree',
+    );
+    expect(copies?.getAttribute('aria-label')).toContain('feature/x');
+    expect(copies?.getAttribute('aria-label')).not.toContain('feature/y');
   });
 
   it('Finding 8: disables Start, Start isolated and Assign on a sibling row with an accessible reason and never emits startTask', () => {
