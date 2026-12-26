@@ -242,6 +242,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
               variant="link"
               size="xs"
               noPadding
+              class="compact:!min-h-11"
               (click)="openSiblingRequested.emit('antigravity-cli')"
               aria-label="Open {{ names['antigravity-cli'] }} connection"
             >

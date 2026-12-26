@@ -22,19 +22,46 @@ describe('AttachmentTrayComponent', () => {
       imports: [TrayHost],
       providers: [
         { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
-        { provide: FilePickerService, useValue: { isFileSupported: () => true } },
+        {
+          provide: FilePickerService,
+          useValue: { isFileSupported: () => true },
+        },
       ],
     });
     const fixture = TestBed.createComponent(TrayHost);
-    fixture.componentInstance.attachments.addFile({ path: '/ws/brief.md', name: 'brief.md', size: 12, type: 'text', isLarge: false, tokenEstimate: 3 });
+    fixture.componentInstance.attachments.addFile({
+      path: '/ws/brief.md',
+      name: 'brief.md',
+      size: 12,
+      type: 'text',
+      isLarge: false,
+      tokenEstimate: 3,
+    });
     fixture.componentInstance.attachments.showError('Image too large');
     fixture.detectChanges();
     const element = fixture.nativeElement as HTMLElement;
-    expect(element.querySelector('button[aria-label="Attach files"]')).not.toBeNull();
-    expect(element.querySelector('button[aria-label="Attach images"]')).not.toBeNull();
-    expect(element.querySelector('[role="group"][aria-label="Drop image attachments here"]')).not.toBeNull();
-    expect(element.querySelector('[role="alert"]')?.textContent).toContain('Image too large');
-    const remove = element.querySelector('button[aria-label="Remove brief.md"]') as HTMLButtonElement;
+    expect(
+      element.querySelector('button[aria-label="Attach files"]'),
+    ).not.toBeNull();
+    expect(
+      element.querySelector('button[aria-label="Attach images"]'),
+    ).not.toBeNull();
+    expect(
+      element.querySelector(
+        '[role="group"][aria-label="Drop image attachments here"]',
+      ),
+    ).not.toBeNull();
+    expect(element.querySelector('[role="alert"]')?.textContent).toContain(
+      'Image too large',
+    );
+    expect(
+      element
+        .querySelector('.ptah-fold-fade')
+        ?.classList.contains('compact:max-h-[min(12rem,40dvh)]'),
+    ).toBe(true);
+    const remove = element.querySelector(
+      'button[aria-label="Remove brief.md"]',
+    ) as HTMLButtonElement;
     expect(remove).not.toBeNull();
     remove.click();
     fixture.detectChanges();
@@ -47,20 +74,36 @@ describe('AttachmentTrayComponent', () => {
       imports: [TrayHost],
       providers: [
         { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
-        { provide: FilePickerService, useValue: { isFileSupported: () => true } },
+        {
+          provide: FilePickerService,
+          useValue: { isFileSupported: () => true },
+        },
       ],
     });
     const fixture = TestBed.createComponent(TrayHost);
     fixture.componentInstance.attachments.images.set([
-      { id: 'img-1', data: 'aGk=', mediaType: 'image/png', dataUrl: 'data:image/png;base64,aGk=', name: 'shot.png' },
+      {
+        id: 'img-1',
+        data: 'aGk=',
+        mediaType: 'image/png',
+        dataUrl: 'data:image/png;base64,aGk=',
+        name: 'shot.png',
+      },
     ]);
     fixture.detectChanges();
     const element = fixture.nativeElement as HTMLElement;
-    expect(element.querySelector('[data-testid="attachment-image-blocked"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="attachment-image-blocked"]'),
+    ).toBeNull();
     fixture.componentInstance.blocked.set(true);
     fixture.detectChanges();
-    expect(element.querySelector('[data-testid="attachment-image-blocked"]')?.textContent).toBe("Can't send");
-    expect(element.querySelector('button[aria-label="Remove shot.png"]')?.classList).toContain('opacity-100');
+    expect(
+      element.querySelector('[data-testid="attachment-image-blocked"]')
+        ?.textContent,
+    ).toBe("Can't send");
+    expect(
+      element.querySelector('button[aria-label="Remove shot.png"]')?.classList,
+    ).toContain('opacity-100');
     fixture.destroy();
   });
 
@@ -69,26 +112,47 @@ describe('AttachmentTrayComponent', () => {
       imports: [TrayHost],
       providers: [
         { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
-        { provide: FilePickerService, useValue: { isFileSupported: () => true } },
+        {
+          provide: FilePickerService,
+          useValue: { isFileSupported: () => true },
+        },
       ],
     });
     const fixture = TestBed.createComponent(TrayHost);
     fixture.componentInstance.attachments.images.set([
-      { id: 'img-1', data: 'aGk=', mediaType: 'image/png', dataUrl: 'data:image/png;base64,aGk=', name: 'shot.png' },
+      {
+        id: 'img-1',
+        data: 'aGk=',
+        mediaType: 'image/png',
+        dataUrl: 'data:image/png;base64,aGk=',
+        name: 'shot.png',
+      },
       // A remote upload keeps no bytes; another device's queued image arrives with `data: ''`.
-      { id: 'img-2', data: '', mediaType: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,', name: 'phone.jpg' },
+      {
+        id: 'img-2',
+        data: '',
+        mediaType: 'image/jpeg',
+        dataUrl: 'data:image/jpeg;base64,',
+        name: 'phone.jpg',
+      },
     ]);
     fixture.detectChanges();
     const element = fixture.nativeElement as HTMLElement;
-    const shot = element.querySelector('[role="img"][aria-label="shot.png"]') as HTMLElement;
+    const shot = element.querySelector(
+      '[role="img"][aria-label="shot.png"]',
+    ) as HTMLElement;
     expect(shot.style.backgroundImage).toContain('data:image/png;base64,aGk=');
-    const placeholders = element.querySelectorAll('[data-testid="attachment-image-placeholder"]');
+    const placeholders = element.querySelectorAll(
+      '[data-testid="attachment-image-placeholder"]',
+    );
     expect(placeholders).toHaveLength(1);
     expect(placeholders[0].getAttribute('aria-label')).toBe('phone.jpg');
     expect(placeholders[0].getAttribute('role')).toBe('img');
     expect((placeholders[0] as HTMLElement).style.backgroundImage).toBe('');
     expect(element.innerHTML).not.toContain('base64,)');
-    expect(element.querySelector('button[aria-label="Remove phone.jpg"]')).not.toBeNull();
+    expect(
+      element.querySelector('button[aria-label="Remove phone.jpg"]'),
+    ).not.toBeNull();
     fixture.destroy();
   });
 });
