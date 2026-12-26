@@ -1470,6 +1470,35 @@ describe('inspector owner supplement', () => {
     expect(meter[0].value).toBe('128 requests');
   });
 
+  it('keeps a configured account card when a lane group mixes two accounts', () => {
+    // A group with runs on two accounts shows no single account: its
+    // "Multiple accounts" card has no windows, so it must not mark either
+    // owner as represented. Otherwise the configured-owner pass loses the
+    // quota windows and the request meter of the configured Ollama Cloud
+    // account (issue #1807).
+    const second = owner('ollama-cloud', 'credential', 'ffffffffffffffff', 'Ollama Cloud');
+    const metered = snapshot(cloud, {
+      localUsage: {
+        kind: 'local-usage', source: 'provider-api', label: 'Requests',
+        observedAt: NOW, tokens: 0, estimatedCostUsd: 0, requests: 128,
+      },
+    });
+    const vm = buildStatsLimitViewModel(input({
+      owners: [snapshot(CLAUDE_A), metered, snapshot(second)],
+      laneRuns: [
+        run({ quotaOwner: cloud }),
+        run({ quotaOwner: second }),
+      ],
+    }));
+    const mixed = vm.providerLimits.find(row => row.ownerState === 'multiple');
+    expect(mixed?.message).toBe('Multiple accounts');
+    expect(mixed?.windows).toEqual([]);
+    const configured = vm.providerLimits.find(row => row.id === `provider:owner:${cloud.key}`);
+    expect(configured).toBeDefined();
+    expect(configured?.windows.filter(tile => tile.kind === 'window')).toHaveLength(2);
+    expect(configured?.windows.find(tile => tile.kind === 'local-usage')?.value).toBe('128 requests');
+  });
+
   it('shows the Grok API-key reason on the card, provider row and session tile', () => {
     const credential = owner('grok', 'credential', 'aaaaaaaaaaaaaaaa', 'Grok');
     const entry = snapshot(credential, {
