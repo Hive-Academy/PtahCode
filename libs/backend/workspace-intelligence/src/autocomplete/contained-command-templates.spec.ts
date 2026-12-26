@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import {
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -88,7 +89,13 @@ describe('ContainedCommandTemplates', () => {
       providerId: 'antigravity-cli',
       sessionId: 's1',
     });
-    expect(listed.map((r) => ({ name: r.name, scope: r.scope, description: r.description }))).toEqual([
+    expect(
+      listed.map((r) => ({
+        name: r.name,
+        scope: r.scope,
+        description: r.description,
+      })),
+    ).toEqual([
       { name: 'review.v2', scope: 'project', description: 'Project review' },
       { name: 'helper', scope: 'user', description: 'Help with: $ARGUMENTS' },
     ]);
@@ -214,7 +221,11 @@ describe('ContainedCommandTemplates', () => {
     writeUserCmd('helper.md', 'User helper');
     const loop = (base: string) =>
       symlinkSync('loop', join(base, '.claude', 'commands', 'loop'));
-    const scope = { workspaceRoot, providerId: 'antigravity-cli', sessionId: 's1' };
+    const scope = {
+      workspaceRoot,
+      providerId: 'antigravity-cli',
+      sessionId: 's1',
+    };
 
     loop(homeDir);
     const userFailed = await templates.scanForDispatch(scope);
@@ -302,8 +313,8 @@ describe('ContainedCommandTemplates', () => {
     const ref = scan.entries.get('swap');
     if (!ref) throw new Error('Expected swap ref');
 
-    // Unlink and recreate with a new inode.
-    unlinkSync(filePath);
+    // Keep the first file: a deleted file can give its inode to the new one.
+    renameSync(filePath, join(outsideDir, 'swap.md'));
     writeFileSync(filePath, 'Swapped content', 'utf8');
 
     let caught: unknown;
@@ -444,8 +455,8 @@ describe('ContainedCommandTemplates', () => {
         providerId: 'antigravity-cli',
       });
 
-      // Swap file with a new inode before first send.
-      unlinkSync(projectFoo);
+      // Keep the first file: a deleted file can give its inode to the new one.
+      renameSync(projectFoo, join(outsideDir, 'foo.md'));
       writeFileSync(projectFoo, 'Swapped content', 'utf8');
 
       templates.adoptDraft({
