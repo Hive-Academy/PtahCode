@@ -161,3 +161,40 @@ describe('historical Claude readings', () => {
     expect(card?.notice).toBeNull();
   });
 });
+
+describe('paid overage on the window detail', () => {
+  function overageOwner(overageAllowed: boolean): PlanLimitOwnerSnapshot {
+    return {
+      owner: { key: 'grok:cli', providerId: 'grok', identityKind: 'account', label: 'Grok CLI' },
+      status: 'available',
+      windowSetEstablished: true,
+      ownerEvidence: [],
+      windows: [{
+        key: 'weekly', kind: 'weekly', label: 'Weekly', durationMins: 10_080,
+        used: { kind: 'percent', percent: 130 }, usedSource: 'provider-api',
+        usedObservedAt: NOW - MIN, observedAt: NOW - MIN,
+        resetsAt: NOW + 1440 * MIN, resetSource: 'provider-api',
+        ...(overageAllowed && { overageAllowed: true }),
+      }],
+    };
+  }
+
+  function weeklyDetail(overageAllowed: boolean) {
+    const vm = buildStatsLimitViewModel({
+      sessionId: 'test', sessionOwnerKey: 'grok:cli', sessionModelScope: null,
+      owners: [overageOwner(overageAllowed)], now: NOW,
+      time: { timeZone: 'UTC', zoneNameLocale: 'en-GB' }, laneRuns: [],
+    });
+    return vm.planTiles.find((tile) => tile.kind === 'window')?.window;
+  }
+
+  it('carries the real percent and the overage flag through to the window detail', () => {
+    expect(weeklyDetail(true)).toMatchObject({ percent: 130, overageAllowed: true });
+  });
+
+  it('leaves the overage flag unset when the window does not allow overage', () => {
+    const detail = weeklyDetail(false);
+    expect(detail?.percent).toBe(130);
+    expect(detail?.overageAllowed).toBeUndefined();
+  });
+});

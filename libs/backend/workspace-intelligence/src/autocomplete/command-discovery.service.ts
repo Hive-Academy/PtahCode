@@ -3,6 +3,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import matter from 'gray-matter';
+import { YAML_FRONTMATTER_OPTIONS } from '@ptah-extension/platform-core';
 import {
   PLATFORM_TOKENS,
   normalizeWorkspaceRoot,
@@ -112,7 +113,7 @@ function parseFrontmatterLenient(
     // and then be served with empty frontmatter forever, never reaching the
     // fallback below. Passing any options object opts out of the cache
     // entirely (index.js:37).
-    const parsed = matter(raw, {});
+    const parsed = matter(raw, YAML_FRONTMATTER_OPTIONS);
     return {
       data: parsed.data as Record<string, string>,
       content: parsed.content,

@@ -21,6 +21,7 @@ import {
   PHASE_CONTRACT_VERSION,
   MACHINE_CAPABILITIES,
 } from '../libs/shared/src/lib/types/phase-contract.types';
+import { YAML_FRONTMATTER_OPTIONS } from '../libs/backend/platform-core/src/utils/yaml-frontmatter-options';
 import { RETIRED_ROLES } from '../libs/shared/src/lib/types/retired-roles';
 import { parseReviewDeliverable } from '../libs/backend/lane-outcomes/src/lib/review-verdict.parser';
 import { parsePack } from './orchestration-skill/pack-parser';
@@ -303,7 +304,7 @@ function validatePhase(
   const errors: ValidationError[] = [];
   let data: Record<string, unknown> | undefined;
   try {
-    data = record(matter(content, { language: 'yaml' }).data);
+    data = record(matter(content, YAML_FRONTMATTER_OPTIONS).data);
   } catch (caught: unknown) {
     return [
       error(
@@ -405,7 +406,7 @@ function validatePhase(
         'Invalid phase field: toolProfile requires disallowedTools and permission allow|deny|prompt',
       ),
     );
-  const body = matter(content, { language: 'yaml' }).content;
+  const body = matter(content, YAML_FRONTMATTER_OPTIONS).content;
   const matches = [...maskFences(body).matchAll(/^## ([^\r\n]+)\r?$/gm)];
   const sections = new Map<string, string[]>();
   for (let index = 0; index < matches.length; index++) {
