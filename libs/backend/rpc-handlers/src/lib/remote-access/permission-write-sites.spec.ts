@@ -700,6 +700,12 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'ChatPtahCliService.setSdkSessionId' },
   'chat/ptah-cli/chat-ptah-cli.service.ts › ChatPtahCliService.registerResumedSession › set:dynamic':
     { count: 2, nonRpcCaller: 'ChatPtahCliService.registerResumedSession' },
+  'chat/session/chat-carry-over-visible-turns.ts › alignTurns › set:dynamic': {
+    count: 1,
+    nonRpcCaller: 'alignTurns',
+  },
+  'chat/session/chat-carry-over-visible-turns.ts › mergeVisibleTurns › set:dynamic':
+    { count: 2, nonRpcCaller: 'mergeVisibleTurns' },
   'chat/session/chat-carry-over.service.ts › ChatCarryOverService.issueTicket › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatCarryOverService.issueTicket' },
   'chat/session/chat-session.service.ts › ChatSessionService.recordQueryRole › set:dynamic':
