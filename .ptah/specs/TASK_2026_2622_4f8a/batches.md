@@ -91,3 +91,10 @@ The review approved the commit. All three points existed before it. None blocks 
 1. `tab-manager.service.ts` (`applyHiddenTurnStateStatus`): a turn that ends in a hidden tab does not mark the session idle in `SessionLivenessRegistry`. The status dot in the sidebar can stay active until the tab shows again.
 2. `chat-message-handler.service.ts` (`handleChatChunk`): a queued `generating` event can run after the hidden terminal state. The tiles then come back until the tab shows again.
 3. `chat-message-handler.service.ts` (`handleChatChunk`): the `statusOnly` branch returns before the surface check, so the tiles of a hidden surface stay.
+
+## Live Electron check of the merged #2056 build (code at 524ffc05dc)
+
+Steer and close passed in the first run. Stop failed there at its first message and passed alone in a second run of the same build.
+
+- Cause: the message left before the Ptah MCP server ran (`mcpServerRunning: false`), and `provider-session-start-options.ts` then refuses the start. This rule is already in `main`.
+- Follow-up: a message in the first seconds after the app starts shows "The provider is not connected". The chat start should wait for the server for a short time, or show a better message.
