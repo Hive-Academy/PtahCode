@@ -28,7 +28,8 @@
     "noUncheckedIndexedAccess": false,
     "noUncheckedSideEffectImports": false,
     "types": ["*"],
-    "ignoreDeprecations": "6.0"
+    "ignoreDeprecations": "6.0",
+    "allowJs": true
   },
   "include": ["./**/*.ts"],
   "exclude": ["node_modules", "../dist"]
