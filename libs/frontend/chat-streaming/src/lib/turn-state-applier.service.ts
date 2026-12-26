@@ -243,6 +243,40 @@ export class TurnStateApplier {
   }
 
   /**
+   * Clear the tiles of an Antigravity turn that ended while its tab is hidden.
+   * The backend holds the event back until the tab shows again, so only the
+   * status part arrives now and `apply` does not run. The acceptance and
+   * provider rules of `apply` hold here too.
+   *
+   * Call it BEFORE `TabManagerService.applyHiddenTurnStateStatus`: that call
+   * clears the tab fields that identify a draft tab as Antigravity.
+   */
+  settleHiddenTiles(
+    event: TurnStateEvent,
+    tabId: string,
+    sessionId = event.sessionId,
+  ): void {
+    if (!sessionId || !isTerminalTurnPhase(event.phase)) return;
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (
+      !tab ||
+      !this.tabManager.canApplyTurnState(
+        tabId,
+        sessionId,
+        event.revision,
+        event.phase,
+        false,
+      )
+    )
+      return;
+    this.reconcileGeneratingTiles(
+      { ...event, sessionId },
+      isAntigravityTurnState(tab, event),
+      tab.providerId !== undefined && !isAntigravityProviderId(tab.providerId),
+    );
+  }
+
+  /**
    * Sync or clear `BackgroundTaskStore` for accepted Antigravity revisions
    * without touching another provider's tiles on absent `generatingTasks` or
    * empty SDK `backgroundTasks`.
