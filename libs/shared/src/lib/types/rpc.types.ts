@@ -611,6 +611,13 @@ import type {
 } from './mcp-directory.types';
 
 import type {
+  McpImportScanParams,
+  McpImportScanResult,
+  McpImportServersParams,
+  McpImportServersResult,
+} from './mcp-import.types';
+
+import type {
   GitInfoParams,
   GitInfoResult,
   GitReviewChangesParams,
@@ -2344,6 +2351,22 @@ export interface RpcMethodRegistry
   'mcpDirectory:getOAuthRedirectUri': {
     params: McpDirectoryGetOAuthRedirectUriParams;
     result: McpDirectoryGetOAuthRedirectUriResult;
+  };
+  /**
+   * Read the MCP config files of the user's CLIs (issue #1503). Read only: no
+   * native config is written, and the result masks every secret value.
+   */
+  'mcpDirectory:scanImportSources': {
+    params: McpImportScanParams;
+    result: McpImportScanResult;
+  };
+  /**
+   * Import the ticked servers as Ptah intents (issue #1503). The user's click
+   * is the consent, so a stdio command needs no pending approval.
+   */
+  'mcpDirectory:importCliServers': {
+    params: McpImportServersParams;
+    result: McpImportServersResult;
   };
   /** Every MCP server, skill and plugin row for the active workspace. */
   'capabilities:getState': {
@@ -4262,6 +4285,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'mcpDirectory:disconnectOAuth': true,
   'mcpDirectory:listOAuthConnected': true,
   'mcpDirectory:getOAuthRedirectUri': true,
+  'mcpDirectory:scanImportSources': true,
+  'mcpDirectory:importCliServers': true,
   'capabilities:getState': true,
   'capabilities:getEffective': true,
   'capabilities:setEnabled': true,

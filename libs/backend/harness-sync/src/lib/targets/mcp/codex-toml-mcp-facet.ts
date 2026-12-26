@@ -262,10 +262,13 @@ export class CodexTomlMcpFacet implements IHarnessMcpFacet {
       // when a logger is passed and also read as ''. `inspect` reports them
       // through `readStatus` as status 'error'.
       if (errorCode(error) !== 'ENOENT') {
-        this.options.logger?.warn('[harness-sync] Codex MCP config unreadable', {
-          scope: this.scope,
-          code: errorCode(error),
-        });
+        this.options.logger?.warn(
+          '[harness-sync] Codex MCP config unreadable',
+          {
+            scope: this.scope,
+            code: errorCode(error),
+          },
+        );
       }
       return '';
     }
@@ -558,12 +561,19 @@ function toConfig(entry: {
   }
 
   const url = entry.fields.get('url');
-  const headers = recordFrom(entry.sub.get('headers'));
+  // Two spellings of the same thing: Ptah's marker blocks write `headers`,
+  // while Codex's own config (and `codex-runtime`'s writer) uses
+  // `http_headers`. A native entry read without the second one loses its
+  // authentication, and an import would record it unauthenticated.
+  const headers = {
+    ...(recordFrom(entry.sub.get('headers')) ?? {}),
+    ...(recordFrom(entry.sub.get('http_headers')) ?? {}),
+  };
   const urlValue = typeof url === 'string' ? url : '';
   return {
     type: urlValue.includes('/sse') ? 'sse' : 'http',
     url: urlValue,
-    ...(headers === undefined ? {} : { headers }),
+    ...(Object.keys(headers).length === 0 ? {} : { headers }),
     ...(env === undefined ? {} : { env }),
   };
 }

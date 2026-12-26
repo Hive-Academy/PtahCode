@@ -6,6 +6,7 @@ import * as path from 'path';
 import {
   McpIntentPersistError,
   McpIntentStore,
+  mcpIntentWorkspaceKey,
   type HarnessReconcilerService,
 } from '@ptah-extension/harness-sync';
 import {
@@ -300,9 +301,7 @@ describe('McpInstallService', () => {
         }).listInstalled(tmp);
 
         const origins = new Set(rows.map((r) => r.origin));
-        expect(origins).toEqual(
-          new Set(['harness-config', 'oauth']),
-        );
+        expect(origins).toEqual(new Set(['harness-config', 'oauth']));
         for (const row of rows) {
           expect(row).not.toHaveProperty('removalFixCommand');
         }
@@ -450,6 +449,8 @@ describe('McpInstallService', () => {
           registryName: 'io.github.x/k',
           config: stdio,
           targets: ['claude', 'vscode', 'cursor'],
+          scope: 'workspace',
+          workspaceKey: mcpIntentWorkspaceKey(tmp),
         },
       ]);
       expect(reconcileCalls).toBe(0);

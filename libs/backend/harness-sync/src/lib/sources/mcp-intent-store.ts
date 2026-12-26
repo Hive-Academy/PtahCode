@@ -159,6 +159,20 @@ export interface HarnessMcpIntent {
   config: McpServerConfig;
   targets: McpInstallTarget[];
   /**
+   * Which bucket this intent was read from: `global` or one workspace's own
+   * record. {@link McpIntentStore.listFor} always sets it; it is what lets a
+   * consumer that keys something per record (the imported-secret envelope,
+   * issue #1503) tell two same-key installs apart.
+   */
+  scope: CapabilityScope;
+  /**
+   * The canonical workspace key of a workspace-scoped record
+   * ({@link mcpIntentWorkspaceKey}), absent for a global one. A merged record
+   * (global and local buckets that serve identically) carries the workspace
+   * key: the local bucket is the more specific one.
+   */
+  workspaceKey?: string;
+  /**
    * The user's decision about this command or request (#1506, #1569). Present
    * only when an AGENT recorded it, it needs approval
    * ({@link mcpApprovalNeeded}) and the user has not implicitly approved it
@@ -368,13 +382,18 @@ export class McpIntentStore {
       const entry = file.servers[serverKey];
       const local = key === undefined ? undefined : entry.workspaces?.[key];
       const global = entry.global;
-      const push = (bucket: TargetsBucket, targets: McpInstallTarget[]) => {
+      const push = (
+        bucket: TargetsBucket,
+        targets: McpInstallTarget[],
+        where: { scope: CapabilityScope; workspaceKey?: string },
+      ) => {
         if (targets.length === 0) return;
         intents.push({
           serverKey,
           registryName: entry.registryName,
           config: bucket.config,
           targets,
+          ...where,
           ...(bucket.approval === undefined
             ? {}
             : { approval: bucket.approval }),
@@ -382,7 +401,15 @@ export class McpIntentStore {
       };
       if (local === undefined || global === undefined) {
         const bucket = local ?? global;
-        if (bucket !== undefined) push(bucket, union(bucket.targets));
+        if (bucket !== undefined) {
+          push(
+            bucket,
+            union(bucket.targets),
+            local === undefined
+              ? { scope: 'global' }
+              : { scope: 'workspace', workspaceKey: key as string },
+          );
+        }
         continue;
       }
       // Two buckets merge only when they would be served identically. A
@@ -392,14 +419,24 @@ export class McpIntentStore {
         sameConfig(local.config, global.config) &&
         sameApproval(local.approval, global.approval)
       ) {
-        push(local, union(global.targets, local.targets));
+        // The workspace bucket is the more specific identity: it is the one
+        // whose imported secrets apply here, with the global envelope as a
+        // fallback (see the import secret store).
+        push(local, union(global.targets, local.targets), {
+          scope: 'workspace',
+          workspaceKey: key as string,
+        });
         continue;
       }
       const localTargets = new Set(local.targets);
-      push(local, union(local.targets));
+      push(local, union(local.targets), {
+        scope: 'workspace',
+        workspaceKey: key as string,
+      });
       push(
         global,
         union(global.targets.filter((target) => !localTargets.has(target))),
+        { scope: 'global' },
       );
     }
     return intents;

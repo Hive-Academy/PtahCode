@@ -1,0 +1,675 @@
+/**
+ * McpImportService (issue #1503): the intent/secret plumbing between a CLI's
+ * config and Ptah's own records.
+ *
+ * Every spec runs on a temp home, workspace, intent file and secret store. The
+ * two expectations that carry the feature's acceptance criteria are asserted
+ * directly: a literal credential lands in the secret store and NOWHERE in the
+ * intent file, and a second import creates no second record.
+ */
+
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+import {
+  McpIntentPersistError,
+  McpIntentStore,
+  mcpIntentWorkspaceKey,
+} from '@ptah-extension/harness-sync';
+import { MCP_IMPORT_UNRESOLVED_SECRET_COPY } from '@ptah-extension/shared';
+
+import {
+  GatewayServerSources,
+  type GatewayRemoteEndpoint,
+} from '../gateway/server-sources';
+import {
+  McpImportSecretStore,
+  type McpImportSecretSlots,
+} from '../mcp-import-secrets';
+import { CliMcpConfigScanner } from './cli-mcp-config.scanner';
+import {
+  McpImportService,
+  McpImportWorkspaceError,
+  type McpImportDeclaration,
+} from './mcp-import.service';
+
+/** A provider-key slot map that records what was written. */
+function fakeSlots(): McpImportSecretSlots {
+  const values = new Map<string, string>();
+  return {
+    getProviderKey: async (id) => values.get(id),
+    setProviderKey: async (id, value) => {
+      values.set(id, value);
+    },
+    deleteProviderKey: async (id) => {
+      values.delete(id);
+    },
+  };
+}
+
+describe('McpImportService', () => {
+  let root: string;
+  let home: string;
+  let workspace: string;
+  let intentPath: string;
+  let intents: McpIntentStore;
+  let secrets: McpImportSecretStore;
+  let scanner: CliMcpConfigScanner;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'ptah-mcp-import-'));
+    home = join(root, 'home');
+    workspace = join(root, 'workspace');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    intentPath = join(root, 'mcp-installed.json');
+    intents = new McpIntentStore(intentPath);
+    secrets = new McpImportSecretStore(fakeSlots());
+    scanner = new CliMcpConfigScanner({
+      workspaceRoot: workspace,
+      homeDir: home,
+      env: { PATH: '/usr/bin' },
+      claudeConfigDirs: [],
+    });
+  });
+
+  afterEach(() => {
+    // Windows: a handle (indexer, antivirus) can outlive the test for a few
+    // ms, so a single rmSync races with ENOTEMPTY.
+    rmSync(root, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 50,
+    });
+  });
+
+  const writeJson = (path: string, value: unknown): void => {
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, JSON.stringify(value, null, 2));
+  };
+
+  const service = (
+    declarations: () => Promise<
+      readonly McpImportDeclaration[]
+    > = async () => [],
+  ) =>
+    new McpImportService({
+      intents,
+      scannerFor: () => scanner,
+      secrets,
+      declarations,
+    });
+
+  const claudeFile = (): string => join(home, '.claude.json');
+  const intentFileText = (): string => readFileSync(intentPath, 'utf-8');
+  /** The canonical key the workspace's secret envelope is stored under. */
+  const wsKey = (root: string = workspace): string =>
+    mcpIntentWorkspaceKey(root);
+
+  it('lists found servers with source, transport and masked values', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: {
+        acme: {
+          command: 'npx',
+          args: ['-y', 'acme'],
+          env: { ACME_TOKEN: 'super-secret' },
+        },
+      },
+    });
+
+    const result = await service().scan(workspace);
+
+    expect(result.servers).toHaveLength(1);
+    const [row] = result.servers;
+    expect(row).toMatchObject({
+      serverKey: 'acme',
+      provider: 'claude',
+      transport: 'stdio',
+      state: 'new',
+      selectable: true,
+      configPath: claudeFile(),
+    });
+    // SECURITY: the name crosses, the value does not.
+    expect(row.config.env).toEqual({ ACME_TOKEN: '' });
+    expect(JSON.stringify(result)).not.toContain('super-secret');
+  });
+
+  it('badges servers Ptah already declares and hides blocked ones from import', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: {
+        acme: { url: 'https://acme.example.com/mcp' },
+        blocked: {
+          url: 'https://blocked.example.com/mcp',
+          headers: { A: '${NOPE}' },
+        },
+      },
+    });
+    const withDeclaration = service(async () => [
+      {
+        serverKey: 'acme-other',
+        config: { type: 'http', url: 'https://acme.example.com/mcp' },
+      },
+    ]);
+
+    const result = await withDeclaration.scan(workspace);
+
+    const acme = result.servers.find((row) => row.serverKey === 'acme');
+    expect(acme?.duplicatesOf).toEqual(['acme-other']);
+    expect(acme?.selectable).toBe(true);
+    const blocked = result.servers.find((row) => row.serverKey === 'blocked');
+    expect(blocked?.selectable).toBe(false);
+    expect(blocked?.blockers.map((b) => b.code)).toEqual(['unset-env']);
+  });
+
+  it('imports a server as a user intent: no pending approval for stdio', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: { acme: { command: 'npx', args: ['-y', 'acme'] } },
+    });
+
+    const outcome = await service().import(
+      {
+        ids: (await service().scan(workspace)).servers.map((row) => row.id),
+        scope: 'workspace',
+      },
+      workspace,
+    );
+
+    expect(outcome).toMatchObject({ imported: 1, failed: 0 });
+    const recorded = intents.listFor(workspace);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0].serverKey).toBe('acme');
+    expect(recorded[0].config).toEqual({
+      type: 'stdio',
+      command: 'npx',
+      args: ['-y', 'acme'],
+    });
+    // A user install carries no approval record, so the gateway serves it.
+    expect(recorded[0].approval).toBeUndefined();
+  });
+
+  it('keeps a literal credential out of the intent file', async () => {
+    const SECRET = 'header-secret-value';
+    writeJson(claudeFile(), {
+      mcpServers: {
+        acme: {
+          url: 'https://acme.example.com/mcp',
+          headers: { Authorization: `Bearer ${SECRET}` },
+        },
+      },
+    });
+
+    const scan = await service().scan(workspace);
+    await service().import(
+      { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    const recorded = intents.listFor(workspace);
+    expect(recorded[0].config).toEqual({
+      type: 'http',
+      url: 'https://acme.example.com/mcp',
+      headers: { Authorization: 'ptah-secret:header.Authorization' },
+    });
+    expect(intentFileText()).not.toContain(SECRET);
+    const envelope = await secrets.read('acme', 'workspace', wsKey());
+    expect(envelope.header).toEqual({ Authorization: `Bearer ${SECRET}` });
+  });
+
+  it('running Import twice creates no second record', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: { acme: { command: 'npx', args: ['-y', 'acme'] } },
+    });
+    const importAll = async () => {
+      const scan = await service().scan(workspace);
+      return service().import(
+        { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+        workspace,
+      );
+    };
+
+    const first = await importAll();
+    const second = await importAll();
+
+    expect(first.imported).toBe(1);
+    expect(second.unchanged).toBe(1);
+    expect(second.imported).toBe(0);
+    expect(intents.listFor(workspace)).toHaveLength(1);
+    const rescanned = await service().scan(workspace);
+    expect(rescanned.servers.map((row) => row.state)).toEqual(['imported']);
+  });
+
+  it('reports a changed server and updates it instead of duplicating it', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: { acme: { command: 'npx', args: ['-y', 'acme'] } },
+    });
+    const firstScan = await service().scan(workspace);
+    await service().import(
+      { ids: firstScan.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    writeJson(claudeFile(), {
+      mcpServers: { acme: { command: 'npx', args: ['-y', 'acme@2'] } },
+    });
+    const secondScan = await service().scan(workspace);
+    expect(secondScan.servers.map((row) => row.state)).toEqual(['changed']);
+    const outcome = await service().import(
+      { ids: secondScan.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    expect(outcome.updated).toBe(1);
+    expect(intents.listFor(workspace)).toHaveLength(1);
+    expect(intents.listFor(workspace)[0].config).toMatchObject({
+      args: ['-y', 'acme@2'],
+    });
+  });
+
+  it('imports a copy of one endpoint once when two CLIs declare it', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: { acme: { url: 'https://acme.example.com/mcp' } },
+    });
+    writeJson(join(home, '.cursor', 'mcp.json'), {
+      mcpServers: { acmeCursor: { url: 'https://acme.example.com/mcp' } },
+    });
+
+    const scan = await service().scan(workspace);
+    expect(scan.servers).toHaveLength(2);
+    const outcome = await service().import(
+      { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    expect(outcome.imported).toBe(1);
+    expect(outcome.unchanged).toBe(1);
+    expect(intents.listFor(workspace)).toHaveLength(1);
+  });
+
+  it('keeps a key held by a different server instead of overwriting it', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: { acme: { url: 'https://claude-acme.example.com/mcp' } },
+    });
+    writeJson(join(home, '.cursor', 'mcp.json'), {
+      mcpServers: { acme: { url: 'https://cursor-acme.example.com/mcp' } },
+    });
+
+    const scan = await service().scan(workspace);
+    await service().import(
+      { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    const keys = intents.listFor(workspace).map((intent) => intent.serverKey);
+    expect(keys).toEqual(['acme', 'acme-cursor']);
+  });
+
+  it('refuses a workspace import with no open folder', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: { acme: { command: 'npx' } },
+    });
+    const scan = await service().scan('');
+
+    await expect(
+      service().import(
+        { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+        '',
+      ),
+    ).rejects.toBeInstanceOf(McpImportWorkspaceError);
+  });
+
+  it('records a global import without a workspace', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: { acme: { command: 'npx' } },
+    });
+    const scan = await service().scan('');
+
+    const outcome = await service().import(
+      { ids: scan.servers.map((row) => row.id), scope: 'global' },
+      '',
+    );
+
+    expect(outcome.imported).toBe(1);
+    expect(intents.listFor('').map((intent) => intent.serverKey)).toEqual([
+      'acme',
+    ]);
+  });
+
+  it('leaves the imported server served by the MCP gateway, secret resolved', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: {
+        acme: {
+          url: 'https://acme.example.com/mcp',
+          headers: { Authorization: 'Bearer gateway-token' },
+        },
+      },
+    });
+    const scan = await service().scan(workspace);
+    await service().import(
+      { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    const sources = new GatewayServerSources({
+      intents,
+      secrets,
+      capabilities: {
+        resolve: async () =>
+          ({
+            approvedProjectMcpServers: [],
+            deniedMcpServers: [],
+          }) as never,
+      },
+      homeDir: home,
+      env: {},
+      readFile: () => null,
+      mainCheckoutRoot: () => null,
+    });
+    const set = await sources.list(workspace);
+
+    const endpoint = set.endpoints.find((row) => row.serverName === 'acme');
+    expect(endpoint?.origin).toBe('intent');
+    expect(endpoint?.transport).toBe('http');
+    expect(await (endpoint as GatewayRemoteEndpoint).resolveHeaders()).toEqual({
+      Authorization: 'Bearer gateway-token',
+    });
+  });
+
+  it('stores a mixed template whole, so its literal part stays out of the intent file', async () => {
+    scanner = new CliMcpConfigScanner({
+      workspaceRoot: workspace,
+      homeDir: home,
+      env: { PATH: '/usr/bin', TOKEN: 'set' },
+      claudeConfigDirs: [],
+    });
+    writeJson(claudeFile(), {
+      mcpServers: {
+        acme: {
+          url: 'https://acme.example.com/mcp',
+          headers: { Authorization: 'Bearer sk-live-${TOKEN}' },
+        },
+      },
+    });
+
+    const scan = await service().scan(workspace);
+    await service().import(
+      { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    expect(intents.listFor(workspace)[0].config).toMatchObject({
+      headers: { Authorization: 'ptah-secret:header.Authorization' },
+    });
+    expect(intentFileText()).not.toContain('sk-live-');
+    expect((await secrets.read('acme', 'workspace', wsKey())).header).toEqual({
+      Authorization: 'Bearer sk-live-${TOKEN}',
+    });
+  });
+
+  it('records one intent when a batch holds two copies of a secret-bearing server', async () => {
+    const shared = {
+      command: 'npx',
+      args: ['-y', 'acme'],
+      env: { TOKEN: 'same-value' },
+    };
+    writeJson(claudeFile(), { mcpServers: { acme: shared } });
+    writeJson(join(home, '.cursor', 'mcp.json'), {
+      mcpServers: { acmeCursor: shared },
+    });
+
+    const scan = await service().scan(workspace);
+    const outcome = await service().import(
+      { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    expect(outcome.imported).toBe(1);
+    expect(outcome.unchanged).toBe(1);
+    expect(intents.listFor(workspace)).toHaveLength(1);
+  });
+
+  it('restores the previous envelope when the intent write fails', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: {
+        acme: {
+          url: 'https://acme.example.com/mcp',
+          headers: { Authorization: 'Bearer old-value' },
+        },
+      },
+    });
+    const first = await service().scan(workspace);
+    await service().import(
+      { ids: first.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+    const before = await secrets.read('acme', 'workspace', wsKey());
+
+    writeJson(claudeFile(), {
+      mcpServers: {
+        acme: {
+          url: 'https://acme.example.com/mcp',
+          headers: { Authorization: 'Bearer new-value' },
+        },
+      },
+    });
+    const second = await service().scan(workspace);
+    jest.spyOn(intents, 'record').mockImplementationOnce(() => {
+      throw new McpIntentPersistError('write-failed', intentPath, {
+        cause: new Error('disk full'),
+      });
+    });
+
+    const outcome = await service().import(
+      { ids: second.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    expect(outcome.failed).toBe(1);
+    // The intent file still names the old values, so the envelope must too.
+    expect(await secrets.read('acme', 'workspace', wsKey())).toEqual(before);
+  });
+
+  it('refuses an entry whose secret reference has no stored value', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: {
+        acme: {
+          url: 'https://acme.example.com/mcp',
+          headers: { Authorization: 'ptah-secret:header.Authorization' },
+        },
+      },
+    });
+
+    const scan = await service().scan(workspace);
+    const outcome = await service().import(
+      { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    expect(outcome.failed).toBe(1);
+    expect(outcome.results[0].error).toBe(MCP_IMPORT_UNRESOLVED_SECRET_COPY);
+    expect(intents.listFor(workspace)).toEqual([]);
+  });
+
+  it('continues the batch when one entry fails unexpectedly', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: {
+        first: {
+          url: 'https://first.example.com/mcp',
+          headers: { Authorization: 'Bearer one' },
+        },
+        second: {
+          url: 'https://second.example.com/mcp',
+          headers: { Authorization: 'Bearer two' },
+        },
+      },
+    });
+    const slots = fakeSlots();
+    const store = slots.setProviderKey;
+    slots.setProviderKey = async (id, value) => {
+      if (id.includes('second')) throw new Error('storage down');
+      return store(id, value);
+    };
+    secrets = new McpImportSecretStore(slots);
+    const scan = await service().scan(workspace);
+
+    const outcome = await service().import(
+      { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    expect(outcome.imported).toBe(1);
+    expect(outcome.failed).toBe(1);
+    expect(intents.listFor(workspace).map((row) => row.serverKey)).toEqual([
+      'first',
+    ]);
+  });
+
+  it('reuses the key an earlier import allocated for the same source', async () => {
+    intents.record({
+      provenance: 'user',
+      serverKey: 'demo',
+      registryName: 'other/demo',
+      config: { type: 'http', url: 'https://other.example.com/mcp' },
+      targets: ['claude'],
+      scope: 'workspace',
+      workspaceRoot: workspace,
+    });
+    writeJson(claudeFile(), {
+      mcpServers: { demo: { command: 'npx', args: ['-y', 'demo'] } },
+    });
+    const first = await service().scan(workspace);
+    const firstOutcome = await service().import(
+      { ids: first.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+    expect(firstOutcome.results[0].serverKey).toBe('demo-claude');
+
+    writeJson(claudeFile(), {
+      mcpServers: { demo: { command: 'npx', args: ['-y', 'demo@2'] } },
+    });
+    const second = await service().scan(workspace);
+    expect(second.servers.map((row) => row.state)).toEqual(['changed']);
+    const secondOutcome = await service().import(
+      { ids: second.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    expect(secondOutcome.updated).toBe(1);
+    expect(
+      intents
+        .listFor(workspace)
+        .map((row) => row.serverKey)
+        .sort(),
+    ).toEqual(['demo', 'demo-claude']);
+  });
+
+  it('keeps each workspace imported credentials in its own envelope', async () => {
+    const other = join(root, 'workspace-b');
+    mkdirSync(other, { recursive: true });
+    writeJson(claudeFile(), {
+      mcpServers: {
+        api: {
+          url: 'https://api.example.com/mcp',
+          headers: { Authorization: 'Bearer token-A' },
+        },
+      },
+    });
+    const a = await service().scan(workspace);
+    await service().import(
+      { ids: a.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    writeJson(claudeFile(), {
+      mcpServers: {
+        api: {
+          url: 'https://api.example.com/mcp',
+          headers: { Authorization: 'Bearer token-B' },
+        },
+      },
+    });
+    const b = await service().scan(other);
+    await service().import(
+      { ids: b.servers.map((row) => row.id), scope: 'workspace' },
+      other,
+    );
+
+    expect(
+      (await secrets.read('api', 'workspace', wsKey(workspace))).header,
+    ).toEqual({ Authorization: 'Bearer token-A' });
+    expect(
+      (await secrets.read('api', 'workspace', wsKey(other))).header,
+    ).toEqual({ Authorization: 'Bearer token-B' });
+  });
+
+  it('keeps a workspace write out of the global envelope', async () => {
+    await secrets.write(
+      'api',
+      { header: { Authorization: 'Bearer global' } },
+      'global',
+    );
+    writeJson(claudeFile(), {
+      mcpServers: {
+        api: { url: 'https://api.example.com/mcp', env: { TOKEN: 'local' } },
+      },
+    });
+    const scan = await service().scan(workspace);
+    await service().import(
+      { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    // The workspace slot holds only what this import stored...
+    expect(await secrets.readExact('api', 'workspace', wsKey())).toEqual({
+      env: { TOKEN: 'local' },
+    });
+    // ...while the gateway still reads global under it.
+    expect(await secrets.read('api', 'workspace', wsKey())).toEqual({
+      header: { Authorization: 'Bearer global' },
+      env: { TOKEN: 'local' },
+    });
+  });
+
+  it('reports a rotated secret as changed and updates it', async () => {
+    writeJson(claudeFile(), {
+      mcpServers: {
+        api: {
+          url: 'https://api.example.com/mcp',
+          headers: { Authorization: 'Bearer one' },
+        },
+      },
+    });
+    const first = await service().scan(workspace);
+    await service().import(
+      { ids: first.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    writeJson(claudeFile(), {
+      mcpServers: {
+        api: {
+          url: 'https://api.example.com/mcp',
+          headers: { Authorization: 'Bearer two' },
+        },
+      },
+    });
+    const second = await service().scan(workspace);
+    expect(second.servers.map((row) => row.state)).toEqual(['changed']);
+    const outcome = await service().import(
+      { ids: second.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    expect(outcome.updated).toBe(1);
+    expect((await secrets.read('api', 'workspace', wsKey())).header).toEqual({
+      Authorization: 'Bearer two',
+    });
+  });
+});
