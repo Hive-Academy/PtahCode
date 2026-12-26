@@ -94,6 +94,13 @@
   min-height: var(--ptah-control-h-md);
 }
 
+/* Keep this query verbatim in sync with LAYOUT_BREAKPOINT_QUERIES.compact. */
+@media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
+  .ptah-select :is(.ptah-select__trigger, #ptah-control) {
+    min-height: 44px;
+  }
+}
+
 /* Inside ptah-field the field box pads the edge (ptah-field.css), so the
    action group has no inset of its own. The clear action of a text field
    sits at the same place. */

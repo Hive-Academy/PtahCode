@@ -28,7 +28,7 @@ import { focusMenuItem, handleMenuKeydown } from './canvas-rail-keyboard';
       class="relative flex items-center"
       (keydown.escape)="escape($event)">
       <!-- Keep size-7: the pane actions control is 28 px; owner xs square is 24 px. -->
-      <button ptahIconButton variant="ghost" size="xs" class="size-7"
+      <button ptahIconButton variant="ghost" size="xs" class="size-7 compact:!size-11"
         type="button"
         data-header-menu
         label="Pane actions"
@@ -43,7 +43,7 @@ import { focusMenuItem, handleMenuKeydown } from './canvas-rail-keyboard';
           role="menu"
           aria-label="Pane actions"
           (keydown)="onMenuKeydown($event)"
-          class="absolute right-0 top-9 z-20 flex w-max min-w-36 flex-col gap-0.5 whitespace-nowrap rounded-lg border border-base-content/10 bg-base-200 p-2 shadow-lg"
+          class="absolute right-0 top-9 compact:top-11 z-20 flex w-max min-w-36 flex-col gap-0.5 whitespace-nowrap rounded-lg border border-base-content/10 bg-base-200 p-2 shadow-lg"
         >
           <button
             type="button"

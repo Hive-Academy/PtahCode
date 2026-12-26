@@ -20,32 +20,34 @@ import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui
           <ptah-file-tag [file]="file" (removeFile)="attachments.remove(file.path)" />
         }
         @for (image of attachments.images(); track image.id) {
-          <div class="relative group">
-            @if (image.data) {
-              <div class="w-16 h-16 rounded-lg border border-base-300 bg-cover bg-center"
-                   [style.background-image]="'url(' + image.dataUrl + ')'"
-                   [attr.aria-label]="image.name" role="img"></div>
-            } @else {
-              <!-- No bytes here (a remote upload, or another device's queued image): no empty data: URL. -->
-              <div class="w-16 h-16 rounded-lg border border-base-300 bg-base-200 flex items-center justify-center text-base-content-muted"
-                   [attr.aria-label]="image.name" role="img" data-testid="attachment-image-placeholder">
-                <lucide-angular [img]="ImageIcon" class="w-6 h-6" aria-hidden="true" />
+          <div class="relative group compact:flex compact:flex-col compact:items-end compact:gap-1">
+            <div class="relative">
+              @if (image.data) {
+                <div class="w-16 h-16 rounded-lg border border-base-300 bg-cover bg-center"
+                     [style.background-image]="'url(' + image.dataUrl + ')'"
+                     [attr.aria-label]="image.name" role="img"></div>
+              } @else {
+                <!-- No bytes here (a remote upload, or another device's queued image): no empty data: URL. -->
+                <div class="w-16 h-16 rounded-lg border border-base-300 bg-base-200 flex items-center justify-center text-base-content-muted"
+                     [attr.aria-label]="image.name" role="img" data-testid="attachment-image-placeholder">
+                  <lucide-angular [img]="ImageIcon" class="w-6 h-6" aria-hidden="true" />
+                </div>
+              }
+              @if (imagesBlocked()) {
+                <!-- The target cannot take images: the chip stays, flagged in text (Req 1.6). -->
+                <span class="absolute top-1 left-1 rounded bg-base-100 px-1 text-[9px] font-semibold text-state-need border border-current"
+                      data-testid="attachment-image-blocked">Can't send</span>
+              }
+              <div class="absolute bottom-0 left-0 right-0 bg-neutral/70 rounded-b-lg px-1 py-0.5">
+                <span class="text-[9px] text-neutral-content truncate block">{{ image.name }}</span>
               </div>
-            }
-            @if (imagesBlocked()) {
-              <!-- The target cannot take images: the chip stays, flagged in text (Req 1.6). -->
-              <span class="absolute top-1 left-1 rounded bg-base-100 px-1 text-[9px] font-semibold text-state-need border border-current"
-                    data-testid="attachment-image-blocked">Can't send</span>
-            }
-            <span class="absolute -top-1.5 -right-1.5"><button ptahIconButton variant="danger" size="xs" [label]="'Remove ' + image.name"
-                    [class]="imagesBlocked() ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'"
+            </div>
+            <span class="absolute -top-1.5 -right-1.5 compact:static"><button ptahIconButton variant="danger" size="xs" [label]="'Remove ' + image.name"
+                    [class]="(imagesBlocked() ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100') + ' compact:!opacity-100'"
                     type="button"
                     (click)="attachments.remove(image.id)">
-              <lucide-angular [img]="XIcon" class="w-3 h-3" />
-            </button></span>
-            <div class="absolute bottom-0 left-0 right-0 bg-neutral/70 rounded-b-lg px-1 py-0.5">
-              <span class="text-[9px] text-neutral-content truncate block">{{ image.name }}</span>
-            </div>
+                <lucide-angular [img]="XIcon" class="w-3 h-3" />
+              </button></span>
           </div>
         }
       </div>

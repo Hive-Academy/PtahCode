@@ -12,7 +12,7 @@ const STATUS: Record<ReviewRun['status'], PtahStatus> = { queued: 'queued', runn
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <header class="flex items-start justify-between gap-4"><div class="min-w-0">
-      <button type="button" ptahButton variant="ghost" class="mb-2 min-[768px]:hidden" aria-label="Close run details" (click)="back.emit()">All runs</button>
+      <button type="button" ptahButton variant="ghost" class="mb-2 min-[768px]:hidden compact:!inline-flex" aria-label="Close run details" (click)="back.emit()">All runs</button>
       <h2 id="review-detail-title" class="truncate text-xl font-semibold" tabindex="-1">PR #{{ run().prNumber }} {{ run().prTitle || 'review' }}</h2>
       <p class="text-sm text-base-content-muted" [title]="'Attempt ' + run().attemptId">{{ run().repo.owner }}/{{ run().repo.name }} · <span class="font-mono">{{ run().headSha.slice(0, 10) }}</span> · {{ triggerLabel[run().trigger] }}</p>
     </div><span data-testid="review-detail-state"><ptah-status [status]="status()" [label]="label()" appearance="pill" size="sm" /></span></header>

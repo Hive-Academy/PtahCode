@@ -29,13 +29,13 @@ import { ChangeDetectionStrategy, Component, computed, input } from '@angular/co
   },
   template: `
     <div
-      class="flex min-h-0 min-w-0 flex-1 gap-4"
+      class="flex min-h-0 min-w-0 flex-1 gap-4 compact:gap-3"
       [style.--ptah-list-width]="listWidthStyle()"
       [style.--ptah-leading-width]="leadingWidthStyle()"
     >
       @if (hasLeading()) {
         <aside
-          class="surface-1 rounded-2xl p-5 min-w-0 min-h-0 overflow-y-auto hidden min-[1200px]:block min-[1200px]:flex-none min-[1200px]:w-[var(--ptah-leading-width)]"
+          class="surface-1 rounded-2xl p-5 compact:p-3 min-w-0 min-h-0 overflow-y-auto hidden min-[1200px]:block min-[1200px]:flex-none min-[1200px]:w-[var(--ptah-leading-width)]"
           [attr.aria-label]="leadingLabel() || null"
           data-glass-surface="content"
           data-testid="inbox-layout-leading"
@@ -44,7 +44,7 @@ import { ChangeDetectionStrategy, Component, computed, input } from '@angular/co
         </aside>
       }
       <section
-        class="surface-1 rounded-2xl p-5 min-w-0 min-h-0 overflow-y-auto flex-1 min-[768px]:block min-[768px]:flex-none min-[768px]:w-[var(--ptah-list-width)]"
+        class="surface-1 rounded-2xl p-5 compact:p-3 min-w-0 min-h-0 overflow-y-auto flex-1 min-[768px]:block min-[768px]:flex-none min-[768px]:w-[var(--ptah-list-width)]"
         [class.hidden]="detailOpen()"
         [attr.aria-label]="listLabel()"
         data-glass-surface="content"
@@ -53,7 +53,7 @@ import { ChangeDetectionStrategy, Component, computed, input } from '@angular/co
         <ng-content select="[inboxList]" />
       </section>
       <section
-        class="surface-1 rounded-2xl p-5 min-w-0 min-h-0 overflow-y-auto flex-1 min-[768px]:block"
+        class="surface-1 rounded-2xl p-5 compact:p-3 min-w-0 min-h-0 overflow-y-auto flex-1 min-[768px]:block"
         [class.hidden]="!detailOpen()"
         [attr.aria-label]="detailLabel()"
         data-glass-surface="content"
@@ -63,6 +63,12 @@ import { ChangeDetectionStrategy, Component, computed, input } from '@angular/co
       </section>
     </div>
   `,
+  styles: [`
+    @media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
+      section.hidden { display: none !important; }
+      section:not(.hidden) { flex: 1 1 0% !important; width: auto !important; }
+    }
+  `],
 })
 export class InboxLayoutComponent {
   /** Accessible name of the list pane. */
