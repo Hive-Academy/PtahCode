@@ -164,5 +164,23 @@ describe('AnalyticsRpcHandlers', () => {
       await call({ range: 7 });
       expect(summarize).toHaveBeenCalledTimes(2);
     });
+
+    it('shares one run even when a second identical call arrives after 5 seconds on the same UTC day', async () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(Date.UTC(2026, 9, 20, 12, 0, 0));
+      try {
+        const g = gate();
+        const { call, summarize } = setup({ gate: g.promise });
+        const first = call({ range: 90 });
+        jest.advanceTimersByTime(6_000);
+        const second = call({ range: 90 });
+        g.open();
+        const [a, b] = await Promise.all([first, second]);
+        expect(summarize).toHaveBeenCalledTimes(1);
+        expect(b).toBe(a);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 });

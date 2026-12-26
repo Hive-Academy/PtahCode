@@ -44,6 +44,7 @@ import {
 import type { TabState } from '@ptah-extension/chat-types';
 import { ChatLifecycleService } from './chat-lifecycle.service';
 import { TurnEndHandlerService } from './turn-end-handler.service';
+import { UsageLimitNoticeStore } from '../usage-limit-notice.store';
 
 const SESS_PRIMARY = SessionId.create();
 const SESS_SHARED = SessionId.create();
@@ -376,6 +377,43 @@ describe('TurnEndHandlerService', () => {
         error:
           'Rate limited by Anthropic. Wait a moment and try again. (too many requests)',
       });
+    });
+
+    it('records a usage limit for the tab, and no other failure', () => {
+      const limits = TestBed.inject(UsageLimitNoticeStore);
+      service.handleTurnFailed(
+        makeTurnFailedPayload({ error: 'server_error', errorDetails: 'boom' }),
+      );
+      expect(limits.noticeKey(tabs[0], 'claude-cli')).toBeNull();
+      service.handleTurnFailed(
+        makeTurnFailedPayload({
+          error: 'unknown',
+          errorDetails:
+            'Usage limit reached. Try again after 2026-11-02T13:00:00.000Z.',
+        }),
+      );
+      expect(limits.noticeKey(tabs[0], 'claude-cli')).not.toBeNull();
+    });
+
+    it("reads Claude's limit message, and ignores a short 429 burst", () => {
+      const limits = TestBed.inject(UsageLimitNoticeStore);
+      service.handleTurnFailed(
+        makeTurnFailedPayload({
+          error: 'rate_limit',
+          errorDetails: '429 {"type":"error","error":{"type":"rate_limit_error"}}',
+          lastAssistantMessage:
+            'API Error: Server is temporarily limiting requests (not your usage limit) \u00b7 this may be a temporary capacity issue.',
+        }),
+      );
+      expect(limits.noticeKey(tabs[0], 'claude-cli')).toBeNull();
+      service.handleTurnFailed(
+        makeTurnFailedPayload({
+          error: 'rate_limit',
+          errorDetails: null,
+          lastAssistantMessage: "You've hit your session limit \u00b7 resets 3pm",
+        }),
+      );
+      expect(limits.noticeKey(tabs[0], 'claude-cli')).not.toBeNull();
     });
 
     it('routes friendly error without details suffix when errorDetails is null', () => {

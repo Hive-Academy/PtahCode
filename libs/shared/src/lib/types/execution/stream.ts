@@ -231,6 +231,9 @@ export interface MessageCompleteEvent extends FlatStreamEvent {
   readonly tokenUsage?: {
     input: number;
     output: number;
+    /** Omit unknown cache counts. A reported zero is meaningful. */
+    cacheRead?: number;
+    cacheCreation?: number;
     /**
      * Subagent messages only (`parentToolUseId` set): the subagent's context
      * size for this request = input + cache read + cache write. Absent on

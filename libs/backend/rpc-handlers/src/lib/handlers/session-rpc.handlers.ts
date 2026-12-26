@@ -111,7 +111,8 @@ import { z } from 'zod';
 import { CHAT_TOKENS } from '../chat/tokens';
 import { TurnChangeSetStore } from '../chat/change-set/turn-change-set.store';
 import { resolveResumeWorkingDirectory } from '../chat/session/resume-working-directory';
-import { resolveSessionFolder } from '../chat/session/session-folder';
+import { removeCarryOverCopy } from '../chat/session/chat-carry-over-file';
+import { resolveSessionFolder, storedSessionFolder } from '../chat/session/session-folder';
 import type { ChatSessionService } from '../chat/session/chat-session.service';
 import { mainSessionAccountFailure } from '../chat/session/chat-slash-command-router.service';
 import type { SessionMcpStatusRegistry } from '../chat/session/session-mcp-status.registry';
@@ -1140,6 +1141,7 @@ export class SessionRpcHandlers {
         this.submissions?.clear(sessionId);
         const messagingCleanup = await this.finishMessagingPurge(sessionId);
         await this.removeTurnChangeSets(sessionId);
+        await this.removeCarryOverCopy(sessionId, metadata);
 
         this.logger.info('RPC: session:delete succeeded', { sessionId });
 
@@ -1189,6 +1191,29 @@ export class SessionRpcHandlers {
         'RPC: session:delete - provider session not released',
         error instanceof Error ? error : new Error(String(error)),
       );
+    }
+  }
+
+  /**
+   * Remove the carry-over's saved copy from the folder the metadata names. That
+   * metadata was authorized for this delete, so a worktree that is not open now
+   * counts too: only the one file named by the session id goes, and never
+   * through a linked directory. Never fails the delete.
+   */
+  private async removeCarryOverCopy(
+    sessionId: string,
+    metadata: SessionMetadata,
+  ): Promise<void> {
+    try {
+      const folder = storedSessionFolder(metadata);
+      if (!path.isAbsolute(folder)) throw new Error('The session folder is not absolute');
+      await removeCarryOverCopy(folder, SessionId.from(sessionId));
+    } catch (error: unknown) {
+      // degradation-audit: reported - the delete is done; the redacted copy may stay in the folder.
+      this.logger.warn('RPC: session:delete - carry-over copy not removed', {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 

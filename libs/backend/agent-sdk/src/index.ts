@@ -103,6 +103,7 @@ export type {
   SessionHistoryReadResult,
   SessionHistoryRouteErrorCode,
 } from './lib/codex-app-server/session-history-router';
+export { PROVIDER_HISTORY_GAP } from './lib/codex-app-server/provider-session-carry-over-projector';
 
 export {
   SessionStatsReaderService,
@@ -325,6 +326,7 @@ export {
 export {
   createProviderSessionUsagePersistence,
   providerSessionUsageContribution,
+  readProviderSessionStats,
 } from './lib/provider-session/provider-session-usage-capture';
 export { ProviderSessionUsageLedger } from './lib/provider-session/provider-session-usage-ledger';
 export type {

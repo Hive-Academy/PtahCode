@@ -10,6 +10,7 @@ import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import {
   AnalyticsUsageStore,
   USAGE_LEDGER_REFETCH_DEBOUNCE_MS,
+  USAGE_LEDGER_REFETCH_MIN_INTERVAL_MS,
 } from './analytics-usage.store';
 import {
   FakeRpc,
@@ -124,5 +125,91 @@ describe('AnalyticsUsageStore usage:ledgerChanged', () => {
     store.handleMessage({ type: MESSAGE_TYPES.PLAN_LIMITS_CHANGED });
     await jest.advanceTimersByTimeAsync(USAGE_LEDGER_REFETCH_DEBOUNCE_MS * 2);
     expect(mainUsageCalls(rpc)).toHaveLength(1);
+  });
+
+  it('rate-limits consecutive ledger-triggered refetches to USAGE_LEDGER_REFETCH_MIN_INTERVAL_MS', async () => {
+    store.attachView();
+    await loadOnce();
+    expect(mainUsageCalls(rpc)).toHaveLength(1);
+
+    // First ledger push refetches promptly after debounce.
+    store.handleMessage(PUSH);
+    await jest.advanceTimersByTimeAsync(USAGE_LEDGER_REFETCH_DEBOUNCE_MS);
+    expect(mainUsageCalls(rpc)).toHaveLength(2);
+    answerUsage(mainUsageCalls(rpc)[1], usageSummary([usageFact()], { range: 30 }));
+    await settle();
+
+    // Subsequent pushes inside the cooldown window wait until the minimum interval elapses.
+    store.handleMessage(PUSH);
+    await jest.advanceTimersByTimeAsync(USAGE_LEDGER_REFETCH_DEBOUNCE_MS * 2);
+    expect(mainUsageCalls(rpc)).toHaveLength(2);
+
+    await jest.advanceTimersByTimeAsync(
+      USAGE_LEDGER_REFETCH_MIN_INTERVAL_MS - USAGE_LEDGER_REFETCH_DEBOUNCE_MS * 2 - 1,
+    );
+    expect(mainUsageCalls(rpc)).toHaveLength(2);
+
+    await jest.advanceTimersByTimeAsync(1);
+    expect(mainUsageCalls(rpc)).toHaveLength(3);
+  });
+
+  it('does not refetch while hidden by another view and refreshes when analytics becomes visible again', async () => {
+    TestBed.resetTestingModule();
+    const currentView = signal<string>('analytics');
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: ClaudeRpcService, useValue: rpc },
+        {
+          provide: AppStateManager,
+          useValue: { workspaceInfo: signal({ path: '/ws/a' }), currentView },
+        },
+      ],
+    });
+    store = TestBed.inject(AnalyticsUsageStore);
+    store.attachView();
+    await loadOnce();
+    expect(mainUsageCalls(rpc)).toHaveLength(1);
+
+    // Switching to Space keeps the dashboard mounted under [hidden], so pushes must not refetch.
+    currentView.set('space');
+    TestBed.flushEffects();
+    store.handleMessage(PUSH);
+    await jest.advanceTimersByTimeAsync(USAGE_LEDGER_REFETCH_MIN_INTERVAL_MS * 2);
+    expect(mainUsageCalls(rpc)).toHaveLength(1);
+
+    // Returning to analytics triggers the deferred refetch.
+    currentView.set('analytics');
+    TestBed.flushEffects();
+    await jest.advanceTimersByTimeAsync(USAGE_LEDGER_REFETCH_DEBOUNCE_MS);
+    expect(mainUsageCalls(rpc)).toHaveLength(2);
+  });
+
+  it('does not refetch while document.visibilityState is hidden and refreshes when visible', async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let hidden = true;
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => (hidden ? 'hidden' : 'visible'),
+    });
+    try {
+      store.attachView();
+      await loadOnce();
+      expect(mainUsageCalls(rpc)).toHaveLength(1);
+
+      store.handleMessage(PUSH);
+      await jest.advanceTimersByTimeAsync(USAGE_LEDGER_REFETCH_MIN_INTERVAL_MS * 2);
+      expect(mainUsageCalls(rpc)).toHaveLength(1);
+
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await jest.advanceTimersByTimeAsync(USAGE_LEDGER_REFETCH_DEBOUNCE_MS);
+      expect(mainUsageCalls(rpc)).toHaveLength(2);
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'visibilityState', originalDescriptor);
+      } else {
+        delete (document as unknown as Record<string, unknown>)['visibilityState'];
+      }
+    }
   });
 });

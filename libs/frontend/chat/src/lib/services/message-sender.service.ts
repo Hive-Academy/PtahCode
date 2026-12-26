@@ -60,8 +60,13 @@ import {
 import {
   SessionManager,
   StreamingHandlerService,
+  BackgroundTaskStore,
 } from '@ptah-extension/chat-streaming';
 import { MessageValidationService } from './message-validation.service';
+import {
+  BACKGROUND_WORK_TEXT,
+  hasBackgroundWork,
+} from './chat-store/background-work';
 import { PromptDeliveryStore } from './prompt-delivery.store';
 import { UltracodeStateService } from './ultracode-state.service';
 import {
@@ -76,9 +81,11 @@ import type {
 } from '@ptah-extension/chat-types';
 import {
   CARRY_OVER_BUSY_TEXT,
+  CARRY_OVER_IN_FLIGHT_TEXT,
   ProviderCarryOverService,
   type CarryOverCompactResult,
 } from './provider-carry-over.service';
+import { UsageLimitNoticeStore } from './usage-limit-notice.store';
 import { ProviderSessionResumeNoticeService } from './provider-session-resume-notice.service';
 
 /**
@@ -188,6 +195,8 @@ export interface SendOutcome {
   errorAlreadyShown?: boolean;
   /** The dispatcher already put the content back in the composer; a caller must not restore it again. */
   draftAlreadyRestored?: boolean;
+  /** Refused before a bubble was written: the composer keeps the draft. */
+  keepDraft?: boolean;
   /**
    * `error` is complete user-facing copy: show it as is, without the generic
    * delivery-failure prefix (the `/compact` check failure, P4).
@@ -210,6 +219,13 @@ export interface SendOutcome {
   /** A deferred budget advisory left the transcript untouched. */
   advisoryDeferred?: boolean;
 }
+
+/** The tab moves to a new chat: nothing was sent and nothing was written. */
+const CARRY_OVER_REFUSED: SendOutcome = {
+  success: false,
+  error: CARRY_OVER_BUSY_TEXT,
+  keepDraft: true,
+};
 
 /**
  * Text start and continue already show for a chat RPC failure code.
@@ -280,6 +296,8 @@ export class MessageSenderService {
   private readonly sendLock = inject(CommandCenterSendLockService);
   private readonly carryOver = inject(ProviderCarryOverService);
   private readonly resumeNotice = inject(ProviderSessionResumeNoticeService);
+  private readonly usageLimits = inject(UsageLimitNoticeStore);
+  private readonly backgroundTasks = inject(BackgroundTaskStore);
   private readonly folderUnavailable = inject(SessionFolderUnavailableStore);
   private readonly pageHostAvailable = inject(PROJECT_PAGE_HOST_AVAILABLE);
 
@@ -393,14 +411,19 @@ export class MessageSenderService {
   }
 
   /**
-   * Whether a provider carry-over holds the target tab: no prompt may be sent
+   * Whether a provider switch or carry-over holds the target tab: no prompt may be sent
    * on it until the new chat is bound or the carry-over is over (AC 5.4).
    */
   private isCarryOverPending(
     options?: SendMessageOptions & { ownerToken?: string },
   ): boolean {
     const tabId = options?.tabId ?? this.tabManager.activeTabId();
-    return tabId != null && this.carryOver.isPending(tabId);
+    return tabId != null && this.isMovingToNewChat(tabId);
+  }
+
+  /** Whether the tab takes no prompt now: a provider switch or carry-over runs. */
+  isMovingToNewChat(tabId: string): boolean {
+    return this.carryOver.holdsSends(tabId);
   }
 
   /**
@@ -475,6 +498,7 @@ export class MessageSenderService {
         tabId,
         workspacePath,
         ...(tab?.name ? { name: tab.name } : {}),
+        canLaunch: () => !this.hasBackgroundWork(tabId, sessionId),
       });
     } catch (error) {
       // degradation-audit: reported — log the failure and return a refused carry-over result.
@@ -487,7 +511,14 @@ export class MessageSenderService {
     }
     if (result === 'not-eligible') return null;
     if (result === 'busy') {
-      return { success: false, error: CARRY_OVER_BUSY_TEXT };
+      return this.hasBackgroundWork(tabId, sessionId)
+        ? {
+            success: false,
+            error: BACKGROUND_WORK_TEXT,
+            errorIsFullText: true,
+            keepDraft: true,
+          }
+        : CARRY_OVER_REFUSED;
     }
     if (result === 'check-failed') {
       return this.sessionProviderDiffers(tabId, tab)
@@ -495,10 +526,25 @@ export class MessageSenderService {
             success: false,
             error: CARRY_OVER_CHECK_FAILED_TEXT,
             errorIsFullText: true,
+            keepDraft: true,
           }
         : null;
     }
-    return { ...result };
+    // Refused before any start: complete copy, and the command can be retried.
+    if (result.error === CARRY_OVER_IN_FLIGHT_TEXT) {
+      return { ...result, errorIsFullText: true, keepDraft: true };
+    }
+    // No bubble holds the command, so the composer must keep it.
+    return result.success ? { ...result } : { ...result, keepDraft: true };
+  }
+
+  /** A carry-over ends the old session, and its background work with it. */
+  private hasBackgroundWork(tabId: string, sessionId: SessionId): boolean {
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    return (
+      !!tab &&
+      hasBackgroundWork(tab, this.backgroundTasks.tasksForSession(sessionId))
+    );
   }
 
   /**
@@ -682,7 +728,7 @@ export class MessageSenderService {
         const sessionId = tab?.claudeSessionId ?? (tabId as SessionId);
         this.claudeRpcService
           .call('chat:abort', {
-            sessionId,
+            ...this.tabManager.sessionViewOnClose(tabId, sessionId),
             source:
               signal.reason === ABORT_REASON_TAB_RESET
                 ? 'tab-reset'
@@ -780,8 +826,7 @@ export class MessageSenderService {
   ): Promise<SendOutcome> {
     if (this.isHeld(options))
       return { success: false, error: 'Message held by Command Center' };
-    if (this.isCarryOverPending(options))
-      return { success: false, error: CARRY_OVER_BUSY_TEXT };
+    if (this.isCarryOverPending(options)) return CARRY_OVER_REFUSED;
     const validation = this.validator.validate(content);
     if (!validation.valid) {
       console.warn(
@@ -1138,6 +1183,13 @@ export class MessageSenderService {
     };
   }): Promise<RpcResult<ChatContinueResult>> {
     const { content, sessionId, tabId, clientMessageId, options } = input;
+    if (this.isMovingToNewChat(tabId)) {
+      return new RpcResult<ChatContinueResult>(
+        false,
+        undefined,
+        CARRY_OVER_BUSY_TEXT,
+      );
+    }
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
     const issue = this.folderUnavailable.forTab(tabId);
     if (issue && tab?.claudeSessionId === sessionId) {
@@ -1366,6 +1418,9 @@ export class MessageSenderService {
         if (!validationResult.exists) {
           if (options?.checkBudgetAdvisory)
             return { success: false, advisoryDeferred: true };
+          // Before the detach: the switch still needs the old chat's session.
+          if (activeTabId && this.isMovingToNewChat(activeTabId))
+            return CARRY_OVER_REFUSED;
           console.warn(
             `[MessageSender] Session ${sessionId} file not found on disk - starting new session instead`,
             { sessionId },
@@ -1394,7 +1449,7 @@ export class MessageSenderService {
       if (options?.checkBudgetAdvisory) {
         if (
           !(await options.checkBudgetAdvisory()) ||
-          this.carryOver.isPending(activeTabId) ||
+          this.isMovingToNewChat(activeTabId) ||
           this.isHeld(options) ||
           this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab
             .claudeSessionId !== sessionId
@@ -1414,8 +1469,7 @@ export class MessageSenderService {
       if (this.isHeld(options))
         return { success: false, error: 'Message held by Command Center' };
       // A carry-over may have started on this tab during the awaits above.
-      if (this.carryOver.isPending(activeTabId))
-        return { success: false, error: CARRY_OVER_BUSY_TEXT };
+      if (this.isMovingToNewChat(activeTabId)) return CARRY_OVER_REFUSED;
       // `/compact` on a chat of another provider continues it in a new chat
       // on the active provider (decisions.md rows 20, 22). Every other result
       // runs today's `/compact` below, unchanged, so its refusal is too.
@@ -1428,7 +1482,13 @@ export class MessageSenderService {
         );
         if (carried) return carried;
         if (this.isHeld(options))
-          return { success: false, error: 'Message held by Command Center' };
+          return {
+            success: false,
+            error: 'Message held by Command Center.',
+            keepDraft: true,
+          };
+        // A switch may have started during that check.
+        if (this.isMovingToNewChat(activeTabId)) return CARRY_OVER_REFUSED;
       }
       const folderKey = this.folderUnavailable.key(activeTabId);
       const previousTabStatus = activeTab?.status ?? null;
@@ -1584,6 +1644,14 @@ export class MessageSenderService {
           activeTabId,
           sessionId,
         );
+        const failedTab =
+          this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab;
+        if (failedTab) {
+          this.usageLimits.recordFailure(
+            failedTab,
+            result.data?.error ?? result.error,
+          );
+        }
         this.rollBackUnsentPrompt(activeTabId, userMessage.id);
         this.tabManager.markLoaded(activeTabId);
         this.tabManager.markTabIdle(activeTabId);

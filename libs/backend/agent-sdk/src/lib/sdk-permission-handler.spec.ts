@@ -1547,6 +1547,32 @@ describe('SdkPermissionHandler - cleanupPendingPermissions keying', () => {
     expect(result).toMatchObject({ behavior: 'deny' });
   });
 
+  it('keepPlanMode by the old session id keeps the card and plan mode of the new one', async () => {
+    const { handler, sent } = makeHandler();
+    const TAB_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const OLD_UUID = '11111111-2222-4333-8444-555555555555';
+    const NEW_UUID = '22222222-2222-4333-8444-555555555555';
+    const settled: string[] = [];
+    const ask = (uuid: string) =>
+      void handler
+        .createCallback(asSessionId(uuid), undefined, asTabId(TAB_ID))(
+          'Bash',
+          { command: 'ls' },
+          { signal: new AbortController().signal, toolUseID: uuid, requestId: uuid },
+        )
+        .then(() => settled.push(uuid));
+    ask(OLD_UUID);
+    ask(NEW_UUID);
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    await settle();
+
+    handler.cleanupPendingPermissions(OLD_UUID, { keepPlanMode: true });
+    await settle();
+    expect(settled).toEqual([OLD_UUID]);
+    expect(sent.some((m) => m.type === MESSAGE_TYPES.PLAN_MODE_CHANGED)).toBe(false);
+    handler.cleanupPendingPermissions(TAB_ID);
+  });
+
   it('cleanupPendingPermissions - keying by sessionId cleans CLI-path requests', async () => {
     const { handler, sent } = makeHandler();
 

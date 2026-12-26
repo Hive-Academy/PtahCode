@@ -407,6 +407,10 @@ export interface ChatAbortParams {
   sessionId: SessionId;
   /** Caller of the abort. A missing source records `internal-abort`. */
   source?: ChatAbortSource;
+  /** Closing or resetting tab, which may differ from the stream owner. */
+  tabId?: string;
+  /** Whether another renderer view still shows this session. */
+  stillDisplayed?: boolean;
 }
 
 /** Response from chat:abort RPC method */
@@ -713,9 +717,18 @@ export interface ChatHistoryPageResult {
 export interface ChatCarryOverCheckParams {
   sessionId: SessionId;
   workspacePath: string;
+  /**
+   * Checks only that the old chat can be carried over, before the workspace
+   * provider changes: no comparison with the active provider and no check of a
+   * new session. `chat:carry-over` always runs the full check.
+   */
+  sourceOnly?: true;
 }
 
-/** Response from chat:carry-over-check RPC method. */
+/**
+ * Response from chat:carry-over-check RPC method. The provider is the one the
+ * new chat runs with, or with `sourceOnly` the old chat's own.
+ */
 export type ChatCarryOverCheckResult =
   | { eligible: true; providerId: string; providerName: string }
   | { eligible: false };
@@ -734,7 +747,20 @@ export interface ChatCarryOverParams {
    * Optional: a launch without it keeps the untagged resolution.
    */
   requestId?: string;
+  /**
+   * The prose the tab shows, oldest first. The host uses it when its own read
+   * of the old session fails or times out, and to add the turns a provider
+   * session's read misses. Bounded by {@link CARRY_OVER_VISIBLE_TURNS_LIMITS}.
+   */
+  visibleTurns?: readonly { role: 'user' | 'assistant'; text: string }[];
 }
+
+/** The bounds of `visibleTurns`; the host refuses a launch past any of them. */
+export const CARRY_OVER_VISIBLE_TURNS_LIMITS = {
+  maxTurns: 400,
+  maxCharsPerTurn: 200_000,
+  maxTotalChars: 2_000_000,
+} as const;
 
 /**
  * How long a launch the host accepted keeps its tab while it waits for the
@@ -771,7 +797,13 @@ export type ChatCarryOverFailureReason =
 
 /** Response from chat:carry-over RPC method. */
 export type ChatCarryOverResult =
-  | { success: true; providerId: string; providerName: string }
+  | {
+      success: true;
+      providerId: string;
+      providerName: string;
+      /** False when neither the saved copy nor the prompt holds the whole old chat. */
+      historyComplete: boolean;
+    }
   | {
       success: false;
       reason: ChatCarryOverFailureReason;

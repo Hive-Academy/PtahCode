@@ -345,6 +345,7 @@ export interface CarryOverLaunch {
    * Called synchronously once the provider pin passed, right before the
    * adapter starts the session, so the next resolution of the tab can be
    * attributed to this launch. Not called when the start is refused first.
+   * It refuses the start itself when it throws {@link CarryOverSessionBusyError}.
    */
   readonly onAdmitted?: () => void;
 }
@@ -355,6 +356,17 @@ export const CARRY_OVER_PROVIDER_CHANGED =
 
 /** A carry-over start that failed for any other reason. Fixed text, never the cause. */
 export const CARRY_OVER_START_FAILED = "Couldn't start the new chat.";
+
+/** A carry-over start refused because the tab's old session took a turn meanwhile. */
+export const CARRY_OVER_SESSION_BUSY = 'The old chat is running a turn.';
+
+/** Thrown by {@link CarryOverLaunch.onAdmitted}; it refuses the start. */
+export class CarryOverSessionBusyError extends Error {
+  constructor() {
+    super(CARRY_OVER_SESSION_BUSY);
+    this.name = 'CarryOverSessionBusyError';
+  }
+}
 
 /** Thrown by the provider pin; it never leaves {@link ChatSessionService.startSession}. */
 class CarryOverProviderChangedError extends Error {
@@ -394,6 +406,8 @@ type ChatFollowUpQueue = Pick<
   | 'adoptTab'
   | 'noteTabSession'
   | 'isTabBoundToSession'
+  | 'beginProviderReplay'
+  | 'providerStreamTab'
   | 'clearTabBinding'
   | 'beginAdmission'
   | 'acceptedRetry'
@@ -1398,6 +1412,8 @@ export class ChatSessionService {
     error: unknown,
     tabId: string,
   ): ChatStartResult {
+    if (error instanceof CarryOverSessionBusyError)
+      return { success: false, error: CARRY_OVER_SESSION_BUSY };
     if (error instanceof CarryOverProviderChangedError) {
       this.logger.debug('[carry-over] start refused: active provider changed', {
         tabId,
@@ -3508,6 +3524,7 @@ export class ChatSessionService {
   ): Promise<ChatResumeResult> {
     const admissionDeadline = namedAdmissionDeadline();
     const timing = new ChatAdmissionTiming(this.logger, 'chat:resume');
+    let endProviderReplay: (() => void) | undefined;
     let timingResult: 'ok' | 'error' = 'ok';
     let driveAttempt: string | undefined;
     try {
@@ -3574,6 +3591,12 @@ export class ChatSessionService {
               : 'The saved working directory no longer exists',
           };
         }
+      }
+      if (params.tabId && metadata?.providerSessionExecution) {
+        endProviderReplay = this.followUpQueue?.beginProviderReplay?.(
+          sessionId,
+          params.tabId,
+        );
       }
       const historyPromise = timing.measure('jsonlRead', () =>
         this.historyRead.readForResume(sessionId, {
@@ -3866,6 +3889,7 @@ export class ChatSessionService {
         ...this.authErrorFields(error),
       };
     } finally {
+      endProviderReplay?.();
       timing.emit(timingResult);
       if (driveAttempt)
         await this.driverLock.settleDrive(params.sessionId, driveAttempt);
@@ -3885,6 +3909,26 @@ export class ChatSessionService {
         source: params.source ?? 'unspecified',
         cause,
       });
+      // During cold admission the stream can still point at the previous
+      // tab. Only the renderer knows which view closed and which remain.
+      if (
+        (cause === 'tab-close' || params.source === 'tab-reset') &&
+        params.tabId &&
+        this.followUpQueue?.providerStreamTab?.(sessionId) !== undefined
+      ) {
+        if (params.stillDisplayed === true) {
+          const metadata = await this.sessionMetadataStore.get(sessionId);
+          if (
+            metadata?.providerSessionExecution?.providerSession?.profile !==
+              'pi' &&
+            metadata?.providerId !== 'ptah-pi' &&
+            metadata?.providerSessionExecution?.providerId !== 'ptah-pi'
+          ) {
+            return this.noteTabClosed({ sessionId, tabId: params.tabId });
+          }
+        }
+        this.followUpQueue.clearTabBinding(params.tabId, sessionId);
+      }
       this.recordSessionStop(sessionId);
       if (cause === 'tab-close' || cause === 'workspace-close')
         this.userLanePins?.clear(sessionId);
@@ -4793,9 +4837,12 @@ export class ChatSessionService {
     if (!this.sdkAdapter.isSessionActive(sessionId)) {
       return false;
     }
+    const providerTab = this.followUpQueue?.providerStreamTab?.(sessionId);
     return (
       this.streamBroadcaster.isStreaming(sessionId as string) ||
       this.streamBroadcaster.isStreaming(tabId) ||
+      (providerTab !== undefined &&
+        this.streamBroadcaster.isStreaming(providerTab)) ||
       this.sessionRuntimeRouter?.acceptsFollowUpWithoutStream(sessionId) ===
         true
     );

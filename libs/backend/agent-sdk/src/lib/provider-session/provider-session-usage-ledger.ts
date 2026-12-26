@@ -35,6 +35,7 @@ import {
   type ContextCapacity,
   type ExactCostResult,
   type PriceProvenance,
+  type ResultStatsPayload,
   type SessionCostBasis,
   type SessionCostUnavailableReason,
   type SessionStatsEntry,
@@ -233,7 +234,10 @@ export class ProviderSessionUsageLedger {
         this.profile === 'pi' && usage.billingBasis === 'api-key'
           ? 'api-key'
           : this.billingMode,
-      snapshot: this.snapshot(),
+      snapshot:
+        this.profile === 'antigravity'
+          ? { ...this.snapshot(), revision }
+          : this.snapshot(),
       runId: this.runId,
       runTurn: this.runTurns,
       revision,
@@ -243,6 +247,45 @@ export class ProviderSessionUsageLedger {
   private nextRevision(): number {
     this.lastRevision = Math.max(Date.now(), this.lastRevision + 1);
     return this.lastRevision;
+  }
+
+  /** Replace the in-flight estimate over the same committed base each time.
+   * Only the revision advances. A late frame can never change accounting. */
+  preview(
+    usage: Partial<ProviderUsage>,
+    capacity?: ContextCapacity,
+  ): SessionStatsEntry {
+    const base = this.snapshot();
+    const tokens = {
+      input: base.tokens.input + (usage.inputTokens ?? 0),
+      output: base.tokens.output + (usage.outputTokens ?? 0),
+      cacheRead: base.tokens.cacheRead + (usage.cacheReadTokens ?? 0),
+      cacheCreation: base.tokens.cacheCreation + (usage.cacheWriteTokens ?? 0),
+    };
+    return {
+      ...base,
+      revision: this.nextRevision(),
+      provisional: true,
+      model: usage.model ?? base.model,
+      status: 'ok',
+      tokens,
+      tokenCount:
+        tokens.input + tokens.output + tokens.cacheRead + tokens.cacheCreation,
+      contextSnapshot:
+        capacity && usage.model && usage.contextTokens !== undefined
+          ? {
+              model: usage.model,
+              contextTokens: usage.contextTokens,
+              contextWindow: capacity.tokens ?? 0,
+              contextCapacity: capacity,
+            }
+          : undefined,
+    };
+  }
+
+  /** Replace a provisional update when no billable prompt response arrived. */
+  settlePreview(): SessionStatsEntry {
+    return { ...this.snapshot(), revision: this.nextRevision() };
   }
 
   /** Count what a restored session persisted before this process. */
@@ -468,6 +511,49 @@ export function priceTurn(
     usageObserved: true,
     contextTokens: usage.contextTokens,
   });
+}
+
+/** Session evidence can supply context, never the counters of another turn. */
+export function withContext(
+  usage: ProviderUsage,
+  context?: Pick<ProviderUsage, 'contextTokens' | 'contextWindow' | 'model'>,
+): ProviderUsage {
+  if (
+    !context ||
+    (usage.model && context.model && usage.model !== context.model)
+  )
+    return usage;
+  return {
+    ...usage,
+    model: usage.model ?? context.model,
+    contextTokens: context.contextTokens ?? usage.contextTokens,
+    contextWindow: context.contextWindow ?? usage.contextWindow,
+  };
+}
+
+/** The display fields shared by confirmed and interrupted turns. */
+export function modelUsageDetails(
+  usage: ProviderUsage,
+  contextCapacity: ContextCapacity | undefined,
+  costUSD: number | null,
+): Pick<ResultStatsPayload, 'modelUsage'> {
+  if (!contextCapacity) return {};
+  return {
+    modelUsage: [
+      {
+        model: contextCapacity.model,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        contextWindow: contextCapacity.tokens ?? 0,
+        contextCapacity,
+        costUSD,
+        cacheReadInputTokens: usage.cacheReadTokens ?? 0,
+        ...(usage.contextTokens === undefined
+          ? {}
+          : { lastTurnContextTokens: usage.contextTokens }),
+      },
+    ],
+  };
 }
 
 function emptyTotals(): ModelTotals {

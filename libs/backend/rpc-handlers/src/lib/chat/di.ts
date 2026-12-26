@@ -19,7 +19,8 @@
  *   HISTORY_READ              ← (no chat deps)
  *   FOLLOW_UP_QUEUE           ← (no chat deps)
  *   SESSION                   ← all of the above
- *   CARRY_OVER                ← SESSION, HISTORY_READ, RUNTIME_PROFILE
+ *   CARRY_OVER_OLD_SESSION    ← STREAM_BROADCASTER
+ *   CARRY_OVER                ← SESSION, HISTORY_READ, RUNTIME_PROFILE, CARRY_OVER_OLD_SESSION
  *   SURFACE_SUBMIT_TURN       ← STREAM_BROADCASTER
  *   CLI_AGENT_RUNTIME_TOKENS.CHILD_CHAT_SESSION_HOST ← SESSION
  *
@@ -58,6 +59,7 @@ import { ChatSlashCommandRouterService } from './session/chat-slash-command-rout
 import { UserLaneSubmissionRecorder } from './session/user-lane-submission-recorder';
 import { ChatSessionService } from './session/chat-session.service';
 import { SessionDriverLockCoordinator } from './session/session-driver-lock-coordinator';
+import { ChatCarryOverOldSession } from './session/chat-carry-over-old-session';
 import { ChatCarryOverService } from './session/chat-carry-over.service';
 import { ChatHistoryReadService } from './session/chat-history-read.service';
 import { SessionMcpStatusRegistry } from './session/session-mcp-status.registry';
@@ -117,6 +119,10 @@ export function registerChatServices(container: DependencyContainer): void {
   // same composition, and `registerOutputStyleServices` — which every host
   // already calls — binds it under `OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION`.
   container.registerSingleton(CHAT_TOKENS.SESSION, ChatSessionService);
+  container.registerSingleton(
+    CHAT_TOKENS.CARRY_OVER_OLD_SESSION,
+    ChatCarryOverOldSession,
+  );
   container.registerSingleton(CHAT_TOKENS.CARRY_OVER, ChatCarryOverService);
   // The carry-over's request-ID tags for `SESSION_ID_RESOLVED` (TASK_2026_865).
   // Bound under the `cli-agent-runtime` token because the broadcaster lives

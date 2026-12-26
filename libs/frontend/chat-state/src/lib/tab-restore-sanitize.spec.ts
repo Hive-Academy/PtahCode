@@ -25,6 +25,7 @@ import {
   type SessionStatus,
   type TabState,
 } from '@ptah-extension/chat-types';
+import type { SessionTurnState } from '@ptah-extension/shared';
 import { ConfirmationDialogService } from './confirmation-dialog.service';
 import { ConversationRegistry } from './conversation-registry.service';
 import {
@@ -251,6 +252,41 @@ describe('restored tabs — one sanitize, both readers', () => {
     it('drops lastTurnStateSessionId with the revision it qualifies (TASK_2026_360 review F1)', () => {
       const [tab] = restore([storedTab('tab-1', 'sleeping')]);
       expect(tab.lastTurnStateSessionId).toBeUndefined();
+    });
+
+    it.each(['awaiting-background', 'loaded'] as const)(
+      'drops the background tasks of a "%s" tab - they died with the old process',
+      (status) => {
+        const [tab] = restore([
+          storedTab('tab-1', status, {
+            pendingBackgroundTasks: [{ id: 'bg-1', type: 'subagent' }],
+          }),
+        ]);
+        expect(tab.pendingBackgroundTasks).toEqual([]);
+      },
+    );
+
+    it('takes the background tasks of a session the host still runs', () => {
+      const [tab] = restore([
+        storedTab('tab-1', 'awaiting-background', {
+          pendingBackgroundTasks: [{ id: 'old', type: 'subagent' }],
+        }),
+      ]);
+      const live = [{ id: 'live', type: 'subagent' }];
+      tabManager.applyTurnState(
+        tab.id,
+        {
+          phase: 'awaiting-background',
+          revision: 1,
+          backgroundTasks: live,
+          sessionCrons: [],
+          terminalReason: null,
+        } as unknown as SessionTurnState,
+        'sess-tab-1',
+      );
+      const updated = tabManager.tabs().find((t) => t.id === tab.id);
+      expect(updated?.status).toBe('awaiting-background');
+      expect(updated?.pendingBackgroundTasks).toEqual(live);
     });
 
     it('keeps everything else verbatim', () => {

@@ -243,6 +243,7 @@ describe('provider carry-over relink (real tab manager, router, handler, lifecyc
         case 'chat:carry-over':
           return rpcSuccess({
             success: true,
+            historyComplete: true,
             providerId: 'openai-codex',
             providerName: 'Codex',
           });
@@ -434,7 +435,7 @@ describe('provider carry-over relink (real tab manager, router, handler, lifecyc
     expect(auth.authRequiredBanner()).toBeNull();
     expect(showInfo).toHaveBeenCalledTimes(1);
     expect(showInfo).toHaveBeenCalledWith(
-      carryOverNotice('Codex'),
+      carryOverNotice('Codex', true),
       tabId,
       CARRY_OVER_NOTICE_MS,
     );
@@ -547,15 +548,21 @@ describe('provider carry-over relink (real tab manager, router, handler, lifecyc
       name: 'Old chat',
       ptahUiFence: true,
       requestId: expect.any(String),
+      visibleTurns: [
+        { role: 'user', text: 'old question' },
+        { role: 'assistant', text: 'old answer' },
+      ],
     });
 
     resolveSession(tabId, NEW);
 
     expect(tabOf(tabId)?.claudeSessionId).toBe(NEW);
+    // The tab names the new provider, so nothing offers to leave the old one.
+    expect(tabOf(tabId)?.providerId).toBe('openai-codex');
     expect(carryOver.isPending(tabId)).toBe(false);
     expect(showInfo).toHaveBeenCalledTimes(1);
     expect(showInfo).toHaveBeenCalledWith(
-      carryOverNotice('Codex'),
+      carryOverNotice('Codex', true),
       tabId,
       CARRY_OVER_NOTICE_MS,
     );

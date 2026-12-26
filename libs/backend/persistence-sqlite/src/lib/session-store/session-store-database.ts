@@ -8,6 +8,7 @@ import {
   type SqliteDatabaseFactory,
 } from '../sqlite-connection.service';
 import { SESSION_STORE_MIGRATIONS } from './session-store-migrations';
+import type { ReadOnlyUsageConnection, UsageStore } from './usage-analytics-sql';
 
 // No mmap or temp_store tuning: this file holds small rows. Applied with exec
 // so a test can run on node:sqlite, which has no pragma() method.
@@ -30,10 +31,11 @@ const SESSION_STORE_PRAGMAS = [
  * connection, so a write that races a shutdown fails rather than landing on a
  * connection nobody closes.
  */
-export class SessionStoreDatabase {
+export class SessionStoreDatabase implements UsageStore {
   private database: SqliteDatabase | null = null;
   private opening: Promise<SqliteDatabase> | null = null;
   private closed = false;
+  private readonly readOnlyConnections = new Set<{ close: () => void }>();
 
   constructor(
     private readonly dbPath: string,
@@ -55,10 +57,67 @@ export class SessionStoreDatabase {
     return this.opening;
   }
 
+  /**
+   * Opens a separate read-only connection to the same WAL database for
+   * multi-slice snapshot reads. Returns `null` for in-memory or non-WAL
+   * databases where holding a read transaction across yields is unsafe.
+   */
+  async openReadOnlyConnection(): Promise<ReadOnlyUsageConnection | null> {
+    if (this.closed) throw new Error('Session store is closed');
+    const primary = await this.ready();
+    if (this.closed) throw new Error('Session store is closed');
+    if (
+      this.dbPath === ':memory:' ||
+      this.dbPath.startsWith('file::memory:') ||
+      !isWalJournalMode(primary)
+    ) {
+      return null;
+    }
+    const conn = this.factory(this.dbPath);
+    let connClosed = false;
+    const entry: { close: () => void } = {
+      close: () => closeOnce(),
+    };
+    const closeOnce = (): void => {
+      if (connClosed) return;
+      connClosed = true;
+      this.readOnlyConnections.delete(entry);
+      conn.close();
+    };
+    try {
+      conn.exec('PRAGMA query_only = ON');
+      conn.exec('PRAGMA busy_timeout = 5000');
+      if (!isWalJournalMode(conn)) {
+        closeOnce();
+        return null;
+      }
+      if (this.closed) {
+        closeOnce();
+        throw new Error('Session store is closed');
+      }
+    } catch (error: unknown) {
+      closeOnce();
+      throw error;
+    }
+    this.readOnlyConnections.add(entry);
+    return {
+      exec: (sql) => conn.exec(sql),
+      prepare: (sql) => conn.prepare(sql),
+      close: closeOnce,
+      get isOpen(): boolean {
+        return !connClosed;
+      },
+    };
+  }
+
   close(): void {
     this.closed = true;
     const db = this.database;
     this.database = null;
+    for (const reader of [...this.readOnlyConnections]) {
+      reader.close();
+    }
+    this.readOnlyConnections.clear();
     db?.close();
   }
 
@@ -87,5 +146,18 @@ export class SessionStoreDatabase {
     }
     this.database = db;
     return db;
+  }
+}
+
+function isWalJournalMode(db: Pick<SqliteDatabase, 'prepare'>): boolean {
+  try {
+    const row = db.prepare('PRAGMA journal_mode').get() as
+      | { journal_mode?: unknown }
+      | undefined;
+    return typeof row?.journal_mode === 'string' && row.journal_mode.toLowerCase() === 'wal';
+  } catch {
+    // degradation-audit: optional-capability - an unknown journal mode only
+    // rules out the second read-only connection. Reads use the primary one.
+    return false;
   }
 }

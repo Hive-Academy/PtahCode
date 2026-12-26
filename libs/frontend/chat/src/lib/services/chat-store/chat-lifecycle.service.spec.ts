@@ -34,6 +34,7 @@ import {
   ProviderCarryOverService,
   type CarryOverClaim,
 } from '../provider-carry-over.service';
+import { UsageLimitNoticeStore } from '../usage-limit-notice.store';
 import type { TabState, StreamingState } from '@ptah-extension/chat-types';
 import { SessionId } from '@ptah-extension/shared';
 
@@ -516,6 +517,18 @@ describe('ChatLifecycleService', () => {
       expect(setStatusMock).not.toHaveBeenCalled();
       expect(tabs[0].status).toBe('streaming');
       expect(tabs[0].streamingState?.currentMessageId).toBe('msg-1');
+    });
+
+    it('records a usage limit for the tab the error names', () => {
+      const limits = TestBed.inject(UsageLimitNoticeStore);
+      tabs = [makeTab({ claudeSessionId: SESS_1 })];
+      service.handleChatError({ tabId: 'tab-1', error: 'boom' });
+      expect(limits.noticeKey(tabs[0], 'claude-cli')).toBeNull();
+      service.handleChatError({
+        tabId: 'tab-1',
+        error: 'Quota exceeded for this account.',
+      });
+      expect(limits.noticeKey(tabs[0], 'claude-cli')).not.toBeNull();
     });
 
     it('refreshes sidebar after error reset', () => {

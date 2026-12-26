@@ -120,16 +120,59 @@ describe('SessionHistoryRouter provider-session arm', () => {
     ).rejects.toMatchObject({ code: 'invalidNativeIdentity' });
   });
 
-  it('refuses a carry-over read of a provider session before any read', async () => {
-    const read = jest.fn();
+  it('projects the replay for a carry-over, inside the caller bound and signal', async () => {
+    const event = (eventType: string, extra: object) => ({
+      eventType,
+      messageId: 'm',
+      ...extra,
+    });
+    const read = jest.fn(
+      async () =>
+        ({
+          events: [
+            event('message_start', { role: 'user' }),
+            event('text_delta', { blockIndex: 0, delta: 'Fix the parser' }),
+          ],
+          stats: null,
+        }) as unknown as ProviderSessionHistory,
+    );
     const h = harness(session, { read });
+    const { signal } = new AbortController();
+    const options = { tailBytes: 1024, signal };
+    await expect(
+      h.router.readCarryOverTranscript(sessionId, workspacePath, options),
+    ).resolves.toEqual({
+      turns: [
+        { role: 'user', text: 'Fix the parser', compactionSummary: false },
+      ],
+      windowCoversWholeHistory: true,
+      startsAtCompactionSummary: false,
+    });
+    expect(read).toHaveBeenCalledWith(sessionId, signal);
+    expect(h.legacy.readCarryOverTranscript).not.toHaveBeenCalled();
+    expect(h.native.readHistoryTail).not.toHaveBeenCalled();
     await expect(
       h.router.readCarryOverTranscript(sessionId, workspacePath, {
-        nativeBound: { maxTurns: 2, maxPages: 1 },
-      } as never),
-    ).rejects.toMatchObject({ code: 'nativePortUnavailable' });
-    expect(read).not.toHaveBeenCalled();
-    expect(h.legacy.readCarryOverTranscript).not.toHaveBeenCalled();
+        ...options,
+        tailBytes: 6,
+      }),
+    ).resolves.toMatchObject({
+      // The start of a cut line goes too: it can be the end of a secret.
+      turns: [{ text: 'ser' }],
+      windowCoversWholeHistory: false,
+    });
+  });
+
+  it.each([
+    ['a busy port', { read: jest.fn().mockRejectedValue(new Error('/secret')) }, 'nativeReadFailed'],
+    ['no port', null, 'nativePortUnavailable'],
+  ])('refuses a carry-over read with %s', async (_case, port, code) => {
+    const h = harness(session, port);
+    const attempt = h.router.readCarryOverTranscript(sessionId, workspacePath, {
+      tailBytes: 1024,
+    });
+    await expect(attempt).rejects.toMatchObject({ code });
+    await expect(attempt).rejects.not.toThrow('/secret');
   });
 
   it('passes the caller abort signal to the port', async () => {

@@ -12,7 +12,7 @@
  * overwrite a fresh 7-day one. The host call goes through `ClaudeRpcService`
  * only; the summary itself is folded by the pure usage view model.
  */
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import {
   AppStateManager,
   ClaudeRpcService,
@@ -59,6 +59,13 @@ interface UsageSummaryScope {
  */
 export const USAGE_LEDGER_REFETCH_DEBOUNCE_MS = 1_000;
 
+/**
+ * Minimum interval between consecutive `usage:ledgerChanged`-triggered
+ * refetches while the usage view stays visible, so steady background imports
+ * cannot spam `analytics:spendSummary`.
+ */
+export const USAGE_LEDGER_REFETCH_MIN_INTERVAL_MS = 60_000;
+
 @Injectable({ providedIn: 'root' })
 export class AnalyticsUsageStore implements MessageHandler {
   private readonly rpc = inject(ClaudeRpcService);
@@ -66,11 +73,24 @@ export class AnalyticsUsageStore implements MessageHandler {
 
   readonly handledMessageTypes = [MESSAGE_TYPES.USAGE_LEDGER_CHANGED] as const;
 
-  /** Open usage views; a ledger push refetches only while one is open. */
+  /** Open usage views; a ledger push refetches only while one is open and visible. */
   private activeViews = 0;
   private ledgerTimer: ReturnType<typeof setTimeout> | null = null;
   /** A ledger push arrived while a load ran; refetch once it settles. */
   private refetchAfterLoad = false;
+  /** A ledger push arrived while the view/window was hidden; refetch once visible again. */
+  private pendingWhileHidden = false;
+  /** Timestamp of the most recent ledger-triggered refetch (for rate limiting). */
+  private lastLedgerRefetchAt = Number.NEGATIVE_INFINITY;
+  private visibilityListener: (() => void) | null = null;
+
+  constructor() {
+    effect(() => {
+      const currentView = this.appState.currentView?.();
+      void currentView;
+      untracked(() => this.flushPendingIfVisible());
+    });
+  }
 
   private readonly _range = signal<UsageRangeDays>(DEFAULT_USAGE_RANGE);
   private readonly _summary = signal<UsageSummary | null>(null);
@@ -204,34 +224,81 @@ export class AnalyticsUsageStore implements MessageHandler {
 
   /**
    * Register an open usage view. Ledger pushes refetch only while at least
-   * one view is open. Returns the release, which also drops a pending refetch
-   * once the last view closes.
+   * one view is open and visible. Returns the release, which also drops a
+   * pending refetch once the last view closes.
    */
   attachView(): () => void {
     this.activeViews++;
+    if (this.activeViews === 1 && typeof document !== 'undefined') {
+      const onVisibilityChange = (): void => this.flushPendingIfVisible();
+      this.visibilityListener = onVisibilityChange;
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.activeViews--;
-      if (this.activeViews === 0) this.clearLedgerRefetch();
+      if (this.activeViews === 0) {
+        if (this.visibilityListener && typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', this.visibilityListener);
+          this.visibilityListener = null;
+        }
+        this.clearLedgerRefetch();
+      }
     };
   }
 
   /**
    * `usage:ledgerChanged`: the host has newer usage than the loaded summary.
-   * Debounced by {@link USAGE_LEDGER_REFETCH_DEBOUNCE_MS}; see
-   * `refetchForLedgerChange` for when it actually reloads.
+   * Refetches only while a usage view is visible, debounced by
+   * {@link USAGE_LEDGER_REFETCH_DEBOUNCE_MS} and rate-limited to at most once
+   * per {@link USAGE_LEDGER_REFETCH_MIN_INTERVAL_MS}.
    */
   handleMessage(message: { type: string; payload?: unknown }): void {
     if (message.type !== MESSAGE_TYPES.USAGE_LEDGER_CHANGED) return;
     if (this.activeViews === 0) return;
     if (this._summary() === null && !this._isLoading()) return;
+    if (!this.isUsageViewVisible()) {
+      this.pendingWhileHidden = true;
+      return;
+    }
+    this.scheduleLedgerRefetch();
+  }
+
+  private isUsageViewVisible(): boolean {
+    if (this.activeViews === 0) return false;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return false;
+    }
+    const currentView = this.appState.currentView?.();
+    if (currentView !== undefined && currentView !== 'analytics') {
+      return false;
+    }
+    return true;
+  }
+
+  private flushPendingIfVisible(): void {
+    if (!this.pendingWhileHidden || !this.isUsageViewVisible()) return;
+    if (this._summary() === null && !this._isLoading()) {
+      this.pendingWhileHidden = false;
+      return;
+    }
+    this.pendingWhileHidden = false;
+    this.scheduleLedgerRefetch();
+  }
+
+  private scheduleLedgerRefetch(): void {
     if (this.ledgerTimer !== null) clearTimeout(this.ledgerTimer);
+    const remainingCooldown = Math.max(
+      0,
+      this.lastLedgerRefetchAt + USAGE_LEDGER_REFETCH_MIN_INTERVAL_MS - Date.now(),
+    );
+    const delayMs = Math.max(USAGE_LEDGER_REFETCH_DEBOUNCE_MS, remainingCooldown);
     this.ledgerTimer = setTimeout(() => {
       this.ledgerTimer = null;
       this.refetchForLedgerChange();
-    }, USAGE_LEDGER_REFETCH_DEBOUNCE_MS);
+    }, delayMs);
   }
 
   /**
@@ -241,11 +308,16 @@ export class AnalyticsUsageStore implements MessageHandler {
    */
   private refetchForLedgerChange(): void {
     if (this.activeViews === 0) return;
+    if (!this.isUsageViewVisible()) {
+      this.pendingWhileHidden = true;
+      return;
+    }
     if (this._isLoading()) {
       this.refetchAfterLoad = true;
       return;
     }
     if (this._summary() === null) return;
+    this.lastLedgerRefetchAt = Date.now();
     void this.load();
   }
 
@@ -253,6 +325,7 @@ export class AnalyticsUsageStore implements MessageHandler {
     if (this.ledgerTimer !== null) clearTimeout(this.ledgerTimer);
     this.ledgerTimer = null;
     this.refetchAfterLoad = false;
+    this.pendingWhileHidden = false;
   }
 
   /**
