@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2627_60b3
-status: in_progress
+status: in_review
 type: FEATURE
 title: Check merged mobile batches on a phone and update the epic records
 depends_on: []
