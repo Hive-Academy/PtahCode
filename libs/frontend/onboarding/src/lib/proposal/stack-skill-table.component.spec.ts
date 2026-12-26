@@ -71,6 +71,31 @@ class DraftTemplate {
     viewChild.required<TemplateRef<{ $implicit: StackSkillRowView }>>('draft');
 }
 
+/** Records what each table observes so the test can drive the header's resize. */
+class FakeResizeObserver implements ResizeObserver {
+  public static readonly instances: FakeResizeObserver[] = [];
+  public readonly observed: Element[] = [];
+
+  public constructor(private readonly callback: ResizeObserverCallback) {
+    FakeResizeObserver.instances.push(this);
+  }
+
+  public observe(target: Element): void {
+    this.observed.push(target);
+  }
+
+  public unobserve(): void {}
+
+  public disconnect(): void {}
+
+  public resize(target: Element, height: number): void {
+    this.callback(
+      [{ target, contentRect: { height } } as ResizeObserverEntry],
+      this,
+    );
+  }
+}
+
 function setup() {
   const fixture = TestBed.createComponent(StackSkillTableComponent);
   fixture.componentRef.setInput('mode', 'judged');
@@ -246,6 +271,41 @@ describe('StackSkillTableComponent', () => {
     for (const button of firstMount.querySelectorAll('button[aria-controls]')) {
       const detailId = button.getAttribute('aria-controls');
       expect(firstMount.querySelector(`tr[id="${detailId}"]`)).not.toBeNull();
+    }
+  });
+
+  it('reserves the sticky header height on the page scroller and restores it', () => {
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = FakeResizeObserver;
+    const scroller = document.createElement('div');
+    scroller.style.overflowY = 'auto';
+    document.body.append(scroller);
+    try {
+      const fixture = TestBed.createComponent(StackSkillTableComponent);
+      fixture.componentRef.setInput('mode', 'judged');
+      fixture.componentRef.setInput('rows', [first, second]);
+      scroller.append(fixture.nativeElement);
+      fixture.detectChanges();
+      const header = fixture.nativeElement.querySelector(
+        'thead',
+      ) as HTMLElement;
+      const observer = FakeResizeObserver.instances.find((instance) =>
+        instance.observed.includes(header),
+      );
+      expect(observer).toBeDefined();
+      expect(scroller.style.scrollPaddingBlockStart).toBe('');
+
+      observer?.resize(header, 36);
+
+      // Header height plus the focus ring (2 px offset + 2 px width).
+      expect(scroller.style.scrollPaddingBlockStart).toBe('40px');
+
+      fixture.destroy();
+      expect(scroller.style.scrollPaddingBlockStart).toBe('');
+    } finally {
+      scroller.remove();
+      globalThis.ResizeObserver = original;
+      FakeResizeObserver.instances.length = 0;
     }
   });
 
