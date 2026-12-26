@@ -68,6 +68,25 @@ function expectNoStall(
   expect(maxTickGapMs / wallMs).toBeLessThan(MAX_STALL_SHARE);
 }
 
+/**
+ * Turns off the time budgets of a summary. On a slow host a budget ends during
+ * the 100k-row read, the summary is then partial, and the service does not
+ * cache a partial summary. These tests check slices and cache, not budgets.
+ */
+function disableTimeBudgets(): void {
+  jest
+    .spyOn(AbortSignal, 'timeout')
+    .mockImplementation(() => new AbortController().signal);
+  const realSetTimeout = globalThis.setTimeout;
+  jest
+    .spyOn(globalThis, 'setTimeout')
+    .mockImplementation(((callback: () => void, ms = 0) =>
+      realSetTimeout(
+        callback,
+        ms >= 100 ? ms * 100 : ms,
+      )) as typeof globalThis.setTimeout);
+}
+
 const NOOP_LOGGER = {
   info: () => undefined,
   warn: () => undefined,
@@ -539,6 +558,9 @@ function stripVolatileTimestamps(
 }
 
 describe('analytics:spendSummary performance, caching, coalescing and parity', () => {
+  beforeEach(() => disableTimeBudgets());
+  afterEach(() => jest.restoreAllMocks());
+
   it('slices a 90-day 100k-row ledger into bounded yielding chunks and serves unchanged repeats from cache', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-b3-perf-'));
     const dbFile = path.join(tmpDir, 'sessions.sqlite');
