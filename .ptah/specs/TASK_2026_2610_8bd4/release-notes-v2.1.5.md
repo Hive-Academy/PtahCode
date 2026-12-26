@@ -4,7 +4,7 @@
 Draft, not published. Reconciled against merged main through #2030 (including
 #1974, #1985, #2000, #2005, #2008, #2015, #2017, #2020, #2021, #2022, #2027,
 Mobile #2025/#2032/#2035/#2037, Spaces #2023/#2026/#2028/#2031/#2034/#2036/#2038/#2039/#2040/#2041/#2042,
-and #2030).
+and #2030), then #2043 to #2060. Add #2050, #2052 and #2056 when they merge.
 The release workflow writes the Windows notice and the generated PR list.
 Put the text below between the two. Start at "Ptah Desktop v2.1.5".
 -->
@@ -38,6 +38,9 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - **Spaces (desktop app only).** Connect external or local MCP Apps from **Apps → App connections** as dedicated tabs beside **Apps**. App keys stay in OS protected secure storage, frames run under isolated `ptah-space://` origins and strict CSP, and the optional Space chat dock shares only a frozen per-turn snapshot you control while keeping app tools isolated from the model. (#2023, #2026, #2028, #2031, #2034, #2036, #2038, #2039, #2040, #2041, #2042)
 - **Responsive mobile remote UI.** Remote browser clients on compact screens get a touch-friendly top bar, slide-out navigation drawer with workspace sessions, compact rail board, and overflow-safe chat cards, composer, and dock. (#2025, #2032, #2035, #2037)
 - **Delegate-first mode.** Support delegate-first execution workflows for agent sessions. (#2008)
+- **Change the provider of a chat.** Continue a chat with another provider without loss of context. (#2047, #2058)
+- **Grok plan limits.** Grok shows its plan limits as cards and bars. A Grok that is not signed in counts as a provider without plan limits. (#2054)
+- **Phone layouts.** Touch targets are at least 44 px, and phone screens show one pane at a time. (#2051)
 
 ## Improvements
 
@@ -68,6 +71,12 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - Remote access keeps remote browser client permissions properly scoped. (#2005)
 - The agent browser enforces its network address rules on page loads, page resources, WebSockets, and downloads through a local connection proxy, with an option to use the system proxy when needed. (#2022, #2027)
 - Partial or unmocked marketplace RPC payloads no longer stall Angular change detection when removing a marketplace source. (#2030)
+- Codex lanes start again after Codex updates itself while Ptah is open. (#2057)
+- Pi asks before it changes `.npmrc`, Git hooks, Git attributes or agent settings files. (#2059)
+- Secret redaction also covers compound credential names. (#2044)
+- A new desktop chat accepts its first message. (#2048)
+- The Linux package is smaller, and its metadata is correct. (#2046)
+- Ptah reads the header of Markdown command, agent, skill and style files as data only. (#2060)
 
 ## Please read
 
