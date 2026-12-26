@@ -67,3 +67,11 @@ The review approved the commit. Neither point blocks the release.
 
 1. `contained-command-templates.spec.ts:270-271`: two cases also pass without the change. Assert the value that `read()` returns.
 2. `composer-input.controller.spec.ts:448`: the scope-change test does not check `isLoadingSuggestions()`.
+
+## Follow-ups from the bot review of #2056 (66d9de4542)
+
+The major finding (an old stream loop cleared the turn state of an overlapping turn) is corrected in #2052 with a regression test. These minor points do not block the release.
+
+1. `acp-session-update-mapper.ts` (`trackTool`): `isTaskTool` stays false when the task data arrives in a later `tool_call_update`.
+2. `turn-disclosure-row.component.ts:78`: a screen reader does not announce the stall notice, because it is `aria-hidden` in the status region. The change needs a visual check.
+3. `remote-transcript.ts` (`remoteTranscriptRows`): the remote view does not show the text of a steered message.
