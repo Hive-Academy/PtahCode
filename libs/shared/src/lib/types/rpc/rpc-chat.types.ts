@@ -44,6 +44,13 @@ import type {
 export const NAMED_ACCOUNT_ADMISSION_BUDGET_MS = 90_000;
 
 /**
+ * Format of the client id of a prompt bubble on `chat:start` and
+ * `chat:continue`. The desktop composer mints `msg_<ts>_<rand>`; other clients
+ * send a UUID. The host schema and the composer spec both use this pattern.
+ */
+export const CLIENT_MESSAGE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
  * How long the renderer keeps waiting after the host deadline: the IPC round
  * trip, the handler's work after admission, and preparation the host cannot
  * interrupt before it reaches its first deadline check.
@@ -105,8 +112,8 @@ export interface ChatStartParams extends ChatPromptProvenance {
   /** Ptah CLI agent instance ID (routes to Ptah CLI agent adapter) */
   ptahCliId?: string;
   /**
-   * UUID v4 of the start's first prompt. When present, the turn that consumes
-   * it reports the id as `consumedClientMessageId` on its terminal
+   * Opaque client id of the start's first prompt
+   * (`CLIENT_MESSAGE_ID_PATTERN`). When present, the turn that consumes it reports the id as `consumedClientMessageId` on its terminal
    * `turn_state`. Absent keeps today's behaviour.
    */
   readonly clientMessageId?: string;
@@ -400,6 +407,10 @@ export interface ChatAbortParams {
   sessionId: SessionId;
   /** Caller of the abort. A missing source records `internal-abort`. */
   source?: ChatAbortSource;
+  /** Closing or resetting tab, which may differ from the stream owner. */
+  tabId?: string;
+  /** Whether another renderer view still shows this session. */
+  stillDisplayed?: boolean;
 }
 
 /** Response from chat:abort RPC method */
@@ -706,9 +717,18 @@ export interface ChatHistoryPageResult {
 export interface ChatCarryOverCheckParams {
   sessionId: SessionId;
   workspacePath: string;
+  /**
+   * Checks only that the old chat can be carried over, before the workspace
+   * provider changes: no comparison with the active provider and no check of a
+   * new session. `chat:carry-over` always runs the full check.
+   */
+  sourceOnly?: true;
 }
 
-/** Response from chat:carry-over-check RPC method. */
+/**
+ * Response from chat:carry-over-check RPC method. The provider is the one the
+ * new chat runs with, or with `sourceOnly` the old chat's own.
+ */
 export type ChatCarryOverCheckResult =
   | { eligible: true; providerId: string; providerName: string }
   | { eligible: false };
@@ -727,7 +747,20 @@ export interface ChatCarryOverParams {
    * Optional: a launch without it keeps the untagged resolution.
    */
   requestId?: string;
+  /**
+   * The prose the tab shows, oldest first. The host uses it when its own read
+   * of the old session fails or times out, and to add the turns a provider
+   * session's read misses. Bounded by {@link CARRY_OVER_VISIBLE_TURNS_LIMITS}.
+   */
+  visibleTurns?: readonly { role: 'user' | 'assistant'; text: string }[];
 }
+
+/** The bounds of `visibleTurns`; the host refuses a launch past any of them. */
+export const CARRY_OVER_VISIBLE_TURNS_LIMITS = {
+  maxTurns: 400,
+  maxCharsPerTurn: 200_000,
+  maxTotalChars: 2_000_000,
+} as const;
 
 /**
  * How long a launch the host accepted keeps its tab while it waits for the
@@ -764,7 +797,13 @@ export type ChatCarryOverFailureReason =
 
 /** Response from chat:carry-over RPC method. */
 export type ChatCarryOverResult =
-  | { success: true; providerId: string; providerName: string }
+  | {
+      success: true;
+      providerId: string;
+      providerName: string;
+      /** False when neither the saved copy nor the prompt holds the whole old chat. */
+      historyComplete: boolean;
+    }
   | {
       success: false;
       reason: ChatCarryOverFailureReason;

@@ -305,6 +305,20 @@ describe('ChatVoiceRegistry', () => {
     expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
   });
 
+  it('keeps the draft when the send is refused while the tab moves to a new chat', async () => {
+    const { registry, chat, drafts } = setup();
+    drafts.save('a', { text: 'keep', files: [], images: [] });
+    await registry.turnOn('a', () => 'keep');
+    chat.sendOrQueueMessage.mockResolvedValueOnce({
+      success: false,
+      keepDraft: true,
+    });
+    const session = registry.activeFor('a');
+    expect(await session?.loop.finishDraft()).toBe('failed');
+    expect(session?.store.draft().text).toBe('keep');
+    expect(drafts.get('a')?.text).toBe('keep');
+  });
+
   describe('a request that waits for the user', () => {
     async function dictate(
       harness: ReturnType<typeof setup>,

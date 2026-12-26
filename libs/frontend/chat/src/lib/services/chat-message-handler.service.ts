@@ -833,6 +833,7 @@ export class ChatMessageHandler implements MessageHandler {
       this.chatStore.retireEndedSessionPrompts(tabId, sessionId);
     }
     this.backgroundTaskStore.clearSession(sessionId);
+    this.clearEndedBackgroundWork(sessionId);
     // An ended session is neither Running nor Waiting on background work
     // (TASK_2026_876). Both ids are marked: the registry folds a tab id onto
     // its SDK id once the two were rekeyed, and stores either one otherwise.
@@ -842,6 +843,28 @@ export class ChatMessageHandler implements MessageHandler {
       }
     }
   }
+
+  /**
+   * Background work ends with its session. Matched by the tab's own session:
+   * the tab named in the payload can already hold a new chat.
+   */
+  private clearEndedBackgroundWork(sessionId: string): void {
+    const tabs = [
+      ...this.tabManager
+        .tabs()
+        .filter((tab) => tab.claudeSessionId === sessionId),
+      ...this.tabManager.findBackgroundTabsBySessionId(sessionId),
+    ];
+    for (const tab of tabs) {
+      if (tab.pendingBackgroundTasks?.length) {
+        this.tabManager.setPendingBackgroundTasks(tab.id, []);
+      }
+      if (tab.status === 'awaiting-background') {
+        this.tabManager.markLoaded(tab.id);
+      }
+    }
+  }
+
   private handlePermissionRequest(payload: unknown): void {
     if (!payload) {
       console.warn(

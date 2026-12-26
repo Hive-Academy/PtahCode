@@ -2827,12 +2827,12 @@ describe('ChatViewComponent — canvas start guard', () => {
 
   it.each([null, undefined])(
     'sends both resume paths when guard is %s',
-    (result) => {
+    async (result) => {
       const h = makeHarness({
         startGuard: result === undefined ? undefined : () => null,
       });
-      h.component.handleResumeAgent(agents[0]);
-      h.component.handleResumeAllAgents(agents);
+      await h.component.handleResumeAgent(agents[0]);
+      await h.component.handleResumeAllAgents(agents);
       expect(h.sendOrQueueMessageMock).toHaveBeenCalledTimes(2);
       for (const call of [1, 2]) {
         expect(h.sendOrQueueMessageMock).toHaveBeenNthCalledWith(
@@ -2844,6 +2844,37 @@ describe('ChatViewComponent — canvas start guard', () => {
       expect(h.removeResumableSubagentMock).toHaveBeenCalledTimes(3);
     },
   );
+
+  it.each(['refused', 'thrown'] as const)(
+    'keeps the resumable entries when the send is %s, and can retry',
+    async (failure) => {
+      const h = makeHarness({});
+      if (failure === 'refused')
+        h.sendOrQueueMessageMock.mockResolvedValueOnce({ success: false });
+      else h.sendOrQueueMessageMock.mockRejectedValueOnce(new Error('closed'));
+      await h.component.handleResumeAllAgents(agents);
+      expect(h.removeResumableSubagentMock).not.toHaveBeenCalled();
+
+      await h.component.handleResumeAllAgents(agents);
+      expect(h.sendOrQueueMessageMock).toHaveBeenCalledTimes(2);
+      expect(h.removeResumableSubagentMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('sends once when Resume is clicked again while the send waits', async () => {
+    const h = makeHarness({});
+    let settle: (outcome: { success: boolean }) => void = () => undefined;
+    h.sendOrQueueMessageMock.mockReturnValueOnce(
+      new Promise((resolve) => (settle = resolve)),
+    );
+    const first = h.component.handleResumeAgent(agents[0]);
+    await h.component.handleResumeAgent(agents[0]);
+    expect(h.sendOrQueueMessageMock).toHaveBeenCalledTimes(1);
+    expect(h.removeResumableSubagentMock).not.toHaveBeenCalled();
+    settle({ success: true });
+    await first;
+    expect(h.removeResumableSubagentMock).toHaveBeenCalledWith('tool-a');
+  });
 
   it('blocks the budget wrap-up send with the same notice', async () => {
     const h = makeHarness({

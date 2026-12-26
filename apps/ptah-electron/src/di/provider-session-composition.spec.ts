@@ -28,6 +28,7 @@ import {
   type BackgroundRunRequest,
   type BackgroundRunTarget,
   type NativeSessionControls,
+  type ProviderSessionHistoryPort,
 } from '@ptah-extension/agent-sdk';
 import {
   CHAT_TOKENS,
@@ -170,6 +171,45 @@ const lookup = { lookup: jest.fn(() => undefined) };
 
 describe('Electron provider-session composition', () => {
   afterEach(() => jest.restoreAllMocks());
+
+  it('reads provider history totals from the chat usage sink', async () => {
+    const h = harness();
+    const id = '22222222-2222-4222-8222-222222222222';
+    const readSessionUsage = jest.fn().mockResolvedValue(null);
+    h.scope.registerInstance(PLATFORM_TOKENS.SESSION_USAGE_SINK, {
+      readSessionUsage,
+    });
+    h.scope.registerInstance(SDK_TOKENS.SDK_SESSION_METADATA_STORE, {
+      get: async () => ({
+        sessionId: id,
+        workspaceId: '/work',
+        providerSessionExecution: {
+          runtime: 'provider-session',
+          providerId: 'antigravity-cli',
+          providerSession: { profile: 'antigravity' },
+        },
+        providerSessionThread: { nativeSessionId: 'native' },
+      }),
+    });
+    jest
+      .spyOn(ProviderSessionPool.prototype, 'acquireForHistory')
+      .mockResolvedValue({ events: [] });
+    const binding = bindElectronProviderSessionChat(
+      h.scope,
+      { lookup } as never,
+      input(),
+    );
+    binding.register();
+    try {
+      const history = h.scope.resolve<ProviderSessionHistoryPort>(
+        SDK_TOKENS.PROVIDER_SESSION_HISTORY_PORT,
+      );
+      await history.read(id);
+      expect(readSessionUsage).toHaveBeenCalledWith(id, 'provider-session');
+    } finally {
+      await binding.dispose();
+    }
+  });
 
   it('offers Pi setup before first use and after disable', async () => {
     const h = harness();

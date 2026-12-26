@@ -1617,6 +1617,7 @@ let nextTaskSectionId = 0;
     .task-block-card {
       background: var(--surface-block-fill);
       border: var(--ptah-border-width) solid var(--elev-block-ink);
+      box-shadow: none;
       transition: background-color var(--ptah-duration-fast) var(--ptah-ease-standard),
                   border-color var(--ptah-duration-fast) var(--ptah-ease-standard);
     }

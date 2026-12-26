@@ -1846,6 +1846,17 @@ describe('ChatInputComponent', () => {
         'Draft while folder missing',
       );
 
+      // A send refused while the tab moves to a new chat left no bubble.
+      sendOrQueueMessage.mockResolvedValueOnce({
+        success: false,
+        error: 'A new chat is starting in this tab.',
+        keepDraft: true,
+      });
+      await fixture.componentInstance.handleSend();
+      expect(fixture.componentInstance.currentMessage()).toBe(
+        'Draft while folder missing',
+      );
+
       fixture.destroy();
     });
   });

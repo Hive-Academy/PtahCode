@@ -29,6 +29,7 @@ import {
   type InlineImageAttachment,
 } from '@ptah-extension/shared';
 import { createEmptyStreamingState } from '@ptah-extension/chat-types';
+import { ActionBannerService } from '../action-banner.service';
 import { MessageDispatchService } from './message-dispatch.service';
 import { isTabBusyGenerating } from './tab-busy';
 import { TabManagerService } from '@ptah-extension/chat-state';
@@ -227,6 +228,28 @@ describe('MessageDispatchService', () => {
     const raw = tabs[0].messages.map((m) => m.rawContent);
     expect(raw).toEqual([text]);
   });
+
+  it.each([true, undefined])(
+    'shows a refusal that keeps the draft as a notice, with no bubble (full text: %s)',
+    async (errorIsFullText) => {
+      const banner = TestBed.inject(ActionBannerService);
+      sendMock.mockResolvedValue({
+        success: false,
+        error: 'Agents still run.',
+        keepDraft: true,
+        errorIsFullText,
+      });
+      await service.sendOrQueueMessage('/compact');
+      await service.sendOrQueueMessage('/compact');
+      expect(setMessagesMock).not.toHaveBeenCalled();
+      expect(banner.banner()).toEqual({
+        kind: 'info',
+        message: 'Agents still run.',
+        tabId: 'tab-1',
+      });
+      banner.clear();
+    },
+  );
 
   it('keeps the delivery prefix for any other send failure', async () => {
     sendMock.mockResolvedValue({

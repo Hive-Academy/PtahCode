@@ -12,6 +12,7 @@ import {
   type AgentSessionStartConfig,
   type FlatStreamEventUnion,
   type IAgentAdapter,
+  type LiveStatsCallback,
   type QueuedFollowUpSnapshot,
   type QueuedFollowUpStateChange,
   type ResultStatsCallback,
@@ -101,6 +102,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     IAgentAdapter['setSessionIdResolvedCallback']
   >[0];
   private stats?: ResultStatsCallback;
+  private liveStats?: LiveStatsCallback;
 
   constructor(
     private readonly ports: ProviderSessionChatAdapterDependencies,
@@ -158,6 +160,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       waitForLowerPermission: (session) =>
         this.controls.waitForLowerPermission(session),
       stats: (payload) => this.stats?.(payload),
+      liveStats: (payload) => this.liveStats?.(payload),
       usage: this.usage,
       pricingReady,
       failure: (error, operation) => this.failure(error, operation),
@@ -940,11 +943,10 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     this.stats = cb;
   }
   setCompactionStartCallback(): void {
-    // Provider sessions report no compaction; the routing adapter keeps the
-    // callback on the Claude adapter only.
+    // Provider sessions carry compaction boundaries in the flat stream.
   }
-  setLiveStatsCallback(): void {
-    this.unsupported('liveStats');
+  setLiveStatsCallback(cb: LiveStatsCallback): void {
+    this.liveStats = cb;
   }
   setWorktreeCreatedCallback(): void {
     this.unsupported('worktreeCreated');

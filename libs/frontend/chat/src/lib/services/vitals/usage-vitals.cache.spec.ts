@@ -1,7 +1,9 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { ClaudeRpcService, LoggingService, RpcResult } from '@ptah-extension/core';
+import { AppStateManager, ClaudeRpcService, LoggingService, RpcResult } from '@ptah-extension/core';
 import { MESSAGE_TYPES, type UsageSummary } from '@ptah-extension/shared';
 import {
+  USAGE_VITALS_LEDGER_INVALIDATE_MIN_INTERVAL_MS,
   USAGE_VITALS_MAX_ENTRIES,
   USAGE_VITALS_ERROR_RETRY_MAX_MS,
   USAGE_VITALS_ERROR_RETRY_MS,
@@ -397,5 +399,85 @@ describe('UsageVitalsCache', () => {
     await flush();
     expect(call).toHaveBeenCalledTimes(6);
     expect(logger.info).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips fetching when the document is hidden and fetches once visible', async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let hidden = true;
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => (hidden ? 'hidden' : 'visible'),
+    });
+    try {
+      const state = cache.summary('/ws', 7);
+      await flush();
+      expect(call).not.toHaveBeenCalled();
+      expect(state()).toEqual({ status: 'loading' });
+
+      hidden = false;
+      cache.summary('/ws', 7);
+      await flush();
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(state()).toEqual({ status: 'ready', value: SUMMARY });
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'visibilityState', originalDescriptor);
+      } else {
+        delete (document as unknown as Record<string, unknown>)['visibilityState'];
+      }
+    }
+  });
+
+  it('skips fetching when a non-vitals view such as space or analytics is active', async () => {
+    TestBed.resetTestingModule();
+    const currentView = signal<string>('space');
+    const workspaceInfo = signal<{ path: string } | null>({ path: '/ws' });
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: ClaudeRpcService, useValue: { call } },
+        { provide: LoggingService, useValue: logger },
+        { provide: AppStateManager, useValue: { currentView, workspaceInfo } },
+      ],
+    });
+    cache = TestBed.inject(UsageVitalsCache);
+
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).not.toHaveBeenCalled();
+
+    currentView.set('analytics');
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).not.toHaveBeenCalled();
+
+    currentView.set('chat');
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('rate-limits repeated usage:ledgerChanged invalidations', async () => {
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(1);
+
+    // First invalidation applies immediately.
+    cache.handleMessage({ type: MESSAGE_TYPES.USAGE_LEDGER_CHANGED });
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(2);
+
+    // A second push inside the rate-limit window does not trigger an immediate refetch.
+    jest.advanceTimersByTime(5_000);
+    cache.handleMessage({ type: MESSAGE_TYPES.USAGE_LEDGER_CHANGED });
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(2);
+
+    // Once the rate-limit window elapses, the deferred invalidation allows refetch.
+    jest.advanceTimersByTime(USAGE_VITALS_LEDGER_INVALIDATE_MIN_INTERVAL_MS);
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(3);
   });
 });

@@ -19,7 +19,10 @@ import {
 } from './extractors';
 import { judgeQuality, looksEnglish, scanSecrets } from './quality-gate';
 
-function bytesOf(source: 'markdown-folder' | 'html-folder' | 'local-repo', relativePath: string): Uint8Array {
+function bytesOf(
+  source: 'markdown-folder' | 'html-folder' | 'local-repo',
+  relativePath: string,
+): Uint8Array {
   return fs.readFileSync(
     syntheticDocumentPath(syntheticDocument(source, relativePath)),
   );
@@ -72,7 +75,9 @@ describe('markdown extraction', () => {
   });
 
   it('parses only the flat front-matter subset, and never loses the body', () => {
-    const { data, body } = parseFrontMatter('---\ntitle: X\nnested:\n  a: 1\n---\nbody');
+    const { data, body } = parseFrontMatter(
+      '---\ntitle: X\nnested:\n  a: 1\n---\nbody',
+    );
     expect(data['title']).toBe('X');
     expect(body).toBe('body');
     expect(parseFrontMatter('no front matter').body).toBe('no front matter');
@@ -89,7 +94,9 @@ describe('markdown extraction', () => {
     // Only the null spellings are absent: other text that starts with them is kept.
     expect(data['title']).toBe('Nullable');
     // A quoted value is a string, even when it spells null.
-    expect(parseFrontMatter('---\nsource_url: "null"\n---\nb').data['source_url']).toBe('null');
+    expect(
+      parseFrontMatter('---\nsource_url: "null"\n---\nb').data['source_url'],
+    ).toBe('null');
   });
 
   it('gives a null source_url no citation URL, and falls back to url', () => {
@@ -101,7 +108,9 @@ describe('markdown extraction', () => {
     expect(none.sourceUrl).toBeNull();
     expect(none.docVersion).toBeNull();
     const fallback = extractMarkdown(
-      encode('---\nsource_url: null\nurl: https://example.com/doc\n---\n# T\nbody'),
+      encode(
+        '---\nsource_url: null\nurl: https://example.com/doc\n---\n# T\nbody',
+      ),
       'b.md',
     );
     expect(fallback.sourceUrl).toBe('https://example.com/doc');
@@ -115,8 +124,15 @@ describe('html extraction', () => {
       'article-with-nav-chrome.html',
     );
     expect(extracted.title).toBe('How ranking works');
-    expect(extracted.text).toContain('Scores from the two engines are not comparable');
-    for (const chrome of ['Breadcrumbs', 'preventDefault', 'Changelog', 'Synthetic fixture content']) {
+    expect(extracted.text).toContain(
+      'Scores from the two engines are not comparable',
+    );
+    for (const chrome of [
+      'Breadcrumbs',
+      'preventDefault',
+      'Changelog',
+      'Synthetic fixture content',
+    ]) {
       expect(extracted.text).not.toContain(chrome);
     }
     expect(extracted.docDate).toBe('2026-05-09');
@@ -168,7 +184,9 @@ describe('repository extraction', () => {
       'The ranked-feed read path of the synthetic fixture service.',
     );
     expect(extracted.text).toContain('export function readFeed');
-    expect(extracted.text).toContain('A partial page is never returned without a cursor');
+    expect(extracted.text).toContain(
+      'A partial page is never returned without a cursor',
+    );
   });
 
   it('treats a repository markdown file as markdown', () => {
@@ -201,17 +219,35 @@ describe('the secret scan', () => {
     const text = 'The author tokens the sentence and passes it on.';
     expect(scanSecrets(text)).toEqual({ text, redactedCount: 0 });
   });
+
+  it.each([
+    ['only empty names', 'password:\napi_key:\n', 0],
+    ['empty environment names', 'DB_PASSWORD=\nAPI_KEY=\n', 0],
+    ['one value after an empty name', 'secretKey=\ntoken: abc123', 1],
+    ['a value that ends like a name', 'password:\n  abc123.token=', 1],
+    ['a value with a slash', 'password:\n  abc123/password:', 1],
+  ])('counts values, not masked names: %s', (_label, text, count) => {
+    const scanned = scanSecrets(text);
+    expect(scanned.redactedCount).toBe(count);
+    expect(scanned.text).not.toContain('abc123');
+  });
 });
 
 describe('the quality gate', () => {
-  function judge(source: 'markdown-folder' | 'html-folder', relativePath: string) {
+  function judge(
+    source: 'markdown-folder' | 'html-folder',
+    relativePath: string,
+  ) {
     const bytes = bytesOf(source, relativePath);
     const extracted =
       source === 'html-folder'
         ? extractHtml(bytes, relativePath)
         : extractMarkdown(bytes, relativePath);
     const scanned = scanSecrets(extracted.text);
-    return judgeQuality({ ...extracted, text: scanned.text }, scanned.redactedCount);
+    return judgeQuality(
+      { ...extracted, text: scanned.text },
+      scanned.redactedCount,
+    );
   }
 
   it.each([
@@ -253,9 +289,9 @@ describe('the quality gate', () => {
   });
 
   it('recognises English and rejects French, without a model', () => {
-    expect(looksEnglish('The feed returns at most fifty entries when asked.')).toBe(
-      true,
-    );
+    expect(
+      looksEnglish('The feed returns at most fifty entries when asked.'),
+    ).toBe(true);
     expect(
       looksEnglish(
         "La plateforme transforme un flux d'événements en un fil classé pour l'intégrateur.",
