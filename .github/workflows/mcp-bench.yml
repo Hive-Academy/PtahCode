@@ -189,10 +189,13 @@ jobs:
       - name: Install Electron binary
         run: node node_modules/electron/install.js
 
-      # The Electron host starts dist/apps/ptah-electron/main.mjs. The bench
-      # target builds only its own host, so the app needs a separate build.
+      # The Electron host starts dist/apps/ptah-electron/main.mjs, which loads
+      # renderer/index.html. The bench target builds only its own host, so the
+      # app and its renderer need a separate build.
       - name: Build the Electron app
-        run: npx nx build-dev ptah-electron
+        run: |
+          npx nx build-dev ptah-electron
+          npx nx copy-renderer-dev ptah-electron
 
       - name: Run bench
         id: bench
