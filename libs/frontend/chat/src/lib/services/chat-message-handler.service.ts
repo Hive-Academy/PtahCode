@@ -669,6 +669,8 @@ export class ChatMessageHandler implements MessageHandler {
 
     if (statusOnly === true) {
       if (tabId && event && isTurnStateEvent(event)) {
+        // First, while the tab still shows which provider ran the turn.
+        this.turnStateApplier.settleHiddenTiles(event, tabId, sessionId);
         this.tabManager.applyHiddenTurnStateStatus(
           tabId,
           event,

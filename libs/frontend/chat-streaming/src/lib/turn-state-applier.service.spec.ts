@@ -977,6 +977,61 @@ describe('TurnStateApplier', () => {
       expect(applyTurnState).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['an accepted idle', {}, { revision: 3 }, true],
+      ['an accepted failed', {}, { revision: 3, phase: 'failed' }, true],
+      [
+        'an accepted idle of a draft tab without a provider',
+        { providerId: undefined, generatingStartedAt: 5 },
+        { revision: 3 },
+        true,
+      ],
+      ['a stale idle', {}, { revision: 1 }, false],
+      ['a generating state', {}, { revision: 3, phase: 'generating' }, false],
+      [
+        'an idle of another session',
+        {},
+        { revision: 3, sessionId: 'cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee' },
+        false,
+      ],
+      [
+        'an idle of another provider',
+        { providerId: 'claude-cli' },
+        { revision: 3 },
+        false,
+      ],
+    ] as [string, Partial<TabState>, Partial<TurnStateEvent>, boolean][])(
+      'settles the tiles of a hidden tab for %s',
+      (_label, tab, event, cleared) => {
+        activeTabs = [
+          makeTab({
+            providerId: 'antigravity-cli',
+            lastTurnStateRevision: 2,
+            lastTurnStateSessionId: SESSION_ID,
+            ...tab,
+          }),
+        ];
+        const taskStore = TestBed.inject(BackgroundTaskStore);
+        taskStore.replace({
+          id: 'snap-hidden',
+          eventType: 'background_tasks_snapshot',
+          timestamp: 1,
+          source: 'stream',
+          messageId: 'bg-hidden',
+          sessionId: SESSION_ID,
+          tasks: [shellTask],
+        });
+
+        applier.settleHiddenTiles(turnState(event), 'tab-1');
+
+        expect(taskStore.tasksForSession(SESSION_ID)).toEqual(
+          cleared ? [] : [shellTask],
+        );
+        expect(applyTurnState).not.toHaveBeenCalled();
+        expect(finalizeCurrentMessage).not.toHaveBeenCalled();
+      },
+    );
+
     it('reconciles a hidden background-workspace tab in the same way', () => {
       activeTabs = [];
       bgLookup = {

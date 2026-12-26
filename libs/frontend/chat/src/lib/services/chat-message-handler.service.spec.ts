@@ -104,7 +104,7 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
     setPendingBackgroundTasks: jest.Mock;
     markLoaded: jest.Mock;
   };
-  let turnStateApplier: { apply: jest.Mock };
+  let turnStateApplier: { apply: jest.Mock; settleHiddenTiles: jest.Mock };
   let agentSessionAdoption: { adopt: jest.Mock; adoptHandoff: jest.Mock };
   let organizer: { onOrganizationChanged: jest.Mock };
   let organizationCache: {
@@ -167,7 +167,7 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
       markLoaded: jest.fn(),
       applyHiddenTurnStateStatus: jest.fn(),
     };
-    turnStateApplier = { apply: jest.fn() };
+    turnStateApplier = { apply: jest.fn(), settleHiddenTiles: jest.fn() };
     agentSessionAdoption = { adopt: jest.fn(), adoptHandoff: jest.fn() };
     organizer = { onOrganizationChanged: jest.fn() };
     organizationCache = {
@@ -1117,6 +1117,16 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
           event,
           CHUNK_SESSION,
           { turnRan },
+        );
+        expect(turnStateApplier.settleHiddenTiles).toHaveBeenCalledWith(
+          event,
+          'tab-1',
+          CHUNK_SESSION,
+        );
+        expect(
+          turnStateApplier.settleHiddenTiles.mock.invocationCallOrder[0],
+        ).toBeLessThan(
+          tabManager.applyHiddenTurnStateStatus.mock.invocationCallOrder[0],
         );
         expect(chatStore.processStreamEvent).not.toHaveBeenCalled();
       },

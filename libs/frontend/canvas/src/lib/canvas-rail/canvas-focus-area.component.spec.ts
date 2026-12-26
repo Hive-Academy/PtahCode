@@ -386,4 +386,25 @@ describe('CanvasFocusAreaComponent', () => {
     expect(mark()).toBeNull();
     expect(TestBed.inject(VoiceOwnerService).isActive('a')).toBe(true);
   });
+
+  it('keeps compact split tabs and the voice mark clear of the 44 px pane button', async () => {
+    const { fixture } = mountWithLanes();
+    const tabs = () =>
+      fixture.nativeElement.querySelector(
+        'ptah-canvas-lane-tabs',
+      ) as HTMLElement;
+    fixture.componentRef.setInput('splitDisplayed', true);
+    fixture.detectChanges();
+    expect(tabs().classList.contains('compact:pr-14')).toBe(true);
+    expect(tabs().classList.contains('compact:pr-32')).toBe(false);
+    const controls = { toggleMute: jest.fn(), release: async () => undefined };
+    await TestBed.inject(VoiceOwnerService).claim('chat', 'a', controls);
+    fixture.detectChanges();
+    const mark = fixture.nativeElement.querySelector(
+      'ptah-session-voice-mark',
+    ) as HTMLElement;
+    expect(mark.classList.contains('compact:right-[3.75rem]')).toBe(true);
+    expect(tabs().classList.contains('compact:pr-32')).toBe(true);
+    expect(tabs().classList.contains('compact:pr-14')).toBe(false);
+  });
 });

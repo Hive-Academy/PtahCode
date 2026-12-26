@@ -993,7 +993,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                               ptahButton
                               variant="link"
                               noPadding
-                              class="mt-1"
+                              class="mt-1 compact:!min-h-11"
                               (click)="setUseKeyInstead(false)"
                               #signInModeToggle
                               data-testid="wizard-use-sign-in"
@@ -1074,7 +1074,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                                 ptahButton
                                 variant="link"
                                 noPadding
-                                class="mt-2 block"
+                                class="mt-2 block compact:!min-h-11"
                                 (click)="setUseKeyInstead(true)"
                                 #apiKeyModeToggle
                                 data-testid="wizard-use-api-key"
