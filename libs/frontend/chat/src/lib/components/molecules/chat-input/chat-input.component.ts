@@ -1469,9 +1469,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
           tabId: this._sessionContext?.() ?? undefined,
         },
       );
-      // When the session folder is unavailable, the sender withdrew the prompt
-      // without appending a bubble; keep the draft so the user does not lose it.
-      if (outcome?.errorCode === SESSION_FOLDER_UNAVAILABLE_CODE) {
+      // When the session folder is unavailable, or the tab moves to a new chat,
+      // no bubble holds the prompt; keep the draft so the user does not lose it.
+      if (
+        outcome?.errorCode === SESSION_FOLDER_UNAVAILABLE_CODE ||
+        outcome?.keepDraft
+      ) {
         return false;
       }
       // A failed send also clears: the sender keeps the prompt as the user's
@@ -1554,7 +1557,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       commands: signal(DISCOVERY_COMMANDS).asReadonly(),
       commandScope: computed(() => {
         const tab = this.resolvedTab();
-        const sessionId = tab?.claudeSessionId ?? this.tabSessionId() ?? undefined;
+        const sessionId =
+          tab?.claudeSessionId ?? this.tabSessionId() ?? undefined;
         return {
           sessionId,
           workspaceRoot: this.workspaceRoot() ?? undefined,

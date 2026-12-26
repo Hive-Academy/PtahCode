@@ -17,6 +17,8 @@ import type { SendMessageOptions, TabState } from '@ptah-extension/chat-types';
 import { PermissionHandlerService } from '@ptah-extension/chat-streaming';
 import { isHandoffWorkBlocker } from './handoff-work-blocker';
 import { FollowUpQueueService } from './follow-up-queue.service';
+import { ActionBannerService } from '../action-banner.service';
+import { CARRY_OVER_NOTICE_MS } from '../provider-carry-over.service';
 import { ComposerRestoreService } from '../composer-restore.service';
 import type { ComposerDraftImage } from '../composer-draft.store';
 import type { ChatFile } from '../file-picker.service';
@@ -60,6 +62,7 @@ export class MessageDispatchService {
    * only after it settles, so a refused earlier send is queued first.
    */
   private readonly idleSends = new Map<string, Promise<void>>();
+  private readonly actionBanner = inject(ActionBannerService);
   private readonly composerRestore = inject(ComposerRestoreService);
   private readonly sendLock = inject(CommandCenterSendLockService);
   /**
@@ -105,7 +108,8 @@ export class MessageDispatchService {
    * `success: true` and its `queued` identity, before any RPC, so the
    * composer clears; its delivery or failure is reported through
    * `QueuedFollowUpStore`. A blocked slash command or a rejected send
-   * resolves `success: false`, after the in-transcript notice.
+   * resolves `success: false`, after the in-transcript notice. A refusal that
+   * keeps the draft (`keepDraft`) shows its reason as the tab's info notice.
    */
   async sendOrQueueMessage(
     content: string,
@@ -208,6 +212,16 @@ export class MessageDispatchService {
       return outcome;
     }
     if (outcome?.errorAlreadyShown === true) return outcome;
+    if (outcome?.keepDraft === true) {
+      // The composer still holds the message: say why in the chat's notice,
+      // which the next attempt replaces. A bubble would repeat on each Enter.
+      this.actionBanner.showInfo(
+        outcome.error ?? 'The message was not sent.',
+        resolvedTabId,
+        CARRY_OVER_NOTICE_MS,
+      );
+      return outcome;
+    }
     if (outcome && !outcome.success && resolvedTabId) {
       this.showSendFailure(
         resolvedTabId,

@@ -143,6 +143,54 @@ describe('redactSecrets', () => {
     });
   });
 
+  describe('compound credential names', () => {
+    it.each([
+      'secretKey',
+      'clientSecretKey',
+      'stripeSecretKey',
+      'jwtSecretKey',
+      'secretAccessKey',
+      'accessKeyId',
+      'awsAccessKeyId',
+      'signingKey',
+      'dataEncryptionKey',
+      'sshPassphrase',
+      'dbPass',
+      'myDbPass',
+      'dbpassword',
+      'smtpPass',
+      'SECRET_KEY',
+      'AWS_ACCESS_KEY_ID',
+      'DB_PASS',
+      'secret_key',
+    ])('redacts every assignment form of %s', (name) => {
+      for (const input of [
+        `${name} = "hunter2value"`,
+        `${name}: 'hunter2value'`,
+        `"${name}": "hunter2value"`,
+        `${name}=hunter2value`,
+        `const ${name}: string = "hunter2value"`,
+        `${name} := "hunter2value"`,
+      ]) {
+        expect(redactSecrets(input)).not.toContain('hunter2value');
+      }
+    });
+
+    it.each([
+      'pass = 3',
+      'firstPass = true',
+      'bypass: "x"',
+      'compass = "north"',
+      'userPassed = true',
+      'keyboard = "qwerty"',
+      'primaryKey: "id"',
+      'secretKeys = 4',
+      'accessKeyIdentifierLength = 20',
+    ])('keeps %s unchanged', (input) => {
+      expect(redactSecrets(input)).toBe(input);
+    });
+  });
+
   describe('ordinary words', () => {
     it.each([
       'author = "ada"',
@@ -233,6 +281,8 @@ describe('redactSecrets', () => {
       `password: ${'a|'.repeat(50_000)}`,
       `${'AB'.repeat(50_000)}Password`,
       `x${'Secret_'.repeat(20_000)}`,
+      `x${'DbPass'.repeat(20_000)}`,
+      `x${'AccessKeyId'.repeat(20_000)}`,
       `password: ${'a '.repeat(50_000)}`,
       `dbPassword: ${'<K, V>'.repeat(20_000)}`,
       `${'dbPassword: T '.repeat(10_000)}`,
@@ -242,6 +292,54 @@ describe('redactSecrets', () => {
     for (const input of inputs) {
       redactSecrets(input);
     }
+    expect(Date.now() - start).toBeLessThan(2000);
+  });
+
+  it.each([
+    'secretKey=\npassword = SENTINEL',
+    'token:\n  password: SENTINEL',
+    'dbPassword=\r\nstripeSecret = SENTINEL',
+    'SECRET_KEY=\nGITHUB_TOKEN=SENTINEL',
+    '"secretKey":\n"password": "SENTINEL"',
+    'accessKey=\n\npassphrase=\napiKey=SENTINEL',
+    'secretKey=\nconfig.password = SENTINEL',
+    'secretKey=\nspring.datasource.password = SENTINEL',
+    'token:\n  "db.password": "SENTINEL"',
+    'secretKey=\n/app/prod/password = SENTINEL',
+    'secretKey=\n$env:DB_PASSWORD = SENTINEL',
+  ])('redacts the assignment after an empty one: %j', (input) => {
+    expect(redactSecrets(input)).not.toContain('SENTINEL');
+  });
+
+  it.each([
+    'password:\n  SENTINEL',
+    'password:\n  SENTINEL==',
+    'secretKey:\n  "SENTINEL"',
+    'password:\n  "SENTINEL.token=xyz"',
+    "password:\n  'SENTINEL.token: xyz'",
+    'dbPassword=\n"/SENTINEL/password=xyz and SENTINEL"',
+    'password:\n  SENTINEL.token=xyz',
+    'password:\n  xyz.token=SENTINEL',
+    'dbPassword:\n  SENTINEL/password: xyz',
+    'password:\n  token_SENTINEL=xyz',
+    'password:\n  SENTINEL.token=',
+    'secretKey=\npassword=\nSENTINEL.token=xyz',
+    'secretKey=\r\n\r\nSENTINEL.token=xyz',
+    'secretKey=\nconfig.password=\n  SENTINEL',
+  ])('still redacts a value on the next line: %j', (input) => {
+    expect(redactSecrets(input)).not.toContain('SENTINEL');
+  });
+
+  it('stays linear on repeated empty assignments', () => {
+    const start = Date.now();
+    redactSecrets('secretKey=\n'.repeat(20_000));
+    redactSecrets(`password=${'\n'.repeat(50_000)}`);
+    redactSecrets(`password=\n${'a_'.repeat(50_000)}`);
+    redactSecrets(`password=\n${'a.'.repeat(50_000)}`);
+    redactSecrets('password=\na.token.'.repeat(10_000));
+    redactSecrets('password=\na.token='.repeat(10_000));
+    redactSecrets(`password=${' \n '.repeat(50_000)}`);
+    redactSecrets(`password=\n"${'a.token'.repeat(20_000)}`);
     expect(Date.now() - start).toBeLessThan(2000);
   });
 });

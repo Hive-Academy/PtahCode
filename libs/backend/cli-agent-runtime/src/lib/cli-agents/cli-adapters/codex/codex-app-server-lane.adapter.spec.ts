@@ -104,8 +104,9 @@ class FakeContext implements CodexContext {
   readonly turnPermissionLevel = 'ask' as const;
   readonly identity: CodexThreadIdentity;
   readonly inputs: CodexTurnInput[] = [];
-  readonly readBillingMode = jest.fn(async (): Promise<'api-key' | 'subscription' | 'unknown'> =>
-    this.identity.providerId === 'codex-api' ? 'api-key' : 'subscription',
+  readonly readBillingMode = jest.fn(
+    async (): Promise<'api-key' | 'subscription' | 'unknown'> =>
+      this.identity.providerId === 'codex-api' ? 'api-key' : 'subscription',
   );
   readonly close = jest.fn(async () => undefined);
   readonly resolveSkillCommand = jest
@@ -134,7 +135,9 @@ class FakeContext implements CodexContext {
       normalizedHome: profile.normalizedHome,
       workspaceId: profile.workspaceId,
       providerId: profile.providerId,
-      ...(profile.providerId === 'codex-api' ? { apiTransport: 'env-key' as const } : {}),
+      ...(profile.providerId === 'codex-api'
+        ? { apiTransport: 'env-key' as const }
+        : {}),
       profileFingerprint: profile.profileFingerprint,
     };
   }
@@ -223,16 +226,20 @@ describe('default Codex lane account probe', () => {
       else process.env['CODEX_HOME'] = configuredHome;
       try {
         const h = harness(undefined, undefined, undefined, true);
-        h.runtime.probeAccount = jest.fn(async (): Promise<CodexAccountProbeResult> => ({
-          source: 'provider-cli',
-          checkedAt: 1,
-          status: 'signed-in',
-          account: { type: 'chatgpt' },
-        }));
+        h.runtime.probeAccount = jest.fn(
+          async (): Promise<CodexAccountProbeResult> => ({
+            source: 'provider-cli',
+            checkedAt: 1,
+            status: 'signed-in',
+            account: { type: 'chatgpt' },
+          }),
+        );
         await expect(h.adapter.ensureTokensFresh()).resolves.toBe(true);
         expect(h.runtime.probeAccount).toHaveBeenCalledWith(
           '/bin/codex',
-          configuredHome ? resolve(configuredHome.trim()) : join(homedir(), '.codex'),
+          configuredHome
+            ? resolve(configuredHome.trim())
+            : join(homedir(), '.codex'),
           undefined,
         );
       } finally {
@@ -248,15 +255,19 @@ describe('default Codex lane account probe', () => {
     ['unavailable', false],
   ] as const)('handles %s without opening a lane', async (status, expected) => {
     const h = harness(undefined, '/account-home', undefined, true);
-    h.runtime.probeAccount = jest.fn(async (): Promise<CodexAccountProbeResult> => {
-      const metadata = { source: 'provider-cli', checkedAt: 1 } as const;
-      return status === 'unavailable'
-        ? { ...metadata, status, stage: 'request' }
-        : { ...metadata, status, account: { type: 'chatgpt' } };
-    });
+    h.runtime.probeAccount = jest.fn(
+      async (): Promise<CodexAccountProbeResult> => {
+        const metadata = { source: 'provider-cli', checkedAt: 1 } as const;
+        return status === 'unavailable'
+          ? { ...metadata, status, stage: 'request' }
+          : { ...metadata, status, account: { type: 'chatgpt' } };
+      },
+    );
     await expect(h.adapter.ensureTokensFresh()).resolves.toBe(expected);
     expect(h.runtime.probeAccount).toHaveBeenCalledWith(
-      '/bin/codex', '/account-home', undefined,
+      '/bin/codex',
+      '/account-home',
+      undefined,
     );
     expect(h.runtime.open).not.toHaveBeenCalled();
   });
@@ -293,7 +304,10 @@ function harness(
   };
   const runtime: CodexLaneRuntimeProvider = {
     probeAccount: async () => ({
-      source: 'provider-cli', checkedAt: 1, status: 'signed-in', account: { type: 'chatgpt' },
+      source: 'provider-cli',
+      checkedAt: 1,
+      status: 'signed-in',
+      account: { type: 'chatgpt' },
     }),
     open: jest.fn(async (profile, resume, approvals) => {
       openedProfile = profile;
@@ -301,8 +315,12 @@ function harness(
       approvalSink = approvals;
       context = new FakeContext(profile, resume);
       const admit = profile.admitChatDispatch;
-      if (admit) context.readBillingMode.mockImplementation(async () =>
-        await admit(profile.normalizedHome, profile.providerId) ? 'api-key' : 'unknown');
+      if (admit)
+        context.readBillingMode.mockImplementation(async () =>
+          (await admit(profile.normalizedHome, profile.providerId))
+            ? 'api-key'
+            : 'unknown',
+        );
       contexts.push(context);
       configure?.(context, contexts.length);
       order.push('open');
@@ -316,11 +334,12 @@ function harness(
     }),
   };
   const logger = Object.create(Logger.prototype) as Logger;
+  jest.spyOn(logger, 'info').mockImplementation(() => undefined);
   jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
   jest.spyOn(logger, 'error').mockImplementation(() => undefined);
   const binary: CodexLaneBinaryProbe = {
-    resolve: jest.fn(async (explicitPath?: string) => ({
-      path: explicitPath ?? '/bin/codex',
+    resolve: jest.fn(async () => ({
+      path: '/bin/codex',
       version: '0.165.0',
       source: 'installed' as const,
       reason: 'Using installed Codex 0.165.0',
@@ -402,34 +421,63 @@ async function terminal(
 
 describe('explicit Codex provider binding', () => {
   const secret = 'SENTINEL_KEY_9f8a7b';
-  const selected = { path: '/bin/codex', source: 'installed', version: '0.177.3', reason: 'test' } as const;
-  const bundledFallback = { ...selected, path: '/bundle', source: 'bundled' } as const;
+  const selected = {
+    path: '/bin/codex',
+    source: 'installed',
+    version: '0.177.3',
+    reason: 'test',
+  } as const;
+  const bundledFallback = {
+    ...selected,
+    path: '/bundle',
+    source: 'bundled',
+  } as const;
   const gate = jest.mocked(assertCodexApiExecutableSupported);
-  const refusal = 'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.';
+  const refusal =
+    'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.';
 
   beforeEach(() => {
     gate.mockReset().mockResolvedValue(undefined);
-    jest.spyOn(discovery, 'readCodexUserMcpServerNames').mockResolvedValue({ names: [], warnings: [] });
+    jest
+      .spyOn(discovery, 'readCodexUserMcpServerNames')
+      .mockResolvedValue({ names: [], warnings: [] });
   });
   afterEach(() => jest.restoreAllMocks());
 
   function setup(provider: 'openai-codex' | 'codex-api' = 'codex-api') {
     const h = harness();
-    const credential = { revision: 3, materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: secret })) };
+    const credential = {
+      revision: 3,
+      materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: secret })),
+    };
     const source = {
       revision: jest.fn(() => 3),
-      status: jest.fn<ReturnType<CodexApiCredentialSource['status']>, []>().mockResolvedValue('saved'),
+      status: jest
+        .fn<ReturnType<CodexApiCredentialSource['status']>, []>()
+        .mockResolvedValue('saved'),
       launch: jest.fn(async (_revision: number) => credential),
       isCurrent: jest.fn(async () => true),
     };
     const input = lane();
     jest.mocked(h.profiles.resolve).mockResolvedValue({
-      lane: { ...input, identity: { ...input.identity, providerId: provider } }, paths,
+      lane: { ...input, identity: { ...input.identity, providerId: provider } },
+      paths,
     });
-    jest.mocked(h.binary.resolve).mockResolvedValue({ ...selected, selection: { selected, bundledFallback } });
+    jest
+      .mocked(h.binary.resolve)
+      .mockResolvedValue({
+        ...selected,
+        selection: { selected, bundledFallback },
+      });
     h.profiles.usageRefForHome = jest.fn();
     const probe = jest.spyOn(h.runtime, 'probeAccount');
-    return { h, source, credential, probe, adapter: h.createAdapter(provider, source) };
+    return {
+      h,
+      source,
+      credential,
+      probe,
+      adapter: h.createAdapter(provider, source),
+    };
   }
 
   it('reports only fixed failure classes and distinguishes a missing key from a failed probe', async () => {
@@ -443,8 +491,9 @@ describe('explicit Codex provider binding', () => {
     source.status.mockResolvedValueOnce('missing');
     expect((await adapter.detect()).codexReason).toBe('needs-key');
     expect(jest.mocked(h.logger.warn).mock.calls).toEqual(
-      ['binary-gate', 'key-status', 'needs-key'].map(reason => [
-        '[CodexAppServerLaneAdapter] Codex API detection failed', { reason },
+      ['binary-gate', 'key-status', 'needs-key'].map((reason) => [
+        '[CodexAppServerLaneAdapter] Codex API detection failed',
+        { reason },
       ]),
     );
     expect((await adapter.detect()).installed).toBe(true);
@@ -453,7 +502,10 @@ describe('explicit Codex provider binding', () => {
   it('requires a saved slot and validates both executables before any store access', async () => {
     const { h, source, probe, adapter } = setup();
     gate.mockRejectedValue(new Error('unsupported'));
-    expect(await adapter.detect()).toMatchObject({ cli: 'codex-api', installed: false });
+    expect(await adapter.detect()).toMatchObject({
+      cli: 'codex-api',
+      installed: false,
+    });
     await expect(adapter.runSdk(options())).rejects.toThrow('unsupported');
     expect(gate).toHaveBeenCalledWith(selected, bundledFallback);
     expect(source.status).not.toHaveBeenCalled();
@@ -467,93 +519,135 @@ describe('explicit Codex provider binding', () => {
     expect(probe).not.toHaveBeenCalled();
     expect(h.credentials.check).not.toHaveBeenCalled();
     expect(adapter.capabilities().limitReader).toEqual({
-      state: 'no-reliable-source', reason: 'API key billing has no plan-limit windows.',
+      state: 'no-reliable-source',
+      reason: 'API key billing has no plan-limit windows.',
     });
   });
 
   it('refuses legacy subscription login without consulting the Ptah slot', async () => {
     const { h, source, probe, adapter } = setup('openai-codex');
     probe.mockResolvedValue({
-      source: 'provider-cli', checkedAt: 1, status: 'signed-in', account: { type: 'apiKey' },
+      source: 'provider-cli',
+      checkedAt: 1,
+      status: 'signed-in',
+      account: { type: 'apiKey' },
     });
-    await expect(adapter.runSdk(options())).rejects.toThrow('Sign in to Codex with ChatGPT');
+    await expect(adapter.runSdk(options())).rejects.toThrow(
+      'Sign in to Codex with ChatGPT',
+    );
     expect(h.runtime.open).not.toHaveBeenCalled();
-    for (const method of Object.values(source)) expect(method).not.toHaveBeenCalled();
+    for (const method of Object.values(source))
+      expect(method).not.toHaveBeenCalled();
   });
 
   it('revalidates the handle, preserves isolation on rebuild and emits one turn total', async () => {
     const { h, adapter, credential, source, probe } = setup();
-    jest.mocked(h.runtime.open).mockRejectedValueOnce(
-      new CodexPreTurnConfigRejectedError('thread/start', 'tool_output_token_limit'),
-    );
+    jest
+      .mocked(h.runtime.open)
+      .mockRejectedValueOnce(
+        new CodexPreTurnConfigRejectedError(
+          'thread/start',
+          'tool_output_token_limit',
+        ),
+      );
     const handle = await adapter.runSdk(options());
-    expect(handle).toMatchObject({ providerId: 'codex-api', usageScope: 'turn', outcomeUsageIsTurnTotal: true });
+    expect(handle).toMatchObject({
+      providerId: 'codex-api',
+      usageScope: 'turn',
+      outcomeUsageIsTurnTotal: true,
+    });
     expect(probe).not.toHaveBeenCalled();
     expect(h.profiles.usageRefForHome).not.toHaveBeenCalled();
     expect(source.launch).toHaveBeenCalledWith(3);
     expect(h.context.identity.apiTransport).toBe('env-key');
     expect(jest.mocked(h.runtime.open).mock.calls).toHaveLength(2);
-    for (const [profile, , , , , secrets, launch] of jest.mocked(h.runtime.open).mock.calls) {
+    for (const [profile, , , , , secrets, launch] of jest.mocked(h.runtime.open)
+      .mock.calls) {
       expect(launch?.apiCredential).toBe(credential);
       expect([...secrets]).toEqual([['mcp.ptah.authorization', MCP_TOKEN]]);
       expect(profile.apiProvider?.id).toBe('ptah-api');
       expect(profile.lane?.disabledUserMcpServers).toEqual(['user-server']);
       expect(JSON.stringify(profile)).not.toContain(MCP_TOKEN);
       expect(Object.isFrozen(profile)).toBe(true);
-      if (!profile.admitChatDispatch)
-        throw new Error('Missing admission');
-      expect(await profile.admitChatDispatch('/other', 'codex-api')).toBe(false);
-      expect(await profile.admitChatDispatch('/home', 'openai-codex')).toBe(false);
+      if (!profile.admitChatDispatch) throw new Error('Missing admission');
+      expect(await profile.admitChatDispatch('/other', 'codex-api')).toBe(
+        false,
+      );
+      expect(await profile.admitChatDispatch('/home', 'openai-codex')).toBe(
+        false,
+      );
       expect(await profile.admitChatDispatch('/home', 'codex-api')).toBe(true);
       source.isCurrent.mockResolvedValueOnce(false);
       expect(await profile.admitChatDispatch('/home', 'codex-api')).toBe(false);
     }
     expect(source.isCurrent).toHaveBeenCalledWith(credential);
     const segments: CliOutputSegment[] = [];
-    handle.onSegment?.(s => segments.push(s));
-    h.context.event('turn-1', 1, { type: 'usage', usage: { inputTokens: 2, outputTokens: 1 } });
+    handle.onSegment?.((s) => segments.push(s));
+    h.context.event('turn-1', 1, {
+      type: 'usage',
+      usage: { inputTokens: 2, outputTokens: 1 },
+    });
     await terminal(h.context);
     await handle.done;
-    expect(segments.filter(s => s.usageScope === 'turn')).toHaveLength(1);
+    expect(segments.filter((s) => s.usageScope === 'turn')).toHaveLength(1);
     expect(credential.materializeEnv).not.toHaveBeenCalled();
-    expect(JSON.stringify([handle, h.profile, h.context.identity, segments,
-      jest.mocked(h.logger.warn).mock.calls])).not.toContain(secret);
+    expect(
+      JSON.stringify([
+        handle,
+        h.profile,
+        h.context.identity,
+        segments,
+        jest.mocked(h.logger.warn).mock.calls,
+      ]),
+    ).not.toContain(secret);
     handle.abort.abort();
   });
 
-  it.each(['openai-codex', 'codex-api'] as const)('checks full %s resume before any probe', async provider => {
-    const { h, adapter, source, probe } = setup(provider);
-    const first = await adapter.runSdk(options());
-    await terminal(h.context);
-    await first.done;
-    first.abort.abort();
-    const saved = h.context.identity;
-    jest.mocked(h.runtime.open).mockClear();
-    jest.mocked(h.binary.resolve).mockClear();
-    source.launch.mockClear();
-    probe.mockClear();
-    gate.mockClear();
-    const args = options({ resumeSessionId: saved.threadId });
-    for (const mismatch of [
-      { profileFingerprint: 'wrong' },
-      { providerId: 'codex-api', apiTransport: undefined },
-      provider === 'codex-api' ? { providerId: 'openai-codex', apiTransport: undefined }
-        : { providerId: 'codex-api', apiTransport: 'env-key' as const },
-      { providerId: 'openai-codex', apiTransport: 'env-key' as const },
-    ]) {
-      h.stored = { ...saved, ...mismatch };
-      await expect(adapter.runSdk(args)).rejects.toThrow(refusal);
-    }
-    h.stored = saved;
-    expect(await adapter.readCodexResumeIdentity(saved.threadId)).toEqual(saved);
-    for (const fn of [gate, h.binary.resolve, probe, source.launch, h.runtime.open])
-      expect(fn).not.toHaveBeenCalled();
-    const resumed = await adapter.runSdk(args);
-    expect(h.resumeArg).toEqual(saved);
-    await terminal(h.context);
-    await resumed.done;
-    resumed.abort.abort();
-  });
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'checks full %s resume before any probe',
+    async (provider) => {
+      const { h, adapter, source, probe } = setup(provider);
+      const first = await adapter.runSdk(options());
+      await terminal(h.context);
+      await first.done;
+      first.abort.abort();
+      const saved = h.context.identity;
+      jest.mocked(h.runtime.open).mockClear();
+      jest.mocked(h.binary.resolve).mockClear();
+      source.launch.mockClear();
+      probe.mockClear();
+      gate.mockClear();
+      const args = options({ resumeSessionId: saved.threadId });
+      for (const mismatch of [
+        { profileFingerprint: 'wrong' },
+        { providerId: 'codex-api', apiTransport: undefined },
+        provider === 'codex-api'
+          ? { providerId: 'openai-codex', apiTransport: undefined }
+          : { providerId: 'codex-api', apiTransport: 'env-key' as const },
+        { providerId: 'openai-codex', apiTransport: 'env-key' as const },
+      ]) {
+        h.stored = { ...saved, ...mismatch };
+        await expect(adapter.runSdk(args)).rejects.toThrow(refusal);
+      }
+      h.stored = saved;
+      expect(await adapter.readCodexResumeIdentity(saved.threadId)).toEqual(
+        saved,
+      );
+      for (const fn of [
+        gate,
+        h.binary.resolve,
+        probe,
+        source.launch,
+        h.runtime.open,
+      ])
+        expect(fn).not.toHaveBeenCalled();
+      const resumed = await adapter.runSdk(args);
+      expect(h.resumeArg).toEqual(saved);
+      await terminal(h.context);
+      await resumed.done;
+      resumed.abort.abort();
+    },
+  );
 
   it('closes the lane on revocation before a continuation reaches the child', async () => {
     const { h, adapter, source } = setup();
@@ -567,33 +661,42 @@ describe('explicit Codex provider binding', () => {
     expect(h.context.inputs).toHaveLength(1);
   });
 
-  it.each(['discovery', 'profile'])('refuses inherited ptah from %s despite the lane HTTP override', async origin => {
-    const { h, source, adapter } = setup();
-    if (origin === 'discovery') {
-      jest.mocked(discovery.readCodexUserMcpServerNames)
-        .mockResolvedValueOnce({ names: ['ptah'], warnings: [] });
-    } else {
-      const input = lane();
-      jest.mocked(h.profiles.resolve).mockResolvedValueOnce({
-        lane: {
-          ...input,
-          identity: { ...input.identity, providerId: 'codex-api' },
-          config: { ...input.config, userMcpServerNames: ['ptah'] },
-        },
-        paths,
-      });
-    }
-    await expect(adapter.runSdk(options())).rejects.toThrow('codexApiConfigRejected');
-    expect(h.binary.resolve).not.toHaveBeenCalled();
-    expect(source.launch).not.toHaveBeenCalled();
-    expect(h.runtime.open).not.toHaveBeenCalled();
-  });
+  it.each(['discovery', 'profile'])(
+    'refuses inherited ptah from %s despite the lane HTTP override',
+    async (origin) => {
+      const { h, source, adapter } = setup();
+      if (origin === 'discovery') {
+        jest
+          .mocked(discovery.readCodexUserMcpServerNames)
+          .mockResolvedValueOnce({ names: ['ptah'], warnings: [] });
+      } else {
+        const input = lane();
+        jest.mocked(h.profiles.resolve).mockResolvedValueOnce({
+          lane: {
+            ...input,
+            identity: { ...input.identity, providerId: 'codex-api' },
+            config: { ...input.config, userMcpServerNames: ['ptah'] },
+          },
+          paths,
+        });
+      }
+      await expect(adapter.runSdk(options())).rejects.toThrow(
+        'codexApiConfigRejected',
+      );
+      expect(h.binary.resolve).not.toHaveBeenCalled();
+      expect(source.launch).not.toHaveBeenCalled();
+      expect(h.runtime.open).not.toHaveBeenCalled();
+    },
+  );
 
   it('refuses incomplete MCP discovery before opening the store', async () => {
     const { h, source, adapter } = setup();
-    jest.mocked(discovery.readCodexUserMcpServerNames)
+    jest
+      .mocked(discovery.readCodexUserMcpServerNames)
       .mockResolvedValueOnce({ names: [], warnings: [secret] });
-    await expect(adapter.runSdk(options())).rejects.toThrow('codexApiConfigRejected');
+    await expect(adapter.runSdk(options())).rejects.toThrow(
+      'codexApiConfigRejected',
+    );
     expect(source.launch).not.toHaveBeenCalled();
     expect(h.runtime.open).not.toHaveBeenCalled();
   });
@@ -601,30 +704,61 @@ describe('explicit Codex provider binding', () => {
   it('discards store causes, rejected keys and terminal excerpts', async () => {
     const { h, adapter, source } = setup();
     source.launch.mockRejectedValueOnce(new Error(secret));
-    await expect(adapter.runSdk(options())).rejects.toThrow('codexApiKeyUnavailable');
-    jest.mocked(h.runtime.open).mockRejectedValueOnce(
-      new CodexPreTurnConfigRejectedError('thread/start', 'mcp_servers.' + secret),
+    await expect(adapter.runSdk(options())).rejects.toThrow(
+      'codexApiKeyUnavailable',
     );
-    await expect(adapter.runSdk(options())).rejects.toThrow('codexApiConfigRejected');
+    jest
+      .mocked(h.runtime.open)
+      .mockRejectedValueOnce(
+        new CodexPreTurnConfigRejectedError(
+          'thread/start',
+          'mcp_servers.' + secret,
+        ),
+      );
+    await expect(adapter.runSdk(options())).rejects.toThrow(
+      'codexApiConfigRejected',
+    );
     expect(h.runtime.open).toHaveBeenCalledTimes(1);
     const handle = await adapter.runSdk(options());
     const segments: CliOutputSegment[] = [];
-    handle.onSegment?.(s => segments.push(s));
+    handle.onSegment?.((s) => segments.push(s));
     h.context.event('turn-1', 1, {
-      type: 'terminal', status: 'failed',
+      type: 'terminal',
+      status: 'failed',
       error: { code: 'model_not_found', message: secret, retryable: false },
     });
     await expect(handle.done).rejects.toThrow('Choose a model');
-    expect(JSON.stringify([segments, jest.mocked(h.logger.warn).mock.calls,
-      jest.mocked(h.logger.error).mock.calls])).not.toContain(secret);
+    expect(
+      JSON.stringify([
+        segments,
+        jest.mocked(h.logger.warn).mock.calls,
+        jest.mocked(h.logger.error).mock.calls,
+      ]),
+    ).not.toContain(secret);
   });
 });
 
 describe('CodexAppServerLaneAdapter', () => {
+  it('opens the current executable when Codex moved after its detection', async () => {
+    const h = harness();
+    const handle = await h.adapter.runSdk(
+      options({ binaryPath: '/releases/0.164.0/codex', cliVersion: '0.164.0' }),
+    );
+    expect(jest.mocked(h.runtime.open).mock.calls[0][3]).toBe('/bin/codex');
+    expect(h.logger.info).toHaveBeenCalledWith(
+      expect.stringContaining('Codex changed after its detection'),
+      { detectedVersion: '0.164.0', version: '0.165.0' },
+    );
+    await terminal(h.context);
+    await expect(handle.done).resolves.toBe(0);
+  });
+
   it('refuses an unavailable skill after the bounded first-turn catalog window', async () => {
     const h = harness();
     const startedAt = Date.now();
-    await expect(h.adapter.runSdk(options({ task: '/session-handoff summarize' }))).rejects.toMatchObject({
+    await expect(
+      h.adapter.runSdk(options({ task: '/session-handoff summarize' })),
+    ).rejects.toMatchObject({
       name: 'LaneTurnInputRefusal',
       message: 'This Codex skill is no longer available or enabled.',
     });
@@ -641,9 +775,13 @@ describe('CodexAppServerLaneAdapter', () => {
   it('refuses a failed first-turn skill lookup with a typed error', async () => {
     const h = harness((context, attempt) => {
       if (attempt === 1)
-        context.resolveSkillCommand.mockRejectedValue(new Error('catalog unavailable'));
+        context.resolveSkillCommand.mockRejectedValue(
+          new Error('catalog unavailable'),
+        );
     });
-    await expect(h.adapter.runSdk(options({ task: '/session-handoff' }))).rejects.toMatchObject({
+    await expect(
+      h.adapter.runSdk(options({ task: '/session-handoff' })),
+    ).rejects.toMatchObject({
       name: 'LaneTurnInputRefusal',
       message: 'Codex skills are unavailable.',
     });
@@ -664,7 +802,9 @@ describe('CodexAppServerLaneAdapter', () => {
           .mockRejectedValueOnce(new Error('catalog request timed out'))
           .mockResolvedValueOnce(skill);
     });
-    const handle = await h.adapter.runSdk(options({ task: '/session-handoff summarize' }));
+    const handle = await h.adapter.runSdk(
+      options({ task: '/session-handoff summarize' }),
+    );
     expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(2);
     expect(h.context.inputs).toHaveLength(1);
     expect(h.context.inputs[0]).toMatchObject({ skill });
@@ -683,7 +823,9 @@ describe('CodexAppServerLaneAdapter', () => {
       if (attempt === 1)
         context.resolveSkillCommand.mockResolvedValueOnce(skill);
     });
-    const handle = await h.adapter.runSdk(options({ task: '/session-handoff summarize' }));
+    const handle = await h.adapter.runSdk(
+      options({ task: '/session-handoff summarize' }),
+    );
     expect(h.context.inputs).toHaveLength(1);
     expect(h.context.resolveSkillCommand).toHaveBeenCalledWith(
       '/session-handoff summarize',
@@ -709,7 +851,9 @@ describe('CodexAppServerLaneAdapter', () => {
           .mockResolvedValueOnce(undefined)
           .mockResolvedValueOnce(skill);
     });
-    const handle = await h.adapter.runSdk(options({ task: '/session-handoff summarize' }));
+    const handle = await h.adapter.runSdk(
+      options({ task: '/session-handoff summarize' }),
+    );
     expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(4);
     expect(h.context.inputs).toHaveLength(1);
     expect(h.context.inputs[0]).toMatchObject({ skill });
@@ -722,7 +866,9 @@ describe('CodexAppServerLaneAdapter', () => {
     const h = harness();
     h.profiles.usageRefForHome = jest.fn().mockResolvedValue('profile-1');
     const handle = await h.adapter.runSdk(options());
-    expect(h.profiles.usageRefForHome).toHaveBeenCalledWith(lane().identity.normalizedHome);
+    expect(h.profiles.usageRefForHome).toHaveBeenCalledWith(
+      lane().identity.normalizedHome,
+    );
     expect(handle.codexUsageRef).toBe('profile-1');
     await terminal(h.context);
     await handle.done;
@@ -731,8 +877,12 @@ describe('CodexAppServerLaneAdapter', () => {
 
   it('fails the launch when the usage reference cannot be resolved', async () => {
     const h = harness();
-    h.profiles.usageRefForHome = jest.fn().mockRejectedValue(new Error('usage-ref-unavailable'));
-    await expect(h.adapter.runSdk(options())).rejects.toThrow('usage-ref-unavailable');
+    h.profiles.usageRefForHome = jest
+      .fn()
+      .mockRejectedValue(new Error('usage-ref-unavailable'));
+    await expect(h.adapter.runSdk(options())).rejects.toThrow(
+      'usage-ref-unavailable',
+    );
   });
 
   it('starts a plain first turn without a skill lookup', async () => {
@@ -745,67 +895,97 @@ describe('CodexAppServerLaneAdapter', () => {
     handle.abort.abort();
   });
 
-  (existsSync('/tmp') ? it : it.skip)('sends an existing leading path as first-turn text after the skill readiness window', async () => {
-    const h = harness();
-    const task = '/tmp contains the generated files. Summarize them.';
-    const handle = await h.adapter.runSdk(options({ task }));
-    expect(h.context.resolveSkillCommand.mock.calls.length).toBeGreaterThan(1);
-    expect(h.context.inputs).toHaveLength(1);
-    expect(h.context.inputs[0].text).toContain(task);
-    expect(h.context.inputs[0].skill).toBeUndefined();
-    await terminal(h.context);
-    await expect(handle.done).resolves.toBe(0);
-    handle.abort.abort();
-  }, 10_000);
+  (existsSync('/tmp') ? it : it.skip)(
+    'sends an existing leading path as first-turn text after the skill readiness window',
+    async () => {
+      const h = harness();
+      const task = '/tmp contains the generated files. Summarize them.';
+      const handle = await h.adapter.runSdk(options({ task }));
+      expect(h.context.resolveSkillCommand.mock.calls.length).toBeGreaterThan(
+        1,
+      );
+      expect(h.context.inputs).toHaveLength(1);
+      expect(h.context.inputs[0].text).toContain(task);
+      expect(h.context.inputs[0].skill).toBeUndefined();
+      await terminal(h.context);
+      await expect(handle.done).resolves.toBe(0);
+      handle.abort.abort();
+    },
+    10_000,
+  );
 
-  (existsSync('/tmp') ? it : it.skip)('retries a first-turn skill miss that matches an existing path', async () => {
-    const skill = {
-      type: 'skill', name: 'tmp', path: '/skills/tmp/SKILL.md',
-    } as const;
-    const h = harness((context, attempt) => {
-      if (attempt === 1)
-        context.resolveSkillCommand
-          .mockResolvedValueOnce(undefined)
-          .mockRejectedValueOnce(new Error('catalog request timed out'))
-          .mockResolvedValueOnce(skill);
-    });
-    const handle = await h.adapter.runSdk(options({ task: '/tmp summarize' }));
-    expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(3);
-    expect(h.context.inputs).toHaveLength(1);
-    expect(h.context.inputs[0]).toMatchObject({ skill });
-    await terminal(h.context);
-    await expect(handle.done).resolves.toBe(0);
-    handle.abort.abort();
-  });
+  (existsSync('/tmp') ? it : it.skip)(
+    'retries a first-turn skill miss that matches an existing path',
+    async () => {
+      const skill = {
+        type: 'skill',
+        name: 'tmp',
+        path: '/skills/tmp/SKILL.md',
+      } as const;
+      const h = harness((context, attempt) => {
+        if (attempt === 1)
+          context.resolveSkillCommand
+            .mockResolvedValueOnce(undefined)
+            .mockRejectedValueOnce(new Error('catalog request timed out'))
+            .mockResolvedValueOnce(skill);
+      });
+      const handle = await h.adapter.runSdk(
+        options({ task: '/tmp summarize' }),
+      );
+      expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(3);
+      expect(h.context.inputs).toHaveLength(1);
+      expect(h.context.inputs[0]).toMatchObject({ skill });
+      await terminal(h.context);
+      await expect(handle.done).resolves.toBe(0);
+      handle.abort.abort();
+    },
+  );
 
-  (existsSync('/tmp') ? it : it.skip)('prefers a real slash skill over an existing absolute path', async () => {
-    const skill = {
-      type: 'skill', name: 'tmp', path: '/skills/tmp/SKILL.md',
-    } as const;
-    const h = harness((context, attempt) => {
-      if (attempt === 1) context.resolveSkillCommand.mockResolvedValueOnce(skill);
-    });
-    const handle = await h.adapter.runSdk(options({ task: '/tmp summarize' }));
-    expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(1);
-    expect(h.context.inputs[0]).toMatchObject({ skill });
-    await terminal(h.context);
-    await expect(handle.done).resolves.toBe(0);
-    handle.abort.abort();
-  });
+  (existsSync('/tmp') ? it : it.skip)(
+    'prefers a real slash skill over an existing absolute path',
+    async () => {
+      const skill = {
+        type: 'skill',
+        name: 'tmp',
+        path: '/skills/tmp/SKILL.md',
+      } as const;
+      const h = harness((context, attempt) => {
+        if (attempt === 1)
+          context.resolveSkillCommand.mockResolvedValueOnce(skill);
+      });
+      const handle = await h.adapter.runSdk(
+        options({ task: '/tmp summarize' }),
+      );
+      expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(1);
+      expect(h.context.inputs[0]).toMatchObject({ skill });
+      await terminal(h.context);
+      await expect(handle.done).resolves.toBe(0);
+      handle.abort.abort();
+    },
+  );
 
   it('waits for the Ptah catalog before starting its first turn', async () => {
     const h = harness();
     let releaseCatalog!: () => void;
     let reachedCatalogWait!: () => void;
-    const catalogReady = new Promise<void>((resolve) => { releaseCatalog = resolve; });
-    const waiting = new Promise<void>((resolve) => { reachedCatalogWait = resolve; });
+    const catalogReady = new Promise<void>((resolve) => {
+      releaseCatalog = resolve;
+    });
+    const waiting = new Promise<void>((resolve) => {
+      reachedCatalogWait = resolve;
+    });
     const probe = {
       get: jest.fn(() => undefined),
       waitFor: jest.fn(async () => undefined),
       waitForCatalog: jest.fn(async () => {
         reachedCatalogWait();
         await catalogReady;
-        return { agentId: 'lane-1', port: 51820, method: 'tools/list' as const, time: Date.now() };
+        return {
+          agentId: 'lane-1',
+          port: 51820,
+          method: 'tools/list' as const,
+          time: Date.now(),
+        };
       }),
     };
     const started = h.adapter.runSdk(options({ attachmentProbe: probe }));
@@ -813,7 +993,12 @@ describe('CodexAppServerLaneAdapter', () => {
     expect(h.context.inputs).toHaveLength(0);
     releaseCatalog();
     const handle = await started;
-    expect(probe.waitForCatalog).toHaveBeenCalledWith('lane-1', 51820, expect.any(Number), expect.any(AbortSignal));
+    expect(probe.waitForCatalog).toHaveBeenCalledWith(
+      'lane-1',
+      51820,
+      expect.any(Number),
+      expect.any(AbortSignal),
+    );
     expect(h.context.inputs).toHaveLength(1);
     await terminal(h.context);
     expect(await handle.done).toBe(0);
@@ -825,7 +1010,9 @@ describe('CodexAppServerLaneAdapter', () => {
     const probe = {
       get: jest.fn(() => undefined),
       waitFor: jest.fn(async () => undefined),
-      waitForCatalog: jest.fn(async () => { throw failure; }),
+      waitForCatalog: jest.fn(async () => {
+        throw failure;
+      }),
     };
     await expect(
       h.adapter.runSdk(options({ attachmentProbe: probe })),
@@ -840,14 +1027,21 @@ describe('CodexAppServerLaneAdapter', () => {
     const startup = new AbortController();
     let finishWait!: () => void;
     let reachedCatalogWait!: () => void;
-    const waiting = new Promise<void>((resolve) => { reachedCatalogWait = resolve; });
+    const waiting = new Promise<void>((resolve) => {
+      reachedCatalogWait = resolve;
+    });
     let waitSignal: AbortSignal | undefined;
     const probe = {
       get: jest.fn(() => undefined),
       waitFor: jest.fn(async () => undefined),
       // Resolves like a timeout, whether or not the signal was honored.
       waitForCatalog: jest.fn(
-        (_agentId: string, _port: number, _timeoutMs: number, signal?: AbortSignal) => {
+        (
+          _agentId: string,
+          _port: number,
+          _timeoutMs: number,
+          signal?: AbortSignal,
+        ) => {
           waitSignal = signal;
           reachedCatalogWait();
           return new Promise<undefined>((resolve) => {
@@ -863,7 +1057,9 @@ describe('CodexAppServerLaneAdapter', () => {
     startup.abort();
     expect(waitSignal?.aborted).toBe(true);
     finishWait();
-    await expect(started).rejects.toThrow('Codex lane aborted before its first turn');
+    await expect(started).rejects.toThrow(
+      'Codex lane aborted before its first turn',
+    );
     expect(h.context.inputs).toHaveLength(0);
     expect(h.context.close).toHaveBeenCalledTimes(1);
     expect(h.writers.has('thread-1')).toBe(false);
@@ -880,10 +1076,13 @@ describe('CodexAppServerLaneAdapter', () => {
     const segments: CliOutputSegment[] = [];
     handle.onSegment?.((segment) => segments.push(segment));
     expect(h.context.inputs).toHaveLength(1);
-    expect(segments).toContainEqual(expect.objectContaining({
-      type: 'info',
-      content: 'Ptah MCP tool catalog was not ready before the first Codex turn.',
-    }));
+    expect(segments).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        content:
+          'Ptah MCP tool catalog was not ready before the first Codex turn.',
+      }),
+    );
     await terminal(h.context);
     expect(await handle.done).toBe(0);
   });
@@ -893,7 +1092,9 @@ describe('CodexAppServerLaneAdapter', () => {
     expect(h.adapter.supportsMcp).toBe(true);
     const first = await h.adapter.runSdk(options());
     const assertDelivery = (openIndex: number) => {
-      expect(h.profile.mcpServers.filter(({ name }) => name === 'ptah')).toEqual([
+      expect(
+        h.profile.mcpServers.filter(({ name }) => name === 'ptah'),
+      ).toEqual([
         expect.objectContaining({ authReference: 'mcp.ptah.authorization' }),
       ]);
       expect(jest.mocked(h.runtime.open).mock.calls[openIndex]?.[5]).toEqual(
@@ -903,13 +1104,17 @@ describe('CodexAppServerLaneAdapter', () => {
       expect(text.match(/Lane policy id:/g)).toHaveLength(1);
       expect(text.match(/Two-way messaging:/g)).toHaveLength(1);
       expect(text.match(/## Before you exit/g)).toHaveLength(1);
-      expect(text).toContain('The host attaches the Ptah MCP server as `ptah`.');
+      expect(text).toContain(
+        'The host attaches the Ptah MCP server as `ptah`.',
+      );
     };
     try {
       assertDelivery(0);
       await terminal(h.context);
       expect(await first.done).toBe(0);
-      const resumed = await h.createAdapter().runSdk(options({ resumeSessionId: 'thread-1' }));
+      const resumed = await h
+        .createAdapter()
+        .runSdk(options({ resumeSessionId: 'thread-1' }));
       try {
         assertDelivery(1);
         await terminal(h.context);
@@ -990,22 +1195,28 @@ describe('CodexAppServerLaneAdapter', () => {
       expect(h.runtime.open).not.toHaveBeenCalled();
     });
 
-    it.each([
-      ['openai-codex', 'chatgpt'],
-    ] as const)('carries the confirmed %s identity into the lane', async (providerId, type) => {
-      const h = harness();
-      const source = lane();
-      jest.mocked(h.profiles.resolve).mockResolvedValue({
-        lane: { ...source, identity: { ...source.identity, providerId } }, paths,
-      });
-      h.runtime.probeAccount = async () =>
-        probed({ status: 'signed-in', account: { type }, quota: { ordinaryUsageAllowed: true } });
-      const handle = await h.adapter.runSdk(options());
-      expect(handle.providerId).toBe(providerId);
-      expect(h.context.identity.providerId).toBe(providerId);
-      await terminal(h.context);
-      await handle.done;
-    });
+    it.each([['openai-codex', 'chatgpt']] as const)(
+      'carries the confirmed %s identity into the lane',
+      async (providerId, type) => {
+        const h = harness();
+        const source = lane();
+        jest.mocked(h.profiles.resolve).mockResolvedValue({
+          lane: { ...source, identity: { ...source.identity, providerId } },
+          paths,
+        });
+        h.runtime.probeAccount = async () =>
+          probed({
+            status: 'signed-in',
+            account: { type },
+            quota: { ordinaryUsageAllowed: true },
+          });
+        const handle = await h.adapter.runSdk(options());
+        expect(handle.providerId).toBe(providerId);
+        expect(h.context.identity.providerId).toBe(providerId);
+        await terminal(h.context);
+        await handle.done;
+      },
+    );
 
     it.each([
       ['openai-codex', 'apiKey'],
@@ -1016,16 +1227,24 @@ describe('CodexAppServerLaneAdapter', () => {
       const h = harness();
       const source = lane();
       jest.mocked(h.profiles.resolve).mockResolvedValue({
-        lane: { ...source, identity: { ...source.identity, providerId } }, paths,
+        lane: { ...source, identity: { ...source.identity, providerId } },
+        paths,
       });
-      h.runtime.probeAccount = async () => probed({ status: 'signed-in', account: { type } });
-      await expect(h.adapter.runSdk(options())).rejects.toThrow('Codex lane account unavailable');
+      h.runtime.probeAccount = async () =>
+        probed({ status: 'signed-in', account: { type } });
+      await expect(h.adapter.runSdk(options())).rejects.toThrow(
+        'Codex lane account unavailable',
+      );
       expect(h.runtime.open).not.toHaveBeenCalled();
     });
 
     it('refuses an unconfirmed live account before persisting the lane', async () => {
-      const h = harness((context) => context.readBillingMode.mockResolvedValue('unknown'));
-      await expect(h.adapter.runSdk(options())).rejects.toThrow('Codex lane account unavailable');
+      const h = harness((context) =>
+        context.readBillingMode.mockResolvedValue('unknown'),
+      );
+      await expect(h.adapter.runSdk(options())).rejects.toThrow(
+        'Codex lane account unavailable',
+      );
       expect(h.identities.persist).not.toHaveBeenCalled();
       expect(h.context.inputs).toHaveLength(0);
       expect(h.context.close).toHaveBeenCalledTimes(1);
@@ -1038,7 +1257,9 @@ describe('CodexAppServerLaneAdapter', () => {
       await handle.done;
       h.context.readBillingMode.mockResolvedValue('api-key');
       const next = await handle.continue?.('second task');
-      await expect(next?.done).rejects.toThrow('Codex lane account unavailable');
+      await expect(next?.done).rejects.toThrow(
+        'Codex lane account unavailable',
+      );
       expect(h.context.inputs).toHaveLength(1);
       expect(h.context.close).toHaveBeenCalledTimes(1);
       expect(h.identities.persist).toHaveBeenCalledTimes(1);
@@ -1059,7 +1280,9 @@ describe('CodexAppServerLaneAdapter', () => {
     ])('blocks the lane when the probe is %s', async (_label, answer) => {
       const h = harness();
       h.runtime.probeAccount = jest.fn(answer);
-      await expect(h.adapter.runSdk(options())).rejects.toThrow(/^Codex lane account unavailable\.$/);
+      await expect(h.adapter.runSdk(options())).rejects.toThrow(
+        /^Codex lane account unavailable\.$/,
+      );
       expect(h.runtime.open).not.toHaveBeenCalled();
       expect(h.logger.warn).not.toHaveBeenCalled();
       expect(h.logger.error).not.toHaveBeenCalled();
@@ -2390,7 +2613,7 @@ describe('CodexAppServerLaneAdapter', () => {
     expect(h.context.close).toHaveBeenCalledTimes(1);
   });
 
-  it('rejects an unavailable binary before opening and forwards an accepted explicit path', async () => {
+  it('rejects an unavailable binary before opening and passes the MCP token on the next launch', async () => {
     const h = harness();
     jest
       .mocked(h.binary.resolve)
@@ -2402,12 +2625,11 @@ describe('CodexAppServerLaneAdapter', () => {
     const handle = await h.adapter.runSdk(
       options({ binaryPath: '/custom/codex' }),
     );
-    expect(h.binary.resolve).toHaveBeenLastCalledWith('/custom/codex');
     expect(h.runtime.open).toHaveBeenCalledWith(
       expect.any(Object),
       undefined,
       expect.any(Object),
-      '/custom/codex',
+      '/bin/codex',
       undefined,
       new Map([['mcp.ptah.authorization', MCP_TOKEN]]),
     );
@@ -2889,18 +3111,23 @@ describe('CodexAppServerLaneAdapter lane turn input (B7)', () => {
     handle.abort.abort();
   });
 
-  (existsSync('/tmp') ? it : it.skip)('keeps an existing leading path as text on continuation', async () => {
-    const h = harness();
-    const handle = await started(h);
-    await terminal(h.context);
-    await handle.done;
-    const next = await handle.continue?.('/tmp contains generated files. Summarize them.');
-    expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(1);
-    expect(h.context.inputs.at(-1)?.skill).toBeUndefined();
-    await terminal(h.context, 'turn-2');
-    await expect(next?.done).resolves.toBe(0);
-    handle.abort.abort();
-  });
+  (existsSync('/tmp') ? it : it.skip)(
+    'keeps an existing leading path as text on continuation',
+    async () => {
+      const h = harness();
+      const handle = await started(h);
+      await terminal(h.context);
+      await handle.done;
+      const next = await handle.continue?.(
+        '/tmp contains generated files. Summarize them.',
+      );
+      expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(1);
+      expect(h.context.inputs.at(-1)?.skill).toBeUndefined();
+      await terminal(h.context, 'turn-2');
+      await expect(next?.done).resolves.toBe(0);
+      handle.abort.abort();
+    },
+  );
 
   it('rejects when Codex refuses the interrupt of a still-active turn', async () => {
     const h = harness();

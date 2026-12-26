@@ -246,9 +246,12 @@ export class ChatMessageHandler implements MessageHandler {
         break;
       // Worktree notices may carry just a name.
       case 'git:worktreeChanged': {
-        const payload = message.payload as { action?: string; success?: boolean; path?: unknown } | undefined;
+        const payload = message.payload as
+          { action?: string; success?: boolean; path?: unknown } | undefined;
         if (payload?.action === 'removed' && payload.success !== false) {
-          this.organizationCache.onWorktreeRemoved(typeof payload.path === 'string' ? payload.path : undefined);
+          this.organizationCache.onWorktreeRemoved(
+            typeof payload.path === 'string' ? payload.path : undefined,
+          );
           this.handleSessionMetadataChanged();
         }
         break;
@@ -293,16 +296,26 @@ export class ChatMessageHandler implements MessageHandler {
         break;
       case MESSAGE_TYPES.SESSION_HANDOFF_CLOSE_PREDECESSOR:
         try {
-          void this.injector.get(AutoHandoffSourceCloserService).closePredecessor(message.payload);
+          void this.injector
+            .get(AutoHandoffSourceCloserService)
+            .closePredecessor(message.payload);
         } catch (error: unknown) {
-          this.logger.warn('[SessionAutoHandoff]', 'predecessor close dispatch failed', { error });
+          this.logger.warn(
+            '[SessionAutoHandoff]',
+            'predecessor close dispatch failed',
+            { error },
+          );
         }
         break;
       case MESSAGE_TYPES.AGENT_SESSION_CLOSE_TABS:
         try {
-          void this.injector.get(ChildTabsCloseRequestService).closeTabs(message.payload);
+          void this.injector
+            .get(ChildTabsCloseRequestService)
+            .closeTabs(message.payload);
         } catch (error: unknown) {
-          this.logger.warn('[ChildTabsClose]', 'close tabs dispatch failed', { error });
+          this.logger.warn('[ChildTabsClose]', 'close tabs dispatch failed', {
+            error,
+          });
         }
         break;
       case MESSAGE_TYPES.SESSION_HANDOFF_LINKED:
@@ -644,18 +657,24 @@ export class ChatMessageHandler implements MessageHandler {
       return;
     }
 
-    const { tabId, sessionId, event, surfaceMode, statusOnly, turnRan } = payload as {
-      tabId?: string;
-      sessionId?: string;
-      event: FlatStreamEventUnion;
-      surfaceMode?: boolean;
-      statusOnly?: boolean;
-      turnRan?: boolean;
-    };
+    const { tabId, sessionId, event, surfaceMode, statusOnly, turnRan } =
+      payload as {
+        tabId?: string;
+        sessionId?: string;
+        event: FlatStreamEventUnion;
+        surfaceMode?: boolean;
+        statusOnly?: boolean;
+        turnRan?: boolean;
+      };
 
     if (statusOnly === true) {
       if (tabId && event && isTurnStateEvent(event)) {
-        this.tabManager.applyHiddenTurnStateStatus(tabId, event, sessionId ?? event.sessionId, { turnRan });
+        this.tabManager.applyHiddenTurnStateStatus(
+          tabId,
+          event,
+          sessionId ?? event.sessionId,
+          { turnRan },
+        );
       }
       return;
     }
@@ -699,7 +718,10 @@ export class ChatMessageHandler implements MessageHandler {
         event.clientMessageId
       ) {
         this.followUps.handleConsumedPrompt(
-          boundSessionId, event.clientMessageId, event.promptBoundary, event.timestamp,
+          boundSessionId,
+          event.clientMessageId,
+          event.promptBoundary,
+          event.timestamp,
         );
       }
       if (excludeTabIds?.size && boundSessionId) {
@@ -863,12 +885,16 @@ export class ChatMessageHandler implements MessageHandler {
   }
   private handleSessionEnded(payload: unknown): void {
     if (!payload || typeof payload !== 'object') return;
-    const { tabId, sessionId } = payload as { tabId?: unknown; sessionId?: unknown };
+    const { tabId, sessionId } = payload as {
+      tabId?: unknown;
+      sessionId?: unknown;
+    };
     if (typeof sessionId !== 'string') return;
     if (typeof tabId === 'string') {
       this.chatStore.retireEndedSessionPrompts(tabId, sessionId);
     }
     this.backgroundTaskStore.clearSession(sessionId);
+    this.clearEndedBackgroundWork(sessionId);
     // An ended session is neither Running nor Waiting on background work
     // (TASK_2026_876). Both ids are marked: the registry folds a tab id onto
     // its SDK id once the two were rekeyed, and stores either one otherwise.
@@ -878,6 +904,28 @@ export class ChatMessageHandler implements MessageHandler {
       }
     }
   }
+
+  /**
+   * Background work ends with its session. Matched by the tab's own session:
+   * the tab named in the payload can already hold a new chat.
+   */
+  private clearEndedBackgroundWork(sessionId: string): void {
+    const tabs = [
+      ...this.tabManager
+        .tabs()
+        .filter((tab) => tab.claudeSessionId === sessionId),
+      ...this.tabManager.findBackgroundTabsBySessionId(sessionId),
+    ];
+    for (const tab of tabs) {
+      if (tab.pendingBackgroundTasks?.length) {
+        this.tabManager.setPendingBackgroundTasks(tab.id, []);
+      }
+      if (tab.status === 'awaiting-background') {
+        this.tabManager.markLoaded(tab.id);
+      }
+    }
+  }
+
   private handlePermissionRequest(payload: unknown): void {
     if (!payload) {
       console.warn(
@@ -1115,11 +1163,13 @@ export class ChatMessageHandler implements MessageHandler {
     ) {
       return;
     }
-    const prompt = this.chatStore.permissionRequests().find(
-      (request) =>
-        request.id === payload.requestId &&
-        request.sessionId === payload.sessionId,
-    );
+    const prompt = this.chatStore
+      .permissionRequests()
+      .find(
+        (request) =>
+          request.id === payload.requestId &&
+          request.sessionId === payload.sessionId,
+      );
     if (prompt) {
       this.chatStore.handlePermissionAutoResolved({
         id: prompt.id,

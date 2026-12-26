@@ -111,7 +111,7 @@ function userPart(part: UserContentPart): string {
 }
 
 /** A protocol-supplied name cannot break the line or carry a multi-line payload. */
-function toolLine(name: string): string {
+export function toolLine(name: string): string {
   const singleLine = name
     .replace(/\s+/g, ' ')
     .replace(/[[\]]/g, '')
