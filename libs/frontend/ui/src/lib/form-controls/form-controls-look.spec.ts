@@ -18,10 +18,10 @@ describe('compact form targets', () => {
 
   it('sets input and select targets after their size rules, without touching textarea', () => {
     expect(compactQuery).toBeDefined();
-    const rule = compactRules(family).find((item) => item.selector.includes(".input[data-ptah-control='input']"));
-    expect(rule?.selector).toContain(".select[data-ptah-control='select']");
+    const rule = compactRules(family).find((item) => item.selector.includes(".input[data-ptah-control][data-ptah-control='input']"));
+    expect(rule?.selector).toContain(".select[data-ptah-control][data-ptah-control='select']");
     expect(rule?.selector).not.toContain('.textarea');
-    expect(rule?.toString()).toContain('min-height: 44px');
+    expect(rule?.toString()).toContain('min-height: var(--ptah-touch-target)');
     expect(rule?.toString()).not.toContain('!important');
     expect(family.indexOf(`@media ${compactQuery}`)).toBeGreaterThan(family.indexOf('.input-xs'));
     expect(family.indexOf('.input-xs')).toBeGreaterThan(-1);
@@ -30,7 +30,7 @@ describe('compact form targets', () => {
   it('gives the rich select trigger a compact target with stronger size specificity', () => {
     const rule = compactRules(select).find((item) => item.selector.includes('.ptah-select__trigger'));
     expect(rule?.selector).toContain('#ptah-control');
-    expect(rule?.toString()).toContain('min-height: 44px');
+    expect(rule?.toString()).toContain('min-height: var(--ptah-touch-target)');
     expect(rule?.toString()).not.toContain('!important');
     for (const size of ['xs', 'md']) {
       const sizeRule = select.indexOf(`.ptah-select[data-size='${size}'] .ptah-select__trigger`);
@@ -44,7 +44,7 @@ describe('compact form targets', () => {
     expect(rule?.selector).toContain("[data-size='sm']");
     expect(rule?.selector).toContain("[data-appearance='stacked']:not([data-size='lg'])");
     expect(rule?.selector).toContain('.ptah-field__box:not(:has(textarea))');
-    expect(rule?.toString()).toContain('min-height: calc(44px + 2 * var(--ptah-border-width))');
+    expect(rule?.toString()).toContain('min-height: calc(var(--ptah-touch-target) + 2 * var(--ptah-border-width))');
     for (const base of [
       ".ptah-field[data-size='sm'] .ptah-field__box",
       ".ptah-field[data-appearance='stacked'] .ptah-field__box",

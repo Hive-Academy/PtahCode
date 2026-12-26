@@ -34,6 +34,8 @@
   --ptah-control-h-md: 2.5rem;
   --ptah-control-h-lg: 2.75rem;
   --ptah-control-h-field: 3.25rem;
+  /* Smallest touch target in the compact layout. A px value: it must not shrink with the root font. */
+  --ptah-touch-target: 44px;
   --ptah-control-px-xs: var(--ptah-space-2);
   --ptah-control-px: var(--ptah-space-3);
   --ptah-control-px-md: var(--ptah-space-4);

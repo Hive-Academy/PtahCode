@@ -28,8 +28,8 @@ describe('ptah-button.css compact touch targets', () => {
     expect(compactQuery).toBeDefined();
     expect(compact).toBeDefined();
     const selector = '.btn[data-ptah-button]:not(.btn-link[data-no-padding]):is(.btn, #ptah-button)';
-    expect(value(selector, 'min-height')).toBe('44px');
-    expect(value(selector, 'min-width')).toBe('44px');
+    expect(value(selector, 'min-height')).toBe('var(--ptah-touch-target)');
+    expect(value(selector, 'min-width')).toBe('var(--ptah-touch-target)');
     expect(value(selector, 'height')).toBe('auto');
     expect(value(selector, 'white-space')).toBe('normal');
   });
@@ -37,9 +37,9 @@ describe('ptah-button.css compact touch targets', () => {
   it('overrides compact density and square sizes without clipped hit-area pseudos', () => {
     const dense = ".btn[data-ptah-button][data-density='compact']:not(.btn-link[data-no-padding]):is(.btn, #ptah-button)";
     const square = '.btn[data-ptah-button].btn-square:not(.btn-link[data-no-padding]):is(.btn, #ptah-button)';
-    expect(value(dense, 'min-height')).toBe('44px');
-    expect(value(square, 'width')).toBe('44px');
-    expect(value(square, 'min-width')).toBe('44px');
+    expect(value(dense, 'min-height')).toBe('var(--ptah-touch-target)');
+    expect(value(square, 'width')).toBe('var(--ptah-touch-target)');
+    expect(value(square, 'min-width')).toBe('var(--ptah-touch-target)');
   });
 
   it('keeps no-padding links at inline text height', () => {

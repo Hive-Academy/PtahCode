@@ -15,7 +15,7 @@ import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui
            role="alert" aria-live="polite">{{ attachments.error() }}</div>
     }
     @if (showChips() && (attachments.files().length || attachments.images().length)) {
-      <div class="ptah-fold-fade flex flex-wrap gap-2 px-3 pt-3">
+      <div class="ptah-fold-fade flex flex-wrap gap-2 px-3 pt-3 compact:max-h-[min(10rem,30dvh)] compact:overflow-y-auto">
         @for (file of attachments.files(); track file.path) {
           <ptah-file-tag [file]="file" (removeFile)="attachments.remove(file.path)" />
         }

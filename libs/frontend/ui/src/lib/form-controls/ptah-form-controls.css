@@ -55,9 +55,9 @@
 /* Keep this query verbatim in sync with LAYOUT_BREAKPOINT_QUERIES.compact.
    The extra attribute weight beats the xs/md size rules without !important. */
 @media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
-  .input[data-ptah-control='input']:not([data-ptah-control='textarea']):is(.input, #ptah-control),
-  .select[data-ptah-control='select']:not([data-ptah-control='textarea']):is(.select, #ptah-control) {
-    min-height: 44px;
+  .input[data-ptah-control][data-ptah-control='input']:is(.input, #ptah-control),
+  .select[data-ptah-control][data-ptah-control='select']:is(.select, #ptah-control) {
+    min-height: var(--ptah-touch-target);
   }
 }
 

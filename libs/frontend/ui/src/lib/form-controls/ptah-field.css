@@ -121,7 +121,7 @@
    borders come on top, and the control fills the rest. */
 @media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
   .ptah-field:is([data-size='sm'], [data-appearance='stacked']:not([data-size='lg'])) .ptah-field__box:not(:has(textarea)) {
-    min-height: calc(44px + 2 * var(--ptah-border-width));
+    min-height: calc(var(--ptah-touch-target) + 2 * var(--ptah-border-width));
   }
 }
 
