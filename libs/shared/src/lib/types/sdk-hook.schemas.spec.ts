@@ -34,6 +34,38 @@ describe('SessionTurnStateSchema', () => {
     expect(result.success).toBe(true);
   });
 
+  const generating = {
+    ...valid,
+    phase: 'generating',
+    backgroundTasks: [],
+    terminalReason: null,
+    backgroundWorking: true,
+    stallNotice: { reason: 'inactive', silentMs: 900_000 },
+    generatingTasks: [
+      {
+        taskId: 'tool-1',
+        taskType: 'shell',
+        description: 'npm test',
+        command: 'npm test',
+        status: 'running',
+      },
+    ],
+  };
+
+  it('keeps the activity of a generating turn', () => {
+    expect(SessionTurnStateSchema.parse(generating)).toEqual(generating);
+  });
+
+  it.each([
+    { stallNotice: { reason: 'dead', silentMs: 1 } },
+    { stallNotice: { reason: 'inactive', silentMs: -1 } },
+    { generatingTasks: [{ taskId: '' }] },
+  ])('rejects invalid activity %j', (bad) => {
+    expect(
+      SessionTurnStateSchema.safeParse({ ...generating, ...bad }).success,
+    ).toBe(false);
+  });
+
   it('accepts an optional error for a failed turn', () => {
     const result = SessionTurnStateSchema.safeParse({
       ...valid,
