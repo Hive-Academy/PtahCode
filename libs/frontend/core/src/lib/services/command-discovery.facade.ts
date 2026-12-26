@@ -64,6 +64,7 @@ export class CommandDiscoveryFacade {
    * Mirrors `AgentDiscoveryFacade._generation`; keep the two in step.
    */
   private _generation = 0;
+  private inFlight: Promise<void> = Promise.resolve();
   private cachedProviderId: string | null = null;
   private cachedSessionId: string | null = null;
   private cachedScopeKey: string | null = null;
@@ -108,7 +109,15 @@ export class CommandDiscoveryFacade {
    * Fetch all commands from backend
    */
   async fetchCommands(scope?: CommandDiscoveryScope): Promise<void> {
-    const providerId = scope?.providerId || this.activeCatalogProviderId();
+    // A selected Ptah CLI agent keeps its own catalog, unless the tab belongs
+    // to a provider with a live catalog.
+    const tabProviderId =
+      scope?.providerId &&
+      (this.bypassesCache(scope.providerId) ||
+        !this.ptahCliState.selectedAgentId())
+        ? scope.providerId
+        : undefined;
+    const providerId = tabProviderId ?? this.activeCatalogProviderId();
     const sessionId =
       typeof scope?.sessionId === 'string' && scope.sessionId.trim().length > 0
         ? scope.sessionId.trim()
@@ -133,9 +142,25 @@ export class CommandDiscoveryFacade {
     if (this._isCached() && !this.bypassesCache(providerId)) {
       return;
     }
+    // A caller that joins must see the result of the running request.
     if (this._isLoading()) {
-      return;
+      return this.inFlight;
     }
+    this.inFlight = this.loadCommands(
+      providerId,
+      sessionId,
+      workspaceScope,
+      tabProviderId,
+    );
+    return this.inFlight;
+  }
+
+  private async loadCommands(
+    providerId: string,
+    sessionId: string | undefined,
+    workspaceScope: ReturnType<typeof pickerWorkspaceScope>,
+    tabProviderId: string | undefined,
+  ): Promise<void> {
     this._isLoading.set(true);
     this._error.set(null);
     const generation = this._generation;
@@ -157,7 +182,7 @@ export class CommandDiscoveryFacade {
       if (generation !== this._generation) {
         return;
       }
-      if (!scope?.providerId && providerId !== this.activeCatalogProviderId()) {
+      if (!tabProviderId && providerId !== this.activeCatalogProviderId()) {
         this.clearCache();
         return;
       }
@@ -185,7 +210,7 @@ export class CommandDiscoveryFacade {
     } catch (error: unknown) {
       if (
         generation === this._generation &&
-        !scope?.providerId &&
+        !tabProviderId &&
         providerId !== this.activeCatalogProviderId()
       ) {
         this.clearCache();

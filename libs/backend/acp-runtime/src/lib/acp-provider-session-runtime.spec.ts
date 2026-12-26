@@ -1815,6 +1815,62 @@ describe('Antigravity typed slash admission', () => {
     await session.close();
   });
 
+  it('sends an unknown slash word as text after the pending instructions', async () => {
+    const { agent, open } = harness({ agentCapabilities: {} });
+    const lookup = templates();
+    const session = await open({
+      instructions: INSTRUCTIONS,
+      antigravityTemplates: lookup,
+    });
+    const turn = { ...input, text: '/etc is full' };
+    const preparedSlash = await prepare(
+      session,
+      turn,
+      new AbortController().signal,
+    );
+    expect(preparedSlash?.kind).toBe('unknown');
+    await untilTerminal(session, () =>
+      session.prompt({ ...turn, preparedSlash }),
+    );
+    expect(promptsOf(agent)).toEqual([
+      [
+        { type: 'text', text: acpInstructionsPrefix(INSTRUCTIONS) },
+        { type: 'text', text: '/etc is full' },
+      ],
+    ]);
+    await session.close();
+  });
+
+  it.each([
+    ['/compact', 'template'],
+    ['/other', 'refused'],
+  ])('with a partly failed scan, %s is %s', async (text, result) => {
+    const { open } = harness({
+      replay: [
+        { sessionUpdate: 'available_commands_update', availableCommands: [] },
+      ],
+    });
+    const lookup = templates();
+    const scan = await lookup.scanForDispatch();
+    lookup.scanForDispatch.mockResolvedValue({ ...scan, scanFailed: true });
+    const session = await open({
+      attach: { nativeSessionId: 'old', method: 'load', onFailure: 'error' },
+      antigravityTemplates: lookup,
+    });
+    const pending = prepare(
+      session,
+      { ...input, text },
+      new AbortController().signal,
+    );
+    if (result === 'template')
+      await expect(pending).resolves.toMatchObject({ kind: 'template' });
+    else
+      await expect(pending).rejects.toMatchObject({
+        errorCode: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+      });
+    await session.close();
+  });
+
   it('keeps owed instructions when refusing raw slash', async () => {
     const { agent, open } = harness({ agentCapabilities: {} });
     const session = await open({ instructions: INSTRUCTIONS });

@@ -1497,6 +1497,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       ) {
         this._currentMessage.set('');
         this.attachments.clear();
+        this.composerInput.resetTriggers();
       }
       // The emptied `[value]` binding plus `field-sizing: content` shrink the
       // textarea back to its resting height — no manual height reset.

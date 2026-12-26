@@ -341,6 +341,20 @@ describe('ChatInputComponent', () => {
     expect(component).toBeTruthy();
   });
 
+  it('closes the command list on send', async () => {
+    component.handleInput({ target: { value: '/usage' } } as unknown as Event);
+    component.composerInput.handleSlashActivated({
+      query: 'usage',
+      cursorPosition: 6,
+    });
+    expect(component.composerInput.showSuggestions()).toBe(true);
+
+    await component.handleSend();
+
+    expect(component.currentMessage()).toBe('');
+    expect(component.composerInput.showSuggestions()).toBe(false);
+  });
+
   it('keeps the canvas draft and attachments when nine other sessions run', async () => {
     const message =
       '9 sessions are running. Wait for one to finish to start another.';

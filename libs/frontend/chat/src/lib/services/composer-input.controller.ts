@@ -493,6 +493,20 @@ export class ComposerInputController {
   }
 
   /**
+   * Reset the trigger state after a send cleared the draft. A programmatic
+   * clear fires no `input`, so the trigger directives would still treat the
+   * sent command as open and ignore the next `/` or `@`.
+   */
+  resetTriggers(): void {
+    const textarea = this.textareaElement();
+    if (textarea) {
+      textarea.value = '';
+      textarea.dispatchEvent(new Event('input'));
+    }
+    this.closeSuggestions();
+  }
+
+  /**
    * The dropdown's listbox id for `aria-controls`, or null while closed.
    * It tells assistive technology which popup the combobox controls.
    */

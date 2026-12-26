@@ -331,7 +331,11 @@ async function openAcpProviderSession(
       try {
         const scan = await lookup.scanForDispatch(abort);
         unchanged();
-        if (scan.scanFailed || scan.errored.has(command.toLowerCase()))
+        const folded = command.toLowerCase();
+        if (
+          scan.errored.has(folded) ||
+          (scan.scanFailed && !scan.entries.has(folded))
+        )
           throw invalid();
         resolution = resolveAntigravitySlashCommand({
           ...source,
@@ -352,7 +356,13 @@ async function openAcpProviderSession(
     const kind = resolution.kind;
     const check = () => {
       unchanged();
-      if (kind !== 'template' && acp.hasPendingInstructions())
+      // Only a command that agy must read first cannot follow the
+      // instructions. An unknown name is sent as ordinary text.
+      if (
+        kind !== 'template' &&
+        kind !== 'unknown' &&
+        acp.hasPendingInstructions()
+      )
         throw unsupported('Send a regular message before running a command.');
     };
     check();

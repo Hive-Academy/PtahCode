@@ -142,6 +142,70 @@ describe('ContainedCommandTemplates', () => {
     expect(scan.errored.has('escape-commands')).toBe(true);
   });
 
+  it.each(['outside', 'missing'])(
+    'keeps valid commands when other links lead %s the command folders',
+    async (kind) => {
+      writeProjectCmd('review.md', 'Project review');
+      const pack = join(outsideDir, 'pack');
+      if (kind === 'outside') {
+        mkdirSync(join(pack, 'commands'), { recursive: true });
+        writeFileSync(join(pack, 'commands', 'secret.md'), 'Secret', 'utf8');
+      }
+      symlinkSync(pack, join(workspaceRoot, '.claude', 'commands', 'pack'));
+      symlinkSync(pack, join(homeDir, '.claude'));
+
+      const scan = await templates.scanForDispatch({
+        workspaceRoot,
+        providerId: 'antigravity-cli',
+        sessionId: 's1',
+      });
+      expect([...scan.entries.keys()]).toEqual(['review']);
+      expect(scan.scanFailed).toBe(false);
+    },
+  );
+
+  it.each(['.claude', '.claude/commands', '.claude/commands/shared'])(
+    'does not run a user command when the project folder %s leads outside',
+    async (link) => {
+      const nested = link.endsWith('shared');
+      if (nested) writeProjectCmd('review.md', 'Project review');
+      writeUserCmd('deploy.md', 'User deploy');
+      mkdirSync(join(workspaceRoot, link, '..'), { recursive: true });
+      symlinkSync(outsideDir, join(workspaceRoot, link));
+      const scope = {
+        workspaceRoot,
+        providerId: 'antigravity-cli',
+        sessionId: 's1',
+      };
+      const winners = nested ? ['review'] : [];
+
+      const listed = await templates.list(scope);
+      expect(listed.map((command) => command.name)).toEqual(winners);
+      const scan = await templates.scanForDispatch(scope);
+      expect([...scan.entries.keys()]).toEqual(winners);
+      expect(scan.errored.has('deploy')).toBe(true);
+      expect(scan.scanFailed).toBe(false);
+    },
+  );
+
+  it('keeps only project winners when the user scan fails, and none when the project scan fails', async () => {
+    writeProjectCmd('review.md', 'Project review');
+    writeUserCmd('helper.md', 'User helper');
+    const loop = (base: string) =>
+      symlinkSync('loop', join(base, '.claude', 'commands', 'loop'));
+    const scope = { workspaceRoot, providerId: 'antigravity-cli', sessionId: 's1' };
+
+    loop(homeDir);
+    const userFailed = await templates.scanForDispatch(scope);
+    expect(userFailed.scanFailed).toBe(true);
+    expect([...userFailed.entries.keys()]).toEqual(['review']);
+
+    loop(workspaceRoot);
+    const projectFailed = await templates.scanForDispatch(scope);
+    expect(projectFailed.scanFailed).toBe(true);
+    expect(projectFailed.entries.size).toBe(0);
+  });
+
   it('marks same-scope folded-name duplicates as errored without falling back to user', async () => {
     writeProjectCmd('a/Review.md', 'One');
     writeProjectCmd('b/review.md', 'Two');

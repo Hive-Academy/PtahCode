@@ -145,6 +145,18 @@ describe('ComposerInputController', () => {
       expect(controller.suggestionNotice()).toBeNull();
     });
 
+    it('tells the triggers that a sent draft is gone', () => {
+      typeText('/usage');
+      controller.handleSlashActivated({ query: 'usage', cursorPosition: 6 });
+      const seen: string[] = [];
+      textarea.addEventListener('input', () => seen.push(textarea.value));
+
+      controller.resetTriggers();
+
+      expect(seen).toEqual(['']);
+      expect(controller.showSuggestions()).toBe(false);
+    });
+
     it('leaves the prompt catalogue out when the owner offers none', () => {
       setup({ prompts: false });
       controller.handleSlashActivated({ query: '', cursorPosition: 1 });

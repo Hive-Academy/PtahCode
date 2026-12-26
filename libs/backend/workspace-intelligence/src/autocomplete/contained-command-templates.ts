@@ -50,6 +50,8 @@ interface ScannedScopeResult {
   readonly entries: Map<string, { ref: AntigravitySlashTemplateRef; target: RefTarget }>;
   readonly errored: Set<string>;
   readonly scanFailed: boolean;
+  /** A linked folder outside the root was not read. */
+  readonly skippedDir?: boolean;
 }
 
 interface ParsedFrontmatter {
@@ -139,6 +141,21 @@ function extractDescriptionFromMarkdown(markdownContent: string): string | null 
 function isAbsentError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+/**
+ * Classifies a path that did not resolve inside its root. A link to nothing, or
+ * to a file outside the root, is not part of the command tree. A link to a
+ * folder outside the root is not read, but it can hold commands.
+ */
+async function classifyUncontained(
+  target: string,
+): Promise<'none' | 'outside-dir' | 'failed'> {
+  try {
+    return (await fs.stat(target)).isDirectory() ? 'outside-dir' : 'none';
+  } catch (error) {
+    return isAbsentError(error) ? 'none' : 'failed';
+  }
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -267,7 +284,7 @@ export class ContainedCommandTemplates {
     signal?: AbortSignal,
   ): Promise<ProviderSlashTemplateScan> {
     const key = this.scopeKey(scope);
-    const { entries, targets, errored, scanFailed } = await this.scanCombined(
+    const { entries, targets, errored, failedScopes } = await this.scanCombined(
       scope,
       signal,
     );
@@ -292,7 +309,13 @@ export class ContainedCommandTemplates {
       }
     }
 
+    // A failed scan can hide a higher-priority file or a duplicate. Only a
+    // project winner is certain when just the user scan failed.
     for (const [folded, ref] of entries) {
+      if (failedScopes.has('project') || failedScopes.has(ref.scope)) {
+        entries.delete(folded);
+        continue;
+      }
       const target = targets.get(folded);
       if (target) {
         this.refTargets.set(ref, target);
@@ -302,7 +325,7 @@ export class ContainedCommandTemplates {
     return {
       entries,
       errored,
-      scanFailed,
+      scanFailed: failedScopes.size > 0,
     };
   }
 
@@ -364,7 +387,8 @@ export class ContainedCommandTemplates {
     entries: Map<string, AntigravitySlashTemplateRef>;
     targets: Map<string, RefTarget>;
     errored: Set<string>;
-    scanFailed: boolean;
+    /** The scopes whose scan could not read everything. */
+    failedScopes: ReadonlySet<'project' | 'user'>;
   }> {
     throwIfAborted(signal);
     const projectResult = await this.scanRootScope(
@@ -398,6 +422,12 @@ export class ContainedCommandTemplates {
       ) {
         continue;
       }
+      // The unread project folder can hold this name, and a user command must
+      // not run in place of a project command.
+      if (projectResult.skippedDir) {
+        errored.add(folded);
+        continue;
+      }
       entries.set(folded, item.ref);
       targets.set(folded, item.target);
     }
@@ -412,7 +442,10 @@ export class ContainedCommandTemplates {
       entries,
       targets,
       errored,
-      scanFailed: projectResult.scanFailed || userResult.scanFailed,
+      failedScopes: new Set([
+        ...(projectResult.scanFailed ? (['project'] as const) : []),
+        ...(userResult.scanFailed ? (['user'] as const) : []),
+      ]),
     };
   }
 
@@ -453,16 +486,13 @@ export class ContainedCommandTemplates {
       this.containment,
     );
     if (realDotClaude === null) {
-      try {
-        await fs.lstat(dotClaudeDir);
-        return { entries, errored, scanFailed: true };
-      } catch (error) {
-        return {
-          entries,
-          errored,
-          scanFailed: !isAbsentError(error),
-        };
-      }
+      const kind = await classifyUncontained(dotClaudeDir);
+      return {
+        entries,
+        errored,
+        scanFailed: kind === 'failed',
+        skippedDir: kind === 'outside-dir',
+      };
     }
 
     const commandsDir = path.join(realDotClaude, 'commands');
@@ -472,16 +502,13 @@ export class ContainedCommandTemplates {
       this.containment,
     );
     if (realCommandsDir === null) {
-      try {
-        await fs.lstat(commandsDir);
-        return { entries, errored, scanFailed: true };
-      } catch (error) {
-        return {
-          entries,
-          errored,
-          scanFailed: !isAbsentError(error),
-        };
-      }
+      const kind = await classifyUncontained(commandsDir);
+      return {
+        entries,
+        errored,
+        scanFailed: kind === 'failed',
+        skippedDir: kind === 'outside-dir',
+      };
     }
 
     const commandsRoot = await resolveProjectRoot(
@@ -498,6 +525,7 @@ export class ContainedCommandTemplates {
     }
 
     const visitedDirs = new Set<string>();
+    const skipped = { dir: false };
     const scanFailed = await this.walkCommandsDir(
       realCommandsDir,
       commandsRoot,
@@ -505,10 +533,11 @@ export class ContainedCommandTemplates {
       visitedDirs,
       entries,
       errored,
+      skipped,
       signal,
     );
 
-    return { entries, errored, scanFailed };
+    return { entries, errored, scanFailed, skippedDir: skipped.dir };
   }
 
   private async walkCommandsDir(
@@ -521,6 +550,7 @@ export class ContainedCommandTemplates {
       { ref: AntigravitySlashTemplateRef; target: RefTarget }
     >,
     errored: Set<string>,
+    skipped: { dir: boolean },
     signal?: AbortSignal,
   ): Promise<boolean> {
     throwIfAborted(signal);
@@ -569,6 +599,7 @@ export class ContainedCommandTemplates {
           visitedDirs,
           entries,
           errored,
+          skipped,
           signal,
         );
         if (subFailed) scanFailed = true;
@@ -592,7 +623,9 @@ export class ContainedCommandTemplates {
               scanFailed = true;
             }
           } else {
-            scanFailed = true;
+            const kind = await classifyUncontained(entryPath);
+            if (kind === 'failed') scanFailed = true;
+            if (kind === 'outside-dir') skipped.dir = true;
           }
           continue;
         }
@@ -625,6 +658,7 @@ export class ContainedCommandTemplates {
             visitedDirs,
             entries,
             errored,
+            skipped,
             signal,
           );
           if (subFailed) scanFailed = true;

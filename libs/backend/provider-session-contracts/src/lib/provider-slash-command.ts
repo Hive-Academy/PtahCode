@@ -47,6 +47,7 @@ export interface ProviderSlashTemplateScan {
   readonly entries: ReadonlyMap<string, AntigravitySlashTemplateRef>;
   /** Folded names failing containment, ambiguity, or listed-winner identity. */
   readonly errored: ReadonlySet<string>;
+  /** Some files were unreadable. A name that `entries` lacks must be refused. */
   readonly scanFailed: boolean;
 }
 
