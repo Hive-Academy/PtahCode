@@ -1456,6 +1456,11 @@ export function registerCodexChatServices(
               SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
             )
           : undefined,
+        // The native terminal reaches the same turn-lifecycle consumers as a
+        // Claude Stop hook (child-session settlement included).
+        c.isRegistered(SDK_TOKENS.SDK_ADAPTER_EVENTS, true)
+          ? c.resolve<SdkAdapterEvents>(SDK_TOKENS.SDK_ADAPTER_EVENTS)
+          : undefined,
       );
     }),
   });

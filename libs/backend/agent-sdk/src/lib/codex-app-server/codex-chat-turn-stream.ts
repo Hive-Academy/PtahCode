@@ -44,6 +44,10 @@ import {
   toTurnStateEvent,
   type SessionTurnStateRegistry,
 } from '../helpers/session-turn-state.registry';
+import type {
+  SdkAdapterTurnEndedEvent,
+  SdkAdapterTurnFailedEvent,
+} from '../helpers/sdk-adapter-events.service';
 
 export interface CodexChatSession {
   readonly id: SessionId;
@@ -107,11 +111,27 @@ function failureNotice(
   ];
 }
 
+/**
+ * The provider-neutral turn lifecycle a native Codex turn publishes when it
+ * settles. `SdkAdapterEvents` is its production implementation; the bus is what
+ * `SessionSpawnerService` subscribes to so a child turn is counted and its
+ * completion delivered.
+ */
+interface CodexTurnLifecycle {
+  turnEnded(event: SdkAdapterTurnEndedEvent): void;
+  turnFailed(event: SdkAdapterTurnFailedEvent): void;
+}
+
 interface CodexChatTurnDependencies {
   readonly turnState: Pick<
     SessionTurnStateRegistry,
-    'markGenerating' | 'settleTurn' | 'recordFailure' | 'forceIdle'
+    'markGenerating' | 'settleTurn' | 'recordFailure' | 'forceIdle' | 'openTurn'
   >;
+  /**
+   * Where the native terminal is published. Absent in hosts that compose no
+   * adapter bus (the turn still settles its own turn state).
+   */
+  readonly turnLifecycle?: CodexTurnLifecycle;
   readonly logger: Logger;
   markUnsupported(context: CodexContext, method: string): boolean;
   completedTurn(id: SessionId): Promise<void>;
@@ -170,22 +190,53 @@ export async function* streamCodexChatTurn(
   let terminal = false;
   let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
   let terminalStatus: CodexChatResult['status'] | undefined;
+  /** The terminal's own summary; it carries the turn's final assistant text. */
+  let lastResult: CodexChatResult | undefined;
   let countedCompletedTurn = false;
   let turnSettled = false;
   const settleTurn = () => {
     if (turnSettled || terminalStatus === undefined) return;
     turnSettled = true;
+    // The turn's stable correlation id, read while the turn is still open so a
+    // second source of the same turn can dedupe on it (TASK_2026_2378 D11).
+    // `0` when a host fake supplies no registry method.
+    const turnRevision = deps.turnState.openTurn?.(session.id) ?? 0;
+    const terminalReason =
+      terminalStatus === 'completed' ? 'completed' : 'aborted_streaming';
     if (terminalStatus === 'failed') {
       deps.turnState.recordFailure(session.id, {
         error: 'unknown',
         terminalReason: null,
       });
-      return deps.turnState.settleTurn(session.id);
+      const settled = deps.turnState.settleTurn(session.id);
+      // After the settle: a listener reads a turn that is already closed.
+      deps.turnLifecycle?.turnFailed({
+        sessionId: session.id,
+        cwd: session.profile.cwd,
+        lastAssistantMessage: lastResult?.text ?? null,
+        error: 'unknown',
+        errorDetails: lastResult?.error ?? null,
+        terminalReason: null,
+        turnRevision,
+        source: 'result',
+        timestamp: Date.now(),
+      });
+      return settled;
     }
-    return deps.turnState.settleTurn(
-      session.id,
-      terminalStatus === 'completed' ? 'completed' : 'aborted_streaming',
-    );
+    const settled = deps.turnState.settleTurn(session.id, terminalReason);
+    deps.turnLifecycle?.turnEnded({
+      sessionId: session.id,
+      cwd: session.profile.cwd,
+      lastAssistantMessage: lastResult?.text ?? null,
+      // Native children are drained inside the turn itself; nothing is still
+      // pending at the settlement point, and Codex has no session crons.
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason,
+      turnRevision,
+      timestamp: Date.now(),
+    });
+    return settled;
   };
   let exhausted = false;
   const started = Date.now();
@@ -450,6 +501,7 @@ export async function* streamCodexChatTurn(
       result: async (result) => {
         terminal = true;
         terminalStatus = result.status;
+        lastResult = result;
         if (
           result.status === 'completed' &&
           !result.error &&
