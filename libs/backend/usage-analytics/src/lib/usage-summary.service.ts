@@ -228,8 +228,10 @@ export class UsageAnalyticsService {
     }
     try {
       return await this.statsRepository.getLedgerChangeToken();
-    } catch {
-      // Stubbed repositories in unit tests reject `ready()` intentionally; treat as uncacheable.
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; the summary is still
+      // computed, but it is not cached.
+      this.logger.warn('[UsageAnalytics] Ledger change token unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
       return null;
     }
   }

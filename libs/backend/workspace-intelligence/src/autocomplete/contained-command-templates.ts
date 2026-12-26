@@ -572,6 +572,8 @@ export class ContainedCommandTemplates {
     try {
       dirEntries = await fs.readdir(realDir, { withFileTypes: true });
     } catch {
+      // degradation-audit: reported - true marks the scan as failed, and the
+      // dispatch then refuses every command that this folder could hide.
       return true;
     }
 

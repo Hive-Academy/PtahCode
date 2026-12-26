@@ -156,6 +156,8 @@ function isWalJournalMode(db: Pick<SqliteDatabase, 'prepare'>): boolean {
       | undefined;
     return typeof row?.journal_mode === 'string' && row.journal_mode.toLowerCase() === 'wal';
   } catch {
+    // degradation-audit: optional-capability - an unknown journal mode only
+    // rules out the second read-only connection. Reads use the primary one.
     return false;
   }
 }
