@@ -65,7 +65,7 @@ import type {
       </div>
     } @else if (question(); as request) {
       <div
-        class="flex h-20 min-w-0 flex-col gap-1.5 rounded border border-warning/30 bg-warning/10 p-2 text-xs"
+        class="flex h-20 min-w-0 flex-col gap-1.5 rounded border border-warning/30 bg-warning/10 p-2 text-xs compact:h-auto compact:min-h-20"
         role="group"
         aria-label="Question request"
         data-testid="cs-callout-question"
@@ -94,7 +94,7 @@ import type {
       </div>
     } @else if (error(); as issue) {
       <div
-        class="flex h-20 min-w-0 flex-col gap-1.5 rounded border border-error/30 bg-error/10 p-2 text-xs"
+        class="flex h-20 min-w-0 flex-col gap-1.5 rounded border border-error/30 bg-error/10 p-2 text-xs compact:h-auto compact:min-h-20"
         role="group"
         aria-label="Session error"
         data-testid="cs-callout-error"

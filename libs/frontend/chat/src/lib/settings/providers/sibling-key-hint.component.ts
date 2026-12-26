@@ -25,15 +25,13 @@ const COPY: Readonly<Record<string, SiblingKeyHintCopy>> = {
     key: 'Gemini API key',
     keyPhrase: 'A Gemini API key',
     card: `${CONNECTION_DISPLAY_NAMES['antigravity-cli']} still uses your CLI sign-in.`,
-    alert:
-      `${CONNECTION_DISPLAY_NAMES['antigravity-cli']} uses your CLI sign-in and never bills the key. To bill the key, choose ${CONNECTION_DISPLAY_NAMES['gemini-api']} for the main agent or a role.`,
+    alert: `${CONNECTION_DISPLAY_NAMES['antigravity-cli']} uses your CLI sign-in and never bills the key. To bill the key, choose ${CONNECTION_DISPLAY_NAMES['gemini-api']} for the main agent or a role.`,
   },
   'codex-api': {
     key: 'OpenAI API key',
     keyPhrase: 'An OpenAI API key',
     card: `${CONNECTION_DISPLAY_NAMES['openai-codex']} still uses your ChatGPT sign-in.`,
-    alert:
-      `${CONNECTION_DISPLAY_NAMES['openai-codex']} uses your ChatGPT sign-in and never bills the key. To bill the key, choose ${CONNECTION_DISPLAY_NAMES['codex-api']} and activate the key.`,
+    alert: `${CONNECTION_DISPLAY_NAMES['openai-codex']} uses your ChatGPT sign-in and never bills the key. To bill the key, choose ${CONNECTION_DISPLAY_NAMES['codex-api']} and activate the key.`,
   },
 };
 
@@ -72,7 +70,7 @@ const COPY: Readonly<Record<string, SiblingKeyHintCopy>> = {
               variant="link"
               size="xs"
               noPadding
-              class="pointer-events-auto relative z-20"
+              class="pointer-events-auto relative z-20 compact:!min-h-11"
               [attr.aria-label]="openAriaLabel()"
               (click)="openRequested.emit(targetId())"
               data-testid="sibling-hint-open"
@@ -105,7 +103,7 @@ const COPY: Readonly<Record<string, SiblingKeyHintCopy>> = {
               variant="link"
               size="xs"
               noPadding
-              class="pointer-events-auto relative z-20"
+              class="pointer-events-auto relative z-20 compact:!min-h-11"
               [attr.aria-label]="openAriaLabel()"
               (click)="openRequested.emit(targetId())"
               data-testid="sibling-hint-open"

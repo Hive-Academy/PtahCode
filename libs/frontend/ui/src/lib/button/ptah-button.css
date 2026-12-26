@@ -459,3 +459,31 @@
   }
 }
 
+/* Keep this query verbatim in sync with LAYOUT_BREAKPOINT_QUERIES.compact. */
+@media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
+  .btn[data-ptah-button]:not(.btn-link[data-no-padding]):is(.btn, #ptah-button) {
+    height: auto;
+    min-height: var(--ptah-touch-target);
+    min-width: var(--ptah-touch-target);
+    padding-block: var(--ptah-space-2);
+    white-space: normal;
+    text-overflow: clip;
+  }
+
+  .btn[data-ptah-button][data-density='compact']:not(.btn-link[data-no-padding]):is(.btn, #ptah-button) {
+    height: auto;
+    min-height: var(--ptah-touch-target);
+  }
+
+  .btn[data-ptah-button].btn-square:not(.btn-link[data-no-padding]):is(.btn, #ptah-button) {
+    width: var(--ptah-touch-target);
+    min-width: var(--ptah-touch-target);
+  }
+
+  .btn[data-ptah-button].btn-link[data-no-padding]:is(.btn, #ptah-button) {
+    height: auto;
+    min-height: 0;
+    padding-block: 0;
+  }
+}
+

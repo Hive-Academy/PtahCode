@@ -35,14 +35,15 @@
 | --- | --- | --- | --- | --- |
 | 1 | Audit, design specification, implementation plan (this folder) | TASK_2026_2617_3e1b | with B1 | approved by user 2026-12-25 |
 | 2 | B1 Breakpoints, layout state split, overflow guard test | TASK_2026_2619_d42a | #2025 | merged |
-| 3 | B2 Mobile shell: top app bar and navigation drawer | TASK_2026_2620_0527 | #2032 | in review |
-| 4 | B3 Sessions and workspaces in the navigation drawer | TASK_2026_2621_80a8 | - | in progress |
-| 5 | B4 Tablet and narrow window: overlay drawers, git dock as sheet | - | - | not started |
-| 6 | B5 Chat, composer, permission and question cards | - | - | implemented, coordinator verification pending |
-| 7 | B6 Canvas detail, inspector, split panes | - | - | not started |
-| 8 | B7 Tasks, Reviews, Machines on phone | - | - | not started |
-| 9 | B8 Apps, Bots, Analytics, Voice on phone | - | - | not started |
-| 10 | B9 Settings, dialogs, menus, toasts | - | - | not started |
+| 3 | B2 Mobile shell: top app bar and navigation drawer | TASK_2026_2620_0527 | #2032 | merged |
+| 4 | B3 Sessions and workspaces in the navigation drawer | TASK_2026_2621_80a8 | #2037 | merged |
+| 5 | B5 Chat, composer, permission and question cards | - | #2035 | merged |
+| 6 | Phone check of `main`, shared 44 px touch targets | TASK_2026_2627_60b3 | #2051 | in review |
+| 7 | B9 Settings, dialogs, menus, toasts | TASK_2026_2628_bcd7 | - | in progress |
+| 8 | B7 Tasks, Reviews, Machines on phone | TASK_2026_2629_3cbb | - | in progress |
+| 9 | B8 Apps, Bots, Analytics, Voice on phone | TASK_2026_2630_6544 | - | in progress |
+| 10 | B6 Canvas detail, inspector, split panes | TASK_2026_2631_5523 | - | in progress |
+| 11 | B4 Tablet and narrow window: overlay drawers, git dock as sheet | - | - | not started, after B6 |
 
 The session that changes the state of a phase updates its row in the same pull request.
 

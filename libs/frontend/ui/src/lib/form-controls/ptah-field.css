@@ -116,6 +116,15 @@
   min-height: var(--ptah-field-h-md);
 }
 
+/* Keep this query verbatim in sync with LAYOUT_BREAKPOINT_QUERIES.compact. The body reset
+   below clears the 44 px minimum of the wrapped control, so the box carries it: the two box
+   borders come on top, and the control fills the rest. */
+@media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
+  .ptah-field:is([data-size='sm'], [data-appearance='stacked']:not([data-size='lg'])) .ptah-field__box:not(:has(textarea)) {
+    min-height: calc(var(--ptah-touch-target) + 2 * var(--ptah-border-width));
+  }
+}
+
 .ptah-field__box:has(textarea) {
   align-items: stretch;
 }

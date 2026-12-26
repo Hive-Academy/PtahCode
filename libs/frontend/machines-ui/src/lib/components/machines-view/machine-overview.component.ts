@@ -142,7 +142,7 @@ export function machineRemovalMessage({
       type="button"
       ptahButton
       variant="ghost"
-      class="hidden self-start max-[767px]:inline-flex"
+       class="hidden self-start max-[767px]:inline-flex compact:!inline-flex"
       data-testid="machines-narrow-back"
       (click)="backToList.emit()"
     >

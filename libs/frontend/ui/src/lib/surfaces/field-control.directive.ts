@@ -17,6 +17,8 @@ export class PtahFieldControlDirective implements PtahFieldControlRef {
     const control = this.element.nativeElement;
     const type = control.tagName.toLowerCase();
     control.classList.add(type, `${type}-sm`, 'border-surface-border', 'text-sm');
+    // Inside ptah-field the box carries the touch target and resets this minimum.
+    if (!['checkbox', 'radio'].includes(control.getAttribute('type') ?? '')) control.classList.add('compact:min-h-11');
   }
 
   setFieldInvalid(invalid: boolean): void {

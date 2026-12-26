@@ -121,7 +121,7 @@ interface DialogCopy {
   host: { class: 'flex h-full min-h-0 flex-col' },
   template: `
     <div
-      class="flex h-8 flex-shrink-0 items-center gap-[var(--ptah-gap-controls)] border-b border-base-content/10 px-2"
+      class="flex h-8 flex-shrink-0 items-center gap-[var(--ptah-gap-controls)] border-b border-base-content/10 px-2 compact:h-auto compact:min-h-11 compact:flex-wrap compact:py-1"
     >
       <button
         #backButton

@@ -132,7 +132,7 @@ export class ReviewRunDetailComponent implements AfterViewInit, OnDestroy {
     const doc = this.element.nativeElement.ownerDocument;
     this.returnFocus = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
     // Wait for the inbox to show the detail pane before focusing its title.
-    if (doc.defaultView?.matchMedia?.('(max-width: 767.98px)').matches) {
+    if (doc.defaultView?.matchMedia?.('(max-width: 767.98px), (max-height: 499.98px) and (max-width: 1023.98px)').matches) {
       queueMicrotask(() => this.element.nativeElement.querySelector<HTMLElement>('#review-detail-title')?.focus());
     }
   }

@@ -180,6 +180,7 @@ const TOKEN_VALUES: Readonly<Record<string, string>> = {
   'control-h-sm': '2rem',
   'control-h-md': '2.5rem',
   'control-h-field': '3.25rem',
+  'touch-target': '44px',
   'card-bg': 'var(--glass-fill-tile, oklch(var(--b2)))',
   'card-border': 'oklch(var(--b3))',
   'card-radius': '0.75rem',
@@ -266,7 +267,10 @@ describe('ptah design tokens', () => {
       for (const file of files) {
         expect({
           file,
-          raw: raw.exec(readFileSync(file, 'utf8'))?.[0],
+          // var() is not valid in a media query, so its breakpoints stay raw.
+          raw: raw.exec(
+            readFileSync(file, 'utf8').replace(/@media[^{]*\{/g, '@media {'),
+          )?.[0],
         }).toEqual({ file, raw: undefined });
       }
     }
