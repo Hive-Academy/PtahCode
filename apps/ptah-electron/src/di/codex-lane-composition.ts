@@ -150,12 +150,16 @@ export function registerElectronCodexLaneFactory(
     },
   };
   const billingAuth = createElectronCodexHomeAuth(container);
-  const profilesFor = (providerId: CodexConnectionId): CodexLaneProfileResolver => ({
+  const profilesFor = (
+    providerId: CodexConnectionId,
+  ): CodexLaneProfileResolver => ({
     // The adapter passes the lane's selected physical home (`identity.normalizedHome` from `home()`),
     // so admission and usage use one home. A home that discovery did not list still resolves, and
     // the host then lists it for import (design note 2.3, Discoverability).
-    usageRefForHome: providerId === 'openai-codex'
-      ? (home) => resolveElectronCodexUsageRef(container, logger, home) : undefined,
+    usageRefForHome:
+      providerId === 'openai-codex'
+        ? (home) => resolveElectronCodexUsageRef(container, logger, home)
+        : undefined,
     resolve: async (options, variant) => {
       const selectedHome = await home();
       const cwd = canonical(options.workingDirectory);
@@ -196,17 +200,14 @@ export function registerElectronCodexLaneFactory(
     },
   });
   const binary: CodexLaneBinaryProbe = {
-    resolve: async (explicitPath) => {
+    resolve: async () => {
       const selection = await selectionSnapshot().selectForOpen();
-      const selected = selection.selected;
-      if (explicitPath && canonical(explicitPath) !== selected.path)
-        throw new Error(
-          'Codex executable does not match the selected executable',
-        );
-      return { ...selected, selection };
+      return { ...selection.selected, selection };
     },
   };
-  const runtimeFor = (providerId: CodexConnectionId): CodexLaneRuntimeProvider => ({
+  const runtimeFor = (
+    providerId: CodexConnectionId,
+  ): CodexLaneRuntimeProvider => ({
     open: async (
       profile,
       resume,
@@ -218,18 +219,29 @@ export function registerElectronCodexLaneFactory(
     ) => {
       if (profile.consumer !== 'lane' || profile.providerId !== providerId)
         throw new Error('Codex lane identity mismatch');
-      return open(profile, resume, approvals, binaryPath, selection, secrets, options);
+      return open(
+        profile,
+        resume,
+        approvals,
+        binaryPath,
+        selection,
+        secrets,
+        options,
+      );
     },
     openCatalog: async (binaryPath, selectedHome, selection) => {
       const accountHome = selectedHome ? canonical(selectedHome) : await home();
       const catalogCwd = canonical(tmpdir());
-      const current = selection ?? await selectionSnapshot().selectForOpen();
+      const current = selection ?? (await selectionSnapshot().selectForOpen());
       if (current.selected.path !== binaryPath)
-        throw new Error('Codex executable does not match the selected executable');
+        throw new Error(
+          'Codex executable does not match the selected executable',
+        );
       let disabledUserMcpServers: string[] = [];
       if (providerId === 'codex-api') {
         const discovery = await readCodexUserMcpServerNames(catalogCwd, {
-          codexHome: accountHome, includePtah: true,
+          codexHome: accountHome,
+          includePtah: true,
         });
         // The lane builder reserves ptah for its own HTTP endpoint. A catalog
         // has no such endpoint and cannot disable a user server with that name.
@@ -248,7 +260,11 @@ export function registerElectronCodexLaneFactory(
           cwd: catalogCwd,
           model: undefined,
           permissionLevel: 'ask',
-          lane: { suppressedTools: [], explicitFullAccess: false, disabledUserMcpServers },
+          lane: {
+            suppressedTools: [],
+            explicitFullAccess: false,
+            disabledUserMcpServers,
+          },
         },
         paths: paths(accountHome, catalogCwd),
       });
@@ -257,23 +273,36 @@ export function registerElectronCodexLaneFactory(
         return open(profile, undefined, decline, binaryPath, current);
       const api = await billingAuth.prepareApi(accountHome, current);
       if (!api) throw new Error('codexApiKeyUnavailable');
-      return open(Object.freeze({ ...profile, admitChatDispatch: api.admitChatDispatch }),
-        undefined, decline, binaryPath, current, undefined, { apiCredential: api.apiCredential });
+      return open(
+        Object.freeze({ ...profile, admitChatDispatch: api.admitChatDispatch }),
+        undefined,
+        decline,
+        binaryPath,
+        current,
+        undefined,
+        { apiCredential: api.apiCredential },
+      );
     },
-    probeAccount: providerId === 'codex-api' ? undefined : async (binaryPath, accountHome, selection) => {
-      const executable = (
-        selection ?? (await selectionSnapshot().selectForOpen())
-      ).selected;
-      if (executable.path !== binaryPath)
-        throw new Error(
-          'Codex executable does not match the selected executable',
-        );
-      return electronCodexAccountProbe(container, logger).probe(accountHome, {
-        refresh: true,
-        includeQuota: true,
-        executable,
-      });
-    },
+    probeAccount:
+      providerId === 'codex-api'
+        ? undefined
+        : async (binaryPath, accountHome, selection) => {
+            const executable = (
+              selection ?? (await selectionSnapshot().selectForOpen())
+            ).selected;
+            if (executable.path !== binaryPath)
+              throw new Error(
+                'Codex executable does not match the selected executable',
+              );
+            return electronCodexAccountProbe(container, logger).probe(
+              accountHome,
+              {
+                refresh: true,
+                includeQuota: true,
+                executable,
+              },
+            );
+          },
     openFallback: async (
       profile,
       resume,
@@ -334,16 +363,34 @@ export function registerElectronCodexLaneFactory(
     const { normalizedHome, providerId } = profile;
     let guardedProfile = profile;
     if (providerId === 'codex-api') {
-      await assertCodexApiExecutableSupported(openedSelection.selected, openedSelection.bundledFallback);
-      if (!options?.apiCredential || !profile.admitChatDispatch ||
-          !await billingAuth.apiCredentials.isCurrent(options.apiCredential))
+      await assertCodexApiExecutableSupported(
+        openedSelection.selected,
+        openedSelection.bundledFallback,
+      );
+      if (
+        !options?.apiCredential ||
+        !profile.admitChatDispatch ||
+        !(await billingAuth.apiCredentials.isCurrent(options.apiCredential))
+      )
         throw new Error('codexApiKeyUnavailable');
     } else {
-      const admitChatDispatch = async (accountHome: string, connection: string) =>
-        accountHome === normalizedHome && connection === providerId && billingAuth.admit(accountHome, connection);
+      const admitChatDispatch = async (
+        accountHome: string,
+        connection: string,
+      ) =>
+        accountHome === normalizedHome &&
+        connection === providerId &&
+        billingAuth.admit(accountHome, connection);
       // degradation-audit: reported - a failed admission read is a refusal, reported by the thrown fixed message.
-      if (options?.apiCredential || !await admitChatDispatch(normalizedHome, providerId).catch(() => false))
-        throw new Error('Codex lane account unavailable. Sign in to Codex with ChatGPT before starting a lane.');
+      if (
+        options?.apiCredential ||
+        !(await admitChatDispatch(normalizedHome, providerId).catch(
+          () => false,
+        ))
+      )
+        throw new Error(
+          'Codex lane account unavailable. Sign in to Codex with ChatGPT before starting a lane.',
+        );
       guardedProfile = Object.freeze({ ...profile, admitChatDispatch });
     }
     const boundSnapshot: CodexSelectionSnapshotPort = {
@@ -405,41 +452,48 @@ export function registerElectronCodexLaneFactory(
   // One preflight per host, so its WRITE_DAC cache outlives each per-spawn adapter.
   const writeDac = new CodexLaneWriteDacPreflight(logger);
   const create = (providerId: CodexConnectionId) =>
-      new CodexAppServerLaneAdapter(
-        runtimeFor(providerId),
-        profilesFor(providerId),
-        identities,
-        logger,
-        binary,
-        providerId === 'codex-api' ? undefined : {
-          check: async (selectedHome) => {
-            try {
-              const result = await electronCodexAccountProbe(
-                container,
-                logger,
-              ).probe(canonical(selectedHome ?? electronCodexAccountHome()));
-              if (result.status === 'signed-in')
-                return result.account?.type === 'chatgpt' ? 'fresh' : 'missing';
-              if (result.status === 'signed-out') return 'missing';
-              return 'unreadable';
-            } catch (error: unknown) {
-              // degradation-audit: reported - a probe that cannot run is an unknown sign-in, not a missing install.
-              logger.warn('[CodexLaneComposition] Codex account probe failed', {
-                errorClass:
-                  error instanceof Error
-                    ? error.constructor.name
-                    : typeof error,
-              });
-              return 'unreadable';
-            }
+    new CodexAppServerLaneAdapter(
+      runtimeFor(providerId),
+      profilesFor(providerId),
+      identities,
+      logger,
+      binary,
+      providerId === 'codex-api'
+        ? undefined
+        : {
+            check: async (selectedHome) => {
+              try {
+                const result = await electronCodexAccountProbe(
+                  container,
+                  logger,
+                ).probe(canonical(selectedHome ?? electronCodexAccountHome()));
+                if (result.status === 'signed-in')
+                  return result.account?.type === 'chatgpt'
+                    ? 'fresh'
+                    : 'missing';
+                if (result.status === 'signed-out') return 'missing';
+                return 'unreadable';
+              } catch (error: unknown) {
+                // degradation-audit: reported - a probe that cannot run is an unknown sign-in, not a missing install.
+                logger.warn(
+                  '[CodexLaneComposition] Codex account probe failed',
+                  {
+                    errorClass:
+                      error instanceof Error
+                        ? error.constructor.name
+                        : typeof error,
+                  },
+                );
+                return 'unreadable';
+              }
+            },
           },
-        },
-        home,
-        writers,
-        writeDac,
-        providerId,
-        providerId === 'codex-api' ? billingAuth.apiCredentials : undefined,
-      );
+      home,
+      writers,
+      writeDac,
+      providerId,
+      providerId === 'codex-api' ? billingAuth.apiCredentials : undefined,
+    );
   const factory: CodexAdapterFactory = {
     create: () => create('openai-codex'),
     createApi: () => create('codex-api'),
