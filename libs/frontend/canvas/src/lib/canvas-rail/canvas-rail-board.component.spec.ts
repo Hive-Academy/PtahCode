@@ -2519,6 +2519,8 @@ describe('CanvasRailBoardComponent rendering', () => {
         expect(pane.classList).toContain('min-h-[240px]');
         expect(pane.classList).not.toContain('min-h-[400px]');
         expect(pane.classList.contains('min-w-[360px]')).toBe(true);
+        // Compact splits drop the fixed minimum width so the pane fits a phone screen.
+        expect(pane.classList).toContain('compact:min-w-0');
         // The pane's floating controls live in the focus area; the wrapper adds no control over them.
         expect(
           pane.querySelector('ptah-canvas-focus-area [data-header-menu]'),

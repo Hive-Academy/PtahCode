@@ -126,11 +126,11 @@ function applyEdits(
 
 /**
  * Files that can start programs: Git settings and hooks, editor tasks, agent
- * hooks, MCP servers and shell start files. Windows also accepts a short name such as `GIT~1`, and
- * a trailing dot, space or stream.
+ * hooks, MCP servers, npm settings and shell start files. Windows also accepts
+ * a short name such as `GIT~1`, and a trailing dot, space or stream.
  */
 const RUNS_CODE =
-  /(?:^|[\\/])(?:\.(?:git|gitmodules|husky|vscode|vs|idea|fleet|zed|claude|cursor|codex|gemini|opencode|agents|copilot|grok|kimi|kiro|windsurf|devcontainer|mcp\.json|devcontainer\.json|envrc|bashrc|bash_(?:profile|login|logout|aliases)|profile|zshrc|zshenv|zprofile|zlogin|zlogout)|opencode\.jsonc?|mcp-installed\.json|[^\\/]*~\d[^\\/]*|[^\\/]*\.code-workspace)[ .]*(?::[^\\/]*)?(?=[\\/]|$)/i;
+  /(?:^|[\\/])(?:\.(?:git|gitmodules|gitattributes|githooks|npmrc|husky|vscode|vs|idea|fleet|zed|claude|claude\.json|pi|antigravity|cursor|codex|gemini|opencode|agents|copilot|grok|kimi|kiro|windsurf|devcontainer|mcp\.json|devcontainer\.json|envrc|bashrc|bash_(?:profile|login|logout|aliases)|profile|zshrc|zshenv|zprofile|zlogin|zlogout)|opencode\.jsonc?|mcp-installed\.json|[^\\/]*~\d[^\\/]*|[^\\/]*\.code-workspace)[ .]*(?::[^\\/]*)?(?=[\\/]|$)/i;
 
 function runsCode(root: string, path: string): boolean {
   // macOS ignores some characters and treats look-alike letters as equal.
@@ -142,7 +142,7 @@ function runsCode(root: string, path: string): boolean {
 
 /** The workspace itself can be opened inside a protected folder. */
 const INSIDE_PROTECTED =
-  /[\\/]\.(?:(?:git|husky|vscode|idea)(?:[\\/]|$)|(?:claude|cursor|codex|gemini|opencode|devcontainer)$)/i;
+  /[\\/]\.(?:(?:git|githooks|husky|vscode|idea)(?:[\\/]|$)|(?:claude|pi|antigravity|cursor|codex|gemini|opencode|devcontainer)$)/i;
 
 /**
  * Git accepts a folder with any name that holds a `HEAD` file, and that folder

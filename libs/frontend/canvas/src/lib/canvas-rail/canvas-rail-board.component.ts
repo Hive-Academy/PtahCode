@@ -376,6 +376,7 @@ interface RailCloseRequest {
                     data-testid="canvas-tile"
                     [animate.enter]="splitDisplayed() ? 'rail-pane-enter' : ''"
                     [class.min-w-[360px]]="splitDisplayed()"
+                    [class.compact:min-w-0]="splitDisplayed()"
                     [class.min-h-0]="!splitDisplayed() || !splitStacked()"
                     [class.min-h-[240px]]="splitDisplayed() && splitStacked()"
                     [class.overflow-hidden]="orchestratorLane"

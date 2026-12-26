@@ -1186,6 +1186,24 @@ describe('ChatCarryOverService', () => {
       expectAbsent(h, result, SENTINEL);
     });
 
+    it('a second old chat in the same tab gets IN_FLIGHT until the first ends', async () => {
+      const read = deferred<CarryOverTranscript>();
+      const h = makeHarness({
+        execution: codexExecution(),
+        read: () => read.promise,
+      });
+      const first = h.service.carryOver(carryParams());
+      await expect(
+        h.service.carryOver({
+          ...carryParams(),
+          sessionId: '2f6e5b20-8c73-4e77-9ca0-4f5bae3d9c32' as SessionId,
+        }),
+      ).resolves.toMatchObject({ success: false, reason: 'IN_FLIGHT' });
+      read.resolve(transcript());
+      await expect(first).resolves.toMatchObject({ success: true });
+      expect(h.startSession).toHaveBeenCalledTimes(1);
+    });
+
     it('a concurrent second call gets IN_FLIGHT and one start (AC 5.4)', async () => {
       const read = deferred<CarryOverTranscript>();
       const h = makeHarness({
