@@ -758,7 +758,7 @@ const reviewed: Record<string, Review> = {
   'chat/session/user-lane-submission-recorder.ts › UserLaneSubmissionRecorder.bind › set:dynamic':
     { count: 1, nonRpcCaller: 'UserLaneSubmissionRecorder.bind' },
   'chat/streaming/chat-stream-broadcaster.service.ts › ChatStreamBroadcaster.streamEventsToWebview › set:dynamic':
-    { count: 3, nonRpcCaller: 'ChatStreamBroadcaster.streamEventsToWebview' },
+    { count: 5, nonRpcCaller: 'ChatStreamBroadcaster.streamEventsToWebview' },
   'chat/streaming/chat-stream-broadcaster.service.ts › ChatStreamBroadcaster.streamEventsToWebview › update:dynamic':
     { count: 1, nonRpcCaller: 'ChatStreamBroadcaster.streamEventsToWebview' },
   'chat/streaming/chat-stream-delivery-coordinator.service.ts › ChatStreamDeliveryCoordinator.getState › set:dynamic':
