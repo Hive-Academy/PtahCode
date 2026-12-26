@@ -1386,11 +1386,28 @@ describe('SessionStatsRepository', () => {
       expect(aggregateSql).toContain('FROM session_usage_turns');
       const plan = store.raw
         .prepare(`EXPLAIN QUERY PLAN ${aggregateSql}`)
-        .all(JSON.stringify(overrides), '/work/a', 0, 86_400_000);
+        .all(
+          JSON.stringify(overrides),
+          '/work/a',
+          0,
+          86_400_000,
+          '/work/a',
+          0,
+          86_400_000,
+          '[]',
+        );
+      // Workspace-scoped indexed CTE: uses existing v16 workspace + session indexes instead of scanning all workspaces.
       expect(
         plan.some((row) =>
           String(row['detail']).includes(
-            'USING INDEX idx_session_usage_turns_time',
+            'USING INDEX idx_session_usage_workspace_time',
+          ),
+        ),
+      ).toBe(true);
+      expect(
+        plan.some((row) =>
+          /USING (?:COVERING )?INDEX idx_sessions_ledger_workspace_key/.test(
+            String(row['detail']),
           ),
         ),
       ).toBe(true);
@@ -3590,7 +3607,7 @@ describe('repository worktree totals', () => {
     }
   });
 
-  it('throws between the count and the rows statements when the signal aborts', async () => {
+  it('throws between slices when the signal aborts', async () => {
     const store = openTestStore();
     try {
       const repository = new SessionStatsRepository(store);
@@ -3599,14 +3616,14 @@ describe('repository worktree totals', () => {
       const db = await store.ready();
       const prepare = db.prepare.bind(db);
       jest.spyOn(db, 'prepare').mockImplementation((sql: string) => {
-        if (sql.includes('COUNT(DISTINCT')) controller.abort();
+        if (sql.includes('GROUP BY pathKey')) controller.abort();
         return prepare(sql);
       });
       await expect(
         repository.getRepositoryWorktreeTotals(
           'repo-a',
           0,
-          WINDOW,
+          WINDOW * 5,
           [],
           controller.signal,
         ),

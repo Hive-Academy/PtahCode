@@ -29,6 +29,7 @@ import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
 import { InFlightCoalescer } from './in-flight-coalescer';
 
 const METHOD = 'analytics:spendSummary';
+const DAY_MS = 86_400_000;
 
 /**
  * Abort budget for one summary; the scan is bounded, the RPC must be too.
@@ -46,8 +47,15 @@ export class AnalyticsRpcHandlers {
     METHOD,
   ] as const satisfies readonly RpcMethodName[];
 
-  /** One scan per (range, workspace) at a time; no caching after settle. */
-  private readonly inFlight = new InFlightCoalescer<UsageSummary>();
+  /**
+   * One scan per `(range, workspace, utcDay)` at a time across the full
+   * request budget; unchanged-ledger caching lives in `UsageAnalyticsService`.
+   */
+  private readonly inFlight = new InFlightCoalescer<UsageSummary>(
+    USAGE_SUMMARY_BUDGET_MS,
+  );
+  /** Validated summary object references already parsed by `UsageSummarySchema`. */
+  private readonly validatedSummaries = new WeakSet<UsageSummary>();
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -92,9 +100,10 @@ export class AnalyticsRpcHandlers {
       );
     }
 
-    const key = JSON.stringify([request.range, workspace]);
-    // A caller that joins gets the time window of the first caller. The join
-    // window is 5 s, so the windows differ only at a UTC day boundary.
+    const utcDay = Math.floor(Date.now() / DAY_MS);
+    const key = JSON.stringify([request.range, workspace, utcDay]);
+    // Keying by UTC day lets callers share one in-flight scan across its full
+    // budget without ever joining across a UTC day boundary.
     return this.inFlight.run(key, () => this.runSummary(request, workspace));
   }
 
@@ -111,7 +120,19 @@ export class AnalyticsRpcHandlers {
         workspace,
         budget.signal,
       );
-      return UsageSummarySchema.parse(summary);
+      if (
+        typeof summary === 'object' &&
+        summary !== null &&
+        this.validatedSummaries.has(summary)
+      ) {
+        return summary;
+      }
+      const parsed = UsageSummarySchema.parse(summary);
+      if (typeof summary === 'object' && summary !== null) {
+        this.validatedSummaries.add(summary);
+      }
+      this.validatedSummaries.add(parsed);
+      return parsed;
     } catch (error: unknown) {
       if (error instanceof RpcUserError) throw error;
       const errorObj =
