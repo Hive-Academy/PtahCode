@@ -39,9 +39,12 @@ import {
  * theme is set BEFORE the git panel first opens.
  */
 
+// Resolved from this file, not from the working directory: CI runs Playwright
+// from the repository root, so `process.cwd()` no longer points at the E2E app.
+// specs/git -> specs -> src -> ptah-electron-e2e -> apps -> repository root.
 const OUT = path.resolve(
-  process.cwd(),
-  '../../.ptah/specs/TASK_2026_576_e16a/screenshots/cutover',
+  __dirname,
+  '../../../../../.ptah/specs/TASK_2026_576_e16a/screenshots/cutover',
 );
 const LONG_PATH =
   'packages/very-long-directory-name/another-extremely-long-segment/components/an-incredibly-long-component-filename-that-overflows.component.ts';
