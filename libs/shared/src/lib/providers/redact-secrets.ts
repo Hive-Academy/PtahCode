@@ -67,9 +67,10 @@ const KEY_PATTERN = `(?<![A-Za-z0-9])(?:${WIDE_NAMES})${KEY_END}`;
  * The space between `=` or `:` and the value. It may cross a line break
  * (`password:\n  hunter2`), but not when the next line is another credential
  * assignment: for `secretKey=\npassword = x`, taking `password` as the value
- * would leave `x` in the text. The rules that use it have no `i` flag.
+ * would leave `x` in the text. That name may have a prefix, such as `config.`
+ * or `/app/`. The rules that use this gap have no `i` flag.
  */
-const VALUE_GAP = `(?:[^\\S\\r\\n]*|\\s*(?!["']?[A-Za-z0-9_-]{0,64}${WIDE_KEY}["']?\\s*[:=]))`;
+const VALUE_GAP = `(?:[^\\S\\r\\n]*|\\s*(?![^\\s=]{0,64}${WIDE_KEY}["']?\\s*[:=]))`;
 
 /** A quoted value through its closing quote; the two branches are disjoint. */
 const QUOTED_VALUE = `(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`;

@@ -302,6 +302,11 @@ describe('redactSecrets', () => {
     'SECRET_KEY=\nGITHUB_TOKEN=SENTINEL',
     '"secretKey":\n"password": "SENTINEL"',
     'accessKey=\n\npassphrase=\napiKey=SENTINEL',
+    'secretKey=\nconfig.password = SENTINEL',
+    'secretKey=\nspring.datasource.password = SENTINEL',
+    'token:\n  "db.password": "SENTINEL"',
+    'secretKey=\n/app/prod/password = SENTINEL',
+    'secretKey=\n$env:DB_PASSWORD = SENTINEL',
   ])('redacts the assignment after an empty one: %j', (input) => {
     expect(redactSecrets(input)).not.toContain('SENTINEL');
   });
@@ -319,6 +324,8 @@ describe('redactSecrets', () => {
     redactSecrets('secretKey=\n'.repeat(20_000));
     redactSecrets(`password=${'\n'.repeat(50_000)}`);
     redactSecrets(`password=\n${'a_'.repeat(50_000)}`);
+    redactSecrets(`password=\n${'a.'.repeat(50_000)}`);
+    redactSecrets('password=\na.token.'.repeat(10_000));
     expect(Date.now() - start).toBeLessThan(2000);
   });
 });
