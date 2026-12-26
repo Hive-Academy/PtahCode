@@ -3065,6 +3065,22 @@ describe('Antigravity chat background state, timers and transport death (B4b)', 
     });
     await quiet();
 
+    // The usage of the step arrives while the tool is open.
+    await h.agent.sessionUpdate(SESSION_ID, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'sh-2',
+      kind: 'execute',
+      title: 'npm run lint',
+      rawInput: { command: 'npm run lint' },
+    });
+    await usage(80);
+    await h.agent.sessionUpdate(SESSION_ID, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'sh-2',
+      status: 'completed',
+    });
+    await quiet();
+
     releasePrompt();
     await expect(prompt).resolves.toBe(0);
     h.abort.abort();

@@ -46,7 +46,7 @@
 | An unknown `/word` is ordinary text, so it is sent after the pending instructions. Native commands are still refused in that case | Review of PR 2, M4 |
 | FOLLOW-UP, not in PR 2: a model or effort change that is made just before an Antigravity slash command is not applied to that command | Review of PR 2, M2. Not a regression |
 | FOLLOW-UP, not in PR 2: a command file that is saved again after the menu was read is refused when the user pastes the command, until the menu opens again | Review of PR 2, M3. Rare, and the refusal is safe |
-| B4b: the stream ownership check of the broadcaster and the race with the process exit apply to Antigravity only | Without this limit, another provider that fails before its generating state is published stays in the working state (test in chat-stream-broadcaster.service.spec.ts) |
+| B4b: the stream ownership check of the broadcaster applies to Antigravity only | Without this limit, another provider that fails before its generating state is published stays in the working state (test in chat-stream-broadcaster.service.spec.ts) |
 | B4b: a tool start opens the reply again. "Working in background" shows only if a model step ends while a tool still runs | agy reports the usage of a step before the tools of that step (antigravity-p3-ptah-mcp-tool-use.ndjson). Without this rule each normal command had the label |
 | B4b: the 30-second notice needs earlier output in the turn, and it stops when the last tool closes | Review of PR 3, S1: the notice appeared while the agent worked normally |
 | B4b: no separate race with the process exit | Review of PR 3, S2: the race could discard a reply that waited in the pipe. The transport already closes the connection after the exit, and the turn then fails |
