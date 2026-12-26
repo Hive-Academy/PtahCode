@@ -42,3 +42,9 @@ The review approved the pull request. None of these points blocks the release.
 4. `acp-provider-session-runtime.ts:351-353`: the `catch` drops the read error without a log entry.
 5. `contained-command-templates.ts:183-186`: the ledgers for each session are never removed.
 6. `chat-input.component.ts:742,795`: the `typeof` guards exist only for test mocks.
+
+## Follow-up from the independent review of the #2052 merge (cd0b79a66b)
+
+The review approved the merge. This point is low and does not block the release.
+
+- `chat-stream-broadcaster.service.ts:712-718` and `828-842`: a detached loop with the tab ID as key can still end when the new chat registers under the same key. The old session then gets no `chat:sessionEnded`, and its turn-state record stays.
