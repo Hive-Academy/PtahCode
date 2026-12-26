@@ -113,7 +113,11 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     private readonly ports: ProviderSessionChatAdapterDependencies,
     turnState: Pick<
       SessionTurnStateRegistry,
-      'markGenerating' | 'settleTurn' | 'recordFailure' | 'forceIdle'
+      | 'markGenerating'
+      | 'updateGeneratingActivity'
+      | 'settleTurn'
+      | 'recordFailure'
+      | 'forceIdle'
     >,
     private readonly sessionIdResolvedRegistry?: Pick<
       SessionIdResolvedCallbackRegistry,

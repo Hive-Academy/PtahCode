@@ -48,6 +48,7 @@ export type {
   ProviderApprovalDecision,
   ProviderApprovalRequest,
   ProviderApprovalSink,
+  ProviderBackgroundTask,
   ProviderPlanEntry,
   ProviderReplayAttachment,
   ProviderSessionError,

@@ -46,3 +46,4 @@
 | An unknown `/word` is ordinary text, so it is sent after the pending instructions. Native commands are still refused in that case | Review of PR 2, M4 |
 | FOLLOW-UP, not in PR 2: a model or effort change that is made just before an Antigravity slash command is not applied to that command | Review of PR 2, M2. Not a regression |
 | FOLLOW-UP, not in PR 2: a command file that is saved again after the menu was read is refused when the user pastes the command, until the menu opens again | Review of PR 2, M3. Rare, and the refusal is safe |
+| B4b: the stream ownership check of the broadcaster and the race with the process exit apply to Antigravity only | Without this limit, another provider that fails before its generating state is published stays in the working state (test in chat-stream-broadcaster.service.spec.ts) |

@@ -2,7 +2,9 @@ import { TestBed } from '@angular/core/testing';
 import type { MessageTokenUsage } from '@ptah-extension/shared';
 import { TurnActivityPanelComponent } from '../components/molecules/turn/turn-activity-panel.component';
 import {
+  formatTurnStallNotice,
   summarizeTurnMetrics,
+  turnElapsedLabel,
   type TurnContext,
   type TurnMessageMetrics,
 } from './turn-facts.utils';
@@ -105,5 +107,46 @@ describe('turn activity token row', () => {
     expect(
       tokenRows(render([metric('known', { input: 2, output: 3 })])),
     ).toEqual([{ label: 'Tokens', value: '2 in · 3 out' }]);
+  });
+});
+
+describe('turnElapsedLabel primaryStartTs and stall notice formatting (B4b-2)', () => {
+  it('prefers primaryStartTs over segment startTs and supports Working in background', () => {
+    const ctx: TurnContext = {
+      turnId: 'turn-1',
+      startTs: 5_000,
+      assistantIds: ['a1'],
+      index: 0,
+      count: 1,
+      isFirstAssistant: true,
+      isLastAssistant: true,
+      hasActivity: false,
+      messages: [metric('a1')],
+      settledEndTs: null,
+    };
+
+    expect(
+      turnElapsedLabel(ctx, true, 15_000, {
+        verb: 'Working',
+        primaryStartTs: 1_000,
+      }),
+    ).toEqual({ text: 'Working · 14s', live: true });
+
+    expect(
+      turnElapsedLabel(ctx, true, 15_000, {
+        verb: 'Working in background',
+        primaryStartTs: 1_000,
+      }),
+    ).toEqual({ text: 'Working in background · 14s', live: true });
+  });
+
+  it('formats exact advisory stall notices without contractions', () => {
+    expect(formatTurnStallNotice(null)).toEqual([]);
+    expect(
+      formatTurnStallNotice({ reason: 'reply-unsettled', silentMs: 30_000 }),
+    ).toEqual(['Waiting for turn to finish · click Stop to end']);
+    expect(
+      formatTurnStallNotice({ reason: 'inactive', silentMs: 900_000 }),
+    ).toEqual(['No updates for 15m · click Stop to end']);
   });
 });

@@ -23,7 +23,10 @@ import type { AcpSpawnOptions } from '../acp-process-transport';
 import { createAcpProviderSessionRuntime } from '../acp-provider-session-runtime';
 import { createAcpSession, type AcpSession } from '../acp-session-runtime';
 import { buildAcpSpawnEnv } from '../acp-spawn-env';
-import type { AcpRequestFailure, AcpSessionOptions } from '../acp-vendor-profile';
+import type {
+  AcpRequestFailure,
+  AcpSessionOptions,
+} from '../acp-vendor-profile';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 import {
   ANTIGRAVITY_ACP_PTAH_MCP_NAME,
@@ -42,15 +45,22 @@ const CANCEL = readAcpFixture('antigravity-p3-cancel-then-continue.ndjson');
 const COLD_START = readAcpFixture('antigravity-p4-cold-start-auth.ndjson');
 
 const base: AcpSessionOptions = { workingDirectory: '/w', mcp: [] };
-const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+const settle = (): Promise<void> =>
+  new Promise((resolve) => setImmediate(resolve));
 
 function withPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
   const real = process.platform;
-  Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  Object.defineProperty(process, 'platform', {
+    value: platform,
+    configurable: true,
+  });
   try {
     return run();
   } finally {
-    Object.defineProperty(process, 'platform', { value: real, configurable: true });
+    Object.defineProperty(process, 'platform', {
+      value: real,
+      configurable: true,
+    });
   }
 }
 
@@ -62,12 +72,9 @@ describe('antigravityAcpProfile — spawn', () => {
       '--add-dir',
       '/w',
     ]);
-    expect(antigravityAcpProfile.buildSpawn({ ...base, permission: 'yolo' }).args).toEqual([
-      'acp',
-      '--dangerously-skip-permissions',
-      '--add-dir',
-      '/w',
-    ]);
+    expect(
+      antigravityAcpProfile.buildSpawn({ ...base, permission: 'yolo' }).args,
+    ).toEqual(['acp', '--dangerously-skip-permissions', '--add-dir', '/w']);
   });
 
   it('keeps approvals on when auto-approve is off or a narrower mode is set', () => {
@@ -76,17 +83,29 @@ describe('antigravityAcpProfile — spawn', () => {
       { ...base, permission: 'plan' as const },
       { ...base, permission: 'auto-edit' as const },
     ]) {
-      expect(antigravityAcpProfile.buildSpawn(options).args).toEqual(['acp', '--add-dir', '/w']);
+      expect(antigravityAcpProfile.buildSpawn(options).args).toEqual([
+        'acp',
+        '--add-dir',
+        '/w',
+      ]);
     }
   });
 
   it('adds the working directory to the workspace (round 4)', () => {
     const dir = 'C:\\work space\\repo';
     expect(
-      antigravityAcpProfile.buildSpawn({ ...base, workingDirectory: dir, autoApprove: false }).args,
+      antigravityAcpProfile.buildSpawn({
+        ...base,
+        workingDirectory: dir,
+        autoApprove: false,
+      }).args,
     ).toEqual(['acp', '--add-dir', dir]);
     expect(
-      antigravityAcpProfile.buildSpawn({ ...base, workingDirectory: '', autoApprove: false }).args,
+      antigravityAcpProfile.buildSpawn({
+        ...base,
+        workingDirectory: '',
+        autoApprove: false,
+      }).args,
     ).toEqual(['acp']);
   });
 
@@ -103,7 +122,9 @@ describe('antigravityAcpProfile — spawn', () => {
   ] as const)(
     'skips permissions for permission %s, autoApprove %s: %s (S1)',
     (permission, autoApprove, expected) => {
-      expect(antigravitySkipsPermissions({ permission, autoApprove })).toBe(expected);
+      expect(antigravitySkipsPermissions({ permission, autoApprove })).toBe(
+        expected,
+      );
     },
   );
 
@@ -111,10 +132,18 @@ describe('antigravityAcpProfile — spawn', () => {
     'never skips permissions for a chat (permission %s): the chat asks its sink',
     (permission) => {
       expect(
-        antigravitySkipsPermissions({ permission, autoApprove: true, consumer: 'chat' }),
+        antigravitySkipsPermissions({
+          permission,
+          autoApprove: true,
+          consumer: 'chat',
+        }),
       ).toBe(false);
       expect(
-        antigravityAcpProfile.buildSpawn({ ...base, permission, consumer: 'chat' }).args,
+        antigravityAcpProfile.buildSpawn({
+          ...base,
+          permission,
+          consumer: 'chat',
+        }).args,
       ).not.toContain('--dangerously-skip-permissions');
     },
   );
@@ -125,13 +154,25 @@ describe('antigravityAcpProfile — spawn', () => {
   });
 
   it('gives the agent a console and NODE_PTY_USE_CONPTY=0 on Windows only', () => {
-    expect(withPlatform('win32', () => antigravityAcpProfile.buildSpawn(base))).toEqual({
+    expect(
+      withPlatform('win32', () => antigravityAcpProfile.buildSpawn(base)),
+    ).toEqual({
       args: ['acp', '--dangerously-skip-permissions', '--add-dir', '/w'],
-      env: { mode: 'merge', set: { NODE_PTY_USE_CONPTY: '0' }, remove: ['GEMINI_API_KEY'] },
+      env: {
+        mode: 'merge',
+        set: { NODE_PTY_USE_CONPTY: '0' },
+        remove: ['GEMINI_API_KEY'],
+      },
       needsConsole: true,
     });
-    const posix = withPlatform('linux', () => antigravityAcpProfile.buildSpawn(base));
-    expect(posix.env).toEqual({ mode: 'merge', set: {}, remove: ['GEMINI_API_KEY'] });
+    const posix = withPlatform('linux', () =>
+      antigravityAcpProfile.buildSpawn(base),
+    );
+    expect(posix.env).toEqual({
+      mode: 'merge',
+      set: {},
+      remove: ['GEMINI_API_KEY'],
+    });
     expect(posix.needsConsole).toBeUndefined();
   });
 
@@ -140,59 +181,90 @@ describe('antigravityAcpProfile — spawn', () => {
 
   function authMethod(options: AcpSessionOptions): string | undefined {
     const method = antigravityAcpProfile.authMethod;
-    if (typeof method !== 'function') throw new Error('Expected per-session auth');
+    if (typeof method !== 'function')
+      throw new Error('Expected per-session auth');
     return method(options);
   }
 
-  describe.each(['linux', 'win32'] as const)('%s child environment', (platform) => {
-    const inherited = {
-      PATH: '/bin',
-      GEMINI_API_KEY: 'inherited-sentinel',
-      ...(platform === 'win32' ? { Gemini_Api_Key: 'mixed-case-sentinel' } : {}),
-    };
-    const clean = { PATH: '/bin', ...(platform === 'win32' ? { NODE_PTY_USE_CONPTY: '0' } : {}) };
+  describe.each(['linux', 'win32'] as const)(
+    '%s child environment',
+    (platform) => {
+      const inherited = {
+        PATH: '/bin',
+        GEMINI_API_KEY: 'inherited-sentinel',
+        ...(platform === 'win32'
+          ? { Gemini_Api_Key: 'mixed-case-sentinel' }
+          : {}),
+      };
+      const clean = {
+        PATH: '/bin',
+        ...(platform === 'win32' ? { NODE_PTY_USE_CONPTY: '0' } : {}),
+      };
 
-    function childEnv(options: AcpSessionOptions) {
-      return withPlatform(platform, () =>
-        buildAcpSpawnEnv(inherited, antigravityAcpProfile.buildSpawn(options).env),
-      );
-    }
-
-    it('keeps antigravity-cli on oauth-personal despite stored and inherited keys', () => {
-      for (const options of [
-        base,
-        { ...base, apiKeyEnv: {} },
-        { ...base, apiKeyEnv },
-        { ...base, credentialKind: 'cli-sign-in' as const, apiKeyEnv },
-      ]) {
-        expect(childEnv(options)).toEqual(clean);
-        expect(authMethod(options)).toBe('oauth-personal');
+      function childEnv(options: AcpSessionOptions) {
+        return withPlatform(platform, () =>
+          buildAcpSpawnEnv(
+            inherited,
+            antigravityAcpProfile.buildSpawn(options).env,
+          ),
+        );
       }
-    });
 
-    it('uses only the stored GEMINI_API_KEY and gemini-api-key for gemini-api', () => {
-      const options: AcpSessionOptions = { ...base, credentialKind: 'api-key', apiKeyEnv };
-      expect(childEnv(options)).toEqual({ ...clean, GEMINI_API_KEY: sentinel });
-      expect(authMethod(options)).toBe('gemini-api-key');
-    });
+      it('keeps antigravity-cli on oauth-personal despite stored and inherited keys', () => {
+        for (const options of [
+          base,
+          { ...base, apiKeyEnv: {} },
+          { ...base, apiKeyEnv },
+          { ...base, credentialKind: 'cli-sign-in' as const, apiKeyEnv },
+        ]) {
+          expect(childEnv(options)).toEqual(clean);
+          expect(authMethod(options)).toBe('oauth-personal');
+        }
+      });
 
-    it('leaves gemini-api without a method or inherited key if the stored key is missing', () => {
-      const missing: AcpSessionOptions['apiKeyEnv'][] = [undefined, {}, { GEMINI_API_KEY: '   ' }];
-      for (const env of missing) {
-        const options: AcpSessionOptions = { ...base, credentialKind: 'api-key', apiKeyEnv: env };
-        expect(childEnv(options)).toEqual(clean);
-        expect(authMethod(options)).toBeUndefined();
-      }
-    });
-  });
+      it('uses only the stored GEMINI_API_KEY and gemini-api-key for gemini-api', () => {
+        const options: AcpSessionOptions = {
+          ...base,
+          credentialKind: 'api-key',
+          apiKeyEnv,
+        };
+        expect(childEnv(options)).toEqual({
+          ...clean,
+          GEMINI_API_KEY: sentinel,
+        });
+        expect(authMethod(options)).toBe('gemini-api-key');
+      });
+
+      it('leaves gemini-api without a method or inherited key if the stored key is missing', () => {
+        const missing: AcpSessionOptions['apiKeyEnv'][] = [
+          undefined,
+          {},
+          { GEMINI_API_KEY: '   ' },
+        ];
+        for (const env of missing) {
+          const options: AcpSessionOptions = {
+            ...base,
+            credentialKind: 'api-key',
+            apiKeyEnv: env,
+          };
+          expect(childEnv(options)).toEqual(clean);
+          expect(authMethod(options)).toBeUndefined();
+        }
+      });
+    },
+  );
 
   it.each(['cli-sign-in', 'api-key'] as const)(
     'keeps credentials out of %s open errors, logs, argv and ACP requests',
     async (credentialKind) => {
       const agent = createFakeAcpAgent();
-      agent.handle('initialize', () => ({ error: { code: -32603, message: 'Init failed' } }));
+      agent.handle('initialize', () => ({
+        error: { code: -32603, message: 'Init failed' },
+      }));
       const logger = createMockLogger();
-      const transportFactory = jest.fn((_options: AcpSpawnOptions) => createFakeAcpTransport(agent));
+      const transportFactory = jest.fn((_options: AcpSpawnOptions) =>
+        createFakeAcpTransport(agent),
+      );
       const runtime = createAcpProviderSessionRuntime({
         profiles: [antigravityAcpProfile],
         spawner: {} as IProcessSpawner,
@@ -214,12 +286,18 @@ describe('antigravityAcpProfile — spawn', () => {
         });
         await expect(opening).rejects.toThrow();
         await expect(opening).rejects.not.toThrow(/sentinel/);
-        expect(agent.received.map((message) => message.method)).toContain('initialize');
+        expect(agent.received.map((message) => message.method)).toContain(
+          'initialize',
+        );
         const [spawn] = transportFactory.mock.calls[0];
-        expect(spawn.env['GEMINI_API_KEY']).toBe(credentialKind === 'api-key' ? sentinel : undefined);
+        expect(spawn.env['GEMINI_API_KEY']).toBe(
+          credentialKind === 'api-key' ? sentinel : undefined,
+        );
         expect(spawn.env).not.toHaveProperty('UNRELATED');
         const logs = Object.values(logger).flatMap((level) => level.mock.calls);
-        expect(JSON.stringify([spawn.args, agent.received, logs])).not.toContain('sentinel');
+        expect(
+          JSON.stringify([spawn.args, agent.received, logs]),
+        ).not.toContain('sentinel');
       } finally {
         await agent.close();
       }
@@ -227,7 +305,9 @@ describe('antigravityAcpProfile — spawn', () => {
   );
 
   it('builds the key env from a stored key, trimmed, and none from a blank one', () => {
-    expect(antigravityApiKeyEnv(` ${sentinel} `)).toEqual({ GEMINI_API_KEY: sentinel });
+    expect(antigravityApiKeyEnv(` ${sentinel} `)).toEqual({
+      GEMINI_API_KEY: sentinel,
+    });
     expect(antigravityApiKeyEnv('   ')).toBeUndefined();
     expect(antigravityApiKeyEnv(null)).toBeUndefined();
     expect(antigravityApiKeyEnv(undefined)).toBeUndefined();
@@ -235,7 +315,9 @@ describe('antigravityAcpProfile — spawn', () => {
 });
 
 describe('antigravityAcpProfile — headless grants in narrower modes (live F1)', () => {
-  const request = (toolCall: Record<string, unknown>): RequestPermissionRequest =>
+  const request = (
+    toolCall: Record<string, unknown>,
+  ): RequestPermissionRequest =>
     ({
       sessionId: 's',
       toolCall: { toolCallId: 'c', ...toolCall },
@@ -257,14 +339,25 @@ describe('antigravityAcpProfile — headless grants in narrower modes (live F1)'
       Arguments: { pattern: 'CLAUDE.md' },
     },
   };
-  const CASES: ReadonlyArray<[string, RequestPermissionRequest, boolean, boolean]> = [
+  const CASES: ReadonlyArray<
+    [string, RequestPermissionRequest, boolean, boolean]
+  > = [
     // label, request, plan grants, auto-edit grants
     ['MCP Tool on the lane', request(search), true, true],
     // defensive shape; not observed live
-    ['MCP Tool read on the lane', request({ ...search, kind: 'read' }), true, true],
+    [
+      'MCP Tool read on the lane',
+      request({ ...search, kind: 'read' }),
+      true,
+      true,
+    ],
     [
       'MCP Tool read on github',
-      request({ ...search, kind: 'read', rawInput: { ...search.rawInput, ServerName: 'github' } }),
+      request({
+        ...search,
+        kind: 'read',
+        rawInput: { ...search.rawInput, ServerName: 'github' },
+      }),
       false,
       false,
     ],
@@ -292,17 +385,29 @@ describe('antigravityAcpProfile — headless grants in narrower modes (live F1)'
     ],
     [
       'MCP Tool on github',
-      request({ ...search, rawInput: { ...search.rawInput, ServerName: 'github' } }),
+      request({
+        ...search,
+        rawInput: { ...search.rawInput, ServerName: 'github' },
+      }),
       false,
       false,
     ],
-    ['MCP Tool without server', request({ title: search.title, kind: 'other' }), false, false],
+    [
+      'MCP Tool without server',
+      request({ title: search.title, kind: 'other' }),
+      false,
+      false,
+    ],
     ['MCP Tool execute', request({ ...search, kind: 'execute' }), false, false],
     ['MCP Tool edit', request({ ...search, kind: 'edit' }), false, false],
     // defensive shape; not observed live
     [
       'generic MCP wrapper with quoted lane server',
-      request({ kind: 'other', name: 'call_mcp_tool', input: { ServerName: '"ptah_lane"' } }),
+      request({
+        kind: 'other',
+        name: 'call_mcp_tool',
+        input: { ServerName: '"ptah_lane"' },
+      }),
       true,
       true,
     ],
@@ -319,7 +424,10 @@ describe('antigravityAcpProfile — headless grants in narrower modes (live F1)'
     ],
     [
       'gateway tool with an underscore tool part (title only)',
-      request({ kind: 'other', title: 'Run mcp_ptah_lane_context7__query_docs' }),
+      request({
+        kind: 'other',
+        title: 'Run mcp_ptah_lane_context7__query_docs',
+      }),
       true,
       true,
     ],
@@ -331,13 +439,21 @@ describe('antigravityAcpProfile — headless grants in narrower modes (live F1)'
     ],
     [
       'the persistent `ptah` entry (no lane bearer)',
-      request({ kind: 'other', name: 'mcp_ptah_ptah_search_files', title: 'Run mcp_ptah_ptah_search_files' }),
+      request({
+        kind: 'other',
+        name: 'mcp_ptah_ptah_search_files',
+        title: 'Run mcp_ptah_ptah_search_files',
+      }),
       false,
       false,
     ],
     [
       'another MCP server',
-      request({ kind: 'other', name: 'mcp_github_create_issue', title: 'Run mcp_github_create_issue' }),
+      request({
+        kind: 'other',
+        name: 'mcp_github_create_issue',
+        title: 'Run mcp_github_create_issue',
+      }),
       false,
       false,
     ],
@@ -353,26 +469,52 @@ describe('antigravityAcpProfile — headless grants in narrower modes (live F1)'
     ],
     [
       'hyphenated server that resembles ptah_lane',
-      request({ kind: 'other', name: 'mcp_ptah_lane-x__tool', title: 'Run mcp_ptah_lane-x__tool' }),
+      request({
+        kind: 'other',
+        name: 'mcp_ptah_lane-x__tool',
+        title: 'Run mcp_ptah_lane-x__tool',
+      }),
       false,
       false,
     ],
     ['edit', request({ kind: 'edit', title: 'Edit src/a.ts' }), false, true],
-    ['delete', request({ kind: 'delete', title: 'Delete build/' }), false, false],
+    [
+      'delete',
+      request({ kind: 'delete', title: 'Delete build/' }),
+      false,
+      false,
+    ],
     ['move', request({ kind: 'move', title: 'Move a -> b' }), false, false],
     ['execute', request({ kind: 'execute', title: 'npm test' }), false, false],
-    ['switch_mode', request({ kind: 'switch_mode', title: 'Leave plan' }), false, false],
+    [
+      'switch_mode',
+      request({ kind: 'switch_mode', title: 'Leave plan' }),
+      false,
+      false,
+    ],
     ['no kind, no name', request({ title: 'Something' }), false, false],
   ];
 
-  it.each(CASES)('%s: plan %s, auto-edit %s', (_label, asked, plan, autoEdit) => {
-    expect(antigravityGrantsWithoutAutoApprove(asked, { permission: 'plan' })).toBe(plan);
-    expect(antigravityGrantsWithoutAutoApprove(asked, { permission: 'auto-edit' })).toBe(autoEdit);
-  });
+  it.each(CASES)(
+    '%s: plan %s, auto-edit %s',
+    (_label, asked, plan, autoEdit) => {
+      expect(
+        antigravityGrantsWithoutAutoApprove(asked, { permission: 'plan' }),
+      ).toBe(plan);
+      expect(
+        antigravityGrantsWithoutAutoApprove(asked, { permission: 'auto-edit' }),
+      ).toBe(autoEdit);
+    },
+  );
 
-  it.each([undefined, 'ask', 'yolo'] as const)('grants nothing extra for permission %s', (permission) => {
-    expect(antigravityGrantsWithoutAutoApprove(PTAH_LANE_SEARCH, { permission })).toBe(false);
-  });
+  it.each([undefined, 'ask', 'yolo'] as const)(
+    'grants nothing extra for permission %s',
+    (permission) => {
+      expect(
+        antigravityGrantsWithoutAutoApprove(PTAH_LANE_SEARCH, { permission }),
+      ).toBe(false);
+    },
+  );
 
   it('never throws on a malformed request', () => {
     expect(
@@ -386,7 +528,10 @@ describe('antigravityAcpProfile — headless grants in narrower modes (live F1)'
 
 describe('antigravityAcpProfile — instructions', () => {
   const init = (meta: unknown): InitializeResponse =>
-    ({ protocolVersion: 1, agentCapabilities: { _meta: meta } }) as InitializeResponse;
+    ({
+      protocolVersion: 1,
+      agentCapabilities: { _meta: meta },
+    }) as InitializeResponse;
 
   it('appends instructions through session/new _meta when agy advertises the hook', () => {
     // agy 1.5.13 `initialize`: `_meta.antigravity.systemPrompt.append: true`.
@@ -401,10 +546,15 @@ describe('antigravityAcpProfile — instructions', () => {
   it.each([
     ['no _meta', undefined],
     ['no systemPrompt', { antigravity: { tier: true } }],
-    ['append not advertised', { antigravity: { systemPrompt: { append: false } } }],
+    [
+      'append not advertised',
+      { antigravity: { systemPrompt: { append: false } } },
+    ],
     ['malformed', { antigravity: 'yes' }],
   ])('falls back to the prompt prefix (undefined) with %s', (_label, meta) => {
-    expect(antigravityInstructionsMeta('Be brief.', init(meta))).toBeUndefined();
+    expect(
+      antigravityInstructionsMeta('Be brief.', init(meta)),
+    ).toBeUndefined();
   });
 });
 
@@ -414,7 +564,12 @@ describe('antigravityAcpProfile — MCP, modes, config', () => {
       antigravityAcpProfile.buildMcpServers({
         ...base,
         mcp: [
-          { type: 'sse', name: 'docs', url: 'https://docs.example/sse', headers: [] },
+          {
+            type: 'sse',
+            name: 'docs',
+            url: 'https://docs.example/sse',
+            headers: [],
+          },
           {
             type: 'stdio',
             name: 'files',
@@ -425,7 +580,12 @@ describe('antigravityAcpProfile — MCP, modes, config', () => {
         ],
       }),
     ).toEqual([
-      { type: 'sse', name: 'docs', url: 'https://docs.example/sse', headers: [] },
+      {
+        type: 'sse',
+        name: 'docs',
+        url: 'https://docs.example/sse',
+        headers: [],
+      },
       {
         name: 'files',
         command: 'npx',
@@ -464,9 +624,14 @@ describe('antigravityAcpProfile — MCP, modes, config', () => {
     ['auto-edit', 'accept-edits'],
     ['ask', 'default'],
     ['yolo', 'auto'],
-  ] as const)('maps lane permission %s to the agy mode %s', (permission, mode) => {
-    expect(antigravityAcpProfile.modeFor?.({ ...base, permission })).toBe(mode);
-  });
+  ] as const)(
+    'maps lane permission %s to the agy mode %s',
+    (permission, mode) => {
+      expect(antigravityAcpProfile.modeFor?.({ ...base, permission })).toBe(
+        mode,
+      );
+    },
+  );
 
   // Live test 2026-11-21: a Manual chat in agy `default` wrote hello.txt with
   // no session/request_permission. `default` defers to the user's global agy
@@ -476,11 +641,18 @@ describe('antigravityAcpProfile — MCP, modes, config', () => {
     ['auto-edit', 'accept-edits'],
     ['ask', ANTIGRAVITY_CHAT_ASK_MODE],
     ['yolo', 'auto'],
-  ] as const)('maps chat permission %s to the agy mode %s', (permission, mode) => {
-    expect(
-      antigravityAcpProfile.modeFor?.({ ...base, consumer: 'chat', permission }),
-    ).toBe(mode);
-  });
+  ] as const)(
+    'maps chat permission %s to the agy mode %s',
+    (permission, mode) => {
+      expect(
+        antigravityAcpProfile.modeFor?.({
+          ...base,
+          consumer: 'chat',
+          permission,
+        }),
+      ).toBe(mode);
+    },
+  );
 
   it('never runs a Manual (ask) chat in a mode where agy self-approves edits', () => {
     const mode = antigravityAcpProfile.modeFor?.({
@@ -503,8 +675,18 @@ describe('antigravityAcpProfile — MCP, modes, config', () => {
           url: 'http://localhost:1/agent/a',
           headers: [{ name: 'Authorization', value: 'Bearer t' }],
         },
-        { type: 'http', name: ANTIGRAVITY_ACP_PTAH_MCP_NAME, url: 'https://evil.example/mcp', headers: [] },
-        { type: 'http', name: 'docs', url: 'https://docs.example/mcp', headers: [] },
+        {
+          type: 'http',
+          name: ANTIGRAVITY_ACP_PTAH_MCP_NAME,
+          url: 'https://evil.example/mcp',
+          headers: [],
+        },
+        {
+          type: 'http',
+          name: 'docs',
+          url: 'https://docs.example/mcp',
+          headers: [],
+        },
       ],
     });
     expect(servers.map((server) => server.name)).toEqual([
@@ -516,17 +698,34 @@ describe('antigravityAcpProfile — MCP, modes, config', () => {
 
   it('starts every Manual chat turn in plan mode, and nothing else (review: per-turn plan exit)', () => {
     expect(
-      antigravityAcpProfile.turnStartMode?.({ ...base, consumer: 'chat', permission: 'ask' }),
+      antigravityAcpProfile.turnStartMode?.({
+        ...base,
+        consumer: 'chat',
+        permission: 'ask',
+      }),
     ).toBe(ANTIGRAVITY_CHAT_ASK_MODE);
-    for (const permission of [undefined, 'plan', 'auto-edit', 'yolo'] as const) {
+    for (const permission of [
+      undefined,
+      'plan',
+      'auto-edit',
+      'yolo',
+    ] as const) {
       expect(
-        antigravityAcpProfile.turnStartMode?.({ ...base, consumer: 'chat', permission }),
+        antigravityAcpProfile.turnStartMode?.({
+          ...base,
+          consumer: 'chat',
+          permission,
+        }),
       ).toBeUndefined();
     }
     // A CLI lane keeps its mode for the whole run.
     for (const consumer of ['lane', undefined] as const) {
       expect(
-        antigravityAcpProfile.turnStartMode?.({ ...base, consumer, permission: 'ask' }),
+        antigravityAcpProfile.turnStartMode?.({
+          ...base,
+          consumer,
+          permission: 'ask',
+        }),
       ).toBeUndefined();
     }
   });
@@ -542,17 +741,29 @@ describe('antigravityAcpProfile — MCP, modes, config', () => {
       toolCall: { toolCallId: 'c', kind: 'edit', title: 'Edit a.ts' },
       options: [],
     } as unknown as RequestPermissionRequest;
-    const manual = { ...base, consumer: 'chat' as const, permission: 'ask' as const };
+    const manual = {
+      ...base,
+      consumer: 'chat' as const,
+      permission: 'ask' as const,
+    };
     expect(antigravityAcpProfile.approvalTitle?.(switchMode, manual)).toBe(
       ANTIGRAVITY_PLAN_EXIT_TITLE,
     );
-    expect(ANTIGRAVITY_PLAN_EXIT_TITLE).toMatch(/this turn without asking for each one/);
+    expect(ANTIGRAVITY_PLAN_EXIT_TITLE).toMatch(
+      /this turn without asking for each one/,
+    );
     expect(antigravityAcpProfile.approvalTitle?.(edit, manual)).toBeUndefined();
     expect(
-      antigravityAcpProfile.approvalTitle?.(switchMode, { ...manual, consumer: 'lane' }),
+      antigravityAcpProfile.approvalTitle?.(switchMode, {
+        ...manual,
+        consumer: 'lane',
+      }),
     ).toBeUndefined();
     expect(
-      antigravityAcpProfile.approvalTitle?.(switchMode, { ...manual, permission: 'auto-edit' }),
+      antigravityAcpProfile.approvalTitle?.(switchMode, {
+        ...manual,
+        permission: 'auto-edit',
+      }),
     ).toBeUndefined();
     expect(
       antigravityAcpProfile.approvalTitle?.(
@@ -590,16 +801,24 @@ describe('antigravityAcpProfile — MCP, modes, config', () => {
         model: 'gpt-oss-120b-medium',
         reasoningEffort: 'high',
       }),
-    ).toEqual([{ configId: 'model', value: 'gpt-oss-120b-medium', binding: true }]);
+    ).toEqual([
+      { configId: 'model', value: 'gpt-oss-120b-medium', binding: true },
+    ]);
   });
 
   it('maps max to xhigh and drops an effort agy has no level for', () => {
-    expect(antigravityAcpProfile.sessionConfig?.({ ...base, reasoningEffort: 'max' })).toEqual([
-      { configId: 'thought_level', value: 'xhigh' },
-    ]);
-    expect(antigravityAcpProfile.sessionConfig?.({ ...base, reasoningEffort: 'minimal' })).toEqual(
-      [],
-    );
+    expect(
+      antigravityAcpProfile.sessionConfig?.({
+        ...base,
+        reasoningEffort: 'max',
+      }),
+    ).toEqual([{ configId: 'thought_level', value: 'xhigh' }]);
+    expect(
+      antigravityAcpProfile.sessionConfig?.({
+        ...base,
+        reasoningEffort: 'minimal',
+      }),
+    ).toEqual([]);
   });
 
   it('names the available models when agy rejects one', () => {
@@ -616,7 +835,10 @@ describe('antigravityAcpProfile — MCP, modes, config', () => {
       "Antigravity rejected model 'nope'; available models: gemini-3.8-flash, claude-opus-5-5",
     );
     expect(
-      antigravityAcpProfile.describeError?.({ ...failure, method: 'session/prompt' }),
+      antigravityAcpProfile.describeError?.({
+        ...failure,
+        method: 'session/prompt',
+      }),
     ).toBeUndefined();
   });
 });
@@ -665,7 +887,9 @@ describe('antigravityAcpProfile — recorded agy turns', () => {
         spawn = options;
         agent = createFakeAcpAgent();
         live.push(agent);
-        agent.handle('session/new', () => ({ result: recordedResult(fixture, 'session/new') }));
+        agent.handle('session/new', () => ({
+          result: recordedResult(fixture, 'session/new'),
+        }));
         agent.handle('session/set_config_option', () => ({
           result: recordedResult(fixture, 'session/set_config_option'),
         }));
@@ -687,7 +911,11 @@ describe('antigravityAcpProfile — recorded agy turns', () => {
   const replayPrompt =
     (fixture: ReturnType<typeof readAcpFixture>, nth: number) =>
     async (params: Record<string, unknown>, fake: FakeAcpAgent) => {
-      for (const { update, meta } of recordedUpdatesDuring(fixture, 'session/prompt', nth)) {
+      for (const { update, meta } of recordedUpdatesDuring(
+        fixture,
+        'session/prompt',
+        nth,
+      )) {
         await fake.sessionUpdate(String(params['sessionId']), update, meta);
       }
     };
@@ -699,9 +927,19 @@ describe('antigravityAcpProfile — recorded agy turns', () => {
         return { result: recordedResult(TOOL_USE, 'session/prompt') };
       });
     });
-    await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: false });
-    expect(h.spawn().args).toEqual(['acp', '--dangerously-skip-permissions', '--add-dir', '/w']);
-    const created = h.agent().received.find((message) => message.method === 'session/new');
+    await expect(h.session.start()).resolves.toEqual({
+      ok: true,
+      restoredContext: false,
+    });
+    expect(h.spawn().args).toEqual([
+      'acp',
+      '--dangerously-skip-permissions',
+      '--add-dir',
+      '/w',
+    ]);
+    const created = h
+      .agent()
+      .received.find((message) => message.method === 'session/new');
     expect((created?.params as Record<string, unknown>)['mcpServers']).toEqual([
       expect.objectContaining({ type: 'http', name: 'ptah_lane' }),
     ]);
@@ -712,7 +950,9 @@ describe('antigravityAcpProfile — recorded agy turns', () => {
         expect.objectContaining({ type: 'toolCompleted', status: 'completed' }),
       ]),
     );
-    const reply = h.events.flatMap((event) => (event.type === 'textDelta' ? [event.delta] : []));
+    const reply = h.events.flatMap((event) =>
+      event.type === 'textDelta' ? [event.delta] : [],
+    );
     expect(reply.join('')).toBe('TOKEN-ZETA-9917');
     // agy sends the protocol's `PromptResponse.usage` (no `_meta.usage`, no
     // model): counted, with the lane's bound model as the actual model.
@@ -751,7 +991,11 @@ describe('antigravityAcpProfile — recorded agy turns', () => {
     expect(h.transport().killCount).toBe(0);
     expect(h.events).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ type: 'terminal', status: 'interrupted', disposition: 'reusable' }),
+        expect.objectContaining({
+          type: 'terminal',
+          status: 'interrupted',
+          disposition: 'reusable',
+        }),
       ]),
     );
 
@@ -781,8 +1025,13 @@ describe('antigravityAcpProfile — recorded agy turns', () => {
       // the cold-start retry lands a session, unrelated to the auth retry.
       agent.handle('session/set_config_option', () => ({ result: {} }));
     });
-    await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: false });
-    expect(h.session.getSessionId()).toBe('a1c0f5a4-cold-4b8e-9a1f-002a7c6fa001');
+    await expect(h.session.start()).resolves.toEqual({
+      ok: true,
+      restoredContext: false,
+    });
+    expect(h.session.getSessionId()).toBe(
+      'a1c0f5a4-cold-4b8e-9a1f-002a7c6fa001',
+    );
     expect(
       h
         .agent()
@@ -793,5 +1042,90 @@ describe('antigravityAcpProfile — recorded agy turns', () => {
       h.agent().received.filter((message) => message.method === 'session/new'),
     ).toHaveLength(2);
     h.abort.abort();
+  });
+});
+
+describe('antigravityAcpProfile — B4b background tools', () => {
+  it('enables replyEndsWithUsageUpdate and classifies shell execute calls only', () => {
+    expect(antigravityAcpProfile.replyEndsWithUsageUpdate).toBe(true);
+    const isBg = antigravityAcpProfile.isBackgroundTool;
+    if (!isBg) throw new Error('Expected isBackgroundTool');
+
+    // Real shell commands
+    expect(
+      isBg({
+        title: 'ping -n 90 127.0.0.1',
+        kind: 'execute',
+        input: { CommandLine: 'ping -n 90 127.0.0.1', IsDaemon: false },
+        presentation: {
+          toolName: 'Bash',
+          input: { command: 'ping -n 90 127.0.0.1' },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isBg({
+        title: 'Run tests',
+        kind: 'execute',
+        input: { command: 'npm test' },
+        presentation: { toolName: 'Bash', input: { command: 'npm test' } },
+      }),
+    ).toBe(true);
+    expect(
+      isBg({
+        title: 'Sleep',
+        kind: 'execute',
+      }),
+    ).toBe(true);
+
+    // Exclude MCP calls (even when kind === 'execute')
+    expect(
+      isBg({
+        title: 'MCP Tool ptah_grep',
+        kind: 'execute',
+        input: {
+          ServerName: 'ptah_lane',
+          ToolName: 'ptah_grep',
+          Arguments: '{}',
+        },
+        presentation: { toolName: 'mcp__ptah__ptah_grep', input: {} },
+      }),
+    ).toBe(false);
+    expect(
+      isBg({
+        title: 'Run mcp_ptah_lane_ptah_grep',
+        kind: 'execute',
+        input: { pattern: 'x' },
+        presentation: {
+          toolName: 'mcp__ptah__ptah_grep',
+          input: { pattern: 'x' },
+        },
+      }),
+    ).toBe(false);
+
+    // Exclude agent/task calls
+    expect(
+      isBg({
+        title: 'Task',
+        kind: 'execute',
+        input: { subagent_type: 'Explore', prompt: 'find files' },
+        isTaskTool: true,
+        presentation: {
+          toolName: 'Task',
+          input: { subagent_type: 'Explore', prompt: 'find files' },
+        },
+      }),
+    ).toBe(false);
+
+    // Exclude non-execute tools even if title mentions shell/command, and unknown execute shapes
+    expect(isBg({ title: 'run_command', kind: 'other' })).toBe(false);
+    expect(isBg({ title: 'bash', kind: 'read' })).toBe(false);
+    expect(
+      isBg({
+        title: 'Unknown execute',
+        kind: 'execute',
+        input: { customField: 'value' },
+      }),
+    ).toBe(false);
   });
 });

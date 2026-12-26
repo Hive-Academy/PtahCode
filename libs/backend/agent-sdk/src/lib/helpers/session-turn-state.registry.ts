@@ -84,12 +84,14 @@
  */
 import { injectable } from 'tsyringe';
 import type {
+  BackgroundTaskSnapshotEntry,
   SdkAssistantMessageError,
   SdkBackgroundTaskSummary,
   SdkSessionCronSummary,
   SdkTerminalReason,
   SessionTurnPhase,
   SessionTurnState,
+  TurnStallNotice,
   TurnStateEvent,
 } from '@ptah-extension/shared';
 import { generateEventId } from '../message-transform/message-transform-helpers';
@@ -107,6 +109,13 @@ export interface TurnStopSnapshot {
   readonly sessionCrons: readonly SdkSessionCronSummary[];
   readonly terminalReason: SdkTerminalReason | null;
   readonly lastAssistantMessage?: string | null;
+}
+
+/** Partial update to Antigravity generating activity while `phase === 'generating'`. */
+export interface GeneratingActivityPatch {
+  readonly backgroundWorking?: boolean;
+  readonly stallNotice?: TurnStallNotice | null;
+  readonly generatingTasks?: readonly BackgroundTaskSnapshotEntry[];
 }
 
 /** What the `StopFailure` hook reports; consumed at `settleTurn`. */
@@ -265,6 +274,19 @@ export function toTurnStateEvent(
     terminalReason: state.terminalReason,
     lastAssistantMessage: state.lastAssistantMessage ?? null,
     ...(state.error !== undefined ? { error: state.error } : {}),
+    ...(state.phase === 'generating'
+      ? {
+          ...(state.backgroundWorking !== undefined
+            ? { backgroundWorking: state.backgroundWorking }
+            : {}),
+          ...(state.stallNotice !== undefined
+            ? { stallNotice: state.stallNotice }
+            : {}),
+          ...(state.generatingTasks !== undefined
+            ? { generatingTasks: state.generatingTasks }
+            : {}),
+        }
+      : {}),
   };
 }
 
@@ -361,7 +383,12 @@ export class SessionTurnStateRegistry {
    * Snapshots are deliberately NOT cleared here: a slow consumer can pull the
    * turn's first `message_start` after the SDK already fired `Stop` for it.
    */
-  markGenerating(sessionId: string): SessionTurnState | null {
+  markGenerating(
+    sessionId: string,
+    options?: {
+      readonly generatingTasks?: readonly BackgroundTaskSnapshotEntry[];
+    },
+  ): SessionTurnState | null {
     const record = this.ensure(sessionId);
     if (record.generatingEmitted) {
       return null;
@@ -374,11 +401,50 @@ export class SessionTurnStateRegistry {
       backgroundTasks: record.state.backgroundTasks,
       sessionCrons: [],
       terminalReason: null,
+      ...(options?.generatingTasks !== undefined
+        ? { generatingTasks: [...options.generatingTasks] }
+        : {}),
     });
     // Idempotent: if a hook already opened this turn, keep its id.
     this.openTurn(sessionId);
     this.notifyGeneratingChange();
     return state;
+  }
+
+  /**
+   * Update Antigravity generating activity (`backgroundWorking`, `stallNotice`,
+   * `generatingTasks`) while `phase === 'generating'`. Preserves the original
+   * admitted `timestamp` and keeps SDK `backgroundTasks` empty.
+   */
+  updateGeneratingActivity(
+    sessionId: string,
+    patch: GeneratingActivityPatch,
+  ): SessionTurnState | null {
+    const record = this.records.get(sessionId);
+    if (!record || record.state.phase !== 'generating') {
+      return null;
+    }
+    this.storeRecord(sessionId, record);
+    const current = record.state;
+    const backgroundWorking =
+      patch.backgroundWorking !== undefined
+        ? patch.backgroundWorking
+        : current.backgroundWorking;
+    const stallNotice =
+      patch.stallNotice !== undefined ? patch.stallNotice : current.stallNotice;
+    const generatingTasks =
+      patch.generatingTasks !== undefined
+        ? [...patch.generatingTasks]
+        : current.generatingTasks;
+    return this.commit(sessionId, record, {
+      phase: 'generating',
+      backgroundTasks: current.backgroundTasks,
+      sessionCrons: current.sessionCrons,
+      terminalReason: null,
+      ...(backgroundWorking !== undefined ? { backgroundWorking } : {}),
+      ...(stallNotice !== undefined ? { stallNotice } : {}),
+      ...(generatingTasks !== undefined ? { generatingTasks } : {}),
+    });
   }
 
   /** `Stop` hook — snapshot only, no phase change. */
@@ -406,8 +472,10 @@ export class SessionTurnStateRegistry {
     const backgroundTasks =
       record.turnOpen && levelSnapshot?.turnId === record.openTurnId
         ? levelSnapshot.tasks
-        : stop?.backgroundTasks ??
-          (record.state.phase === 'generating' ? record.state.backgroundTasks : []);
+        : (stop?.backgroundTasks ??
+          (record.state.phase === 'generating'
+            ? record.state.backgroundTasks
+            : []));
     const sessionCrons = stop?.sessionCrons ?? [];
 
     const phase: SessionTurnPhase = failure
@@ -454,8 +522,13 @@ export class SessionTurnStateRegistry {
     backgroundTasks: readonly SdkBackgroundTaskSummary[],
     options?: { levelSignal?: boolean },
   ): SessionTurnState | null {
-    const record = options?.levelSignal ? this.ensure(sessionId) : this.records.get(sessionId);
-    if (!record || (record.state.phase === 'generating' && !options?.levelSignal)) {
+    const record = options?.levelSignal
+      ? this.ensure(sessionId)
+      : this.records.get(sessionId);
+    if (
+      !record ||
+      (record.state.phase === 'generating' && !options?.levelSignal)
+    ) {
       return null;
     }
     this.storeRecord(sessionId, record);
@@ -703,8 +776,10 @@ export class SessionTurnStateRegistry {
       lastAssistantMessage: null,
       ...draft,
       revision: record.state.revision + 1,
-      timestamp: draft.phase === 'generating' && record.state.phase === 'generating'
-        ? record.state.timestamp : Date.now(),
+      timestamp:
+        draft.phase === 'generating' && record.state.phase === 'generating'
+          ? record.state.timestamp
+          : Date.now(),
     };
     record.state = next;
     this.noteFloor(sessionId, next.revision);

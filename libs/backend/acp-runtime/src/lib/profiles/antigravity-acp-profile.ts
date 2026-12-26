@@ -49,6 +49,7 @@ import {
   ANTIGRAVITY_COLD_START_CHAT_COMMANDS,
   type ProviderMcpAttachment,
 } from '@ptah-extension/provider-session-contracts';
+import { antigravityMcpToolName } from '@ptah-extension/shared';
 import { toAcpMcpServer } from '../acp-mcp-servers';
 import { readAcpErrorDetail } from '../acp-vendor-profile';
 import type {
@@ -184,9 +185,13 @@ const EXTRA_KINDS: Readonly<Record<string, ReadonlySet<string>>> = {
 };
 
 /** A tool of the lane's own Ptah MCP server, as agy names it (`mcp_ptah_lane_<tool>`). */
-const PTAH_LANE_TOOL = new RegExp(`^${ANTIGRAVITY_ACP_PTAH_MCP_TOOL_PREFIX}\\w+$`);
+const PTAH_LANE_TOOL = new RegExp(
+  `^${ANTIGRAVITY_ACP_PTAH_MCP_TOOL_PREFIX}\\w+$`,
+);
 /** agy titles an MCP call `Run <tool name>`. */
-const PTAH_LANE_TITLE = new RegExp(`^Run ${ANTIGRAVITY_ACP_PTAH_MCP_TOOL_PREFIX}\\w+$`);
+const PTAH_LANE_TITLE = new RegExp(
+  `^Run ${ANTIGRAVITY_ACP_PTAH_MCP_TOOL_PREFIX}\\w+$`,
+);
 
 function recordField(value: unknown, key: string): unknown {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -195,7 +200,8 @@ function recordField(value: unknown, key: string): unknown {
 }
 
 function isLaneServer(toolCall: unknown): boolean {
-  const input = recordField(toolCall, 'rawInput') ?? recordField(toolCall, 'input');
+  const input =
+    recordField(toolCall, 'rawInput') ?? recordField(toolCall, 'input');
   const server = recordField(input, 'ServerName');
   return (
     server === ANTIGRAVITY_ACP_PTAH_MCP_NAME ||
@@ -239,7 +245,9 @@ export function antigravityGrantsWithoutAutoApprove(
   request: RequestPermissionRequest,
   options: Pick<AcpSessionOptions, 'permission'>,
 ): boolean {
-  const extra = options.permission ? EXTRA_KINDS[options.permission] : undefined;
+  const extra = options.permission
+    ? EXTRA_KINDS[options.permission]
+    : undefined;
   if (!extra) return false;
   const toolCall = recordField(request, 'toolCall');
   const kind = recordField(toolCall, 'kind');
@@ -345,7 +353,28 @@ export const antigravityAcpProfile: AcpVendorProfile = {
   displayName: 'Antigravity',
   signInHint: SIGN_IN_HINT,
   cancelBehavior: 'await-reply',
+  replyEndsWithUsageUpdate: true,
   effortConfigId: EFFORT_CONFIG_ID,
+
+  isBackgroundTool(tool): boolean {
+    if (tool.isTaskTool) return false;
+    if (tool.kind !== 'execute') return false;
+    const title = tool.title ?? '';
+    if (
+      tool.presentation?.toolName.startsWith('mcp__') ||
+      antigravityMcpToolName(title, tool.input) !== undefined ||
+      /^Run mcp_/i.test(title)
+    ) {
+      return false;
+    }
+    if (tool.input !== undefined && Object.keys(tool.input).length > 0) {
+      return (
+        typeof tool.input['command'] === 'string' ||
+        typeof tool.input['CommandLine'] === 'string'
+      );
+    }
+    return true;
+  },
 
   /**
    * A missing Gemini key leaves no eligible method for an API session.
@@ -443,7 +472,9 @@ export const antigravityAcpProfile: AcpVendorProfile = {
     return kind === 'switch_mode' ? ANTIGRAVITY_PLAN_EXIT_TITLE : undefined;
   },
 
-  sessionConfig(options: AcpSessionConfigInput): readonly AcpSessionConfigEntry[] {
+  sessionConfig(
+    options: AcpSessionConfigInput,
+  ): readonly AcpSessionConfigEntry[] {
     const entries: AcpSessionConfigEntry[] = [];
     if (options.model) {
       // Binding: a model agy rejects fails the turn instead of silently

@@ -393,6 +393,8 @@ export function createFlatStreamProjector(
       case 'configChanged':
       case 'info':
       case 'diagnostic':
+      case 'backgroundActivity':
+      case 'turnStalled':
         return [];
       default: {
         const unknownEvent: never = event;
