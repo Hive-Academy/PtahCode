@@ -597,3 +597,4 @@ export {
   CompositeSessionUsageSink,
   type CompositeSessionUsageSinkLogger,
 } from './composite-session-usage-sink';
+export { YAML_FRONTMATTER_OPTIONS } from './utils/yaml-frontmatter-options';
