@@ -75,3 +75,11 @@ The major finding (an old stream loop cleared the turn state of an overlapping t
 1. `acp-session-update-mapper.ts` (`trackTool`): `isTaskTool` stays false when the task data arrives in a later `tool_call_update`.
 2. `turn-disclosure-row.component.ts:78`: a screen reader does not announce the stall notice, because it is `aria-hidden` in the status region. The change needs a visual check.
 3. `remote-transcript.ts` (`remoteTranscriptRows`): the remote view does not show the text of a steered message.
+
+## Follow-ups from the independent review of the overlap correction in #2052 (63f9b16140)
+
+The review approved the commit. None of these points blocks the release. Points 2 and 3 existed before the commit.
+
+1. `chat-stream-broadcaster.service.spec.ts`: no test covers the `!isDetached()` rule, three overlapping turns, or an overlap with a closed session.
+2. `chat-stream-broadcaster.service.ts` (teardown): the loop of a queued turn that is rejected at admission sees no `generating` event. It can force idle and clear the state of the next queued turn if that turn starts at the same time.
+3. `chat-stream-broadcaster.service.ts` (`detachTab`): it does not find an old loop that a newer loop replaced in `streamingSessionIds`. A provider change during the overlap can let a late event reach the tab.
