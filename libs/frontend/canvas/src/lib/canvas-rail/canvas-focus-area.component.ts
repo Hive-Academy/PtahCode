@@ -54,7 +54,7 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
           @if (voice(); as mark) {
             <!-- Always visible, left of the pane controls that show on hover. -->
             <ptah-session-voice-mark
-              class="absolute right-10 top-2 z-20 h-7 items-center rounded bg-base-100 px-1.5"
+              class="absolute right-10 compact:right-[3.75rem] top-2 z-20 h-7 items-center rounded bg-base-100 px-1.5"
               [voice]="mark"
             />
           }
@@ -64,6 +64,8 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
           class="block"
           [class.pr-10]="splitDisplayed() && !voice()"
           [class.pr-20]="splitDisplayed() && voice()"
+          [class.compact:pr-14]="splitDisplayed() && !voice()"
+          [class.compact:pr-32]="splitDisplayed() && voice()"
           [panelId]="panelId()"
           [tabId]="id"
           [laneKey]="detail.laneKeyFor(id)"
