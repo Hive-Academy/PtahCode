@@ -382,6 +382,7 @@ describe('UsageAnalyticsService', () => {
 
     beforeEach(() => {
       repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
+      jest.spyOn(repository, 'getLedgerChangeToken').mockResolvedValue(null);
       jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue({
         first_captured_at_ms: now, last_captured_at_ms: now,
       });
@@ -401,6 +402,19 @@ describe('UsageAnalyticsService', () => {
         { price: async () => { throw new Error('unused'); } },
         { warn },
         repository,
+      );
+    });
+
+    it('reports a change token that cannot be read and still returns the summary', async () => {
+      jest.spyOn(repository, 'getLedgerChangeToken').mockRejectedValue(new TypeError('locked'));
+      jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([{ ...group, model_id: 'model-a' }]);
+      jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([]);
+
+      await expect(service.summarize({ range: 7 }, 'C:/workspace')).resolves.toBeDefined();
+
+      expect(warn).toHaveBeenCalledWith(
+        '[UsageAnalytics] Ledger change token unavailable',
+        { reason: 'TypeError' },
       );
     });
 
