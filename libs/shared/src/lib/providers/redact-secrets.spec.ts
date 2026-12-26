@@ -315,6 +315,17 @@ describe('redactSecrets', () => {
     'password:\n  SENTINEL',
     'password:\n  SENTINEL==',
     'secretKey:\n  "SENTINEL"',
+    'password:\n  "SENTINEL.token=xyz"',
+    "password:\n  'SENTINEL.token: xyz'",
+    'dbPassword=\n"/SENTINEL/password=xyz and SENTINEL"',
+    'password:\n  SENTINEL.token=xyz',
+    'password:\n  xyz.token=SENTINEL',
+    'dbPassword:\n  SENTINEL/password: xyz',
+    'password:\n  token_SENTINEL=xyz',
+    'password:\n  SENTINEL.token=',
+    'secretKey=\npassword=\nSENTINEL.token=xyz',
+    'secretKey=\r\n\r\nSENTINEL.token=xyz',
+    'secretKey=\nconfig.password=\n  SENTINEL',
   ])('still redacts a value on the next line: %j', (input) => {
     expect(redactSecrets(input)).not.toContain('SENTINEL');
   });
@@ -326,6 +337,9 @@ describe('redactSecrets', () => {
     redactSecrets(`password=\n${'a_'.repeat(50_000)}`);
     redactSecrets(`password=\n${'a.'.repeat(50_000)}`);
     redactSecrets('password=\na.token.'.repeat(10_000));
+    redactSecrets('password=\na.token='.repeat(10_000));
+    redactSecrets(`password=${' \n '.repeat(50_000)}`);
+    redactSecrets(`password=\n"${'a.token'.repeat(20_000)}`);
     expect(Date.now() - start).toBeLessThan(2000);
   });
 });

@@ -72,6 +72,27 @@ const KEY_PATTERN = `(?<![A-Za-z0-9])(?:${WIDE_NAMES})${KEY_END}`;
  */
 const VALUE_GAP = `(?:[^\\S\\r\\n]*|\\s*(?![^\\s=]{0,64}${WIDE_KEY}["']?\\s*[:=]))`;
 
+/**
+ * The same space before a quoted value. The quoted text on the next line is a
+ * name only when its quote closes before the `=` or `:`. `"abc.token=xyz"` is
+ * a value and must be redacted as a whole.
+ */
+const QUOTED_NAME = `(?:"[^\\s="]{0,64}${WIDE_KEY}"|'[^\\s=']{0,64}${WIDE_KEY}')`;
+const QUOTED_GAP = `(?:[^\\S\\r\\n]*|\\s*(?!${QUOTED_NAME}\\s*[:=]))`;
+
+/**
+ * Assignments that follow an empty one. `password:\nabc.token=xyz` can be two
+ * assignments or one password with a credential name in it, and the text does
+ * not tell which. The value rules redact `xyz`; this also redacts the name.
+ * Each line is consumed once and the name is bounded, so the scan is linear.
+ */
+const NAME_AFTER_EMPTY = `([^\\S\\r\\n]*[\\r\\n]\\s*)[^\\s=]{0,64}${WIDE_KEY}(["']?\\s*[:=])`;
+const NAMES_AFTER_EMPTY = new RegExp(
+  `(${WIDE_KEY}["']?\\s*[:=])((?:${NAME_AFTER_EMPTY})+)`,
+  'g',
+);
+const NAME_AFTER_EMPTY_EACH = new RegExp(NAME_AFTER_EMPTY, 'g');
+
 /** A quoted value through its closing quote; the two branches are disjoint. */
 const QUOTED_VALUE = `(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`;
 
@@ -113,7 +134,7 @@ const RULES: ReadonlyArray<{
   // the repetition is linear.
   {
     pattern: new RegExp(
-      `(${KEY_PATTERN}["']?\\s*[:=]${VALUE_GAP})${QUOTED_VALUE}`,
+      `(${KEY_PATTERN}["']?\\s*[:=]${QUOTED_GAP})${QUOTED_VALUE}`,
       'g',
     ),
     replace: `$1$2${REDACTED}$2`,
@@ -130,7 +151,7 @@ const RULES: ReadonlyArray<{
   // an upper-case abbreviation: `dbPassword = 'x'`, `DBPassword: x`.
   {
     pattern: new RegExp(
-      `(${CAMEL_KEY}["']?\\s*[:=]${VALUE_GAP})${QUOTED_VALUE}`,
+      `(${CAMEL_KEY}["']?\\s*[:=]${QUOTED_GAP})${QUOTED_VALUE}`,
       'g',
     ),
     replace: `$1$2${REDACTED}$2`,
@@ -186,5 +207,10 @@ export function redactSecrets(text: string): string {
   for (const rule of RULES) {
     result = result.replace(rule.pattern, rule.replace);
   }
-  return result;
+  // Last, because the rules above find a value by its name.
+  return result.replace(
+    NAMES_AFTER_EMPTY,
+    (_match, first: string, names: string) =>
+      first + names.replace(NAME_AFTER_EMPTY_EACH, `$1${REDACTED}$2`),
+  );
 }
