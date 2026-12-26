@@ -98,3 +98,9 @@ Steer and close passed in the first run. Stop failed there at its first message 
 
 - Cause: the message left before the Ptah MCP server ran (`mcpServerRunning: false`), and `provider-session-start-options.ts` then refuses the start. This rule is already in `main`.
 - Follow-up: a message in the first seconds after the app starts shows "The provider is not connected". The chat start should wait for the server for a short time, or show a better message.
+
+## Bot review of #2052 at 47024c01c5
+
+- Major finding 2 (a turn that fails before its first event cleared the next turn) is corrected in #2052 with two regression tests.
+- Major finding 1 stays a follow-up. In `acp-session-update-mapper.ts` (`trackTool`), `isTaskTool` stays false when the task data comes in a later `tool_call_update`. The runtime uses the value only in `isBackgroundTool`, which also needs `kind === 'execute'` and a command field. A task tool with these fields gets a background tile by mistake. This changes no turn, process or prompt. Correction: classify again while the value is false, and send the value with `toolUpdated`.
+- Minor finding 5 stays a follow-up (point 2 of the #2050 review). The menu handler refuses a session worktree outside the open folders. The worktree rule of `file-link-root-policy.ts` needs the Git worktree list, which this handler does not have.
