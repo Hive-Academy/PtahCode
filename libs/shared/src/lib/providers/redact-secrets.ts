@@ -8,6 +8,12 @@
 
 export const REDACTED = '[REDACTED]';
 
+/**
+ * Replaces a credential name, not a value. It differs from `REDACTED` because
+ * callers count that marker to report how many values were found.
+ */
+const REDACTED_NAME = '[REDACTED-NAME]';
+
 const KEY_NAME_LIST = [
   'api[_-]?key',
   'x-api-key',
@@ -211,6 +217,6 @@ export function redactSecrets(text: string): string {
   return result.replace(
     NAMES_AFTER_EMPTY,
     (_match, first: string, names: string) =>
-      first + names.replace(NAME_AFTER_EMPTY_EACH, `$1${REDACTED}$2`),
+      first + names.replace(NAME_AFTER_EMPTY_EACH, `$1${REDACTED_NAME}$2`),
   );
 }
