@@ -35,10 +35,20 @@ type NativeSessions = Pick<
 
 /** What {@link ChatCarryOverOldSession.watchTurns} returns. */
 export interface OldSessionTurnWatch {
-  /** A turn started since the watch began, also one that ended already. */
+  /** A turn started or ended since the watch began. */
   started(): boolean;
   stop(): void;
 }
+
+/**
+ * The phases that show a turn. `awaiting-background` and `sleeping` are also
+ * published while no turn runs, for example when a background task ends.
+ */
+const TURN_PHASES: ReadonlySet<string> = new Set([
+  'generating',
+  'idle',
+  'failed',
+]);
 
 @injectable()
 export class ChatCarryOverOldSession {
@@ -62,10 +72,14 @@ export class ChatCarryOverOldSession {
   /**
    * A turn runs in the session, or input waits for one. Not limited to the
    * switched tab: another tab that shows the session can have sent the prompt.
+   * Two tabs can hold one Claude record each for the session, so all count.
    */
   isBusy(sessionId: SessionId): boolean {
-    const record = this.claudeRecord(sessionId);
-    if (record && (isRootBusy(record) || record.messageQueue.length > 0))
+    if (
+      this.claudeRecords(sessionId).some(
+        (record) => isRootBusy(record) || record.messageQueue.length > 0,
+      )
+    )
       return true;
     return this.nativeOwners(sessionId).some(
       (owner) =>
@@ -75,16 +89,19 @@ export class ChatCarryOverOldSession {
   }
 
   /**
-   * Reports turns that start from now on. {@link isBusy} cannot see a turn that
-   * starts and ends between two checks, and the history read before it would
-   * lack that turn. Every runtime publishes `generating` once for each turn.
+   * Reports turns that start or end from now on. {@link isBusy} cannot see a
+   * turn that starts and ends between two checks, and the history read before
+   * it would lack that turn. A turn that fails at once publishes only its end,
+   * so an end counts too. The late end of an older turn then refuses one switch,
+   * and the next click works.
    */
   watchTurns(sessionId: SessionId): OldSessionTurnWatch {
     let started = false;
     const stop = this.broadcaster.onTurnState((observation) => {
       if (
         observation.sessionId === sessionId &&
-        observation.event.phase === 'generating'
+        !observation.event.retirementOnly &&
+        TURN_PHASES.has(observation.event.phase)
       )
         started = true;
     });
@@ -117,7 +134,9 @@ export class ChatCarryOverOldSession {
       owner.closeSession(sessionId),
     );
     // A new Claude chat displaced this record already: then none is found.
-    const record = this.claudeRecord(sessionId, tabId);
+    const record = this.claudeRecords(sessionId).find(
+      (entry) => entry.tabId === tabId,
+    );
     if (record) {
       // Its cleanup by tab id would cancel a card of the new chat.
       record.tabHandedOver = true;
@@ -131,15 +150,10 @@ export class ChatCarryOverOldSession {
     await Promise.all(ends);
   }
 
-  /** The live record of the session; with `tabId`, only while that tab holds it. */
-  private claudeRecord(sessionId: SessionId, tabId?: string) {
+  private claudeRecords(sessionId: SessionId) {
     return this.claude
       .findMatches(sessionId)
-      .find(
-        (record) =>
-          record.realSessionId === sessionId &&
-          (tabId === undefined || record.tabId === tabId),
-      );
+      .filter((record) => record.realSessionId === sessionId);
   }
 
   /** The runtime that holds the session; with `tabId`, only while that tab does. */

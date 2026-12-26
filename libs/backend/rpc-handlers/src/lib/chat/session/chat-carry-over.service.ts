@@ -495,7 +495,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
   ): void {
     if (this.oldSession.isBusy(sessionId))
       this.logger.warn(
-        '[carry-over] old session ended during a turn or with queued input',
+        '[carry-over] old session was in a turn or had queued input at its release',
         {
           sessionId,
           tabId,

@@ -769,7 +769,7 @@ describe('ChatCarryOverService: the old session', () => {
     expect(h.detached.ended).toHaveBeenCalledTimes(1);
     expect(h.detached.reattach).not.toHaveBeenCalled();
     expect(h.logger.warn).toHaveBeenCalledWith(
-      '[carry-over] old session ended during a turn or with queued input',
+      '[carry-over] old session was in a turn or had queued input at its release',
       { sessionId: SESSION_ID, tabId: TAB_ID },
     );
   });

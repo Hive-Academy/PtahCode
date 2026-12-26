@@ -174,14 +174,33 @@ describe('ChatCarryOverOldSession', () => {
     const h = harness();
     h.turn(OLD, 'generating');
     const watch = h.service.watchTurns(OLD);
-    h.turn(OLD, 'idle');
     h.turn(NEW, 'generating');
+    h.turn(OLD, 'awaiting-background');
     expect(watch.started()).toBe(false);
     h.turn(OLD, 'generating');
     h.turn(OLD, 'idle');
     expect(watch.started()).toBe(true);
     watch.stop();
     expect(h.listeners.size).toBe(0);
+  });
+
+  it('reports a turn that failed at once and published only its end', () => {
+    const h = harness();
+    const watch = h.service.watchTurns(OLD);
+    h.turn(OLD, 'failed');
+    expect(watch.started()).toBe(true);
+  });
+
+  it('is busy when any Claude record of the session runs a turn', () => {
+    const own = record();
+    const h = harness({
+      records: [record({ tabId: 'other', turnInFlight: true }), own],
+    });
+    expect(h.service.isBusy(OLD)).toBe(true);
+    const reversed = harness({
+      records: [record({ tabId: 'other' }), record({ turnInFlight: true })],
+    });
+    expect(reversed.service.isBusy(OLD)).toBe(true);
   });
 
   it('detaches the old session of this tab', () => {
