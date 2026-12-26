@@ -38,6 +38,7 @@ import { readAntigravityCliUsage, resetAntigravityCliUsageForTests } from './rea
 import { parseAntigravityUsageTsv } from './readers/antigravity-usage.parser';
 import { ANTIGRAVITY_USAGE_FIXTURE } from './readers/antigravity-usage.fixture';
 import { mapClaudePlanUsage } from './readers/claude-plan-usage.reader';
+import * as grokPlanUsageReader from './readers/grok-plan-usage.reader';
 
 const T0 = Date.UTC(2026, 9, 4, 12, 0, 0);
 const SECRET = 'sk-plan-usage-secret-123';
@@ -2077,6 +2078,17 @@ describe('service disposal of fallback runs', () => {
     expect(killTree).toHaveBeenCalled();
     expect(kill).toHaveBeenCalled();
     await pending;
+  });
+
+  it('ends the live Grok usage runs', async () => {
+    const h = harness();
+    const dispose = jest.spyOn(grokPlanUsageReader, 'disposeGrokPlanUsageRuns');
+    try {
+      await h.service.dispose();
+      expect(dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose.mockRestore();
+    }
   });
 });
 

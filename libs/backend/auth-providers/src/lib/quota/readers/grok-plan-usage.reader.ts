@@ -104,7 +104,13 @@ export function createGrokPlanUsageReader(
     const stopped = new Promise<never>((_resolve, reject) => {
       stop = reject;
     });
-    stopped.catch(() => undefined);
+    // Observed here so a stop after the run settled is not an unhandled rejection; the race reports a stop.
+    stopped.catch((error: unknown) => {
+      logger.debug('[PlanUsage] grok usage run stopped', {
+        providerId: 'grok',
+        reason: error instanceof RunStopped ? error.reason : 'unknown',
+      });
+    });
     const live: LiveRun = { run, treeKill, stop };
     liveRuns.add(live);
     const timer = setTimeout(() => {
