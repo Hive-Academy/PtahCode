@@ -450,20 +450,11 @@ jobs:
           git config --global init.defaultBranch main
           git config --global commit.gpgsign false
 
-      # Same cache strategy as the main job (keyed on runner.os + lockfile
-      # hash), but namespaced `node-modules-realgit-...` so this job's save
-      # never collides with the main job's save of the plain
-      # `node-modules-${{ runner.os }}-...` key when both run concurrently on
-      # ubuntu-latest.
-      - name: Cache node_modules
-        id: cache-modules
-        uses: actions/cache@v4
-        with:
-          path: node_modules
-          key: node-modules-realgit-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
+      # No node_modules cache here. Each OS entry is about 0.9 GB, and this
+      # job ran three of them per lockfile: that filled the 10 GB Actions cache
+      # quota and evicted the Nx task cache. The job is off the critical path,
+      # so a network install costs only runner minutes.
       - name: Install dependencies
-        if: steps.cache-modules.outputs.cache-hit != 'true'
         # Same fallback as the main job: npm/cli#4828 -- a Windows-generated
         # lockfile can omit transitive deps under sass-embedded's catch-all
         # packages, breaking a plain `npm ci` on Linux.
