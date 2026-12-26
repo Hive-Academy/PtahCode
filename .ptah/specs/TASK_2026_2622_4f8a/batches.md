@@ -31,3 +31,14 @@ Done on 2026-12-26 in the merges into #2052 and #2056. Each point has a test.
 - #2052: conflict in `chat-stream-broadcaster.service.ts`. `publish` must respect `isDetached()`, also for `clearOutstandingAntigravityTiles` and `pushTurnState`. Add a test.
 - #2056: conflict in `follow-up-queue.service.ts` at the end of the held slash command. Keep the new `else if (outcome?.keepDraft)` branch and our format of `this.fail(...)`.
 - #2056: #2047 adds `!this.sender.isMovingToNewChat?.(tab.id)` to the "can send" check of the follow-up queue. The steer path must use the same check. Add a test: a steer during a move is refused or stays queued.
+
+## Follow-ups from the independent review of #2050 (30034df6b8)
+
+The review approved the pull request. None of these points blocks the release.
+
+1. `contained-command-templates.ts:246-275`: the menu ignores `failedScopes`, so it can list a command that dispatch refuses.
+2. `autocomplete-rpc.handlers.ts:270-281`: a session worktree outside every open folder gives `UNAUTHORIZED_WORKSPACE` in the menu. It is not verified that Ptah creates such worktrees.
+3. `command-discovery.facade.ts:114-119`: after a provider switch, the old tab lists the commands of the old provider.
+4. `acp-provider-session-runtime.ts:351-353`: the `catch` drops the read error without a log entry.
+5. `contained-command-templates.ts:183-186`: the ledgers for each session are never removed.
+6. `chat-input.component.ts:742,795`: the `typeof` guards exist only for test mocks.
