@@ -72,9 +72,6 @@ interface BannerView {
   readonly dismissKey: string;
 }
 
-const PLATE = 'relative block px-4 border-t text-xs';
-const ICON = 'w-3.5 h-3.5 flex-shrink-0';
-
 export const QUEUED_FIRST_TEXT =
   'A queued message is waiting in this chat. Send it or withdraw it first.';
 
@@ -110,7 +107,11 @@ let nextBannerId = 0;
     </p>
     @if (view(); as current) {
       <section
-        [class]="tone().plate"
+        [class]="
+          current.mode === 'limit'
+            ? 'relative block px-4 border-t text-xs border-warning/30 bg-warning/5'
+            : 'relative block px-4 border-t text-xs border-info/30 bg-info/5'
+        "
         data-glass-surface="plate"
         role="group"
         aria-label="Continue with another provider"
@@ -120,8 +121,12 @@ let nextBannerId = 0;
       >
         <div class="flex flex-wrap items-center gap-x-2 gap-y-1 py-2">
           <lucide-angular
-            [img]="tone().icon"
-            [class]="tone().iconClass"
+            [img]="current.mode === 'limit' ? limitIcon : changedIcon"
+            [class]="
+              current.mode === 'limit'
+                ? 'w-3.5 h-3.5 flex-shrink-0 text-warning'
+                : 'w-3.5 h-3.5 flex-shrink-0 text-info'
+            "
             aria-hidden="true"
           />
           <p
@@ -400,19 +405,8 @@ export class ProviderSwitchBannerComponent {
     return this.blockedText() ?? view.note;
   });
 
-  protected readonly tone = computed(() =>
-    this.view()?.mode === 'limit'
-      ? {
-          plate: `${PLATE} border-warning/30 bg-warning/5`,
-          icon: Gauge,
-          iconClass: `${ICON} text-warning`,
-        }
-      : {
-          plate: `${PLATE} border-info/30 bg-info/5`,
-          icon: ArrowRightLeft,
-          iconClass: `${ICON} text-info`,
-        },
-  );
+  protected readonly limitIcon = Gauge;
+  protected readonly changedIcon = ArrowRightLeft;
 
   /** Tooltip and accessible description: what a click sends, and to whom. */
   protected readonly description = computed(() => {
