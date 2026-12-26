@@ -34,12 +34,27 @@ Root causes:
   `lane-mcp-parity-evidence.spec.ts`). Keep env- and platform-conditional
   `test.skip` gates.
 
-## Deferred
+## Follow-up (done in the same PR)
 
-- Unused helpers and imports left in the purged e2e specs (about 20
-  `no-unused-vars` warnings). Lint does not gate on warnings.
-- Share one E2E build across shards as an artifact.
-- Balance E2E shards by measured duration.
+- Unused helpers, imports and constants left by the purge are removed.
+  `no-unused-vars` warnings in the changed specs went from 17 to 0. The
+  remaining 32 warnings were already there.
+- E2E ran its builds twice per shard: once in explicit steps, once through
+  the `nx run ptah-electron-e2e:e2e` `dependsOn`. Shards now call Playwright
+  directly, as the Windows job already did, so each build runs once.
+- E2E specs are split by measured duration (`tools/ci/assign-e2e-shard.mjs`,
+  `.github/ci/e2e-weights.json`). Playwright `--list` on the four shard lists
+  returns 304 tests, the same as the unsharded total.
+- The Linux binary install in the E2E shards now uses the same probe as
+  setup-ci.
+
+## Open
+
+- `visual-review.spec.ts` is one file at about 405 s, so it sets a floor on
+  the longest shard. Splitting that file is the next step.
+- Actions cache quota is still exceeded (10.7 GB against 10 GB). The
+  `node_modules` entries are the cause. Changing that strategy needs cache
+  usage measured after this merges, so it is not changed here.
 
 ## Verification
 
