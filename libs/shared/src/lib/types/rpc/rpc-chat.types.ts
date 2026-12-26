@@ -44,6 +44,13 @@ import type {
 export const NAMED_ACCOUNT_ADMISSION_BUDGET_MS = 90_000;
 
 /**
+ * Format of the client id of a prompt bubble on `chat:start` and
+ * `chat:continue`. The desktop composer mints `msg_<ts>_<rand>`; other clients
+ * send a UUID. The host schema and the composer spec both use this pattern.
+ */
+export const CLIENT_MESSAGE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
  * How long the renderer keeps waiting after the host deadline: the IPC round
  * trip, the handler's work after admission, and preparation the host cannot
  * interrupt before it reaches its first deadline check.
@@ -105,8 +112,8 @@ export interface ChatStartParams extends ChatPromptProvenance {
   /** Ptah CLI agent instance ID (routes to Ptah CLI agent adapter) */
   ptahCliId?: string;
   /**
-   * UUID v4 of the start's first prompt. When present, the turn that consumes
-   * it reports the id as `consumedClientMessageId` on its terminal
+   * Opaque client id of the start's first prompt
+   * (`CLIENT_MESSAGE_ID_PATTERN`). When present, the turn that consumes it reports the id as `consumedClientMessageId` on its terminal
    * `turn_state`. Absent keeps today's behaviour.
    */
   readonly clientMessageId?: string;

@@ -28,7 +28,7 @@ import { SpaceTurnContextSchema } from '@ptah-extension/shared/mcp-apps-contract
  */
 
 import { z } from 'zod';
-import { CHAT_ABORT_SOURCES } from '@ptah-extension/shared';
+import { CHAT_ABORT_SOURCES, CLIENT_MESSAGE_ID_PATTERN } from '@ptah-extension/shared';
 import {
   HISTORY_PAGE_MAX_EVENTS,
   MCP_TOOL_PROFILES,
@@ -86,7 +86,7 @@ export const ChatStartParamsSchema = z
     questionCards: z.enum(['page', 'cards']).optional(),
     ptahUiFence: z.boolean().optional(),
     accountSelection: ProviderAccountSelectionSchema.optional(),
-    clientMessageId: uuidString('clientMessageId').optional(),
+    clientMessageId: z.string().regex(CLIENT_MESSAGE_ID_PATTERN).optional(),
   })
   .passthrough();
 
@@ -120,12 +120,7 @@ const QueuedPayloadSchema = z.object({
 export const ChatContinueParamsSchema = z
   .object({
     ...promptProvenance,
-    clientMessageId: z
-      .string()
-      .min(1)
-      .max(64)
-      .regex(/^[A-Za-z0-9_-]+$/)
-      .optional(),
+    clientMessageId: z.string().regex(CLIENT_MESSAGE_ID_PATTERN).optional(),
     systemPrompt: SystemPromptSchema,
     tabId: uuidString('tabId'),
     sessionId: uuidString('sessionId'),
