@@ -13,6 +13,8 @@
  * and the state stays `idle` (the update dialog never opens).
  */
 
+import { readFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { injectable, inject } from 'tsyringe';
 import { app, net } from 'electron';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
@@ -362,8 +364,38 @@ export class UpdateManager implements IAppUpdater {
     return error.message;
   }
 
+  /**
+   * The Linux package type of this installation. electron-builder writes
+   * `resources/package-type` into the `.deb` only.
+   */
+  private linuxPackageExtension(): '.deb' | '.appimage' {
+    // A `.deb` app started from another AppImage inherits its APPIMAGE and
+    // APPDIR, so the app must also run from that mount.
+    const appDir = process.env['APPDIR'];
+    if (
+      process.env['APPIMAGE'] &&
+      appDir &&
+      process.resourcesPath.startsWith(join(appDir, sep))
+    ) {
+      return '.appimage';
+    }
+    try {
+      const packageType = readFileSync(
+        join(process.resourcesPath, 'package-type'),
+        'utf8',
+      );
+      return packageType.trim() === 'deb' ? '.deb' : '.appimage';
+    } catch {
+      // degradation-audit: optional-capability - only a `.deb` install has this
+      // file; without it the updater offers the AppImage, as it did before.
+      return '.appimage';
+    }
+  }
+
   private platformInstallerUrl(assets: GitHubReleaseAsset[]): string | null {
     const platform = process.platform;
+    const linuxExtension =
+      platform === 'linux' ? this.linuxPackageExtension() : '';
     const matches = (name: string): boolean => {
       const n = name.toLowerCase();
       if (
@@ -379,7 +411,7 @@ export class UpdateManager implements IAppUpdater {
       if (platform === 'darwin') {
         return n.endsWith('.dmg') || n.includes('-mac.zip');
       }
-      return n.endsWith('.appimage') || n.endsWith('.deb');
+      return n.endsWith(linuxExtension);
     };
     const asset = assets.find((a) => matches(a.name));
     if (!asset && platform === 'win32') {

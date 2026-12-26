@@ -82,6 +82,8 @@ export const ORPHAN_GRACE_MS = 10 * 60_000;
 /** Recorded and observed process start times may differ by clock rounding. */
 const START_TIME_TOLERANCE_MS = 5_000;
 const CORPUS_PREFIX = 'ptah-mcp-bench-corpus-';
+/** Adding or removing a corpus writes or deletes every repository file; a Windows CI runner needs minutes. */
+const WORKTREE_FILES_TIMEOUT_MS = 10 * 60_000;
 
 /** `process.kill(pid, 0)`: no signal is sent; EPERM still means the pid exists. */
 export function isProcessAlive(pid: number): boolean {
@@ -226,13 +228,11 @@ export async function withPinnedCorpus<T>(
         `${JSON.stringify({ pid: process.pid, hostname: hostname(), processStartedAt: new Date(ownStartTime()).toISOString(), createdAt: new Date().toISOString() } satisfies CorpusOwner)}\n`,
         'utf8',
       );
-      await runGit(repository, [
-        'worktree',
-        'add',
-        '--detach',
-        path,
-        config.commit,
-      ]);
+      await runGit(
+        repository,
+        ['worktree', 'add', '--detach', path, config.commit],
+        WORKTREE_FILES_TIMEOUT_MS,
+      );
       worktreeAdded = true;
       value = await useCorpus({
         path,
@@ -396,7 +396,11 @@ async function cleanupCorpusPath(
   const errors: unknown[] = [];
   if (isRegisteredWorktree) {
     try {
-      await runGit(repository, ['worktree', 'remove', '--force', path]);
+      await runGit(
+        repository,
+        ['worktree', 'remove', '--force', path],
+        WORKTREE_FILES_TIMEOUT_MS,
+      );
     } catch (error: unknown) {
       errors.push(error);
     }
