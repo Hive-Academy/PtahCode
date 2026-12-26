@@ -26,8 +26,16 @@ import type { UsageSourceResult } from './usage-source.types';
 
 jest.setTimeout(120_000);
 
-type ProviderKind = 'claude' | 'codex' | 'grok' | 'kimi-cli' | 'opencode' | 'antigravity';
-const PROVIDERS: readonly ProviderKind[] = ['claude', 'codex', 'grok', 'kimi-cli', 'opencode', 'antigravity'];
+type ProviderKind =
+  'claude' | 'codex' | 'grok' | 'kimi-cli' | 'opencode' | 'antigravity';
+const PROVIDERS: readonly ProviderKind[] = [
+  'claude',
+  'codex',
+  'grok',
+  'kimi-cli',
+  'opencode',
+  'antigravity',
+];
 const MODEL_BY_PROVIDER: Record<ProviderKind, string> = {
   claude: 'claude-sonnet-4-5',
   codex: 'gpt-5-codex',
@@ -38,8 +46,26 @@ const MODEL_BY_PROVIDER: Record<ProviderKind, string> = {
 };
 
 function sqlValue(value: unknown): string | number | null {
-  if (typeof value === 'string' || typeof value === 'number' || value === null) return value;
+  if (typeof value === 'string' || typeof value === 'number' || value === null)
+    return value;
   throw new Error('Unexpected SQL parameter');
+}
+
+/**
+ * One statement or one event-loop block may take only a small part of the whole
+ * read. A share does not depend on the speed of the host: a shared CI runner is
+ * 2-4 times slower than a workstation, so a limit in milliseconds fails there
+ * without a regression. A bounded read stays near 2%.
+ */
+const MAX_STALL_SHARE = 0.1;
+
+function expectNoStall(
+  maxSqlMs: number,
+  maxTickGapMs: number,
+  wallMs: number,
+): void {
+  expect(maxSqlMs / wallMs).toBeLessThan(MAX_STALL_SHARE);
+  expect(maxTickGapMs / wallMs).toBeLessThan(MAX_STALL_SHARE);
 }
 
 const NOOP_LOGGER = {
@@ -73,10 +99,15 @@ function wrapRawDb(
         run: (...values: unknown[]) =>
           wrap(() => {
             const r = stmt.run(...values.map(sqlValue));
-            return { changes: Number(r.changes), lastInsertRowid: r.lastInsertRowid };
+            return {
+              changes: Number(r.changes),
+              lastInsertRowid: r.lastInsertRowid,
+            };
           }),
-        get: (...values: unknown[]) => wrap(() => stmt.get(...values.map(sqlValue))),
-        all: (...values: unknown[]) => wrap(() => stmt.all(...values.map(sqlValue))),
+        get: (...values: unknown[]) =>
+          wrap(() => stmt.get(...values.map(sqlValue))),
+        all: (...values: unknown[]) =>
+          wrap(() => stmt.all(...values.map(sqlValue))),
         iterate: function* (...values: unknown[]): IterableIterator<unknown> {
           yield* stmt.iterate(...values.map(sqlValue));
         },
@@ -128,7 +159,8 @@ async function seedSyntheticDb(
     last_pass_at_ms, last_error, malformed_records, skipped_records, updated_at_ms, cycle_incomplete
   ) VALUES (?, 'caught-up', ?, ?, ?, ?, NULL, 0, 0, ?, 0)`);
 
-  const insertCoverage = raw.prepare(`INSERT OR REPLACE INTO session_usage_coverage (
+  const insertCoverage =
+    raw.prepare(`INSERT OR REPLACE INTO session_usage_coverage (
     workspace_key, first_captured_at_ms, last_captured_at_ms, live_first_captured_at_ms, live_last_captured_at_ms
   ) VALUES (?, ?, ?, ?, ?)`);
 
@@ -145,7 +177,14 @@ async function seedSyntheticDb(
       'kimi-wire',
       'antigravity-transcript',
     ]) {
-      insertImportStatus.run(sourceId, startMs, startMs, nowMs - 10_000, nowMs - 10_000, nowMs - 10_000);
+      insertImportStatus.run(
+        sourceId,
+        startMs,
+        startMs,
+        nowMs - 10_000,
+        nowMs - 10_000,
+        nowMs - 10_000,
+      );
     }
 
     const rowsPerSession = 40;
@@ -185,7 +224,11 @@ async function seedSyntheticDb(
         const at = baseAt + slot * 20_000;
         const liveSessionId = provider === 'claude' ? threadId : sessionId;
         const liveProducer =
-          provider === 'claude' ? 'sdk-owner' : provider === 'codex' ? 'codex-checkpoint' : 'cli-lane';
+          provider === 'claude'
+            ? 'sdk-owner'
+            : provider === 'codex'
+              ? 'codex-checkpoint'
+              : 'cli-lane';
         insertTurn.run(
           liveSessionId,
           liveProducer,
@@ -313,11 +356,15 @@ function seedCodexRollouts(
  * Reference unchunked single-SQL query baseline (mirrors the pre-B3 SQL directly)
  * used to prove result equivalence against the optimized chunked queries.
  */
-function referenceLegacyRepository(raw: DatabaseSync, base: SessionStatsRepository): SessionStatsRepository {
+function referenceLegacyRepository(
+  raw: DatabaseSync,
+  base: SessionStatsRepository,
+): SessionStatsRepository {
   const proxy = Object.create(base) as SessionStatsRepository;
 
   // Read unchunked groups, counts, top sessions, repository totals directly via the original COALESCE SQL.
-  const scopeWhere = 'COALESCE(s.ledger_workspace_key, t.workspace_key) = ? AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?';
+  const scopeWhere =
+    'COALESCE(s.ledger_workspace_key, t.workspace_key) = ? AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?';
   const overridesCte = `analytics_overrides AS MATERIALIZED (
     SELECT json_extract(value, '$.rowId') AS row_id,
       json_extract(value, '$.revision') AS revision,
@@ -327,9 +374,11 @@ function referenceLegacyRepository(raw: DatabaseSync, base: SessionStatsReposito
       json_extract(value, '$.costAuthority') AS cost_authority
     FROM json_each(?)
   )`;
-  const joinOverrides = 'LEFT JOIN analytics_overrides o ON o.row_id = t.rowid AND o.revision = t.revision';
+  const joinOverrides =
+    'LEFT JOIN analytics_overrides o ON o.row_id = t.rowid AND o.revision = t.revision';
   const modelSql = 'COALESCE(o.model_id, t.model_id)';
-  const costSql = "COALESCE(t.known_cost_micro_usd, CASE WHEN t.cost_authority = 'unpriced' THEN o.cost_micro_usd END)";
+  const costSql =
+    "COALESCE(t.known_cost_micro_usd, CASE WHEN t.cost_authority = 'unpriced' THEN o.cost_micro_usd END)";
   const authSql = `CASE WHEN t.known_cost_micro_usd IS NULL AND t.cost_authority = 'unpriced'
     AND o.cost_micro_usd IS NOT NULL THEN COALESCE(o.cost_authority, 'model-priced') ELSE t.cost_authority END`;
 
@@ -340,7 +389,9 @@ function referenceLegacyRepository(raw: DatabaseSync, base: SessionStatsReposito
          FROM session_usage_turns t LEFT JOIN sessions s ON s.session_id = t.session_id
          WHERE t.billable = 1 AND ${scopeWhere}`,
       )
-      .get(worktreePathKey(workspaceKey), fromMs, untilMs) as { session_count: number };
+      .get(worktreePathKey(workspaceKey), fromMs, untilMs) as {
+      session_count: number;
+    };
     return row.session_count;
   };
 
@@ -351,11 +402,18 @@ function referenceLegacyRepository(raw: DatabaseSync, base: SessionStatsReposito
          FROM session_usage_turns t LEFT JOIN sessions s ON s.session_id = t.session_id
          WHERE t.billable = 1 AND ${scopeWhere}`,
       )
-      .get(worktreePathKey(workspaceKey), fromMs, untilMs) as { message_count: number };
+      .get(worktreePathKey(workspaceKey), fromMs, untilMs) as {
+      message_count: number;
+    };
     return row.message_count;
   };
 
-  proxy.getWorkspaceTopSessions = async (workspaceKey, fromMs, untilMs, overrides: readonly AnalyticsUsageOverride[] = []) => {
+  proxy.getWorkspaceTopSessions = async (
+    workspaceKey,
+    fromMs,
+    untilMs,
+    overrides: readonly AnalyticsUsageOverride[] = [],
+  ) => {
     const rows = raw
       .prepare(
         `WITH ${overridesCte}, eligible AS (
@@ -395,11 +453,23 @@ function referenceLegacyRepository(raw: DatabaseSync, base: SessionStatsReposito
            totals.session_id
          LIMIT 5`,
       )
-      .all(JSON.stringify(overrides), worktreePathKey(workspaceKey), fromMs, untilMs);
-    return rows as Awaited<ReturnType<SessionStatsRepository['getWorkspaceTopSessions']>>;
+      .all(
+        JSON.stringify(overrides),
+        worktreePathKey(workspaceKey),
+        fromMs,
+        untilMs,
+      );
+    return rows as Awaited<
+      ReturnType<SessionStatsRepository['getWorkspaceTopSessions']>
+    >;
   };
 
-  proxy.getWorkspaceUsageGroups = async (workspaceKey, fromMs, untilMs, overrides: readonly AnalyticsUsageOverride[] = []) => {
+  proxy.getWorkspaceUsageGroups = async (
+    workspaceKey,
+    fromMs,
+    untilMs,
+    overrides: readonly AnalyticsUsageOverride[] = [],
+  ) => {
     const rows = raw
       .prepare(
         `WITH ${overridesCte}
@@ -421,14 +491,39 @@ function referenceLegacyRepository(raw: DatabaseSync, base: SessionStatsReposito
          ORDER BY 1, 2, 3, 4, 5, 6
          LIMIT 100001`,
       )
-      .all(JSON.stringify(overrides), worktreePathKey(workspaceKey), fromMs, untilMs);
-    return rows as Awaited<ReturnType<SessionStatsRepository['getWorkspaceUsageGroups']>>;
+      .all(
+        JSON.stringify(overrides),
+        worktreePathKey(workspaceKey),
+        fromMs,
+        untilMs,
+      );
+    return rows as Awaited<
+      ReturnType<SessionStatsRepository['getWorkspaceUsageGroups']>
+    >;
   };
 
-  proxy.readWorkspaceUsageSnapshot = async (workspaceKey, fromMs, untilMs, overrides, filter) => {
+  proxy.readWorkspaceUsageSnapshot = async (
+    workspaceKey,
+    fromMs,
+    untilMs,
+    overrides,
+    filter,
+  ) => {
     const [groups, realSnap] = await Promise.all([
-      proxy.getWorkspaceUsageGroups(workspaceKey, fromMs, untilMs, overrides, filter),
-      base.readWorkspaceUsageSnapshot(workspaceKey, fromMs, untilMs, overrides, filter),
+      proxy.getWorkspaceUsageGroups(
+        workspaceKey,
+        fromMs,
+        untilMs,
+        overrides,
+        filter,
+      ),
+      base.readWorkspaceUsageSnapshot(
+        workspaceKey,
+        fromMs,
+        untilMs,
+        overrides,
+        filter,
+      ),
     ]);
     return { groups, codexThreads: realSnap.codexThreads };
   };
@@ -436,7 +531,9 @@ function referenceLegacyRepository(raw: DatabaseSync, base: SessionStatsReposito
   return proxy;
 }
 
-function stripVolatileTimestamps(summary: UsageSummary): Omit<UsageSummary, 'generatedAt' | 'pricing'> & { pricingSource: string } {
+function stripVolatileTimestamps(
+  summary: UsageSummary,
+): Omit<UsageSummary, 'generatedAt' | 'pricing'> & { pricingSource: string } {
   const { generatedAt: _g, pricing, ...rest } = summary;
   return { ...rest, pricingSource: pricing.source };
 }
@@ -450,7 +547,12 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
     const nowMs = Date.now();
     const TOTAL_ROWS = 100_000;
 
-    const seeded = await seedSyntheticDb(dbFile, nowMs, TOTAL_ROWS, targetWorkspace);
+    const seeded = await seedSyntheticDb(
+      dbFile,
+      nowMs,
+      TOTAL_ROWS,
+      targetWorkspace,
+    );
     seedCodexRollouts(codexHome, nowMs, targetWorkspace, 120, 40);
 
     let maxSqlMs = 0;
@@ -465,7 +567,9 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
         maxSqlText = sql.replace(/\s+/g, ' ').trim().slice(0, 140);
       }
     });
-    const statsRepo = new SessionStatsRepository({ ready: async () => wrappedDb });
+    const statsRepo = new SessionStatsRepository({
+      ready: async () => wrappedDb,
+    });
     const pricing = new UsagePricingService({
       getPricing: async () => ({
         inputCostPerToken: 3e-6,
@@ -483,7 +587,13 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
     };
     const codexSources = {
       listCodexRoots: async () => ({
-        roots: [{ root: path.join(codexHome, 'sessions'), accountRef: 'ambient', routeFingerprint: '' }],
+        roots: [
+          {
+            root: path.join(codexHome, 'sessions'),
+            accountRef: 'ambient',
+            routeFingerprint: '',
+          },
+        ],
         coverage: 'complete' as const,
       }),
     };
@@ -528,7 +638,16 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
       console.log(
         `[B3 ${label}] wall=${wallMs.toFixed(1)}ms sqlTotal=${totalSqlMs.toFixed(1)}ms sqlMax=${maxSqlMs.toFixed(1)}ms eldMax=${eldMaxMs.toFixed(1)}ms tickGapMax=${maxTickGapMs.toFixed(1)}ms yieldTicks=${yieldTicks} turnQueries=${turnQueries} facts=${summary.facts.length} slowestSql=${maxSqlText}`,
       );
-      return { summary, wallMs, totalSqlMs, maxSqlMs, eldMaxMs, maxTickGapMs, yieldTicks, turnQueries };
+      return {
+        summary,
+        wallMs,
+        totalSqlMs,
+        maxSqlMs,
+        eldMaxMs,
+        maxTickGapMs,
+        yieldTicks,
+        turnQueries,
+      };
     };
 
     try {
@@ -537,14 +656,14 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
       // and yields back to the event loop repeatedly while running.
       expect(cold.turnQueries).toBeGreaterThanOrEqual(30);
       expect(cold.yieldTicks).toBeGreaterThanOrEqual(20);
-      // Generous regression ceilings (CI-safe) well below the pre-fix 431ms SQL / 858ms stall.
-      expect(cold.maxSqlMs).toBeLessThan(200);
-      expect(cold.maxTickGapMs).toBeLessThan(250);
+      expectNoStall(cold.maxSqlMs, cold.maxTickGapMs, cold.wallMs);
 
       // Repeated call on unchanged ledger hits the cache with zero ledger table scans.
       const cached = await measure('CACHED 90d');
       expect(cached.turnQueries).toBe(0);
-      expect(stripVolatileTimestamps(cached.summary)).toEqual(stripVolatileTimestamps(cold.summary));
+      expect(stripVolatileTimestamps(cached.summary)).toEqual(
+        stripVolatileTimestamps(cold.summary),
+      );
     } finally {
       seeded.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -562,7 +681,9 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
     const wrappedDb = wrapRawDb(seeded.raw, (sql) => {
       if (sql.includes('session_usage_turns')) turnQueries++;
     });
-    const statsRepo = new SessionStatsRepository({ ready: async () => wrappedDb });
+    const statsRepo = new SessionStatsRepository({
+      ready: async () => wrappedDb,
+    });
     const pricing = new UsagePricingService({
       getPricing: async () => ({
         inputCostPerToken: 3e-6,
@@ -586,7 +707,12 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
       undefined,
       { getImportHealth: () => 'running' },
       undefined,
-      { listCodexRoots: async () => ({ roots: [], coverage: 'complete' as const }) },
+      {
+        listCodexRoots: async () => ({
+          roots: [],
+          coverage: 'complete' as const,
+        }),
+      },
     );
 
     try {
@@ -630,10 +756,19 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
         host: 'electron',
       });
       turnQueries = 0;
-      const afterSameConn = await service.summarize({ range: 90 }, targetWorkspace);
+      const afterSameConn = await service.summarize(
+        { range: 90 },
+        targetWorkspace,
+      );
       expect(turnQueries).toBeGreaterThan(0);
-      const totalInputBefore = first.facts.reduce((s, f) => s + f.inputUncachedTokens, 0);
-      const totalInputAfterSame = afterSameConn.facts.reduce((s, f) => s + f.inputUncachedTokens, 0);
+      const totalInputBefore = first.facts.reduce(
+        (s, f) => s + f.inputUncachedTokens,
+        0,
+      );
+      const totalInputAfterSame = afterSameConn.facts.reduce(
+        (s, f) => s + f.inputUncachedTokens,
+        0,
+      );
       expect(totalInputAfterSame).toBe(totalInputBefore + 7777);
 
       // 4. Cross-connection write (e.g. import worker) bumps PRAGMA data_version and invalidates cache.
@@ -651,14 +786,24 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
               'anthropic', 8888, 222, 0, 0, 60000, 'model-priced', 'estimated', 'replay', NULL, 1,
               ?, NULL, 1)`,
           )
-          .run('ext-conn-session', today + 2_000, worktreePathKey(targetWorkspace));
+          .run(
+            'ext-conn-session',
+            today + 2_000,
+            worktreePathKey(targetWorkspace),
+          );
       } finally {
         otherConn.close();
       }
       turnQueries = 0;
-      const afterCrossConn = await service.summarize({ range: 90 }, targetWorkspace);
+      const afterCrossConn = await service.summarize(
+        { range: 90 },
+        targetWorkspace,
+      );
       expect(turnQueries).toBeGreaterThan(0);
-      const totalInputAfterCross = afterCrossConn.facts.reduce((s, f) => s + f.inputUncachedTokens, 0);
+      const totalInputAfterCross = afterCrossConn.facts.reduce(
+        (s, f) => s + f.inputUncachedTokens,
+        0,
+      );
       expect(totalInputAfterCross).toBe(totalInputAfterSame + 8888);
     } finally {
       seeded.close();
@@ -674,7 +819,9 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
     const seeded = await seedSyntheticDb(dbFile, nowMs, 2_400, targetWorkspace);
 
     const wrappedDb = wrapRawDb(seeded.raw);
-    const optimizedRepo = new SessionStatsRepository({ ready: async () => wrappedDb });
+    const optimizedRepo = new SessionStatsRepository({
+      ready: async () => wrappedDb,
+    });
     const legacyRepo = referenceLegacyRepository(seeded.raw, optimizedRepo);
 
     const pricing = new UsagePricingService({
@@ -687,7 +834,12 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
         status: { sourceId: 'claude-ledger', status: 'complete' },
       }),
     };
-    const noCodex = { listCodexRoots: async () => ({ roots: [], coverage: 'complete' as const }) };
+    const noCodex = {
+      listCodexRoots: async () => ({
+        roots: [],
+        coverage: 'complete' as const,
+      }),
+    };
 
     const optimizedService = new UsageAnalyticsService(
       emptyClaude,
@@ -716,7 +868,9 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
           optimizedService.summarize({ range }, targetWorkspace),
           legacyService.summarize({ range }, targetWorkspace),
         ]);
-        expect(stripVolatileTimestamps(opt)).toEqual(stripVolatileTimestamps(leg));
+        expect(stripVolatileTimestamps(opt)).toEqual(
+          stripVolatileTimestamps(leg),
+        );
       }
     } finally {
       seeded.close();
@@ -725,13 +879,20 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
   });
 
   it('reads one consistent 90d snapshot with zero discarded passes and bounded event-loop delay while another connection commits between slices (S5)', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-s5-concurrent-'));
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'ptah-s5-concurrent-'),
+    );
     const dbFile = path.join(tmpDir, 'sessions.sqlite');
     const targetWorkspace = '/synthetic/repo-alpha/wt-1';
     const nowMs = Date.now();
     const TOTAL_ROWS = 100_000;
 
-    const seeded = await seedSyntheticDb(dbFile, nowMs, TOTAL_ROWS, targetWorkspace);
+    const seeded = await seedSyntheticDb(
+      dbFile,
+      nowMs,
+      TOTAL_ROWS,
+      targetWorkspace,
+    );
     seeded.close();
 
     let maxSqlMs = 0;
@@ -778,7 +939,8 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
               const from = typeof params[1] === 'number' ? params[1] : 0;
               const until = typeof params[2] === 'number' ? params[2] : 0;
               if (from === windowSince) snapshotStarts++;
-              if (until - from > maxGroupRangeMs) maxGroupRangeMs = until - from;
+              if (until - from > maxGroupRangeMs)
+                maxGroupRangeMs = until - from;
               const rows = stmt.all(...params);
               if (commitBetweenSlices) {
                 commitCount++;
@@ -813,7 +975,12 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
         status: { sourceId: 'claude-ledger', status: 'complete' },
       }),
     };
-    const noCodex = { listCodexRoots: async () => ({ roots: [], coverage: 'complete' as const }) };
+    const noCodex = {
+      listCodexRoots: async () => ({
+        roots: [],
+        coverage: 'complete' as const,
+      }),
+    };
     const service = new UsageAnalyticsService(
       emptyClaude,
       pricing,
@@ -841,7 +1008,10 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
           undefined,
           noCodex,
         );
-        expectedPreMid = await legacyService.summarize({ range: 90 }, targetWorkspace);
+        expectedPreMid = await legacyService.summarize(
+          { range: 90 },
+          targetWorkspace,
+        );
       } finally {
         rawBefore.close();
       }
@@ -883,8 +1053,7 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
       expect(discardedPasses).toBe(0);
       expect(groupSliceQueries).toBe(expectedSlices);
       expect(maxGroupRangeMs).toBeLessThanOrEqual(3 * 86_400_000);
-      expect(maxSqlMs).toBeLessThan(200);
-      expect(maxTickGapMs).toBeLessThan(250);
+      expectNoStall(maxSqlMs, maxTickGapMs, wallMs);
       expect(activeConnections).toBe(1);
       // The 30-slice WAL snapshot must match the pre-write facts identically (zero mid-flight leaks).
       expect(summary.facts).toEqual(expectedPreMid.facts);
@@ -892,8 +1061,14 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
 
       // The next summarize sees all mid-flight commits.
       const after = await service.summarize({ range: 90 }, targetWorkspace);
-      const totalInputBefore = summary.facts.reduce((s, f) => s + f.inputUncachedTokens, 0);
-      const totalInputAfter = after.facts.reduce((s, f) => s + f.inputUncachedTokens, 0);
+      const totalInputBefore = summary.facts.reduce(
+        (s, f) => s + f.inputUncachedTokens,
+        0,
+      );
+      const totalInputAfter = after.facts.reduce(
+        (s, f) => s + f.inputUncachedTokens,
+        0,
+      );
       expect(totalInputAfter).toBe(totalInputBefore + commitCount * 10_000);
     } finally {
       writer.close();
