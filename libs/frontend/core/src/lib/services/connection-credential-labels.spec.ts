@@ -89,18 +89,28 @@ describe('credentialLabels', () => {
     );
   });
 
-  it.each<[string, CredentialKeyState, string | null]>([
-    ['gemini-api', 'none', 'API key · No key saved'],
-    ['gemini-api', 'unreadable', 'API key · Saved key unreadable'],
-    ['gemini-api', 'not-active', null],
-    ['codex-api', 'not-active', 'API key · Not active'],
-    [
-      'codex-api',
-      'active-unsaved',
-      'API key · Active in Codex, not saved in Ptah',
-    ],
-  ])('gives %s the %s drawer subtitle', (id, keyState, expected) => {
-    expect(credentialLabels(id, { keyState })?.drawerSubtitle).toBe(expected);
+  it.each<[string, CredentialKeyState]>([
+    ['gemini-api', 'stored'],
+    ['codex-api', 'stored'],
+  ])('gives %s the %s drawer subtitle', (id, keyState) => {
+    expect(credentialLabels(id, { keyState })?.drawerSubtitle).toBe(
+      'Key saved on this machine',
+    );
+  });
+
+  // The four states below are named by the resolved native state copy, so a
+  // label-table fallback for them is forbidden. Pin that it stays gone.
+  it.each<[string, CredentialKeyState]>([
+    ['gemini-api', 'none'],
+    ['gemini-api', 'unreadable'],
+    ['gemini-api', 'not-active'],
+    ['gemini-api', 'active-unsaved'],
+    ['codex-api', 'none'],
+    ['codex-api', 'unreadable'],
+    ['codex-api', 'not-active'],
+    ['codex-api', 'active-unsaved'],
+  ])('gives %s no %s drawer subtitle', (id, keyState) => {
+    expect(credentialLabels(id, { keyState })?.drawerSubtitle).toBeNull();
   });
 
   it('does not claim a key state that the caller did not supply', () => {
