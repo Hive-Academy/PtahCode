@@ -2917,7 +2917,7 @@ export class TabManagerService {
    * `context` is a `session:stats-live` estimate's context-window reading
    * (TASK_2026_626). It is applied in the same update, so a rejected snapshot
    * carries no fill with it, and only when the snapshot is provisional and
-   * the tab already shows a reading for the same model (see
+   * a same-model reading is available from the tab or Antigravity (see
    * {@link liveContextStats}). An authoritative snapshot never writes the
    * fill. A Pi model switch discards the previous model's reading.
    *
@@ -2942,7 +2942,17 @@ export class TabManagerService {
       piModel && tab?.liveModelStats?.model !== piModel
         ? modelWithoutContext(piModel)
         : snapshot.provisional === true && context
-          ? liveContextStats(tab?.liveModelStats, context)
+          ? liveContextStats(
+              tab?.liveModelStats,
+              context,
+              tab?.claudeSessionId === snapshot.sessionId &&
+                (tab.providerId === 'antigravity-cli' ||
+                  tab.providerId === 'gemini-api') &&
+                snapshot.contextSnapshot?.contextCapacity?.providerId ===
+                  tab.providerId
+                ? snapshot.contextSnapshot
+                : undefined,
+            )
           : null;
     this.updateTabInternal(tabId, {
       sessionStats: snapshot,

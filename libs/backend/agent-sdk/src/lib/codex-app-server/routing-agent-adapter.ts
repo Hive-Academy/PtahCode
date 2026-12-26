@@ -359,6 +359,7 @@ export class RoutingAgentAdapter implements IAgentAdapter {
     ...args: Parameters<IAgentAdapter['setLiveStatsCallback']>
   ): void {
     this.legacy.setLiveStatsCallback(...args);
+    this.providerSessions?.setLiveStatsCallback(...args);
   }
   setWorktreeCreatedCallback(
     ...args: Parameters<IAgentAdapter['setWorktreeCreatedCallback']>

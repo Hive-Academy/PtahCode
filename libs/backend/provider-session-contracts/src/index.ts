@@ -42,7 +42,10 @@ export type {
   ProviderUsage,
 } from './lib/provider-session-events';
 export { projectToCliSegments } from './lib/cli-segment-projector';
-export { createFlatStreamProjector } from './lib/flat-stream-projector';
+export {
+  createFlatStreamProjector,
+  providerMessageTokenUsage,
+} from './lib/flat-stream-projector';
 export type {
   FlatStreamProjector,
   FlatStreamProjectorIds,
