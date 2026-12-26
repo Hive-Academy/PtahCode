@@ -59,6 +59,54 @@ export function isSlowOrRefusedList(error: unknown): boolean {
   return name === 'TimeoutError';
 }
 
+/** The SDK's code when a tool result violates its declared output schema. */
+const OUTPUT_SCHEMA_MISMATCH_CODE = -32600;
+/** The SDK's wording for an output-schema tool that answered text-only. */
+const MISSING_STRUCTURED_CONTENT_MARKER =
+  'has an output schema but did not return structured content';
+
+/**
+ * The MCP SDK refused an upstream result because the tool declared an output
+ * schema and the result carried no `structuredContent`. That is the
+ * connector's contract, not Ptah's: the gateway keeps the validation and only
+ * makes the failure actionable. Matched structurally (code and message) like
+ * {@link isProtocolError}, because the gateway service never imports the SDK;
+ * the synthetic fixture spec pins the marker.
+ */
+function isMissingStructuredContentError(
+  error: unknown,
+): error is Error & { readonly code: number } {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    error.code === OUTPUT_SCHEMA_MISMATCH_CODE &&
+    error.message.includes(MISSING_STRUCTURED_CONTENT_MARKER)
+  );
+}
+
+/**
+ * The tool error for a connector that broke its own output contract, or
+ * `undefined` for any other error. It names the exposed and the upstream tool,
+ * says what the connector must do, and never repeats the result's content.
+ */
+export function missingStructuredContentErrorText(
+  error: unknown,
+  names: {
+    readonly exposed: string;
+    readonly server: string;
+    readonly upstreamTool: string;
+  },
+): string | undefined {
+  if (!isMissingStructuredContentError(error)) return undefined;
+  return (
+    `${names.exposed} failed: ${names.server} declared an output schema for ` +
+    `${names.upstreamTool} but returned no structuredContent. The connector ` +
+    `must return structuredContent that matches its schema (or drop the ` +
+    `output schema). Update or report the ${names.server} connector; Ptah ` +
+    `keeps output-schema validation.`
+  );
+}
+
 /**
  * Error text safe for status and tool results: the URL and the dedup key
  * (either may carry a key) become `<server>`; a stdio server's command,
