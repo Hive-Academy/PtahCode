@@ -43,7 +43,10 @@ interface BuildResult {
   debugLines: string[];
 }
 
-async function buildWithAuthEnv(authEnv: AuthEnv): Promise<BuildResult> {
+async function buildWithAuthEnv(
+  authEnv: AuthEnv,
+  authEnvOverride?: AuthEnv,
+): Promise<BuildResult> {
   const info = jest.fn();
   const debug = jest.fn();
   const noopHooks = { createHooks: jest.fn().mockReturnValue({}) };
@@ -108,6 +111,7 @@ async function buildWithAuthEnv(authEnv: AuthEnv): Promise<BuildResult> {
       projectPath: 'D:/tmp/ws',
       tabId: 'tab-fixture',
     } as AISessionConfig,
+    ...(authEnvOverride ? { authEnvOverride } : {}),
   });
 
   const lines = (mock: jest.Mock): string[] =>
@@ -224,5 +228,50 @@ describe('SdkQueryOptionsBuilder.build — the transport gate still stands alone
     });
 
     expect(result.betas).toBeUndefined();
+  });
+});
+
+describe('SdkQueryOptionsBuilder.build — the route log describes the child env', () => {
+  it('reports the child env, not a non-named profile override', async () => {
+    // The workspace resolves to the Claude CLI login (empty vars: the child
+    // reads the CLI's own credential store), while a profile override names a
+    // third-party URL and token. #1766: `credential` and `endpoint` must
+    // describe the env the child runs with, not the override the gates read.
+    const result = await buildWithAuthEnv({}, {
+      ANTHROPIC_BASE_URL: 'https://third-party.example/v1',
+      ANTHROPIC_AUTH_TOKEN: 'override-token',
+    });
+
+    expect(result.routeLogs).toEqual([
+      expect.objectContaining({
+        credential: 'none',
+        endpoint: 'first-party',
+        // The beta gate still reads the override; unchanged by #1766.
+        betaDecision: 'third-party-endpoint',
+      }),
+    ]);
+  });
+
+  it('reports a third-party child env even when the override is a first-party key', async () => {
+    // The reverse direction: the resolution is third-party while the override
+    // looks like a direct Anthropic key. The log follows the child env, so it
+    // names the workspace token and the third-party endpoint.
+    const result = await buildWithAuthEnv(
+      {
+        ANTHROPIC_BASE_URL: 'https://openrouter.ai/api/v1',
+        ANTHROPIC_AUTH_TOKEN: 'workspace-token',
+      },
+      { ANTHROPIC_API_KEY: 'override-key' },
+    );
+
+    expect(result.routeLogs).toEqual([
+      expect.objectContaining({
+        credential: 'auth-token',
+        endpoint: 'third-party',
+        // Pinned on purpose: the beta gate still follows the override. Moving
+        // it to the child env is a separate behavior change (#1766 decision).
+        betaDecision: 'sent',
+      }),
+    ]);
   });
 });
