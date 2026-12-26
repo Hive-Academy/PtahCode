@@ -386,6 +386,8 @@ export class UpdateManager implements IAppUpdater {
       );
       return packageType.trim() === 'deb' ? '.deb' : '.appimage';
     } catch {
+      // degradation-audit: optional-capability - only a `.deb` install has this
+      // file; without it the updater offers the AppImage, as it did before.
       return '.appimage';
     }
   }
