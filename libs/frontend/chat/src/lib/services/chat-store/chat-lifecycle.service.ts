@@ -11,6 +11,7 @@ import {
   ProviderCarryOverService,
   type CarryOverClaim,
 } from '../provider-carry-over.service';
+import { UsageLimitNoticeStore } from '../usage-limit-notice.store';
 
 /**
  * ChatLifecycleService - Cross-cutting reactive lifecycle work.
@@ -38,6 +39,7 @@ export class ChatLifecycleService {
     SessionLivenessReconcilerService,
   );
   private readonly carryOver = inject(ProviderCarryOverService);
+  private readonly usageLimits = inject(UsageLimitNoticeStore);
 
   /**
    * Eagerly initialize services via dynamic import
@@ -240,6 +242,10 @@ export class ChatLifecycleService {
     }
     for (const tab of targetTabs) {
       this.dropQueue(tab.id);
+      // Not for the active-tab fallback above: that tab may not have failed.
+      if (tab.id === data.tabId || tab.claudeSessionId === data.sessionId) {
+        this.usageLimits.recordFailure(tab, data.error);
+      }
     }
     this.refreshSessionsAfterError();
   }

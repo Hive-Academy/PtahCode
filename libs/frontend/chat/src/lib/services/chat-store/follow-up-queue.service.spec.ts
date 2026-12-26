@@ -30,6 +30,7 @@ import type { ExecutionChatMessage } from '@ptah-extension/shared';
 import { ActionBannerService } from '../action-banner.service';
 import { ComposerRestoreService } from '../composer-restore.service';
 import { MessageSenderService } from '../message-sender.service';
+import { CARRY_OVER_BUSY_TEXT } from '../provider-carry-over.service';
 import { StreamViewportController } from '../stream-viewport-controller.service';
 import { FollowUpQueueService, takePendingManualWrapUpNotice } from './follow-up-queue.service';
 
@@ -1326,7 +1327,63 @@ describe('FollowUpQueueService', () => {
     });
   });
 
+  it('returns a follow-up to the composer while the tab moves to a new chat', async () => {
+    submit.mockResolvedValue({ success: false, error: CARRY_OVER_BUSY_TEXT });
+    service.enqueue('tab-1', 'later');
+    await flush();
+    expect(restore.pendingFor('tab-1')).toBe('later');
+    expect(showError).toHaveBeenCalledWith(
+      expect.stringContaining('a new chat is starting in this tab'),
+      'tab-1',
+    );
+  });
+
   describe('held slash commands', () => {
+    it('says why a command was refused before it was sent', async () => {
+      send.mockResolvedValue({
+        success: false,
+        error: 'Agents still run.',
+        keepDraft: true,
+      });
+      service.enqueue('tab-1', '/compact');
+      patchTab('tab-1', { status: 'loaded' });
+      await flush();
+      expect(restore.pendingFor('tab-1')).toBe('/compact');
+      expect(showError).toHaveBeenCalledWith(
+        'Agents still run. The command is back in the composer.',
+        'tab-1',
+      );
+    });
+
+    it('returns a command to the composer while the tab moves to a new chat', async () => {
+      send.mockResolvedValue({
+        success: false,
+        error: CARRY_OVER_BUSY_TEXT,
+        keepDraft: true,
+      });
+      service.enqueue('tab-1', '/compact');
+      patchTab('tab-1', { status: 'loaded' });
+      await flush();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(restore.pendingFor('tab-1')).toBe('/compact');
+    });
+
+    it('returns a command whose failure a banner already shows', async () => {
+      send.mockResolvedValue({
+        success: false,
+        errorAlreadyShown: true,
+        keepDraft: true,
+      });
+      service.enqueue('tab-1', '/compact');
+      patchTab('tab-1', { status: 'loaded' });
+      await flush();
+      expect(restore.pendingFor('tab-1')).toBe('/compact');
+      expect(showError).toHaveBeenCalledWith(
+        'A queued command was not sent. The command is back in the composer.',
+        'tab-1',
+      );
+    });
+
     it('restores a held command when the session folder becomes unavailable', async () => {
       send.mockResolvedValueOnce({
         success: false,

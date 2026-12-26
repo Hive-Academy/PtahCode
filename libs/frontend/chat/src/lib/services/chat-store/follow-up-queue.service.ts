@@ -38,6 +38,7 @@ import {
   type SendOutcome,
 } from '../message-sender.service';
 import { MessageValidationService } from '../message-validation.service';
+import { CARRY_OVER_BUSY_TEXT } from '../provider-carry-over.service';
 import {
   isAutomaticAdvisorySnapshot,
   mintAutomaticAdvisoryId,
@@ -159,6 +160,7 @@ const FAILURE_REASON = {
   CODEX_UNAVAILABLE: 'the provider is not connected',
   SESSION_DRIVEN_ELSEWHERE: 'the session is connected elsewhere',
 } as const;
+const NEW_CHAT_FAILURE = 'a new chat is starting in this tab';
 const UNKNOWN_FAILURE = 'the request could not be completed';
 
 function safeFailureReason(
@@ -811,6 +813,7 @@ export class FollowUpQueueService {
       !this.sending.has(tab.id) &&
       !this.sendLock.isHeld(tab.id) &&
       !this.sender.isStartPending?.(tab.id) &&
+      !this.sender.isMovingToNewChat?.(tab.id) &&
       !this.hasPending(tab.id)
     );
   }
@@ -1416,6 +1419,7 @@ export class FollowUpQueueService {
           data?.cancelled === true,
           timedOut,
         );
+        if (rawError === CARRY_OVER_BUSY_TEXT) reason = NEW_CHAT_FAILURE;
         const refusedCode = parseRpcUserErrorCode(errorCode);
         // The host log keeps only the console text, so the fields go in it too.
         this.logger.warn(
@@ -1717,6 +1721,19 @@ export class FollowUpQueueService {
     } else if (outcome?.errorCode === SESSION_FOLDER_UNAVAILABLE_CODE) {
       // The sender withdraws the prompt when the folder is unavailable.
       this.fail(clientMessageId, FAILURE_REASON[SESSION_FOLDER_UNAVAILABLE_CODE]);
+    } else if (outcome?.keepDraft) {
+      if (
+        outcome.error === CARRY_OVER_BUSY_TEXT ||
+        (!outcome.error && !outcome.errorAlreadyShown)
+      ) {
+        this.fail(clientMessageId, NEW_CHAT_FAILURE);
+      } else {
+        this.fail(
+          clientMessageId,
+          undefined,
+          `${outcome.error ?? 'A queued command was not sent.'} The command is back in the composer.`,
+        );
+      }
     } else if (this.store.settle(clientMessageId, 'failed')) {
       // The sender kept the prompt as the failed bubble; do not duplicate it.
       this.actionBanner.showError('A queued command was not sent.', tabId);
