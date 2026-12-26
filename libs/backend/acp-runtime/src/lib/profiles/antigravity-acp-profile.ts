@@ -367,13 +367,11 @@ export const antigravityAcpProfile: AcpVendorProfile = {
     ) {
       return false;
     }
-    if (tool.input !== undefined && Object.keys(tool.input).length > 0) {
-      return (
-        typeof tool.input['command'] === 'string' ||
-        typeof tool.input['CommandLine'] === 'string'
-      );
-    }
-    return true;
+    // Without a command the shape is unknown, and the call stays a normal row.
+    return (
+      typeof tool.input?.['command'] === 'string' ||
+      typeof tool.input?.['CommandLine'] === 'string'
+    );
   },
 
   /**

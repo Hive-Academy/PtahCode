@@ -632,6 +632,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     'agent_message_chunk',
     'agent_thought_chunk',
     'plan',
+    // agy reports the usage of a model step before the tools of that step.
+    'tool_call',
   ]);
 
   interface AntigravityTurnMonitor {
@@ -639,6 +641,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     readonly turnId: string;
     active: boolean;
     replyClosedByUsage: boolean;
+    /** The agent sent something in this turn, so a usage update can close it. */
+    sawOutput: boolean;
     lastBgKey: string;
     activeStallReason: 'reply-unsettled' | 'inactive' | undefined;
     lastActivityAt: number;
@@ -785,6 +789,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       turnId,
       active: true,
       replyClosedByUsage: false,
+      sawOutput: false,
       lastBgKey: '0:[]',
       activeStallReason: undefined,
       lastActivityAt: Date.now(),
@@ -1094,10 +1099,11 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       const sessionUpdateType = notification.update.sessionUpdate;
       if (monitor && ANTIGRAVITY_FOREGROUND_UPDATES.has(sessionUpdateType)) {
         monitor.replyClosedByUsage = false;
+        monitor.sawOutput = true;
       }
       const update = acpUsageUpdateSchema.safeParse(notification.update);
       if (update.success) {
-        if (monitor && profile.replyEndsWithUsageUpdate) {
+        if (monitor?.sawOutput && profile.replyEndsWithUsageUpdate) {
           monitor.replyClosedByUsage = true;
         }
         const { used, size, cost, _meta } = update.data;
@@ -1192,6 +1198,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           }
         } else if (body.type === 'toolCompleted') {
           monitor.openTools.delete(body.toolId);
+          // The agent now reads the result, so its reply is open again.
+          if (monitor.openTools.size === 0) monitor.replyClosedByUsage = false;
         }
       }
       if (monitor && ANTIGRAVITY_ACTIVITY_UPDATES.has(sessionUpdateType)) {
@@ -2342,42 +2350,6 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     return model ? { ...usage.data, model } : usage.data;
   };
 
-  const raceWithGenerationExit = async <T>(
-    target: Generation,
-    conn: AcpConnectionApi,
-    run: () => Promise<T>,
-  ): Promise<T> => {
-    if (target.closed || target.gone.signal.aborted || conn.signal.aborted) {
-      throw new Error(`${name} exited during the turn`);
-    }
-    const pending = run();
-    // degradation-audit: reported - the race below rejects with this error or
-    // with the exit. This handler only prevents an unhandled late rejection.
-    void pending.catch(() => undefined);
-    let settledRace = false;
-    let onGone: (() => void) | undefined;
-    const exitPromise = new Promise<never>((_, reject) => {
-      const fail = () => {
-        if (settledRace) return;
-        settledRace = true;
-        // Let an already-delivered response in the same stream read settle first.
-        queueMicrotask(() =>
-          reject(new Error(`${name} exited during the turn`)),
-        );
-      };
-      onGone = fail;
-      target.gone.signal.addEventListener('abort', fail, { once: true });
-      void target.transport.exited.then(fail, fail);
-      void conn.closed.then(fail, fail);
-    });
-    try {
-      return await Promise.race([pending, exitPromise]);
-    } finally {
-      settledRace = true;
-      if (onGone) target.gone.signal.removeEventListener('abort', onGone);
-    }
-  };
-
   /**
    * One accepted prompt. Every path, including a failed respawn, a missing
    * session and a prompt after abort, ends with exactly one `terminal`.
@@ -2532,11 +2504,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
             ? [{ type: 'text', text: acpInstructionsPrefix(owed) }, ...content]
             : content,
         });
-      const response: unknown = await call('session/prompt', () =>
-        isAntigravityChat
-          ? raceWithGenerationExit(target, conn, submit)
-          : submit(),
-      );
+      const response: unknown = await call('session/prompt', submit);
       // The prompt has answered, so the watchdog can be cleared.
       clearTimeout(watchdog);
       if (target === gen) turnUsage = reportedUsage(response);

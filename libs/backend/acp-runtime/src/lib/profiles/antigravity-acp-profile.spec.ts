@@ -1076,7 +1076,7 @@ describe('antigravityAcpProfile — B4b background tools', () => {
         title: 'Sleep',
         kind: 'execute',
       }),
-    ).toBe(true);
+    ).toBe(false);
 
     // Exclude MCP calls (even when kind === 'execute')
     expect(

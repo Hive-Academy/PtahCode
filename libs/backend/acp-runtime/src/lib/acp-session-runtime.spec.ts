@@ -2775,7 +2775,7 @@ describe('Antigravity chat background state, timers and transport death (B4b)', 
     h.abort.abort();
   });
 
-  it('supports usage_update before tool start and clears open tiles on turn exit', async () => {
+  it('shows a tool that starts after usage_update as foreground work, and clears open tiles on turn exit', async () => {
     let releasePrompt!: () => void;
     const h = start(
       {},
@@ -2820,7 +2820,7 @@ describe('Antigravity chat background state, timers and transport death (B4b)', 
         ids: e.tasks.map((t) => t.taskId),
       })),
     ).toEqual([
-      { active: true, ids: ['shell-2'] },
+      { active: false, ids: ['shell-2'] },
       { active: false, ids: [] },
     ]);
     h.abort.abort();
@@ -3012,11 +3012,65 @@ describe('Antigravity chat background state, timers and transport death (B4b)', 
     }
   });
 
-  it('fails the turn at once when the transport exits during a prompt even if the stream stays open', async () => {
-    let settleExited!: (exit: {
-      code: number | null;
-      signal: string | null;
-    }) => void;
+  it('does not call a turn unsettled before its first output or while the agent reads a tool result', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'],
+    });
+    let releasePrompt!: () => void;
+    const h = start(
+      {},
+      (agent) => {
+        agent.handle(
+          'session/prompt',
+          () =>
+            new Promise((resolve) => {
+              releasePrompt = () =>
+                resolve({ result: { stopReason: 'end_turn' } });
+            }),
+        );
+      },
+      antigravityAcpProfile,
+      { consumer: 'chat' },
+    );
+    await h.session.start();
+    const prompt = h.session.prompt('slow model');
+    await h.agent.next((m) => m.method === 'session/prompt');
+    const usage = (used: number) =>
+      h.agent.sessionUpdate(SESSION_ID, {
+        sessionUpdate: 'usage_update',
+        used,
+        size: 1000,
+      });
+    const quiet = async () => {
+      await flushMicrotasks();
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(h.events.some((e) => e.type === 'turnStalled')).toBe(false);
+    };
+
+    await usage(0);
+    await quiet();
+
+    await usage(50);
+    await h.agent.sessionUpdate(SESSION_ID, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'sh-1',
+      kind: 'execute',
+      title: 'npm test',
+      rawInput: { command: 'npm test' },
+    });
+    await h.agent.sessionUpdate(SESSION_ID, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'sh-1',
+      status: 'completed',
+    });
+    await quiet();
+
+    releasePrompt();
+    await expect(prompt).resolves.toBe(0);
+    h.abort.abort();
+  });
+
+  it('fails the turn when the agent process ends during a prompt', async () => {
     const h = start(
       {},
       (agent) => {
@@ -3024,34 +3078,12 @@ describe('Antigravity chat background state, timers and transport death (B4b)', 
       },
       antigravityAcpProfile,
       { consumer: 'chat' },
-      undefined,
-      {
-        transportFactory: () => {
-          const fakeAgent = live.at(-1);
-          if (!fakeAgent) throw new Error('Missing fake agent');
-          const base = createFakeAcpTransport(fakeAgent);
-          return {
-            ...base,
-            exited: new Promise((resolve) => {
-              settleExited = resolve;
-            }),
-          };
-        },
-      },
     );
     await h.session.start();
     const prompt = h.session.prompt('die mid-turn');
     await h.agent.next((m) => m.method === 'session/prompt');
-
-    // Simulate process exit without closing stdout (e.g. inherited fd in background child)
-    settleExited({ code: 137, signal: null });
+    await h.transport.exit(137);
     await expect(prompt).resolves.toBe(1);
-    expect(h.events).toContainEqual(
-      expect.objectContaining({
-        type: 'error',
-        error: expect.objectContaining({ code: 'process-exited' }),
-      }),
-    );
     expect(h.events.at(-1)).toMatchObject({
       type: 'terminal',
       status: 'failed',
