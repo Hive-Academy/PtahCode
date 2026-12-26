@@ -306,7 +306,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     if (
       this.inFlight.has(sessionId) ||
       this.holdsTicket(params.tabId, receivedAt) ||
-      this.oldSession.isBusy(sessionId, params.tabId)
+      this.oldSession.isBusy(sessionId)
     ) {
       return failure('IN_FLIGHT');
     }
@@ -378,7 +378,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     // Runs in one synchronous step with the adapter call. A turn may have
     // started while the history was read and the launch was prepared.
     const onAdmitted = (): void => {
-      if (this.oldSession.isBusy(sessionId, tabId)) throw new CarryOverSessionBusyError();
+      if (this.oldSession.isBusy(sessionId)) throw new CarryOverSessionBusyError();
       detached = this.oldSession.detach(sessionId, tabId);
       if (requestId) this.issueTicket(tabId, requestId, receivedAt);
     };
@@ -387,7 +387,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
       if (requestId) this.dropTicket(tabId, requestId);
     };
     // Checked here too: a refusal now costs no preparation.
-    if (this.oldSession.isBusy(sessionId, tabId)) return failure('IN_FLIGHT');
+    if (this.oldSession.isBusy(sessionId)) return failure('IN_FLIGHT');
     let start: Awaited<ReturnType<ChatSessionService['startSession']>>;
     try {
       start = await this.session.startSession(
@@ -442,7 +442,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     tabId: string,
     detached: DetachedTab | undefined,
   ): void {
-    if (this.oldSession.isBusy(sessionId, tabId))
+    if (this.oldSession.isBusy(sessionId))
       this.logger.warn('[carry-over] old session ended during a turn or with queued input', {
         sessionId,
         tabId,

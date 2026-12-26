@@ -92,7 +92,7 @@ describe('ChatCarryOverOldSession', () => {
     await h.service.release(OLD, TAB);
     expect(h.endSessionIfTokenMatches).not.toHaveBeenCalled();
     expect(h.codex.closeSession).not.toHaveBeenCalled();
-    expect(h.service.isBusy(OLD, TAB)).toBe(false);
+    expect(h.service.isBusy(OLD)).toBe(false);
   });
 
   it.each([
@@ -104,13 +104,26 @@ describe('ChatCarryOverOldSession', () => {
     ['queued provider input', { provider: native([onTab(OLD)], true, 1) }],
   ])('is busy with %s, and a release ends it all the same', async (_label, options) => {
     const h = harness(options);
-    expect(h.service.isBusy(OLD, TAB)).toBe(true);
+    expect(h.service.isBusy(OLD)).toBe(true);
     await h.service.release(OLD, TAB);
     expect(
       h.endSessionIfTokenMatches.mock.calls.length +
         h.codex.closeSession.mock.calls.length +
         h.provider.closeSession.mock.calls.length,
     ).toBe(1);
+  });
+
+  it.each([
+    ['Claude', { records: [record({ tabId: 'other', turnInFlight: true })] }],
+    ['Codex', { codex: native([onTab(OLD, 'other')], false) }],
+    ['a provider session', { provider: native([onTab(OLD, 'other')], false) }],
+  ])('a turn that another tab sent to %s is busy, and a release keeps it', async (_label, options) => {
+    const h = harness(options);
+    expect(h.service.isBusy(OLD)).toBe(true);
+    await h.service.release(OLD, TAB);
+    expect(h.endSessionIfTokenMatches).not.toHaveBeenCalled();
+    expect(h.codex.closeSession).not.toHaveBeenCalled();
+    expect(h.provider.closeSession).not.toHaveBeenCalled();
   });
 
   it('detaches the old session of this tab', () => {
@@ -122,7 +135,7 @@ describe('ChatCarryOverOldSession', () => {
   it('is idle after a turn that failed, for example on a usage limit', () => {
     // The CLI said it is idle; the turn's own flag can still be set.
     const failed = record({ rootSessionState: 'idle', nativeTurnActive: true });
-    expect(harness({ records: [failed] }).service.isBusy(OLD, TAB)).toBe(false);
-    expect(harness({ codex: native([onTab(OLD)]) }).service.isBusy(OLD, TAB)).toBe(false);
+    expect(harness({ records: [failed] }).service.isBusy(OLD)).toBe(false);
+    expect(harness({ codex: native([onTab(OLD)]) }).service.isBusy(OLD)).toBe(false);
   });
 });

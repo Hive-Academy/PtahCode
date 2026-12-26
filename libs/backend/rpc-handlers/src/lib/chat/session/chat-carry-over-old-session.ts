@@ -1,7 +1,10 @@
 /**
  * The live side of a carry-over's old session. The new session has the same
- * tab id, so every lookup names the old session id and the tab together, and
- * the end is addressed by the old id (and, for Claude, its record's token).
+ * tab id, so every lookup names the old session id, and the end is addressed by
+ * that id (and, for Claude, its record's token).
+ *
+ * Several tabs can show the old session. Its live record names one of them: the
+ * tab that opened it or sent the last prompt. Only that tab may end it.
  */
 import { inject, injectable } from 'tsyringe';
 
@@ -40,11 +43,14 @@ export class ChatCarryOverOldSession {
     private readonly providerSessions?: NativeSessions | null,
   ) {}
 
-  /** A turn runs in the session on this tab, or input waits for one. */
-  isBusy(sessionId: SessionId, tabId: string): boolean {
-    const record = this.claudeRecord(sessionId, tabId);
+  /**
+   * A turn runs in the session, or input waits for one. Not limited to the
+   * switched tab: another tab that shows the session can have sent the prompt.
+   */
+  isBusy(sessionId: SessionId): boolean {
+    const record = this.claudeRecord(sessionId);
     if (record && (isRootBusy(record) || record.messageQueue.length > 0)) return true;
-    return this.nativeOwners(sessionId, tabId).some(
+    return this.nativeOwners(sessionId).some(
       (owner) => !owner.canSendFollowUp(sessionId) || owner.queuedInputCount(sessionId) > 0,
     );
   }
@@ -61,7 +67,8 @@ export class ChatCarryOverOldSession {
    * Ends the detached session while it is still bound to this tab. Two live
    * sessions of one tab make its Ptah MCP caller ambiguous: it then cannot
    * start child sessions and its lanes are read-only. A session another tab
-   * took over stays. The chat itself is kept: opening it again resumes it.
+   * took over stays. The chat itself is kept: opening it again, or a message
+   * from another tab that shows it, resumes it.
    *
    * A turn that began after the last busy check ends too. To wait for it is
    * not safe: its approval and question cards do not go through the stream, so
@@ -88,18 +95,28 @@ export class ChatCarryOverOldSession {
     await Promise.all(ends);
   }
 
-  private claudeRecord(sessionId: SessionId, tabId: string) {
+  /** The live record of the session; with `tabId`, only while that tab holds it. */
+  private claudeRecord(sessionId: SessionId, tabId?: string) {
     return this.claude
       .findMatches(sessionId)
-      .find((record) => record.realSessionId === sessionId && record.tabId === tabId);
+      .find(
+        (record) =>
+          record.realSessionId === sessionId &&
+          (tabId === undefined || record.tabId === tabId),
+      );
   }
 
-  private nativeOwners(sessionId: SessionId, tabId: string): NativeSessions[] {
+  /** The runtime that holds the session; with `tabId`, only while that tab does. */
+  private nativeOwners(sessionId: SessionId, tabId?: string): NativeSessions[] {
     return [this.codex, this.providerSessions].filter(
       (owner): owner is NativeSessions =>
         owner
           ?.findLiveChatSessions(sessionId)
-          .some((live) => live.sessionId === sessionId && live.tabId === tabId) === true,
+          .some(
+            (live) =>
+              live.sessionId === sessionId &&
+              (tabId === undefined || live.tabId === tabId),
+          ) === true,
     );
   }
 }

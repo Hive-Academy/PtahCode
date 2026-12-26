@@ -579,7 +579,7 @@ describe('ChatCarryOverService: the old session', () => {
   it('a running turn refuses the launch before anything is read', async () => {
     const h = harness({ ...claudeSource, busy: [true] });
     await expect(h.service.carryOver(launch)).resolves.toMatchObject({ reason: 'IN_FLIGHT' });
-    expect(h.isBusy).toHaveBeenCalledWith(SESSION_ID, TAB_ID);
+    expect(h.isBusy).toHaveBeenCalledWith(SESSION_ID);
     expect(h.prepare).not.toHaveBeenCalled();
     expect(h.read).not.toHaveBeenCalled();
     // The refusal holds nothing: the next click works.
