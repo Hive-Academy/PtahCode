@@ -48,3 +48,10 @@ The review approved the pull request. None of these points blocks the release.
 The review approved the merge. This point is low and does not block the release.
 
 - `chat-stream-broadcaster.service.ts:712-718` and `828-842`: a detached loop with the tab ID as key can still end when the new chat registers under the same key. The old session then gets no `chat:sessionEnded`, and its turn-state record stays.
+
+## Follow-ups from the independent review of #2056 (40c1e48059 and 66d9de4542)
+
+The review approved both parts. None of these points blocks the release.
+
+1. `acp-session-runtime.ts:2930` and `2951-2973`: if agy exits and the user clicks Stop before stdout ends (at most about 500 ms), `cancelPrompt` returns false. The adapter then closes the session as broken, and the last part of the reply is lost. This is not worse than before. Solution: in `work()`, if `target.closed`, wait for `settled` and send no cancel. The present test does not check the return value of `interrupt()`.
+2. `follow-up-queue.service.ts:1211-1212`: the "Could not send it now" note stays after the move to a new chat ends.
