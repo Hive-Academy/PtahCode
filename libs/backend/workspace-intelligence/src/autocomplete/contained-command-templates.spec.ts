@@ -238,6 +238,82 @@ describe('ContainedCommandTemplates', () => {
     expect(projectFailed.entries.size).toBe(0);
   });
 
+  it('lists only commands that dispatch accepts when a scan fails', async () => {
+    writeProjectCmd('review.md', 'Project review');
+    writeUserCmd('helper.md', 'User helper');
+    const loop = (base: string) =>
+      symlinkSync('loop', join(base, '.claude', 'commands', 'loop'));
+    const scope = {
+      workspaceRoot,
+      providerId: 'antigravity-cli',
+      sessionId: 's1',
+    };
+
+    loop(homeDir);
+    expect((await templates.list(scope)).map((ref) => ref.name)).toEqual([
+      'review',
+    ]);
+    const scan = await templates.scanForDispatch(scope);
+    expect([...scan.entries.keys()]).toEqual(['review']);
+
+    loop(workspaceRoot);
+    expect(await templates.list(scope)).toEqual([]);
+  });
+
+  it.each([
+    'js',
+    'javascript',
+    'JS',
+    'JavaScript',
+    ' js',
+    'js ',
+    'coffee',
+    'json',
+    'toml',
+    'constructor',
+  ])(
+    'accepts only YAML frontmatter and reads "---%s" as text',
+    async (language) => {
+      const probe = '__ptahFrontmatterProbe';
+      const globals = globalThis as unknown as Record<string, unknown>;
+      delete globals[probe];
+      const content = `---${language}\n(globalThis.${probe} = true, { description: 'from code' })\n---\nBody`;
+      writeProjectCmd('probe.md', content);
+      const scope = {
+        workspaceRoot,
+        providerId: 'antigravity-cli',
+        sessionId: 's1',
+      };
+      try {
+        const listed = await templates.list(scope);
+        expect(listed.map((ref) => ref.name)).toEqual(['probe']);
+        expect(listed[0].description).not.toBe('from code');
+        const scan = await templates.scanForDispatch(scope);
+        const ref = scan.entries.get('probe');
+        if (!ref) throw new Error('Expected the probe template');
+        expect(await templates.read(ref)).toContain('Body');
+        expect(globals[probe]).toBeUndefined();
+      } finally {
+        delete globals[probe];
+      }
+    },
+  );
+
+  it.each(['yaml', 'yml', ' YAML'])(
+    'still reads "---%s" as YAML frontmatter',
+    async (language) => {
+      writeProjectCmd(
+        'typed.md',
+        `---${language}\ndescription: Typed\n---\nBody`,
+      );
+      const listed = await templates.list({
+        workspaceRoot,
+        providerId: 'antigravity-cli',
+      });
+      expect(listed[0].description).toBe('Typed');
+    },
+  );
+
   it('marks same-scope folded-name duplicates as errored without falling back to user', async () => {
     writeProjectCmd('a/Review.md', 'One');
     writeProjectCmd('b/review.md', 'Two');

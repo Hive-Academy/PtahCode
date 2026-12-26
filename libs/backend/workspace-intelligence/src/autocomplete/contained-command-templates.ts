@@ -47,7 +47,10 @@ interface ListedWinner {
 }
 
 interface ScannedScopeResult {
-  readonly entries: Map<string, { ref: AntigravitySlashTemplateRef; target: RefTarget }>;
+  readonly entries: Map<
+    string,
+    { ref: AntigravitySlashTemplateRef; target: RefTarget }
+  >;
   readonly errored: Set<string>;
   readonly scanFailed: boolean;
   /** A linked folder outside the root was not read. */
@@ -64,6 +67,34 @@ const FRONTMATTER_BLOCK =
   /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/;
 
 const FRONTMATTER_ENTRY = /^([A-Za-z0-9_-]+)[ \t]*:[ \t]*(.*)$/;
+
+/** The format name after the opening delimiter, for example `---yaml`. */
+const FRONTMATTER_LANGUAGE = /^\uFEFF?---([^\r\n]*)/;
+
+const refuseEngine = {
+  parse: (): never => {
+    throw new Error('Only YAML frontmatter is supported');
+  },
+};
+
+/**
+ * Only YAML frontmatter is accepted: the files come from the opened folder.
+ * Any options object also opts out of the gray-matter cache of failed parses.
+ */
+const MATTER_OPTIONS = {
+  language: 'yaml',
+  engines: {
+    js: refuseEngine,
+    javascript: refuseEngine,
+    json: refuseEngine,
+    coffee: refuseEngine,
+  },
+};
+
+function hasYamlFrontmatter(raw: string): boolean {
+  const language = FRONTMATTER_LANGUAGE.exec(raw)?.[1].trim().toLowerCase();
+  return !language || language === 'yaml' || language === 'yml';
+}
 
 function stripWrappingQuotes(value: string): string {
   const trimmed = value.trim();
@@ -102,9 +133,10 @@ function parseFrontmatterTolerant(raw: string): ParsedFrontmatter {
 }
 
 function parseFrontmatterLenient(raw: string): ParsedFrontmatter {
+  // The tolerant reader only splits text, so any other format stays text.
+  if (!hasYamlFrontmatter(raw)) return parseFrontmatterTolerant(raw);
   try {
-    // Pass `{}` so gray-matter does not cache unparsed failures globally.
-    const parsed = matter(raw, {});
+    const parsed = matter(raw, MATTER_OPTIONS);
     const data: Record<string, string> = {};
     for (const [key, value] of Object.entries(parsed.data)) {
       if (typeof value === 'string') {
@@ -120,7 +152,9 @@ function parseFrontmatterLenient(raw: string): ParsedFrontmatter {
   }
 }
 
-function extractDescriptionFromMarkdown(markdownContent: string): string | null {
+function extractDescriptionFromMarkdown(
+  markdownContent: string,
+): string | null {
   const lines = markdownContent.split('\n');
   for (const line of lines) {
     const trimmed = line.trim();
@@ -158,11 +192,25 @@ async function classifyUncontained(
   }
 }
 
+/**
+ * A failed scan can hide a higher-priority file or a duplicate. Only a project
+ * winner is certain when just the user scan failed. The menu and the dispatch
+ * use the same rule, so the menu shows no command that dispatch refuses.
+ */
+function dropUncertainWinners(
+  entries: Map<string, AntigravitySlashTemplateRef>,
+  failedScopes: ReadonlySet<'project' | 'user'>,
+): void {
+  for (const [folded, ref] of entries) {
+    if (failedScopes.has('project') || failedScopes.has(ref.scope)) {
+      entries.delete(folded);
+    }
+  }
+}
+
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
-    throw signal.reason instanceof Error
-      ? signal.reason
-      : new Error('Aborted');
+    throw signal.reason instanceof Error ? signal.reason : new Error('Aborted');
   }
 }
 
@@ -177,7 +225,10 @@ export class ContainedCommandTemplates {
   private readonly onBeforeScanDir?: (dir: string) => Promise<void>;
 
   /** Private ref -> contained file/root mapping; never looks up again by name. */
-  private readonly refTargets = new WeakMap<AntigravitySlashTemplateRef, RefTarget>();
+  private readonly refTargets = new WeakMap<
+    AntigravitySlashTemplateRef,
+    RefTarget
+  >();
 
   /** Listed winner ledger per `(normalizedRoot, providerId, sessionId|draft)`. */
   private readonly ledgers = new Map<string, Map<string, ListedWinner>>();
@@ -251,8 +302,12 @@ export class ContainedCommandTemplates {
     const generation = (this.listGenerations.get(key) ?? 0) + 1;
     this.listGenerations.set(key, generation);
 
-    const { entries, targets } = await this.scanCombined(scope, signal);
+    const { entries, targets, failedScopes } = await this.scanCombined(
+      scope,
+      signal,
+    );
     throwIfAborted(signal);
+    dropUncertainWinners(entries, failedScopes);
 
     if (this.listGenerations.get(key) !== generation) {
       return [];
@@ -309,13 +364,8 @@ export class ContainedCommandTemplates {
       }
     }
 
-    // A failed scan can hide a higher-priority file or a duplicate. Only a
-    // project winner is certain when just the user scan failed.
+    dropUncertainWinners(entries, failedScopes);
     for (const [folded, ref] of entries) {
-      if (failedScopes.has('project') || failedScopes.has(ref.scope)) {
-        entries.delete(folded);
-        continue;
-      }
       const target = targets.get(folded);
       if (target) {
         this.refTargets.set(ref, target);
@@ -373,11 +423,7 @@ export class ContainedCommandTemplates {
       typeof scope.sessionId === 'string' && scope.sessionId.trim().length > 0
         ? scope.sessionId.trim()
         : '__draft__';
-    return JSON.stringify([
-      normalizedRoot,
-      scope.providerId ?? '',
-      sessionId,
-    ]);
+    return JSON.stringify([normalizedRoot, scope.providerId ?? '', sessionId]);
   }
 
   private async scanCombined(
@@ -650,7 +696,10 @@ export class ContainedCommandTemplates {
         }
 
         const maybeDir = targetStat as { readonly isDirectory?: () => boolean };
-        if (typeof maybeDir.isDirectory === 'function' && maybeDir.isDirectory()) {
+        if (
+          typeof maybeDir.isDirectory === 'function' &&
+          maybeDir.isDirectory()
+        ) {
           const subFailed = await this.walkCommandsDir(
             targetReal,
             commandsRoot,
@@ -726,8 +775,7 @@ export class ContainedCommandTemplates {
       throwIfAborted(signal);
       const { data, content } = parseFrontmatterLenient(raw);
       const parsedDesc =
-        data['description']?.trim() ||
-        extractDescriptionFromMarkdown(content);
+        data['description']?.trim() || extractDescriptionFromMarkdown(content);
       if (parsedDesc) {
         description = parsedDesc;
       }

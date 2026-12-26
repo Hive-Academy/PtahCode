@@ -484,7 +484,9 @@ export class ComposerInputController {
   }
 
   closeSuggestions(): void {
+    // The dropped fetch does not reset the loading state itself.
     this._commandFetchSeq++;
+    this._isFetching.set(false);
     this._showSuggestions.set(false);
     this._suggestionMode.set(null);
     this._currentQuery.set('');
@@ -859,15 +861,21 @@ function commandMatchTier(
  * `/context` + Enter picks `context`, never an earlier `compact` whose
  * description mentions context (F4). An empty query keeps every command.
  */
-export function rankCommandMatches<T extends { readonly name: string; readonly description?: string }>(
-  commands: readonly T[],
-  query: string,
-): T[] {
+export function rankCommandMatches<
+  T extends { readonly name: string; readonly description?: string },
+>(commands: readonly T[], query: string): T[] {
   const needle = query.trim().replace(/^\//, '').toLowerCase();
   if (!needle) return [...commands];
   return commands
-    .map((command, index) => ({ command, index, tier: commandMatchTier(command, needle) }))
-    .filter((entry): entry is { command: T; index: number; tier: number } => entry.tier !== null)
+    .map((command, index) => ({
+      command,
+      index,
+      tier: commandMatchTier(command, needle),
+    }))
+    .filter(
+      (entry): entry is { command: T; index: number; tier: number } =>
+        entry.tier !== null,
+    )
     .sort((a, b) => a.tier - b.tier || a.index - b.index)
     .map((entry) => entry.command);
 }

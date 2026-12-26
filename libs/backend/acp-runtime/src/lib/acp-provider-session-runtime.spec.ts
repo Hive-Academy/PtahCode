@@ -1731,6 +1731,18 @@ describe('Antigravity typed slash admission', () => {
     expect(promptsOf(agent)).toEqual([]);
     await session.close();
   });
+  it('reports a process that exits during the mode switch as exited', async () => {
+    const { agent, transport, open } = harness();
+    const session = await open();
+    agent.handle('session/set_mode', () => {
+      void transport.exit(1);
+      return new Promise(() => undefined);
+    });
+    await expect(
+      prepare(session, input, new AbortController().signal),
+    ).rejects.toMatchObject({ code: 'process-exited' });
+    expect(promptsOf(agent)).toEqual([]);
+  });
   it('submits seeded compact once, first, after one mode switch', async () => {
     const { agent, open } = harness();
     const lookup = templates();
