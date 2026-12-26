@@ -49,9 +49,9 @@ function harness({
     listeners.add(listener);
     return () => listeners.delete(listener);
   };
-  const turn = (sessionId: SessionId, phase: string) =>
+  const turn = (sessionId: SessionId, phase: string, retirementOnly = false) =>
     listeners.forEach((listener) =>
-      listener({ tabId: 'any', sessionId, event: { phase } }),
+      listener({ tabId: 'any', sessionId, event: { phase, retirementOnly } }),
     );
   const service = new ChatCarryOverOldSession(
     {
@@ -188,6 +188,15 @@ describe('ChatCarryOverOldSession', () => {
     const h = harness();
     const watch = h.service.watchTurns(OLD);
     h.turn(OLD, 'failed');
+    expect(watch.started()).toBe(true);
+  });
+
+  it('reports an end without a start, but not a retired prompt', () => {
+    const h = harness();
+    const watch = h.service.watchTurns(OLD);
+    h.turn(OLD, 'idle', true);
+    expect(watch.started()).toBe(false);
+    h.turn(OLD, 'idle');
     expect(watch.started()).toBe(true);
   });
 

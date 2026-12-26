@@ -42,7 +42,8 @@ export interface OldSessionTurnWatch {
 
 /**
  * The phases that show a turn. `awaiting-background` and `sleeping` are also
- * published while no turn runs, for example when a background task ends.
+ * published while no turn runs. So is `idle` when the last background task
+ * ends: it then refuses one switch, which is safer than a missed turn.
  */
 const TURN_PHASES: ReadonlySet<string> = new Set([
   'generating',
