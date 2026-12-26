@@ -8,6 +8,7 @@
     "email": "support@ptah.live"
   },
   "homepage": "https://github.com/Hive-Academy/PtahCode",
+  "license": "MIT",
   "private": true,
   "dependencies": {
     "@agentclientprotocol/sdk": "*",

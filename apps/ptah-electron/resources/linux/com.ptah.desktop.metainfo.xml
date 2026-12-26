@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.ptah.desktop</id>
+  <name>PtahCode</name>
+  <summary>Desktop workspace for AI coding agents</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="live.ptah">
+    <name>Hive Academy</name>
+  </developer>
+  <description>
+    <p>
+      PtahCode runs Claude Code, Codex and other coding agents in one desktop
+      workspace. You can start several agents, review their changes and keep the
+      history of each project.
+    </p>
+  </description>
+  <launchable type="desktop-id">ptah-desktop.desktop</launchable>
+  <pkgname>ptah-desktop</pkgname>
+  <icon type="stock">ptah-desktop</icon>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <url type="homepage">https://ptah.live</url>
+  <url type="bugtracker">https://github.com/Hive-Academy/PtahCode/issues</url>
+  <url type="vcs-browser">https://github.com/Hive-Academy/PtahCode</url>
+  <content_rating type="oars-1.1" />
+</component>
