@@ -252,6 +252,9 @@ export function readLedgerChangeToken(
     }
     return `${dv.data_version}:${tc.changes}`;
   } catch {
+    // degradation-audit: optional-capability - without the counters a caller
+    // cannot detect a concurrent write, so it reads once and caches nothing.
+    // The data query that follows reports a real database fault.
     return null;
   }
 }

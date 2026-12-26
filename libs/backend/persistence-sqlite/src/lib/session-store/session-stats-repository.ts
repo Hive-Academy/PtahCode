@@ -235,8 +235,9 @@ export class SessionStatsRepository {
       }));
     }
 
-    // A second connection is an optimization. If it cannot open, the
-    // bounded reads on the primary connection still work.
+    // degradation-audit: optional-capability - a second connection only makes
+    // the read faster. Without it, the bounded reads below use the primary
+    // connection, and that connection reports a real database fault.
     const roConn =
       (await this.store.openReadOnlyConnection?.().catch(() => null)) ?? null;
     signal?.throwIfAborted();

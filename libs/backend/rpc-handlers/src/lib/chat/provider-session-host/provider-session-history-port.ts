@@ -154,8 +154,12 @@ async function historyStats(
       ),
       interrupted,
     ]);
-  } catch {
-    logger.warn('Provider history totals unavailable.');
+  } catch (error: unknown) {
+    // degradation-audit: reported - logged at warn here; the transcript still
+    // loads, without totals.
+    logger.warn('Provider history totals unavailable.', {
+      reason: error instanceof Error ? error.name : 'unknown',
+    });
     return null;
   } finally {
     clearTimeout(timer);
