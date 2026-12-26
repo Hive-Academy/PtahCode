@@ -1043,6 +1043,7 @@ describe('ProviderSessionChatAdapter', () => {
     expect(live.steer).toHaveBeenCalledWith(
       { text: 'a', clientMessageId: 'a' },
       'turn-1',
+      expect.any(Function),
     );
     expect(h.adapter.resolveLiveSessionId('tab')).toBe(id);
     expect(h.ports.setTabId).not.toHaveBeenCalled();
@@ -2035,9 +2036,9 @@ describe('ProviderSessionChatAdapter', () => {
       if (action === 'stop') await h.adapter.interruptSession(id, 'user-stop');
       else if (action === 'close') h.adapter.endSession(id);
       else await h.adapter.withdrawQueuedFollowUp(id, 'c2');
+      await expect(steering).resolves.toMatchObject({ ok: false });
       answer();
       await toggle.catch(() => undefined);
-      await expect(steering).resolves.toMatchObject({ ok: false });
       expect(live.steer).not.toHaveBeenCalled();
       expect(live.prompt).toHaveBeenCalledTimes(1);
       expect(
@@ -4027,7 +4028,7 @@ describe('ProviderSessionChatAdapter Pi cancellation and queue regressions', () 
       end();
       await events;
       await flush();
-      expect(live.prompt).toHaveBeenCalledTimes(1);
+      expect(live.prompt).toHaveBeenCalledTimes(2);
       release();
       await expect(steering).resolves.toEqual({
         ok: false,
@@ -4045,6 +4046,7 @@ describe('ProviderSessionChatAdapter Pi cancellation and queue regressions', () 
 
     it('lets a waiting peer message start after it was withdrawn', async () => {
       const { h, id, live, events, steering, release, end } = await preparing();
+      await h.adapter.withdrawQueuedFollowUp(id, 'c2');
       end();
       await events;
       const peer = h.adapter.sendMessageToSession(id, 'from a peer', {
@@ -4419,3 +4421,127 @@ describe.each([
     });
   });
 });
+
+it('B4a releases a withdrawn serial owner without waiting for file preparation', async () => {
+  const h = setup();
+  const events = collect(
+    await h.adapter.startChatSession({ tabId: 'tab', prompt: 'first' }),
+  );
+  const live = h.lives[0];
+  await promptedTurn(live);
+  const id = h.resolved.mock.calls[0][1] as SessionId;
+  for (const clientMessageId of ['a', 'b'])
+    await h.adapter.sendMessageToSession(id, clientMessageId, {
+      clientMessageId,
+      queueIntent: 'next-turn',
+      files: ['a.ts'],
+    });
+  live.caps = { ...live.caps, steer: true };
+  live.steer = jest.fn(async () => ({ turnId: 'turn-1' }));
+  let release!: () => void;
+  h.realpath.mockImplementationOnce(async (path) => {
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return path;
+  });
+  const first = h.adapter.steerQueuedFollowUp(id, 'a');
+  const second = h.adapter.steerQueuedFollowUp(id, 'b');
+  await flush();
+  expect(live.steer).not.toHaveBeenCalled();
+  await h.adapter.withdrawQueuedFollowUp(id, 'a');
+  await expect(first).resolves.toEqual({ ok: false, code: 'NOT_QUEUED' });
+  await expect(second).resolves.toEqual({ ok: true });
+  release();
+  live.emit({ type: 'terminal', status: 'completed', disposition: 'reusable' });
+  await events;
+});
+
+it('B4a preserves synchronous acceptance when Stop precedes the receipt continuation', async () => {
+  const h = setup();
+  const events = collect(
+    await h.adapter.startChatSession({ tabId: 'tab', prompt: 'first' }),
+  );
+  const live = h.lives[0];
+  await promptedTurn(live);
+  const id = h.resolved.mock.calls[0][1] as SessionId;
+  await h.adapter.sendMessageToSession(id, 'next', {
+    clientMessageId: 'a',
+    queueIntent: 'next-turn',
+  });
+  live.caps = { ...live.caps, steer: true };
+  live.steer = jest.fn(
+    async (_input: ProviderTurnInput, _turn: string, accepted?: () => void) => {
+      accepted?.();
+      h.adapter.endSession(id);
+      return { turnId: 'turn-1' };
+    },
+  );
+  await expect(h.adapter.steerQueuedFollowUp(id, 'a')).resolves.toEqual({
+    ok: true,
+  });
+  expect(
+    h.followUps
+      .filter((change) => change.clientMessageId === 'a')
+      .map((change) => change.state),
+  ).toEqual(['queued', 'steered']);
+  live.exit();
+  await events;
+});
+
+it.each(['stop', 'close', 'turn-end'] as const)(
+  'B4a releases serial and input waiters on %s before file work resolves',
+  async (action) => {
+    const h = setup();
+    const events = collect(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'first' }),
+    );
+    const live = h.lives[0];
+    await promptedTurn(live);
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    for (const clientMessageId of ['a', 'b'])
+      await h.adapter.sendMessageToSession(id, clientMessageId, {
+        clientMessageId,
+        queueIntent: 'next-turn',
+        files: ['a.ts'],
+      });
+    live.caps = { ...live.caps, steer: true };
+    live.steer = jest.fn(async () => ({ turnId: 'turn-1' }));
+    let rejectInput!: (reason: Error) => void;
+    h.realpath.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectInput = reject;
+        }),
+    );
+    const first = h.adapter.steerQueuedFollowUp(id, 'a');
+    const second = h.adapter.steerQueuedFollowUp(id, 'b');
+    await flush();
+    if (action === 'stop') await h.adapter.interruptSession(id, 'user-stop');
+    else if (action === 'close') h.adapter.endSession(id);
+    else
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+      });
+    await expect(first).resolves.toMatchObject({ ok: false });
+    await expect(second).resolves.toMatchObject({ ok: false });
+    expect(live.steer).not.toHaveBeenCalled();
+    rejectInput(new Error('synthetic abandoned input error'));
+    await flush();
+    if (action !== 'turn-end')
+      for (const clientMessageId of ['a', 'b']) {
+        expect(
+          h.followUps.filter(
+            (change) =>
+              change.clientMessageId === clientMessageId &&
+              change.state === 'failed',
+          ),
+        ).toHaveLength(1);
+      }
+    h.adapter.endSession(id);
+    live.exit();
+    await events;
+  },
+);

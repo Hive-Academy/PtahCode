@@ -51,7 +51,11 @@ import type {
   AcpTransportFactory,
 } from './acp-process-transport';
 import { toAcpPromptContent } from './acp-prompt-content';
-import { createAcpSession, type AcpPromptError } from './acp-session-runtime';
+import {
+  AcpSteerNotSentError,
+  createAcpSession,
+  type AcpPromptError,
+} from './acp-session-runtime';
 import type { AcpSessionOptions, AcpVendorProfile } from './acp-vendor-profile';
 
 /** Bound on `close()` waiting for the agent process after the stop began. */
@@ -62,6 +66,7 @@ export class AcpProviderSessionError extends Error {
   constructor(
     readonly code: ProviderSessionErrorCode,
     message: string,
+    readonly preSend?: true,
   ) {
     super(message);
     this.name = 'AcpProviderSessionError';
@@ -273,8 +278,7 @@ async function openAcpProviderSession(
     const advertised = acp.getAgentCapabilities();
     const modes = acp.getModes();
     return {
-      // An ACP agent queues a mid-turn prompt instead of injecting it.
-      steer: false,
+      steer: acp.canSteer(),
       interrupt: (profile.cancelBehavior ?? 'kill') === 'await-reply',
       setModel: acp.getModels().length > 0,
       setMode: modes.length > 0,
@@ -467,6 +471,44 @@ async function openAcpProviderSession(
     listModels: async () => acp.getModels(),
     events: (eventsSignal) => hub.subscribe(eventsSignal),
     prompt,
+    steer: async (input, expectedTurnId, onAccepted) => {
+      let dispatching = false;
+      try {
+        requireOpen('steer');
+        if (
+          !input.clientMessageId ||
+          input.userTypedSlash ||
+          (input.images?.length && !capabilities().images)
+        )
+          throw new Error('This message cannot steer the running turn.');
+        const content = toAcpPromptContent(input);
+        dispatching = true;
+        acp.steer(content, expectedTurnId, {
+          type: 'steerInjected',
+          clientMessageId: input.clientMessageId,
+          text: input.text,
+          attachments: [
+            ...(input.images ?? []).map(() => ({ kind: 'image' as const })),
+            ...(input.files ?? []).map((file) => ({
+              kind: 'file' as const,
+              name: file.name.split(/[\\/]/).at(-1),
+            })),
+          ],
+        });
+      } catch (error: unknown) {
+        throw new AcpProviderSessionError(
+          'turn-failed',
+          error instanceof Error ? error.message : 'Steer refused.',
+          // The queue sends a pre-send refusal again. After the dispatch that
+          // would send the message twice.
+          !dispatching || error instanceof AcpSteerNotSentError
+            ? true
+            : undefined,
+        );
+      }
+      onAccepted?.();
+      return { turnId: expectedTurnId };
+    },
     interrupt: async (turnId) => {
       if (closing || acp.getTurnId() !== turnId) return false;
       return acp.interrupt();

@@ -69,7 +69,7 @@ import {
   cancelledResponse,
   decideAcpPermission,
 } from './acp-permission-policy';
-import { spawnAcpProcess } from './acp-process-transport';
+import { EXIT_DRAIN_GRACE_MS, spawnAcpProcess } from './acp-process-transport';
 import type {
   AcpCommandPreparer,
   AcpProcessExit,
@@ -259,6 +259,13 @@ export interface AcpSession {
   ): Promise<(input: readonly ContentBlock[]) => void>;
   /** The running turn's id (the `turnId` its events carry), else undefined. */
   getTurnId(): string | undefined;
+  canSteer(): boolean;
+  steer(
+    input: readonly ContentBlock[],
+    expectedTurnId: string,
+    /** Emitted after the dispatch. An earlier refusal throws {@link AcpSteerNotSentError}. */
+    boundary: Extract<ProviderSessionEventBody, { type: 'steerInjected' }>,
+  ): void;
   /**
    * Cancel the running turn. Resolves true when the turn ended and the agent
    * process is still running (the session takes the next prompt); false when
@@ -417,6 +424,14 @@ function promptErrorForObserver(error: AcpPromptError): AcpPromptError {
     }
   }
   return { code, message };
+}
+
+/** A steer that was refused before its prompt was dispatched: safe to send again. */
+export class AcpSteerNotSentError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'AcpSteerNotSentError';
+  }
 }
 
 /** A turn failure whose message is already user-facing. */
@@ -585,6 +600,77 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   /** Set while {@link withHandshakeTimeout} runs; re-arms its timer for a phase. */
   let enterHandshakePhase: ((phase: AcpHandshakePhase) => void) | undefined;
   let promptInFlight = false;
+  interface PromptCall {
+    settled: boolean;
+    response?: unknown;
+    error?: unknown;
+    failed?: true;
+    usage?: ProviderUsage;
+  }
+  interface SteerTurn {
+    readonly target: Generation;
+    readonly turnId: string;
+    readonly calls: PromptCall[];
+    active: number;
+    ready: boolean;
+    open: boolean;
+    retired: boolean;
+    wake: () => void;
+    changed: Promise<void>;
+    interrupt?: Promise<boolean>;
+  }
+  let steerTurn: SteerTurn | undefined;
+  const canSteer = (): boolean =>
+    isAntigravityChat &&
+    !!gen.init &&
+    profile.steersWithPrompt?.(gen.init) === true;
+  const signalSteer = (state: SteerTurn): void => {
+    state.wake();
+    state.changed = new Promise<void>((resolve) => {
+      state.wake = resolve;
+    });
+  };
+  const sumCallUsage = (
+    state: SteerTurn,
+    preview?: ProviderUsage,
+  ): ProviderUsage | undefined => {
+    const usages = state.calls.flatMap((entry) =>
+      entry.usage ? [entry.usage] : [],
+    );
+    if (preview) usages.push(preview);
+    if (!usages.length) return undefined;
+    const latest = usages[usages.length - 1];
+    const context = [...usages]
+      .reverse()
+      .find(
+        (usage) =>
+          (!latest.model || !usage.model || usage.model === latest.model) &&
+          (usage.contextTokens !== undefined ||
+            usage.contextWindow !== undefined),
+      );
+    const optional = (
+      key: 'cacheReadTokens' | 'cacheWriteTokens' | 'costUsd',
+    ) => {
+      const values = usages.flatMap((usage) =>
+        usage[key] === undefined ? [] : [usage[key]],
+      );
+      return values.length ? { [key]: values.reduce((a, b) => a + b, 0) } : {};
+    };
+    return {
+      inputTokens: usages.reduce((sum, usage) => sum + usage.inputTokens, 0),
+      outputTokens: usages.reduce((sum, usage) => sum + usage.outputTokens, 0),
+      ...optional('cacheReadTokens'),
+      ...optional('cacheWriteTokens'),
+      ...optional('costUsd'),
+      ...(latest.model ? { model: latest.model } : {}),
+      ...(context?.contextTokens !== undefined
+        ? { contextTokens: context.contextTokens }
+        : {}),
+      ...(context?.contextWindow !== undefined
+        ? { contextWindow: context.contextWindow }
+        : {}),
+    };
+  };
   let promptSequence = 0;
   let currentTurnId: string | undefined;
   let eventSequence = 0;
@@ -1097,6 +1183,18 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           ? turnMonitor
           : undefined;
       const sessionUpdateType = notification.update.sessionUpdate;
+      if (
+        steerTurn?.open &&
+        steerTurn.target === target &&
+        [
+          'agent_message_chunk',
+          'agent_thought_chunk',
+          'tool_call',
+          'tool_call_update',
+          'plan',
+        ].includes(sessionUpdateType)
+      )
+        steerTurn.ready = true;
       if (monitor && ANTIGRAVITY_FOREGROUND_UPDATES.has(sessionUpdateType)) {
         monitor.replyClosedByUsage = false;
         monitor.sawOutput = true;
@@ -1141,7 +1239,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
               provider: name,
               turnId: currentTurnId,
               cumulative: true,
-              usage: { ...progress, ...context },
+              usage: steerTurn
+                ? sumCallUsage(steerTurn, { ...progress, ...context })!
+                : { ...progress, ...context },
             });
           }
           emit({ type: 'sessionUsage', usage: { ...evidence, ...context } });
@@ -1299,6 +1399,15 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   });
 
   const onAbort = (): void => {
+    if (steerTurn) {
+      // The session ends, so the process must end too. An explicit Stop keeps
+      // a healthy process; here the shared cancel only opens the grace.
+      const { target } = steerTurn;
+      const settled = promptSettled;
+      void interrupt();
+      void stopAfterGrace(target, ACP_CANCEL_GRACE_MS, settled);
+      return;
+    }
     const target = gen;
     const conn = target.connection;
     const id = sessionId;
@@ -2350,6 +2459,152 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     return model ? { ...usage.data, model } : usage.data;
   };
 
+  const observePrompt = (state: SteerTurn, raw: Promise<unknown>): void => {
+    const entry = state.calls[state.active];
+    // Install both handlers in the dispatch stack. Neither can run before the boundary.
+    void call('session/prompt', () => raw).then(
+      (response) => {
+        if (state.retired || steerTurn !== state) return;
+        entry.response = response;
+        entry.usage = reportedUsage(response);
+        entry.settled = true;
+        if (state.calls[state.active] === entry) state.open = false;
+        signalSteer(state);
+      },
+      (error: unknown) => {
+        if (state.retired || steerTurn !== state) return;
+        entry.error = error;
+        entry.failed = true;
+        entry.usage = error instanceof AcpTurnFailure ? error.usage : undefined;
+        entry.settled = true;
+        if (state.calls[state.active] === entry) state.open = false;
+        signalSteer(state);
+      },
+    );
+  };
+
+  const awaitPromotedPrompt = async (state: SteerTurn): Promise<unknown> => {
+    const conn = state.target.connection!;
+    let onGone: (() => void) | undefined;
+    const gone = new Promise<void>((resolve) => {
+      onGone = resolve;
+      if (state.target.gone.signal.aborted) resolve();
+      else
+        state.target.gone.signal.addEventListener('abort', onGone, {
+          once: true,
+        });
+    });
+    const closed = conn.closed.then(() => undefined);
+    while (!state.calls[state.active].settled && isLive(state.target)) {
+      await Promise.race([state.changed, closed, gone]);
+    }
+    state.open = false;
+    const active = state.calls[state.active];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, 5000);
+    });
+    const deadline = Date.now() + 5000;
+    try {
+      while (
+        state.calls.some((entry) => !entry.settled) &&
+        isLive(state.target) &&
+        Date.now() < deadline
+      ) {
+        await Promise.race([state.changed, expired, closed, gone]);
+      }
+      if (state.target.closed && state.calls.some((entry) => !entry.settled)) {
+        // The exit is reported before stdout ends, so a reply can still be in
+        // the pipe. The transport closes the connection after its own drain;
+        // the timer is only the backstop.
+        let drainTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          closed,
+          new Promise<void>((resolve) => {
+            drainTimer = setTimeout(resolve, EXIT_DRAIN_GRACE_MS * 2);
+          }),
+        ]);
+        clearTimeout(drainTimer);
+        // Let the last replies, or the rejections of the close, settle.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      if (state.calls.some((entry) => !entry.settled))
+        stopProcess(state.target);
+      // A rejected key stops the process, so it is the cause of any failure
+      // of the active prompt, also when an older prompt reported it.
+      if (keyRejected && (!active.settled || active.failed)) throw rejectKey();
+      if (!active.settled) {
+        // `reportFailure` names the exit of a process that is gone.
+        if (state.target.closed) throw new Error('The agent connection ended.');
+        throw new AcpTurnFailure(
+          'The agent connection ended.',
+          'process-exited',
+        );
+      }
+      if (active.failed) throw active.error;
+      return active.response;
+    } finally {
+      clearTimeout(timer);
+      if (onGone) state.target.gone.signal.removeEventListener('abort', onGone);
+      state.retired = true;
+    }
+  };
+
+  const steer: AcpSession['steer'] = (input, expectedTurnId, boundary) => {
+    const state = steerTurn;
+    const conn = gen.connection;
+    if (
+      !canSteer() ||
+      !state ||
+      !state.open ||
+      !state.ready ||
+      state.retired ||
+      !promptInFlight ||
+      currentTurnId !== expectedTurnId ||
+      state.turnId !== expectedTurnId ||
+      state.target !== gen ||
+      !isLive(gen) ||
+      !conn ||
+      !sessionId ||
+      pendingApprovals.size ||
+      turnCancelledByPtah ||
+      signal.aborted
+    )
+      throw new AcpSteerNotSentError(
+        'The running turn is not ready for a message.',
+      );
+    const previous = state.active;
+    state.active = state.calls.length;
+    state.calls.push({ settled: false });
+    let raw: Promise<unknown>;
+    try {
+      raw = conn.prompt({ sessionId, prompt: [...input] });
+    } catch (error: unknown) {
+      state.calls.pop();
+      state.active = previous;
+      throw new AcpSteerNotSentError(errorText(error), { cause: error });
+    }
+    observePrompt(state, raw);
+    emit(boundary);
+    // A committed prompt starts a new cumulative sample. Only settled calls
+    // survive this reset; untagged progress never enters the billing ledger.
+    emit({
+      type: 'usageProgress',
+      provider: name,
+      turnId: expectedTurnId,
+      cumulative: true,
+      usage: sumCallUsage(state) ?? { inputTokens: 0, outputTokens: 0 },
+    });
+    const monitor = turnMonitor;
+    if (monitor?.active && monitor.turnId === expectedTurnId) {
+      monitor.replyClosedByUsage = false;
+      clearStallNotice(monitor);
+      syncBackgroundActivity(monitor);
+      refreshMonitorTimers(monitor);
+    }
+    signalSteer(state);
+  };
+
   /**
    * One accepted prompt. Every path, including a failed respawn, a missing
    * session and a prompt after abort, ends with exactly one `terminal`.
@@ -2425,6 +2680,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
             `${name} did not finish the turn within ${limit / 1000} s`,
             'prompt-timeout',
           );
+          if (steerTurn?.turnId === turnId) {
+            void interrupt();
+            return;
+          }
           const settled = promptSettled;
           void cancelPrompt(target, conn, id).then((sent) =>
             sent
@@ -2504,10 +2763,28 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
             ? [{ type: 'text', text: acpInstructionsPrefix(owed) }, ...content]
             : content,
         });
-      const response: unknown = await call('session/prompt', submit);
+      let response: unknown;
+      if (canSteer()) {
+        const state: SteerTurn = {
+          target,
+          turnId,
+          calls: [{ settled: false }],
+          active: 0,
+          ready: false,
+          open: true,
+          retired: false,
+          wake: () => undefined,
+          changed: Promise.resolve(),
+        };
+        signalSteer(state);
+        steerTurn = state;
+        observePrompt(state, submit());
+        response = await awaitPromotedPrompt(state);
+        turnUsage = sumCallUsage(state);
+      } else response = await call('session/prompt', submit);
       // The prompt has answered, so the watchdog can be cleared.
       clearTimeout(watchdog);
-      if (target === gen) turnUsage = reportedUsage(response);
+      if (target === gen && !steerTurn) turnUsage = reportedUsage(response);
       if (dropStale(target, 'session/prompt reply')) return 1;
       // A reply that raced the watchdog stays failed: its error is already out.
       if (timedOut) return 1;
@@ -2575,7 +2852,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       }
       return exitCode;
     } catch (error: unknown) {
-      if (target === gen && error instanceof AcpTurnFailure)
+      if (target === gen && steerTurn) turnUsage = sumCallUsage(steerTurn);
+      else if (target === gen && error instanceof AcpTurnFailure)
         turnUsage = error.usage;
       if (timedOut || dropStale(target, 'session/prompt failure')) return 1;
       return await reportFailure(error);
@@ -2604,12 +2882,18 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           ...(turnUsage ? { usage: turnUsage } : {}),
         });
       }
-      promptInFlight = false;
-      turnApprovals = undefined;
-      turnUsageWait = undefined;
-      currentTurnId = undefined;
-      refusedThisTurn = undefined;
-      turnCancelledByPtah = false;
+      if (steerTurn?.turnId === turnId) {
+        steerTurn.retired = true;
+        steerTurn = undefined;
+      }
+      if (target === gen && currentTurnId === turnId) {
+        promptInFlight = false;
+        turnApprovals = undefined;
+        turnUsageWait = undefined;
+        currentTurnId = undefined;
+        refusedThisTurn = undefined;
+        turnCancelledByPtah = false;
+      }
     }
   };
 
@@ -2637,7 +2921,78 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
 
   const cancelBehavior = profile.cancelBehavior ?? 'kill';
 
+  const interruptAntigravity = (state: SteerTurn): Promise<boolean> => {
+    if (state.interrupt) return state.interrupt;
+    state.open = false;
+    // Once the active prompt has answered, the outcome of the turn is fixed:
+    // Stop only joins the grace for the older replies. After an exit there is
+    // nothing to cancel, and the last reply can still be in the pipe.
+    if (!state.calls[state.active].settled && !state.target.closed) {
+      turnCancelledByPtah = true;
+      turnApprovals?.abort();
+    }
+    const target = state.target;
+    const conn = target.connection;
+    const id = sessionId;
+    const settled = promptSettled;
+    state.interrupt = (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(
+          () => resolve('timeout'),
+          ACP_INTERRUPT_REPLY_TIMEOUT_MS,
+        );
+      });
+      const closed =
+        conn?.closed.then(() => 'closed' as const) ??
+        Promise.resolve('closed' as const);
+      const current = () =>
+        steerTurn === state && currentTurnId === state.turnId && !state.retired;
+      const work = async (): Promise<'answered'> => {
+        if (state.calls[state.active].settled) {
+          await settled;
+          return 'answered';
+        }
+        await Promise.allSettled([...pendingApprovals]);
+        if (!current() || state.calls[state.active].settled) {
+          await settled;
+          return 'answered';
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (!current() || state.calls[state.active].settled) {
+          await settled;
+          return 'answered';
+        }
+        if (!conn || !id || !(await cancelPrompt(target, conn, id)))
+          throw new Error('Cancellation could not be written.');
+        await settled;
+        return 'answered';
+      };
+      try {
+        const result = await Promise.race([work(), timeout, closed]);
+        if (result === 'answered' && isLive(target)) return true;
+        stopProcess(target);
+        signalSteer(state);
+        return false;
+      } catch (error: unknown) {
+        // degradation-audit: reported - logged here, and the process is
+        // stopped, so `false` tells the caller that the session is broken.
+        logger?.warn('[AcpSessionHandle] interrupt failed', {
+          ...logContext,
+          error: redact(errorText(error)),
+        });
+        stopProcess(target);
+        signalSteer(state);
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+    return state.interrupt;
+  };
+
   const interrupt = async (): Promise<boolean> => {
+    if (steerTurn) return interruptAntigravity(steerTurn);
     const target = gen;
     const conn = target.connection;
     const id = sessionId;
@@ -2847,6 +3202,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         options.attachFailure ?? 'new-session',
       )),
     prompt,
+    canSteer,
+    steer,
     interrupt,
     supportsInterrupt: () =>
       cancelBehavior === 'await-reply' &&

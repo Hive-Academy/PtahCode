@@ -743,3 +743,123 @@ it('ignores backgroundActivity and turnStalled without emitting stream events', 
     ),
   ).toEqual([]);
 });
+
+it('B4a rotates only the root and keeps surviving tool identity outside numeric child namespaces', () => {
+  const projector = createFlatStreamProjector();
+  const root = projector.project(
+    event({
+      type: 'toolStarted',
+      toolId: 'shell',
+      toolName: 'Bash',
+      presentation: { toolName: 'Bash', input: {} },
+    }),
+  );
+  const child = projector.project(
+    event({
+      type: 'textDelta',
+      parentToolUseId: '1',
+      itemId: 'c',
+      delta: 'child',
+    }),
+  );
+  const boundary = projector.project(
+    event({
+      type: 'steerInjected',
+      clientMessageId: 'client-1',
+      text: '',
+      attachments: [{ kind: 'image' }, { kind: 'file', name: 'notes.md' }],
+    }),
+  );
+  expect(boundary).toEqual([
+    expect.objectContaining({
+      eventType: 'message_start',
+      messageId: 'client-1',
+      clientMessageId: 'client-1',
+      promptBoundary: 'steered',
+      steeredText: '',
+      imageCount: 1,
+      attachmentNames: ['notes.md'],
+      source: 'complete',
+    }),
+  ]);
+  const next = projector.project(
+    event({ type: 'textDelta', itemId: 'next', delta: 'after' }),
+  );
+  expect(next[0].messageId).not.toBe(child[0].messageId);
+  expect(next[0].messageId).not.toBe(root[0].messageId);
+  const update = projector.project(
+    event({
+      type: 'toolUpdated',
+      toolId: 'shell',
+      presentation: { toolName: 'Bash', input: { command: 'echo done' } },
+    }),
+  );
+  expect(update[0]).toMatchObject({
+    id: root[1].id,
+    messageId: root[1].messageId,
+  });
+});
+
+it('B4a closes the last assistant root when a steer ends without more output', () => {
+  const projector = createFlatStreamProjector();
+  const before = projector.project(
+    event({ type: 'textDelta', itemId: 'first', delta: 'before' }),
+  );
+  projector.project(
+    event({ type: 'steerInjected', clientMessageId: 's1', text: 'continue' }),
+  );
+  const done = projector.project(
+    event({
+      type: 'usage',
+      turnId: 'sess-1:agent-1:1',
+      provider: 'Antigravity',
+      usage: { inputTokens: 12000, outputTokens: 1 },
+    }),
+  );
+  expect(done).toEqual([
+    expect.objectContaining({
+      eventType: 'message_complete',
+      messageId: before[0].messageId,
+    }),
+  ]);
+  expect(
+    projector.project(
+      event({ type: 'terminal', status: 'completed', disposition: 'reusable' }),
+    ),
+  ).toEqual([]);
+});
+
+it('B4a keeps ignoring a late presentation of a tool that started without one', () => {
+  const projector = createFlatStreamProjector();
+  const started = projector.project(
+    event({ type: 'toolStarted', toolId: 'plain', toolName: 'Bash' }),
+  );
+  expect(
+    projector.project(
+      event({
+        type: 'toolUpdated',
+        toolId: 'plain',
+        presentation: { toolName: 'Bash', input: { command: 'ls' } },
+      }),
+    ),
+  ).toEqual([]);
+  // The owner is still known, so the result stays in its root after a steer.
+  projector.project(
+    event({ type: 'steerInjected', clientMessageId: 's1', text: 'next' }),
+  );
+  expect(
+    projector.project(
+      event({
+        type: 'toolCompleted',
+        toolId: 'plain',
+        status: 'completed',
+        output: 'done',
+      }),
+    ),
+  ).toEqual([
+    expect.objectContaining({
+      eventType: 'tool_result',
+      messageId: started[0].messageId,
+    }),
+  ]);
+});

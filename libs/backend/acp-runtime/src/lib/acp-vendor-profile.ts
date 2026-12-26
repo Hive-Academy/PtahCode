@@ -216,6 +216,7 @@ export interface AcpExtensionHooks {
 }
 
 export interface AcpVendorProfile {
+  readonly steersWithPrompt?: (init: InitializeResponse) => boolean;
   readonly coldStartChatCommands?: readonly ProviderAvailableCommand[];
   /** The lane type this profile serves. */
   readonly vendor: CliType;

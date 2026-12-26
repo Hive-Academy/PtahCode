@@ -101,6 +101,13 @@ export interface ProviderBackgroundTask {
  * the runtime stamps the identity ({@link ProviderSessionEventIdentity}).
  */
 export type ProviderSessionEventBody =
+  | {
+      readonly type: 'steerInjected';
+      readonly clientMessageId: string;
+      readonly text: string;
+      readonly attachments?: readonly ProviderReplayAttachment[];
+    }
+
   /** A user turn, replayed from history (`session/load`). */
   | {
       readonly type: 'userText';

@@ -40,7 +40,10 @@
 
 import { Injectable, Injector, inject, signal } from '@angular/core';
 import { LoggingService, yieldToMacrotask } from '@ptah-extension/core';
-import { isTerminalTurnPhase } from '@ptah-extension/shared';
+import {
+  createExecutionChatMessage,
+  isTerminalTurnPhase,
+} from '@ptah-extension/shared';
 import type {
   FlatStreamEventUnion,
   ExecutionNode,
@@ -116,15 +119,24 @@ function providerHistory(
   sessionId: string,
 ): ProviderHistory | undefined {
   let history: ProviderHistory | undefined;
+  let latestRoot: string | undefined;
+  const splitSteer = events.some(
+    (event) =>
+      event.eventType === 'message_start' && event.steeredText !== undefined,
+  );
   for (const [index, event] of events.entries()) {
     if (
       event.eventType === 'message_start' &&
       event.role === 'user' &&
-      (event.id?.startsWith(`provider-session-user:${sessionId}:`) ||
+      (event.steeredText !== undefined ||
+        event.id?.startsWith(`provider-session-user:${sessionId}:`) ||
         event.id?.startsWith(`provider-session-peer:${sessionId}:`))
     ) {
       history ??= { sessionId, ids: new Set() };
-      history.liveStart = undefined;
+      if (event.steeredText === undefined) {
+        history.liveStart = undefined;
+        latestRoot = undefined;
+      }
     }
     if (!history) continue;
     history.ids.add(providerEventKey(event));
@@ -133,11 +145,12 @@ function providerHistory(
       event.role === 'assistant' &&
       !event.parentToolUseId
     ) {
-      history.liveStart = index;
+      history.liveStart = splitSteer ? (history.liveStart ?? index) : index;
+      latestRoot = event.messageId;
     } else if (
       event.eventType === 'message_complete' &&
       history.liveStart !== undefined &&
-      events[history.liveStart].messageId === event.messageId
+      latestRoot === event.messageId
     ) {
       history.liveStart = undefined;
     }
@@ -436,6 +449,11 @@ export class SessionHistoryReplayer {
       }
 
       const provider = providerHistory(events, sessionId);
+      const completedMessages = new Set(
+        events
+          .filter((event) => event.eventType === 'message_complete')
+          .map((event) => event.messageId),
+      );
       for (let start = 0; start < events.length; start += chunkSize) {
         const end = Math.min(start + chunkSize, events.length);
         for (let index = start; index < end; index++) {
@@ -453,6 +471,35 @@ export class SessionHistoryReplayer {
             fanOut: false,
           });
           this.indexHistoryEvent(claim, event);
+          if (
+            event.eventType === 'message_start' &&
+            event.role === 'user' &&
+            event.steeredText !== undefined &&
+            completedMessages.has(event.messageId)
+          ) {
+            const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+            if (
+              tab &&
+              !(tab.messages ?? []).some(
+                (message) => message.id === event.messageId,
+              )
+            ) {
+              this.tabManager.setMessages(tabId, [
+                ...(tab.messages ?? []),
+                createExecutionChatMessage({
+                  id: event.messageId,
+                  role: 'user',
+                  rawContent: event.steeredText,
+                  sessionId,
+                  timestamp: event.timestamp,
+                  imageCount: event.imageCount,
+                  files: event.attachmentNames
+                    ? [...event.attachmentNames]
+                    : undefined,
+                }),
+              ]);
+            }
+          }
         }
         if (!chunked) continue;
         await yieldToMacrotask();
@@ -688,17 +735,21 @@ export class SessionHistoryReplayer {
     resumeProviderId?: string,
   ): void {
     // Claude replay owns its own monitor lifecycle, including dismissed records.
-    const hasNativeCodexAgent = events.some((event) =>
-      event.eventType === 'agent_start' &&
-      event.source === 'history' &&
-      event.id.startsWith('[') &&
-      /,"agent_start","item\/(?:started|completed)",\d+\]$/.test(event.id),
+    const hasNativeCodexAgent = events.some(
+      (event) =>
+        event.eventType === 'agent_start' &&
+        event.source === 'history' &&
+        event.id.startsWith('[') &&
+        /,"agent_start","item\/(?:started|completed)",\d+\]$/.test(event.id),
     );
     if (resumeProviderId !== 'openai-codex' && !hasNativeCodexAgent) return;
 
     const childrenByParent = new Map<string, FlatStreamEventUnion[]>();
     const resultsByTool = new Map<string, ToolResultEvent>();
-    const nativeStatusesByParent = new Map<string, Extract<FlatStreamEventUnion, { eventType: 'agent_status' }>[]>();
+    const nativeStatusesByParent = new Map<
+      string,
+      Extract<FlatStreamEventUnion, { eventType: 'agent_status' }>[]
+    >();
     for (const event of events) {
       if (event.parentToolUseId && event.eventType !== 'agent_start') {
         const children = childrenByParent.get(event.parentToolUseId) ?? [];
@@ -708,8 +759,13 @@ export class SessionHistoryReplayer {
       if (event.eventType === 'tool_result') {
         resultsByTool.set(event.toolCallId, event);
       }
-      if (event.eventType === 'agent_status' && event.native?.provider === 'codex' && event.parentToolUseId) {
-        const statuses = nativeStatusesByParent.get(event.parentToolUseId) ?? [];
+      if (
+        event.eventType === 'agent_status' &&
+        event.native?.provider === 'codex' &&
+        event.parentToolUseId
+      ) {
+        const statuses =
+          nativeStatusesByParent.get(event.parentToolUseId) ?? [];
         statuses.push(event);
         nativeStatusesByParent.set(event.parentToolUseId, statuses);
       }
@@ -719,8 +775,11 @@ export class SessionHistoryReplayer {
       const key = start.toolCallId;
       const children = childrenByParent.get(key) ?? [];
       const result = resultsByTool.get(key);
-      const nativeStatuses = result ? [] : (nativeStatusesByParent.get(key) ?? []);
-      if ((!result && nativeStatuses.length === 0) || children.length === 0) continue;
+      const nativeStatuses = result
+        ? []
+        : (nativeStatusesByParent.get(key) ?? []);
+      if ((!result && nativeStatuses.length === 0) || children.length === 0)
+        continue;
       const monitor = this.injector.get(AgentMonitorStore);
       const execution = this.injector.get(SubagentExecutionStore);
       const existingRecord = monitor.subagents().get(key);
@@ -729,7 +788,8 @@ export class SessionHistoryReplayer {
         !['completed', 'failed', 'stopped', 'interrupted'].includes(
           existingRecord.status,
         )
-      ) continue;
+      )
+        continue;
       if (!existingRecord) {
         this.logger.debug(
           'SessionHistoryReplayer',
@@ -738,17 +798,31 @@ export class SessionHistoryReplayer {
         );
         monitor.onAgentStart(start);
         if (result) {
-          monitor.onTaskToolResult(key, result.isError ?? false, result.timestamp);
+          monitor.onTaskToolResult(
+            key,
+            result.isError ?? false,
+            result.timestamp,
+          );
         } else {
           for (const status of nativeStatuses) monitor.onAgentStatus(status);
         }
       }
-      const transcript = result ? children : children.filter((event) =>
-        !['agent_progress', 'agent_status', 'agent_completed',
-          'background_agent_started', 'background_agent_completed',
-          'background_agent_stopped'].includes(event.eventType),
-      );
-      if (execution.restoreHistoryChild(key, sessionId, start.agentId, transcript)) {
+      const transcript = result
+        ? children
+        : children.filter(
+            (event) =>
+              ![
+                'agent_progress',
+                'agent_status',
+                'agent_completed',
+                'background_agent_started',
+                'background_agent_completed',
+                'background_agent_stopped',
+              ].includes(event.eventType),
+          );
+      if (
+        execution.restoreHistoryChild(key, sessionId, start.agentId, transcript)
+      ) {
         this.logger.debug(
           'SessionHistoryReplayer',
           'Completed history child execution was missing; restored transcript',
@@ -1219,7 +1293,9 @@ export class SessionHistoryReplayer {
       return;
     const lastTurnState = [...seedEvents]
       .reverse()
-      .find((event) => event.eventType === 'turn_state' && !event.retirementOnly);
+      .find(
+        (event) => event.eventType === 'turn_state' && !event.retirementOnly,
+      );
     if (
       lastTurnState?.eventType === 'turn_state' &&
       isTerminalTurnPhase(lastTurnState.phase)
@@ -1400,7 +1476,9 @@ export class SessionHistoryReplayer {
       if (decision !== 'keep') excluded.add(tabId);
       if (
         event.eventType === 'compaction_complete' ||
-        (event.eventType === 'turn_state' && !event.retirementOnly && isTerminalTurnPhase(event.phase))
+        (event.eventType === 'turn_state' &&
+          !event.retirementOnly &&
+          isTerminalTurnPhase(event.phase))
       ) {
         this.terminalFilters.add(filter);
       }

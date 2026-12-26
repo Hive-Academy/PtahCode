@@ -235,6 +235,8 @@ const members = {
   message_start: flatBase.extend({
     role: checked,
     clientMessageId: optionalText,
+    steeredText: optionalText,
+    attachmentNames: z.array(z.string()).readonly().optional(),
     promptBoundary: z.enum(['delivered', 'steered']).optional(),
     imageCount: optionalNumber,
     inboundPeer: z

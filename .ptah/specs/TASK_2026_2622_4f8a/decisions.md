@@ -53,3 +53,5 @@
 | USER DECISION (2026-12-26): B4a shows the agy history as it is after a reload. No separate stored record. The PROPOSED row above is now final | User answer to the recommendation of the coordinator |
 | USER DECISION (2026-12-26): merge #2049, #2050 and #2052 with admin rights after their CI passes | User answer in the coordinator session |
 | B4a has its own branch `feat/antigravity-steer` and pull request, on top of #2052 | #2052 is reviewed and does not wait for B4a |
+| B4a review 1: REVISE (1 Blocking, 2 Serious, 4 Moderate, 2 Minor), all accepted and corrected. Review 2: APPROVE with 2 Minor. R1 corrected, R2 is a follow-up | b4a-review.md, b4a-fix-report.md, b4a-review-2.md |
+| A tab close stops the turn. The pool then keeps the idle agy process for 10 minutes, as in `main`. An application exit during a turn leaves no agy process | Live Electron check with agy 1.6.4 |

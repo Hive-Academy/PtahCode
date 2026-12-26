@@ -123,6 +123,7 @@ export function projectToCliSegments(
       return [{ type: 'info', content: event.message }];
     case 'error':
       return [{ type: 'error', content: event.error.message }];
+    case 'steerInjected':
     case 'userText':
     case 'toolUpdated':
     case 'approvalRequested':

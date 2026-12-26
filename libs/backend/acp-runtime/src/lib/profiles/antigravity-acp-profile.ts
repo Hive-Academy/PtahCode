@@ -348,6 +348,17 @@ function geminiKeyEnv(
 }
 
 export const antigravityAcpProfile: AcpVendorProfile = {
+  steersWithPrompt: (init) => {
+    const version =
+      /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[-\w.]+)?$/.exec(
+        init.agentInfo?.version ?? '',
+      );
+    if (!version) return false;
+    const [, major, minor, patch] = version.map(Number);
+    return (
+      major > 1 || (major === 1 && (minor > 6 || (minor === 6 && patch >= 4)))
+    );
+  },
   coldStartChatCommands: ANTIGRAVITY_COLD_START_CHAT_COMMANDS,
   vendor: 'antigravity',
   displayName: 'Antigravity',

@@ -32,6 +32,7 @@ import {
   AcpProviderSessionError,
   createAcpProviderSessionRuntime,
 } from './acp-provider-session-runtime';
+import * as eventHub from './acp-event-hub';
 import { acpInstructionsPrefix } from './acp-session-runtime';
 import type { AcpVendorProfile } from './acp-vendor-profile';
 import {
@@ -1931,3 +1932,526 @@ describe('Antigravity typed slash admission', () => {
     },
   );
 });
+
+describe('B4a Antigravity steer admission', () => {
+  it.each([
+    ['1.6.4', 'chat', true],
+    ['1.6.3', 'chat', false],
+    ['1.5.0', 'chat', false],
+    [undefined, 'chat', false],
+    ['unknown', 'chat', false],
+    ['1.6.4', 'lane', false],
+  ] as const)(
+    'gates version %s and consumer %s',
+    async (version, consumer, expected) => {
+      const { open } = harness({}, (agent) => {
+        agent.handle('initialize', () => ({
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: AGY_CAPABILITIES,
+            ...(version ? { agentInfo: { name: 'agy', version } } : {}),
+          },
+        }));
+      });
+      const session = await open({ consumer });
+      expect(session.capabilities().steer).toBe(expected);
+      await session.close();
+    },
+  );
+});
+
+it.each([false, true])(
+  'B4a keeps the promoted prompt active and bills each reply once (older last: %s)',
+  async (olderLast) => {
+    const replies: Array<
+      (
+        value:
+          { result: unknown } | { error: { code: number; message: string } },
+      ) => void
+    > = [];
+    const { agent, open } = harness({}, (fake) => {
+      fake.handle('initialize', () => ({
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: AGY_CAPABILITIES,
+          agentInfo: { name: 'agy', version: '1.6.4' },
+        },
+      }));
+      fake.handle('session/prompt', async () => {
+        const reply = new Promise<
+          { result: unknown } | { error: { code: number; message: string } }
+        >((resolve) => replies.push(resolve));
+        await fake.sessionUpdate(SESSION_ID, {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'working' },
+        });
+        return reply;
+      });
+    });
+    const session = await open();
+    const abort = new AbortController();
+    const events: ProviderSessionEvent[] = [];
+    const reading = (async () => {
+      for await (const event of session.events(abort.signal)) {
+        events.push(event);
+        if (event.type === 'terminal') break;
+      }
+    })();
+    const receipt = await session.prompt({ text: 'start' });
+    await agent.next((message) => message.method === 'session/prompt');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(session.steer).toBeDefined();
+    await expect(
+      session.steer?.(
+        { text: 'continue', clientMessageId: 'steer-1' },
+        receipt.turnId,
+      ),
+    ).resolves.toEqual({ turnId: receipt.turnId });
+    await agent.next(
+      (message) =>
+        message.method === 'session/prompt' &&
+        params(message)['prompt'] instanceof Array &&
+        JSON.stringify(params(message)['prompt']).includes('continue'),
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const first = {
+      result: {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 12000, outputTokens: 1, totalTokens: 12001 },
+      },
+    };
+    const second = {
+      result: {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 25000, outputTokens: 866, totalTokens: 25866 },
+      },
+    };
+    replies[olderLast ? 1 : 0](olderLast ? second : first);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(events.some((event) => event.type === 'terminal')).toBe(false);
+    replies[olderLast ? 0 : 1](olderLast ? first : second);
+    await reading;
+    expect(
+      events.filter((event) => event.type === 'steerInjected'),
+    ).toHaveLength(1);
+    expect(events.filter((event) => event.type === 'usage')).toEqual([
+      expect.objectContaining({
+        usage: expect.objectContaining({
+          inputTokens: 37000,
+          outputTokens: 867,
+        }),
+      }),
+    ]);
+    expect(events.filter((event) => event.type === 'terminal')).toHaveLength(1);
+    expect(sent(agent, 'session/set_mode')).toHaveLength(2);
+    abort.abort();
+    await session.close();
+  },
+);
+
+async function steerHarness(
+  silent = false,
+  overrides: Partial<AcpProviderSessionOpenRequest> = {},
+) {
+  const replies: Array<
+    (
+      value: { result: unknown } | { error: { code: number; message: string } },
+    ) => void
+  > = [];
+  const h = harness({}, (fake) => {
+    fake.handle('initialize', () => ({
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: AGY_CAPABILITIES,
+        agentInfo: { name: 'agy', version: '1.6.4' },
+      },
+    }));
+    fake.handle('session/prompt', async () => {
+      const reply = new Promise<
+        { result: unknown } | { error: { code: number; message: string } }
+      >((resolve) => replies.push(resolve));
+      if (!silent)
+        await fake.sessionUpdate(SESSION_ID, {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'working' },
+        });
+      return reply;
+    });
+  });
+  const abort = new AbortController();
+  const session = await h.open(overrides, abort.signal);
+  const subscription = new AbortController();
+  const events: ProviderSessionEvent[] = [];
+  const reading = (async () => {
+    for await (const event of session.events(subscription.signal)) {
+      events.push(event);
+      if (event.type === 'terminal') break;
+    }
+  })();
+  const receipt = await session.prompt({ text: 'start' });
+  await h.agent.next((message) => message.method === 'session/prompt');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  return {
+    ...h,
+    session,
+    abort,
+    subscription,
+    events,
+    reading,
+    receipt,
+    replies,
+  };
+}
+
+it('B4a refuses a silent opener and typed slash before dispatch', async () => {
+  const h = await steerHarness(true);
+  await expect(
+    h.session.steer?.(
+      { text: 'hello', clientMessageId: 's1' },
+      h.receipt.turnId,
+    ),
+  ).rejects.toMatchObject({ preSend: true });
+  await expect(
+    h.session.steer?.(
+      { text: '/usage', userTypedSlash: true },
+      h.receipt.turnId,
+    ),
+  ).rejects.toBeDefined();
+  expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
+  expect(h.events.some((event) => event.type === 'steerInjected')).toBe(false);
+  h.replies[0]({ result: { stopReason: 'end_turn' } });
+  await h.reading;
+  await h.session.close();
+});
+
+it('B4a clears cumulative preview at committed promotion', async () => {
+  const h = await steerHarness();
+  await h.session.steer?.(
+    { text: 'next', clientMessageId: 's1' },
+    h.receipt.turnId,
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const boundary = h.events.findIndex(
+    (event) => event.type === 'steerInjected',
+  );
+  expect(h.events.slice(boundary + 1)).toContainEqual(
+    expect.objectContaining({
+      type: 'usageProgress',
+      usage: expect.objectContaining({ inputTokens: 0, outputTokens: 0 }),
+    }),
+  );
+  h.replies.forEach((reply) => reply({ result: { stopReason: 'end_turn' } }));
+  await h.reading;
+  expect(
+    h.events.find((event) => event.type === 'terminal'),
+  ).not.toHaveProperty('usage');
+  await h.session.close();
+});
+
+it.each(['stop', 'abort'] as const)(
+  'B4a %s cancels once across promoted prompts; only an abort stops the healthy process',
+  async (action) => {
+    const h = await steerHarness();
+    await h.session.steer?.(
+      { text: 'next', clientMessageId: 's1' },
+      h.receipt.turnId,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const cancelled = h.agent
+      .next((message) => message.method === 'session/cancel')
+      .then(() => {
+        h.replies.forEach((reply, index) =>
+          reply({
+            result: {
+              stopReason: 'cancelled',
+              usage: {
+                inputTokens: index ? 25000 : 12000,
+                outputTokens: index ? 866 : 1,
+                totalTokens: index ? 25866 : 12001,
+              },
+            },
+          }),
+        );
+      });
+    const closing = action === 'abort' ? h.session.close() : undefined;
+    if (action !== 'abort')
+      await Promise.all([
+        h.session.interrupt(h.receipt.turnId),
+        h.session.interrupt(h.receipt.turnId),
+      ]);
+    await cancelled;
+    await h.reading;
+    expect(sent(h.agent, 'session/cancel')).toHaveLength(1);
+    expect(h.events.filter((event) => event.type === 'usage')).toHaveLength(0);
+    expect(h.events.filter((event) => event.type === 'terminal')).toEqual([
+      expect.objectContaining({
+        status: 'interrupted',
+        usage: expect.objectContaining({
+          inputTokens: 37000,
+          outputTokens: 867,
+        }),
+      }),
+    ]);
+    if (action === 'stop') expect(h.transport.killCount).toBe(0);
+    // Nobody ends the fake process by hand: close() itself must stop it.
+    await (closing ?? h.session.close());
+    expect(h.transport.killCount).toBe(1);
+  },
+);
+
+it.each([true, false])(
+  'B4a close during an explicit Stop still stops the process (cancel answered: %s)',
+  async (answered) => {
+    const h = await steerHarness();
+    const stop = h.session.interrupt(h.receipt.turnId);
+    await h.agent.next((message) => message.method === 'session/cancel');
+    const closing = h.session.close();
+    if (answered) h.replies[0]({ result: { stopReason: 'cancelled' } });
+    await closing;
+    await stop;
+    await h.reading;
+    expect(sent(h.agent, 'session/cancel')).toHaveLength(1);
+    expect(h.transport.killCount).toBe(1);
+    // Without an answer the exit also ends the event hub, so close() itself
+    // is the end signal, as for every provider.
+    if (answered)
+      expect(
+        h.events.filter((event) => event.type === 'terminal'),
+      ).toHaveLength(1);
+  },
+  4000,
+);
+
+it('B4a Stop during the grace joins settlement and keeps the completed turn', async () => {
+  const h = await steerHarness();
+  await h.session.steer?.(
+    { text: 'next', clientMessageId: 's1' },
+    h.receipt.turnId,
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  h.replies[1]({
+    result: {
+      stopReason: 'end_turn',
+      usage: { inputTokens: 25000, outputTokens: 866, totalTokens: 25866 },
+    },
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const stop = h.session.interrupt(h.receipt.turnId);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  h.replies[0]({
+    result: {
+      stopReason: 'end_turn',
+      usage: { inputTokens: 12000, outputTokens: 1, totalTokens: 12001 },
+    },
+  });
+  await stop;
+  await h.reading;
+  expect(sent(h.agent, 'session/cancel')).toHaveLength(0);
+  expect(h.events.filter((event) => event.type === 'usage')).toHaveLength(1);
+  expect(h.events.filter((event) => event.type === 'terminal')).toEqual([
+    expect.objectContaining({
+      status: 'completed',
+      disposition: 'reusable',
+      usage: expect.objectContaining({
+        inputTokens: 37000,
+        outputTokens: 867,
+      }),
+    }),
+  ]);
+  expect(h.transport.killCount).toBe(0);
+  await h.session.close();
+});
+
+it('B4a refuses a steer while an approval is pending and accepts it afterwards', async () => {
+  let decide: (decision: 'decline') => void = () => undefined;
+  const sink: ProviderApprovalSink = {
+    request: jest.fn(
+      () =>
+        new Promise<'decline'>((resolve) => {
+          decide = resolve;
+        }),
+    ),
+  };
+  const h = await steerHarness(false, { approvals: sink });
+  const permission = h.agent.request('session/request_permission', {
+    sessionId: SESSION_ID,
+    toolCall: { toolCallId: 'tool', kind: 'execute', title: 'Run command' },
+    options: [{ optionId: 'reject', kind: 'reject_once', name: 'Reject' }],
+  });
+  while (!h.events.some((event) => event.type === 'approvalRequested'))
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  const steer = () =>
+    h.session.steer?.(
+      { text: 'next', clientMessageId: 's1' },
+      h.receipt.turnId,
+    );
+  await expect(steer()).rejects.toMatchObject({ preSend: true });
+  expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
+  decide('decline');
+  await permission;
+  await expect(steer()).resolves.toEqual({ turnId: h.receipt.turnId });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  h.replies.forEach((reply) => reply({ result: { stopReason: 'end_turn' } }));
+  await h.reading;
+  await h.session.close();
+});
+
+it('B4a does not mark a failure after the dispatch as pre-send', async () => {
+  const createHub = eventHub.createAcpEventHub;
+  const spy = jest
+    .spyOn(eventHub, 'createAcpEventHub')
+    .mockImplementation(() => {
+      const hub = createHub();
+      return {
+        ...hub,
+        publish: (event) => {
+          if (event.type === 'steerInjected')
+            throw new Error('synthetic publish failure');
+          hub.publish(event);
+        },
+      };
+    });
+  try {
+    const h = await steerHarness();
+    const error: unknown = await Promise.resolve(
+      h.session.steer?.(
+        { text: 'next', clientMessageId: 's1' },
+        h.receipt.turnId,
+      ),
+    ).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(AcpProviderSessionError);
+    expect(error).toMatchObject({ message: 'synthetic publish failure' });
+    expect((error as AcpProviderSessionError).preSend).toBeUndefined();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(2);
+    h.replies.forEach((reply) => reply({ result: { stopReason: 'end_turn' } }));
+    await h.reading;
+    await h.session.close();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('B4a promotion wakes an outer waiter whose older prompt never replies', async () => {
+  const h = await steerHarness();
+  await h.session.steer?.(
+    { text: 'next', clientMessageId: 's1' },
+    h.receipt.turnId,
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  h.replies[1]({ result: { stopReason: 'end_turn' } });
+  await h.reading;
+  expect(h.events.filter((event) => event.type === 'terminal')).toHaveLength(1);
+  expect(h.transport.killCount).toBe(1);
+  await h.session.close();
+}, 15000);
+
+it.each([
+  { inGrace: false, close: false },
+  { inGrace: true, close: false },
+  { inGrace: false, close: true },
+  { inGrace: true, close: true },
+])(
+  'B4a generation exit or connection close wakes the active wait or grace (%j)',
+  async ({ inGrace, close }) => {
+    const h = await steerHarness();
+    await h.session.steer?.(
+      { text: 'next', clientMessageId: 's1' },
+      h.receipt.turnId,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (inGrace) {
+      h.replies[1]({ result: { stopReason: 'end_turn' } });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    if (close) await h.agent.close();
+    else await h.transport.exit(137);
+    await h.reading;
+    expect(
+      h.events.flatMap((event) =>
+        event.type === 'error' ? [event.error] : [],
+      ),
+    ).toEqual(
+      inGrace
+        ? []
+        : [
+            {
+              code: 'process-exited',
+              // Without a connection Ptah stops the child, so that exit shows.
+              message: close
+                ? expect.stringMatching(/during the turn$/)
+                : expect.stringContaining('exited (code 137) during the turn'),
+            },
+          ],
+    );
+    expect(h.events.filter((event) => event.type === 'terminal')).toHaveLength(
+      1,
+    );
+    h.replies[0]({ result: { stopReason: 'end_turn' } });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.events.filter((event) => event.type === 'terminal')).toHaveLength(
+      1,
+    );
+    await h.session.close();
+  },
+  3000,
+);
+
+it.each([false, true])(
+  'B4a asynchronous rejection commits and only the active failure fails the turn (active: %s)',
+  async (activeFailure) => {
+    const h = await steerHarness();
+    const accepted = jest.fn();
+    await h.session.steer?.(
+      { text: 'next', clientMessageId: 's1' },
+      h.receipt.turnId,
+      accepted,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    h.replies[activeFailure ? 1 : 0]({
+      error: { code: -32603, message: 'prompt failed' },
+    });
+    h.replies[activeFailure ? 0 : 1]({
+      result: {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 12000, outputTokens: 1, totalTokens: 12001 },
+      },
+    });
+    await h.reading;
+    expect(accepted).toHaveBeenCalledTimes(1);
+    expect(
+      h.events.filter((event) => event.type === 'steerInjected'),
+    ).toHaveLength(1);
+    expect(h.events.filter((event) => event.type === 'terminal')).toEqual([
+      expect.objectContaining({
+        status: activeFailure ? 'failed' : 'completed',
+        usage: expect.objectContaining({ inputTokens: 12000, outputTokens: 1 }),
+      }),
+    ]);
+    expect(h.events.filter((event) => event.type === 'usage')).toHaveLength(
+      activeFailure ? 0 : 1,
+    );
+    await h.session.close();
+  },
+);
+
+it('B4a bounds a shared cancel operation when every prompt reply hangs', async () => {
+  const h = await steerHarness();
+  await h.session.steer?.(
+    { text: 'next', clientMessageId: 's1' },
+    h.receipt.turnId,
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await Promise.all([
+    h.session.interrupt(h.receipt.turnId),
+    h.session.interrupt(h.receipt.turnId),
+  ]);
+  await h.reading;
+  expect(sent(h.agent, 'session/cancel')).toHaveLength(1);
+  expect(h.transport.killCount).toBe(1);
+  expect(h.events.filter((event) => event.type === 'terminal')).toHaveLength(1);
+  h.replies.forEach((reply) => reply({ result: { stopReason: 'cancelled' } }));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(h.events.filter((event) => event.type === 'terminal')).toHaveLength(1);
+  await h.session.close();
+}, 15000);
