@@ -36,7 +36,7 @@ import {
       showChips() && (attachments.files().length || attachments.images().length)
     ) {
       <div
-        class="ptah-fold-fade flex flex-wrap gap-2 px-3 pt-3 compact:max-h-[min(12rem,40dvh)] compact:overflow-y-auto"
+        class="ptah-fold-fade flex flex-wrap gap-2 px-3 pt-3 compact:flex-nowrap compact:overflow-x-auto compact:overflow-y-hidden compact:pb-1"
       >
         @for (file of attachments.files(); track file.path) {
           <ptah-file-tag
@@ -45,7 +45,9 @@ import {
           />
         }
         @for (image of attachments.images(); track image.id) {
-          <div class="relative group">
+          <div
+            class="relative group compact:flex compact:shrink-0 compact:items-center compact:gap-1"
+          >
             <div class="relative">
               @if (image.data) {
                 <div
@@ -85,7 +87,7 @@ import {
                 }}</span>
               </div>
             </div>
-            <span class="absolute -top-1.5 -right-1.5"
+            <span class="absolute -top-1.5 -right-1.5 compact:static"
               ><button
                 ptahIconButton
                 variant="danger"

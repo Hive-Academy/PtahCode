@@ -54,11 +54,12 @@ describe('AttachmentTrayComponent', () => {
     expect(element.querySelector('[role="alert"]')?.textContent).toContain(
       'Image too large',
     );
+    const chipRow = element.querySelector('.ptah-fold-fade');
+    expect(chipRow?.classList.contains('compact:flex-nowrap')).toBe(true);
+    expect(chipRow?.classList.contains('compact:overflow-x-auto')).toBe(true);
     expect(
-      element
-        .querySelector('.ptah-fold-fade')
-        ?.classList.contains('compact:max-h-[min(12rem,40dvh)]'),
-    ).toBe(true);
+      chipRow?.classList.contains('compact:max-h-[min(12rem,40dvh)]'),
+    ).toBe(false);
     const remove = element.querySelector(
       'button[aria-label="Remove brief.md"]',
     ) as HTMLButtonElement;
@@ -137,6 +138,17 @@ describe('AttachmentTrayComponent', () => {
       },
     ]);
     fixture.detectChanges();
+    const imageChip = fixture.nativeElement.querySelector(
+      '.ptah-fold-fade .group',
+    ) as HTMLElement;
+    expect(imageChip.classList.contains('compact:flex')).toBe(true);
+    expect(imageChip.classList.contains('compact:shrink-0')).toBe(true);
+    const chipRemove = (
+      imageChip.querySelector(
+        'button[aria-label="Remove shot.png"]',
+      ) as HTMLElement
+    ).parentElement as HTMLElement;
+    expect(chipRemove.classList.contains('compact:static')).toBe(true);
     const element = fixture.nativeElement as HTMLElement;
     const shot = element.querySelector(
       '[role="img"][aria-label="shot.png"]',
