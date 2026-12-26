@@ -25,6 +25,13 @@
  *   {@link ACP_PROVIDER_SESSION_CLOSE_MS} for the process. It revokes no
  *   credential: the pool that minted the MCP bearer owns its revocation.
  */
+
+import {
+  expandSlashCommandTemplate,
+  isProviderSlashTraversal,
+  resolveAntigravitySlashCommand,
+  type PreparedProviderSlashTurn,
+} from '@ptah-extension/provider-session-contracts';
 import type { IProcessSpawner } from '@ptah-extension/platform-core';
 import type {
   ProviderSession,
@@ -278,6 +285,88 @@ async function openAcpProviderSession(
     };
   };
 
+  const slashEnabled =
+    request.profile === 'antigravity' && request.consumer === 'chat';
+  const prepared = new WeakMap<
+    PreparedProviderSlashTurn,
+    (input: ProviderTurnInput) => void
+  >();
+  const unsupported = (message: string) =>
+    Object.assign(new Error(message), {
+      errorCode: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+    });
+  const prepareSlashTurn = async (
+    input: ProviderTurnInput,
+    abort: AbortSignal,
+  ) => {
+    if (!input.userTypedSlash) return undefined;
+    requireOpen('slash');
+    abort.throwIfAborted();
+    const text = input.text;
+    if (isProviderSlashTraversal(text))
+      throw unsupported('Invalid command path.');
+    const resolvedSnapshotVersion = acp.getCommandsVersion();
+    const source = {
+      text,
+      snapshot: acp.getAvailableCommandsSnapshot(),
+      seeds: profile.coldStartChatCommands ?? [],
+    };
+    let resolution = resolveAntigravitySlashCommand({
+      ...source,
+      templates: new Map(),
+    });
+    if (resolution.kind === 'local-clear')
+      throw unsupported('/clear is a local command.');
+    let dispatchText = text;
+    const lookup = request.antigravityTemplates;
+    const unchanged = () => {
+      requireOpen('slash');
+      abort.throwIfAborted();
+      if (acp.getCommandsVersion() !== resolvedSnapshotVersion)
+        throw unsupported('Available commands changed. Try the command again.');
+    };
+    if (resolution.kind === 'unknown' && lookup && resolution.name) {
+      const command = resolution.name;
+      const invalid = () => unsupported('Cannot safely load /' + command + '.');
+      try {
+        const scan = await lookup.scanForDispatch(abort);
+        unchanged();
+        if (scan.scanFailed || scan.errored.has(command.toLowerCase()))
+          throw invalid();
+        resolution = resolveAntigravitySlashCommand({
+          ...source,
+          templates: scan.entries,
+        });
+        if (resolution.kind === 'template') {
+          const body = await lookup.read(resolution.template, abort);
+          unchanged();
+          const expanded = expandSlashCommandTemplate(body, resolution.args);
+          if (!expanded) throw invalid();
+          dispatchText = expanded;
+        }
+      } catch {
+        unchanged();
+        throw invalid();
+      }
+    }
+    const kind = resolution.kind;
+    const check = () => {
+      unchanged();
+      if (kind !== 'template' && acp.hasPendingInstructions())
+        throw unsupported('Send a regular message before running a command.');
+    };
+    check();
+    const send = await acp.prepareSlashMode(abort);
+    check();
+    const turn = Object.freeze({ kind, resolvedSnapshotVersion, dispatchText });
+    prepared.set(turn, (original) => {
+      if (original.text !== text) throw unsupported('Command changed.');
+      check();
+      send(toAcpPromptContent({ ...original, text: dispatchText }));
+    });
+    return turn;
+  };
+
   const prompt = async (
     input: ProviderTurnInput,
   ): Promise<ProviderTurnReceipt> => {
@@ -297,7 +386,14 @@ async function openAcpProviderSession(
       );
     }
     // `done` never rejects; the turn's outcome is its terminal event.
-    void acp.prompt(toAcpPromptContent(input));
+    const turn =
+      slashEnabled && input.userTypedSlash ? input.preparedSlash : undefined;
+    if (slashEnabled && input.userTypedSlash) {
+      const submit = turn && prepared.get(turn);
+      if (!turn || !submit) throw unsupported('Command was not prepared.');
+      prepared.delete(turn);
+      submit(input);
+    } else void acp.prompt(toAcpPromptContent(input));
     const turnId = acp.getTurnId();
     if (!turnId) {
       throw new AcpProviderSessionError(
@@ -305,7 +401,7 @@ async function openAcpProviderSession(
         `${name} did not start the turn`,
       );
     }
-    return { turnId };
+    return { turnId, ...(turn && { slashCommandKind: turn.kind }) };
   };
 
   const close = (): Promise<void> => {
@@ -353,6 +449,11 @@ async function openAcpProviderSession(
     restoredContext: start.restoredContext,
     replay: acp.getReplay(),
     capabilities,
+    ...(slashEnabled && {
+      prepareSlashTurn,
+      getAvailableCommands: acp.getAvailableCommandsSnapshot,
+      onCommandsUpdated: acp.onCommandsUpdated,
+    }),
     listModels: async () => acp.getModels(),
     events: (eventsSignal) => hub.subscribe(eventsSignal),
     prompt,

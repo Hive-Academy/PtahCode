@@ -161,6 +161,8 @@ describe('ChatInputComponent', () => {
     Array<{
       id: string;
       status: string;
+      claudeSessionId?: string;
+      providerId?: string;
       streamingState?: { currentMessageId: string | null } | null;
     }>
   >([]);
@@ -1225,6 +1227,29 @@ describe('ChatInputComponent', () => {
       });
 
       expect(mockCommandDiscovery.fetchCommands).toHaveBeenCalled();
+    });
+
+    it('scopes command discovery to the active tab session, workspaceRoot, and provider', () => {
+      activeTabIdSignal.set('tab-1');
+      tabsSignal.set([
+        {
+          id: 'tab-1',
+          status: 'loaded',
+          claudeSessionId: 'sess-tab-1',
+          providerId: 'antigravity-cli',
+        },
+      ]);
+
+      component.composerInput.handleSlashActivated({
+        query: '',
+        cursorPosition: 1,
+      });
+
+      expect(mockCommandDiscovery.fetchCommands).toHaveBeenCalledWith({
+        sessionId: 'sess-tab-1',
+        workspaceRoot: '/ws',
+        providerId: 'antigravity-cli',
+      });
     });
   });
 

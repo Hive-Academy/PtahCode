@@ -52,14 +52,16 @@ export class SlashCommandInterceptor {
    * Parse and classify a potential slash command.
    * Returns handling instructions for the caller.
    */
-  intercept(content: string): SlashCommandResult {
+  intercept(content: string, foldClear = false): SlashCommandResult {
     const trimmed = content.trim();
 
     if (!SlashCommandInterceptor.SLASH_COMMAND_REGEX.test(trimmed)) {
       return { action: 'passthrough' };
     }
 
-    const { commandName, args } = this.parseCommand(trimmed);
+    const { commandName: name, args } = this.parseCommand(trimmed);
+    const commandName =
+      foldClear && name.toLowerCase() === 'clear' ? 'clear' : name;
     if (SlashCommandInterceptor.NATIVE_COMMANDS.has(commandName)) {
       const action = 'native' as const;
       this.logger.debug('[SlashCommandInterceptor] Command intercepted', {

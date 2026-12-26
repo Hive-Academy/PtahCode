@@ -6,20 +6,55 @@
  */
 
 import { injectable, inject } from 'tsyringe';
-import { Logger, RpcHandler, TOKENS } from '@ptah-extension/vscode-core';
+import {
+  Logger,
+  RpcHandler,
+  RpcUserError,
+  TOKENS,
+} from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import {
   AutocompleteAgentsParams,
   AutocompleteCommandsParams,
+  type AutocompleteCommandInfo,
+  isGeminiConnectionId,
   providerRuntimeFor,
 } from '@ptah-extension/shared';
 import type { RpcMethodName } from '@ptah-extension/shared';
 import { PLATFORM_TOKENS, type IWorkspaceProvider } from '@ptah-extension/platform-core';
 import { CODEX_RUNTIME_TOKENS, type CodexActiveSkillCatalog } from '@ptah-extension/codex-runtime';
 import {
+  ANTIGRAVITY_COLD_START_CHAT_COMMANDS,
+  resolveAntigravitySlashCommand,
+  type AntigravitySlashTemplateRef,
+  type ProviderAvailableCommand,
+} from '@ptah-extension/provider-session-contracts';
+import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
+import {
   parseAutocompleteAgentsParams,
   parseAutocompleteCommandsParams,
 } from './autocomplete-rpc.schema';
+
+/**
+ * Optional host-bound token for Antigravity live command and contained template lookup.
+ * Bound by Electron in `provider-session-composition.ts`; omitted on other hosts.
+ */
+export const AUTOCOMPLETE_ANTIGRAVITY_LOOKUP = Symbol.for(
+  'AutocompleteAntigravityLookup',
+);
+
+export interface AntigravityCommandLookup {
+  peekAvailableCommands(input: {
+    readonly sessionId?: string;
+    readonly providerId: string;
+    readonly workspaceRoot: string;
+  }): readonly ProviderAvailableCommand[] | undefined;
+  listTemplates(input: {
+    readonly sessionId?: string;
+    readonly providerId: string;
+    readonly workspaceRoot: string;
+  }): Promise<readonly AntigravitySlashTemplateRef[]>;
+}
 
 interface AgentDiscoveryService {
   searchAgents(request: {
@@ -61,7 +96,13 @@ export class AutocompleteRpcHandlers {
     @inject(CODEX_RUNTIME_TOKENS.ActiveSkillCatalog, { isOptional: true })
     private readonly codexCatalog?: Pick<CodexActiveSkillCatalog, 'list'>,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
-    private readonly workspaceProvider?: Pick<IWorkspaceProvider, 'getWorkspaceRoot'>,
+    private readonly workspaceProvider?: Pick<
+      IWorkspaceProvider,
+      'getWorkspaceRoot'
+    > &
+      Partial<Pick<IWorkspaceProvider, 'getWorkspaceFolders'>>,
+    @inject(AUTOCOMPLETE_ANTIGRAVITY_LOOKUP, { isOptional: true })
+    private readonly antigravityLookup?: AntigravityCommandLookup,
   ) {}
 
   /**
@@ -143,12 +184,22 @@ export class AutocompleteRpcHandlers {
           );
         }
         try {
-          const { query, maxResults, workspaceRoot, providerId } = parsed;
+          const { query, maxResults, workspaceRoot, providerId, sessionId } =
+            parsed;
           this.logger.debug('RPC: autocomplete:commands called', {
             query,
             maxResults,
             workspaceRoot,
           });
+          if (providerId && isGeminiConnectionId(providerId)) {
+            return await this.listAntigravityCommands({
+              providerId,
+              sessionId,
+              workspaceRoot,
+              query,
+              maxResults,
+            });
+          }
           const runtime = providerId === 'ptah-cli'
             ? 'ptah-cli'
             : providerRuntimeFor(providerId ?? 'anthropic');
@@ -182,6 +233,9 @@ export class AutocompleteRpcHandlers {
           });
           return result;
         } catch (error) {
+          if (error instanceof RpcUserError) {
+            throw error;
+          }
           this.logger.error(
             'RPC: autocomplete:commands failed',
             error instanceof Error ? error : new Error(String(error)),
@@ -198,5 +252,130 @@ export class AutocompleteRpcHandlers {
         }
       },
     );
+  }
+
+  private async listAntigravityCommands(input: {
+    readonly providerId: string;
+    readonly sessionId?: string;
+    readonly workspaceRoot?: string;
+    readonly query?: string;
+    readonly maxResults?: number;
+  }): Promise<{ success: true; commands: AutocompleteCommandInfo[] }> {
+    if (!this.antigravityLookup) {
+      return { success: true, commands: [] };
+    }
+    if (input.workspaceRoot !== undefined) {
+      const hasFolderPolicy =
+        this.workspaceProvider &&
+        typeof this.workspaceProvider.getWorkspaceFolders === 'function';
+      if (
+        !hasFolderPolicy ||
+        !isAuthorizedWorkspace(
+          input.workspaceRoot,
+          this.workspaceProvider as IWorkspaceProvider,
+        )
+      ) {
+        throw new RpcUserError(
+          'Access denied: workspace path is not an open folder.',
+          'UNAUTHORIZED_WORKSPACE',
+        );
+      }
+    }
+    const effectiveRoot =
+      input.workspaceRoot ?? this.workspaceProvider?.getWorkspaceRoot();
+    if (!effectiveRoot) {
+      return { success: true, commands: [] };
+    }
+
+    const snapshot = this.antigravityLookup.peekAvailableCommands({
+      sessionId: input.sessionId,
+      providerId: input.providerId,
+      workspaceRoot: effectiveRoot,
+    });
+    const templateRefs = await this.antigravityLookup.listTemplates({
+      sessionId: input.sessionId,
+      providerId: input.providerId,
+      workspaceRoot: effectiveRoot,
+    });
+    const templatesByFolded = new Map<string, AntigravitySlashTemplateRef>();
+    for (const tpl of templateRefs) {
+      if (!templatesByFolded.has(tpl.folded)) {
+        templatesByFolded.set(tpl.folded, tpl);
+      }
+    }
+
+    const activeNative = snapshot ?? ANTIGRAVITY_COLD_START_CHAT_COMMANDS;
+    const candidates: AutocompleteCommandInfo[] = [];
+    const seen = new Set<string>();
+
+    const clearResolution = resolveAntigravitySlashCommand({
+      text: '/clear',
+      snapshot,
+      seeds: ANTIGRAVITY_COLD_START_CHAT_COMMANDS,
+      templates: templatesByFolded,
+    });
+    if (clearResolution.kind === 'local-clear') {
+      seen.add('clear');
+      candidates.push({
+        name: 'clear',
+        description: 'Clear conversation and start fresh',
+        scope: 'builtin',
+        source: 'builtin',
+      });
+    }
+
+    for (const nativeCmd of activeNative) {
+      const folded = nativeCmd.name.trim().toLowerCase();
+      if (!folded || seen.has(folded)) continue;
+      const res = resolveAntigravitySlashCommand({
+        text: `/${nativeCmd.name}`,
+        snapshot,
+        seeds: ANTIGRAVITY_COLD_START_CHAT_COMMANDS,
+        templates: templatesByFolded,
+      });
+      if (res.kind === 'native' || res.kind === 'native-compact') {
+        seen.add(folded);
+        candidates.push({
+          name: res.name,
+          description: nativeCmd.description ?? '',
+          scope: 'builtin',
+          source: 'builtin',
+        });
+      }
+    }
+
+    for (const tpl of templateRefs) {
+      if (seen.has(tpl.folded)) continue;
+      const res = resolveAntigravitySlashCommand({
+        text: `/${tpl.name}`,
+        snapshot,
+        seeds: ANTIGRAVITY_COLD_START_CHAT_COMMANDS,
+        templates: templatesByFolded,
+      });
+      if (res.kind === 'template' && res.template.scope === tpl.scope) {
+        seen.add(tpl.folded);
+        candidates.push({
+          name: tpl.name,
+          description: tpl.description,
+          scope: tpl.scope,
+          source: 'command',
+        });
+      }
+    }
+
+    const lowerQuery = (input.query ?? '').trim().toLowerCase();
+    const filtered = lowerQuery
+      ? candidates.filter(
+          (cmd) =>
+            cmd.name.toLowerCase().includes(lowerQuery) ||
+            cmd.description.toLowerCase().includes(lowerQuery),
+        )
+      : candidates;
+
+    const limit = input.maxResults ?? 100;
+    return {
+      success: true,
+      commands: filtered.slice(0, limit),
+    };
   }
 }

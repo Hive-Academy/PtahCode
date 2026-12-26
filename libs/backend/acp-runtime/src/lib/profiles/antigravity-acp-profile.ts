@@ -45,7 +45,10 @@ import type {
   McpServer,
   RequestPermissionRequest,
 } from '@agentclientprotocol/sdk';
-import type { ProviderMcpAttachment } from '@ptah-extension/provider-session-contracts';
+import {
+  ANTIGRAVITY_COLD_START_CHAT_COMMANDS,
+  type ProviderMcpAttachment,
+} from '@ptah-extension/provider-session-contracts';
 import { toAcpMcpServer } from '../acp-mcp-servers';
 import { readAcpErrorDetail } from '../acp-vendor-profile';
 import type {
@@ -337,6 +340,7 @@ function geminiKeyEnv(
 }
 
 export const antigravityAcpProfile: AcpVendorProfile = {
+  coldStartChatCommands: ANTIGRAVITY_COLD_START_CHAT_COMMANDS,
   vendor: 'antigravity',
   displayName: 'Antigravity',
   signInHint: SIGN_IN_HINT,

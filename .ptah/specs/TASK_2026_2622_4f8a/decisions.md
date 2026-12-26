@@ -31,3 +31,14 @@
 | Release contact is now session ptah-ptahcode-release-v2-1-5-provider-sw-7f76810000izr2t9y6nqh03. Send it: PR number, final file list, contract changes, any change of the gap marker | Its message; same agreements as before |
 | B5: `/clear` in any letter case applies to Antigravity chats only | The interceptor is shared; other providers must not change in this task |
 | B5 design APPROVED after 2 revise rounds, with 5 binding amendments | d4-review-3.md |
+| SCOPE: B4 and B5 both go into v2.1.5 | User answer, relayed by the release session with the exact words; it agrees with the user's first request ("can we do all of them") |
+| Three pull requests: (1) B1, B1b, B2, B3; (2) B5; (3) B4 | A problem in a later part does not hold a finished part. The user approves each merge |
+| B4 design: revise round 2 of 2 starts now, as a document change only | d4-review-2.md finding D and B4 amendments 1-3 |
+| A message whose first word is a file path (`/home/me/a.ts explain`) is ordinary text and must reach agy unchanged. Only a first word that starts with `/..` is refused | slash-command-interceptor.ts classifies `/[a-zA-Z]` as a command, and d4-review-3.md amendment 4 asks to refuse traversal. No typed name is ever joined to a path, so a path in the text is harmless |
+| Review r1 of the three commits: REVISE (0 Blocking, 5 Serious, 4 Moderate, 1 Minor). All accepted for one fix round | review-r1.md on branch fix/antigravity-chat-reliability |
+| Pull request 1 has its own worktree and branch: `.claude-worktrees/antigravity-chat-reliability`, `fix/antigravity-chat-reliability`, from 38a2a1333e. This worktree continues with B5 and merges that branch later | B5b edits provider-session-pool.ts and chat-session.service.ts now |
+| B5a adds `adoptDraft(scope)`: a new session takes a copy of the draft menu ledger when it has none. B5b calls it on new, non-attach opens only | contained-command-templates.ts scanForDispatch reads only the exact session key, so the first send of a new chat was not checked against the menu |
+| B4 requires agy 1.6.4 or newer, not `>= 1.5.0`, unless evidence shows that an older version works | probe-results.md: only 1.6.4 was tested |
+| B4b design APPROVED with 6 binding amendments. It can ship on B5 without B4a | b4-review.md |
+| B4a design still REVISE after round 2 of 2. All its binding amendments are accepted. The one open point was the reload from agy history; measured by the coordinator | b4-review.md "Release decision", probe-results.md "Steered messages after session/load" |
+| PROPOSED, user decides (review cap reached): on a reload from agy history, the agy rows replace the local rows, as for ordinary messages. No separate stored record and no match by text. Accepted limit: steers with no agent output between them show as one bubble, and images are not shown | probe-results.md: order, position and text are complete; no ID exists; ordinary messages have the same image limit |

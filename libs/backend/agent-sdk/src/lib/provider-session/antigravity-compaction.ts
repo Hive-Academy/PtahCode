@@ -51,13 +51,12 @@ export class AntigravityCompaction {
   finish(
     sessionId: SessionId,
     turnId: string,
-    text: string,
+    manual: boolean,
     completed: boolean,
     model?: string,
   ): FlatStreamEventUnion[] {
     const drop = this.drop;
     this.drop = undefined;
-    const manual = /^\/compact(?:\s|$)/.test(text.trimStart());
     if (model && this.previous?.model !== model) this.previous = undefined;
     if (!completed) return [];
     if (!manual && (!drop || !this.previous)) return [];

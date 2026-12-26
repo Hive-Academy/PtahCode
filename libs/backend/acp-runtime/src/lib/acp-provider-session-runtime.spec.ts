@@ -1686,3 +1686,192 @@ describe('Copilot ACP provider sessions', () => {
     }
   });
 });
+describe('Antigravity typed slash admission', () => {
+  function prepare(
+    session: ProviderSession,
+    ...args: Parameters<NonNullable<ProviderSession['prepareSlashTurn']>>
+  ) {
+    if (!session.prepareSlashTurn) throw new Error('Expected slash support');
+    return session.prepareSlashTurn(...args);
+  }
+  const input = { text: '/compact', userTypedSlash: true as const };
+  const templates = () => ({
+    scanForDispatch: jest.fn(async () => ({
+      entries: new Map([
+        [
+          'compact',
+          {
+            name: 'compact',
+            folded: 'compact',
+            description: '',
+            scope: 'project' as const,
+          },
+        ],
+      ]),
+      errored: new Set<string>(),
+      scanFailed: false,
+    })),
+    read: jest.fn(async () => 'review $ARGUMENTS'),
+  });
+  it('rejects mode drift even when the permission requires no turn-start RPC', async () => {
+    const { agent, open } = harness();
+    const session = await open({
+      policy: { permission: 'yolo', cwd: process.cwd() },
+    });
+    const preparedSlash = await prepare(
+      session,
+      input,
+      new AbortController().signal,
+    );
+    await agent.sessionUpdate(SESSION_ID, {
+      sessionUpdate: 'current_mode_update',
+      currentModeId: 'plan',
+    });
+    await expect(session.prompt({ ...input, preparedSlash })).rejects.toThrow();
+    expect(promptsOf(agent)).toEqual([]);
+    await session.close();
+  });
+  it('submits seeded compact once, first, after one mode switch', async () => {
+    const { agent, open } = harness();
+    const lookup = templates();
+    const session = await open({ antigravityTemplates: lookup });
+    const count = sent(agent, 'session/set_mode').length;
+    const preparedSlash = await prepare(
+      session,
+      input,
+      new AbortController().signal,
+    );
+    await untilTerminal(session, async () =>
+      expect(await session.prompt({ ...input, preparedSlash })).toMatchObject({
+        slashCommandKind: 'native-compact',
+      }),
+    );
+    expect(sent(agent, 'session/set_mode')).toHaveLength(count + 1);
+    expect(promptsOf(agent)).toEqual([[{ type: 'text', text: '/compact' }]]);
+    expect(lookup.scanForDispatch).not.toHaveBeenCalled();
+    await session.close();
+  });
+  it('honors an empty load advertisement and submits the selected template once', async () => {
+    const { agent, open } = harness({
+      replay: [
+        { sessionUpdate: 'available_commands_update', availableCommands: [] },
+      ],
+    });
+    const lookup = templates();
+    const session = await open({
+      attach: { nativeSessionId: 'old', method: 'load', onFailure: 'error' },
+      antigravityTemplates: lookup,
+    });
+    expect(session.getAvailableCommands?.()).toEqual([]);
+    const turn = { ...input, text: '/compact $&' };
+    const preparedSlash = await prepare(
+      session,
+      turn,
+      new AbortController().signal,
+    );
+    expect(preparedSlash?.kind).toBe('template');
+    await untilTerminal(session, () =>
+      session.prompt({ ...turn, preparedSlash }),
+    );
+    expect(promptsOf(agent)).toEqual([[{ type: 'text', text: 'review $&' }]]);
+    expect(lookup.read).toHaveBeenCalledTimes(1);
+    await expect(session.prompt({ ...turn, preparedSlash })).rejects.toThrow();
+    expect(promptsOf(agent)).toHaveLength(1);
+    await session.close();
+  });
+  it.each(['/..', '/../file', '/CLEAR', '/broken'])(
+    'rejects unsafe or local %s without sending',
+    async (text) => {
+      const { agent, open } = harness();
+      const lookup = templates();
+      lookup.scanForDispatch.mockRejectedValue(new Error('private'));
+      const session = await open({ antigravityTemplates: lookup });
+      await expect(
+        prepare(session, { ...input, text }, new AbortController().signal),
+      ).rejects.toMatchObject({
+        errorCode: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+        message: expect.not.stringContaining('private'),
+      });
+      expect(promptsOf(agent)).toEqual([]);
+      await session.close();
+    },
+  );
+  it('starts an ordinary path prompt with the pending instructions and no template lookup', async () => {
+    const { agent, open } = harness({ agentCapabilities: {} });
+    const lookup = templates();
+    const session = await open({
+      instructions: INSTRUCTIONS,
+      antigravityTemplates: lookup,
+    });
+    const text = '/home/me/a.ts explain this';
+    await untilTerminal(session, () => session.prompt({ text }));
+    expect(promptsOf(agent)).toEqual([
+      [
+        { type: 'text', text: acpInstructionsPrefix(INSTRUCTIONS) },
+        { type: 'text', text },
+      ],
+    ]);
+    expect(lookup.scanForDispatch).not.toHaveBeenCalled();
+    await session.close();
+  });
+
+  it('keeps owed instructions when refusing raw slash', async () => {
+    const { agent, open } = harness({ agentCapabilities: {} });
+    const session = await open({ instructions: INSTRUCTIONS });
+    await expect(
+      prepare(session, input, new AbortController().signal),
+    ).rejects.toMatchObject({
+      errorCode: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+    });
+    expect(promptsOf(agent)).toEqual([]);
+    await untilTerminal(session, () => session.prompt({ text: 'next' }));
+    expect(promptsOf(agent)[0][0]).toEqual({
+      type: 'text',
+      text: acpInstructionsPrefix(INSTRUCTIONS),
+    });
+    await session.close();
+  });
+  it.each(['stop', 'advertise'])(
+    'declines %s during set_mode before send',
+    async (race) => {
+      const { agent, open } = harness({
+        replay: [
+          { sessionUpdate: 'available_commands_update', availableCommands: [] },
+        ],
+      });
+      const lookup = templates();
+      const session = await open({
+        attach: {
+          nativeSessionId: SESSION_ID,
+          method: 'load',
+          onFailure: 'error',
+        },
+        antigravityTemplates: lookup,
+      });
+      const abort = new AbortController();
+      agent.handle('session/set_mode', async () => {
+        if (race === 'stop') abort.abort();
+        else
+          await agent.sessionUpdate(SESSION_ID, {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: [{ name: 'compact', description: 'native' }],
+          });
+        return { result: {} };
+      });
+      const turn = { ...input, text: '/compact' };
+      const dispatch = async () =>
+        session.prompt({
+          ...turn,
+          preparedSlash: await prepare(session, turn, abort.signal),
+        });
+      await expect(dispatch()).rejects.toMatchObject(
+        race === 'stop'
+          ? { name: 'AbortError' }
+          : { errorCode: 'PROVIDER_SESSION_UNSUPPORTED_OPTION' },
+      );
+      expect(lookup.read).toHaveBeenCalledTimes(1);
+      expect(promptsOf(agent)).toEqual([]);
+      await session.close();
+    },
+  );
+});

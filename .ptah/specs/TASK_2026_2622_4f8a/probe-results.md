@@ -20,3 +20,15 @@ One run each. Captures: `~/.cache/ptah-research/out/{steer,stop,usage}.ndjson` (
 - `/usage`: works. Reply in 0.4 s, text only, `PromptResponse` has NO `usage` field, no model tokens.
 - `/nosuchcommand hello`: no hang. The model replies that the command is not recognized (11,838 tokens).
 - `/swarm`: not probed (heavy quota use).
+
+## Steered messages after `session/load` (agy 1.6.4, two sessions)
+
+Loads were done in a new process after the first process ended.
+
+- **Order and position:** each steered message comes back as `user_message_chunk`, in the sent order, at its position in the turn (after the tool call, before the next agent text). None was missing.
+- **Identity:** user chunks have no `messageId` and no `_meta`. Agent chunks have `step-N`.
+- **Two identical steers sent together:** two separate, adjacent chunks with the same text.
+- **Message with two text parts and one image:** two text chunks, no image chunk. This holds for the opening prompt and for the steer.
+- **Result:** two adjacent steers and one steer with two text parts look the same. The current mapper puts adjacent user chunks in one user message. All text stays.
+- **Superseded prompt with no model step of its own:** the reply has `stopReason: end_turn` and no `usage`. It contributes nothing to the sum.
+- **Not measured:** a dispatched prompt that is rejected later, and files sent as `resource_link`.

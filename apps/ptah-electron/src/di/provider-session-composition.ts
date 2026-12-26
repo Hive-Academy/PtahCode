@@ -11,6 +11,7 @@
  */
 import { createPiSettings, piPickerModels } from './pi/pi-settings';
 import type { createPiConnection } from './pi/pi-connection';
+import { ContainedCommandTemplates } from '@ptah-extension/workspace-intelligence';
 import { PI_UNCONFIGURED_STATUS, PI_ON_STATUS } from '@ptah-extension/shared';
 import type { PiComposition } from './pi/pi-composition';
 import type { PiChatRuntimePort } from '@ptah-extension/provider-session-contracts';
@@ -42,6 +43,7 @@ import {
   isBackgroundRunError,
   createProviderSessionUsagePersistence,
   ProviderSessionUsageLedger,
+  type ManualCompactAdmission,
   type SessionUsageSink,
   type IBackgroundNativeRunner,
   type IBackgroundNativeRunnerRegistry,
@@ -86,6 +88,7 @@ import {
   type AcpVendorProfile,
 } from '@ptah-extension/acp-runtime';
 import {
+  type AutocompleteRpcHandlers,
   PI_SETTINGS_PORT,
   CHAT_TOKENS,
   ConnectionCheckRecorder,
@@ -110,6 +113,7 @@ import {
   type SessionControlSettings,
 } from '@ptah-extension/rpc-handlers';
 import {
+  MESSAGE_TYPES,
   nativeApiKeySlotFor,
   type EffortLevel,
   type ProviderInfo,
@@ -773,7 +777,25 @@ export function bindElectronProviderSessionChat(
       )
     : undefined;
   const gemini = geminiCredentials(container);
+  const commandTemplates = new ContainedCommandTemplates();
+  const webviewManager = container.resolve<
+    ProviderSessionChatHostPortsDeps['webviewManager']
+  >(TOKENS.WEBVIEW_MANAGER);
   const pool = new ProviderSessionPool({
+    antigravityTemplates: (scope, fresh) => {
+      if (fresh) commandTemplates.adoptDraft(scope);
+      return commandTemplates.forScope(scope);
+    },
+    invalidateCommands: (scope) => {
+      void Promise.resolve(
+        webviewManager.broadcastMessage(
+          MESSAGE_TYPES.AUTOCOMPLETE_COMMANDS_INVALIDATED,
+          scope,
+        ),
+      ).catch((error) => {
+        logger.warn('Command invalidation failed.', { error });
+      });
+    },
     runtimeFor: (profile, keyRevision) =>
       profile === 'antigravity' && keyRevision !== undefined
         ? {
@@ -856,9 +878,7 @@ export function bindElectronProviderSessionChat(
         ProviderSessionChatHostPortsDeps['platformInfo']
       >(PLATFORM_TOKENS.PLATFORM_INFO),
       hostCapabilities,
-      webviewManager: container.resolve<
-        ProviderSessionChatHostPortsDeps['webviewManager']
-      >(TOKENS.WEBVIEW_MANAGER),
+      webviewManager,
       logger,
       info: PROVIDER_SESSION_INFO,
       pool,
@@ -1269,8 +1289,38 @@ export function bindElectronProviderSessionChat(
           .registerDynamicFetcher('ptah-pi', () => piPickerModels(settings));
         container.register(PI_SETTINGS_PORT, { useValue: settings });
       }
+      // The handler's optional lookup token is not re-exported by rpc-handlers.
+      const lookup: NonNullable<
+        ConstructorParameters<typeof AutocompleteRpcHandlers>[7]
+      > = {
+        peekAvailableCommands: ({ sessionId, providerId, workspaceRoot }) =>
+          sessionId
+            ? pool.peekAvailableCommands({
+                sessionId,
+                providerId,
+                workspaceRoot,
+                profile: 'antigravity',
+              })
+            : undefined,
+        listTemplates: (scope) => commandTemplates.list(scope),
+      };
+      container.register(Symbol.for('AutocompleteAntigravityLookup'), {
+        useValue: lookup,
+      });
       container.register(SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS, {
-        useValue: ports,
+        useValue: {
+          ...ports,
+          get manualCompactAdmission() {
+            return container.isRegistered(
+              SDK_TOKENS.SDK_COMPACTION_COORDINATOR,
+              true,
+            )
+              ? container.resolve<ManualCompactAdmission>(
+                  SDK_TOKENS.SDK_COMPACTION_COORDINATOR,
+                )
+              : undefined;
+          },
+        },
       });
       container.register(SDK_TOKENS.PROVIDER_SESSION_HISTORY_PORT, {
         useValue: historyPort,

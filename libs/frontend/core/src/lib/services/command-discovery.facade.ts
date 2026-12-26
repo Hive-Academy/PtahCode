@@ -1,5 +1,9 @@
 import { Injectable, inject, signal, computed } from '@angular/core';
 import {
+  isGeminiConnectionId,
+  type AutocompleteCommandsInvalidatedPayload,
+} from '@ptah-extension/shared';
+import {
   type LucideIconData,
   Zap,
   Package,
@@ -13,6 +17,12 @@ import { VSCodeService } from './vscode.service';
 import { pickerWorkspaceScope } from './picker-workspace-scope.util';
 import { AuthStateService } from './auth-state.service';
 import { PtahCliStateService } from './ptah-cli-state.service';
+
+export interface CommandDiscoveryScope {
+  readonly sessionId?: string | null;
+  readonly workspaceRoot?: string | null;
+  readonly providerId?: string | null;
+}
 
 export interface CommandSuggestion {
   readonly name: string;
@@ -55,6 +65,11 @@ export class CommandDiscoveryFacade {
    */
   private _generation = 0;
   private cachedProviderId: string | null = null;
+  private cachedSessionId: string | null = null;
+  private cachedScopeKey: string | null = null;
+  private readonly invalidationListeners = new Set<
+    (payload: AutocompleteCommandsInvalidatedPayload) => void
+  >();
 
   private activeCatalogProviderId(): string {
     return this.ptahCliState.selectedAgentId()
@@ -62,17 +77,60 @@ export class CommandDiscoveryFacade {
       : this.authState.activeProviderId();
   }
 
+  private bypassesCache(providerId: string): boolean {
+    return providerId === 'openai-codex' || isGeminiConnectionId(providerId);
+  }
+
+  onInvalidated(
+    listener: (payload: AutocompleteCommandsInvalidatedPayload) => void,
+  ): () => void {
+    this.invalidationListeners.add(listener);
+    return () => {
+      this.invalidationListeners.delete(listener);
+    };
+  }
+
+  invalidateCommands(payload: AutocompleteCommandsInvalidatedPayload): void {
+    const matchesSession = this.cachedSessionId === payload.sessionId;
+    const matchesProvider =
+      !payload.providerId ||
+      !this.cachedProviderId ||
+      payload.providerId === this.cachedProviderId;
+    if (matchesSession && matchesProvider) {
+      this.clearCache();
+    }
+    for (const listener of [...this.invalidationListeners]) {
+      listener(payload);
+    }
+  }
+
   /**
    * Fetch all commands from backend
    */
-  async fetchCommands(): Promise<void> {
-    const providerId = this.activeCatalogProviderId();
-    if (this.cachedProviderId !== providerId) {
+  async fetchCommands(scope?: CommandDiscoveryScope): Promise<void> {
+    const providerId = scope?.providerId || this.activeCatalogProviderId();
+    const sessionId =
+      typeof scope?.sessionId === 'string' && scope.sessionId.trim().length > 0
+        ? scope.sessionId.trim()
+        : undefined;
+    const workspaceScope = pickerWorkspaceScope(
+      scope?.workspaceRoot !== undefined
+        ? (scope.workspaceRoot ?? '')
+        : this.vscodeService.config().workspaceRoot,
+    );
+    const scopeKey = JSON.stringify([
+      sessionId ?? null,
+      providerId,
+      workspaceScope.workspaceRoot ?? null,
+    ]);
+    if (this.cachedScopeKey !== scopeKey) {
       this.clearCache();
+      this.cachedScopeKey = scopeKey;
       this.cachedProviderId = providerId;
+      this.cachedSessionId = sessionId ?? null;
     }
-    // Codex's app server owns a live skill catalog that can change mid-session.
-    if (this._isCached() && providerId !== 'openai-codex') {
+    // Codex and Antigravity own live catalogs that can change mid-session.
+    if (this._isCached() && !this.bypassesCache(providerId)) {
       return;
     }
     if (this._isLoading()) {
@@ -87,18 +145,19 @@ export class CommandDiscoveryFacade {
         query: '',
         maxResults: 100,
         providerId,
+        ...(sessionId ? { sessionId } : {}),
         // Same workspace-scoping convention as the `@` file picker
         // (TASK_2026_200). Read at call time; blank root omits the field.
-        ...pickerWorkspaceScope(this.vscodeService.config().workspaceRoot),
+        ...workspaceScope,
       });
 
-      // The workspace changed while this RPC was in flight — drop the result
+      // The workspace or session changed while this RPC was in flight — drop the result
       // rather than repopulating the cache that clearCache() just emptied.
       // Everything from here to the writes below is synchronous.
       if (generation !== this._generation) {
         return;
       }
-      if (providerId !== this.activeCatalogProviderId()) {
+      if (!scope?.providerId && providerId !== this.activeCatalogProviderId()) {
         this.clearCache();
         return;
       }
@@ -110,7 +169,10 @@ export class CommandDiscoveryFacade {
             icon: this.getCommandIcon(c.scope),
           })),
         );
-        if (result.data.commands.length > 0) {
+        if (
+          !this.bypassesCache(providerId) &&
+          result.data.commands.length > 0
+        ) {
           this._isCached.set(true);
         }
       } else if (result.error) {
@@ -121,7 +183,11 @@ export class CommandDiscoveryFacade {
         this._commands.set([]);
       }
     } catch (error: unknown) {
-      if (generation === this._generation && providerId !== this.activeCatalogProviderId()) {
+      if (
+        generation === this._generation &&
+        !scope?.providerId &&
+        providerId !== this.activeCatalogProviderId()
+      ) {
         this.clearCache();
         return;
       }
@@ -201,6 +267,9 @@ export class CommandDiscoveryFacade {
    */
   clearCache(): void {
     this._generation++;
+    this.cachedScopeKey = null;
+    this.cachedSessionId = null;
+    this.cachedProviderId = null;
     this._isCached.set(false);
     this._commands.set([]);
     this._error.set(null);

@@ -23,7 +23,11 @@
  */
 
 import { Injectable, Injector, inject } from '@angular/core';
-import { LoggingService, type MessageHandler } from '@ptah-extension/core';
+import {
+  CommandDiscoveryFacade,
+  LoggingService,
+  type MessageHandler,
+} from '@ptah-extension/core';
 import {
   FlatStreamEventUnion,
   type ChatStreamSnapshotPayload,
@@ -113,6 +117,9 @@ export class ChatMessageHandler implements MessageHandler {
   private readonly streamRouter = inject(StreamRouter);
   private readonly carryOver = inject(ProviderCarryOverService);
   private readonly followUps = inject(FollowUpQueueService);
+  private readonly commandDiscovery = inject(CommandDiscoveryFacade, {
+    optional: true,
+  });
 
   private static readonly METADATA_DEBOUNCE_MS = 250;
 
@@ -184,6 +191,7 @@ export class ChatMessageHandler implements MessageHandler {
     MESSAGE_TYPES.AGENT_SESSION_CLOSE_TABS,
     MESSAGE_TYPES.SESSION_HANDOFF_LINKED,
     MESSAGE_TYPES.CHAT_QUEUED_MESSAGE_STATE,
+    MESSAGE_TYPES.AUTOCOMPLETE_COMMANDS_INVALIDATED,
   ] as const;
 
   handleMessage(message: { type: string; payload?: unknown }): void {
@@ -304,7 +312,35 @@ export class ChatMessageHandler implements MessageHandler {
         // Every tab, shown or hidden (TASK_2026_884). Records state only.
         this.followUps.handleStateEvent(message.payload);
         break;
+      case MESSAGE_TYPES.AUTOCOMPLETE_COMMANDS_INVALIDATED:
+        this.handleAutocompleteCommandsInvalidated(message.payload);
+        break;
     }
+  }
+
+  private handleAutocompleteCommandsInvalidated(payload: unknown): void {
+    if (!payload || typeof payload !== 'object') {
+      return;
+    }
+    const candidate = payload as {
+      sessionId?: unknown;
+      providerId?: unknown;
+    };
+    if (
+      typeof candidate.sessionId !== 'string' ||
+      candidate.sessionId.trim().length === 0
+    ) {
+      return;
+    }
+    const providerId =
+      typeof candidate.providerId === 'string' &&
+      candidate.providerId.trim().length > 0
+        ? candidate.providerId
+        : undefined;
+    this.commandDiscovery?.invalidateCommands({
+      sessionId: candidate.sessionId,
+      ...(providerId ? { providerId } : {}),
+    });
   }
 
   /**

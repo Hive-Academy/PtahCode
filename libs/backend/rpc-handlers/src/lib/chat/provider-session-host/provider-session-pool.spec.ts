@@ -112,7 +112,14 @@ function harness(
   };
   const pidLedger = { record: jest.fn(), remove: jest.fn() };
   const logger = { debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  const invalidateCommands = jest.fn();
+  const antigravityTemplates = jest.fn(() => ({
+    scanForDispatch: jest.fn(),
+    read: jest.fn(),
+  }));
   const pool = new ProviderSessionPool({
+    invalidateCommands,
+    antigravityTemplates,
     runtimeFor: (profile) =>
       profile === (options.profile ?? PROFILE)
         ? { runtime: { open }, load: options.load ?? true }
@@ -144,6 +151,8 @@ function harness(
     },
   });
   return {
+    invalidateCommands,
+    antigravityTemplates,
     pool,
     open,
     opened,
@@ -504,6 +513,72 @@ describe('send-first native attach', () => {
     },
   );
 
+  it('adopts the draft menu only on new chats', async () => {
+    const h = harness();
+    await h.pool.acquire('new', h.request());
+    await h.pool.acquire('attached', h.request('native'));
+    expect(h.antigravityTemplates.mock.calls).toEqual([
+      [
+        { workspaceRoot: 'D:/work', providerId: undefined, sessionId: 'new' },
+        true,
+      ],
+      [
+        {
+          workspaceRoot: 'D:/work',
+          providerId: undefined,
+          sessionId: 'attached',
+        },
+        false,
+      ],
+    ]);
+    await h.pool.dispose();
+  });
+
+  it.each(['gemini-api', 'antigravity-cli'])(
+    'scopes installed commands and detaches on release for %s',
+    async (providerId) => {
+      const h = harness();
+      const off = jest.fn();
+      let notify: () => void = () => {
+        throw new Error('missing subscription');
+      };
+      const live = Object.assign(fakeSession('native'), {
+        getAvailableCommands: () => [],
+        onCommandsUpdated: (listener: () => void) => {
+          notify = listener;
+          return off;
+        },
+      });
+      if (providerId === 'gemini-api')
+        h.open.mockRejectedValueOnce(new Error('load failed'));
+      h.open.mockResolvedValueOnce(live);
+      const scope = {
+        sessionId: 'chat',
+        providerId,
+        profile: PROFILE,
+        workspaceRoot: 'D:/work',
+      } as const;
+      await h.pool.acquire('chat', { ...h.request('native'), providerId });
+      expect(h.antigravityTemplates).toHaveBeenCalledTimes(
+        providerId === 'gemini-api' ? 2 : 1,
+      );
+      expect(h.pool.peekAvailableCommands(scope)).toEqual([]);
+      expect(
+        h.pool.peekAvailableCommands({ ...scope, workspaceRoot: 'other' }),
+      ).toBeUndefined();
+      expect(
+        h.pool.peekAvailableCommands({ ...scope, sessionId: 'other' }),
+      ).toBeUndefined();
+      expect(h.invalidateCommands.mock.calls).toEqual([
+        [{ sessionId: 'chat', providerId }],
+      ]);
+      notify();
+      await h.pool.release('chat', 'tab-closed');
+      notify();
+      expect(h.invalidateCommands).toHaveBeenCalledTimes(3);
+      expect(off).toHaveBeenCalledTimes(1);
+    },
+  );
   it('marks the missing prefix while running and loads it when idle', async () => {
     const h = harness();
     h.open.mockRejectedValueOnce(new Error('load failed'));
@@ -1000,45 +1075,61 @@ describe('ProviderSessionPool history', () => {
     await h.pool.dispose();
   });
 
-  it('records only admitted prompts, and releases subscriptions on refusal and terminal', async () => {
-    const h = harness();
-    const session = fakeSession('native');
-    const signals: AbortSignal[] = [];
-    session.events = function (signal) {
-      signals.push(signal);
-      return (async function* (): AsyncGenerator<ProviderSessionEvent> {
-        yield {
-          contextId: 'c',
-          processGeneration: 1,
-          turnId: 't',
-          sequence: 1,
-          type: 'terminal',
-          status: 'completed',
-          disposition: 'reusable',
-        };
-      })();
-    };
-    session.prompt = async ({ text }) => {
-      if (text === 'denied') throw new Error('refused');
-      return { turnId: 't' };
-    };
-    const gate = deferred<FakeSession>();
-    h.pending.push(gate);
-    gate.resolve(session);
-    const live = await h.pool.acquire('s1', h.request());
-    await expect(live.prompt({ text: 'denied' })).rejects.toThrow('refused');
-    expect(signals[0].aborted).toBe(true);
-    await live.prompt({ text: 'accepted' });
-    await jest.advanceTimersByTimeAsync(0);
-    expect(signals[1].aborted).toBe(true);
-    const history = await h.pool.acquireForHistory('s1', h.request('native'));
-    expect(
-      history.events
-        .filter((e) => e.eventType === 'text_delta')
-        .map((e) => e.delta),
-    ).toEqual(['accepted']);
-    await h.pool.dispose();
-  });
+  it.each([
+    { text: 'accepted' },
+    {
+      text: '/compact',
+      userTypedSlash: true as const,
+      preparedSlash: {
+        kind: 'template' as const,
+        resolvedSnapshotVersion: 1,
+        dispatchText: 'expanded body',
+      },
+    },
+  ])(
+    'records only the admitted original $text and releases subscriptions on refusal and terminal',
+    async (accepted) => {
+      const h = harness();
+      const session = fakeSession('native');
+      const signals: AbortSignal[] = [];
+      session.events = function (signal) {
+        signals.push(signal);
+        return (async function* (): AsyncGenerator<ProviderSessionEvent> {
+          yield {
+            contextId: 'c',
+            processGeneration: 1,
+            turnId: 't',
+            sequence: 1,
+            type: 'terminal',
+            status: 'completed',
+            disposition: 'reusable',
+          };
+        })();
+      };
+      session.prompt = async ({ text }) => {
+        if (text === 'denied') throw new Error('refused');
+        return { turnId: 't' };
+      };
+      const gate = deferred<FakeSession>();
+      h.pending.push(gate);
+      gate.resolve(session);
+      const live = await h.pool.acquire('s1', h.request());
+      await expect(
+        live.prompt({ ...accepted, text: 'denied' }),
+      ).rejects.toThrow('refused');
+      expect(signals[0].aborted).toBe(true);
+      await live.prompt(accepted);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(signals[1].aborted).toBe(true);
+      const history = await h.pool.acquireForHistory('s1', h.request('native'));
+      expect(
+        history.events
+          .filter((e) => e.eventType === 'text_delta')
+          .map((e) => e.delta),
+      ).toEqual([accepted.text]);
+      await h.pool.dispose();
+    },
+  );
 
   it('bounds retained tool inputs and oversized output, preserving the terminal', async () => {
     const h = harness();

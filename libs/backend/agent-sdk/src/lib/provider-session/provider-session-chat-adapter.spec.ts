@@ -12,6 +12,7 @@ import type {
   ProviderSessionEvent,
   ProviderSessionEventBody,
   ProviderSessionPermission,
+  ProviderTurnReceipt,
   ProviderTurnInput,
 } from '@ptah-extension/provider-session-contracts';
 import {
@@ -111,10 +112,21 @@ class FakeProviderSession implements ProviderSession {
   sequence = 0;
   turns = 0;
   currentTurn?: string;
-  readonly prompt = jest.fn(async (input: ProviderTurnInput) => {
-    void input;
-    this.currentTurn = `turn-${++this.turns}`;
-    return { turnId: this.currentTurn };
+  readonly prompt = jest.fn(
+    async (input: ProviderTurnInput): Promise<ProviderTurnReceipt> => {
+      this.currentTurn = `turn-${++this.turns}`;
+      return {
+        turnId: this.currentTurn,
+        slashCommandKind: input.preparedSlash?.kind,
+      };
+    },
+  );
+  prepareSlashTurn: NonNullable<ProviderSession['prepareSlashTurn']> = async (
+    input,
+  ) => ({
+    kind: input.text === '/compact' ? 'native-compact' : 'native',
+    resolvedSnapshotVersion: 0,
+    dispatchText: input.text,
   });
   steer?: jest.Mock;
   readonly interrupt = jest.fn(async (turnId: string) => {
@@ -199,6 +211,7 @@ async function promptedTurn(
 function setup(
   extra: Pick<
     ProviderSessionChatAdapterDependencies,
+    | 'manualCompactAdmission'
     | 'usageSink'
     | 'pricing'
     | 'readSavedPermissionLevel'
@@ -206,6 +219,7 @@ function setup(
     | 'setChildUserLevel'
     | 'notifyLevelChange'
   > = {},
+  configureLive?: (live: FakeProviderSession) => void,
 ) {
   const logger: Logger = Object.assign(
     Object.create(Logger.prototype),
@@ -230,6 +244,7 @@ function setup(
         ++generation,
         request.approvals,
       );
+      configureLive?.(live);
       lives.push(live);
       pool.set(request.sessionId, live);
       return live;
@@ -2624,8 +2639,179 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     },
   );
 
+  it('Stop cancels an unresolved template lookup with no send or interrupt', async () => {
+    const h = setup();
+    const id = SessionId.create();
+    await h.adapter.resumeSession(id, { tabId: 'tab' });
+    const live = h.lives[0];
+    let started!: (signal: AbortSignal) => void;
+    const preparing = new Promise<AbortSignal>((resolve) => {
+      started = resolve;
+    });
+    live.prepareSlashTurn = (_input, signal) =>
+      new Promise((_resolve, reject) => {
+        started(signal);
+        signal.addEventListener('abort', () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    const config = {
+      tabId: 'tab',
+      prompt: '/review',
+      userTypedSlash: true as const,
+    };
+    const result = h.adapter.resumeSession(id, config);
+    const signal = await preparing;
+    await h.adapter.interruptSession(id, 'user-stop');
+    await expect(result).rejects.toMatchObject({ code: 'cancelled' });
+    expect(signal.aborted).toBe(true);
+    expect(live.prompt).not.toHaveBeenCalled();
+    expect(live.interrupt).not.toHaveBeenCalled();
+  });
+
+  it('propagates a coalesced compact through cold resume without submitting or echoing', async () => {
+    const manualCompactAdmission = {
+      requestManualCompact: jest.fn(),
+      admitManualCompact: jest.fn(() => ({
+        decision: { action: 'coalesced' as const },
+      })),
+      releaseManualReservation: jest.fn(),
+    };
+    const h = setup({ manualCompactAdmission });
+    const id = SessionId.create();
+    const config = {
+      tabId: 'tab',
+      prompt: '/compact',
+      userTypedSlash: true as const,
+    };
+    const failure = await h.adapter.resumeSession(id, config).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(ProviderSessionChatAdapter.isCompactCoalesced(failure)).toBe(true);
+    expect(h.lives[0].prompt).not.toHaveBeenCalled();
+    expect(manualCompactAdmission.admitManualCompact).toHaveBeenCalledTimes(1);
+    expect(manualCompactAdmission.requestManualCompact).not.toHaveBeenCalled();
+  });
+
+  it('runs a cold resume template once without consulting compact admission', async () => {
+    const manualCompactAdmission = {
+      requestManualCompact: jest.fn(),
+      admitManualCompact: jest.fn(() => ({
+        decision: { action: 'coalesced' as const },
+      })),
+      releaseManualReservation: jest.fn(),
+    };
+    const h = setup({ manualCompactAdmission }, (live) => {
+      live.prepareSlashTurn = async () => ({
+        kind: 'template',
+        resolvedSnapshotVersion: 1,
+        dispatchText: 'expanded',
+      });
+    });
+    const id = 'cold' as SessionId;
+    const config = {
+      tabId: 'tab',
+      prompt: '/compact',
+      userTypedSlash: true as const,
+      clientMessageId: 'u',
+    };
+    const rows = collect(await h.adapter.resumeSession(id, config));
+    const live = h.lives[0];
+    await promptedTurn(live);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    expect(await rows).toContainEqual(
+      expect.objectContaining({ role: 'user', clientMessageId: 'u' }),
+    );
+    expect(live.prompt.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          text: '/compact',
+          preparedSlash: expect.objectContaining({ kind: 'template' }),
+        }),
+      ],
+    ]);
+    expect(manualCompactAdmission.admitManualCompact).not.toHaveBeenCalled();
+  });
+
+  it('retains prior context across text-only /usage', async () => {
+    const h = setup();
+    const first = collect(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'initial' }),
+    );
+    const live = h.lives[0];
+    await promptedTurn(live);
+    context(live, 23504);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+      usage: turnUsage,
+    });
+    await first;
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    const config = { prompt: '/usage', userTypedSlash: true as const };
+    const command = collect(await h.adapter.resumeSession(id, config));
+    await promptedTurn(live, 2);
+    live.emit({ type: 'textDelta', itemId: 'r', delta: 'remaining' });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await command;
+    const next = collect(
+      await h.adapter.resumeSession(id, { prompt: 'after' }),
+    );
+    await promptedTurn(live, 3);
+    context(live, 12955);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+      usage: turnUsage,
+    });
+    expect(await next).toContainEqual(
+      expect.objectContaining({
+        eventType: 'compaction_start',
+        trigger: 'auto',
+      }),
+    );
+  });
+
+  it('completes text-only /usage without billing or compaction', async () => {
+    const sink = fakeSink();
+    const h = setup({ usageSink: sink });
+    const config = {
+      tabId: 'tab',
+      prompt: '/usage',
+      userTypedSlash: true as const,
+    };
+    const rows = collect(await h.adapter.startChatSession(config));
+    const live = h.lives[0];
+    await promptedTurn(live);
+    live.emit({ type: 'textDelta', itemId: 'reply', delta: 'remaining' });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    const result = await rows;
+    expect(JSON.stringify(result)).toContain('remaining');
+    expect(result.some((e) => e.eventType.startsWith('compaction_'))).toBe(
+      false,
+    );
+    expect(live.prompt.mock.calls[0][0].userTypedSlash).toBe(true);
+    expect(sink.recordUsage).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['/compact', 12955, 'gemini-pro', 'manual'],
+    ['/compact', 12955, 'gemini-pro', 'auto'],
     ['hello', 12955, 'gemini-pro', 'auto'],
     ['/compactly', 23000, 'gemini-pro', null],
     ['hello', 15500, 'gemini-pro', null],
@@ -2636,7 +2822,11 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     async (prompt, used, model, trigger) => {
       const h = setup();
       const events = collect(
-        await h.adapter.startChatSession({ tabId: 'tab', prompt }),
+        await h.adapter.startChatSession({
+          tabId: 'tab',
+          prompt,
+          ...(trigger === 'manual' && { userTypedSlash: true as const }),
+        }),
       );
       const live = h.lives[0];
       await promptedTurn(live);
