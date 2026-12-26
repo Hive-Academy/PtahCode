@@ -438,10 +438,23 @@ export class ChatStreamBroadcaster {
       }
       return true;
     };
+    // A newer loop of the same session owns its turn state. A provider
+    // session keeps one token for all its turns, so the token cannot show
+    // this. A loop that failed before its first event knows no provider yet,
+    // so the check does not depend on the provider. The tab id key of a
+    // detached loop names the tab's new chat, so only the key of its own
+    // session counts.
+    const isSupersededByNewerLoop = (): boolean =>
+      (!isDetached() &&
+        this.streamingSessionIds.has(sessionId) &&
+        this.streamingSessionIds.get(sessionId) !== run) ||
+      (this.activeTileStreamBySession.has(turnSessionId) &&
+        this.activeTileStreamBySession.get(turnSessionId) !== run);
     // Only an Antigravity stream can overlap the next turn of its session.
-    // Every other stream ends its own turn, as before.
+    // Every other stream ends its own turn, unless a newer loop owns it.
     const mayForceIdle = (): boolean =>
-      !isAntigravityGeneratingStream || isStreamCurrentOwner();
+      !isSupersededByNewerLoop() &&
+      (!isAntigravityGeneratingStream || isStreamCurrentOwner());
     const clearOutstandingAntigravityTiles = (): boolean => {
       if (!hasOutstandingTiles || !isStreamCurrentOwner()) return false;
       hasOutstandingTiles = false;
@@ -709,17 +722,6 @@ export class ChatStreamBroadcaster {
       if (clearedTiles || forcedIdle) {
         await flush();
       }
-      // A provider session keeps one token for all its turns, so the token
-      // cannot show that the next turn already streams. The registered loops
-      // can. The tab id key of a detached loop names the tab's new chat, so
-      // only the key of its own session counts.
-      const supersededByNewStream = (): boolean =>
-        isAntigravityGeneratingStream &&
-        ((!isDetached() &&
-          this.streamingSessionIds.has(sessionId) &&
-          this.streamingSessionIds.get(sessionId) !== run) ||
-          (this.activeTileStreamBySession.has(turnSessionId) &&
-            this.activeTileStreamBySession.get(turnSessionId) !== run));
       // Release the timer and let any size-triggered flush that is still in
       // flight land before teardown ends the session underneath it.
       batch?.dispose();
@@ -807,7 +809,7 @@ export class ChatStreamBroadcaster {
       }
       // Asked here, after the last wait of the teardown: the next turn can
       // start during it, and the token check above must not undo the answer.
-      if (supersededByNewStream()) recordReplaced = true;
+      if (isSupersededByNewerLoop()) recordReplaced = true;
       // The turn state dies with the session — but not when a newer record
       // under the same id is already streaming its own (slash follow-up race).
       const stopped = run.stopped || isDetached();
