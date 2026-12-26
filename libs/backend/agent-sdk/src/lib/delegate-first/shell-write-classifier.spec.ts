@@ -1025,8 +1025,8 @@ describe('classifyShellCommand', () => {
       const res = classifyShellCommand(cmd, cwd);
       const elapsedMs = Date.now() - start;
 
-      // Quadratic time needs minutes for 1 MB; a slow CI runner with coverage needs about 2 s.
-      expect(elapsedMs).toBeLessThan(5000);
+      // Quadratic time needs minutes for 1 MB; a slow CI runner with coverage needed 5.1 s.
+      expect(elapsedMs).toBeLessThan(20_000);
       expect(res.commit).not.toBe('plain');
     });
 
@@ -1085,12 +1085,13 @@ describe('classifyShellCommand', () => {
         name: '200k segments in $(...)',
         cmd: `echo $(${'a;'.repeat(100_000)})`,
       },
-    ])('finishes $name under 1s without throwing', ({ cmd }) => {
+    ])('finishes $name in linear time without throwing', ({ cmd }) => {
       const start = Date.now();
       const res = classifyShellCommand(cmd, cwd);
       const elapsedMs = Date.now() - start;
 
-      expect(elapsedMs).toBeLessThan(1000);
+      // A slow CI runner needed 1.3 s for the slowest row.
+      expect(elapsedMs).toBeLessThan(5000);
       expect(res.commit).not.toBe('plain');
     });
 
@@ -1103,7 +1104,7 @@ describe('classifyShellCommand', () => {
 
       expect(res.writes).toEqual([{ target: 'libs/x/out.ts', cwd, lines: 20 }]);
       expect(res.uncounted).toBeNull();
-      expect(elapsedMs).toBeLessThan(1000);
+      expect(elapsedMs).toBeLessThan(5000);
     });
   });
 
