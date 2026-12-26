@@ -2346,4 +2346,78 @@ describe('ChatStreamBroadcaster — Antigravity tile cleanup & turn fencing (B4b
       expect(h.turnState.get(SESSION_ID)).toBeUndefined();
     },
   );
+
+  // A turn that fails before its first event knows no provider yet, so the
+  // Antigravity checks do not hold it back.
+  it.each([
+    ['before the old turn fails', false],
+    ['during the teardown of the old turn', true],
+  ])(
+    'keeps the state of the next turn when it starts %s and the old turn sent no event',
+    async (_label, duringTeardown) => {
+      const h = makeHarness();
+      h.sdkAdapter.getSessionToken.mockReturnValue('T1');
+      h.sdkAdapter.endSessionIfTokenMatches.mockResolvedValue(false);
+      let failFirst!: () => void;
+      const firstFails = new Promise<void>((resolve) => {
+        failFirst = resolve;
+      });
+      // eslint-disable-next-line require-yield
+      async function* oldStream(): AsyncGenerator<FlatStreamEventUnion> {
+        await firstFails;
+        throw new Error('prompt failed');
+      }
+      let releaseSecond!: () => void;
+      const secondEnd = new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      async function* newStream(): AsyncGenerator<FlatStreamEventUnion> {
+        yield toTurnStateEvent(
+          SESSION_ID,
+          requireState(
+            h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+          ),
+        );
+        await secondEnd;
+        yield toTurnStateEvent(
+          SESSION_ID,
+          h.turnState.settleTurn(SESSION_ID, 'completed'),
+        );
+      }
+      let newLoop: Promise<void> | undefined;
+      const startNext = async (): Promise<void> => {
+        newLoop = h.broadcaster.streamEventsToWebview(
+          SESSION_ID,
+          newStream(),
+          TAB_ID,
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      };
+
+      const oldLoop = h.broadcaster.streamEventsToWebview(
+        SESSION_ID,
+        oldStream(),
+        TAB_ID,
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (duringTeardown) {
+        h.sdkAdapter.endSessionIfTokenMatches.mockImplementationOnce(
+          async () => {
+            await startNext();
+            return false;
+          },
+        );
+      } else {
+        await startNext();
+      }
+      failFirst();
+      await oldLoop;
+
+      expect(h.turnState.get(SESSION_ID)?.phase).toBe('generating');
+
+      releaseSecond();
+      await newLoop;
+      expect(h.turnState.get(SESSION_ID)).toBeUndefined();
+    },
+  );
 });
