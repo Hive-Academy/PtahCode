@@ -416,6 +416,24 @@ describe('LaneLimitLookupService', () => {
     expect(result.snapshot).toMatchObject({ owner: grok, status: 'no-usage-source' });
   });
 
+  it('gives a signed-out Grok lane no usage source, not a service failure', async () => {
+    const grok = owner('grok', 'cli-store', 'a11c');
+    const h = createHarness(async (target) => ({
+      ...snapshot(target.ownerRef),
+      status: 'no-usage-source',
+      statusReason: 'cli-not-signed-in',
+    }));
+    h.rules.resolveOwnerForLane.mockResolvedValue(grok);
+
+    const [result] = await h.service.lookup([{ cli: 'grok', cliSessionId: 'session1' }]);
+
+    expect(result.snapshot).toMatchObject({
+      owner: grok,
+      status: 'no-usage-source',
+      statusReason: 'cli-not-signed-in',
+    });
+  });
+
   it('reads the Kimi CLI-store owner through the plan-usage reader before a run', async () => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     h.rules.resolveOwnerForLane.mockResolvedValue(KIMI);
