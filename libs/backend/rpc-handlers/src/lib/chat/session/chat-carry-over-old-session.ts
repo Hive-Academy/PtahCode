@@ -18,14 +18,27 @@ import {
 import type { IAgentAdapter, SessionId } from '@ptah-extension/shared';
 import { TOKENS } from '@ptah-extension/vscode-core';
 
-import type { ChatStreamBroadcaster, DetachedTab } from '../streaming/chat-stream-broadcaster.service';
+import type {
+  ChatStreamBroadcaster,
+  DetachedTab,
+} from '../streaming/chat-stream-broadcaster.service';
 import { CHAT_TOKENS } from '../tokens';
 
 /** What this service uses of the Codex and the provider-session adapter. */
 type NativeSessions = Pick<
   CodexChatAdapter | ProviderSessionChatAdapter,
-  'findLiveChatSessions' | 'canSendFollowUp' | 'queuedInputCount' | 'closeSession'
+  | 'findLiveChatSessions'
+  | 'canSendFollowUp'
+  | 'queuedInputCount'
+  | 'closeSession'
 >;
+
+/** What {@link ChatCarryOverOldSession.watchTurns} returns. */
+export interface OldSessionTurnWatch {
+  /** A turn started since the watch began, also one that ended already. */
+  started(): boolean;
+  stop(): void;
+}
 
 @injectable()
 export class ChatCarryOverOldSession {
@@ -35,7 +48,10 @@ export class ChatCarryOverOldSession {
     @inject(TOKENS.AGENT_ADAPTER)
     private readonly adapter: Pick<IAgentAdapter, 'endSessionIfTokenMatches'>,
     @inject(CHAT_TOKENS.STREAM_BROADCASTER)
-    private readonly broadcaster: Pick<ChatStreamBroadcaster, 'detachTab'>,
+    private readonly broadcaster: Pick<
+      ChatStreamBroadcaster,
+      'detachTab' | 'onTurnState'
+    >,
     /** Absent or null: this host holds no live session of that runtime. */
     @inject(SDK_TOKENS.CODEX_CHAT_ADAPTER, { isOptional: true })
     private readonly codex?: NativeSessions | null,
@@ -49,10 +65,30 @@ export class ChatCarryOverOldSession {
    */
   isBusy(sessionId: SessionId): boolean {
     const record = this.claudeRecord(sessionId);
-    if (record && (isRootBusy(record) || record.messageQueue.length > 0)) return true;
+    if (record && (isRootBusy(record) || record.messageQueue.length > 0))
+      return true;
     return this.nativeOwners(sessionId).some(
-      (owner) => !owner.canSendFollowUp(sessionId) || owner.queuedInputCount(sessionId) > 0,
+      (owner) =>
+        !owner.canSendFollowUp(sessionId) ||
+        owner.queuedInputCount(sessionId) > 0,
     );
+  }
+
+  /**
+   * Reports turns that start from now on. {@link isBusy} cannot see a turn that
+   * starts and ends between two checks, and the history read before it would
+   * lack that turn. Every runtime publishes `generating` once for each turn.
+   */
+  watchTurns(sessionId: SessionId): OldSessionTurnWatch {
+    let started = false;
+    const stop = this.broadcaster.onTurnState((observation) => {
+      if (
+        observation.sessionId === sessionId &&
+        observation.event.phase === 'generating'
+      )
+        started = true;
+    });
+    return { started: () => started, stop };
   }
 
   /**

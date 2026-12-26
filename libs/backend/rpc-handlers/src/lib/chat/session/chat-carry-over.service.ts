@@ -28,7 +28,10 @@ import {
   SESSION_ORGANIZATION_TOKENS,
   type SessionOrganizationService,
 } from '@ptah-extension/session-organization';
-import { SETTINGS_TOKENS, type ModelSettings } from '@ptah-extension/settings-core';
+import {
+  SETTINGS_TOKENS,
+  type ModelSettings,
+} from '@ptah-extension/settings-core';
 import {
   CARRY_OVER_LATE_RESOLUTION_MS,
   CARRY_OVER_RESOLUTION_DEADLINE_MS,
@@ -47,7 +50,11 @@ import {
   type ProviderSessionProfileId,
   type SessionId,
 } from '@ptah-extension/shared';
-import { TOKENS, type GitInfoService, type Logger } from '@ptah-extension/vscode-core';
+import {
+  TOKENS,
+  type GitInfoService,
+  type Logger,
+} from '@ptah-extension/vscode-core';
 
 import type { ProviderSessionAuthStatusProbe } from '../provider-session-host/provider-session-auth-status';
 import type { DetachedTab } from '../streaming/chat-stream-broadcaster.service';
@@ -55,7 +62,10 @@ import { CHAT_TOKENS } from '../tokens';
 import { withCarryOverDeadline } from './chat-carry-over-deadline';
 import { saveCarryOverCopy } from './chat-carry-over-file';
 import { readCarryOverHostFacts } from './chat-carry-over-host-facts';
-import type { ChatCarryOverOldSession } from './chat-carry-over-old-session';
+import type {
+  ChatCarryOverOldSession,
+  OldSessionTurnWatch,
+} from './chat-carry-over-old-session';
 import {
   CARRY_OVER_NATIVE_MAX_ITEM_PAGES,
   CARRY_OVER_NATIVE_MAX_TURN_PAGES,
@@ -69,7 +79,10 @@ import {
   renderCarryOverPrompt,
   type RedactedCarryOverTranscript,
 } from './chat-carry-over-transcript';
-import { mergeVisibleTurns, visibleTranscript } from './chat-carry-over-visible-turns';
+import {
+  mergeVisibleTurns,
+  visibleTranscript,
+} from './chat-carry-over-visible-turns';
 import type { ChatHistoryReadService } from './chat-history-read.service';
 import {
   resolveClaudeExecution,
@@ -203,16 +216,22 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     @inject(CHAT_TOKENS.SESSION)
     private readonly session: Pick<ChatSessionService, 'startSession'>,
     @inject(CHAT_TOKENS.HISTORY_READ)
-    private readonly historyRead: Pick<ChatHistoryReadService, 'resolveSessionFolder'>,
+    private readonly historyRead: Pick<
+      ChatHistoryReadService,
+      'resolveSessionFolder'
+    >,
     @inject(CHAT_TOKENS.CARRY_OVER_OLD_SESSION)
     private readonly oldSession: Pick<
       ChatCarryOverOldSession,
-      'isBusy' | 'detach' | 'release'
+      'isBusy' | 'watchTurns' | 'detach' | 'release'
     >,
     @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE)
     private readonly metadataStore: Pick<SessionMetadataStore, 'get'>,
     @inject(SDK_TOKENS.SESSION_HISTORY_ROUTER)
-    private readonly historyRouter: Pick<SessionHistoryRouter, 'readCarryOverTranscript'>,
+    private readonly historyRouter: Pick<
+      SessionHistoryRouter,
+      'readCarryOverTranscript'
+    >,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER)
     private readonly profileResolver: Pick<
       WorkspaceProviderProfileResolver,
@@ -250,7 +269,10 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     @inject(TOKENS.GIT_INFO_SERVICE, { isOptional: true })
     private readonly gitInfo?: Pick<GitInfoService, 'getGitInfo'>,
     @inject(SESSION_ORGANIZATION_TOKENS.SERVICE, { isOptional: true })
-    private readonly organization?: Pick<SessionOrganizationService, 'queryWorkspace'>,
+    private readonly organization?: Pick<
+      SessionOrganizationService,
+      'queryWorkspace'
+    >,
   ) {}
 
   /**
@@ -259,9 +281,14 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
    * {@link newSessionReady}). With `sourceOnly` it answers for the old chat
    * alone and names that chat's own provider. Never throws.
    */
-  async check(params: ChatCarryOverCheckParams): Promise<ChatCarryOverCheckResult> {
+  async check(
+    params: ChatCarryOverCheckParams,
+  ): Promise<ChatCarryOverCheckResult> {
     if (params.sourceOnly) {
-      const stored = await this.evaluateSource(params.sessionId, params.workspacePath);
+      const stored = await this.evaluateSource(
+        params.sessionId,
+        params.workspacePath,
+      );
       return stored
         ? {
             eligible: true,
@@ -278,7 +305,11 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
       'offer',
     );
     return eligible
-      ? { eligible: true, providerId: eligible.activeId, providerName: eligible.providerName }
+      ? {
+          eligible: true,
+          providerId: eligible.activeId,
+          providerName: eligible.providerName,
+        }
       : { eligible: false };
   }
 
@@ -297,8 +328,8 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
 
   /**
    * Start the carry-over chat on the active provider. Never throws. A tab
-   * whose previous launch is not retired yet, or whose old session still has a
-   * running turn or queued input, is refused with `IN_FLIGHT`.
+   * whose previous launch is not retired yet, or whose old session has a running
+   * turn, queued input or a turn newer than the copy, is refused with `IN_FLIGHT`.
    */
   async carryOver(params: ChatCarryOverParams): Promise<ChatCarryOverResult> {
     const receivedAt = Date.now();
@@ -311,9 +342,12 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
       return failure('IN_FLIGHT');
     }
     this.inFlight.add(sessionId);
+    // Before the history is read: a later turn is not in the copy.
+    const turns = this.oldSession.watchTurns(sessionId);
     try {
-      return await this.runCarryOver(params, receivedAt);
+      return await this.runCarryOver(params, receivedAt, turns);
     } finally {
+      turns.stop();
       this.inFlight.delete(sessionId);
     }
   }
@@ -321,9 +355,17 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
   private async runCarryOver(
     params: ChatCarryOverParams,
     receivedAt: number,
+    turns: OldSessionTurnWatch,
   ): Promise<ChatCarryOverResult> {
     const { sessionId, tabId } = params;
-    const eligible = await this.evaluate(sessionId, params.workspacePath, tabId, 'launch');
+    const chatMoved = (): boolean =>
+      turns.started() || this.oldSession.isBusy(sessionId);
+    const eligible = await this.evaluate(
+      sessionId,
+      params.workspacePath,
+      tabId,
+      'launch',
+    );
     if (!eligible) return failure('NOT_ELIGIBLE');
     const { folder, activeId: pinnedProviderId, providerName } = eligible;
 
@@ -346,7 +388,8 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     // The provider may have switched again while the history was read.
     let activeNow: string | undefined;
     try {
-      activeNow = this.activeProvider?.resolveActiveAuthForPath(folder).providerId;
+      activeNow =
+        this.activeProvider?.resolveActiveAuthForPath(folder).providerId;
     } catch (error: unknown) {
       this.warnStep('provider re-check', sessionId, error);
       return failure('NOT_ELIGIBLE');
@@ -361,11 +404,13 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     if (!rendered) return failure('HISTORY_UNREADABLE');
     // Without a saved copy, only the prompt holds the old chat.
     const historyComplete =
-      holdsWholeHistory(transcript) && (savedCopy !== undefined || !rendered.shortened);
+      holdsWholeHistory(transcript) &&
+      (savedCopy !== undefined || !rendered.shortened);
 
-    const startFailed = (
-      start?: { errorCode?: CarryOverFailure['errorCode']; providerId?: string },
-    ): CarryOverFailure => ({
+    const startFailed = (start?: {
+      errorCode?: CarryOverFailure['errorCode'];
+      providerId?: string;
+    }): CarryOverFailure => ({
       success: false,
       reason: 'START_FAILED',
       error: `Couldn't start a new chat with ${providerName}.`,
@@ -378,7 +423,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     // Runs in one synchronous step with the adapter call. A turn may have
     // started while the history was read and the launch was prepared.
     const onAdmitted = (): void => {
-      if (this.oldSession.isBusy(sessionId)) throw new CarryOverSessionBusyError();
+      if (chatMoved()) throw new CarryOverSessionBusyError();
       detached = this.oldSession.detach(sessionId, tabId);
       if (requestId) this.issueTicket(tabId, requestId, receivedAt);
     };
@@ -387,7 +432,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
       if (requestId) this.dropTicket(tabId, requestId);
     };
     // Checked here too: a refusal now costs no preparation.
-    if (this.oldSession.isBusy(sessionId)) return failure('IN_FLIGHT');
+    if (chatMoved()) return failure('IN_FLIGHT');
     let start: Awaited<ReturnType<ChatSessionService['startSession']>>;
     try {
       start = await this.session.startSession(
@@ -411,7 +456,8 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     }
     if (!start.success) {
       undoLaunch();
-      if (start.error === CARRY_OVER_PROVIDER_CHANGED) return failure('NOT_ELIGIBLE');
+      if (start.error === CARRY_OVER_PROVIDER_CHANGED)
+        return failure('NOT_ELIGIBLE');
       if (start.error === CARRY_OVER_SESSION_BUSY) return failure('IN_FLIGHT');
       this.logger.warn('[carry-over] start failed', {
         sessionId,
@@ -433,7 +479,12 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
       omittedTurns: rendered.omittedTurns,
       historyComplete,
     });
-    return { success: true, providerId: pinnedProviderId, providerName, historyComplete };
+    return {
+      success: true,
+      providerId: pinnedProviderId,
+      providerName,
+      historyComplete,
+    };
   }
 
   /** Not awaited: ending the old session must not delay or fail the switch. */
@@ -443,10 +494,13 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     detached: DetachedTab | undefined,
   ): void {
     if (this.oldSession.isBusy(sessionId))
-      this.logger.warn('[carry-over] old session ended during a turn or with queued input', {
-        sessionId,
-        tabId,
-      });
+      this.logger.warn(
+        '[carry-over] old session ended during a turn or with queued input',
+        {
+          sessionId,
+          tabId,
+        },
+      );
     void this.oldSession
       .release(sessionId, tabId)
       .catch((error: unknown) => {
@@ -483,7 +537,9 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
       );
       if (read.turns.some((turn) => turn.text.trim())) {
         const whole =
-          source === 'provider-session' ? mergeVisibleTurns(read, visibleTurns) : read;
+          source === 'provider-session'
+            ? mergeVisibleTurns(read, visibleTurns)
+            : read;
         return { transcript: redactCarryOverTranscript(whole), source };
       }
     } catch (error: unknown) {
@@ -579,7 +635,8 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     const { folder, source } = origin;
     let activeId: string;
     try {
-      activeId = this.activeProvider.resolveActiveAuthForPath(folder).providerId;
+      activeId =
+        this.activeProvider.resolveActiveAuthForPath(folder).providerId;
     } catch (error: unknown) {
       // degradation-audit: reported - logged by class name; not eligible is the fail-closed answer.
       this.warnStep('active provider', sessionId, error);
@@ -588,13 +645,19 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     if (sameStoredProvider(origin.providerId, activeId)) return null;
 
     try {
-      if (!(await this.newSessionReady(folder, probeTabId, activeId, purpose))) return null;
+      if (!(await this.newSessionReady(folder, probeTabId, activeId, purpose)))
+        return null;
     } catch (error: unknown) {
       // degradation-audit: reported - logged by class name; not eligible is the fail-closed answer.
       this.warnStep('readiness probe', sessionId, error);
       return null;
     }
-    return { folder, source, activeId, providerName: providerDisplayName(activeId) };
+    return {
+      folder,
+      source,
+      activeId,
+      providerName: providerDisplayName(activeId),
+    };
   }
 
   /**
@@ -625,7 +688,12 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     const model = this.modelSettings.selectedModel.get() || 'default';
     const execution = this.runtimeProfile
       ? await this.runtimeProfile.prepare(
-          { tabId: probeTabId, workspaceId: folder, projectPath: folder, model },
+          {
+            tabId: probeTabId,
+            workspaceId: folder,
+            projectPath: folder,
+            model,
+          },
           undefined,
           true,
         )
@@ -636,7 +704,9 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     // Codex (API) runs on its saved key, not on the ChatGPT sign-in.
     if (execution.seed.providerId === 'codex-api')
       return (await this.nativeKeys?.status('codex-api'))?.status === 'saved';
-    return this.codexAuth ? (await this.codexAuth.isAuthenticated()) === true : false;
+    return this.codexAuth
+      ? (await this.codexAuth.isAuthenticated()) === true
+      : false;
   }
 
   /**
@@ -660,7 +730,9 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     if (!status) {
       if (purpose === 'offer') return true;
       status = (
-        await withCarryOverDeadline(PROVIDER_SESSION_PROBE_TIMEOUT_MS, () => auth.probe())
+        await withCarryOverDeadline(PROVIDER_SESSION_PROBE_TIMEOUT_MS, () =>
+          auth.probe(),
+        )
       )[profile];
     }
     return (
@@ -681,7 +753,11 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
    * The adapter is about to start `tabId`'s session for `requestId`, which
    * the host received at `receivedAt`. See {@link ResolutionTicket}.
    */
-  private issueTicket(tabId: string, requestId: string, receivedAt: number): void {
+  private issueTicket(
+    tabId: string,
+    requestId: string,
+    receivedAt: number,
+  ): void {
     const tagUntil = Math.min(
       Date.now() + CARRY_OVER_RESOLUTION_DEADLINE_MS,
       receivedAt + CHAT_ADMISSION_RPC_TIMEOUT_MS,

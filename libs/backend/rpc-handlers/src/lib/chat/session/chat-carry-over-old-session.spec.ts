@@ -22,7 +22,11 @@ const record = (extra: object = {}) => ({
 });
 
 /** A native adapter that finds by session or tab id, as the real ones do. */
-function native(live: { sessionId: SessionId; tabId: string }[], idle = true, queued = 0) {
+function native(
+  live: { sessionId: SessionId; tabId: string }[],
+  idle = true,
+  queued = 0,
+) {
   return {
     findLiveChatSessions: (id: string) =>
       live.filter((entry) => entry.sessionId === id || entry.tabId === id),
@@ -40,17 +44,37 @@ function harness({
   const endSessionIfTokenMatches = jest.fn(async () => true);
   const detached = { reattach: jest.fn(), ended: jest.fn() };
   const detachTab = jest.fn(() => detached);
+  const listeners = new Set<(observation: object) => void>();
+  const onTurnState = (listener: (observation: object) => void) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const turn = (sessionId: SessionId, phase: string) =>
+    listeners.forEach((listener) =>
+      listener({ tabId: 'any', sessionId, event: { phase } }),
+    );
   const service = new ChatCarryOverOldSession(
     {
       findMatches: (id: string) =>
-        records.filter((entry) => entry.tabId === id || entry.realSessionId === id),
+        records.filter(
+          (entry) => entry.tabId === id || entry.realSessionId === id,
+        ),
     } as never,
     { endSessionIfTokenMatches } as never,
-    { detachTab },
+    { detachTab, onTurnState } as never,
     codex as never,
     provider as never,
   );
-  return { service, endSessionIfTokenMatches, detachTab, detached, codex, provider };
+  return {
+    service,
+    endSessionIfTokenMatches,
+    detachTab,
+    detached,
+    codex,
+    provider,
+    turn,
+    listeners,
+  };
 }
 
 const onTab = (sessionId: SessionId, tabId = TAB) => ({ sessionId, tabId });
@@ -60,7 +84,9 @@ describe('ChatCarryOverOldSession', () => {
     const old = record();
     const h = harness({ records: [old], provider: native([onTab(NEW)]) });
     await h.service.release(OLD, TAB);
-    expect(h.endSessionIfTokenMatches.mock.calls).toEqual([[OLD, 'old-token', 'internal-abort']]);
+    expect(h.endSessionIfTokenMatches.mock.calls).toEqual([
+      [OLD, 'old-token', 'internal-abort'],
+    ]);
     expect(old).toMatchObject({ tabHandedOver: true });
     expect(h.provider.closeSession).not.toHaveBeenCalled();
   });
@@ -84,9 +110,21 @@ describe('ChatCarryOverOldSession', () => {
   });
 
   it.each([
-    ['another tab holds it', record({ tabId: 'other' }), native([onTab(OLD, 'other')])],
-    ['the tab holds a new Claude chat', record({ realSessionId: NEW }), native([])],
-    ['the new Claude chat has no id yet', record({ realSessionId: null }), native([])],
+    [
+      'another tab holds it',
+      record({ tabId: 'other' }),
+      native([onTab(OLD, 'other')]),
+    ],
+    [
+      'the tab holds a new Claude chat',
+      record({ realSessionId: NEW }),
+      native([]),
+    ],
+    [
+      'the new Claude chat has no id yet',
+      record({ realSessionId: null }),
+      native([]),
+    ],
   ])('ends nothing when %s', async (_label, live, codex) => {
     const h = harness({ records: [live], codex });
     await h.service.release(OLD, TAB);
@@ -102,28 +140,48 @@ describe('ChatCarryOverOldSession', () => {
     ['queued Codex input', { codex: native([onTab(OLD)], true, 1) }],
     ['a provider turn', { provider: native([onTab(OLD)], false) }],
     ['queued provider input', { provider: native([onTab(OLD)], true, 1) }],
-  ])('is busy with %s, and a release ends it all the same', async (_label, options) => {
-    const h = harness(options);
-    expect(h.service.isBusy(OLD)).toBe(true);
-    await h.service.release(OLD, TAB);
-    expect(
-      h.endSessionIfTokenMatches.mock.calls.length +
-        h.codex.closeSession.mock.calls.length +
-        h.provider.closeSession.mock.calls.length,
-    ).toBe(1);
-  });
+  ])(
+    'is busy with %s, and a release ends it all the same',
+    async (_label, options) => {
+      const h = harness(options);
+      expect(h.service.isBusy(OLD)).toBe(true);
+      await h.service.release(OLD, TAB);
+      expect(
+        h.endSessionIfTokenMatches.mock.calls.length +
+          h.codex.closeSession.mock.calls.length +
+          h.provider.closeSession.mock.calls.length,
+      ).toBe(1);
+    },
+  );
 
   it.each([
     ['Claude', { records: [record({ tabId: 'other', turnInFlight: true })] }],
     ['Codex', { codex: native([onTab(OLD, 'other')], false) }],
     ['a provider session', { provider: native([onTab(OLD, 'other')], false) }],
-  ])('a turn that another tab sent to %s is busy, and a release keeps it', async (_label, options) => {
-    const h = harness(options);
-    expect(h.service.isBusy(OLD)).toBe(true);
-    await h.service.release(OLD, TAB);
-    expect(h.endSessionIfTokenMatches).not.toHaveBeenCalled();
-    expect(h.codex.closeSession).not.toHaveBeenCalled();
-    expect(h.provider.closeSession).not.toHaveBeenCalled();
+  ])(
+    'a turn that another tab sent to %s is busy, and a release keeps it',
+    async (_label, options) => {
+      const h = harness(options);
+      expect(h.service.isBusy(OLD)).toBe(true);
+      await h.service.release(OLD, TAB);
+      expect(h.endSessionIfTokenMatches).not.toHaveBeenCalled();
+      expect(h.codex.closeSession).not.toHaveBeenCalled();
+      expect(h.provider.closeSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reports a turn of the old session that started and ended during the watch', () => {
+    const h = harness();
+    h.turn(OLD, 'generating');
+    const watch = h.service.watchTurns(OLD);
+    h.turn(OLD, 'idle');
+    h.turn(NEW, 'generating');
+    expect(watch.started()).toBe(false);
+    h.turn(OLD, 'generating');
+    h.turn(OLD, 'idle');
+    expect(watch.started()).toBe(true);
+    watch.stop();
+    expect(h.listeners.size).toBe(0);
   });
 
   it('detaches the old session of this tab', () => {
@@ -136,6 +194,8 @@ describe('ChatCarryOverOldSession', () => {
     // The CLI said it is idle; the turn's own flag can still be set.
     const failed = record({ rootSessionState: 'idle', nativeTurnActive: true });
     expect(harness({ records: [failed] }).service.isBusy(OLD)).toBe(false);
-    expect(harness({ codex: native([onTab(OLD)]) }).service.isBusy(OLD)).toBe(false);
+    expect(harness({ codex: native([onTab(OLD)]) }).service.isBusy(OLD)).toBe(
+      false,
+    );
   });
 });
