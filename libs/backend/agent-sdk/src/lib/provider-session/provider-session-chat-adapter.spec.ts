@@ -1254,6 +1254,38 @@ describe('ProviderSessionChatAdapter', () => {
     },
   );
 
+  it.each(['/review', '/etc is full'])(
+    'applies a lowered saved level before the typed Antigravity command %j',
+    async (prompt) => {
+      const h = setup({ readSavedPermissionLevel: () => 'ask' });
+      jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+        seed,
+        permission: 'yolo',
+      });
+      const { id, live } = await startCompleted(h);
+      expect(h.adapter.getPermissionLevel(id)).toBe('yolo');
+      live.setPermission.mockClear();
+      await h.adapter.interruptSession(id, 'stream-exit');
+      const prepared = jest.spyOn(live, 'prepareSlashTurn');
+
+      const config = { tabId: 'tab-1', prompt, userTypedSlash: true as const };
+      const events = collect(await h.adapter.resumeSession(id, config));
+      await promptedTurn(live, 2);
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+      });
+      await events;
+
+      expect(h.adapter.getPermissionLevel(id)).toBe('ask');
+      expect(live.setPermission).toHaveBeenCalledWith('ask');
+      const applied = live.setPermission.mock.invocationCallOrder[0];
+      expect(applied).toBeLessThan(prepared.mock.invocationCallOrder[0]);
+      expect(applied).toBeLessThan(live.prompt.mock.invocationCallOrder[1]);
+    },
+  );
+
   it.each([
     { result: 'prompts after applying the new level', rejectPermission: false },
     {
