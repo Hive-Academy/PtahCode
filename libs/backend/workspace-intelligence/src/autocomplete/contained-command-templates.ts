@@ -613,19 +613,17 @@ export class ContainedCommandTemplates {
           this.containment,
         );
         if (targetReal === null) {
-          if (entry.name.endsWith('.md')) {
-            const base = entry.name.slice(0, -3);
-            if (isValidProviderSlashCommandName(base)) {
-              const folded = base.toLowerCase();
-              entries.delete(folded);
-              errored.add(folded);
-            } else {
-              scanFailed = true;
-            }
-          } else {
-            const kind = await classifyUncontained(entryPath);
-            if (kind === 'failed') scanFailed = true;
-            if (kind === 'outside-dir') skipped.dir = true;
+          const kind = await classifyUncontained(entryPath);
+          if (kind === 'outside-dir') skipped.dir = true;
+          const base = entry.name.endsWith('.md')
+            ? entry.name.slice(0, -3)
+            : '';
+          if (isValidProviderSlashCommandName(base)) {
+            const folded = base.toLowerCase();
+            entries.delete(folded);
+            errored.add(folded);
+          } else if (kind === 'failed') {
+            scanFailed = true;
           }
           continue;
         }

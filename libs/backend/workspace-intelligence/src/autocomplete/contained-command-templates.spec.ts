@@ -164,10 +164,15 @@ describe('ContainedCommandTemplates', () => {
     },
   );
 
-  it.each(['.claude', '.claude/commands', '.claude/commands/shared'])(
+  it.each([
+    '.claude',
+    '.claude/commands',
+    '.claude/commands/shared',
+    '.claude/commands/pack.md',
+  ])(
     'does not run a user command when the project folder %s leads outside',
     async (link) => {
-      const nested = link.endsWith('shared');
+      const nested = link.startsWith('.claude/commands/');
       if (nested) writeProjectCmd('review.md', 'Project review');
       writeUserCmd('deploy.md', 'User deploy');
       mkdirSync(join(workspaceRoot, link, '..'), { recursive: true });
@@ -187,6 +192,22 @@ describe('ContainedCommandTemplates', () => {
       expect(scan.scanFailed).toBe(false);
     },
   );
+
+  it('ignores an editor lock link, which leads to nothing', async () => {
+    writeProjectCmd('review.md', 'Project review');
+    writeUserCmd('deploy.md', 'User deploy');
+    symlinkSync(
+      'user@host.1234',
+      join(workspaceRoot, '.claude', 'commands', '.#review.md'),
+    );
+    const scan = await templates.scanForDispatch({
+      workspaceRoot,
+      providerId: 'antigravity-cli',
+      sessionId: 's1',
+    });
+    expect([...scan.entries.keys()].sort()).toEqual(['deploy', 'review']);
+    expect(scan.scanFailed).toBe(false);
+  });
 
   it('keeps only project winners when the user scan fails, and none when the project scan fails', async () => {
     writeProjectCmd('review.md', 'Project review');
