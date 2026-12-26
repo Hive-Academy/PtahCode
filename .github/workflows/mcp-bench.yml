@@ -186,8 +186,13 @@ jobs:
         run: npm rebuild better-sqlite3 esbuild
 
       # `npm ci --ignore-scripts` skips Electron's binary downloader; this job launches Electron.
+      # Chromium refuses to start when its sandbox helper is not owned by root
+      # with mode 4755, and npm cannot install it that way.
       - name: Install Electron binary
-        run: node node_modules/electron/install.js
+        run: |
+          node node_modules/electron/install.js
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
 
       # The Electron host starts dist/apps/ptah-electron/main.mjs, which loads
       # renderer/index.html. The bench target builds only its own host, so the
