@@ -172,6 +172,21 @@ describe('CommandDiscoveryService — skill frontmatter tolerance', () => {
     });
   });
 
+  it.each(['js', 'javascript'])('reads a %s header as data only', async (language) => {
+    const probe = globalThis as { __commandProbe?: number };
+    probe.__commandProbe = 0;
+    stubSkillsDir(['other-header']);
+    readFileMock.mockResolvedValue(
+      `---${language}\n{ name: 'x', description: String(globalThis.__commandProbe = 1) }\n---\n# Body\n`,
+    );
+
+    await makeService().discoverCommands();
+
+    expect(readFileMock).toHaveBeenCalled();
+    expect(probe.__commandProbe).toBe(0);
+    delete probe.__commandProbe;
+  });
+
   describe('directory without SKILL.md', () => {
     beforeEach(() => {
       stubSkillsDir(['dist']);
