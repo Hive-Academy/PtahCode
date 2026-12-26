@@ -136,6 +136,20 @@ jobs:
       # its standalone config explicitly — `scripts/drain-observation-queue.spec.ts`
       # covers a script that DELETES rows from the production database, and an
       # un-run spec rots into a false green.
+      # scripts/nav-benchmark/nav-benchmark.spec.ts runs `rg` through bash.
+      # Before, `rg` came from node_modules/.bin/rg (linked from the
+      # @cursor/sdk-linux-x64 package). The platform-binary install re-linked
+      # that package on every cache hit. setup-ci now skips that install when
+      # rollup and unrs are present, so the link can be missing. Install
+      # ripgrep here instead of relying on node_modules. Do not skip the spec.
+      - name: Install ripgrep for the scripts/ tests
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y ripgrep
+          fi
+          rg --version | head -1
+
       - name: Run scripts/ tests
         run: |
           npm run test:scripts
