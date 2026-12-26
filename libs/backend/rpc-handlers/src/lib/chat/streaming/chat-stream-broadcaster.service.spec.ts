@@ -2266,4 +2266,84 @@ describe('ChatStreamBroadcaster — Antigravity tile cleanup & turn fencing (B4b
     );
     expect(h.turnState.get(SESSION_ID)).toBeUndefined();
   });
+
+  // A provider session keeps one token for all its turns and never ends at
+  // stream exit, so the token check sees no replacement.
+  it.each([
+    ['before the old loop exits', false],
+    ['during the teardown of the old loop', true],
+  ])(
+    'keeps the state of the next turn on the same token when it starts %s',
+    async (_label, duringTeardown) => {
+      const h = makeHarness();
+      h.sdkAdapter.getSessionToken.mockReturnValue('T1');
+      h.sdkAdapter.endSessionIfTokenMatches.mockResolvedValue(false);
+      const firstTurn = requireState(
+        h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+      );
+      let releaseFirst!: () => void;
+      const firstEnd = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      async function* oldStream(): AsyncGenerator<FlatStreamEventUnion> {
+        yield toTurnStateEvent(SESSION_ID, firstTurn);
+        yield toTurnStateEvent(
+          SESSION_ID,
+          h.turnState.settleTurn(SESSION_ID, 'completed'),
+        );
+        await firstEnd;
+      }
+      let releaseSecond!: () => void;
+      const secondEnd = new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      async function* newStream(): AsyncGenerator<FlatStreamEventUnion> {
+        yield toTurnStateEvent(
+          SESSION_ID,
+          requireState(
+            h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+          ),
+        );
+        await secondEnd;
+        yield toTurnStateEvent(
+          SESSION_ID,
+          h.turnState.settleTurn(SESSION_ID, 'completed'),
+        );
+      }
+      let newLoop: Promise<void> | undefined;
+      const startNext = async (): Promise<void> => {
+        newLoop = h.broadcaster.streamEventsToWebview(
+          SESSION_ID,
+          newStream(),
+          TAB_ID,
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      };
+
+      const oldLoop = h.broadcaster.streamEventsToWebview(
+        SESSION_ID,
+        oldStream(),
+        TAB_ID,
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (duringTeardown) {
+        h.sdkAdapter.endSessionIfTokenMatches.mockImplementationOnce(
+          async () => {
+            await startNext();
+            return false;
+          },
+        );
+      } else {
+        await startNext();
+      }
+      releaseFirst();
+      await oldLoop;
+
+      expect(h.turnState.get(SESSION_ID)?.phase).toBe('generating');
+
+      releaseSecond();
+      await newLoop;
+      expect(h.turnState.get(SESSION_ID)).toBeUndefined();
+    },
+  );
 });
