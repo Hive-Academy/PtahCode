@@ -35,7 +35,7 @@ const RawSchema = z
     period: z.string().optional(),
     usedPercent: z.number().finite().optional(),
     resetsAt: z.string().nullish(),
-    payAsYouGo: z.object({ mode: z.string().optional() }).passthrough().optional(),
+    payAsYouGo: z.object({ mode: z.string().optional() }).passthrough().nullish(),
   })
   .passthrough();
 
@@ -107,7 +107,11 @@ function toReading(
     return unavailable(/auth|login|sign/i.test(value.status) ? 'cli-not-signed-in' : 'cli-exit-error');
   }
   const period = value.period;
-  if ((period !== 'weekly' && period !== 'monthly') || value.usedPercent === undefined) {
+  if (
+    (period !== 'weekly' && period !== 'monthly') ||
+    value.usedPercent === undefined ||
+    value.usedPercent < 0
+  ) {
     return unavailable('cli-parse-failed');
   }
   return {

@@ -106,6 +106,8 @@ export interface PlanWindowDetailModel {
   readonly usedText: string;
   /** Percent for window comparison; absent when the value cannot be compared. */
   readonly percent?: number;
+  /** Paid overage lets use go on past the limit: the percent is shown as it is. */
+  readonly overageAllowed?: boolean;
   readonly amount?: { readonly value: number; readonly max: number };
   /** Structured group on the inspector projection. */
   readonly group?: string | null;

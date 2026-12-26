@@ -193,11 +193,13 @@ function roundedPercent(detail: PlanWindowDetailModel): number | null {
     return null;
   }
   const rounded = Math.round(detail.percent);
+  if (detail.state === 'limit-reached') return Math.min(100, rounded);
+  // Paid overage: use goes on past the limit, so the real value is shown
+  // (100, 130) and the card does not cap it at 99.
+  if (detail.overageAllowed === true) return Math.max(0, rounded);
   // Only a reached limit may read 100: rounding 99.6 up would promise the
   // window is spent while its own state still says it is not.
-  return detail.state === 'limit-reached'
-    ? Math.min(100, rounded)
-    : Math.max(0, Math.min(99, rounded));
+  return Math.max(0, Math.min(99, rounded));
 }
 
 function cellOfWindow(

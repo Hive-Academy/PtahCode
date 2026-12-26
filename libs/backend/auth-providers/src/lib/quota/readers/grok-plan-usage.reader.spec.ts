@@ -60,7 +60,7 @@ describe('createGrokPlanUsageReader', () => {
     expect(window).toMatchObject({ used: { kind: 'percent', percent: 100 }, overageAllowed: true });
   });
 
-  it('does not mark overage when the mode is absent', async () => {
+  it('treats an absent mode as not blocking (overageAllowed is set)', async () => {
     const reader = createGrokPlanUsageReader(logger, () => NOW, async () =>
       okPayload({ usedPercent: 100, payAsYouGo: undefined }),
     );
@@ -206,6 +206,27 @@ describe('createGrokPlanUsageReader', () => {
     await expect(reader({ target, refresh: true })).resolves.toMatchObject({
       statusReason: 'cli-exit-error',
     });
+  });
+
+  it('rejects a negative percent instead of showing it as free room', async () => {
+    const reader = createGrokPlanUsageReader(logger, () => NOW, async () =>
+      okPayload({ usedPercent: -5 }),
+    );
+
+    await expect(reader({ target, refresh: true })).resolves.toMatchObject({
+      statusReason: 'cli-parse-failed',
+      windows: [],
+    });
+  });
+
+  it('accepts a null payAsYouGo without rejecting the reading', async () => {
+    const reader = createGrokPlanUsageReader(logger, () => NOW, async () =>
+      okPayload({ payAsYouGo: null }),
+    );
+
+    const reading = await reader({ target, refresh: true });
+    expect(reading.status).toBe('available');
+    expect(reading.windows[0]?.overageAllowed).toBe(true);
   });
 
   it('rejects an unknown period instead of labelling it weekly', async () => {
