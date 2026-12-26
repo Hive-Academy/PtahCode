@@ -38,6 +38,7 @@ import { readAntigravityCliUsage, resetAntigravityCliUsageForTests } from './rea
 import { parseAntigravityUsageTsv } from './readers/antigravity-usage.parser';
 import { ANTIGRAVITY_USAGE_FIXTURE } from './readers/antigravity-usage.fixture';
 import { mapClaudePlanUsage } from './readers/claude-plan-usage.reader';
+import * as grokPlanUsageReader from './readers/grok-plan-usage.reader';
 
 const T0 = Date.UTC(2026, 9, 4, 12, 0, 0);
 const SECRET = 'sk-plan-usage-secret-123';
@@ -780,6 +781,48 @@ describe('PlanUsageService', () => {
       return reader;
     };
 
+    describe('Grok account read through the real reader', () => {
+      function grokAccountWithOutput(output: { status: string }) {
+        const h = harness();
+        const ownerRef = quotaOwnerRefFromKey(accountOwnerKey('grok', 'account'));
+        const run = {
+          pid: 1,
+          result: Promise.resolve(JSON.stringify(output)),
+          closed: Promise.resolve(),
+          exited: () => true,
+          kill: () => undefined,
+        };
+        const logger = createMockLogger() as unknown as Logger;
+        const reader = grokPlanUsageReader.createGrokPlanUsageReader(logger, () => T0, {
+          runner: () => run,
+          treeKill: async () => undefined,
+          resolveExecutable: () => '/usr/bin/grok',
+          tempDir: { create: () => '/tmp/grok-signed-out', remove: async () => undefined },
+        });
+        const readers = h.service as unknown as { readers: Record<string, jest.Mock> };
+        readers.readers.grok = jest.fn(reader);
+        return h.service.getOwnerSnapshot({ providerId: 'grok', ownerRef });
+      }
+
+      it('shows a signed-out Grok account as no usage source, with the sign-in reason', async () => {
+        const snapshot = await grokAccountWithOutput({ status: 'login-required' });
+
+        expect(snapshot).toMatchObject({
+          status: 'no-usage-source',
+          statusReason: 'cli-not-signed-in',
+        });
+      });
+
+      it('keeps a failed Grok read as service-unavailable', async () => {
+        const snapshot = await grokAccountWithOutput({ status: 'rate-limited' });
+
+        expect(snapshot).toMatchObject({
+          status: 'service-unavailable',
+          statusReason: 'cli-exit-error',
+        });
+      });
+    });
+
     it.each(['opencode-go', 'grok'] as const)(
       '%s combines account windows and local usage when either source fails',
       async (providerId) => {
@@ -981,14 +1024,30 @@ describe('PlanUsageService', () => {
       const localReader = jest.fn(async () => ({
         status: 'available', windowSetEstablished: false, windows: [], localUsage,
       }));
-      (h.service as unknown as { localReaders: Record<string, jest.Mock> }).localReaders.grok = localReader;
+      const weekly = {
+        key: 'weekly', kind: 'weekly', label: 'Weekly', durationMins: 10_080,
+        used: { kind: 'percent', percent: 67.1 }, usedSource: 'provider-api',
+        usedObservedAt: T0, observedAt: T0,
+      };
+      const accountReader = jest.fn(async () => ({
+        status: 'available', fetchedAt: T0, windowSetEstablished: true, windows: [weekly],
+      }));
+      const services = h.service as unknown as {
+        localReaders: Record<string, jest.Mock>;
+        readers: Record<string, jest.Mock>;
+      };
+      services.localReaders.grok = localReader;
+      services.readers.grok = accountReader;
 
+      // The account plan limit comes from `grok usage --json`; the session
+      // totals stay local and need a Ptah-started session.
       await expect(h.service.getOwnerSnapshot(target)).resolves.toMatchObject({
-        owner: ownerRef, status: 'no-usage-source', windows: [],
+        owner: ownerRef, status: 'available', windows: [expect.objectContaining({ key: 'weekly' })],
       });
+      expect(accountReader).toHaveBeenCalled();
       expect(localReader).not.toHaveBeenCalled();
       await expect(h.service.getOwnerSnapshot({ ...target, cliSessionId: 'session1' })).resolves.toMatchObject({
-        owner: ownerRef, windows: [], localUsage,
+        owner: ownerRef, windows: [expect.objectContaining({ key: 'weekly' })], localUsage,
       });
     });
 
@@ -2061,6 +2120,17 @@ describe('service disposal of fallback runs', () => {
     expect(killTree).toHaveBeenCalled();
     expect(kill).toHaveBeenCalled();
     await pending;
+  });
+
+  it('ends the live Grok usage runs', async () => {
+    const h = harness();
+    const dispose = jest.spyOn(grokPlanUsageReader, 'disposeGrokPlanUsageRuns');
+    try {
+      await h.service.dispose();
+      expect(dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose.mockRestore();
+    }
   });
 });
 
