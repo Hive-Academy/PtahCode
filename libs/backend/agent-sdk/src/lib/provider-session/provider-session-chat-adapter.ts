@@ -403,8 +403,11 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         slash.userTypedSlash && 'clientMessageId' in config
           ? this.parseClientMessageId(config.clientMessageId)
           : undefined,
+      // A typed Antigravity command runs tools like a message, so it gets
+      // the saved level first. A typed Pi command keeps its own rule.
       refreshInheritedPermission:
-        !slash.userTypedSlash && config.permissionLevel === undefined,
+        config.permissionLevel === undefined &&
+        !(slash.userTypedSlash && session.prepared.seed.profile === 'pi'),
     };
     if (
       slash.userTypedSlash &&
