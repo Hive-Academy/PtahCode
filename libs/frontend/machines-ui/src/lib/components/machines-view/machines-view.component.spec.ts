@@ -457,6 +457,9 @@ describe('MachinesViewComponent', () => {
       .click();
     fixture.detectChanges();
     expect(detailOpen()).toBe(true);
+    const back = q<HTMLButtonElement>(fixture, 'machines-narrow-back');
+    expect(back?.classList.contains('max-[767px]:inline-flex')).toBe(true);
+    expect(back?.classList.contains('compact:!inline-flex')).toBe(true);
 
     await click(fixture, 'machines-narrow-back');
     expect(detailOpen()).toBe(false);

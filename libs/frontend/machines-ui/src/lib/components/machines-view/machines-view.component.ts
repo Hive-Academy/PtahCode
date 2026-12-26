@@ -13,7 +13,7 @@ import {
   type OnInit,
 } from '@angular/core';
 import { ArrowLeft, LucideAngularModule } from 'lucide-angular';
-import { ClockService } from '@ptah-extension/core';
+import { ClockService, LAYOUT_BREAKPOINT_QUERIES } from '@ptah-extension/core';
 import { InboxLayoutComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import {
   MachinesStore,
@@ -380,7 +380,7 @@ export class MachinesViewComponent implements OnInit {
       this.selectRow(machineId);
       if (
         this.host.nativeElement.ownerDocument.defaultView?.matchMedia?.(
-          '(max-width: 767px)',
+          `(max-width: 767px), ${LAYOUT_BREAKPOINT_QUERIES.compact}`,
         ).matches
       )
         this.focusAfterRender('[data-testid="machine-detail"] h2');
