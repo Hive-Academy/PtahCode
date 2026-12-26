@@ -80,7 +80,7 @@ function unavailable(): PlanUsageReading {
 }
 
 const execFileAsync = promisify(execFile);
-export function defaultRun(command: string, args: readonly string[], signal: AbortSignal): Promise<string> {
+function defaultRun(command: string, args: readonly string[], signal: AbortSignal): Promise<string> {
   if (process.platform === 'win32') {
     // The session id was allow-listed above before it reaches cmd.exe.
     return execFileAsync('cmd.exe', ['/d', '/s', '/c', command, ...args], {
