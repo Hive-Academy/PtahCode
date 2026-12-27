@@ -167,6 +167,10 @@ export class BotsStore {
   public readonly canUpdate = computed(() =>
     this.vscode.isAvailableRemotely('bots:update'),
   );
+  /** Whether this client can save the current draft: update for a saved bot, create for a new one. */
+  public readonly canSave = computed(() =>
+    this._selected() ? this.canUpdate() : this.canCreate(),
+  );
   public readonly requiresCreateScope = computed(
     () => this._roots().length > 1,
   );
@@ -332,7 +336,7 @@ export class BotsStore {
     const draft = this._draft();
     if (!draft || this.readonly() || this._conflict()) return;
     const selected = this._selected();
-    if (selected ? !this.canUpdate() : !this.canCreate()) return;
+    if (!this.canSave()) return;
     if (this.validation().length) {
       this._saveState.set('error');
       return;
@@ -370,7 +374,8 @@ export class BotsStore {
   }
   public async resubmitConflict(): Promise<void> {
     const conflict = this._conflict();
-    if (!conflict || !this._draft() || this.readonly()) return;
+    if (!conflict || !this._draft() || this.readonly() || !this.canSave())
+      return;
     this._draft.update((d) =>
       d
         ? {

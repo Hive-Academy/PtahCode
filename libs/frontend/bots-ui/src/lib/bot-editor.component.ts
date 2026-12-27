@@ -231,9 +231,11 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
       @if (!store.conflict() && store.error(); as error) {
         <div role="alert" class="border border-error rounded-lg p-4 my-4">
           <h3>Could not complete the action</h3>
-          <p>{{ error.message }}</p>
-          <p>Your changes are still here.</p>
-          @if (!archived() && !store.conflict()) {
+          <p>{{ errorText(error.message) }}</p>
+          @if (!editLocked()) {
+            <p>Your changes are still here.</p>
+          }
+          @if (!archived() && !store.conflict() && !editLocked()) {
             <button
               type="button"
               ptahButton
@@ -249,6 +251,7 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
         [conflict]="store.conflict()"
         [isOpen]="comparing()"
         [busy]="store.readonly()"
+        [canSave]="!editLocked()"
         (compare)="comparing.set(true)"
         (closed)="comparing.set(false)"
         (editMine)="editMine()"
@@ -348,6 +351,12 @@ export class BotEditorComponent {
   protected readonly editLocked = computed(() =>
     this.isNew() ? !this.store.canCreate() : !this.store.canUpdate(),
   );
+  /** The fallback error text promises kept changes; a client that cannot save has none to keep. */
+  protected errorText(message: string): string {
+    return this.editLocked()
+      ? message.replace(' Your changes are still here.', '')
+      : message;
+  }
   protected readonly fieldsBlocked = computed(
     () =>
       this.store.readonly() ||
@@ -485,7 +494,7 @@ export class BotEditorComponent {
     afterNextRender(() => this.focusName(), { injector: this.injector });
   }
   public resubmit(): void {
-    if (this.store.readonly()) return;
+    if (this.store.readonly() || this.editLocked()) return;
     this.attempted.set(true);
     if (this.invalidCount()) {
       this.editMine();
