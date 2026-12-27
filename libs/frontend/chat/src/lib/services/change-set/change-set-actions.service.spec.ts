@@ -445,6 +445,64 @@ describe('ChangeSetActionsService', () => {
       }
     });
 
+    it.each([
+      ['closes the sheet it opened', false, 1],
+      ['keeps a sheet that was already open', true, 0],
+    ])('%s when the compact navigation throws', async (_, wasOpen, closes) => {
+      const restoreMatchMedia = useCompactBreakpoint();
+      try {
+        const service = create();
+        const closeCompact = jest.fn();
+        TestBed.inject(CompactGitBridge).register({
+          isOpen: () => wasOpen,
+          open: () => true,
+          close: closeCompact,
+        });
+        mockOpenChangeSet.mockImplementation(() => {
+          throw new Error('bad change set');
+        });
+        await expect(service.review(CHANGE_SET)).rejects.toThrow(
+          'Could not open the review.',
+        );
+        expect(closeCompact).toHaveBeenCalledTimes(closes);
+      } finally {
+        restoreMatchMedia();
+      }
+    });
+
+    it('rejects pending compact review and file requests whose transcript went off screen', async () => {
+      const restoreMatchMedia = useCompactBreakpoint();
+      try {
+        const deferred = deferGitUiImport();
+        let current = true;
+        const openCompact = jest.fn(() => true);
+        const service = create();
+        TestBed.inject(CompactGitBridge).register({
+          isOpen: () => false,
+          open: openCompact,
+          close: jest.fn(),
+          epoch: () => 0,
+        });
+        const isCurrent = () => current;
+        const pending = Promise.allSettled([
+          service.review(CHANGE_SET, null, isCurrent),
+          service.openFile(CHANGE_SET, 'src/a.ts', null, isCurrent),
+        ]);
+        await Promise.resolve();
+        current = false;
+        deferred.resolve();
+
+        expect((await pending).map((result) => result.status)).toEqual([
+          'rejected',
+          'rejected',
+        ]);
+        expect(openCompact).not.toHaveBeenCalled();
+        expect(mockOpenChangeSet).not.toHaveBeenCalled();
+      } finally {
+        restoreMatchMedia();
+      }
+    });
+
     it('rejects without opening the compact sheet when the git-ui import fails', async () => {
       const restoreMatchMedia = useCompactBreakpoint();
       try {

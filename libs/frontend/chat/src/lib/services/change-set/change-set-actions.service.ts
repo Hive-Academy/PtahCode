@@ -132,6 +132,7 @@ export class ChangeSetActionsService {
   async review(
     changeSet: TurnChangeSet,
     opener?: HTMLElement | null,
+    isCurrent?: () => boolean,
   ): Promise<void> {
     if (this.vscode.isElectron) {
       await this.openInDock(
@@ -146,7 +147,7 @@ export class ChangeSetActionsService {
             ),
             ownerSessionId: changeSet.sessionId,
           }),
-        opener ? { opener } : undefined,
+        { opener, isCurrent },
       );
       return;
     }
@@ -167,6 +168,7 @@ export class ChangeSetActionsService {
     changeSet: TurnChangeSet,
     path: string,
     opener?: HTMLElement | null,
+    isCurrent?: () => boolean,
   ): Promise<void> {
     const file = changeSet.files.find((entry) => entry.path === path);
     if (!file) throw new Error(`${path} is not part of this change set.`);
@@ -178,7 +180,7 @@ export class ChangeSetActionsService {
           navigation.openFile(file.path, undefined, {
             workspaceRoot: changeSet.workspaceRoot,
           }),
-        opener ? { opener } : undefined,
+        { opener, isCurrent },
       );
       return;
     }
@@ -227,6 +229,7 @@ export class ChangeSetActionsService {
       } catch (error: unknown) {
         throwCompactOpenFailure(failureText, error);
       }
+      const wasOpen = compactGit.isOpen();
       // The user may have gone Back, changed view or left compact mode while the
       // chunk loaded: such a request is stale and must not open or navigate.
       if (
@@ -240,6 +243,7 @@ export class ChangeSetActionsService {
       try {
         navigate(navigation);
       } catch (error: unknown) {
+        if (!wasOpen) compactGit.close();
         throwCompactOpenFailure(failureText, error);
       }
       return;

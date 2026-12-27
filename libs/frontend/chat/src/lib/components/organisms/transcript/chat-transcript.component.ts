@@ -1301,12 +1301,23 @@ export class ChatTranscriptComponent {
       : null;
   }
 
+  /**
+   * Whether the user still sees this transcript. A retained transcript stays
+   * mounted after a session or lane switch, so being alive is not enough.
+   */
+  private readonly isOnScreen = (): boolean =>
+    !this.destroyRef.destroyed && this.workActive();
+
   protected onChangeSetReview(
     changeSet: TurnChangeSet,
     opener?: HTMLElement | null,
   ): void {
     void this.runChangeSetAction(changeSet, () =>
-      this.changeSetActions.review(changeSet, opener ?? undefined),
+      this.changeSetActions.review(
+        changeSet,
+        opener ?? undefined,
+        this.isOnScreen,
+      ),
     );
   }
 
@@ -1316,7 +1327,12 @@ export class ChatTranscriptComponent {
     opener?: HTMLElement | null,
   ): void {
     void this.runChangeSetAction(changeSet, () =>
-      this.changeSetActions.openFile(changeSet, path, opener ?? undefined),
+      this.changeSetActions.openFile(
+        changeSet,
+        path,
+        opener ?? undefined,
+        this.isOnScreen,
+      ),
     );
   }
 
