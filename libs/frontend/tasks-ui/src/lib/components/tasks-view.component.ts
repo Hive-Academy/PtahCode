@@ -455,8 +455,9 @@ export class TasksViewComponent {
   }
 
   protected onCloseTask(): void {
+    // A dialog can open a task through the store directly, so prefer the open task.
+    const taskId = this.store.selectedTaskId() ?? this.openingTaskId;
     this.store.closeTask();
-    const taskId = this.openingTaskId;
     this.openingTaskId = null;
     if (taskId) {
       afterNextRender(

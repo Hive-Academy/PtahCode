@@ -1889,6 +1889,23 @@ describe('TasksViewComponent', () => {
       expect(document.activeElement).toBe(openingCard);
     });
 
+    it('returns focus to the row of a task that the store opened directly', async () => {
+      const fixture = await render(populated);
+      const store = TestBed.inject(TasksStore);
+      const host = fixture.nativeElement as HTMLElement;
+      // A dialog opens a task through the store, not through the board.
+      void store.openTask('TASK_2026_200');
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const openingCard = card(fixture, 'TASK_2026_200');
+      host
+        .querySelector<HTMLElement>('[data-testid="task-detail-back"]')
+        ?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(openingCard);
+    });
+
     it('finds the current row when the opening row was recreated after a status move', async () => {
       const { fixture, host } = await openDetail();
       const oldCard = card(fixture, 'TASK_2026_200');
