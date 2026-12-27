@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import {
   LoggingService,
+  VSCodeService,
   ProvidersSettingsStateService,
   type ProvidersConnection,
   type ProvidersCustomEntry,
@@ -56,8 +57,7 @@ const PROBE_FAILURE_COPY: Readonly<Record<string, string>> = {
   'quota-exhausted': 'This account has no available quota for the check.',
   'model-unavailable': 'The model used for the check is not available here.',
   cancelled: 'Check cancelled.',
-  'no-stored-credential':
-    'No key saved. Add one on the Credentials tab.',
+  'no-stored-credential': 'No key saved. Add one on the Credentials tab.',
   'stored-credential-mismatch':
     'The saved key can only be checked against the saved address. Enter the key to check the new one.',
   unclassified: 'The check failed. Retry.',
@@ -123,6 +123,10 @@ export function parsePricing(
   templateUrl: './advanced-tab.component.html',
 })
 export class AdvancedTabComponent {
+  private readonly vscode = inject(VSCodeService);
+  protected readonly canPersist = computed(() =>
+    this.vscode.isAvailableRemotely('auth:saveSettings'),
+  );
   private readonly state = inject(ProvidersSettingsStateService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private readonly logger = inject(LoggingService);
@@ -210,6 +214,7 @@ export class AdvancedTabComponent {
   protected readonly canSaveEndpoint = computed(
     () =>
       !this.busy() &&
+      this.canPersist() &&
       this.probeState() === 'verified' &&
       this.probeResult()?.probeId === this.probeId &&
       (this.baseUrlChanged() || this.modelsEndpointChanged()),
@@ -364,7 +369,7 @@ export class AdvancedTabComponent {
     run: Parameters<typeof runDrawerWrite>[1],
     onSaved: () => void,
   ): Promise<void> {
-    if (this.busy()) return;
+    if (!this.canPersist() || this.busy()) return;
     const id = this.connectionId();
     await runDrawerWrite(this.state, run, (outcome) => {
       if (this.connectionId() !== id) return;
@@ -381,11 +386,10 @@ export class AdvancedTabComponent {
     if (probeId && this.probeState() === 'checking')
       // degradation-audit: reported - logged at debug here; the probe is already
       // settled locally and its late result is discarded by probeId.
-      void this.cancelDraftVerification()({ probeId }).catch(
-        (error: unknown) =>
-          this.logger.debug('AdvancedTab', 'Draft probe cancel failed', {
-            errorName: error instanceof Error ? error.name : typeof error,
-          }),
+      void this.cancelDraftVerification()({ probeId }).catch((error: unknown) =>
+        this.logger.debug('AdvancedTab', 'Draft probe cancel failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        }),
       );
     this.probeId = null;
     this.probeState.set('idle');

@@ -1,3 +1,5 @@
+import { CdkTrapFocus, InteractivityChecker } from '@angular/cdk/a11y';
+import { By } from '@angular/platform-browser';
 import { Component, signal, ChangeDetectionStrategy } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Placement } from '@floating-ui/dom';
@@ -24,6 +26,7 @@ jest.mock('@floating-ui/dom', () => {
     <ptah-native-dropdown
       [isOpen]="isOpen()"
       [placement]="placement()"
+      [panelRole]="panelRole()"
       [offset]="offsetValue()"
       [hasBackdrop]="hasBackdrop()"
       [backdropClass]="backdropClass()"
@@ -32,15 +35,19 @@ jest.mock('@floating-ui/dom', () => {
       (closed)="onClosed()"
       (backdropClicked)="onBackdropClicked()"
     >
-      <button trigger id="trigger-btn">Toggle</button>
+      <button trigger id="trigger-btn" (keydown.enter)="isOpen.set(true)">
+        Toggle
+      </button>
       <div content class="menu-panel">
         <button class="menu-item">Item 1</button>
+        <button class="last-item">Item 2</button>
       </div>
     </ptah-native-dropdown>
   `,
 })
 class HostComponent {
   isOpen = signal(false);
+  panelRole = signal<'listbox' | null>('listbox');
   placement = signal<Placement>('bottom-start');
   offsetValue = signal(8);
   hasBackdrop = signal(true);
@@ -92,6 +99,191 @@ describe('NativeDropdownComponent', () => {
       '.dropdown-panel',
     ) as HTMLElement;
 
+  const originalViewport = {
+    width: window.innerWidth,
+    height: window.innerHeight,
+  };
+  afterEach(() => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: originalViewport.width,
+    });
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: originalViewport.height,
+    });
+  });
+  function viewport(width: number, height: number): void {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: width,
+    });
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: height,
+    });
+  }
+
+  it.each([
+    [844, 390, true],
+    [390, 844, true],
+    [1024, 390, false],
+  ])(
+    'allows vertical viewport shifting only at compact %sx%s',
+    async (width, height, compact) => {
+      viewport(width, height);
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      await flushAll();
+      const options = mockedCompute.mock.calls.at(-1)![2];
+      const shift = options.middleware.find(
+        (item: { name: string }) => item.name === 'shift',
+      );
+      expect(shift.options.crossAxis ?? false).toBe(compact);
+    },
+  );
+
+  it('positions a 320px panel wholly inside 844x390 around a centered trigger', async () => {
+    viewport(844, 390);
+    host.isOpen.set(true);
+    fixture.detectChanges();
+    await flushAll();
+    const config = mockedCompute.mock.calls.at(-1)![2];
+    const actual = jest.requireActual<typeof FloatingDom>('@floating-ui/dom');
+    const result = await actual.computePosition(
+      document.createElement('button'),
+      panel(),
+      {
+        ...config,
+        platform: {
+          getElementRects: async () => ({
+            reference: { x: 200, y: 180, width: 100, height: 30 },
+            floating: { x: 0, y: 0, width: 320, height: 320 },
+          }),
+          getClippingRect: async () => ({
+            x: 0,
+            y: 0,
+            width: 844,
+            height: 390,
+          }),
+          getDimensions: async () => ({ width: 320, height: 320 }),
+          isElement: () => true,
+        },
+      },
+    );
+    expect(result.x).toBeGreaterThanOrEqual(8);
+    expect(result.x + 320).toBeLessThanOrEqual(836);
+    expect(result.y).toBeGreaterThanOrEqual(8);
+    expect(result.y + 320).toBeLessThanOrEqual(382);
+  });
+
+  it('moves keyboard focus into compact dialogs and traps both Tab boundaries', async () => {
+    viewport(844, 390);
+    host.panelRole.set(null);
+    // jsdom has no layout: expose focusable buttons to CDK's visibility check.
+    jest
+      .spyOn(TestBed.inject(InteractivityChecker), 'isFocusable')
+      .mockImplementation((el) => el.tagName === 'BUTTON');
+    jest
+      .spyOn(TestBed.inject(InteractivityChecker), 'isTabbable')
+      .mockImplementation((el) => el.tagName === 'BUTTON');
+    const trigger = fixture.nativeElement.querySelector(
+      '#trigger-btn',
+    ) as HTMLButtonElement;
+    trigger.focus();
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+    fixture.detectChanges();
+    await flushAll();
+    expect(document.activeElement).toBe(panel());
+    const trap = fixture.debugElement
+      .query(By.directive(CdkTrapFocus))
+      .injector.get(CdkTrapFocus);
+    expect(trap.enabled).toBe(true);
+    const first = panel().querySelector<HTMLButtonElement>('.menu-item')!;
+    const last = panel().querySelector<HTMLButtonElement>('.last-item')!;
+    const anchors = fixture.nativeElement.querySelectorAll(
+      '.cdk-focus-trap-anchor',
+    ) as NodeListOf<HTMLElement>;
+    first.focus();
+    first.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Tab',
+        shiftKey: true,
+        bubbles: true,
+      }),
+    );
+    // Simulate the browser's Tab default into the adjacent CDK sentinel (jsdom does not tab).
+    anchors[0].focus();
+    expect(document.activeElement).toBe(last);
+    last.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
+    );
+    anchors[1].focus();
+    expect(document.activeElement).toBe(first);
+    first.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(document.activeElement).toBe(trigger);
+    expect(host.closedCount).toBe(1);
+  });
+
+  it.each([
+    [844, 390, 'listbox'],
+    [1024, 390, null],
+  ] as const)(
+    'leaves trigger-managed listboxes and desktop focus unchanged at %sx%s (%s)',
+    async (width, height, role) => {
+      viewport(width, height);
+      host.panelRole.set(role);
+      const trigger = fixture.nativeElement.querySelector(
+        '#trigger-btn',
+      ) as HTMLButtonElement;
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+      fixture.detectChanges();
+      await flushAll();
+      expect(document.activeElement).toBe(trigger);
+      expect(
+        fixture.debugElement
+          .query(By.directive(CdkTrapFocus))
+          .injector.get(CdkTrapFocus).enabled,
+      ).toBe(false);
+    },
+  );
+
+  it('preserves desktop Escape handling and does not force focus on backdrop dismissal', async () => {
+    viewport(1024, 390);
+    host.panelRole.set(null);
+    host.isOpen.set(true);
+    fixture.detectChanges();
+    await flushAll();
+    const item = panel().querySelector<HTMLButtonElement>('.menu-item')!;
+    item.focus();
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    item.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+    expect(host.closedCount).toBe(0);
+    (
+      fixture.nativeElement.querySelector(
+        '[role="presentation"]',
+      ) as HTMLElement
+    ).click();
+    expect(host.closedCount).toBe(1);
+    expect(document.activeElement).toBe(item);
+  });
+
   it('should create', () => {
     expect(host).toBeTruthy();
   });
@@ -117,7 +309,8 @@ describe('NativeDropdownComponent', () => {
     expect(compiled.querySelector('.menu-panel')).toBeTruthy();
   });
 
-  it('traps focus with a backdrop and returns it to the trigger on Escape', async () => {
+  it('returns compact focus to the trigger on Escape', async () => {
+    viewport(390, 844);
     host.isOpen.set(true);
     fixture.detectChanges();
     await flushAll();

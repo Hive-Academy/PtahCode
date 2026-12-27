@@ -632,6 +632,51 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(mockState.saveSettings).not.toHaveBeenCalled();
   });
 
+  it.each(['ollama', 'custom'] as const)(
+    'keeps a configured remote %s decision row read-only without preference RPCs',
+    async (kind) => {
+      fixture.destroy();
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+        .mockReturnValue(true);
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+        .mockImplementation((method) => method !== 'settings:set');
+      mockRpc.call.mockClear();
+      mockRpc.call.mockImplementation(async () =>
+        rpcSuccess({
+          decisionModel: {
+            ...UNSET_DECISION,
+            selection: {
+              kind,
+              model: 'configured-model',
+              baseUrl: 'http://localhost:11434',
+            },
+            state: 'ready',
+          },
+        }),
+      );
+      fixture = TestBed.createComponent(ProviderConsumerAssignmentsComponent);
+      fixture.detectChanges();
+      await settle();
+      const root: HTMLElement = fixture.nativeElement;
+      const trigger = root.querySelector<HTMLButtonElement>(
+        '[data-testid="consumer-edit-decision"]',
+      )!;
+      expect(trigger.disabled).toBe(true);
+      expect(trigger.getAttribute('aria-label')).not.toContain('Change');
+      trigger.click();
+      await settle();
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(
+        root.querySelector('ptah-decision-model-timeout-field'),
+      ).toBeNull();
+      expect(
+        mockRpc.call.mock.calls.filter(([method]) => method === 'settings:get'),
+      ).toEqual([]);
+    },
+  );
+
   it('keeps an unavailable Gemini API assignment visible without logging or forwarding its metadata', async () => {
     const logs = (['log', 'warn', 'error', 'info', 'debug'] as const).map(
       (level) => jest.spyOn(console, level),

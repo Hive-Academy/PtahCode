@@ -1046,6 +1046,7 @@ export class ProvidersSettingsStateService {
     );
   }
   async refreshEnhancement(): Promise<void> {
+    if (this.vscode.isRemoteClient) return;
     await this.read(this.enhancementStore, async () => {
       const [provider, model, timeoutMs] = await Promise.all(
         (['provider', 'model', 'timeoutMs'] as const).map(async (field) => {
@@ -1068,11 +1069,13 @@ export class ProvidersSettingsStateService {
     });
   }
   async refreshIntern(): Promise<void> {
+    if (this.vscode.isRemoteClient) return;
     await this.read(this.internStore, () =>
       this.readRolePair(PROVIDERS_INTERN_KEYS, 'Intern settings unavailable'),
     );
   }
   async refreshVoiceRefiner(): Promise<void> {
+    if (this.vscode.isRemoteClient) return;
     await this.read(this.voiceRefinerStore, () =>
       this.readRolePair(
         PROVIDERS_VOICE_REFINER_KEYS,

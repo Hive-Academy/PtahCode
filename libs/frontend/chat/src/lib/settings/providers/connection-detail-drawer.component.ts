@@ -1,3 +1,4 @@
+import { CodexSandboxSettingComponent } from '../advanced/codex-sandbox-setting.component';
 import { PiSettingsComponent } from './pi-settings.component';
 import {
   ChangeDetectionStrategy,
@@ -131,6 +132,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
     NativeTabGroupComponent,
     OverviewTabComponent,
     CredentialsTabComponent,
+    CodexSandboxSettingComponent,
     ModelsTiersTabComponent,
     AdvancedTabComponent,
     AccountsTabComponent,
@@ -297,6 +299,9 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
                         text="Sign in or change the key in the desktop app. Overview shows the current status."
                         data-testid="connection-credentials-desktop-only"
                       />
+                      @if (current.id === 'codex-cli') {
+                        <ptah-codex-sandbox-setting />
+                      }
                     }
                     @if (setupFallback()) {
                       <p
@@ -331,13 +336,13 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
                     animate.enter="ptah-motion-enter"
                     animate.leave="ptah-motion-leave"
                   >
+                    <ptah-connection-advanced-tab
+                      [connection]="current"
+                      [isDriver]="isDriver()"
+                      [verifyDraftConnection]="verifyDraftConnection()"
+                      [cancelDraftVerification]="cancelDraftVerification()"
+                    />
                     @if (canEditCredentials()) {
-                      <ptah-connection-advanced-tab
-                        [connection]="current"
-                        [isDriver]="isDriver()"
-                        [verifyDraftConnection]="verifyDraftConnection()"
-                        [cancelDraftVerification]="cancelDraftVerification()"
-                      />
                       <p
                         class="mt-4 text-xs text-base-content-muted"
                         data-testid="connection-setup-copy"
@@ -346,7 +351,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
                       </p>
                     } @else {
                       <ptah-desktop-only-notice
-                        text="See and change these settings in the desktop app."
+                        text="Save endpoint settings or delete this connection in the desktop app."
                         data-testid="connection-advanced-desktop-only"
                       />
                     }

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Dialog } from '@angular/cdk/dialog';
 import {
   CdkConnectedOverlay,
@@ -157,17 +159,76 @@ describe('NativeModalComponent', () => {
     expect(dialog()).not.toBeNull();
   });
 
-  it('marks md and larger dialogs as compact screens while sm stays a confirm card', async () => {
-    await openModal();
-    expect(box().classList.contains('ptah-modal-compact-full')).toBe(true);
-    host.size.set('sm');
-    await render();
-    expect(box().classList.contains('ptah-modal-compact-full')).toBe(false);
-    expect(box().classList.contains('max-w-sm')).toBe(true);
-    host.size.set('xl');
-    await render();
-    expect(box().classList.contains('ptah-modal-compact-full')).toBe(true);
-  });
+  it.each(['md', 'lg', 'xl'] as const)(
+    'renders %s as a full compact screen with a scrolling body',
+    async (size) => {
+      host.size.set(size);
+      await openModal();
+      // jsdom does not evaluate media queries. Activate the component's actual
+      // compact CSS rules, rather than restating declarations in the test.
+      const compact = document.createElement('style');
+      // jest-preset-angular strips styles. Load the actual component stylesheet
+      // into CSSOM; only media activation is emulated, no style values are mocked.
+      const source = readFileSync(
+        join(__dirname, 'native-modal.component.ts'),
+        'utf8',
+      );
+      const stylesheet = document.createElement('style');
+      stylesheet.textContent = source.match(/styles: `([\s\S]*?)`/)?.[1] ?? '';
+      document.head.append(stylesheet);
+      const expanded = getComputedStyle(box());
+      expect(expanded.width).not.toBe('100vw');
+      expect(expanded.height).not.toBe('100dvh');
+      const rules = Array.from(document.styleSheets)
+        .flatMap((sheet) => Array.from(sheet.cssRules))
+        .filter(
+          (rule): rule is CSSMediaRule =>
+            rule.type === CSSRule.MEDIA_RULE &&
+            rule.cssText.includes('ptah-modal-compact-full'),
+        );
+      expect(rules).toHaveLength(1);
+      expect(rules[0].conditionText).toContain('max-width: 639.98px');
+      expect(rules[0].conditionText).toContain('max-width: 1023.98px');
+      compact.textContent = Array.from(rules[0].cssRules)
+        .map((rule) => rule.cssText)
+        .join('\n');
+      document.head.append(compact);
+      try {
+        const panel = getComputedStyle(box());
+        expect(panel.width).toBe('100vw');
+        expect(panel.height).toBe('100dvh');
+        expect(panel.maxHeight).toBe('100dvh');
+        expect(panel.maxWidth).toBe('none');
+        expect(panel.borderRadius).toBe('0');
+        expect(panel.overflow).toBe('hidden');
+        expect(panel.display).toBe('flex');
+        const body = box().querySelector<HTMLElement>(
+          '[data-ptah-modal-part="body"]',
+        )!;
+        const tall = document.createElement('div');
+        tall.style.height = '1200px';
+        body.append(tall);
+        const bodyStyle = getComputedStyle(body);
+        expect(bodyStyle.overflowY).toBe('auto');
+        expect(bodyStyle.minHeight).toBe('0');
+        expect(bodyStyle.flexGrow).toBe('1');
+        for (const part of ['header', 'footer']) {
+          expect(
+            getComputedStyle(
+              box().querySelector(`[data-ptah-modal-part="${part}"]`)!,
+            ).flexShrink,
+          ).toBe('0');
+        }
+        host.size.set('sm');
+        await render();
+        expect(getComputedStyle(box()).width).not.toBe('100vw');
+        expect(getComputedStyle(box()).height).not.toBe('100dvh');
+      } finally {
+        compact.remove();
+        stylesheet.remove();
+      }
+    },
+  );
 
   it('skips a hidden control when choosing initial focus', async () => {
     host.withHiddenControl.set(true);

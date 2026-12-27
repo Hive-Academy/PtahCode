@@ -291,8 +291,16 @@ describe('ProvidersSettingsStateService', () => {
   });
   afterEach(() => TestBed.resetTestingModule());
 
-  it.each(['refreshCliModels', 'redetectClis', 'refresh'] as const)(
-    'does not read ptahCliAgents remotely through %s',
+  it.each([
+    'open',
+    'refresh',
+    'refreshEnhancement',
+    'refreshIntern',
+    'refreshVoiceRefiner',
+    'refreshCliModels',
+    'redetectClis',
+  ] as const)(
+    'requests only permitted preference keys remotely through %s',
     async (method) => {
       jest
         .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
@@ -300,12 +308,19 @@ describe('ProvidersSettingsStateService', () => {
       handlers.set('agent:detectClis', async () => success({ clis: [] }));
       await service[method]();
       expect(
-        call.mock.calls.filter(
-          ([name, params]) =>
-            name === 'settings:get' &&
-            (params as { key: string }).key === 'ptahCliAgents',
-        ),
+        call.mock.calls
+          .filter(([name]) => name === 'settings:get')
+          .map(([, params]) => (params as { key: string }).key),
       ).toEqual([]);
+      // This facade needs no permitted preference keys; canvas.maxRunningSessions is owned by its settings field.
+      for (const section of [
+        service.enhancement(),
+        service.intern(),
+        service.voiceRefiner(),
+      ]) {
+        expect(section.status).toBe('unloaded');
+        expect(section.error).toBeNull();
+      }
       expect(service.cliModels().status).toBe('unloaded');
       expect(service.cliModels().error).toBeNull();
       if (method === 'redetectClis') {

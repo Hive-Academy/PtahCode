@@ -186,6 +186,41 @@ describe('DecisionModelRowComponent', () => {
 
   afterEach(() => fixture?.destroy());
 
+  it.each(['ollama', 'custom'] as const)(
+    'keeps a remote configured %s row inert without timeout reads',
+    async (kind) => {
+      Object.defineProperty(TestBed.inject(VSCodeService), 'isRemoteClient', {
+        value: true,
+        configurable: true,
+      });
+      current = status({
+        selection: {
+          kind,
+          model: 'configured-model',
+          baseUrl: 'http://localhost:11434',
+        },
+      });
+      fixture = TestBed.createComponent(DecisionModelRowComponent);
+      fixture.componentRef.setInput('providers', []);
+      fixture.componentRef.setInput('disabled', true);
+      await flush();
+      const trigger = byTestId<HTMLButtonElement>('consumer-edit-decision')!;
+      expect(trigger.disabled).toBe(true);
+      expect(trigger.getAttribute('aria-label')).not.toContain('Change');
+      trigger.click();
+      // Also exercise the handler: disabled HTML alone is not a command guard.
+      fixture.componentInstance['toggle']();
+      await flush();
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(
+        host().querySelector('ptah-decision-model-timeout-field'),
+      ).toBeNull();
+      expect(
+        call.mock.calls.filter(([method]) => method === 'settings:get'),
+      ).toEqual([]);
+    },
+  );
+
   it('reads its status from agent:getConfig and renders as a role card', async () => {
     await create();
     expect(call).toHaveBeenCalledWith('agent:getConfig', undefined, {

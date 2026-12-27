@@ -92,7 +92,9 @@ export const DROPDOWN_POSITION_TIMEOUT_MS = 1000;
         <!-- Floating content - starts hidden until positioned -->
         <div
           #floatingRef
-          [cdkTrapFocus]="hasBackdrop()"
+          [cdkTrapFocus]="
+            compact() && hasBackdrop() && panelRole() !== 'listbox'
+          "
           class="dropdown-panel surface-3 z-50 rounded-xl p-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
           style="visibility: hidden;"
           [attr.role]="panelRole()"
@@ -167,6 +169,13 @@ export const DROPDOWN_POSITION_TIMEOUT_MS = 1000;
 })
 export class NativeDropdownComponent implements OnDestroy {
   private readonly floatingUI = inject(FloatingUIService);
+
+  protected compact(): boolean {
+    return (
+      window.innerWidth < 640 ||
+      (window.innerWidth < 1024 && window.innerHeight < 500)
+    );
+  }
 
   /**
    * Flag to track pending microtask positioning.
@@ -305,6 +314,13 @@ export class NativeDropdownComponent implements OnDestroy {
       // under the trigger without flip or shift.
       this.revealUnderTrigger(floating, trigger);
     }
+    if (
+      this.compact() &&
+      this.hasBackdrop() &&
+      this.panelRole() !== 'listbox'
+    ) {
+      floating.focus({ preventScroll: true });
+    }
     this.opened.emit();
   }
 
@@ -331,6 +347,7 @@ export class NativeDropdownComponent implements OnDestroy {
             offset: this.offset(),
             flip: true,
             shift: true,
+            ...(this.compact() ? { shiftCrossAxis: true } : {}),
           })
           .then(() => true),
         timedOut,
@@ -421,13 +438,13 @@ export class NativeDropdownComponent implements OnDestroy {
   handleBackdropClick(): void {
     this.backdropClicked.emit();
     if (this.closeOnBackdropClick()) {
-      this.restoreTriggerFocus();
+      if (this.compact()) this.restoreTriggerFocus();
       this.closed.emit();
     }
   }
 
   onEscape(event: Event): void {
-    if (!this.isOpen() || event.defaultPrevented) return;
+    if (!this.compact() || !this.isOpen() || event.defaultPrevented) return;
     event.preventDefault();
     this.restoreTriggerFocus();
     this.closed.emit();

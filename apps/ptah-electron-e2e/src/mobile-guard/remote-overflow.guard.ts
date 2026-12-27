@@ -257,6 +257,24 @@ test('remote phone client 390x844 overflow guard across all surfaces', async () 
     });
     await page.waitForTimeout(2_500);
     await checkSurface(page, 'settings');
+    const sections = page.locator(
+      '[data-testid="settings-layout-item"] button',
+    );
+    const sectionCount = await sections.count();
+    expect(sectionCount, 'compact settings sections').toBeGreaterThan(0);
+    for (let index = 0; index < sectionCount; index++) {
+      const section = sections.nth(index);
+      const label = (await section.textContent())?.trim() || String(index);
+      await section.click();
+      const back = page.locator('[data-testid="settings-layout-compact-back"]');
+      await back.waitFor({ state: 'visible' });
+      await page.waitForTimeout(2_500);
+      await test.step(`Settings: ${label}`, async () => {
+        await checkSurface(page, 'settings');
+      });
+      await back.click();
+      await sections.nth(index).waitFor({ state: 'visible' });
+    }
   } finally {
     await remote?.browser.close().catch(() => undefined);
     await electronCtx?.app.close().catch(() => undefined);

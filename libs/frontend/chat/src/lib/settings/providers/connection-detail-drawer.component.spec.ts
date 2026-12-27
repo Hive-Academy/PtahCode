@@ -288,7 +288,7 @@ describe('ConnectionDetailDrawerComponent', () => {
     fixture.detectChanges();
   }
 
-  it('shows remote Credentials and Advanced notices without editors or blocked calls', () => {
+  it('keeps remote Advanced checks mounted while credential editing stays gated', () => {
     jest
       .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
       .mockReturnValue(false);
@@ -306,8 +306,24 @@ describe('ConnectionDetailDrawerComponent', () => {
     expect(
       root().querySelector('[data-testid="connection-advanced-desktop-only"]'),
     ).not.toBeNull();
+    expect(root().querySelector('ptah-connection-advanced-tab')).not.toBeNull();
     expect(root().textContent).not.toContain('Edit in setup');
     expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Codex sandbox picker in remote Credentials', () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockReturnValue(false);
+    render({ connection: connection({ id: 'codex-cli', authMode: 'cli' }) });
+    selectTab('Credentials');
+    expect(root().querySelector('ptah-codex-sandbox-setting')).not.toBeNull();
+    expect(root().querySelector('ptah-connection-credentials-tab')).toBeNull();
+    expect(TestBed.inject(ClaudeRpcService).call).toHaveBeenCalledWith(
+      'agent:getConfig',
+      undefined,
+      { timeout: 5000 },
+    );
   });
 
   describe('Codex Overview', () => {
