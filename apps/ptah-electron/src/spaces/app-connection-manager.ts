@@ -1270,6 +1270,12 @@ export class AppConnectionManager {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    // Before the ids are read: each flushed write registers its connection in
+    // `pendingStateWrites`, so the teardown loop below drains it. Teardown
+    // clears the throttles, so a path still waiting in one is written here.
+    for (const [spaceId, throttle] of this.reportThrottles) {
+      this.flushReportThrottle(spaceId, throttle);
+    }
     const ids = new Set<string>([
       ...this.sessions.keys(),
       ...this.pendingStateWrites.keys(),
@@ -1277,10 +1283,33 @@ export class AppConnectionManager {
     for (const connectionId of ids) {
       await this.teardownConnection(connectionId);
     }
-    for (const throttle of this.reportThrottles.values()) {
-      if (throttle.timer) clearTimeout(throttle.timer);
-    }
     this.reportThrottles.clear();
+  }
+
+  /**
+   * Stops a throttle timer and writes its waiting path. Unlike the timer
+   * path, it does not check {@link isConnectionUnavailable}: the quit that
+   * calls {@link dispose} marks every connection unavailable, and the last
+   * path must still reach storage.
+   */
+  private flushReportThrottle(spaceId: string, throttle: ThrottleState): void {
+    if (throttle.timer) {
+      clearTimeout(throttle.timer);
+      throttle.timer = null;
+    }
+    const pathToWrite = throttle.pendingPath;
+    throttle.pendingPath = null;
+    const parsed = parseSpaceId(spaceId);
+    if (pathToWrite === null || !parsed) return;
+    // A connection that is being removed, or already gone, must not get a
+    // write: the removal deletes its keys and does not drain this write.
+    if (this.isConnectionRemoved(parsed.connectionId)) return;
+    void this.trackStateWrite(
+      parsed.connectionId,
+      this.deps.state.update(spaceLastPathKey(spaceId), pathToWrite),
+    ).catch(() => {
+      this.deps.logger.warn('[Spaces] Could not save last path');
+    });
   }
 
   private nextConnectionGeneration(connectionId: string): number {
@@ -1293,13 +1322,17 @@ export class AppConnectionManager {
     return this.connectionGenerations.get(connectionId) ?? 0;
   }
 
-  private isConnectionUnavailable(connectionId: string): boolean {
+  /** True when the connection is being removed or no longer exists in the store. */
+  private isConnectionRemoved(connectionId: string): boolean {
     return (
-      this.disposed ||
       this.removingConnections.has(connectionId) ||
       (this.deps.store.isRemoving?.(connectionId) ?? false) ||
       this.deps.store.hasConnection?.(connectionId) === false
     );
+  }
+
+  private isConnectionUnavailable(connectionId: string): boolean {
+    return this.disposed || this.isConnectionRemoved(connectionId);
   }
 
   private isSessionCurrent(

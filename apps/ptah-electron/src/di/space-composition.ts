@@ -23,6 +23,18 @@ import { SpaceDocumentRegistry } from '../spaces/space-document-registry';
 import { setSpaceDocumentSource } from '../spaces/space-frame-host';
 import { clearSpaceOriginData } from '../spaces/space-session-hooks';
 
+/**
+ * Disposes the App connection manager of the registered Spaces host. Set by
+ * {@link registerSpaceHost}; a no-op until then. It never creates the manager,
+ * so a quit with Spaces unused does not construct it.
+ */
+let disposeSpaceConnectionsImpl: () => Promise<void> = () => Promise.resolve();
+
+/** Quit hook: closes the MCP app sessions and drains the pending state writes. */
+export function disposeSpaceConnections(): Promise<void> {
+  return disposeSpaceConnectionsImpl();
+}
+
 export function registerSpaceHost(
   container: DependencyContainer,
   logger: Logger,
@@ -44,6 +56,11 @@ export function registerSpaceHost(
   }
 
   let managerRef: AppConnectionManager | null = null;
+  disposeSpaceConnectionsImpl = async () => {
+    const manager = managerRef;
+    managerRef = null;
+    await manager?.dispose();
+  };
   let storeRef: SpaceConnectionStore | null = null;
 
   const broadcastTeardown = async (payload: {

@@ -110,6 +110,7 @@ function quitDeps(refs: BootRefs) {
     clearTimers: jest.fn(),
     disposeVoiceWorker: jest.fn(),
     disposeMcpGateway: jest.fn(),
+    disposeSpaceConnections: jest.fn(() => Promise.resolve()),
     deferQuit: jest.fn(),
     quit: jest.fn(),
   };
@@ -1144,6 +1145,38 @@ describe('will-quit — the tree-sitter worker', () => {
     await expect(pending).resolves.toBe('terminated');
     expect(child.killed).toBe(true);
     expect(order.indexOf('treeSitterParser')).toBe(order.indexOf('voice') + 1);
+  });
+
+  it('disposes the Space connections on quit and tolerates a rejection', async () => {
+    const refs = minimalRefs([]);
+    const deps = quitDeps(refs);
+    deps.disposeSpaceConnections.mockImplementation(() =>
+      Promise.reject(new Error('state write failed')),
+    );
+    handleWillQuit(deps);
+    await flushMicrotasks();
+    expect(deps.disposeSpaceConnections).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles an early Space rejection while the MCP gateway is still stopping', async () => {
+    jest.useRealTimers();
+    const unhandled = jest.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const deps = quitDeps(minimalRefs([]));
+      deps.disposeMcpGateway.mockImplementation(
+        () => new Promise<void>((resolve) => setTimeout(resolve, 20)),
+      );
+      deps.disposeSpaceConnections.mockImplementation(() =>
+        Promise.reject(new Error('state write failed')),
+      );
+      handleWillQuit(deps);
+      await new Promise<void>((resolve) => setTimeout(resolve, 60));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(deps.disposeSpaceConnections).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
   });
 
   it('starts compiler disposal on quit and tolerates rejection', async () => {
