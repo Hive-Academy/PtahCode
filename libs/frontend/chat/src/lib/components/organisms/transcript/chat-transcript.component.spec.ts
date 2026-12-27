@@ -102,6 +102,7 @@ import {
 } from '../../../tokens/session-context.token';
 import { STREAM_PRESENTATION_RECORDS_ENABLED } from '../../../services/stream-presentation-store.service';
 import { DisplayDockState } from '../../../services/display-dock/display-dock.state';
+import { renderRows, steeredTurnRows } from '../../../testing/steered-turn';
 import {
   createExecutionNode,
   createExecutionChatMessage,
@@ -320,6 +321,24 @@ describe('ChatTranscriptComponent — hidden-transcript reactivity pause', () =>
     surfaceActive.set(true);
     h.fixture.detectChanges();
     expect(container.scrollTop).toBe(300);
+  });
+
+  it('shows split Antigravity usage only on the last eligible assistant root', () => {
+    const { state, trees } = renderRows(steeredTurnRows().flat());
+    const h = makeHarness();
+    h.streamingStateSig.set({
+      ...state,
+      pendingStats: {
+        tokens: { input: 37000, output: 867 },
+        cost: null,
+        duration: 1,
+      },
+    });
+    h.buildTreeMock.mockReturnValue([...trees]);
+    h.fixture.detectChanges();
+    expect(
+      h.component.streamingMessages().map((message) => message.tokens),
+    ).toEqual([undefined, { input: 37000, output: 867 }]);
   });
 
   it('freezes the DOM and skips buildTree while hidden, then catches up on activation', () => {

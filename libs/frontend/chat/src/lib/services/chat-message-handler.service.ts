@@ -724,6 +724,12 @@ export class ChatMessageHandler implements MessageHandler {
           event.clientMessageId,
           event.promptBoundary,
           event.timestamp,
+          {
+            steeredText: event.steeredText,
+            imageCount: event.imageCount,
+            attachmentNames: event.attachmentNames,
+            excludeTabIds,
+          },
         );
       }
       if (excludeTabIds?.size && boundSessionId) {

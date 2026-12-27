@@ -1,10 +1,13 @@
 import 'reflect-metadata';
-import type {
-  ProviderSession,
-  ProviderSessionEvent,
-  ProviderSessionOpenRequest,
+import {
+  createFlatStreamProjector,
+  type ProviderSession,
+  type ProviderSessionEvent,
+  type ProviderSessionOpenRequest,
 } from '@ptah-extension/provider-session-contracts';
+import type { FlatStreamEventUnion } from '@ptah-extension/shared';
 
+import { ProviderLiveHistory } from './provider-live-history';
 import {
   PROVIDER_SESSION_CLOSE_TIMEOUT_MS,
   PROVIDER_SESSION_HISTORY_TIMEOUT_MS,
@@ -1385,6 +1388,83 @@ describe('ProviderSessionPool history', () => {
     await h.pool.dispose();
   });
 
+  it('B4a replaces incomplete local steer groups with native rows without retained identities', async () => {
+    const h = harness();
+    const session = fakeSession('native');
+    session.running = true;
+    session.events = async function* () {
+      const base = { contextId: 'c', processGeneration: 1, turnId: 't' };
+      yield {
+        ...base,
+        sequence: 1,
+        type: 'steerInjected',
+        clientMessageId: 's1',
+        text: 'same',
+        attachments: [{ kind: 'image' }],
+      };
+      yield {
+        ...base,
+        sequence: 2,
+        type: 'steerInjected',
+        clientMessageId: 's2',
+        text: 'same',
+      };
+      yield {
+        ...base,
+        sequence: 3,
+        type: 'toolStarted',
+        toolId: 'write',
+        toolName: 'Write',
+        input: { content: 'x'.repeat(20000) },
+      };
+      yield {
+        ...base,
+        sequence: 4,
+        type: 'terminal',
+        status: 'failed',
+        disposition: 'reusable',
+      };
+    };
+    h.open.mockResolvedValueOnce(session);
+    const live = await h.pool.acquire('s1', h.request());
+    await live.prompt({ text: 'go' });
+    await jest.advanceTimersByTimeAsync(0);
+    const local = await h.pool.acquireForHistory('s1', h.request('native'));
+    expect(
+      local.events
+        .filter(
+          (row) => row.eventType === 'message_start' && row.role === 'user',
+        )
+        .map((row) => row.messageId),
+    ).toEqual(expect.arrayContaining(['s1', 's2']));
+    session.running = false;
+    const native = fakeSession('native', [
+      {
+        contextId: 'c',
+        processGeneration: 2,
+        sequence: 1,
+        replayed: true,
+        type: 'userText',
+        itemId: 'merged',
+        text: 'same\nsame',
+      },
+    ]);
+    h.open.mockResolvedValueOnce(native);
+    const reloaded = await h.pool.acquireForHistory('s1', h.request('native'));
+    expect(h.contexts[1]?.attach?.method).toBe('load');
+    expect(
+      reloaded.events.some(
+        (row) => row.messageId === 's1' || row.messageId === 's2',
+      ),
+    ).toBe(false);
+    expect(
+      reloaded.events.filter(
+        (row) => row.eventType === 'message_start' && row.role === 'user',
+      ),
+    ).toHaveLength(1);
+    await h.pool.dispose();
+  });
+
   it('times out after 90 s, aborts the open and closes the late process', async () => {
     const h = harness();
     const gate = deferred<FakeSession>();
@@ -1927,5 +2007,224 @@ describe('Pi pool admission', () => {
     expect(session.close).toHaveBeenCalledTimes(1);
     expect(h.credentials.revokeSubject).not.toHaveBeenCalled();
     await h.pool.dispose();
+  });
+});
+
+it('B4a retains a complete steered history group with the live boundary identity', async () => {
+  const session = fakeSession('native');
+  session.events = async function* () {
+    yield {
+      contextId: 'c',
+      processGeneration: 1,
+      turnId: 't',
+      sequence: 1,
+      type: 'steerInjected',
+      clientMessageId: 'client-steer',
+      text: 'next',
+      attachments: [{ kind: 'image' }, { kind: 'file', name: 'notes.md' }],
+    };
+    yield {
+      contextId: 'c',
+      processGeneration: 1,
+      turnId: 't',
+      sequence: 2,
+      type: 'textDelta',
+      itemId: 'answer',
+      delta: 'after steer',
+    };
+  };
+  const history = new ProviderLiveHistory('s', session, { warn: jest.fn() });
+  await session.prompt({ text: 'opener' });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  const rows = history
+    .snapshot()
+    .filter((row) => row.messageId === 'client-steer');
+  expect(rows).toMatchObject([
+    {
+      id: 't:1:1:steer-start',
+      eventType: 'message_start',
+      source: 'history',
+      clientMessageId: 'client-steer',
+      imageCount: 1,
+      attachmentNames: ['notes.md'],
+    },
+    { eventType: 'text_delta', delta: 'next' },
+    { eventType: 'message_complete' },
+  ]);
+  expect(rows[0]).not.toHaveProperty('promptBoundary');
+  history.dispose();
+});
+
+it('B4a evicts steer groups atomically within the newest-row budget', async () => {
+  const session = fakeSession('native');
+  let finish: () => void = () => {
+    throw new Error('history reader not initialized');
+  };
+  const finished = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  session.events = async function* () {
+    for (let index = 0; index < 1800; index++) {
+      yield {
+        contextId: 'c',
+        processGeneration: 1,
+        turnId: 't',
+        sequence: index + 1,
+        type: 'steerInjected' as const,
+        clientMessageId: `steer-${index}`,
+        text: `message ${index}`,
+      };
+    }
+    finish();
+  };
+  const history = new ProviderLiveHistory('s', session, { warn: jest.fn() });
+  await session.prompt({ text: 'opener' });
+  await finished;
+  const rows = history.snapshot();
+  const groups = new Map<string, string[]>();
+  for (const row of rows) {
+    if (!row.messageId.startsWith('steer-')) continue;
+    const group = groups.get(row.messageId) ?? [];
+    group.push(row.eventType);
+    groups.set(row.messageId, group);
+  }
+  expect(groups.size).toBeGreaterThan(0);
+  expect(groups.size).toBeLessThan(1800);
+  expect(groups.has('steer-1799')).toBe(true);
+  for (const group of groups.values())
+    expect(group).toEqual(['message_start', 'text_delta', 'message_complete']);
+  expect(history.incomplete).toBe(true);
+  history.dispose();
+});
+
+describe('B4a journal eviction across steered roots', () => {
+  type Body = Pick<ProviderSessionEvent, 'type'> & Record<string, unknown>;
+
+  async function recorded(bodies: readonly Body[]) {
+    const session = fakeSession('native');
+    let finish: () => void = () => undefined;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const events = bodies.map(
+      (body, index) =>
+        ({
+          contextId: 'c',
+          processGeneration: 1,
+          turnId: 't',
+          sequence: index + 1,
+          ...body,
+        }) as ProviderSessionEvent,
+    );
+    session.events = async function* () {
+      yield* events;
+      finish();
+    };
+    const history = new ProviderLiveHistory('s', session, { warn: jest.fn() });
+    await session.prompt({ text: 'opener' });
+    await finished;
+    const rows = history.snapshot();
+    history.dispose();
+    return { rows, events };
+  }
+
+  const text = (count: number, delta = 'x'): Body[] =>
+    Array.from({ length: count }, () => ({
+      type: 'textDelta',
+      itemId: 'answer',
+      delta,
+    }));
+  const steer = (id: string): Body => ({
+    type: 'steerInjected',
+    clientMessageId: id,
+    text: id,
+  });
+  const starts = (rows: readonly FlatStreamEventUnion[]) =>
+    rows.flatMap((row) =>
+      row.eventType === 'message_start' && row.role === 'assistant'
+        ? [row.messageId]
+        : [],
+    );
+  const expectEveryRowStarted = (rows: readonly FlatStreamEventUnion[]) => {
+    const known = new Set(
+      rows.flatMap((row) =>
+        row.eventType === 'message_start' ? [row.messageId] : [],
+      ),
+    );
+    expect(rows.filter((row) => !known.has(row.messageId))).toEqual([]);
+  };
+
+  it.each([
+    ['row', 5100, 'x'],
+    ['character', 60, 'x'.repeat(100_000)],
+  ] as const)(
+    'keeps the start of the root after a steer past the %s budget',
+    async (_budget, count, delta) => {
+      const { rows, events } = await recorded([
+        ...text(10),
+        steer('s1'),
+        ...text(count, delta),
+      ]);
+      const root = 't:steer-root:11';
+      expect(starts(rows)).toEqual([expect.any(String), root]);
+      expect(starts(rows)).not.toContain('t:assistant');
+      expect(rows.some((row) => row.messageId === 's1')).toBe(false);
+      expectEveryRowStarted(rows);
+      expect(rows.length).toBeLessThanOrEqual(5010);
+      expect(rows.length).toBeGreaterThan(20);
+      // The next live chunk brings no start; the snapshot already has it.
+      const projector = createFlatStreamProjector({ sessionId: 's' });
+      for (const event of events) projector.project(event);
+      const chunk = projector.project({
+        contextId: 'c',
+        processGeneration: 1,
+        turnId: 't',
+        sequence: events.length + 1,
+        type: 'textDelta',
+        itemId: 'answer',
+        delta: 'live',
+      });
+      expect(chunk).toEqual([
+        expect.objectContaining({ eventType: 'text_delta', messageId: root }),
+      ]);
+      expect(rows.at(-1)).toMatchObject({
+        eventType: 'text_delta',
+        messageId: root,
+      });
+    },
+  );
+
+  it('keeps an old root start while its late tool rows remain, then drops both', async () => {
+    const tool: Body = {
+      type: 'toolStarted',
+      toolId: 'shell',
+      toolName: 'Bash',
+      input: {},
+    };
+    const done: Body = {
+      type: 'toolCompleted',
+      toolId: 'shell',
+      status: 'completed',
+      output: 'ok',
+    };
+    const kept = await recorded([
+      tool,
+      steer('s1'),
+      ...text(4000),
+      done,
+      ...text(2000),
+    ]);
+    expect(starts(kept.rows)).toContain('t:assistant');
+    expect(starts(kept.rows)).toContain('t:steer-root:2');
+    expectEveryRowStarted(kept.rows);
+    const dropped = await recorded([
+      tool,
+      steer('s1'),
+      ...text(5100),
+      done,
+      ...text(5),
+    ]);
+    expect(starts(dropped.rows)).not.toContain('t:assistant');
+    expectEveryRowStarted(dropped.rows);
   });
 });

@@ -227,3 +227,34 @@ describe('turn_state activity of a running turn', () => {
     );
   });
 });
+
+describe('B4a optional steer boundary payload', () => {
+  const boundary = {
+    id: 'steer:1',
+    eventType: 'message_start',
+    timestamp: 1,
+    sessionId: 's',
+    messageId: 'client-1',
+    clientMessageId: 'client-1',
+    role: 'user',
+    promptBoundary: 'steered',
+  };
+  it('accepts old peers and retains empty text, images and attachment names', () => {
+    expect(HistoryEventSchema.safeParse(boundary).success).toBe(true);
+    const payload = {
+      ...boundary,
+      steeredText: '',
+      imageCount: 1,
+      attachmentNames: ['diagram.png'],
+    };
+    expect(HistoryEventSchema.parse(payload)).toEqual(payload);
+  });
+  it.each([{ steeredText: 1 }, { attachmentNames: [1] }])(
+    'rejects malformed payload %j',
+    (payload) => {
+      expect(
+        HistoryEventSchema.safeParse({ ...boundary, ...payload }).success,
+      ).toBe(false);
+    },
+  );
+});

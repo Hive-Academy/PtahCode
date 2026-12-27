@@ -96,6 +96,7 @@ import {
   STREAM_PRESENTATION_RECORDS_ENABLED,
   StreamPresentationStore,
 } from '../../../services/stream-presentation-store.service';
+import { showsPendingStatsOnLastRootOnly } from '../../../services/steered-turn-stats';
 import { SessionAgentRosterService } from '../../../services/session-agents/session-agent-roster.service';
 import type { SessionAgent } from '../../../services/session-agents/session-agent-roster';
 import {
@@ -533,7 +534,8 @@ export class ChatTranscriptComponent {
     );
     if (nonFinalizedTrees.length === 0) return [];
 
-    return nonFinalizedTrees.map((tree) =>
+    const splitSteer = showsPendingStatsOnLastRootOnly(streamingState);
+    return nonFinalizedTrees.map((tree, index) =>
       createExecutionChatMessage({
         id: tree.id,
         role: 'assistant',
@@ -541,11 +543,12 @@ export class ChatTranscriptComponent {
         // The default is now, which would add the duration to the end time.
         ...(tree.startTime !== undefined && { timestamp: tree.startTime }),
         sessionId: this.sessionId() ?? undefined,
-        ...(pendingStats && {
-          tokens: pendingStats.tokens,
-          cost: pendingStats.cost,
-          duration: pendingStats.duration,
-        }),
+        ...(pendingStats &&
+          (!splitSteer || index === nonFinalizedTrees.length - 1) && {
+            tokens: pendingStats.tokens,
+            cost: pendingStats.cost,
+            duration: pendingStats.duration,
+          }),
       }),
     );
   });

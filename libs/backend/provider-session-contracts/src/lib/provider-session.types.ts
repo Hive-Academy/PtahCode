@@ -156,10 +156,7 @@ export interface AcpProviderSessionOpenRequest {
 
 export interface AntigravityTemplateLookup {
   scanForDispatch(signal?: AbortSignal): Promise<ProviderSlashTemplateScan>;
-  read(
-    ref: AntigravitySlashTemplateRef,
-    signal?: AbortSignal,
-  ): Promise<string>;
+  read(ref: AntigravitySlashTemplateRef, signal?: AbortSignal): Promise<string>;
 }
 
 export interface PiSourceSelection {
@@ -361,6 +358,7 @@ export interface ProviderSession {
   steer?(
     input: ProviderTurnInput,
     expectedTurnId: string,
+    onAccepted?: () => void,
   ): Promise<ProviderTurnReceipt>;
   /** Ends the turn and keeps the process. */
   interrupt(turnId: string): Promise<boolean>;

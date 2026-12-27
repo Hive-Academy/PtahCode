@@ -95,6 +95,8 @@ export interface FlatStreamEvent {
  * Message start event - creates message node
  */
 export interface MessageStartEvent extends FlatStreamEvent {
+  readonly steeredText?: string;
+  readonly attachmentNames?: readonly string[];
   /** Opaque client id of the prompt bubble acknowledged by this echo. */
   readonly clientMessageId?: string;
   /** The provider consumed a follow-up at this position in the live stream. */

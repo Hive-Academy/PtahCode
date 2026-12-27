@@ -53,6 +53,14 @@ interface FollowUpQueueDependencies {
   keepsOldPermission(session: Session): boolean;
 }
 
+interface AntigravityReservation {
+  readonly item: ProviderSessionQueuedTurn;
+  readonly cancelled: Promise<void>;
+  cancel(): void;
+  outcome?: 'withdrawn' | 'failed' | 'changed' | 'steered';
+  dispatching?: boolean;
+}
+
 interface PendingSteer {
   readonly item: ProviderSessionQueuedTurn;
   /** The provider has the text, so only its answer says what happened. */
@@ -71,6 +79,11 @@ export class ProviderSessionFollowUpQueue {
     Session,
     Map<string, PendingSteer>
   >();
+  private readonly agyReservations = new Map<
+    Session,
+    Map<string, AntigravityReservation>
+  >();
+  private readonly agySerial = new WeakMap<Session, Promise<void>>();
   private readonly stopGenerations = new WeakMap<Session, number>();
   private readonly listeners = new Set<
     (change: QueuedFollowUpStateChange) => void
@@ -80,6 +93,20 @@ export class ProviderSessionFollowUpQueue {
 
   noteStop(session: Session): void {
     this.stopGenerations.set(session, this.stopGeneration(session) + 1);
+    for (const [id, pending] of this.agyReservations.get(session) ?? []) {
+      if (pending.outcome) continue;
+      pending.outcome = 'failed';
+      this.removeQueued(session, pending.item);
+      if (pending.item.followUp)
+        this.emit(
+          session.id,
+          pending.item.followUp,
+          'failed',
+          'The turn was stopped.',
+        );
+      pending.cancel();
+      this.agyReservations.get(session)?.delete(id);
+    }
   }
 
   hasHeld(session: Session): boolean {
@@ -129,6 +156,16 @@ export class ProviderSessionFollowUpQueue {
 
   /** Start the next held turn. The caller checks the session is idle. */
   drain(session: Session): void {
+    const reservations = this.agyReservations.get(session);
+    if (reservations?.size) {
+      for (const pending of reservations.values()) {
+        if (!pending.outcome) {
+          pending.outcome = 'changed';
+          pending.cancel();
+        }
+      }
+      return;
+    }
     // A pending steer still owns its FIFO slot until admission or requeue settles.
     if (this.pendingSteers.get(session)?.size) return;
     const next = this.queues.get(session)?.shift();
@@ -171,6 +208,13 @@ export class ProviderSessionFollowUpQueue {
    * user failed, because its state shows the reason.
    */
   refuseHeld(session: Session, error: unknown): boolean {
+    for (const pending of this.agyReservations.get(session)?.values() ?? []) {
+      if (!pending.outcome) {
+        pending.outcome = 'failed';
+        pending.cancel();
+      }
+    }
+    this.agyReservations.delete(session);
     const held = [...(this.queues.get(session) ?? [])];
     this.queues.delete(session);
     // A steer that still prepares its text is held too.
@@ -196,6 +240,13 @@ export class ProviderSessionFollowUpQueue {
 
   /** The session closed: every held turn fails. */
   rejectAll(session: Session): void {
+    for (const pending of this.agyReservations.get(session)?.values() ?? []) {
+      if (!pending.outcome) {
+        pending.outcome = 'failed';
+        pending.cancel();
+      }
+    }
+    this.agyReservations.delete(session);
     const queue = this.queues.get(session) ?? [];
     this.queues.delete(session);
     for (const item of queue) {
@@ -213,6 +264,16 @@ export class ProviderSessionFollowUpQueue {
   }
 
   withdraw(session: Session, clientMessageId: string): boolean {
+    const reservation = this.agyReservations.get(session)?.get(clientMessageId);
+    if (reservation) {
+      if (reservation.outcome || reservation.dispatching) return false;
+      reservation.outcome = 'withdrawn';
+      this.removeQueued(session, reservation.item);
+      if (reservation.item.followUp)
+        this.emit(session.id, reservation.item.followUp, 'withdrawn');
+      reservation.cancel();
+      return true;
+    }
     const queue = this.queues.get(session);
     const index = this.index(session, clientMessageId);
     if (queue && index >= 0) {
@@ -250,11 +311,172 @@ export class ProviderSessionFollowUpQueue {
     session: Session,
     clientMessageId: string,
   ): Promise<SteerQueuedFollowUpResult> {
+    if (
+      session.prepared.seed.profile === 'antigravity' &&
+      session.prepared.seed.consumer === 'chat'
+    )
+      return this.steerAntigravity(session, clientMessageId);
     try {
       return await this.steerHeld(session, clientMessageId);
     } finally {
       // The turn can end while the steer waits, and a held turn then counts on
       // this one to start.
+      this.deps.drainIfIdle(session);
+    }
+  }
+
+  private removeQueued(
+    session: Session,
+    item: ProviderSessionQueuedTurn,
+  ): void {
+    const queue = this.queues.get(session);
+    const index = queue?.indexOf(item) ?? -1;
+    if (index >= 0) queue?.splice(index, 1);
+  }
+
+  private async steerAntigravity(
+    session: Session,
+    clientMessageId: string,
+  ): Promise<SteerQueuedFollowUpResult> {
+    const item = this.queues
+      .get(session)
+      ?.find((entry) => entry.clientMessageId === clientMessageId);
+    if (!item || this.agyReservations.get(session)?.has(clientMessageId))
+      return { ok: false, code: 'NOT_QUEUED' };
+    const live = session.live;
+    if (item.input.userTypedSlash || !live?.steer || !live.capabilities().steer)
+      return { ok: false, code: 'UNSUPPORTED' };
+    const turnId = session.turnId;
+    if (
+      !turnId ||
+      !session.busy ||
+      session.stopRequested ||
+      this.deps.keepsOldPermission(session)
+    )
+      return { ok: false, code: 'TURN_CHANGED' };
+    const generation = this.stopGeneration(session);
+    let cancel!: () => void;
+    const cancelled = new Promise<void>((resolve) => {
+      cancel = resolve;
+    });
+    const pending: AntigravityReservation = { item, cancelled, cancel };
+    const reservations =
+      this.agyReservations.get(session) ??
+      new Map<string, AntigravityReservation>();
+    reservations.set(clientMessageId, pending);
+    this.agyReservations.set(session, reservations);
+    const predecessor = this.agySerial.get(session) ?? Promise.resolve();
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.agySerial.set(
+      session,
+      predecessor.then(() => released),
+    );
+    const check = (): void => {
+      if (
+        pending.outcome ||
+        session.closing ||
+        session.abort.signal.aborted ||
+        session.stopRequested ||
+        generation !== this.stopGeneration(session) ||
+        session.turnId !== turnId ||
+        session.live !== live ||
+        !session.busy ||
+        this.deps.keepsOldPermission(session)
+      )
+        throw new ProviderSessionChatAdapterError('cancelled', 'steer');
+    };
+    const wait = async <T>(work: Promise<T>): Promise<T> => {
+      // Promise.race installs rejection handlers even when cancellation wins.
+      const outcome = await Promise.race([
+        work.then((value) => ({ value })),
+        cancelled.then(() => undefined),
+      ]);
+      check();
+      if (!outcome)
+        throw new ProviderSessionChatAdapterError('cancelled', 'steer');
+      return outcome.value;
+    };
+    const accepted = (): void => {
+      if (pending.outcome === 'steered') return;
+      pending.outcome = 'steered';
+      this.removeQueued(session, item);
+      if (item.followUp) this.emit(session.id, item.followUp, 'steered');
+    };
+    try {
+      await wait(predecessor);
+      check();
+      if (item.input.images?.length && !live.capabilities().images)
+        throw new ProviderSessionChatAdapterError(
+          'unsupported-option',
+          'steer',
+        );
+      const input = await wait(
+        providerTurnInput(session, item.input, this.deps.realpath),
+      );
+      for (
+        let permission = this.deps.pendingPermission(session);
+        permission;
+        permission = this.deps.pendingPermission(session)
+      ) {
+        await wait(permission);
+      }
+      check();
+      pending.dispatching = true;
+      await live.steer(
+        {
+          ...input,
+          ...(item.clientMessageId && {
+            clientMessageId: item.clientMessageId,
+          }),
+        },
+        turnId,
+        accepted,
+      );
+      accepted();
+      return { ok: true };
+    } catch (error: unknown) {
+      if (pending.outcome === 'steered') return { ok: true };
+      if (!pending.outcome) {
+        this.deps.failure(error, 'steer');
+        const preSend =
+          typeof error === 'object' &&
+          error !== null &&
+          'preSend' in error &&
+          error.preSend === true;
+        if (
+          session.closing ||
+          session.abort.signal.aborted ||
+          session.stopRequested ||
+          generation !== this.stopGeneration(session) ||
+          (pending.dispatching && !preSend)
+        ) {
+          pending.outcome = 'failed';
+          this.removeQueued(session, item);
+          if (item.followUp)
+            this.emit(
+              session.id,
+              item.followUp,
+              'failed',
+              'The message could not be sent to the provider.',
+            );
+        }
+      }
+      return {
+        ok: false,
+        code: pending.outcome === 'withdrawn' ? 'NOT_QUEUED' : 'TURN_CHANGED',
+      };
+    } finally {
+      if (reservations.get(clientMessageId) === pending)
+        reservations.delete(clientMessageId);
+      if (
+        !reservations.size &&
+        this.agyReservations.get(session) === reservations
+      )
+        this.agyReservations.delete(session);
+      release();
       this.deps.drainIfIdle(session);
     }
   }

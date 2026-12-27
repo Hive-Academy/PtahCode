@@ -36,7 +36,7 @@ import { copilotAcpProfile } from './profiles/copilot-acp-profile';
 import { kimiAcpProfile } from './profiles/kimi-acp-profile';
 import { antigravityAcpProfile } from './profiles/antigravity-acp-profile';
 import { grokAcpProfile } from './profiles/grok-acp-profile';
-import type { AcpSpawnOptions } from './acp-process-transport';
+import type { AcpProcessExit, AcpSpawnOptions } from './acp-process-transport';
 import * as loader from './acp-sdk-loader';
 import {
   ACP_HANDSHAKE_TIMEOUTS_MS,
@@ -3106,5 +3106,361 @@ describe('Antigravity chat background state, timers and transport death (B4b)', 
       disposition: 'broken',
     });
     h.abort.abort();
+  });
+});
+
+it('B4a rolls back a synchronous dispatch throw, commits once, preserves shells and handles legacy abort', async () => {
+  const originalConnect = loader.connectAcp;
+  let connection: loader.AcpConnectionApi | undefined;
+  const connect = jest
+    .spyOn(loader, 'connectAcp')
+    .mockImplementation(async (...args) => {
+      connection = await originalConnect(...args);
+      return connection;
+    });
+  const h = start(
+    {},
+    (agent) => {
+      agent.handle('initialize', () => ({
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: 'agy', version: '1.6.4' },
+        },
+      }));
+      agent.handle('session/prompt', () => ({ hold: true }));
+    },
+    antigravityAcpProfile,
+    { consumer: 'chat' },
+  );
+  try {
+    await h.session.start();
+    const pending = h.session.prompt('opener');
+    await h.agent.next((message) => message.method === 'session/prompt');
+    await h.agent.sessionUpdate(SESSION_ID, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'before' },
+    });
+    await h.agent.sessionUpdate(SESSION_ID, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'shell',
+      kind: 'execute',
+      title: 'work',
+      rawInput: { command: 'sleep 30' },
+    });
+    await h.agent.sessionUpdate(SESSION_ID, {
+      sessionUpdate: 'usage_update',
+      used: 10,
+      size: 1000,
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const turn = h.session.getTurnId()!;
+    const dispatch = jest.spyOn(connection!, 'prompt');
+    dispatch.mockImplementationOnce(() => {
+      throw new Error('synthetic synchronous dispatch failure');
+    });
+    const boundary = {
+      type: 'steerInjected' as const,
+      clientMessageId: 's1',
+      text: 'next',
+    };
+    expect(() =>
+      h.session.steer([{ type: 'text', text: 'next' }], turn, boundary),
+    ).toThrow('synthetic synchronous');
+    expect(
+      h.events.filter((event) => event.type === 'steerInjected'),
+    ).toHaveLength(0);
+    h.session.steer([{ type: 'text', text: 'next' }], turn, boundary);
+    expect(
+      h.events.filter((event) => event.type === 'steerInjected'),
+    ).toHaveLength(1);
+    expect(
+      h.events.filter((event) => event.type === 'backgroundActivity').at(-1),
+    ).toMatchObject({
+      active: false,
+      tasks: [expect.objectContaining({ taskId: 'shell' })],
+    });
+    await h.agent.next(
+      (message) =>
+        message.method === 'session/prompt' &&
+        JSON.stringify(message.params).includes('next'),
+    );
+    h.abort.abort();
+    await expect(pending).resolves.toBe(1);
+    expect(h.events.filter((event) => event.type === 'terminal')).toHaveLength(
+      1,
+    );
+    await h.transport.exited;
+    expect(h.transport.killCount).toBe(1);
+  } finally {
+    connect.mockRestore();
+    h.abort.abort();
+  }
+});
+
+it.each(['reject', 'hang'] as const)(
+  'B4a retires a failed or stalled cancel write (%s) once',
+  async (failure) => {
+    const originalConnect = loader.connectAcp;
+    let cancel: jest.SpyInstance | undefined;
+    const connect = jest
+      .spyOn(loader, 'connectAcp')
+      .mockImplementation(async (...args) => {
+        const connection = await originalConnect(...args);
+        cancel = jest
+          .spyOn(connection, 'cancel')
+          .mockImplementation(() =>
+            failure === 'reject'
+              ? Promise.reject(new Error('synthetic cancel failure'))
+              : new Promise<void>(() => undefined),
+          );
+        return connection;
+      });
+    const h = start(
+      {},
+      (agent) => {
+        agent.handle('initialize', () => ({
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: {},
+            agentInfo: { name: 'agy', version: '1.6.4' },
+          },
+        }));
+        agent.handle('session/prompt', () => ({ hold: true }));
+      },
+      antigravityAcpProfile,
+      { consumer: 'chat' },
+    );
+    try {
+      await h.session.start();
+      const pending = h.session.prompt('opener');
+      await h.agent.next((message) => message.method === 'session/prompt');
+      await Promise.all([h.session.interrupt(), h.session.interrupt()]);
+      await pending;
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(h.transport.killCount).toBe(1);
+      expect(
+        h.events.filter((event) => event.type === 'terminal'),
+      ).toHaveLength(1);
+    } finally {
+      connect.mockRestore();
+      h.abort.abort();
+    }
+  },
+);
+
+it('B4a committed steer clears stale B4b closure and rearms inactivity', async () => {
+  jest.useFakeTimers({
+    doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'],
+  });
+  const h = start(
+    {},
+    (agent) => {
+      agent.handle('initialize', () => ({
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: 'agy', version: '1.6.4' },
+        },
+      }));
+      agent.handle('session/prompt', () => ({ hold: true }));
+    },
+    antigravityAcpProfile,
+    { consumer: 'chat' },
+  );
+  try {
+    await h.session.start();
+    const pending = h.session.prompt('opener');
+    await h.agent.next((message) => message.method === 'session/prompt');
+    await h.agent.sessionUpdate(SESSION_ID, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'ready' },
+    });
+    await h.agent.sessionUpdate(SESSION_ID, {
+      sessionUpdate: 'usage_update',
+      used: 10,
+      size: 100,
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(
+      h.events.filter((event) => event.type === 'turnStalled').at(-1),
+    ).toMatchObject({ active: true, reason: 'reply-unsettled' });
+    h.session.steer([{ type: 'text', text: 'next' }], h.session.getTurnId()!, {
+      type: 'steerInjected',
+      clientMessageId: 's1',
+      text: 'next',
+    });
+    expect(
+      h.events.filter((event) => event.type === 'turnStalled').at(-1),
+    ).toMatchObject({ active: false });
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(
+      h.events.filter((event) => event.type === 'turnStalled').at(-1),
+    ).toMatchObject({ active: false });
+    await jest.advanceTimersByTimeAsync(870_000);
+    expect(
+      h.events.filter((event) => event.type === 'turnStalled').at(-1),
+    ).toMatchObject({ active: true, reason: 'inactive' });
+    await h.session.interrupt();
+    await pending;
+    await h.transport.exit(0);
+  } finally {
+    h.abort.abort();
+    jest.useRealTimers();
+  }
+});
+
+describe('B4a process exit during a steered turn', () => {
+  /** The exit report and the end of stdout are separate, as for a real child. */
+  function exitHarness(sessionOptions: Partial<AcpSessionOptions> = {}) {
+    const replies: Array<
+      (
+        reply:
+          { result: unknown } | { error: { code: number; message: string } },
+      ) => void
+    > = [];
+    let reportExit: (exit: AcpProcessExit) => void = () => undefined;
+    const exited = new Promise<AcpProcessExit>((resolve) => {
+      reportExit = resolve;
+    });
+    let agent: FakeAcpAgent | undefined;
+    const h = start(
+      {},
+      (fake) => {
+        agent = fake;
+        fake.handle('initialize', () => ({
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: {},
+            agentInfo: { name: 'agy', version: '1.6.4' },
+            authMethods: [{ id: 'gemini-api-key', name: 'key' }],
+          },
+        }));
+        fake.handle('authenticate', () => ({ result: {} }));
+        fake.handle(
+          'session/prompt',
+          () => new Promise((resolve) => replies.push(resolve)),
+        );
+      },
+      antigravityAcpProfile,
+      { consumer: 'chat', ...sessionOptions },
+      undefined,
+      {
+        transportFactory: () => {
+          if (!agent) throw new Error('the fake agent is not ready');
+          return { ...createFakeAcpTransport(agent), exited };
+        },
+      },
+    );
+    const settle = async (): Promise<void> => {
+      for (let i = 0; i < 3; i++)
+        await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+    const steered = async (): Promise<number> => {
+      await h.session.start();
+      const pending = h.session.prompt('opener');
+      await h.agent.next((message) => message.method === 'session/prompt');
+      await h.agent.sessionUpdate(SESSION_ID, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'working' },
+      });
+      await settle();
+      h.session.steer(
+        [{ type: 'text', text: 'next' }],
+        h.session.getTurnId() ?? '',
+        { type: 'steerInjected', clientMessageId: 's1', text: 'next' },
+      );
+      await settle();
+      expect(replies).toHaveLength(2);
+      return pending;
+    };
+    const errors = () =>
+      h.events.flatMap((event) =>
+        event.type === 'error' ? [event.error] : [],
+      );
+    return { h, replies, reportExit, settle, steered, errors };
+  }
+
+  it('delivers a reply that is still in the pipe when the exit is reported', async () => {
+    const t = exitHarness();
+    const turn = t.steered();
+    while (t.replies.length < 2) await t.settle();
+    t.reportExit({ code: 0, signal: null });
+    await t.settle();
+    t.replies[1]({
+      result: {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+      },
+    });
+    t.replies[0]({ result: { stopReason: 'end_turn' } });
+    await t.settle();
+    await t.h.agent.close();
+    await expect(turn).resolves.toBe(0);
+    expect(t.errors()).toEqual([]);
+    expect(t.h.events.at(-1)).toMatchObject({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'broken',
+      usage: { inputTokens: 5, outputTokens: 2 },
+    });
+  });
+
+  it('keeps a completed reply when Stop arrives in the wait for stdout', async () => {
+    const t = exitHarness();
+    const turn = t.steered();
+    while (t.replies.length < 2) await t.settle();
+    t.reportExit({ code: 0, signal: null });
+    await t.settle();
+    const stopped = t.h.session.interrupt();
+    t.replies[1]({
+      result: {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+      },
+    });
+    t.replies[0]({ result: { stopReason: 'end_turn' } });
+    await t.settle();
+    await t.h.agent.close();
+    await expect(turn).resolves.toBe(0);
+    await stopped;
+    expect(t.errors()).toEqual([]);
+    expect(t.h.events.at(-1)).toMatchObject({
+      type: 'terminal',
+      status: 'completed',
+      usage: { inputTokens: 5, outputTokens: 2 },
+    });
+  });
+
+  it('bounds the wait for stdout and names the exit code', async () => {
+    const t = exitHarness();
+    const turn = t.steered();
+    while (t.replies.length < 2) await t.settle();
+    t.reportExit({ code: 137, signal: null });
+    await turn;
+    expect(t.errors()).toEqual([
+      {
+        code: 'process-exited',
+        message: expect.stringContaining('exited (code 137) during the turn'),
+      },
+    ]);
+  }, 3000);
+
+  it('reports a key rejection on the older prompt as auth-required', async () => {
+    const t = exitHarness({
+      credentialKind: 'api-key',
+      apiKeyEnv: { GEMINI_API_KEY: 'TEST_ONLY' },
+    });
+    const turn = t.steered();
+    while (t.replies.length < 2) await t.settle();
+    t.replies[0]({ error: { code: -32000, message: 'rejected' } });
+    await turn;
+    expect(t.errors()).toEqual([
+      {
+        code: 'auth-required',
+        message: expect.stringContaining('API key rejected'),
+      },
+    ]);
   });
 });
