@@ -115,8 +115,11 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
       </ptah-alert>
     }
     <ptah-alert tone="info" title="Bots cannot start yet" [compact]="true">
-      You can create and edit bots now. Starting a bot, and triggers such as
-      schedules and messages, come in later updates.
+      @if (store.canCreate() && store.canUpdate()) {
+        You can create and edit bots now.
+      }
+      Starting a bot, and triggers such as schedules and messages, come in later
+      updates.
     </ptah-alert>
     @if (workspaceNotice()) {
       <p role="status" aria-live="polite">{{ workspaceNotice() }}</p>

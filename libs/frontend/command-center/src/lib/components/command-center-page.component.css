@@ -312,9 +312,7 @@
   .rail {
     overflow: visible;
   }
-  .rail-header {
-    block-size: 5rem;
-  }
+  /* The header keeps its 7.5rem height (5rem on short windows, set above and in the header). */
   .rail-tabs {
     block-size: 44px;
     overflow-x: auto;
