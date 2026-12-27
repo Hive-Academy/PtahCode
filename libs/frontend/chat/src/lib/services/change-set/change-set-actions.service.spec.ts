@@ -335,11 +335,11 @@ describe('ChangeSetActionsService', () => {
       };
     }
 
-    function useCompactBreakpoint(): () => void {
+    function useBreakpoint(bp: 'compact' | 'medium'): () => void {
       const prevMatchMedia = window.matchMedia;
       Object.defineProperty(window, 'matchMedia', {
         value: jest.fn((query: string) => ({
-          matches: query === LAYOUT_BREAKPOINT_QUERIES.compact,
+          matches: query === LAYOUT_BREAKPOINT_QUERIES[bp],
           media: query,
           addEventListener: jest.fn(),
           removeEventListener: jest.fn(),
@@ -352,6 +352,10 @@ describe('ChangeSetActionsService', () => {
           configurable: true,
         });
       };
+    }
+
+    function useCompactBreakpoint(): () => void {
+      return useBreakpoint('compact');
     }
 
     it('routes openScm, review and openFile to CompactGitBridge in compact without mutating desktop editorPanelVisible', async () => {
@@ -651,6 +655,70 @@ describe('ChangeSetActionsService', () => {
 
         expect(resolved).toBe(true);
         expect(events).toEqual(['open', 'navigate', 'resolved']);
+      } finally {
+        restoreMatchMedia();
+      }
+    });
+
+    it('routes openScm, review and openFile to CompactGitBridge in medium without mutating desktop editorPanelVisible, and enforces epoch', async () => {
+      const restoreMatchMedia = useBreakpoint('medium');
+      try {
+        const opener = document.createElement('button');
+        let mediumOpen = false;
+        let epoch = 0;
+        const openOverlay = jest.fn(
+          (options?: {
+            opener?: HTMLElement | null;
+            returnToDetailsTrigger?: boolean;
+          }) => {
+            if (mediumOpen) return true;
+            mediumOpen = true;
+            return options !== undefined;
+          },
+        );
+        const service = create();
+        TestBed.inject(CompactGitBridge).register({
+          isOpen: () => mediumOpen,
+          open: openOverlay,
+          close: () => {
+            mediumOpen = false;
+          },
+          epoch: () => epoch,
+        });
+
+        await service.openScm({ returnToDetailsTrigger: true });
+        expect(openOverlay).toHaveBeenCalledTimes(1);
+        expect(mockSelectComparison).toHaveBeenCalledWith('worktree');
+        expect(setEditorPanelVisible).not.toHaveBeenCalled();
+
+        mediumOpen = false;
+        await service.review(CHANGE_SET, opener);
+        expect(mockOpenChangeSet).toHaveBeenCalledTimes(1);
+        expect(setEditorPanelVisible).not.toHaveBeenCalled();
+
+        mediumOpen = false;
+        await service.openFile(CHANGE_SET, 'src/a.ts', opener);
+        expect(mockOpenFile).toHaveBeenCalledWith('src/a.ts', undefined, {
+          workspaceRoot: 'D:/repo',
+        });
+        expect(setEditorPanelVisible).not.toHaveBeenCalled();
+
+        // Stale epoch while import is pending in medium must reject and not open.
+        mediumOpen = false;
+        openOverlay.mockClear();
+        mockSelectComparison.mockClear();
+        const deferred = deferGitUiImport();
+        const stalePromise = service.openScm();
+        await Promise.resolve();
+        epoch += 1;
+        deferred.resolve();
+
+        await expect(stalePromise).rejects.toThrow(
+          'Could not open the review.',
+        );
+        expect(openOverlay).not.toHaveBeenCalled();
+        expect(mockSelectComparison).not.toHaveBeenCalled();
+        expect(setEditorPanelVisible).not.toHaveBeenCalled();
       } finally {
         restoreMatchMedia();
       }

@@ -202,6 +202,15 @@ export class ChangeSetActionsService {
     await this.executeCommand(REVIEW_COMMANDS.openScm);
   }
 
+  /** Whether the current viewport opens Git in an overlay (compact sheet or medium drawer). */
+  private isOverlayBreakpoint(): boolean {
+    return (
+      this.breakpoints?.isBelowExpanded?.() ??
+      this.breakpoints?.isCompact() ??
+      false
+    );
+  }
+
   /**
    * Reveal the dock first and synchronously (it starts the shell's lazy dock
    * load, so the dock chunk and git-ui fetch in parallel), then point the
@@ -214,7 +223,7 @@ export class ChangeSetActionsService {
     navigate: (navigation: ReviewNavigation) => void,
     compactOptions?: CompactGitOpenOptions,
   ): Promise<void> {
-    if (this.breakpoints?.isCompact()) {
+    if (this.isOverlayBreakpoint()) {
       const compactGit = this.compactGit;
       if (!compactGit?.hasHandler) {
         throw new Error(failureText);
@@ -227,10 +236,10 @@ export class ChangeSetActionsService {
       } catch (error: unknown) {
         throwCompactOpenFailure(failureText, error);
       }
-      // The user may have gone Back, changed view or left compact mode while the
-      // chunk loaded: such a request is stale and must not open or navigate.
+      // The user may have gone Back, changed view or left the overlay breakpoint while
+      // the chunk loaded: such a request is stale and must not open or navigate.
       if (
-        !this.breakpoints?.isCompact() ||
+        !this.isOverlayBreakpoint() ||
         compactGit.epoch !== epoch ||
         compactOptions?.isCurrent?.() === false ||
         !compactGit.open(compactOptions)
