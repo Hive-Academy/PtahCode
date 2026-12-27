@@ -161,7 +161,7 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
                   role="menuitem"
                   ptahButton
                   variant="ghost"
-                  [disabled]="ordinaryBlocked()"
+                  [disabled]="ordinaryBlocked() || editLocked()"
                   (click)="closeMenu(); focusName()"
                 >
                   Rename
@@ -270,7 +270,12 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
           />
           <ptah-bot-memory-approval-section />
         </fieldset>
-        @if (!archived()) {
+        @if (editLocked() && !archived()) {
+          <p role="note" class="text-sm">
+            You cannot edit this bot here. Edit it on the host computer.
+          </p>
+        }
+        @if (!archived() && !editLocked()) {
           <ptah-bot-save-bar
             [state]="displayState()"
             [isNew]="isNew()"
@@ -339,9 +344,14 @@ export class BotEditorComponent {
   protected readonly ordinaryBlocked = computed(
     () => this.store.readonly() || this.store.blockedReason() !== null,
   );
+  /** Create and update are host-only; a remote client edits nothing. */
+  protected readonly editLocked = computed(() =>
+    this.isNew() ? !this.store.canCreate() : !this.store.canUpdate(),
+  );
   protected readonly fieldsBlocked = computed(
     () =>
       this.store.readonly() ||
+      this.editLocked() ||
       (this.store.blockedReason() !== null &&
         !(this.store.blockedReason() === 'conflict' && this.editingConflict())),
   );
