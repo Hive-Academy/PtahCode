@@ -102,8 +102,11 @@ export class MemoryDiagnosticsService {
     );
     const reader = new VectorIndexReader(db);
     const registry = new VectorIndexRegistry(db);
-    const rebuilding: IndexKind[] = [];
-    const pinned = (kind: IndexKind) => {
+    // Diagnostics report the two workspace indexes only. A knowledge
+    // namespace lives in its own registry and is reported by the knowledge
+    // surface, so widening IndexKind must not widen this snapshot.
+    const rebuilding: Exclude<IndexKind, 'knowledge'>[] = [];
+    const pinned = (kind: Exclude<IndexKind, 'knowledge'>) => {
       if (!vecLoaded) return null;
       const route = reader.lookup(localSpace(), kind);
       const handle = route && reader.resolve(route);

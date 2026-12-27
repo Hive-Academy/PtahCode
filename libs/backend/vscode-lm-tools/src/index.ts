@@ -22,10 +22,25 @@ export {
 export { TreeSitterCodeOutliner } from './lib/code-execution/mcp-core/code-outliner.adapter';
 export { McpCallerWorkspaceResolver } from './lib/code-execution/mcp-caller-workspace-resolver';
 export { buildRouteCandidateSource } from './lib/code-execution/namespace-builders/route-namespace.builder';
-export { composeEffectiveToolList, type EffectiveToolListDependencies } from './lib/code-execution/mcp-core/effective-tool-list';
+export {
+  composeEffectiveToolList,
+  type EffectiveToolListDependencies,
+} from './lib/code-execution/mcp-core/effective-tool-list';
+// Choice of the runtime that executes `execute_code` runs. Hosts that ship a
+// dedicated runtime pass its path at start.
+export {
+  configureSandboxRuntime,
+  type SandboxRuntimeConfig,
+} from './lib/code-execution/mcp-core/sandbox-runtime';
+// The flags of the execution process, for the packed-app check of a host.
+export { buildSandboxFlags } from './lib/code-execution/mcp-core/sandbox-process';
 // The per-call MCP caller context (session, workspace, tool profile). Hosts
 // and composition tests use it to run `ptah.*` calls as a given caller.
-export { runWithMcpRequestContext } from './lib/code-execution/mcp-core/mcp-request-context';
+export { buildSessionNamespace } from './lib/code-execution/namespace-builders/session-namespace.builder';
+export {
+  getCallerSessionId,
+  runWithMcpRequestContext,
+} from './lib/code-execution/mcp-core/mcp-request-context';
 // The `ptah_agent_list` Plan limits rows; the `$limits` host read builds its
 // rows from the same function so both show the same text.
 export {
@@ -99,6 +114,7 @@ export type {
   IBrowserCapabilities,
   BrowserSessionOptions,
 } from './lib/code-execution/namespace-builders/browser-namespace.builder';
+export { classifyHost } from './lib/code-execution/namespace-builders/private-network';
 export {
   canonicalPathInsideRoot,
   evaluateFileUrl,
@@ -114,10 +130,35 @@ export type {
   ContainedFilePayload,
   FileUrlDecision,
 } from './lib/code-execution/namespace-builders/browser-file-url';
+export {
+  BrowserApprovalCard,
+  BrowserProfileRuntime,
+  type BrowserProfileAdmin,
+  type BrowserProfileRuntimeDeps,
+} from './lib/code-execution/browser-policy';
+export {
+  BROWSER_PROFILE_HOST_TOKEN,
+  type BrowserProfileHost,
+} from './lib/code-execution/namespace-builders/browser-profile-gate';
 export { ChromeLauncherBrowserCapabilities } from './lib/code-execution/services/chrome-launcher-browser-capabilities';
 export { ScreenRecorderService } from './lib/code-execution/services/screen-recorder.service';
 export { registerVsCodeLmToolsServices } from './lib/di';
-export { ARTIFACT_NOTIFICATION_TOKEN } from './lib/code-execution/mcp-http/http-mcp-server.service';
+export {
+  ARTIFACT_NOTIFICATION_TOKEN,
+  PROJECT_STATE_NOTIFICATION_TOKEN,
+} from './lib/code-execution/mcp-http/http-mcp-server.service';
+export type { ProjectStateNotification } from './lib/code-execution/mcp-core/project-state-tool-handlers';
+export {
+  projectStateFilePath,
+  readProjectState,
+  seedProjectStateFile,
+  updateProjectState,
+} from './lib/project-state/project-state-io';
+export type {
+  ProjectStateIoOptions,
+  ProjectStateIoUpdateResult,
+  ProjectStateSeedFileResult,
+} from './lib/project-state/project-state-io';
 
 // Surface delivery and state tokens
 export {
@@ -164,3 +205,11 @@ export {
   SURFACE_UPDATE_TOOL_NAME,
   SURFACE_GET_STATE_TOOL_NAME,
 } from './lib/code-execution/mcp-core/surface-tools';
+
+export * from './lib/code-execution/mcp-core/native-tool-bridge';
+export { nativeToolKind } from './lib/code-execution/mcp-core/mcp-caller-policy';
+
+export {
+  SpaceStateService,
+  SPACE_STATE_SERVICE,
+} from './lib/space/space-state.service';

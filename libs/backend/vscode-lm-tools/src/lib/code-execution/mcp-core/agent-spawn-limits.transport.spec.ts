@@ -15,6 +15,7 @@
  */
 // The cli-agent-runtime barrel reaches tsyringe, which needs the polyfill.
 import 'reflect-metadata';
+import { UserLanePinRegistry, userLaneInventory } from '@ptah-extension/lane-routing';
 import { createHash } from 'node:crypto';
 import {
   AgentRoleError,
@@ -387,23 +388,134 @@ describe.each([['http', overHttp], ['stdio', overStdio]] as const)('spawn audit 
 async function twiceOverStdio(
   h: Harness,
   args: Record<string, unknown>,
+  between?: () => void,
 ): Promise<ReturnType<typeof resultText>[]> {
   const dispatcher = new AgentToolDispatcher(h.ptahAPI, quietLogger(), 'caller-B');
   const request: MCPRequest = { jsonrpc: '2.0', id: 'limits', method: 'tools/call' };
-  return [
-    resultText(await dispatcher.dispatch('agent_spawn', request, args)),
-    resultText(await dispatcher.dispatch('agent_spawn', request, args)),
-  ];
+  const first = resultText(await dispatcher.dispatch('agent_spawn', request, args));
+  between?.();
+  return [first, resultText(await dispatcher.dispatch('agent_spawn', request, args))];
 }
 
 async function twiceOverHttp(
   h: Harness,
   args: Record<string, unknown>,
+  between?: () => void,
 ): Promise<ReturnType<typeof resultText>[]> {
-  return [await overHttp(h, args), await overHttp(h, args)];
+  const first = await overHttp(h, args);
+  between?.();
+  return [first, await overHttp(h, args)];
 }
 
 describe.each([['http', twiceOverHttp], ['stdio', twiceOverStdio]] as const)('spawn replay over %s', (transport, twice) => {
+  it.each([
+    { cli: 'codex' },
+    { ptahCliId: 'custom-agent' },
+    { cli: 'claude', accountSelection: { kind: 'ambient' } },
+    { cli: 'antigravity', nativeConnectionId: 'gemini-api' },
+  ])('drops the stale %j pin from the launch and reports it on replay', async (pin) => {
+    const h = harness({ ...SPAWNED, cli: 'ptah-cli', ptahCliId: 'glm-1' });
+    const registry = new UserLanePinRegistry();
+    const ignoredLane = pin.ptahCliId ?? pin.cli;
+    const inventory = userLaneInventory([{ id: 'custom-agent', name: 'Custom Helper' }]);
+    registry.noteUserMessage({ tabId: 'caller-B', text: 'Codex for helper lanes' }, inventory);
+    registry.noteUserMessage({ tabId: 'caller-B', text: 'Review the new tests' }, inventory);
+    const route = h.ptahAPI.route;
+    route.readSpawnRoutingPolicy = () => 'enforce';
+    route.verifyUserPin = (caller, selector) => {
+      const id = 'ptahCliId' in selector ? selector.ptahCliId : selector.cli;
+      const lane = inventory.find((entry) => entry.id === id);
+      return caller && lane ? registry.verify([caller], lane, inventory) : 'not-named';
+    };
+    route.recordBypass = jest.fn();
+    route.rankForSpawn = jest.fn(async () => ({
+      kind: 'chosen' as const, executor: { ptahCliId: 'glm-1' },
+      facts: { ...fixtureRouting().facts, laneId: 'glm-1' }, alternative: null,
+    }));
+    const args = {
+      ...pin, task: 'Review implementation', pinReason: 'private reason',
+      model: 'private-model', modelTier: 'opus', effort: 'high',
+    };
+    const [first, replay] = await twice(h, args);
+    expect(first.isError).toBe(false);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    const [request] = h.spawn.mock.calls[0];
+    expect(request.cli).toBeUndefined();
+    expect(request.ptahCliId).toBe('glm-1');
+    expect(request.model).not.toBe('private-model');
+    expect(request.effort).not.toBe('high');
+    expect(request.modelTier).toBeUndefined();
+    expect(request.accountSelection).toBeUndefined();
+    expect(request.nativeConnectionId).toBeUndefined();
+    for (const reply of [first, replay]) {
+      expect(reply.text).toContain(`Ignored pin for ${ignoredLane}. Started glm-1.`);
+      expect(reply.text).not.toContain('opus');
+      expect(reply.text).toContain('Only the user can name a lane');
+      expect(reply.structuredContent).toMatchObject({
+        routingWarnings: [{ code: 'pin-not-user-named', ignoredLane, startedLane: 'glm-1' }],
+      });
+      expect(JSON.stringify(reply)).not.toContain('private reason');
+    }
+    expect(replay.text).toContain('Replay of earlier spawn');
+    expect(route.recordBypass).toHaveBeenCalledTimes(2);
+    expect(route.recordBypass).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'routed', eventId: SPAWNED.agentId, laneId: 'glm-1',
+    }));
+    expect(route.recordBypass).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'refusal', eventId: 'ignored-pin:' + SPAWNED.agentId, laneId: ignoredLane,
+    }));
+    h.spawn.mockRejectedValueOnce(new Error('launch failed'));
+    const call = transport === 'http' ? overHttp : overStdio;
+    const failed = await call(h, { ...args, force: true });
+    expect(failed.isError).toBe(true);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(route.recordBypass).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts the pinned lane when the user names it between two identical calls', async () => {
+    const h = harness(SPAWNED);
+    let named = false;
+    const route = h.ptahAPI.route;
+    route.readSpawnRoutingPolicy = () => 'enforce';
+    route.verifyUserPin = (_caller, selector) =>
+      named && 'cli' in selector && selector.cli === 'codex' ? 'named' : 'not-named';
+    route.rankForSpawn = jest.fn(async ({ pin }) => ({
+      kind: 'chosen' as const, executor: { cli: pin ?? 'antigravity' },
+      facts: { ...fixtureRouting().facts, laneId: pin ?? 'antigravity' }, alternative: null,
+    }));
+    const args = { cli: 'codex', task: `named later over ${transport}`, pinReason: 'user asked' };
+    const [first, second] = await twice(h, args, () => { named = true; });
+    expect(first.text).toContain('Ignored pin for codex');
+    expect(second.text).not.toContain('Replay of earlier spawn');
+    expect(second.text).not.toContain('Ignored pin');
+    expect(h.spawn.mock.calls.map(([request]) => request.cli)).toEqual(['antigravity', 'codex']);
+  });
+
+  it.each([
+    ['replays the started lane', {}, 1],
+    ['starts the pinned model', { model: 'pinned-model' }, 2],
+    ['starts the pinned effort', { effort: 'high' as const }, 2],
+  ])('%s when the user names the lane the router already chose', async (name, pinned, spawns) => {
+    const h = harness(SPAWNED);
+    let named = false;
+    const route = h.ptahAPI.route;
+    route.readSpawnRoutingPolicy = () => 'enforce';
+    route.verifyUserPin = () => named ? 'named' : 'not-named';
+    route.rankForSpawn = async () => ({
+      kind: 'chosen', executor: { cli: 'codex' },
+      facts: { ...fixtureRouting().facts, laneId: 'codex' }, alternative: null,
+    });
+    const args = { cli: 'codex', ...pinned, task: `same lane ${name} over ${transport}`, pinReason: 'user asked' };
+    const [first, second] = await twice(h, args, () => { named = true; });
+    expect(first.structuredContent).toMatchObject({
+      routingWarnings: [{ code: 'pin-not-user-named', ignoredLane: 'codex', startedLane: 'codex' }],
+    });
+    expect(second.text.includes('Replay of earlier spawn')).toBe(spawns === 1);
+    expect(h.spawn).toHaveBeenCalledTimes(spawns);
+    expect(h.spawn.mock.calls[0][0]).not.toMatchObject({ model: 'pinned-model' });
+    if (spawns === 2) expect(h.spawn).toHaveBeenLastCalledWith(expect.objectContaining(pinned), undefined);
+  });
+
   it('keeps the pinned-at-limit warning on an identical retry (PR #1684 review)', async () => {
     const h = harness(SPAWNED);
     h.ptahAPI.route.readSpawnRoutingPolicy = () => 'advise';

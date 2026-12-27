@@ -206,6 +206,57 @@ describe('RpcHandler.handleMessage — RpcUserError handling', () => {
     expect(original.message).toContain('private-token');
   });
 
+  it.each(['default', 'redacted'] as const)(
+    'redacts space methods and does not report them (%s diagnostics)',
+    async (diagnostics) => {
+      const original = new TypeError('private-key in a message');
+      original.name = 'private-name';
+      handler.registerMethod('space:saveConnection', async () => {
+        throw original;
+      });
+      handler.registerMethod('space:listConnections', async () => {
+        throw new RpcUserError('private-refusal', 'INVALID_PARAMS');
+      });
+      const failed = await handler.handleMessage(
+        {
+          method: 'space:saveConnection',
+          correlationId: 's-1',
+          params: { key: 'private-key' },
+        },
+        { diagnostics },
+      );
+      const refused = await handler.handleMessage(
+        {
+          method: 'space:listConnections',
+          correlationId: 's-2',
+          params: { key: 'private-key' },
+        },
+        { diagnostics },
+      );
+      expect(failed).toEqual({
+        success: false,
+        error: 'RPC handler failed: space:saveConnection',
+        correlationId: 's-1',
+      });
+      expect(refused).toEqual({
+        success: false,
+        error: 'RPC refused',
+        errorCode: 'INVALID_PARAMS',
+        correlationId: 's-2',
+      });
+      expect(logger.error.mock.calls).toEqual([
+        [
+          'RpcHandler: Method "space:saveConnection" failed',
+          { correlationId: 's-1' },
+        ],
+      ]);
+      expect(
+        JSON.stringify([logger.debug.mock.calls, logger.warn.mock.calls]),
+      ).not.toContain('private');
+      expect(captureException).not.toHaveBeenCalled();
+    },
+  );
+
   it('still reports plain Errors to Sentry', async () => {
     handler.registerMethod('session:list', async () => {
       throw new Error('database is on fire');

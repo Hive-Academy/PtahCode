@@ -76,6 +76,24 @@ const nativeIdentity: SessionRuntimeIdentity = {
 };
 
 describe('RoutingAgentAdapter', () => {
+  it('forwards live stats to legacy and provider sessions only', () => {
+    const legacy = adapter();
+    const native = adapter();
+    const providers = adapter();
+    const router = new RoutingAgentAdapter(
+      { lookup: jest.fn() },
+      legacy,
+      native,
+      { servingProviderId: jest.fn() },
+      undefined,
+      providers,
+    );
+    const callback = jest.fn();
+    router.setLiveStatsCallback(callback);
+    expect(legacy.setLiveStatsCallback).toHaveBeenCalledWith(callback);
+    expect(providers.setLiveStatsCallback).toHaveBeenCalledWith(callback);
+    expect(native.setLiveStatsCallback).not.toHaveBeenCalled();
+  });
   it('delegates queue operations by owner and fans in state listeners', async () => {
     const legacy = adapter();
     const native = adapter();

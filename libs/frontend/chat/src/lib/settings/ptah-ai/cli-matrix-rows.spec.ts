@@ -137,6 +137,25 @@ describe('cliMatrixRows', () => {
     expect(rows.uninstalled[0]).toMatchObject({ status: { kind }, credentialAction });
   });
 
+  it.each([
+    ['v0.160.0', 'update-codex', false],
+    ['codex-cli 0.177.2', 'update-codex', false],
+    ['0.177.3', 'needs-key', true],
+    ['1.0.0', 'needs-key', true],
+  ] as const)('prioritizes the Codex version gate at %s', (version, kind, credentialAction) => {
+    const result = cliMatrixRows({ ...EMPTY, orchestration: orchestration({
+      detectedClis: [detected('codex-api', false, { codexReason: 'needs-key' }), detected('codex', true, { version })],
+    }) });
+    expect(result.uninstalled[0]).toMatchObject({ status: { kind }, credentialAction });
+  });
+
+  it('shares the missing executable between both Codex lanes', () => {
+    const result = cliMatrixRows({ ...EMPTY, orchestration: orchestration({
+      detectedClis: [detected('codex-api', false), detected('codex', false)],
+    }) });
+    expect(ids(result.uninstalled)).toEqual(['codex']);
+  });
+
   it('groups detected Codex lanes with shared settings and independent enablement', () => {
     const rows = cliMatrixRows({
       ...EMPTY,

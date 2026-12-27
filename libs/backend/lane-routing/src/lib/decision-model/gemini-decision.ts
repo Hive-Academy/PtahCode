@@ -1,6 +1,6 @@
 import { GEMINI_DECISION_MODEL } from '@ptah-extension/shared';
 import { z } from 'zod';
-import { validDistribution } from '../pipeline/answer-validation';
+import { liftAboveChance, validDistribution } from '../pipeline/answer-validation';
 import { PROVIDER_OPTION_LIMIT } from '../routing-constants';
 import { readBoundedBody } from './bounded-body-reader';
 import { GEMINI_DECISION_BASE_URL } from './decision-model.types';
@@ -196,16 +196,23 @@ export async function callGeminiDecision(
     }
     const { choice } = raw[id];
     const evidence = evidenceSchema.safeParse(raw[id]);
+    const labels = new Set(Object.keys(criteria));
     // A partial distribution cannot substantiate confidence. Keep the choice.
     answers[id] = {
       type: 'choice',
       choice,
       ...(evidence.success &&
       (!evidence.data.probabilities || validDistribution(
-        choice, evidence.data.probabilities, new Set(Object.keys(criteria)),
+        choice, evidence.data.probabilities, labels,
         evidence.data.confidence ?? null,
       ))
-        ? evidence.data
+        ? {
+            ...evidence.data,
+            // Gemini reports the top probability. The result uses the System One scale.
+            ...(evidence.data.confidence !== undefined && {
+              confidence: liftAboveChance(evidence.data.confidence, labels.size),
+            }),
+          }
         : {}),
     };
   }

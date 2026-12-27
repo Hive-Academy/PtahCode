@@ -48,6 +48,8 @@ interface BackgroundRunInput {
   readonly maxToolEvents: number;
   readonly signal: AbortSignal;
   readonly lane?: string;
+  /** The caller already asked the governor outside its queue slot; see `InternalQueryConfig.governorAdmitted`. */
+  readonly governorAdmitted?: boolean;
   readonly dispatch?: ModelDispatchRoute;
   readonly onProviderSubmit?: (submitted: ModelPair) => void;
   readonly onEvent?: (event: BackgroundRunEvent) => void;

@@ -196,6 +196,7 @@ export interface BootRefs extends ThothRuntimeRefs {
    * `agent:installCli` is registered (`captureCliInstallRunner`).
    */
   cliInstallRunner: { terminateAll: () => void } | null;
+  githubSetup: { terminateAll(): Promise<'confirmed' | 'unconfirmed'> } | null;
   /** Per-workspace isolated provider-proxy pool; shutdown-wide backstop. */
   providerProxyPool: { disposeAll: () => Promise<void> } | null;
   /**
@@ -285,6 +286,7 @@ export function createEmptyBootRefs(): BootRefs {
     chatSessions: null,
     hostRouting: null,
     cliInstallRunner: null,
+    githubSetup: null,
     providerProxyPool: null,
     integrityService: null,
     walCheckpointScheduler: null,

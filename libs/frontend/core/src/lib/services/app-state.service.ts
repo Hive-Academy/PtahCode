@@ -34,7 +34,7 @@ import {
   resolveSurfaceAlias,
   type ViewType,
 } from '../routing/surface-routes';
-import { onboardingReadyTarget } from '../routing/onboarding-routes';
+import { onboardingReadyTarget, type OnboardingReadyOpen, type OnboardingReadyStep } from '../routing/onboarding-routes';
 import {
   marketplaceRouteCommands,
   type MarketplaceRoute,
@@ -126,7 +126,11 @@ export const LEGACY_HERMES_FIRST_RUN_DISMISSED_KEY =
  */
 export type CommandMicMode = 'tap' | 'ptt' | 'hands-free';
 
-const COMMAND_MIC_MODES: readonly CommandMicMode[] = ['tap', 'ptt', 'hands-free'];
+const COMMAND_MIC_MODES: readonly CommandMicMode[] = [
+  'tap',
+  'ptt',
+  'hands-free',
+];
 
 /** Mode a fresh profile, or one with an unreadable stored value, starts in. */
 export const DEFAULT_COMMAND_MIC_MODE: CommandMicMode = 'tap';
@@ -134,14 +138,82 @@ export const DEFAULT_COMMAND_MIC_MODE: CommandMicMode = 'tap';
 /** `localStorage` key that persists the Command Center mic mode per app profile. */
 export const COMMAND_CENTER_MIC_MODE_KEY = 'ptah-command-center-mic-mode';
 
+/**
+ * Hands-free voice: how long the user must be silent before an utterance ends and
+ * its clip goes to transcription. 1.3 s lets a natural pause pass without cutting a
+ * clip short. This value is internal: the voice loop also waits out the user-facing
+ * "send wait" ({@link DEFAULT_COMMAND_SEND_WAIT_MS}) before it actually sends, so a
+ * user never sets this endpoint directly.
+ */
+export const DEFAULT_COMMAND_ENDPOINT_MS = 1300;
+export const MIN_COMMAND_ENDPOINT_MS = 1000;
+export const MAX_COMMAND_ENDPOINT_MS = 2500;
+
+/** `localStorage` key that persists the hands-free endpoint per app profile. */
+export const COMMAND_CENTER_ENDPOINT_MS_KEY = 'ptah-command-center-endpoint-ms';
+
+/** Keeps a stored or typed endpoint inside the range that still feels responsive. */
+export function clampCommandEndpointMs(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_COMMAND_ENDPOINT_MS;
+  return Math.min(
+    MAX_COMMAND_ENDPOINT_MS,
+    Math.max(MIN_COMMAND_ENDPOINT_MS, Math.round(value)),
+  );
+}
+
+/**
+ * Total silence, in ms, that Command Center waits in hands-free mode before it
+ * sends a message, complete sentence or not. Shown to the user as-is in Voice
+ * settings ("Wait before sending"), so it is the one number that has to match
+ * what the user actually experiences. The voice loop derives its internal
+ * continue window from this value minus the VAD endpoint
+ * ({@link DEFAULT_COMMAND_ENDPOINT_MS}), so raising it lengthens the wait before
+ * the send rather than the clip endpoint, keeping transcription responsive and
+ * letting resumed speech join the same draft. Default of 4 s: the user explicitly
+ * accepts a slower send in exchange for more thinking time.
+ */
+export const DEFAULT_COMMAND_SEND_WAIT_MS = 4000;
+/** Lower than this and a pause barely registers as silence before the send fires. */
+export const MIN_COMMAND_SEND_WAIT_MS = 2000;
+/** Upper bound for the setting; higher starts to feel like Ptah stopped responding. */
+export const MAX_COMMAND_SEND_WAIT_MS = 8000;
+
+/** `localStorage` key that persists the hands-free send wait per app profile. */
+export const COMMAND_CENTER_SEND_WAIT_MS_KEY = 'ptah-command-center-send-wait-ms';
+
+/** Keeps a stored or typed send wait inside the range the setting advertises. */
+export function clampCommandSendWaitMs(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_COMMAND_SEND_WAIT_MS;
+  return Math.min(
+    MAX_COMMAND_SEND_WAIT_MS,
+    Math.max(MIN_COMMAND_SEND_WAIT_MS, Math.round(value)),
+  );
+}
+
 export function isCommandMicMode(value: unknown): value is CommandMicMode {
   return COMMAND_MIC_MODES.includes(value as CommandMicMode);
 }
 
 export type SettingsTabId =
-  'providers' | 'claude-auth' | 'orchestration' | 'matrix' | 'pro-features' | 'tools';
+  | 'providers'
+  | 'claude-auth'
+  | 'orchestration'
+  | 'matrix'
+  | 'pro-features'
+  | 'tools';
+
+export interface SettingsReturn {
+  readonly step: OnboardingReadyStep;
+  readonly focusKey: string | null;
+}
+
+export type RequestedDrawerSettled = 'opened' | 'unavailable';
+
+/** A connection drawer that Settings opens once on arrival. */
+export type PendingSettingsDrawer = OnboardingReadyOpen | 'codex-credentials';
 
 export interface PendingSettingsTab {
+  drawer?: PendingSettingsDrawer;
   tab: SettingsTabId;
   providerId?: string;
   section?:
@@ -158,7 +230,10 @@ export interface PendingSettingsTab {
     | 'intern'
     | 'voice-refiner'
     | 'capability-matrix'
-    | 'host-routing' | 'routing-suggestions' | 'lane-rotation' | 'decision-matrix'
+    | 'host-routing'
+    | 'routing-suggestions'
+    | 'lane-rotation'
+    | 'decision-matrix'
     | 'matrix';
 }
 
@@ -538,6 +613,22 @@ export class AppStateManager implements MessageHandler {
   );
 
   /**
+   * Hands-free endpoint in ms, restored from {@link COMMAND_CENTER_ENDPOINT_MS_KEY}.
+   * A missing, invalid or unreadable value falls back to the default.
+   */
+  private readonly _commandCenterEndpointMs = signal<number>(
+    DEFAULT_COMMAND_ENDPOINT_MS,
+  );
+
+  /**
+   * Hands-free send wait in ms, restored from {@link COMMAND_CENTER_SEND_WAIT_MS_KEY}.
+   * A missing, invalid or unreadable value falls back to the default.
+   */
+  private readonly _commandCenterSendWaitMs = signal<number>(
+    DEFAULT_COMMAND_SEND_WAIT_MS,
+  );
+
+  /**
    * The workspace whose surface memory the globally settled surface currently
    * belongs to, or `null` when it belongs to nobody.
    *
@@ -605,6 +696,22 @@ export class AppStateManager implements MessageHandler {
         this.openViewInActiveSlice(surface);
       });
     });
+
+    // The way back to setup, and a drawer that never opened, belong to one
+    // visit of Settings: leaving by any route ends both.
+    let previousSurface: ViewType | null = null;
+    effect(() => {
+      const surface = this.surfaceRouter.currentSurface();
+      const leftSettings =
+        previousSurface === 'settings' && surface !== 'settings';
+      previousSurface = surface;
+      if (!leftSettings) return;
+      untracked(() => {
+        this.settingsReturn.set(null);
+        if (this._pendingSettingsTab()?.drawer)
+          this._pendingSettingsTab.set(null);
+      });
+    });
   }
 
   /**
@@ -625,7 +732,10 @@ export class AppStateManager implements MessageHandler {
   private requestSurface(
     surface: ViewType,
     subPath: readonly string[] = [],
-    extras: { readonly replaceUrl?: boolean } = {},
+    extras: {
+      readonly replaceUrl?: boolean;
+      readonly queryParams?: Readonly<Record<string, string>>;
+    } = {},
   ): Promise<SurfaceNavigationResult> {
     const generation = ++this._navigationGeneration;
     const workspacePath = this._activeWorkspacePath();
@@ -731,6 +841,7 @@ export class AppStateManager implements MessageHandler {
   readonly sessionOpenRequest = this._sessionOpenRequest.asReadonly();
   /** Latest request to prefill a targeted chat composer without sending. */
   readonly composerPrefillRequest = this._composerPrefillRequest.asReadonly();
+  readonly settingsReturn = signal<SettingsReturn | null>(null);
   readonly pendingSettingsTab = this._pendingSettingsTab.asReadonly();
   /**
    * Active tab id inside the Thoth hub (memory / skills / cron / gateway),
@@ -755,6 +866,10 @@ export class AppStateManager implements MessageHandler {
   readonly thothFirstRunDismissed = this._thothFirstRunDismissed.asReadonly();
   /** The Command Center mic mode for this app profile. */
   readonly commandCenterMicMode = this._commandCenterMicMode.asReadonly();
+  /** Silence in ms that ends a hands-free utterance. */
+  readonly commandCenterEndpointMs = this._commandCenterEndpointMs.asReadonly();
+  /** Total silence, in ms, that Command Center waits before a hands-free send. */
+  readonly commandCenterSendWaitMs = this._commandCenterSendWaitMs.asReadonly();
   readonly canSwitchViews = computed(() => {
     return !this._isLoading() && this._isConnected();
   });
@@ -823,6 +938,32 @@ export class AppStateManager implements MessageHandler {
     }
 
     this._commandCenterMicMode.set(this.readCommandCenterMicMode());
+    this._commandCenterEndpointMs.set(this.readCommandCenterEndpointMs());
+    this._commandCenterSendWaitMs.set(this.readCommandCenterSendWaitMs());
+  }
+
+  /** Storage can throw (disabled or sandboxed); a failed read means the default. */
+  private readCommandCenterEndpointMs(): number {
+    try {
+      const stored = localStorage.getItem(COMMAND_CENTER_ENDPOINT_MS_KEY);
+      return stored === null || stored.trim() === ''
+        ? DEFAULT_COMMAND_ENDPOINT_MS
+        : clampCommandEndpointMs(Number(stored));
+    } catch {
+      return DEFAULT_COMMAND_ENDPOINT_MS;
+    }
+  }
+
+  /** Storage can throw (disabled or sandboxed); a failed read means the default. */
+  private readCommandCenterSendWaitMs(): number {
+    try {
+      const stored = localStorage.getItem(COMMAND_CENTER_SEND_WAIT_MS_KEY);
+      return stored === null || stored.trim() === ''
+        ? DEFAULT_COMMAND_SEND_WAIT_MS
+        : clampCommandSendWaitMs(Number(stored));
+    } catch {
+      return DEFAULT_COMMAND_SEND_WAIT_MS;
+    }
   }
 
   /** Storage can throw (disabled or sandboxed); a failed read means the default. */
@@ -883,7 +1024,7 @@ export class AppStateManager implements MessageHandler {
    * received one would leak a global surface into per-workspace memory.
    */
   private openViewInActiveSlice(view: ViewType): void {
-    if (isConfigurationSurface(view)) return;
+    if (isConfigurationSurface(view) || view === 'space') return;
     this.updateActiveViewSlice((slice) => ({
       ...slice,
       currentView: view,
@@ -1256,6 +1397,40 @@ export class AppStateManager implements MessageHandler {
     }
   }
 
+  /**
+   * Apply the hands-free endpoint (clamped to the allowed range) and persist it.
+   * Returns `false` when the storage write fails; the value still applies until restart.
+   */
+  setCommandCenterEndpointMs(ms: number): boolean {
+    const value = clampCommandEndpointMs(ms);
+    this._commandCenterEndpointMs.set(value);
+    try {
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, String(value));
+      return true;
+    } catch {
+      // degradation-audit: optional-capability - persisting is optional; the value
+      // still applies for this session and the caller gets false.
+      return false;
+    }
+  }
+
+  /**
+   * Apply the hands-free send wait (clamped to the allowed range) and persist it.
+   * Returns `false` when the storage write fails; the value still applies until restart.
+   */
+  setCommandCenterSendWaitMs(ms: number): boolean {
+    const value = clampCommandSendWaitMs(ms);
+    this._commandCenterSendWaitMs.set(value);
+    try {
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, String(value));
+      return true;
+    } catch {
+      // degradation-audit: optional-capability - persisting is optional; the value
+      // still applies for this session and the caller gets false.
+      return false;
+    }
+  }
+
   getStateSnapshot(): AppState {
     return {
       currentView: this.currentView(),
@@ -1517,8 +1692,21 @@ export class AppStateManager implements MessageHandler {
     this._chatPromptRequest.set(null);
   }
 
-  requestSettingsTab(target: PendingSettingsTab): void {
+  requestSettingsTab(target: PendingSettingsTab, returnTo: SettingsReturn | null = null): void {
+    this.settingsReturn.set(returnTo);
     this._pendingSettingsTab.set(target);
+  }
+
+  cancelSettingsTabRequest(target: PendingSettingsTab): void {
+    if (this._pendingSettingsTab() !== target) return;
+    this._pendingSettingsTab.set(null);
+    this.settingsReturn.set(null);
+  }
+
+  settleRequestedDrawer(target: PendingSettingsTab, result: RequestedDrawerSettled): void {
+    if (target.drawer && this._pendingSettingsTab() === target && result === 'opened') {
+      this.consumePendingSettingsTab();
+    }
   }
 
   /**
@@ -1531,10 +1719,44 @@ export class AppStateManager implements MessageHandler {
    * or loading cannot leave a pending tab request that fires later against
    * whatever surface the user reached next.
    */
-  openSettingsTab(tab: SettingsTabId, providerId?: string): void {
+  openSettingsTab(
+    tab: SettingsTabId,
+    providerId?: string,
+    returnTo: SettingsReturn | null = null,
+  ): void {
     if (!this.canSwitchViews()) return;
-    this.requestSettingsTab({ tab, providerId });
-    this.setCurrentView('settings');
+    const request: PendingSettingsTab = { tab, providerId };
+    this.requestSettingsTab(request, returnTo);
+    if (!returnTo) {
+      this.setCurrentView('settings');
+      return;
+    }
+    // A cancelled navigation must not leave a way back for a later visit.
+    void this.requestSurface('settings').then((result) => {
+      if (!surfaceNavigationLanded(result))
+        this.cancelSettingsTabRequest(request);
+    });
+  }
+
+  /**
+   * Go back to the setup step that opened Settings. Resolves with the used
+   * record, so the caller can restore focus, or `null` when nothing was left.
+   */
+  async returnToSetup(): Promise<SettingsReturn | null> {
+    const origin = this.settingsReturn();
+    if (!origin || !this.canSwitchViews()) return null;
+    const target =
+      origin.step === 'project'
+        ? { subPath: ['ready', 'project'], queryParams: {} }
+        : origin.step === 'cli'
+          ? onboardingReadyTarget('settings', 'cli')
+          : onboardingReadyTarget();
+    const result = await this.requestSurface('onboarding', target.subPath, {
+      queryParams: target.queryParams,
+    });
+    if (!surfaceNavigationLanded(result)) return null;
+    if (this.settingsReturn() === origin) this.settingsReturn.set(null);
+    return origin;
   }
 
   consumePendingSettingsTab(): PendingSettingsTab | null {

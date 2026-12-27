@@ -73,6 +73,7 @@ it('excludes admin traffic and both permission answers before every replay tap',
       );
     for (const method of REMOTE_ACCESS_RPC_METHOD_NAMES)
       await call(method, { code });
+    await call('space:saveConnection', { key: code });
     expect(sender.send).toHaveBeenCalledWith(
       'to-renderer',
       expect.objectContaining({ data: code }),

@@ -31,6 +31,7 @@ import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ProviderModelsService } from '../provider-models.service';
 import { CuratorProxyManager } from './curator-proxy-manager';
 import {
+  missingProviderKeyMessage,
   ProviderAuthError,
   unavailableProviderMessage,
 } from './provider-auth.error';
@@ -46,7 +47,10 @@ export function assertGenericAuthProvider(id: string): void {
   if (isCodexConnectionId(providerId)) {
     throw codexNativeRuntimeRequired(undefined, providerId);
   }
-  if (isNativeApiProviderId(providerId) || isProviderSessionProviderId(providerId)) {
+  if (
+    isNativeApiProviderId(providerId) ||
+    isProviderSessionProviderId(providerId)
+  ) {
     throw providerSessionNativeRuntimeRequired(providerId);
   }
 }
@@ -186,10 +190,16 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     providerId: string,
     scope: ProviderTierScope,
   ): OneShotAuthOverride | Promise<OneShotAuthOverride> {
-    if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey') {
+    if (
+      providerId === ANTHROPIC_DIRECT_PROVIDER_ID ||
+      providerId === 'apiKey'
+    ) {
       return this.resolveDirectAnthropic();
     }
-    const strategy = resolveStrategy('thirdParty', getAnthropicProvider(providerId));
+    const strategy = resolveStrategy(
+      'thirdParty',
+      getAnthropicProvider(providerId),
+    );
     if (strategy === 'cli') {
       return this.resolveCli();
     }
@@ -303,7 +313,11 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     if (!providerKey?.trim()) {
       throw new ProviderAuthError(
         providerId,
-        `API key is not configured for provider: ${providerId}`,
+        await missingProviderKeyMessage(
+          this.authSecrets,
+          providerId,
+          `API key is not configured for provider: ${providerId}`,
+        ),
       );
     }
     // The Claude Agent SDK always appends `/v1/messages` to

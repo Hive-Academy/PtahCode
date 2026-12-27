@@ -26,18 +26,40 @@ describe('renderSessionChildContract', () => {
       You are child session "parser fix", started by the parent session orchestrator (11111111-2222-4333-8444-555555555555) with ptah_session_start.
       You work on branch feat/parser-fix in the git worktree /repo/.claude-worktrees/feat-parser-fix-0123456789ab. Stay inside that worktree.
       You run unattended in your tab but users may type there. You can enter plan mode. AskUserQuestion and plan approval (ExitPlanMode) await user replies under your name in the parent tab. With no live parent, AskUserQuestion is refused. Decide, note your assumption and continue.
-      MCP server \`ptah\` provides ptah_agent_report, ptah_agent_list, ptah_agent_spawn and ptah_agent_message. Use exact listed names (bare or prefixed). For deferred tools, search \`ptah\` and call there with the returned identifier. Never guess prefixes.
+      MCP server \`ptah\` provides ptah_agent_report, ptah_agent_list, ptah_agent_spawn and ptah_agent_message. At ask or auto-edit, ptah_agent_message needs approval: give each lane a complete brief at the start. Use exact listed names (bare or prefixed). For deferred tools, search \`ptah\` and call there with the returned identifier. Never guess prefixes.
       Send progress, decisions and blockers to the parent via ptah_agent_report. If \`ptah\` is missing or an offline parent causes refusal, include the full report in this turn’s final message and continue the task.
       Child sessions cannot start sessions (ptah_session_start is refused).
       For initial and later parent fixes, delegate edits to a permitted lane with write paths, read ranges and a focused verify command unless one bounded edit is allowed.
       Runtime and usage budget warnings are advice. Finish your current task or milestone. If the whole task is complete, report the result and stay idle. If substantial work remains after the milestone, write HANDOFF.md and call ptah_session_handoff at that boundary. A successor session then continues the task in the same worktree.
       Bash commands that start with one of \`git status\`, \`npx nx\` run without asking. Any other command waits for approval in your tab and is denied after 1 minute; prefer the allowed commands.
       Commit your work on this branch only. Never merge, rebase onto, or push another branch, and never remove the worktree: the user owns merge, PR and worktree cleanup.
+      Your permission mode limits file and command rights, but it is not a sandbox. An allowed command such as \`npm run\`, \`npx nx\`, \`npm test\`, \`npx jest\` or a git hook runs project code, and you can write that code. Do not use it to go beyond your limits. Lanes you start are limited the same way.
       Task folder: /repo/.claude-worktrees/feat-parser-fix-0123456789ab/.ptah/specs/TASK_2026_001
       Write every one of these deliverables before you go idle; the parent is told which are missing, empty, or not written by you:
       - /repo/.claude-worktrees/feat-parser-fix-0123456789ab/.ptah/specs/TASK_2026_001/report.md
       </ptah-session-contract>"
     `);
+  });
+
+  it('states that a limited level is not a sandbox', () => {
+    for (const permissionLevel of [undefined, 'ask', 'auto-edit', 'plan']) {
+      const text = renderSessionChildContract({
+        ...BASE,
+        ...(permissionLevel ? { permissionLevel } : {}),
+      });
+      expect(text).toContain('it is not a sandbox');
+      expect(text).toContain('runs project code, and you can write that code');
+      expect(text).toContain('At ask or auto-edit, ptah_agent_message');
+    }
+  });
+
+  it('gives a yolo child no limit wording', () => {
+    const text = renderSessionChildContract({
+      ...BASE,
+      permissionLevel: 'yolo',
+    });
+    expect(text).not.toContain('not a sandbox');
+    expect(text).not.toContain('At ask or auto-edit');
   });
 
   it('tells the child to repeat refused-report content in its final message', () => {

@@ -29,14 +29,18 @@ import { planConnectionDisplayName } from '@ptah-extension/shared';
  */
 import type { PlanLimitWindow, QuotaOwnerRef } from '@ptah-extension/shared';
 import {
+  activeEstimatedExhaustion,
   activeWindowExhaustion,
   formatLocalAbsolute,
   formatRelative,
   formatToolUtc,
   FRESHNESS_MS,
+  isActiveLimitEvidence,
   NEAR_LIMIT_PERCENT,
   ownerKeySuffix,
   resetPassage,
+  usedPercent,
+  windowModelScope,
   windowObservedAt,
 } from '@ptah-extension/shared';
 import {
@@ -47,12 +51,13 @@ import {
   runRow,
   subtotalTile,
 } from './lane-tiles';
-import { sessionPlan, SPEND_TILE_PREFIX, type SessionPlan } from './plan-limit-tiles';
+import { plainWindowLabel, sessionPlan, SPEND_TILE_PREFIX, type SessionPlan } from './plan-limit-tiles';
 import { activePoolKeyFor, providerLimitCardVm, sharedActivePoolKey } from './provider-limit-card-vm';
 import type {
   StatsLimitContext,
   StatsLimitViewModel,
   StatsLimitViewModelInput,
+  OwnerLimitDetailRow,
   ProviderLaneLimitModel,
   PlanLimitTileModel,
   InspectorLaneRunDetail,
@@ -84,7 +89,8 @@ export function buildStatsLimitViewModel(
       freshnessMs: FRESHNESS_MS,
     },
   };
-  const session = sessionPlan(input, ctx);
+  // Before the session exists no model is resolved: show the whole account.
+  const session = input.sessionId === null ? everyScopePlan(input, ctx) : sessionPlan(input, ctx);
   const laneTiles = groupLaneRuns(input.laneRuns).map((runs) =>
     laneTile(runs, input.owners, session, ctx),
   );
@@ -122,12 +128,23 @@ export function buildStatsLimitViewModel(
     const ownerKeys = [...new Set(runs.map(run => run.quotaOwner?.key).filter((key): key is string => !!key))];
     const ownerDetails = ownerKeys.flatMap(key => {
       const owner = input.owners.find(snapshot => snapshot.owner.key === key);
-      if (!owner) return [`${key} · Usage unknown`];
+      if (!owner) return [ownerNote(key, 'Usage unknown')];
+      const name = planConnectionDisplayName(owner.owner) ?? owner.owner.label;
       const plan = sessionPlan({ ...input, sessionOwnerKey: key, sessionModelScope: null }, ctx);
-      const windows = plan.tiles.filter(tile => tile.kind === 'window');
-      return windows.length
-        ? windows.map(tile => `${planConnectionDisplayName(owner.owner) ?? owner.owner.label} · ${tile.label}: ${tile.value} · ${tile.resetLine} · ${tile.sourceChips.join(', ')}`)
-        : [`${planConnectionDisplayName(owner.owner) ?? owner.owner.label} · Limits not tracked`];
+      const windows = inspectorPlanTiles(plan, input.now).filter(tile => tile.kind === 'window');
+      if (!windows.length) return [ownerNote(name, 'Limits not tracked')];
+      return windows.map(tile => ({
+        owner: name,
+        group: tile.window?.group ?? '',
+        label: plainWindowLabel(tile.label, tile.window?.group),
+        value: tile.value,
+        // With no known reset, the line still says why ("reset unknown").
+        reset: tile.window?.reset?.short ?? tile.resetLine,
+        source: tile.sourceChips[0] ?? '',
+        note: '',
+        full: [name, tile.label, tile.value, tile.resetLine, ...tile.sourceChips]
+          .filter(part => part !== '').join(', '),
+      }));
     });
     const hasUnownedRun = runs.some(run => !run.quotaOwner);
     if (ownerKeys.length !== 1 || hasUnownedRun) {
@@ -144,7 +161,7 @@ export function buildStatsLimitViewModel(
         ownerState: multiple ? 'multiple' as const : 'untracked' as const,
         windows: [],
         message,
-        ownerDetails: hasUnownedRun ? [...ownerDetails, 'Unknown owner · Limits not tracked'] : ownerDetails,
+        ownerDetails: hasUnownedRun ? [...ownerDetails, ownerNote('Unknown owner', 'Limits not tracked')] : ownerDetails,
         card: providerLimitCardVm({
           id, title: label, snapshot: null, activePoolKey: null,
           now: input.now, time: input.time,
@@ -161,25 +178,48 @@ export function buildStatsLimitViewModel(
     const ownerPlan = mergePlans(scopes.map(scope =>
       sessionPlan({ ...input, sessionOwnerKey: ownerKey, sessionModelScope: scope }, ctx)));
     represented.add(ownerKey);
-    return providerRow(`provider:${providerKey}`, laneGroupLabel(runs), ownerPlan, ownerSnapshot, ownerDetails, runs);
+    // TASK_2026_2537_175d: one reading, one place. The owner rows list every
+    // window of the account, while the charts above draw the windows of the
+    // scopes in use, so the two overlap. A window that is drawn is removed
+    // here, in the model, and never filtered again while rendering: a view
+    // draws every row it is handed. A window that no chart shows, such as a
+    // model family that no running lane uses, is kept, because dropping it
+    // would lose the only reading of that family.
+    const drawn = new Set(inspectorPlanTiles(ownerPlan, input.now)
+      .filter(tile => tile.kind === 'window')
+      .map(tile => `${tile.window?.group ?? ''}\u0000${plainWindowLabel(tile.label, tile.window?.group)}`));
+    const ownerRows = ownerDetails.filter(row =>
+      row.note !== '' || !drawn.has(`${row.group}\u0000${row.label}`));
+    return providerRow(`provider:${providerKey}`, laneGroupLabel(runs), ownerPlan, ownerSnapshot, ownerRows, runs);
   });
-  // Mixed groups show no account windows, so their configured owners still need cards.
+  // Plan limits belong to accounts, not to sessions: every configured account
+  // with a reading gets a card from the start, as on the Analytics page. An
+  // account without a reading has a card only when this session uses it.
+  // Two connections can share one key (a Codex home reports its ChatGPT plan
+  // and its API spend), so connections are compared, not bare keys.
+  const shownConnections = new Set(input.owners
+    .filter((snapshot, index, owners) => represented.has(snapshot.owner.key)
+      && owners.findIndex(other => other.owner.key === snapshot.owner.key) === index)
+    .map(connectionKey));
+  const rowIds = new Set<string>();
   for (const snapshot of input.owners) {
     const { key, providerId } = snapshot.owner;
-    if (providerId !== 'ollama-cloud' && providerId !== 'grok') continue;
-    if (snapshot.configured === false) continue;
-    if (represented.has(key)) continue;
-    represented.add(key);
+    const connection = connectionKey(snapshot);
+    if (snapshot.configured === false || shownConnections.has(connection)) continue;
     // A `local-cli` reading measures one CLI session on this machine, and this
     // card has no attributed runs, so those totals can belong to another
     // chat. A `provider-api` reading counts the account on every machine
     // (Ollama Cloud's request meter), so the card keeps it.
     const shown = unclaimedLocalUsage(snapshot);
-    const owners = input.owners.map(entry => entry.owner.key === key ? shown : entry);
-    const plan = sessionPlan({ ...input, owners, sessionOwnerKey: key, sessionModelScope: null }, ctx);
-    providerLimits.push(providerRow(
-      `provider:owner:${key}`, sessionProviderLabel(shown.owner), plan, shown, [], [],
-    ));
+    // No run names a model here, so the card lists the windows of every scope.
+    const plan = everyScopePlan({ ...input, owners: [shown], sessionOwnerKey: key }, ctx);
+    if (!plan.tiles.some(isSpendTile) && !hasReading(shown, input.now)) continue;
+    const base = `provider:owner:${key}`;
+    const id = rowIds.has(base) ? `${base}:${providerId}` : base;
+    const row = providerRow(id, sessionProviderLabel(shown.owner), plan, shown, [], []);
+    rowIds.add(id);
+    shownConnections.add(connection);
+    providerLimits.push(row);
   }
 
   function providerRow(
@@ -187,16 +227,20 @@ export function buildStatsLimitViewModel(
     label: string,
     ownerPlan: SessionPlan,
     ownerSnapshot: StatsLimitViewModelInput['owners'][number] | undefined,
-    ownerDetails: string[],
+    ownerDetails: readonly OwnerLimitDetailRow[],
     runs: StatsLimitViewModelInput['laneRuns'],
   ): ProviderLaneLimitModel {
-    const windows = inspectorPlanTiles(ownerPlan, input.now).filter(tile =>
+    const tiles = inspectorPlanTiles(ownerPlan, input.now);
+    const hasWindowTile = tiles.some(tile => tile.kind === 'window');
+    const windows = tiles.filter(tile =>
       tile.kind === 'window' || tile.kind === 'cooldown' || tile.kind === 'evidence'
       // An account-level meter (Ollama Cloud's request count) describes the
       // whole account, so the card shows it when the provider reports no
       // allowance window. A `local-cli` tile measures one CLI session, and
       // the lane subtotal already carries that for this chat.
       || tile.kind === 'local-usage' && ownerSnapshot?.localUsage?.source === 'provider-api'
+      // Credits and allowances are the reading of an account without windows.
+      || !hasWindowTile && isAllowanceTile(tile)
       || tile.kind === 'status' && tile.id.startsWith('plan-status:') && ownerSnapshot?.status !== 'no-usage-source');
     const accountId = ownerAccountId(ownerPlan.owner);
     // Usage values the lane tiles already format, reused for a usage-only card.
@@ -208,7 +252,7 @@ export function buildStatsLimitViewModel(
         : null,
       now: input.now, time: input.time, accountId: accountId ?? undefined,
       usage,
-      hasSpendTile: windows.some(isSpendTile),
+      hasValueTile: windows.some(isValueTile),
       notice: cardNotice(windows) ?? (ownerSnapshot ? null : 'Usage unknown'),
       ...planApplicable(ownerPlan),
     });
@@ -242,7 +286,7 @@ export function buildStatsLimitViewModel(
         ?? activePoolKeyFor(sessionSnapshot.owner.providerId, input.sessionModel, null)
       : null,
     now: input.now, time: input.time, accountId: sessionProviderAccountId ?? undefined,
-    hasSpendTile: sessionPlanTiles.some(isSpendTile),
+    hasValueTile: sessionPlanTiles.some(isValueTile),
     notice: sessionSnapshot
       ? cardNotice(sessionPlanTiles)
       : unreadableStatusNotice(sessionPlanTiles) ?? cardNotice(sessionPlanTiles),
@@ -274,6 +318,44 @@ function planApplicable(plan: SessionPlan) {
     applicableWindows: [...plan.renderedWindows.values()].map(entry => entry.window),
     evidence: [...plan.renderedEvidence],
   };
+}
+
+/** One connection of one account, as the Analytics page tells them apart. */
+function connectionKey({ owner, apiKeyUsage }: StatsLimitViewModelInput['owners'][number]): string {
+  const id = owner.providerId === 'openai-codex' && apiKeyUsage ? 'codex-api' : owner.providerId;
+  return `${id}:${owner.key}`;
+}
+
+/**
+ * True when an account reports usage, a balance or an active limit, not only
+ * a status: the rule that groups the accounts of the Analytics page
+ * (`groupProviderAccounts`). API spend is read from its tile instead, because
+ * an API account without recorded spend has nothing to show here. Token
+ * history (`activity`) does not count either: this section has no tile for it.
+ */
+function hasReading(
+  snapshot: StatsLimitViewModelInput['owners'][number],
+  now: number,
+): boolean {
+  return !!snapshot.localUsage
+    || snapshot.windows.some(window =>
+      usedPercent(window.used) !== undefined
+      || (window.used?.kind === 'amount' && Number.isFinite(window.used.amount))
+      || activeWindowExhaustion(window, now) !== undefined
+      || activeEstimatedExhaustion(window, now) !== undefined)
+    || [snapshot, ...(snapshot.allowances ?? [])].some(entry => !!entry.credits)
+    || !!snapshot.individualAllowance || !!snapshot.allowances?.some(entry => entry.individual)
+    || snapshot.ownerEvidence.some(evidence => isActiveLimitEvidence(evidence, now))
+    || (snapshot.cooldown?.until ?? 0) > now;
+}
+
+function isAllowanceTile(tile: PlanLimitTileModel): boolean {
+  return tile.id.startsWith('plan-allowance:');
+}
+
+/** A tile that shows spend or a balance, so the card is not "not tracked". */
+function isValueTile(tile: PlanLimitTileModel): boolean {
+  return isSpendTile(tile) || isAllowanceTile(tile);
 }
 
 function isSpendTile(tile: PlanLimitTileModel): boolean {
@@ -351,6 +433,24 @@ function mergePlans(plans: readonly SessionPlan[]): SessionPlan {
     renderedEvidence,
     ...(indicator && { indicator }),
   };
+}
+
+/**
+ * The session owner's plan with the windows of every model scope (Claude's
+ * Opus week), as the Analytics page lists them.
+ */
+function everyScopePlan(input: StatsLimitViewModelInput, ctx: StatsLimitContext): SessionPlan {
+  const snapshot = input.owners.find(entry => entry.owner.key === input.sessionOwnerKey);
+  const scopes = new Set<string | null>([
+    null,
+    ...(snapshot?.windows ?? []).map(window => windowModelScope(window) ?? null),
+    ...(snapshot?.ownerEvidence ?? []).map(evidence => evidence.modelScope ?? null),
+  ]);
+  return mergePlans([...scopes].map(sessionModelScope => sessionPlan({ ...input, sessionModelScope }, ctx)));
+}
+
+function ownerNote(owner: string, note: string): OwnerLimitDetailRow {
+  return { owner, note, group: '', label: '', value: '', reset: '', source: '' };
 }
 
 /** The sibling producer may supply a group on newer snapshots. */

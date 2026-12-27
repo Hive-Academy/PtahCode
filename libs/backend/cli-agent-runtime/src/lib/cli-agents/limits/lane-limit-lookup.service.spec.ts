@@ -285,6 +285,15 @@ describe('LaneLimitLookupService', () => {
       }
     });
 
+    it('forwards background to the snapshot read', async () => {
+      const h = createHarness(async (target) => snapshot(target.ownerRef));
+      await h.service.lookup([{ cli: 'codex' }], { background: true });
+      expect(h.snapshots.getOwnerSnapshot).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ background: true }),
+      );
+    });
+
     it('forwards an explicit refresh:false and omits the key when not set', async () => {
       const h = createHarness(async (target) => snapshot(target.ownerRef));
 
@@ -405,6 +414,24 @@ describe('LaneLimitLookupService', () => {
       expect.anything(),
     );
     expect(result.snapshot).toMatchObject({ owner: grok, status: 'no-usage-source' });
+  });
+
+  it('gives a signed-out Grok lane no usage source, not a service failure', async () => {
+    const grok = owner('grok', 'cli-store', 'a11c');
+    const h = createHarness(async (target) => ({
+      ...snapshot(target.ownerRef),
+      status: 'no-usage-source',
+      statusReason: 'cli-not-signed-in',
+    }));
+    h.rules.resolveOwnerForLane.mockResolvedValue(grok);
+
+    const [result] = await h.service.lookup([{ cli: 'grok', cliSessionId: 'session1' }]);
+
+    expect(result.snapshot).toMatchObject({
+      owner: grok,
+      status: 'no-usage-source',
+      statusReason: 'cli-not-signed-in',
+    });
   });
 
   it('reads the Kimi CLI-store owner through the plan-usage reader before a run', async () => {

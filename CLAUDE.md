@@ -17,14 +17,14 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
     `npm run verify -- -t typecheck-templates -p ptah-extension-webview` (`ngc --noEmit`, about
     90 s and 2 GB). It also checks the templates of each lib that the renderer imports. It is not in
     the default target list.
-- `npm run verify` takes a slot of a machine-wide FIFO counting lock first, so at most 3 heavy
+- `npm run verify` takes a slot of a machine-wide FIFO counting lock first, so at most 2 heavy
   checks run at a time across all sessions, lanes and worktrees. Another check starts only while
   at least 5 GB of memory is free and the newest check has run for 30 s. A check on an empty lock
   always starts. While it waits it prints why (`waiting for a slot` / `waiting for memory`). Do
   not message other sessions about a "slot". `node scripts/verify.mjs --status` shows the slot
   holders, the queue and the free memory. A slot whose process is dead or older than 120 minutes
   is taken over automatically.
-  - Tune per shell: `PTAH_VERIFY_SLOTS` (default 3; 1 restores one check at a time),
+  - Tune per shell: `PTAH_VERIFY_SLOTS` (default 2; 1 restores one check at a time),
     `PTAH_VERIFY_MIN_FREE_GB` (default 5), `PTAH_VERIFY_SETTLE_SEC` (default 30).
 - `npm run verify` runs lint/typecheck with 2 Nx tasks (override with
   `PTAH_VERIFY_LINT_PARALLEL`) before tests with 1 Nx task and 2 Jest workers
@@ -34,7 +34,13 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
   `node scripts/verify.mjs --exec --task <name> -- <command> [args...]`.
 - Test, lint and typecheck results are cached in one Nx cache that the main checkout and every
   worktree share (`~/.nx/<workspace-id>/`). A check that main already passed is a cache hit.
-  Do not set `cacheDirectory` or `NX_CACHE_DIRECTORY`: that turns the sharing off.
+  Do not set Nx’s `cacheDirectory` or `NX_CACHE_DIRECTORY`: that turns the sharing off.
+- Jest worktrees share a cache location, with separate entries per worktree. Defaults are
+  `$XDG_CACHE_HOME/ptah-jest` (Linux, usually `~/.cache/ptah-jest`), `~/Library/Caches/ptah-jest`
+  (macOS) and `%LOCALAPPDATA%\ptah-jest` (Windows). Override with `PTAH_JEST_CACHE_DIR`.
+  Maintenance rotates above 5 GB of allocated files or seven days. It keeps the two newest
+  generations and removes an older one once its successor is three hours old and its Jest runs have exited.
+  At 2.9 GB/hour, usage is estimated at 9–14 GB with no hard limit.
 - Never run workspace-wide checks, and never `nx run-many` across projects you did not change.
 - Never run `build`, `serve`, `dev`, `e2e` or `package` targets unless the user asks for it.
   Exception: agents must run mandatory visual checks for UI changes (see "Product focus: Electron
@@ -52,19 +58,23 @@ runs every suite, so do not run the full test target after each edit.
   tests related to the files changed since `main` (Jest `--changedSince`).
   `--related` accepts no other target. Run lint and typecheck as a second, separate command:
   `npm run verify -- -t lint,typecheck -p A,B`.
-- Full gate: pull-request CI (`.github/workflows/ci.yml`). On every push it runs `nx affected`
-  for `lint`, `test`, `typecheck`, `build` and `validate-deps`. The renderer `build` compiles
+- Full gate: pull-request CI (`.github/workflows/ci.yml`). It runs `nx affected`
+  for `lint`, `test`, `typecheck`, `typecheck-spec`, `build` and `validate-deps`. The renderer `build` compiles
   the Angular templates. Do not run a local full gate (`npm run verify -- -p A,B` or
   wider) before a push. Push, then read the PR checks with `gh pr checks <n>` and `gh run view
 --log-failed`, and fix the failures that CI reports. Run a local full gate only when the
   user asks for it or when CI cannot run.
 - Before a push, run only the inner loop above, or the focused checks below, for the files that
   changed.
-- CLI lanes do not run `npm run verify` or `nx`. A lane runs only focused checks:
-  `npx jest --config <project>/jest.config.ts --runInBand --coverage=false --runTestsByPath <specs>`,
-  `npx tsc --noEmit --project <tsconfig>` and `npx eslint <changed files>`. The coordinating
+- CLI lanes do not run `npm run verify` or `nx`. Use the project’s
+  `jest.config.ts` or `jest.config.cjs` for focused tests:
+  `node scripts/verify.mjs --exec --task <name> -- npx jest --config <config> --runInBand --coverage=false --runTestsByPath <specs>`.
+  Run `npx tsc --noEmit --project <tsconfig>` and `npx eslint <changed files>` directly. The coordinating
   agent runs the inner loop, pushes, and reads the CI results. Write this rule in each lane
   brief.
+- Jest transpiles backend and frontend specs without type checking. Only backend, shared
+  and Electron projects have `typecheck-spec` in CI. Locally, run
+  `npx tsc --noEmit --project <project>/tsconfig.spec.json`.
 - A pull request is ready for review only when its CI checks pass. Report a failed, pending or
   unavailable CI check. Do not report it as a pass.
 - Do not start a check of a project while a lane edits files of that project.
@@ -101,6 +111,10 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
      `.claude-worktrees/` is git-ignored. Keep `<type>` to the commit type (`fix`, `feat`, ...).
 
      After creating a worktree, link its `node_modules` directory to the primary checkout's `node_modules`. Use a directory junction on Windows and a directory symlink on other platforms. Verify the target before using the worktree.
+
+     Then run `npx husky` in the worktree. `.husky/_` is git-ignored, so a new worktree does not
+     have it, and Git then runs no hooks and gives no message. Make sure that `.husky/_/pre-commit`
+     exists before the first commit.
 
   3. Create the task in that worktree. Use only `ptah_task_create { worktreePath }`,
      the task board, or the `tasks:create` RPC. If none is available, report the failure
@@ -165,9 +179,59 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   `ptah_task_close_out_status { runId }`. The manual cleanup hook
   `ptah_task_cleanup_completed { runId, taskId, workspaceRoot }` retries the cleanup steps; it
   returns `pending-user-approval` unless the opt-in setting below allows removal.
-- This authorization does not permit merges, force pushes, history rewrites, branch
-  deletion, or worktree removal. Keep the branch and worktree until the user authorizes
-  cleanup. Never bypass a permission denial through another tool or agent.
+- This is also standing authorization for the coordinating session of a worktree to merge
+  its task pull request with a merge commit on its exact head
+  (`gh pr merge <n> --merge --admin --match-head-commit <sha>`; `--admin` is needed because
+  the `main` ruleset wants an approval that the author account cannot give). All of these
+  must be true for that `<sha>`:
+  - Every check run and every workflow job on `<sha>` ended and passed, in all workflows
+    (CI, privacy, task carrier, Semgrep, e2e, GitGuardian and the others). Only the cases
+    under "CI results that do not block" are exceptions. A cancelled job is not a pass. A
+    job that its workflow skips by its own `if` or path condition is not a failure.
+  - The CI workflow ran for `<sha>`. If `paths-ignore` stops CI for a docs-only head, the
+    other checks must pass, and the review must confirm that the diff changes only ignored
+    paths.
+  - The independent review covered the change up to `<sha>`. A later commit needs a review
+    of its own diff.
+  - The findings of the review bots (PtahCode Review, CodeRabbit) for `<sha>` are read. A
+    review bot run that ended in failure does not block. A review bot run that is still
+    running blocks for at most 30 minutes after CI for `<sha>` ends. This bot rule does not
+    apply to GitGuardian or to any other check run.
+  - No confirmed defect is open.
+  Follow a merge order that the user or a program task set. A child session started with
+  `ptah_session_start` does not use this authorization: it reports to its parent that the
+  pull request is ready, and the parent merges.
+- It does not permit force pushes, history rewrites, branch deletion, or worktree removal.
+  Keep the branch and worktree until the user authorizes cleanup. A public release or a store
+  submission, such as a merge to `release/electron`, needs the explicit approval of the user
+  every time. Never bypass a permission denial through another tool or agent.
+
+### CI results that do not block
+
+- A job of a run for the current head SHA that was not started ("The job was not acquired by
+  Runner") is not a failure. Start its failed jobs again (`gh run rerun <id> --failed`)
+  when that run ends. Never start a run of an older head again: the CI concurrency group
+  then cancels the run of the current head. A run cancelled by a newer push needs nothing.
+- A test fails only by a timeout or a timing assertion, and the pull request changes neither
+  its project nor a project that it depends on. This is a known slow test. Start the job
+  again once. If it fails again, examine it as a real defect. Record each such test as a
+  follow-up to make it independent of runner speed.
+- GitGuardian: an incident does not block only if the user marked it as a false positive or a
+  test value, or if the agent checked each flagged value in every commit of the pull request
+  and each one is an invented test value in a spec file. Any other incident, and any doubt,
+  stops the merge and goes to the user. A secret that a later commit removes stays in history.
+
+### Questions to the user
+
+- The coordinating session of each worktree decides normal workflow steps without a
+  question: corrections, reviews, commits, pushes, new CI attempts, and merges under the rule
+  above. No coordinating session asks the user to repeat these authorizations. Lanes and
+  subagents keep their limits: they never merge, and they commit or push only when the
+  coordinator delegates that step to them explicitly.
+- Ask the user for a public release or store submission, a destructive action from the list
+  above, a real secret, a cost in money, an action outside the repository that other people
+  see, a security or privacy trade-off, or a change of the agreed scope. Put all open
+  questions in one message. Do not ask a question again while it is still open.
 
 ## Sessions: one coordinator per worktree
 
@@ -176,9 +240,10 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 - A parent orchestrator that started a child session for a worktree does not start lanes or
   commit in that worktree while the child is live. It sends instructions to the child
   (`ptah_session_send`), or it stops the child first (`ptah_session_stop`).
-- Before each commit, the coordinator reads `git log -3` and `git status`. If it finds a commit
-  or a changed file that it did not make, it makes no commit, reports the fact, and asks which
-  session coordinates.
+- Before each commit, the coordinator reads `git log -3` and `git status`. A commit or a
+  changed file from one of its own lanes or subagents, or from a session that it delegated the
+  work to, is normal: continue. In any other case, make no commit and first agree with the
+  other sessions which one coordinates. Ask the user only if no session answers.
 - A child session reports to its parent at the end of each batch. If the report is not
   delivered, the child writes the same text to `status.md` in the task folder.
 - A program (epic) task keeps one table of its phases in its `context.md`: phase, task ID, pull

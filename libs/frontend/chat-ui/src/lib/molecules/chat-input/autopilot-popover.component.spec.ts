@@ -38,6 +38,32 @@ describe('AutopilotPopoverComponent', () => {
   let fixture: ComponentFixture<AutopilotPopoverComponent>;
   let state: ReturnType<typeof makeAutopilotState>;
 
+  it('bounds the compact popover and keeps its controls touch-sized', async () => {
+    const popover = await create(false, TAB_SESSION);
+    popover.toggleDropdown();
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const panel = root.querySelector('[role="dialog"]');
+    expect(panel?.classList.contains('w-72')).toBe(true);
+    expect(panel?.classList.contains('compact:max-w-[calc(100vw-1rem)]')).toBe(
+      true,
+    );
+    expect(panel?.classList.contains('compact:overflow-y-auto')).toBe(true);
+    expect(
+      root
+        .querySelector('button[trigger]')
+        ?.classList.contains('compact:min-w-11'),
+    ).toBe(true);
+    const buttons = panel?.querySelectorAll('button');
+    expect(buttons?.length).toBeGreaterThan(1);
+    for (const button of buttons ?? []) {
+      expect(
+        button.classList.contains('compact:min-h-11') ||
+          button.classList.contains('compact:!min-h-11'),
+      ).toBe(true);
+    }
+  });
+
   it('paints approval settings as a dense glass overlay', async () => {
     const popover = await create(false, TAB_SESSION);
     popover.toggleDropdown();

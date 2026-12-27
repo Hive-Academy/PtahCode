@@ -60,8 +60,8 @@ export interface ProviderLimitCardVmInput {
   readonly usage?: ProviderLimitCardUsage | null;
   /** A read failure, cooldown or "Limits not tracked" line that must stay visible. */
   readonly notice?: string | null;
-  /** A separate spend meter counts as a reading even without quota windows. */
-  readonly hasSpendTile?: boolean;
+  /** A separate spend meter or balance counts as a reading even without quota windows. */
+  readonly hasValueTile?: boolean;
   /**
    * Windows that apply to the session or lane (the union for a grouped
    * lane). An unpooled provider shows only these, so a Sonnet session never
@@ -224,7 +224,7 @@ export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitC
   const appendCause = cause && !supplied?.includes(MISSING_API_KEY_LABEL)
     && !supplied?.toLowerCase().includes(cause.toLowerCase())
     && !usageOnly?.reason.toLowerCase().includes(cause.toLowerCase());
-  const fallback = !supplied && !cause && !usageOnly && !hit && !input.hasSpendTile && windows.length === 0
+  const fallback = !supplied && !cause && !usageOnly && !hit && !input.hasValueTile && windows.length === 0
     ? 'Limits not tracked' : null;
   const notice = [hitNotice, supplied, appendCause ? cause : null, fallback]
     .filter((line): line is string => !!line).join('. ') || null;

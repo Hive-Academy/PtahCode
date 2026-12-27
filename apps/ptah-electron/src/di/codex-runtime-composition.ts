@@ -51,6 +51,8 @@ import {
   type SdkPermissionHandler,
   createCodexThreadIdentityStore,
   createCodexChatMetadataPort,
+  restoreChildLimit,
+  type UnattendedSessionPolicyRegistry,
   type SessionMetadataStore,
   type SessionMetadata,
   type NativeSessionHistoryPort,
@@ -985,6 +987,16 @@ function createElectronCodexAdapterPorts(
   const { tabId, preparedTabs } = context.state;
   const { deps, broadcaster } = host;
   const { createScope } = scope;
+  // Resolved on use, so the registration order does not matter here.
+  const unattendedPolicies = () =>
+    container.isRegistered(
+      SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+      true,
+    )
+      ? container.resolve<UnattendedSessionPolicyRegistry>(
+          SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+        )
+      : undefined;
   const credentialReleases = new Map<string, () => void>();
   const releaseCredential = (release: (() => void) | undefined): void => {
     if (!release) return;
@@ -1117,6 +1129,22 @@ function createElectronCodexAdapterPorts(
       await billingAuth.requirePayer(context.identity, billing.billingMode);
       return billing;
     },
+    // After a restart the registry is empty. A resumed limited child takes its
+    // stored limit again before any turn or lane can start; a failure refuses
+    // the resume.
+    restoreChildLimit: (sessionId, tab, callerLevel) =>
+      restoreChildLimit({
+        store: metadataStore,
+        registry: unattendedPolicies(),
+        sessionId,
+        routingId: tab ?? sessionId,
+        callerLevel,
+      }),
+    persistChildUserLevel: async (sessionId, level) => {
+      await metadataStore.setChildUserLevel(sessionId, level);
+    },
+    notifyLevelChange: (sessionId, level, source) =>
+      unattendedPolicies()?.notifyLevelChange(sessionId, level, source),
     resolveRuntime: (scope, _consumer) => {
       return billingAuth.guardChatRuntime(
         scope.resolve<CodexRuntime>(CODEX_RUNTIME_TOKENS.Runtime),
@@ -1376,6 +1404,7 @@ export async function bindElectronCodexChat(
       record,
       lookup,
       host.broadcaster,
+      { store: metadataStore, logger },
     );
     const lifecycle = createElectronCodexSessionLifecycle(
       record,

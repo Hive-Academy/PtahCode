@@ -5,11 +5,17 @@
  *   - query too short → returns ''
  *   - 0 hits → returns ''
  *   - hits below MIN_SCORE filtered → returns '' when all filtered
+ *   - a hit at the real RRF-achievable maximum is injected (regression: the
+ *     old 0.05 floor sat above that maximum, so nothing could ever qualify)
  *   - successful hits → block starts with '## Recalled Memory Context'
  *   - chunk text > MAX_CHUNK_CHARS (400) truncated with '…'
  *   - subject present → label is '[subject]'; absent → '[memory]'
  *   - search throws → returns '' (never rethrows)
  *   - workspaceRoot forwarded to reader.search
+ *
+ * Scores below use the real RRF formula (score = weight / (RRF_SEARCH_K +
+ * rank), weights summing to 1) instead of arbitrary numbers, so the
+ * fixtures stay honest about what MemorySearchService can actually return.
  */
 
 import 'reflect-metadata';
@@ -17,6 +23,8 @@ import 'reflect-metadata';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import {
   MemoryOwnershipError,
+  RRF_SEARCH_K,
+  MIN_SOURCE_WEIGHT,
   createAdmittedBotAccess,
   type AdmittedBotAccess,
   type IBotMemoryAccess,
@@ -41,13 +49,20 @@ import {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/** Real RRF ceiling: a hit ranked #1 in every contributing list (weights sum to 1 regardless of split). */
+const MAX_RRF_SCORE = 1 / (RRF_SEARCH_K + 1);
+/** Worst-case real RRF score for a hit ranked #1 in a single list only (the lower-weighted channel) — the injector's MIN_SCORE floor. */
+const SINGLE_LIST_TOP1_SCORE = MIN_SOURCE_WEIGHT / (RRF_SEARCH_K + 1);
+/** Real RRF score for a hit ranked far down a single list — below the floor. */
+const NOISE_SCORE = MIN_SOURCE_WEIGHT / (RRF_SEARCH_K + 20);
+
 function makeHit(overrides: Partial<MemoryHit> = {}): MemoryHit {
   return {
     memoryId: 'mem-1',
     subject: 'TypeScript',
     content: 'full content',
     chunkText: 'short chunk',
-    score: 0.9,
+    score: MAX_RRF_SCORE,
     tier: 'core',
     ...overrides,
   };
@@ -152,9 +167,9 @@ describe('MemoryPromptInjector usage recording', () => {
     const usage: IMemoryUsageRecorder = { recordUse: jest.fn() };
     const reader = makeReader({
       hits: [
-        makeHit({ memoryId: 'kept-1', score: 0.9 }),
-        makeHit({ memoryId: 'filtered', score: 0.04 }),
-        makeHit({ memoryId: 'kept-2', score: 0.05 }),
+        makeHit({ memoryId: 'kept-1', score: MAX_RRF_SCORE }),
+        makeHit({ memoryId: 'filtered', score: NOISE_SCORE }),
+        makeHit({ memoryId: 'kept-2', score: SINGLE_LIST_TOP1_SCORE }),
       ],
       bm25Only: false,
     });
@@ -175,7 +190,7 @@ describe('MemoryPromptInjector usage recording', () => {
   it('does not record for a short query or for zero qualifying hits', async () => {
     const usage: IMemoryUsageRecorder = { recordUse: jest.fn() };
     const reader = makeReader({
-      hits: [makeHit({ score: 0.04 })],
+      hits: [makeHit({ score: NOISE_SCORE })],
       bm25Only: false,
     });
     const injector = makeInjector(
@@ -324,9 +339,9 @@ describe('MemoryPromptInjector.buildBlock — guard conditions', () => {
     expect(result).toBe('');
   });
 
-  it('returns empty string when all hits are below MIN_SCORE (0.05)', async () => {
+  it('returns empty string when all hits are below the RRF-derived MIN_SCORE floor', async () => {
     const reader = makeReader({
-      hits: [makeHit({ score: 0.04 }), makeHit({ score: 0.01 })],
+      hits: [makeHit({ score: NOISE_SCORE }), makeHit({ score: NOISE_SCORE / 2 })],
       bm25Only: false,
     });
     const injector = makeInjector(reader);
@@ -334,6 +349,60 @@ describe('MemoryPromptInjector.buildBlock — guard conditions', () => {
     const result = await injector.buildBlock(LONG_QUERY);
 
     expect(result).toBe('');
+  });
+
+  it('injects a hit scored at the real RRF-achievable maximum (regression: the old 0.05 floor exceeded this ceiling, so nothing ever injected)', async () => {
+    expect(MAX_RRF_SCORE).toBeLessThan(0.05);
+    const reader = makeReader({
+      hits: [makeHit({ score: MAX_RRF_SCORE })],
+      bm25Only: false,
+    });
+    const injector = makeInjector(reader);
+
+    const result = await injector.buildBlock(LONG_QUERY);
+
+    expect(result).toMatch(/^## Recalled Memory Context/);
+  });
+
+  it('injects a hit ranked #1 in a single retrieval channel only, at exactly the MIN_SCORE floor', async () => {
+    const reader = makeReader({
+      hits: [makeHit({ score: SINGLE_LIST_TOP1_SCORE })],
+      bm25Only: false,
+    });
+    const injector = makeInjector(reader);
+
+    const result = await injector.buildBlock(LONG_QUERY);
+
+    expect(result).toMatch(/^## Recalled Memory Context/);
+  });
+
+  it('KNOWN LIMIT: MIN_SCORE is a positional cutoff, not a relevance gate — an unrelated hit that merely ranks #1 in one channel still passes', async () => {
+    // RRF score depends only on rank, never on how well the chunk actually
+    // answers the query. A rank-10 vector-only hit on a long query
+    // (weight 0.7) scores 0.7/35 = 0.02, well above the floor, while a
+    // rank-2 BM25-only hit on the same query (weight 0.3) scores
+    // 0.3/27 ≈ 0.0111, just below it — rank, not relevance, decides. This
+    // test pins the resulting behavior: a chunk that is plainly unrelated to
+    // the query is still injected once it has a qualifying rank. A relevance
+    // gate (e.g. on the cross-encoder reranker score) is a follow-up, not
+    // part of this fix.
+    const reader = makeReader({
+      hits: [
+        makeHit({
+          memoryId: 'off-topic',
+          subject: 'unrelated topic',
+          chunkText:
+            'This chunk has nothing to do with the query; it merely ranked #1 in one retrieval channel.',
+          score: SINGLE_LIST_TOP1_SCORE,
+        }),
+      ],
+      bm25Only: false,
+    });
+    const injector = makeInjector(reader);
+
+    const result = await injector.buildBlock(LONG_QUERY);
+
+    expect(result).toContain('nothing to do with the query');
   });
 });
 
@@ -354,9 +423,9 @@ describe('MemoryPromptInjector.buildBlock — successful injection', () => {
   it('includes all qualifying hits as numbered lines', async () => {
     const reader = makeReader({
       hits: [
-        makeHit({ score: 0.9 }),
-        makeHit({ score: 0.8 }),
-        makeHit({ score: 0.7 }),
+        makeHit({ score: MAX_RRF_SCORE }),
+        makeHit({ score: SINGLE_LIST_TOP1_SCORE }),
+        makeHit({ score: SINGLE_LIST_TOP1_SCORE }),
       ],
       bm25Only: false,
     });
@@ -1152,6 +1221,23 @@ describe('MemoryPromptInjector.buildBotBlock — partitioned recall', () => {
     expect(botMemory.recordUse.mock.calls[0][1]).toEqual(['A-m1']);
     expect(usage.recordUse).not.toHaveBeenCalled();
     expect(reader.search).not.toHaveBeenCalled();
+  });
+
+  it('applies the same MIN_SCORE floor as buildBlock: filters noise, injects a single-channel top-1 hit', async () => {
+    const botMemory = makeBotMemory();
+    botMemory.search.mockResolvedValueOnce({
+      hits: [
+        makeHit({ memoryId: 'noise', score: NOISE_SCORE }),
+        makeHit({ memoryId: 'kept', score: SINGLE_LIST_TOP1_SCORE }),
+      ],
+      bm25Only: false,
+    });
+    const access = ownedAccess('A');
+
+    const block = await makeBotInjector(botMemory).buildBotBlock(LONG_QUERY, access);
+
+    expect(block).toMatch(/^## Recalled Memory Context/);
+    expect(botMemory.recordUse.mock.calls[0][1]).toEqual(['kept']);
   });
 
   it('formats bot recall exactly like ordinary recall', async () => {

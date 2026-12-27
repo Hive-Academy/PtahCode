@@ -412,6 +412,9 @@ export function sanitizeRestoredTab(tab: TabState): TabState {
     attachedBinding: null,
     commandCenterRoleUnenforced: undefined,
     commandCenterRolePending: undefined,
+    // These tasks died with the old process. For a session the host still
+    // runs, the reconciler's `turn_state` brings the list back.
+    pendingBackgroundTasks: [],
     // The backend revision counter belongs to the old process too; the
     // reconciler's first `turn_state` must never be dropped as a replay.
     lastTurnStateRevision: undefined,

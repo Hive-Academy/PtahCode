@@ -588,6 +588,7 @@ export function windowDetail(
         ? formatted
         : `${formatted} used`,
     ...(percent !== undefined && { percent }),
+    ...(shown.overageAllowed === true && { overageAllowed: true }),
     ...(shown.used?.kind === 'amount' && { amount: { value: shown.used.amount, max: shown.used.limit } }),
     resetFacts: windowResetFacts(entry, snapshot, ctx),
     ...(note && { note }),
@@ -741,4 +742,11 @@ export function activeCooldown(
 
 export function cooldownLine(cooldown: PlanLimitCooldown, ctx: Ctx): string {
   return `Cooldown · retrying after ${withRelative(cooldown.until, ctx)} · a retry delay, not a plan reset`;
+}
+
+/** Some providers already include the model family in the window label. */
+export function plainWindowLabel(label: string, group?: string | null): string {
+  if (!group || !label.startsWith(group)) return label;
+  const suffix = label.slice(group.length).trimStart();
+  return suffix.startsWith('·') ? suffix.slice(1).trimStart() : label;
 }

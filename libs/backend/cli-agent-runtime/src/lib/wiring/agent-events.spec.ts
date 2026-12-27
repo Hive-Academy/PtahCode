@@ -472,6 +472,32 @@ describe('persistCliSessionReference — missing parent session', () => {
     );
   });
 
+  it.each([[true, true], [undefined, false]] as const)(
+    'persists the limit of a lane of a limited child (marker %s)',
+    (marker, persisted) => {
+      const addCliSession = jest.fn().mockResolvedValue(undefined);
+      const container = buildContainer([
+        [
+          SDK_TOKENS.SDK_SESSION_METADATA_STORE,
+          { addCliSession, markChildSession: jest.fn().mockResolvedValue(undefined) },
+        ],
+      ]);
+      persistCliSessionReference(
+        container,
+        createMockLogger() as unknown as Logger,
+        '[test]',
+        buildInfo({
+          parentSessionId: PARENT_SESSION,
+          cliSessionId: 'cli-sess-1',
+          ...(marker ? { limitedByChild: true } : {}),
+        }),
+        undefined,
+      );
+      const reference = addCliSession.mock.calls[0][1];
+      expect('limitedByChild' in reference).toBe(persisted);
+    },
+  );
+
   it('persists the effective and requested lane policies', () => {
     const addCliSession = jest.fn().mockResolvedValue(undefined);
     const container = buildContainer([[
@@ -1822,6 +1848,7 @@ describe('wireAgentEventListeners — running-output journal (P3-K)', () => {
       remove: jest.fn(async () => {
         order.push('remove');
       }),
+      discard: jest.fn(async () => undefined),
       pruneExpired: jest.fn(async () => 0),
     };
     const events = new EventEmitter();
@@ -1867,6 +1894,31 @@ describe('wireAgentEventListeners — running-output journal (P3-K)', () => {
     expect(journal.markDirty).toHaveBeenCalledWith('agent-42');
     expect(journal.checkpointNow).not.toHaveBeenCalled();
     expect(journal.pruneExpired).toHaveBeenCalledTimes(1);
+  });
+
+  it('never checkpoints a lane without a parent session and discards a leftover on exit', async () => {
+    let info = buildInfo({ cli: 'codex', status: 'running', parentSessionId: undefined, cliSessionId: 'cli-1' });
+    const addCliSession = jest.fn();
+    const { events, journal } = wireJournalLane(() => info, addCliSession);
+    events.emit('agent:output', { agentId: info.agentId });
+    expect(journal.markDirty).not.toHaveBeenCalled();
+    info = { ...info, status: 'completed' };
+    events.emit('agent:exited', info);
+    await drainMicrotasks();
+    expect(journal.checkpointNow).not.toHaveBeenCalled();
+    expect(journal.discard).toHaveBeenCalledWith('agent-42');
+    expect(addCliSession).not.toHaveBeenCalled();
+  });
+
+  it('checkpoints a running lane once it gets a parent, and skips a finished one', () => {
+    let info = buildInfo({ cli: 'codex', status: 'running', parentSessionId: PARENT_SESSION });
+    const { events, journal } = wireJournalLane(() => info, jest.fn());
+    const payload = { agentIds: ['agent-42'], parentSessionId: PARENT_SESSION };
+    events.emit('agent:reparented', payload);
+    expect(journal.markDirty).toHaveBeenCalledTimes(1);
+    info = { ...info, status: 'completed' };
+    events.emit('agent:reparented', payload);
+    expect(journal.markDirty).toHaveBeenCalledTimes(1);
   });
 
   it('checkpoints on exit and removes the checkpoint after the reference is persisted', async () => {

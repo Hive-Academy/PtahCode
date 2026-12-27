@@ -1,4 +1,4 @@
-import { ReviewQueueService, type IReviewQueueRepository, type IReviewMentionQueueRepository, type ReviewMentionDecision, type ReviewMentionDecisionResult, type ReviewQueueAttempt, type ReviewQueueClaim, type ReviewQueueHead, type ReviewRequeueResult } from './review-queue.service';
+import { ReviewQueueService, type IReviewQueueRepository, type IReviewMentionQueueRepository, type ReviewMentionDecision, type ReviewMentionDecisionResult, type ReviewQueueAttempt, type ReviewQueueClaim, type ReviewQueueHead, type ReviewReconciledAttempt, type ReviewRequeueResult } from './review-queue.service';
 import type { ReviewStatusCoordinatorService } from './status/review-status-coordinator.service';
 
 const head = (sha: string): ReviewQueueHead => ({ repo: { owner: 'Hive-Academy', name: 'PtahCode' }, prNumber: 42, headSha: sha });
@@ -9,6 +9,7 @@ const logger = { info: jest.fn() };
 class FakeRepository implements IReviewQueueRepository {
   attempts: Array<ReviewQueueAttempt & { status: 'queued' | 'running' | 'superseded' | 'done'; leaseOwner?: string }> = [];
   expired = 0;
+  reconciledAttempts: ReviewReconciledAttempt[] = [];
   async recordDraft(): Promise<void> { return; }
   async enqueueDiscovered(value: ReviewQueueHead, queuedAt: string, dryRun: boolean): Promise<ReviewQueueAttempt> {
     const existing = this.attempts.find((attempt) => attempt.prNumber === value.prNumber && attempt.status === 'queued');
@@ -38,7 +39,7 @@ class FakeRepository implements IReviewQueueRepository {
     attempt.status = 'done'; return true;
   }
   requeue = jest.fn<Promise<ReviewRequeueResult>, Parameters<NonNullable<IReviewQueueRepository['requeue']>>>().mockResolvedValue('requeued');
-  async reconcileExpiredLeases(): Promise<number> { this.expired++; return 0; }
+  async reconcileExpiredLeases(): Promise<ReviewReconciledAttempt[]> { this.expired++; return this.reconciledAttempts; }
 }
 
 describe('ReviewQueueService', () => {
@@ -124,5 +125,22 @@ describe('ReviewQueueService', () => {
     const queue = new ReviewQueueService(repo, { now: () => new Date('2026-01-01T00:00:00Z') }, logger);
     expect(await queue.reconcileStartup([first, second])).toBe(1);
     expect(repo.attempts.map((attempt) => attempt.headSha)).toEqual([second.headSha]);
+  });
+
+  it('notifies status for each lease-reconciled attempt, by disposition, and survives a failed notification', async () => {
+    const repo = new FakeRepository();
+    const cancelledAttempt: ReviewReconciledAttempt = { ...first, attemptId: 'a1', trigger: 'poll', queuedAt: '2026-01-01T00:00:00Z', disposition: 'cancelled' };
+    const requeuedAttempt: ReviewReconciledAttempt = { ...second, attemptId: 'a2', trigger: 'poll', queuedAt: '2026-01-01T00:00:00Z', disposition: 'requeued' };
+    repo.reconciledAttempts = [cancelledAttempt, requeuedAttempt];
+    const cancelled = jest.fn().mockRejectedValueOnce(new Error('status unavailable'));
+    const leaseReclaimed = jest.fn().mockResolvedValue(undefined);
+    const status = { cancelled, leaseReclaimed } as unknown as ReviewStatusCoordinatorService;
+    const queue = new ReviewQueueService(repo, { now: () => new Date('2026-01-01T00:00:00Z') }, logger, status);
+
+    await expect(queue.reconcileStartup([])).resolves.toBe(0);
+
+    expect(cancelled).toHaveBeenCalledWith(cancelledAttempt);
+    expect(leaseReclaimed).toHaveBeenCalledWith(requeuedAttempt);
+    expect(logger.info).toHaveBeenCalledWith('Review lease reconciliation succeeded, but its status notification failed');
   });
 });

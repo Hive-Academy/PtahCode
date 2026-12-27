@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { expectDirectSteerToPreservePin } from '../../test-utils/user-lane-pin-fixture';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { RpcHandler } from '@ptah-extension/vscode-core';
@@ -77,6 +78,13 @@ describe('AgentMessageRpcHandlers', () => {
       rpc.handleMessage({ method, params, correlationId: method });
     return { coordinator, parentDelivery, laneCompletion, envelopes, rpc, call };
   };
+
+  it('leaves the lane pin unchanged on direct steering', async () => {
+    const { call } = setup();
+    await expectDirectSteerToPreservePin(AGENT_ID, () =>
+      expect(call('agent:sendMessage', { agentId: AGENT_ID, message: 'use Codex', delivery: 'steer' }))
+        .resolves.toMatchObject({ success: true }));
+  });
 
   it('registers exactly the eleven agent message methods', () => {
     const { rpc } = setup();

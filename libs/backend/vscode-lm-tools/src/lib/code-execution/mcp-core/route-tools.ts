@@ -120,8 +120,8 @@ export function buildRouteDecideTool(): MCPToolDefinition {
       '"do" (tool, args with route: { routeId, phaseId } for ptah_agent_spawn, prompt), ' +
       '"why", "confidence", "fallbacks", "warnings", "reviews", "report"; route-level ' +
       '"unavailable", "lanes", "learn", "expiresAt", "refreshIf". detail "trace" adds ' +
-      'audit candidates and reasons. Pins win; under default enforce each pin requires ' +
-      'a pinReason. Invalid args name the field. Updates rotation state. Over 64,000 ' +
+      'audit reasons. Under enforce, pins require pinReason. Only the user can name a lane ' +
+      'in their latest message. Updates rotation state. Over 64,000 ' +
       'chars or 25,600 tokens is an error. When routing is unregistered: ' +
       `${ROUTING_UNAVAILABLE_MESSAGE}.`,
     inputSchema: inputSchemaOf(RouteDecideArgsSchema),

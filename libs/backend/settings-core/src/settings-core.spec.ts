@@ -801,6 +801,9 @@ describe('TC-18: Isolation guarantee — zero unauthorized consumers', () => {
       // Electron composition root for provider-session chat reads the per-provider
       // model and reasoning-effort setting definitions it binds for those sessions.
       /apps[\\/]ptah-electron[\\/]src[\\/]di[\\/]provider-session-composition\.ts$/,
+      // The Electron Pi host reads the settings store and the custom provider
+      // entries for its connections and saved selection.
+      /apps[\\/]ptah-electron[\\/]src[\\/]di[\\/]pi[\\/]pi-(composition|connection|settings)(\.spec)?\.ts$/,
       /libs[\\/]backend[\\/]agent-generation[\\/]/,
       /libs[\\/]backend[\\/]agent-sdk[\\/]/,
       /libs[\\/]backend[\\/]rpc-handlers[\\/]/,
@@ -1148,11 +1151,7 @@ describe('ModelSettings.selectedModel — scope and provider key', () => {
 
   it.each([
     ['openrouter', 'openrouter', MODEL_KEY],
-    [
-      'oauth',
-      'copilot-cli',
-      'provider.thirdParty.copilot-cli.selectedModel',
-    ],
+    ['oauth', 'copilot-cli', 'provider.thirdParty.copilot-cli.selectedModel'],
     ['claude-cli', undefined, 'provider.claudeCli.selectedModel'],
     ['thirdParty', undefined, MODEL_KEY],
   ])(
@@ -1331,7 +1330,9 @@ describe('IGlobalBatchSettingsStore and ReactiveSettingsStore batch operations',
 
     const emittedPairs: Array<Record<string, unknown>> = [];
     store.watchGlobal('setup.provider', () => {
-      emittedPairs.push(store.readGlobalMany(['setup.provider', 'setup.model']));
+      emittedPairs.push(
+        store.readGlobalMany(['setup.provider', 'setup.model']),
+      );
     });
 
     const p1 = store.writeGlobalBatch({
@@ -1346,7 +1347,10 @@ describe('IGlobalBatchSettingsStore and ReactiveSettingsStore batch operations',
     expect(resolvers).toHaveLength(2);
     // Resolve second backend write BEFORE the first.
     resolvers[1](
-      Object.freeze({ 'setup.provider': 'apiKey', 'setup.model': 'second-model' }),
+      Object.freeze({
+        'setup.provider': 'apiKey',
+        'setup.model': 'second-model',
+      }),
     );
     await Promise.resolve();
     // Neither should have published out of order yet.
@@ -1430,7 +1434,10 @@ describe('IGlobalBatchSettingsStore and ReactiveSettingsStore batch operations',
     const store = new ReactiveSettingsStore(plain);
 
     await expect(
-      store.writeGlobalBatch({ 'setup.provider': 'apiKey', 'setup.model': 'm1' }),
+      store.writeGlobalBatch({
+        'setup.provider': 'apiKey',
+        'setup.model': 'm1',
+      }),
     ).rejects.toThrow(/does not support atomic batch writes/);
   });
 

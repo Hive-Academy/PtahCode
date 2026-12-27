@@ -355,6 +355,8 @@ describe('ReplayRecorder and gate (B4)', () => {
         'remoteAccess:createPairingCode',
         'agent:permissionResponse',
         'embedder:key',
+        'space:saveConnection',
+        'space:future',
       ]) {
         expect(isReplayExcludedRpc(method)).toBe(true);
         for (const success of [true, false]) {
@@ -386,12 +388,49 @@ describe('ReplayRecorder and gate (B4)', () => {
         type: MESSAGE_TYPES.BATCH,
         payload: { events: [admin, { type: 'public' }] },
       });
+      recorder.recordPush({ type: 'space:future', payload: 'private' });
       recorder.flush();
       expect(written).toContain('public');
       expect(written).not.toMatch(
-        /private|remoteAccess:|agent:permissionResponse|settings:get/,
+        /private|remoteAccess:|space:|agent:permissionResponse|settings:get/,
       );
     });
+
+    it.each(['chat:start', 'chat:continue'])(
+      'excludes direct %s Space calls and result fallbacks',
+      (method) => {
+        const recorder = new ReplayRecorder({
+          outputPath: '/tmp/capture.json',
+          writeFile: () => undefined,
+        });
+        const params = { spaceTurn: { snapshot: 'private-selection' } };
+        recorder.recordRpcCall('settings:get', {}, 'reused');
+        recorder.recordRpcCall(method, params, 'reused');
+        recorder.recordRpcResult('reused', {
+          success: true,
+          data: 'private-answer',
+        });
+        for (const success of [true, false]) {
+          recorder.recordRpcResult(
+            'fallback',
+            { success, data: 'private-answer', error: 'private-error' },
+            method,
+            params,
+          );
+          recorder.recordRpcCall('settings:get', {}, 'pending');
+          recorder.recordRpcResult(
+            'pending',
+            { success, data: 'private-answer', error: 'private-error' },
+            method,
+            params,
+          );
+        }
+        const capture = JSON.stringify(recorder.flush());
+        expect(capture).not.toMatch(
+          /private|chat:start|chat:continue|settings:get/,
+        );
+      },
+    );
 
     it('excludes embedder:key before reading either the request or fallback params', () => {
       const recorder = new ReplayRecorder({

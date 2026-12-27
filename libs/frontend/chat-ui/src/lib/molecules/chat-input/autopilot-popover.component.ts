@@ -57,7 +57,15 @@ let nextApprovalPopoverId = 0;
       </button>
 
       <!-- Dropdown Content -->
-      <div content data-glass-surface="overlay" data-composer-overlay class="w-72 flex flex-col" role="dialog" aria-label="Approval mode settings" [id]="popoverId">
+      <div
+        content
+        data-glass-surface="overlay"
+        data-composer-overlay
+        class="w-72 flex flex-col compact:max-w-[calc(100vw-1rem)] compact:max-h-[75dvh] compact:overflow-y-auto"
+        role="dialog"
+        aria-label="Approval mode settings"
+        [id]="popoverId"
+      >
         <!-- Header -->
         <div class="px-3 py-2 border-b border-base-300 flex items-center gap-2">
           <lucide-angular
@@ -85,7 +93,7 @@ let nextApprovalPopoverId = 0;
               @for (level of permissionLevels; track level.id) {
                 <button
                   [class]="
-                    'flex items-center gap-3 px-3 py-2 rounded-lg text-left transition-all ' +
+                    'flex items-center compact:min-h-11 gap-3 px-3 py-2 rounded-lg text-left transition-all ' +
                     (selectedLevel() === level.id
                       ? level.id === 'yolo'
                         ? 'bg-warning/10 border border-warning/40'
@@ -143,7 +151,7 @@ let nextApprovalPopoverId = 0;
             }
 
             <button
-              class="btn btn-primary btn-xs w-full gap-1.5"
+              class="btn btn-primary btn-xs w-full gap-1.5 compact:!min-h-11"
               type="button"
               [disabled]="autopilotState.isPending()"
               (click)="enableAutopilot()"
@@ -175,7 +183,7 @@ let nextApprovalPopoverId = 0;
             }
 
             <button
-              class="btn btn-ghost btn-xs w-full gap-1.5"
+              class="btn btn-ghost btn-xs w-full gap-1.5 compact:!min-h-11"
               type="button"
               [disabled]="autopilotState.isPending()"
               (click)="disableAutopilot()"
@@ -250,7 +258,7 @@ export class AutopilotPopoverComponent {
 
   readonly triggerClasses = computed(
     () =>
-      'approval-chip inline-flex items-center gap-1.5 h-7 px-2 rounded-md text-xs font-medium min-w-0 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))] disabled:opacity-50 disabled:pointer-events-none ' +
+      'approval-chip compact:min-h-11 compact:min-w-11 inline-flex items-center gap-1.5 h-7 px-2 rounded-md text-xs font-medium min-w-0 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))] disabled:opacity-50 disabled:pointer-events-none ' +
       this.tabInk(),
   );
 

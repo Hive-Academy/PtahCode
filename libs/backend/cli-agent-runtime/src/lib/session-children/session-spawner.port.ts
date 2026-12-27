@@ -550,6 +550,11 @@ export interface SessionChildReadResult {
 
 /** The child as the completion notifier needs to see it. */
 export interface SessionChildCompletionSubject {
+  readonly endState?: () => {
+    readonly status: 'stopped';
+    readonly endedAt: string;
+    readonly reason: string;
+  } | undefined;
   readonly childSessionId: string;
   readonly rollback?: readonly SessionChildRollbackStep[];
   /** Terminal admission before a child tab or worktree was created. */
@@ -670,6 +675,12 @@ export interface ISessionSpawner {
     childSessionId: string,
     listener: (child: SessionChildSnapshot) => void,
   ): void;
+  /**
+   * True when the caller is a recorded child session. Used to limit its lanes.
+   * Required: a spawner that cannot answer would start lanes of a limited child
+   * with full rights. A host without child sessions registers no spawner.
+   */
+  isChildSession(callerSessionId: string | undefined): boolean;
   canStart(callerSessionId: string | undefined): SessionChildEligibility;
   /** Cheap named-account pre-check for the `ptah_route_decide` Decision Brief (do-args). */
   isNamedAccountParent?(

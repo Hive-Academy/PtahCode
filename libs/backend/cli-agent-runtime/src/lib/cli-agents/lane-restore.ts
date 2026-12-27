@@ -101,6 +101,8 @@ export function restoreLaneIdentity(
   | 'ptahCliId'
   | 'ptahCliName'
   | 'workspaceKey'
+  | 'limitedByChild'
+  | 'unrestrictedByChild'
 > {
   const exclusion = ref.floorExclusion && floorExclusionSchema.safeParse(ref.floorExclusion);
   return {
@@ -123,6 +125,12 @@ export function restoreLaneIdentity(
       ? { ptahCliName: ref.ptahCliName }
       : {}),
     ...(ref.workspaceKey ? { workspaceKey: ref.workspaceKey } : {}),
+    // Persisted data: only a literal true restores the limit.
+    ...(ref.limitedByChild === true ? { limitedByChild: true } : {}),
+    // A limit and an unrestricted mark together are unreadable: the limit wins.
+    ...(ref.unrestrictedByChild === true && ref.limitedByChild !== true
+      ? { unrestrictedByChild: true }
+      : {}),
     // The lane's model, so a cold resume starts on it and the composer names
     // it instead of "<CLI> default" (D8). Persisted data: a bounded,
     // non-blank string only.

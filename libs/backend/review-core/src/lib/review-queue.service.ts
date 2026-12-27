@@ -46,6 +46,14 @@ export interface ReviewRequeueOptions {
 
 export type ReviewRequeueResult = 'requeued' | 'terminal' | 'stale';
 
+/**
+ * One attempt that a lease-reconciliation pass (not a live orchestrator) decided the fate of:
+ * 'cancelled' when its head is no longer eligible, 'requeued' when it goes back in the queue.
+ */
+export interface ReviewReconciledAttempt extends ReviewQueueAttempt {
+  disposition: 'cancelled' | 'requeued';
+}
+
 export interface ReviewMentionScanState {
   /** Inclusive lower bound for comment creation, in UTC milliseconds. */
   enabledAtMs: number;
@@ -88,7 +96,7 @@ export interface IReviewQueueRepository {
   heartbeat(attemptId: string, owner: string, now: string, expiresAt: string): Promise<boolean>;
   release(attemptId: string, owner: string, status: ReviewReleaseStatus, now: string, options?: ReviewReleaseOptions): Promise<boolean>;
   requeue?(attemptId: string, owner: string, now: string, options: ReviewRequeueOptions): Promise<ReviewRequeueResult>;
-  reconcileExpiredLeases(now: string): Promise<number>;
+  reconcileExpiredLeases(now: string): Promise<ReviewReconciledAttempt[]>;
 }
 
 @injectable()
@@ -179,7 +187,16 @@ export class ReviewQueueService {
 
   /** Caller fetches current open heads; run independently of cron catch-up. */
   async reconcileStartup(heads: ReviewQueueHead[]): Promise<number> {
-    await this.repository.reconcileExpiredLeases(this.clock.now().toISOString());
+    const reconciled = await this.repository.reconcileExpiredLeases(this.clock.now().toISOString());
+    for (const attempt of reconciled) {
+      try {
+        if (attempt.disposition === 'cancelled') await this.statuses?.cancelled(attempt);
+        else await this.statuses?.leaseReclaimed(attempt);
+      } catch {
+        // The reconciliation already committed; a lost status notification is not retried here.
+        this.logger.info('Review lease reconciliation succeeded, but its status notification failed');
+      }
+    }
     const latest = new Map<string, ReviewQueueHead>();
     for (const head of heads) {
       this.validateHead(head);

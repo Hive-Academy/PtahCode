@@ -238,6 +238,16 @@ export interface ITaskCloseOutStore {
     reason: string,
     detail?: string | null,
   ): void;
+  /**
+   * Replaces the detail of a step that is running, with no state change. The
+   * memory step saves its finished sessions here after each session, so a
+   * crash does not send them to the curator again.
+   */
+  recordCloseOutStepProgress(
+    runId: string,
+    step: CloseOutStep,
+    detail: string,
+  ): void;
   finishCloseOutStep(
     runId: string,
     step: CloseOutStep,

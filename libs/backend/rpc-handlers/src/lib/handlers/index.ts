@@ -20,6 +20,13 @@ export { RoutingEvidenceRpcHandlers } from './routing-evidence-rpc.handlers';
 export { DecisionModelCatalogRpcHandlers } from './decision-model-catalog-rpc.handlers';
 export { LanePlanLimitsRpcHandlers } from './lane-plan-limits-rpc.handlers';
 export { CliSetupRpcHandlers } from './cli-setup-rpc.handlers';
+export { BrowserProfileRpcHandlers } from './browser-profile-rpc.handlers';
+export { GithubSetupRpcHandlers } from './github-setup-rpc.handlers';
+export { SpaceRpcHandlers } from './space-rpc.handlers';
+export {
+  BROWSER_PROFILE_ADMIN_TOKEN,
+  type IBrowserProfileAdmin,
+} from './browser-profile-admin.port';
 export { BootRpcHandlers } from './boot-rpc.handlers';
 export { PeerSessionRpcHandlers } from './peer-session-rpc.handlers';
 export { SurfaceRpcHandlers } from './surface-rpc.handlers';
@@ -33,7 +40,11 @@ export { SessionRpcHandlers } from './session-rpc.handlers';
 export { ChildTabCloseCoordinator } from './child-tab-close-coordinator';
 export { SessionHandoffCloser } from './session-handoff-closer';
 export { ContextRpcHandlers } from './context-rpc.handlers';
-export { AutocompleteRpcHandlers } from './autocomplete-rpc.handlers';
+export {
+  AUTOCOMPLETE_ANTIGRAVITY_LOOKUP,
+  AutocompleteRpcHandlers,
+  type AntigravityCommandLookup,
+} from './autocomplete-rpc.handlers';
 export { SubagentRpcHandlers } from './subagent-rpc.handlers';
 export { LlmRpcHandlers } from './llm-rpc-app.handlers';
 export { PluginRpcHandlers } from './plugin-rpc.handlers';
@@ -68,6 +79,10 @@ export { UsageRpcHandlers } from './usage-rpc.handlers';
 export { MemoryRpcHandlers } from './memory-rpc.handlers';
 export { MemRpcHandlers } from './mem-rpc.handlers';
 export { CorpusRpcHandlers } from './corpus-rpc.handlers';
+export {
+  KnowledgeRpcHandlers,
+  toWireInjectedPayload,
+} from './knowledge-rpc.handlers';
 export { IndexingRpcHandlers } from './indexing-rpc.handlers';
 export { SkillsSynthesisRpcHandlers } from './skills-synthesis-rpc.handlers';
 export { CronRpcHandlers } from './cron-rpc.handlers';

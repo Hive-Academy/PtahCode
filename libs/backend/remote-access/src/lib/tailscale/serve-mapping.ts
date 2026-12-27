@@ -168,7 +168,8 @@ export class ServeMapping {
       await this.store.update({ ownership: previous });
       return { kind: 'stale', report: initial };
     }
-    const diagnostic = classifyServeResult(await cli.run(command));
+    const result = await cli.run(command);
+    const diagnostic = classifyServeResult(result);
     const report = await this.inspect(cli, {
       listenerInstanceId,
       localPort,
@@ -185,14 +186,30 @@ export class ServeMapping {
       report.decision !== 'verified' ||
       report.configured.kind !== 'owned'
     ) {
-      const cleanup = await this.removeRecord(cli, record, listenerInstanceId);
+      // Only a command that exited with an error is a refused add. A killed
+      // command can still take effect, and an empty status alone does not prove
+      // that a mapping is gone: Tailscale reports none while no tailnet is loaded.
+      // A refused retry must not clear the record of an earlier add that is still
+      // applying: that add can still complete, and the record is the only way to
+      // remove its mapping. An applied record has completed, so nothing is late.
+      const refused =
+        previous?.state !== 'applying' &&
+        !result.failure &&
+        result.exitCode !== 0 &&
+        diagnostic.state === 'permission-denied' &&
+        report.decision === 'verified' &&
+        report.configured.kind === 'free';
+      if (refused) await this.store.update({ ownership: null });
+      const cleanup: RemovalResult = refused
+        ? { kind: 'nothing', removal: null }
+        : await this.removeRecord(cli, record, listenerInstanceId);
       const kind = !request.isCurrent()
         ? 'stale'
         : report.decision === 'conflict'
           ? 'conflict'
-          : cleanup.kind === 'removed'
-            ? 'local-only'
-            : 'exposure-unresolved';
+          : cleanup.kind === 'exposure-unresolved'
+            ? 'exposure-unresolved'
+            : 'local-only';
       return { kind, report, cleanup, diagnostic };
     }
 

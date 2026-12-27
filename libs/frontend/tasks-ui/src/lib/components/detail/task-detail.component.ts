@@ -83,6 +83,17 @@ import { TaskRunPlaceholderComponent } from './task-run-placeholder.component';
       padding: 20px;
       align-items: start;
     }
+    @media (max-width: 639.98px),
+      (max-height: 499.98px) and (max-width: 1023.98px) {
+      .task-detail-grid {
+        padding: 12px;
+        gap: 12px;
+      }
+      .task-detail-grid > * {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+    }
     .task-detail-files {
       display: block;
       max-height: 290px;
@@ -297,7 +308,7 @@ import { TaskRunPlaceholderComponent } from './task-run-placeholder.component';
                      and announced with no JavaScript at all. -->
                 <details class="text-xs" data-testid="task-detail-editor">
                   <summary
-                    class="cursor-pointer select-none rounded-btn py-1 text-base-content-muted hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                    class="cursor-pointer select-none rounded-btn py-1 text-base-content-muted hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:flex compact:min-h-11 compact:items-center"
                   >
                     Edit metadata
                   </summary>

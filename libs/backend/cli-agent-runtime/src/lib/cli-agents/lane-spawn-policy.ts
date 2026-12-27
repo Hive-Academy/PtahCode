@@ -5,6 +5,7 @@
  * by `AgentSpawnEnvironment`, which hands the raw values here; the manager
  * logs the result. Nothing in this file touches I/O.
  */
+import { resolveSdkPermissionMode } from '@ptah-extension/agent-sdk';
 import {
   CLAUDE_REASONING_EFFORT_VALUES,
   LANE_DEFAULT_MODEL,
@@ -203,18 +204,9 @@ function codexSandboxMode(
 function claudePermissionMode(
   permission: LanePermissionMode | undefined,
 ): 'plan' | 'default' | 'acceptEdits' | 'bypassPermissions' | undefined {
-  switch (permission) {
-    case 'plan':
-      return 'plan';
-    case 'ask':
-      return 'default';
-    case 'auto-edit':
-      return 'acceptEdits';
-    case 'yolo':
-      return 'bypassPermissions';
-    default:
-      return undefined;
-  }
+  return permission === undefined
+    ? undefined
+    : resolveSdkPermissionMode(permission, { surface: 'lane' });
 }
 
 function opencodeArgv(

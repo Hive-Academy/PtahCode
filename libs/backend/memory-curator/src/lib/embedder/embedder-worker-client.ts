@@ -116,7 +116,11 @@ export class EmbedderWorkerClient implements IEmbeddingProvider, IReranker {
       async () => {
         // ModernBERT uses identical, unprefixed input for both roles.
         const reply = await this.request(
-          { type: 'embed', texts },
+          {
+            type: 'embed',
+            texts,
+            interactive: typeof call === 'object' && call.inputType === 'query',
+          },
           typeof call === 'number' ? call : call?.deadlineMs,
           typeof call === 'number' ? undefined : call?.signal,
         );
@@ -191,7 +195,18 @@ export class EmbedderWorkerClient implements IEmbeddingProvider, IReranker {
     const id = this.nextId++;
     this.cancelIdleTimer();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const onAbort = () => this.pending.get(id)?.reject(aborted());
+    const cancel = (error: Error) => {
+      const slot = this.pending.get(id);
+      if (!slot) return;
+      slot.reject(error);
+      try {
+        worker.postMessage({ type: 'cancel', id });
+      } catch {
+        // degradation-audit: reported - the caller already got `error`; only an
+        // exited worker refuses the cancel message.
+      }
+    };
+    const onAbort = () => cancel(aborted());
     try {
       return await new Promise<EmbedderWorkerResponse>((resolve, reject) => {
         this.pending.set(id, { resolve, reject });
@@ -199,9 +214,13 @@ export class EmbedderWorkerClient implements IEmbeddingProvider, IReranker {
         const budget = remainingMs(deadlineMs);
         if (budget <= 0) return reject(expired());
         if (Number.isFinite(budget)) {
-          timer = setTimeout(() => reject(expired()), budget);
+          timer = setTimeout(() => cancel(expired()), budget);
         }
-        worker.postMessage({ ...req, id });
+        // performance.now() has a different origin in the utility process.
+        const expiry = Number.isFinite(budget)
+          ? { expiresAtMs: Date.now() + budget }
+          : {};
+        worker.postMessage({ ...req, id, ...expiry });
       });
     } finally {
       clearTimeout(timer);

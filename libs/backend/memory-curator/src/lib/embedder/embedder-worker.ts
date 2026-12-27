@@ -30,7 +30,10 @@
  *           | { id, ok: false, error: string }
  *   stream:   { type: 'pipeline-progress', info }
  */
+import { constants, setPriority } from 'node:os';
 import { parentPort as workerThreadsParentPort } from 'node:worker_threads';
+import { MAX_EMBEDDER_THREADS } from './inference-budget';
+import { InferenceQueue, type InferenceRequest } from './inference-queue';
 import {
   LOCAL_INFERENCE,
   type EmbedderWorkerInbound,
@@ -91,6 +94,7 @@ if (electronParentPort) {
  * `ENOTDIR`. When absent (tests / unpackaged dev) the library default is used.
  */
 let modelCacheDir: string | null = null;
+let intraOpThreads = 1;
 
 interface TransformersEnv {
   cacheDir?: string;
@@ -189,6 +193,11 @@ function createLoader<T extends Target>(target: T) {
       configureTransformersEnv(mod.env);
       const pipeline = await mod.pipeline(task, modelId, {
         dtype,
+        session_options: {
+          intraOpNumThreads: intraOpThreads,
+          interOpNumThreads: 1,
+          extra: { session: { intra_op: { allow_spinning: '0' } } },
+        },
         progress_callback: (info: PipelineProgressInfo) => {
           if (info.status !== 'ready') progress(info);
         },
@@ -224,7 +233,7 @@ function createLoader<T extends Target>(target: T) {
 
   return {
     get: () => (cached ??= load()),
-    dispose: async () => {
+    dispose: async (settled: Promise<void>) => {
       const pending = cached;
       if (!pending) return;
       // Let the cancelled load clear its own cache and watchdogs before
@@ -235,17 +244,36 @@ function createLoader<T extends Target>(target: T) {
         return undefined;
       });
       if (cached === pending) cached = undefined;
+      await settled;
       await pipeline?.dispose();
     },
   };
 }
 
-const embedder = createLoader('embedder');
-const reranker = createLoader('reranker');
+const queue = new InferenceQueue();
+const cancellations = new Map<number, () => void>();
+let embedder = createLoader('embedder');
+let reranker = createLoader('reranker');
 
-async function embed(texts: readonly string[]): Promise<number[][]> {
+async function dispose(): Promise<void> {
+  const settled = queue.cancelPending();
+  const pending = [embedder.dispose(settled), reranker.dispose(settled)];
+  // A retry must never acquire a pipeline that is being released.
+  embedder = createLoader('embedder');
+  reranker = createLoader('reranker');
+  await Promise.all(pending);
+}
+
+async function embed(
+  request: InferenceRequest,
+  texts: readonly string[],
+): Promise<number[][]> {
   if (texts.length === 0) return [];
-  const vectors = await embedInBatches(await embedder.get(), texts);
+  const extract = await embedder.get();
+  const vectors = await embedInBatches(
+    (batch, options) => queue.enqueue(request, () => extract(batch, options)),
+    texts,
+  );
   if (
     vectors.some(
       (v) =>
@@ -258,6 +286,7 @@ async function embed(texts: readonly string[]): Promise<number[][]> {
 }
 
 async function rerank(
+  request: InferenceRequest,
   query: string,
   candidates: ReadonlyArray<{ id: string; text: string }>,
   topK: number,
@@ -266,16 +295,18 @@ async function rerank(
   const classifier = await reranker.get();
   // Transformers.js 3.8.1's classification helper drops text_pair and
   // max_length, then applies softmax to a single logit (always 1).
-  const inputs = classifier.tokenizer(
-    candidates.map(() => query),
-    {
-      text_pair: candidates.map((candidate) => candidate.text),
-      padding: true,
-      truncation: true,
-      max_length: LOCAL_INFERENCE.reranker.maxLength,
-    },
-  );
-  const { logits } = await classifier.model(inputs);
+  const { logits } = await queue.enqueue(request, () => {
+    const inputs = classifier.tokenizer(
+      candidates.map(() => query),
+      {
+        text_pair: candidates.map((candidate) => candidate.text),
+        padding: true,
+        truncation: true,
+        max_length: LOCAL_INFERENCE.reranker.maxLength,
+      },
+    );
+    return classifier.model(inputs);
+  });
   if (logits.data.length !== candidates.length) {
     throw new Error('Unexpected reranker output size');
   }
@@ -288,11 +319,14 @@ async function rerank(
   return scored.slice(0, topK);
 }
 
-async function warmup(): Promise<void> {
-  await embed(['warmup']);
-  void rerank('warmup', [{ id: 'x', text: 'warmup' }], 1).catch(() => {
-    // degradation-audit: optional-capability - retry the independent model on rerank.
-  });
+async function warmup(request: InferenceRequest): Promise<void> {
+  await embed(request, ['warmup']);
+  if (request.cancelled()) return;
+  void rerank(request, 'warmup', [{ id: 'x', text: 'warmup' }], 1).catch(
+    () => {
+      // degradation-audit: optional-capability - retry the independent model on rerank.
+    },
+  );
 }
 
 function workerError(error: unknown): string {
@@ -318,24 +352,52 @@ function workerError(error: unknown): string {
 async function handleMessage(msg: EmbedderWorkerInbound): Promise<void> {
   if (msg.type === 'init') {
     modelCacheDir = msg.modelCacheDir;
+    const threads = msg.intraOpThreads;
+    intraOpThreads =
+      Number.isInteger(threads) && threads >= 1
+        ? Math.min(MAX_EMBEDDER_THREADS, threads)
+        : 1;
+    if (msg.lowerProcessPriority === true) {
+      try {
+        setPriority(constants.priority.PRIORITY_BELOW_NORMAL);
+      } catch {
+        // degradation-audit: optional-capability - OS policy may deny renicing.
+      }
+    }
+    return;
+  }
+  if (msg.type === 'cancel') {
+    cancellations.get(msg.id)?.();
     return;
   }
 
+  const owner = embedder;
+  let cancelled = false;
+  const request: InferenceRequest = {
+    interactive:
+      msg.type === 'rerank' || (msg.type === 'embed' && msg.interactive),
+    expiresAtMs: 'expiresAtMs' in msg ? msg.expiresAtMs : undefined,
+    cancelled: () => cancelled || owner !== embedder,
+  };
+  cancellations.set(msg.id, () => {
+    cancelled = true;
+  });
   try {
     if (msg.type === 'embed') {
-      const vectors = await embed(msg.texts ?? []);
+      const vectors = await embed(request, msg.texts ?? []);
       post({ id: msg.id, ok: true, vectors });
       return;
     }
 
     if (msg.type === 'dispose') {
-      await Promise.all([embedder.dispose(), reranker.dispose()]);
+      await dispose();
       post({ id: msg.id, ok: true, vectors: [] });
       return;
     }
 
     if (msg.type === 'rerank') {
       const ranked = await rerank(
+        request,
         msg.query ?? '',
         msg.candidates ?? [],
         msg.topK ?? 10,
@@ -345,7 +407,7 @@ async function handleMessage(msg: EmbedderWorkerInbound): Promise<void> {
     }
 
     if (msg.type === 'warmup') {
-      await warmup();
+      await warmup(request);
       post({ id: msg.id, ok: true, ranked: [] });
       return;
     }
@@ -361,6 +423,8 @@ async function handleMessage(msg: EmbedderWorkerInbound): Promise<void> {
       ok: false,
       error: workerError(err),
     });
+  } finally {
+    cancellations.delete(msg.id);
   }
 }
 

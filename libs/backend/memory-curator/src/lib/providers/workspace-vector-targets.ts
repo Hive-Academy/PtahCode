@@ -3,10 +3,12 @@ import {
   VectorIndexSchemaService,
   VectorIndexRegistry,
   VectorIndexReader,
+  assertWorkspaceIndexKind,
   type SqliteDatabase,
   type IndexKind,
   type IndexLease,
   type VectorIndexHandle,
+  type WorkspaceIndexKind,
   type Route,
 } from '@ptah-extension/persistence-sqlite';
 import type { ReembedProgressWire } from '@ptah-extension/shared';
@@ -45,6 +47,9 @@ export function queueWorkspaceVectors(
   missingOnly = false,
 ) {
   if (!workspaceTableAvailable(db)) return;
+  // Knowledge returns without queueing. The binary branch below would treat
+  // argument four as a CODE root, which is not the knowledge contract.
+  if (kind === 'knowledge') return;
   const reader = new VectorIndexReader(db);
   const registry = new VectorIndexRegistry(db);
   const root =
@@ -70,6 +75,19 @@ export function queueWorkspaceVectors(
       { sourceKey, sourceRevision: randomUUID() },
       auth.root,
     );
+}
+
+/**
+ * Every path below reads either `code_vector_keys` or `memory_chunks`, so a
+ * knowledge handle must never reach one. A shared-registry reader cannot
+ * produce a knowledge handle today, but that is an invariant of another file;
+ * this guard makes the requirement local and testable.
+ */
+export function assertWorkspaceVectorHandle(
+  handle: VectorIndexHandle,
+  site: string,
+): void {
+  assertWorkspaceIndexKind(handle.kind, site);
 }
 
 function eligibleRoots(db: SqliteDatabase, handle: VectorIndexHandle) {
@@ -109,6 +127,7 @@ function releaseKeys(
 function retire(db: SqliteDatabase, route: Route, root: string) {
   const handle = new VectorIndexReader(db).resolve(route);
   if (!handle) return;
+  assertWorkspaceVectorHandle(handle, 'retire');
   db.transaction(() => {
     if (eligibleRoots(db, handle).has(root)) return;
     const job = new VectorIndexRegistry(db).job(route.namespaceId, root);
@@ -163,6 +182,7 @@ function page(
   cursor: string | null,
   keys: string[],
 ) {
+  assertWorkspaceVectorHandle(handle, 'page');
   const code = handle.kind === 'code';
   const select = code
     ? `SELECT rowid,id,workspace_root,text,text_hash ${codeFrom}`
@@ -200,6 +220,7 @@ const unpublished = new WeakMap<
 >();
 
 function planPage(missing: Source[], handle: VectorIndexHandle) {
+  assertWorkspaceVectorHandle(handle, 'planPage');
   const code = handle.kind === 'code';
   // Never combine bot and ordinary documents in the same provider request.
   const groups = new Map<string | null, Source[]>();
@@ -271,6 +292,7 @@ async function processPage(
   const registry = new VectorIndexRegistry(db);
   const job = registry.job(lease.namespaceId, auth.root);
   if (!job) return;
+  assertWorkspaceVectorHandle(handle, 'processPage');
   const code = handle.kind === 'code';
   const draining = job.stage === 'dirty';
   const dirty = draining ? registry.dirty(lease.namespaceId, auth.root) : [];
@@ -377,7 +399,8 @@ export function workspaceProgress(
 ): ReembedProgressWire {
   const reader = new VectorIndexReader(db);
   const registry = new VectorIndexRegistry(db);
-  const job = (kind: IndexKind) => {
+  // Memory and code only; knowledge progress is reported by its own surface.
+  const job = (kind: WorkspaceIndexKind) => {
     const route = reader.lookup(auth.space, kind, auth.revision);
     const state = route && registry.job(route.namespaceId, auth.root);
     return state?.selectionRevision === auth.revision ? state : null;
@@ -416,7 +439,9 @@ export function pendingWorkspacePage(
     .prepare(
       "SELECT j.namespace_id AS namespaceId,j.scope,j.selection_revision AS selectionRevision,j.generation,i.dim,i.kind FROM embedding_index_jobs j JOIN embedding_index_meta i ON j.namespace_id=i.namespace_id WHERE i.provider_id!='local' AND COALESCE(j.lease_expiry,0)<=?",
     )
-    .all(Date.now()) as (Route & { scope: string; kind: IndexKind })[];
+    // i.kind comes from embedding_index_meta, whose CHECK admits only
+    // 'memory' and 'code'. Knowledge rows live in knowledge_index_meta.
+    .all(Date.now()) as (Route & { scope: string; kind: WorkspaceIndexKind })[];
   for (const job of jobs) {
     const auth = targets.find((a) => a.root === job.scope);
     if (

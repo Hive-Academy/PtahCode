@@ -2,7 +2,10 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SessionChildRecord } from './session-child.registry';
-import { SessionChildStartStore } from './session-child-start.store';
+import {
+  piChildStartReceipt,
+  SessionChildStartStore,
+} from './session-child-start.store';
 
 const record: SessionChildRecord = {
   childSessionId: '11111111-2222-4333-8444-555555555555',
@@ -43,12 +46,17 @@ describe('SessionChildStartStore', () => {
     const store = new SessionChildStartStore(file, report);
     expect(store.load()).toEqual([]);
     const queued = store.save([record]);
-    const provisioning = store.save([{ ...record, startup: { kind: 'provisioning', stage: 'checkout' } }]);
+    const provisioning = store.save([
+      { ...record, startup: { kind: 'provisioning', stage: 'checkout' } },
+    ]);
     await Promise.all([queued, provisioning]);
     expect(await readFile(file, 'utf8')).not.toContain(record.task);
     expect(await readdir(directory)).toEqual(['startup.json']);
     expect(new SessionChildStartStore(file, report).load()).toMatchObject([
-      { parentSdkSessionId: 'parent-sdk', startup: { kind: 'provisioning', stage: 'checkout' } },
+      {
+        parentSdkSessionId: 'parent-sdk',
+        startup: { kind: 'provisioning', stage: 'checkout' },
+      },
     ]);
     const beforeClear = store.save([record]);
     store.saveAfterClear([]);
@@ -58,22 +66,49 @@ describe('SessionChildStartStore', () => {
     expect(report).not.toHaveBeenCalled();
   });
 
+  it('restores approved start values and the instruction digest without saving the prompt', async () => {
+    const store = new SessionChildStartStore(file, report);
+    const receipt = piChildStartReceipt({
+      action: 'start',
+      target: 'copilot',
+      folder: record.worktreePath,
+      effectiveMode: 'ask',
+      instruction: record.task,
+      network: true,
+      separateLaneSpending: true,
+      options: { model: 'fixture' },
+    });
+    expect(receipt.instructionDigest).toMatch(/^[0-9a-f]{64}$/);
+    await expect(
+      store.save([{ ...record, piInstruction: receipt }]),
+    ).resolves.toBe(true);
+    expect(await readFile(file, 'utf8')).not.toContain(record.task);
+    expect(store.load()[0].piInstruction).toEqual(receipt);
+  });
+
   it('reports invalid storage and can write a fresh document', async () => {
     const store = new SessionChildStartStore(file, report);
     await writeFile(file, 'bad JSON');
     expect(store.load()).toEqual([]);
     expect(report).toHaveBeenCalledTimes(1);
     await store.save([record]);
-    expect(store.load()).toMatchObject([{ startup: { kind: 'queued', reason: 'memory' } }]);
+    expect(store.load()).toMatchObject([
+      { startup: { kind: 'queued', reason: 'memory' } },
+    ]);
   });
 
   it('reports a failed write to the caller and keeps later saves usable', async () => {
-    const store = new SessionChildStartStore(join(file, 'startup.json'), report);
+    const store = new SessionChildStartStore(
+      join(file, 'startup.json'),
+      report,
+    );
     await writeFile(file, 'file blocks the store directory');
     await expect(store.save([record])).resolves.toBe(false);
     expect(report).toHaveBeenCalledTimes(1);
     await rm(file);
     await expect(store.save([record])).resolves.toBe(true);
-    expect(store.load()).toMatchObject([{ childSessionId: record.childSessionId }]);
+    expect(store.load()).toMatchObject([
+      { childSessionId: record.childSessionId },
+    ]);
   });
 });

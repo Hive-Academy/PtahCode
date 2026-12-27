@@ -1,13 +1,11 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "isolatedModules": true,
     "outDir": "../../../dist/out-tsc",
     "module": "commonjs",
     "moduleResolution": "node10",
-    "types": [
-      "jest",
-      "node"
-    ],
+    "types": ["jest", "node"],
     "emitDecoratorMetadata": true,
     "experimentalDecorators": true,
     "esModuleInterop": true,

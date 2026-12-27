@@ -343,10 +343,18 @@ const safeReceivers: Record<string, string[]> = {
   'handlers/cron-rpc.handlers.ts › CronRpcHandlers.register.cron:update': [
     'this.jobs.update',
   ],
+  'handlers/autocomplete-rpc.handlers.ts › AutocompleteRpcHandlers.listAntigravityCommands':
+    ['templatesByFolded.set = new Map'],
   'handlers/enhanced-prompts-rpc.handlers.ts › EnhancedPromptsRpcHandlers.registerRegenerate.enhancedPrompts:regenerate':
     ['this.regenerationsInFlight.set = new Map'],
   'handlers/indexing-rpc.handlers.ts › IndexingRpcHandlers.register.indexing:start':
     ['this.forcedFollowUps.set = new Map'],
+  'handlers/knowledge-rpc.handlers.ts › KnowledgeRpcHandlers.start': [
+    'this.runs.set = new Map',
+  ],
+  'harness/ai/new-project-facts.service.ts › applyQuoteGuard': [
+    'stated.set = new Map',
+  ],
   'handlers/plugin-rpc.handlers.ts › PluginRpcHandlers.registerReplaceKeptItems.plugins:replace-kept-items':
     ['byFamily.set = new Map', 'offered.set = new Map'],
   'handlers/review-rpc.handlers.ts › ReviewRpcHandlers.register.review:refresh':
@@ -408,6 +416,12 @@ const reviewed: Record<string, Review> = {
       count: 1,
       reviewedSafe:
         'forcedFollowUps is a Map of pending indexing requests (indexing-rpc.handlers.ts:102).',
+    },
+  'handlers/knowledge-rpc.handlers.ts › KnowledgeRpcHandlers.start › set:dynamic':
+    {
+      count: 1,
+      reviewedSafe:
+        'runs is a Map of in-flight preparation runs keyed by knowledge_source.id, used to cancel one and to refuse a second run of the same source. It holds no permission key and is never read as one.',
     },
   'handlers/llm-rpc-app.handlers.ts › LlmRpcHandlers.registerSetDefaultModel.llm:setDefaultModel › set:dynamic':
     {
@@ -485,6 +499,8 @@ const reviewed: Record<string, Review> = {
       reviewedSafe:
         'ReviewLaneSettingsStore.update writes only review.lanes.v1 (review-lane-settings.store.ts:28,70). The lanes object is the value, never a permission key.',
     },
+  'handlers/workspace-activation.ts › BoundedActivationRecords.put › set:dynamic':
+    { count: 1, nonRpcCaller: 'BoundedActivationRecords.put' },
   'handlers/workspace-rpc.handlers.ts › WorkspaceRpcHandlers.deferSessionImport › set:dynamic':
     { count: 2, nonRpcCaller: 'WorkspaceRpcHandlers.deferSessionImport' },
   'handlers/agent-config/cli-lane-defaults-config.ts › saveCliLaneDefaults › setConfiguration:dynamic':
@@ -590,10 +606,16 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'createNativeSessionControls.change' },
   'chat/codex-host/native-session-controls.ts › createNativeSessionControls.change › update:dynamic':
     { count: 1, nonRpcCaller: 'createNativeSessionControls.change' },
-  'chat/codex-host/native-session-controls.ts › createNativeSessionControls.setPermission › setSessionPermissionLevel':
-    { count: 1, nonRpcCaller: 'createNativeSessionControls.setPermission' },
-  'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.constructor › set:dynamic':
-    { count: 1, nonRpcCaller: 'ChatFollowUpQueueService.constructor' },
+  'chat/codex-host/native-session-controls.ts › createNativeSessionControls.setPermission.apply › setSessionPermissionLevel':
+    {
+      count: 1,
+      nonRpcCaller: 'createNativeSessionControls.setPermission.apply',
+    },
+  'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.beginProviderReplay › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'ChatFollowUpQueueService.beginProviderReplay',
+    },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.trackSubmission › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatFollowUpQueueService.trackSubmission' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.advanceStopGeneration › set:dynamic':
@@ -646,6 +668,12 @@ const reviewed: Record<string, Review> = {
     { count: 2, nonRpcCaller: 'createProviderSessionAuthStatusProbe.probeOne' },
   'chat/provider-session-host/provider-session-chat-host-ports.ts › createProviderSessionChatHostPorts.acquire › set:dynamic':
     { count: 2, nonRpcCaller: 'createProviderSessionChatHostPorts.acquire' },
+  // The tab map of a provider-session stream, not a setting.
+  'chat/provider-session-host/provider-session-chat-host-ports.ts › createProviderSessionChatHostPorts.setTabId › set:dynamic':
+    { count: 1, nonRpcCaller: 'createProviderSessionChatHostPorts.setTabId' },
+  // A hash of the Pi open options, not a setting.
+  'chat/provider-session-host/provider-session-open-request.ts › piPoolRequest › update:dynamic':
+    { count: 1, nonRpcCaller: 'piPoolRequest' },
   'chat/provider-session-host/provider-session-open-request.ts › createProviderSessionOpenRequests.openOptionsKey › update:dynamic':
     {
       count: 1,
@@ -677,6 +705,12 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'ChatPtahCliService.setSdkSessionId' },
   'chat/ptah-cli/chat-ptah-cli.service.ts › ChatPtahCliService.registerResumedSession › set:dynamic':
     { count: 2, nonRpcCaller: 'ChatPtahCliService.registerResumedSession' },
+  'chat/session/chat-carry-over-visible-turns.ts › alignTurns › set:dynamic': {
+    count: 1,
+    nonRpcCaller: 'alignTurns',
+  },
+  'chat/session/chat-carry-over-visible-turns.ts › mergeVisibleTurns › set:dynamic':
+    { count: 2, nonRpcCaller: 'mergeVisibleTurns' },
   'chat/session/chat-carry-over.service.ts › ChatCarryOverService.issueTicket › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatCarryOverService.issueTicket' },
   'chat/session/chat-session.service.ts › ChatSessionService.recordQueryRole › set:dynamic':
@@ -725,8 +759,12 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'SessionMcpStatusRegistry.write' },
   'chat/session/surface-submit-turn.service.ts › SurfaceSubmitTurnService.dispatch › set:dynamic':
     { count: 1, nonRpcCaller: 'SurfaceSubmitTurnService.dispatch' },
+  'chat/session/user-lane-submission-recorder.ts › UserLaneSubmissionRecorder.note › set:dynamic':
+    { count: 2, nonRpcCaller: 'UserLaneSubmissionRecorder.note' },
+  'chat/session/user-lane-submission-recorder.ts › UserLaneSubmissionRecorder.bind › set:dynamic':
+    { count: 1, nonRpcCaller: 'UserLaneSubmissionRecorder.bind' },
   'chat/streaming/chat-stream-broadcaster.service.ts › ChatStreamBroadcaster.streamEventsToWebview › set:dynamic':
-    { count: 3, nonRpcCaller: 'ChatStreamBroadcaster.streamEventsToWebview' },
+    { count: 5, nonRpcCaller: 'ChatStreamBroadcaster.streamEventsToWebview' },
   'chat/streaming/chat-stream-broadcaster.service.ts › ChatStreamBroadcaster.streamEventsToWebview › update:dynamic':
     { count: 1, nonRpcCaller: 'ChatStreamBroadcaster.streamEventsToWebview' },
   'chat/streaming/chat-stream-delivery-coordinator.service.ts › ChatStreamDeliveryCoordinator.getState › set:dynamic':
@@ -739,6 +777,12 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'StreamDeltaCoalescer.append' },
   'handlers/agent-rpc.handlers.ts › AgentRpcHandlers.migrateAgentOrchestrationSettings › setConfiguration:dynamic':
     { count: 1, nonRpcCaller: 'AgentRpcHandlers.register startup migration' },
+  'handlers/autocomplete-rpc.handlers.ts › AutocompleteRpcHandlers.listAntigravityCommands › set:dynamic':
+    {
+      count: 1,
+      reviewedSafe:
+        'templatesByFolded is a local Map of command templates keyed by folded name. It builds one menu answer and holds no permission key.',
+    },
   'handlers/auth/auth-status-cache.ts › AuthStatusCache.compute › set:dynamic':
     { count: 2, nonRpcCaller: 'AuthStatusCache.compute' },
   'handlers/child-tab-close-coordinator.ts › ChildTabCloseCoordinator.closeBatch › set:dynamic':
@@ -828,6 +872,11 @@ const reviewed: Record<string, Review> = {
       count: 1,
       nonRpcCaller: 'HarnessProposalTurnAttributionService.onPromptSubmit',
     },
+  'harness/ai/new-project-facts.service.ts › applyQuoteGuard › set:dynamic': {
+    count: 1,
+    reviewedSafe:
+      'stated is a local Map of the facts that applyQuoteGuard extracts from one text (new-project-facts.service.ts). It has no settings, file or permission access, and no permission or approval key is a FactId.',
+  },
   'harness/selection/skill-catalog.ts › claim › set:dynamic': {
     count: 1,
     nonRpcCaller: 'claim',
@@ -1311,6 +1360,17 @@ describe('census invariants', () => {
     );
     expect(audit(collect(file, changed), reviewed)).toContainEqual(
       expect.stringContaining('invalid reviewedSafe proof for fromLedger.set'),
+    );
+  });
+
+  it('rejects replacing the fact guard Map with a settings receiver under the same name', () => {
+    const file = 'harness/ai/new-project-facts.service.ts';
+    const changed = read(file).replace(
+      'new Map<FactId, ProjectFact>()',
+      'this.configManager',
+    );
+    expect(audit(collect(file, changed), reviewed)).toContainEqual(
+      expect.stringContaining('invalid reviewedSafe proof for stated.set'),
     );
   });
 

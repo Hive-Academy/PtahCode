@@ -6,7 +6,11 @@ import type {
   Route,
   VectorIndexHandle,
 } from './embedding-index.types';
-import { LOCAL_INDEX_SCOPE } from './embedding-index.types';
+import type { IndexKind, IndexRegistryTables } from './embedding-index.types';
+import {
+  INDEX_REGISTRY_BY_KIND,
+  LOCAL_INDEX_SCOPE,
+} from './embedding-index.types';
 import type { SqliteDatabase } from './sqlite-connection.service';
 import { validRoute, VectorIndexReader } from './vector-index-schema.service';
 
@@ -21,9 +25,20 @@ function expiry(now: number, ttlMs: number): number {
 /** A lease sequence is consumed once per committed page, even on same-owner reacquisition. */
 export class VectorIndexRegistry {
   private readonly reader: VectorIndexReader;
+  /**
+   * Job and dirty tables of this registry. Memory and code share
+   * `embedding_index_*`, so a default instance emits exactly the SQL it did
+   * before. Knowledge has its own registry (D16-REVISED) and is constructed
+   * with `'knowledge'`.
+   */
+  private readonly tables: IndexRegistryTables;
 
-  constructor(private readonly db: SqliteDatabase) {
-    this.reader = new VectorIndexReader(db);
+  constructor(
+    private readonly db: SqliteDatabase,
+    registryKind: IndexKind = 'memory',
+  ) {
+    this.tables = INDEX_REGISTRY_BY_KIND[registryKind];
+    this.reader = new VectorIndexReader(db, registryKind);
   }
 
   job(namespaceId: number, scope = LOCAL_INDEX_SCOPE): IndexJob | null {
@@ -33,7 +48,7 @@ export class VectorIndexRegistry {
           `SELECT generation, selection_revision AS selectionRevision,
       stage, cursor, completed, total, lease_owner AS leaseOwner, lease_expiry AS leaseExpiry,
       sequence, error_code AS errorCode, updated_at AS updatedAt
-      FROM embedding_index_jobs WHERE namespace_id=? AND scope=?`,
+      FROM ${this.tables.jobs} WHERE namespace_id=? AND scope=?`,
         )
         .get(namespaceId, scope) as IndexJob | undefined) ?? null
     );
@@ -52,9 +67,9 @@ export class VectorIndexRegistry {
       // Take the write lock before checking peers. A new revision starts at the beginning.
       this.db
         .prepare(
-          `INSERT INTO embedding_index_jobs
+          `INSERT INTO ${this.tables.jobs}
         (namespace_id,scope,selection_revision,generation,updated_at)
-        SELECT namespace_id,?,?,generation,? FROM embedding_index_meta
+        SELECT namespace_id,?,?,generation,? FROM ${this.tables.meta}
         WHERE namespace_id=? AND generation=? AND dim=?
         ON CONFLICT DO NOTHING`,
         )
@@ -71,7 +86,7 @@ export class VectorIndexRegistry {
       if (
         this.db
           .prepare(
-            `SELECT 1 FROM embedding_index_jobs
+            `SELECT 1 FROM ${this.tables.jobs}
         WHERE namespace_id=? AND lease_expiry>? AND lease_owner IS NOT NULL`,
           )
           .get(namespaceId, now)
@@ -81,7 +96,7 @@ export class VectorIndexRegistry {
       const result = this.db
         .prepare(
           `
-        UPDATE embedding_index_jobs
+        UPDATE ${this.tables.jobs}
         SET lease_owner=@owner, lease_expiry=@until, sequence=sequence+1, updated_at=@now,
           stage=CASE WHEN selection_revision=@revision AND stage!='retiring' THEN stage ELSE 'pending' END,
           cursor=CASE WHEN selection_revision=@revision AND stage!='retiring' THEN cursor END,
@@ -90,7 +105,7 @@ export class VectorIndexRegistry {
           error_code=NULL, selection_revision=@revision
         WHERE namespace_id=@namespaceId AND scope=@scope AND generation=@generation
           AND selection_revision<=@revision
-          AND EXISTS (SELECT 1 FROM embedding_index_meta
+          AND EXISTS (SELECT 1 FROM ${this.tables.meta}
             WHERE namespace_id=@namespaceId AND generation=@generation AND dim=@dim)
         RETURNING sequence`,
         )
@@ -122,13 +137,13 @@ export class VectorIndexRegistry {
     return this.db.transaction(() => {
       // A no-op write upgrades the deferred transaction before the clock read.
       this.db
-        .prepare('UPDATE embedding_index_jobs SET sequence=sequence WHERE 0')
+        .prepare(`UPDATE ${this.tables.jobs} SET sequence=sequence WHERE 0`)
         .run();
       const now = Date.now();
       return (
         this.db
           .prepare(
-            `UPDATE embedding_index_jobs SET lease_expiry=?, updated_at=?
+            `UPDATE ${this.tables.jobs} SET lease_expiry=?, updated_at=?
       WHERE namespace_id=? AND scope=? AND generation=? AND selection_revision=?
       AND lease_owner=? AND sequence=? AND lease_expiry>?`,
           )
@@ -151,7 +166,7 @@ export class VectorIndexRegistry {
     return (
       this.db
         .prepare(
-          `UPDATE embedding_index_jobs SET lease_owner=NULL, lease_expiry=NULL, updated_at=?
+          `UPDATE ${this.tables.jobs} SET lease_owner=NULL, lease_expiry=NULL, updated_at=?
       WHERE namespace_id=? AND scope=? AND generation=? AND selection_revision=?
       AND lease_owner=? AND sequence=?`,
         )
@@ -176,14 +191,14 @@ export class VectorIndexRegistry {
     this.db.transaction(() => {
       this.db
         .prepare(
-          `INSERT INTO embedding_index_dirty
+          `INSERT INTO ${this.tables.dirty}
         (namespace_id,scope,source_key,source_revision) VALUES (?,?,?,?)
         ON CONFLICT(namespace_id,scope,source_key) DO UPDATE SET source_revision=excluded.source_revision`,
         )
         .run(namespaceId, scope, key.sourceKey, key.sourceRevision);
       this.db
         .prepare(
-          `UPDATE embedding_index_jobs SET stage='dirty', updated_at=?
+          `UPDATE ${this.tables.jobs} SET stage='dirty', updated_at=?
         WHERE namespace_id=? AND scope=? AND stage='ready'`,
         )
         .run(Date.now(), namespaceId, scope);
@@ -194,7 +209,7 @@ export class VectorIndexRegistry {
     return this.db
       .prepare(
         `SELECT source_key AS sourceKey, source_revision AS sourceRevision
-      FROM embedding_index_dirty WHERE namespace_id=? AND scope=? ORDER BY source_key LIMIT 32`,
+      FROM ${this.tables.dirty} WHERE namespace_id=? AND scope=? ORDER BY source_key LIMIT 32`,
       )
       .all(namespaceId, scope) as DirtyKey[];
   }
@@ -207,7 +222,7 @@ export class VectorIndexRegistry {
     return this.db
       .prepare(
         `SELECT source_key AS sourceKey, source_revision AS sourceRevision
-      FROM embedding_index_dirty WHERE namespace_id=? AND scope=? AND source_key IN (${keys.map(() => '?').join(',')})`,
+      FROM ${this.tables.dirty} WHERE namespace_id=? AND scope=? AND source_key IN (${keys.map(() => '?').join(',')})`,
       )
       .all(lease.namespaceId, lease.scope, ...keys) as DirtyKey[];
   }
@@ -218,7 +233,7 @@ export class VectorIndexRegistry {
       keys.length > 0 &&
       !this.db
         .prepare(
-          `SELECT 1 FROM embedding_index_dirty
+          `SELECT 1 FROM ${this.tables.dirty}
       WHERE namespace_id=? AND scope=? AND source_key NOT IN (${keys.map(() => '?').join(',')}) LIMIT 1`,
         )
         .get(lease.namespaceId, lease.scope, ...keys)
@@ -288,10 +303,10 @@ export class VectorIndexRegistry {
       return this.db.transaction(() => {
         const result = this.db
           .prepare(
-            `UPDATE embedding_index_jobs SET sequence=sequence+1
+            `UPDATE ${this.tables.jobs} SET sequence=sequence+1
           WHERE namespace_id=? AND scope=? AND generation=? AND selection_revision=?
           AND lease_owner=? AND sequence=? AND lease_expiry>?
-          AND EXISTS (SELECT 1 FROM embedding_index_meta WHERE namespace_id=? AND generation=? AND dim=?)`,
+          AND EXISTS (SELECT 1 FROM ${this.tables.meta} WHERE namespace_id=? AND generation=? AND dim=?)`,
           )
           .run(
             namespaceId,
@@ -307,7 +322,7 @@ export class VectorIndexRegistry {
           );
         if (!result.changes || write() !== true) throw stale;
         if (acknowledged.length) {
-          const remove = this.db.prepare(`DELETE FROM embedding_index_dirty
+          const remove = this.db.prepare(`DELETE FROM ${this.tables.dirty}
             WHERE namespace_id=? AND scope=? AND source_key=? AND source_revision=?`);
           for (const key of acknowledged) {
             if (
@@ -323,7 +338,7 @@ export class VectorIndexRegistry {
         if (
           !this.db
             .prepare(
-              `UPDATE embedding_index_jobs SET stage=?, cursor=?, completed=?,
+              `UPDATE ${this.tables.jobs} SET stage=?, cursor=?, completed=?,
           total=?, error_code=?, updated_at=? WHERE namespace_id=? AND scope=? AND sequence=?
           AND lease_expiry>? AND lease_owner=? AND generation=? AND selection_revision=?`,
             )

@@ -161,6 +161,8 @@ export class TaskPrReconcilerService {
       linked: true,
     };
     if (hasCloseOut?.(pr.number)) {
+      // Preserve the linked worktree and sessions for late lane outcomes.
+      // recordMerge retries enrichment without replaying cleanup or learning.
       this.closeOut.recordMerge(request);
       return { kind: 'already-recorded', number: pr.number };
     }

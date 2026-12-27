@@ -28,6 +28,17 @@ export type McpCallerToolProfile = 'coding' | 'apps';
 export const INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
+ * Start of the routing id of each messaging gateway turn (Discord, Telegram,
+ * Slack). A chat tab uses a UUID, so the two cannot be confused.
+ */
+export const GATEWAY_ROUTING_ID_PREFIX = 'gw-';
+
+/** True for a session that a sender in a messaging app drives. */
+export function isGatewayRoutingId(routingId: string): boolean {
+  return routingId.startsWith(GATEWAY_ROUTING_ID_PREFIX);
+}
+
+/**
  * Identity and capability bound to one token. No raw secret.
  *
  * Phase tool profile (B4c contract for session delivery and B4d lane
@@ -57,6 +68,14 @@ export interface McpCallerBinding {
    * server rejects those five tools for every other caller.
    */
   readonly cronWriteApproval?: boolean;
+  /**
+   * `true` only on a credential of a chat tab, where a person can answer a
+   * permission card. The browser namespace then asks this person before an
+   * action on a real Chrome profile that the settings put behind an approval.
+   * No permission mode and no stored rule skips that card. For every other
+   * caller such an action is denied at once, because nobody can approve it.
+   */
+  readonly browserApproval?: boolean;
   /** Per-call approval integration for a session's workspace connectors. */
   readonly gatewayApproval?:
     | { readonly mode: 'host-prompted' }

@@ -98,12 +98,16 @@ export function resolvePtahHomeDir(): string {
 }
 
 /** Seed an isolated settings file once, leaving other Ptah data in place. */
-export function seedPtahSettingsFile(sourceDir: string, targetDir: string): void {
+export function seedPtahSettingsFile(
+  sourceDir: string,
+  targetDir: string,
+): void {
   const source = path.join(sourceDir, 'settings.json');
   const target = path.join(targetDir, 'settings.json');
   if (!fs.existsSync(source) || fs.existsSync(target)) return;
   const parsed: unknown = JSON.parse(fs.readFileSync(source, 'utf8'));
-  if (!isJsonObject(parsed)) throw new Error('Ptah settings seed must be a JSON object');
+  if (!isJsonObject(parsed))
+    throw new Error('Ptah settings seed must be a JSON object');
   // A development launch must not start a second bot poller or cron scheduler.
   const gateway = isJsonObject(parsed['gateway']) ? parsed['gateway'] : {};
   const cron = isJsonObject(parsed['cron']) ? parsed['cron'] : {};
@@ -112,7 +116,10 @@ export function seedPtahSettingsFile(sourceDir: string, targetDir: string): void
   if ('gateway.enabled' in parsed) parsed['gateway.enabled'] = false;
   if ('cron.enabled' in parsed) parsed['cron.enabled'] = false;
   fs.mkdirSync(targetDir, { recursive: true });
-  const temp = path.join(targetDir, `settings.json.seed-${process.pid}-${randomUUID()}.tmp`);
+  const temp = path.join(
+    targetDir,
+    `settings.json.seed-${process.pid}-${randomUUID()}.tmp`,
+  );
   try {
     fs.writeFileSync(temp, JSON.stringify(parsed, null, 2), { flag: 'wx' });
     // A hard link publishes atomically without replacing another dev's file.
@@ -121,7 +128,9 @@ export function seedPtahSettingsFile(sourceDir: string, targetDir: string): void
     } catch (error: unknown) {
       const code = fsErrorCode(error);
       if (code === 'EPERM' || code === 'EXDEV' || code === 'ENOTSUP') {
-        process.emitWarning(error instanceof Error ? error : new Error(String(error)));
+        process.emitWarning(
+          error instanceof Error ? error : new Error(String(error)),
+        );
         fs.copyFileSync(temp, target, fs.constants.COPYFILE_EXCL);
       } else {
         throw error;
@@ -149,7 +158,10 @@ export class PtahFileSettingsManager {
   /** Write serialization — prevents concurrent writes from corrupting the file */
   private writePromise: Promise<void> = Promise.resolve();
   /** The latest unresolved set() owns the optimistic value for its key. */
-  private readonly pendingWrites = new Map<string, { readonly epoch: number }>();
+  private readonly pendingWrites = new Map<
+    string,
+    { readonly epoch: number }
+  >();
   /** Counts every effective in-memory routing write, including rollback. */
   private routingConfigurationGeneration = 0;
   /** Bumped whenever a cross-process reload replaces the in-memory map. */
@@ -159,10 +171,19 @@ export class PtahFileSettingsManager {
    * Cross-process fs.watch() layers on top of these.
    */
   private readonly listeners = new Map<string, Set<(value: unknown) => void>>();
+  /** Listeners of every key, see {@link watchAll}. */
+  private readonly allKeysListeners = new Set<
+    (changedKeys: readonly string[]) => void
+  >();
   /** Active FSWatcher, set by enableCrossProcessWatch(). */
   private crossProcessWatcher: FSWatcher | null = null;
   /** Which path surface the active watcher is on. */
   private crossProcessWatchMode: CrossProcessWatchMode = null;
+  /** The last file image that {@link readStored} parsed. */
+  private stored: {
+    readonly version: string;
+    readonly values: Record<string, unknown>;
+  } | null = null;
   /** Debounce timer handle for coalescing rapid change events. */
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   /** Whether enableCrossProcessWatch() has been called (guards against double-init). */
@@ -248,7 +269,9 @@ export class PtahFileSettingsManager {
       if (this.pendingWrites.get(key) === pending) {
         this.pendingWrites.delete(key);
         if (this.reloadEpoch === pending.epoch) {
-          if (Object.prototype.hasOwnProperty.call(this.committedSettings, key)) {
+          if (
+            Object.prototype.hasOwnProperty.call(this.committedSettings, key)
+          ) {
             this.settings[key] = this.committedSettings[key];
           } else {
             delete this.settings[key];
@@ -269,6 +292,7 @@ export class PtahFileSettingsManager {
     this.listeners.get(key)?.forEach((cb) => {
       cb(value);
     });
+    this.notifyAllKeysListeners([key]);
   }
 
   /**
@@ -299,7 +323,9 @@ export class PtahFileSettingsManager {
         nextImage[key] = value;
       }
       const frozenSlice = Object.freeze(
-        Object.fromEntries(pendingEntries.map(([key]) => [key, nextImage[key]])),
+        Object.fromEntries(
+          pendingEntries.map(([key]) => [key, nextImage[key]]),
+        ),
       );
 
       await this.persistImage(nextImage);
@@ -328,6 +354,7 @@ export class PtahFileSettingsManager {
           }
         });
       }
+      this.notifyAllKeysListeners(pendingEntries.map(([key]) => key));
     };
 
     const write = this.writePromise.then(runBatch, runBatch);
@@ -339,6 +366,33 @@ export class PtahFileSettingsManager {
   /**
    * Get the file path for external access (e.g., migration logic).
    */
+  /**
+   * The value of `key` in the file on disk now. Unlike {@link get}, this sees
+   * neither an unfinished write nor a cached value whose change event was
+   * missed. A missing or unreadable file has no value.
+   */
+  readStored(key: string): unknown {
+    // An editor can empty or replace the file for a moment while it saves.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt)
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      try {
+        const { mtimeNs, ctimeNs, size, ino } = fs.statSync(this.filePath, {
+          bigint: true,
+        });
+        const version = [mtimeNs, ctimeNs, size, ino].join('/');
+        if (this.stored?.version !== version) {
+          const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf-8'));
+          this.stored = { version, values: flattenObject(parsed) };
+        }
+        return this.stored.values[key];
+      } catch {
+        this.stored = null;
+      }
+    }
+    return undefined;
+  }
+
   getFilePath(): string {
     return this.filePath;
   }
@@ -362,6 +416,53 @@ export class PtahFileSettingsManager {
         this.listeners.get(key)?.delete(cb);
       },
     };
+  }
+
+  /**
+   * The settings that are in the file NOW, as flat keys. It does not use the
+   * cache, so it is right also when the file watcher missed an event. A
+   * missing file has no settings.
+   *
+   * @throws when the file cannot be read or is not a JSON object.
+   */
+  readFileImage(): Readonly<Record<string, unknown>> {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.filePath, 'utf-8');
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      throw error;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!isJsonObject(parsed)) {
+      throw new Error('The settings file is not a JSON object.');
+    }
+    return flattenObject(parsed);
+  }
+
+  /**
+   * Subscribe to changes of every key, for callers whose keys are not known
+   * beforehand. Covers `set`, `setMany` and, with `enableCrossProcessWatch()`,
+   * an edit of the file by another process. One call per write or reload. An
+   * empty list means that the file was deleted or is not valid: the cache then
+   * keeps the previous values, and {@link readFileImage} tells the difference.
+   */
+  watchAll(cb: (changedKeys: readonly string[]) => void): ISettingsWatchHandle {
+    this.allKeysListeners.add(cb);
+    return { dispose: () => this.allKeysListeners.delete(cb) };
+  }
+
+  /** The write or reload is already done, so a failing listener is only logged. */
+  private notifyAllKeysListeners(changedKeys: readonly string[]): void {
+    for (const cb of this.allKeysListeners) {
+      try {
+        cb(changedKeys);
+      } catch (error: unknown) {
+        console.warn(
+          `[PtahFileSettingsManager] A settings listener failed (${fsErrorCode(error)})`,
+        );
+      }
+    }
   }
 
   /**
@@ -669,6 +770,7 @@ export class PtahFileSettingsManager {
       console.warn(
         `[PtahFileSettingsManager] Cross-process read failed for ${this.filePath}: ${msg}`,
       );
+      this.notifyAllKeysListeners([]);
       return;
     }
     const committedKeys = new Set([
@@ -712,6 +814,7 @@ export class PtahFileSettingsManager {
         cb(newVal);
       });
     }
+    this.notifyAllKeysListeners(changedKeys);
   }
 
   /**

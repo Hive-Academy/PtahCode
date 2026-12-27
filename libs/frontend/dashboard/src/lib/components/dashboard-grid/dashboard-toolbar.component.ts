@@ -68,7 +68,7 @@ import {
           class="h-3.5 w-3.5"
           aria-hidden="true"
         />
-        Refresh
+        <span class="compact:hidden">Refresh</span>
       </button>
     </div>
   `,

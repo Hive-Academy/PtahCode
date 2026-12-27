@@ -46,6 +46,8 @@ import { BootStatusService, LoggingService } from '@ptah-extension/core';
 import {
   ConfirmationDialogService,
   TabManagerService,
+  VoiceOwnerService,
+  type SessionVoice,
 } from '@ptah-extension/chat-state';
 import { SkeletonBlockComponent } from '@ptah-extension/chat-ui';
 import type { WorkflowKind } from '@ptah-extension/chat-types';
@@ -71,7 +73,10 @@ import {
 } from '../../molecules/session-list-row/session-list-row.component';
 import { groupSessionRows } from './session-row-groups';
 
-import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
+import {
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
 type SessionId = ChatSessionSummary['id'];
 /** The `data-action` buttons of a session row. */
 type RowAction = 'open' | 'organize' | 'rename' | 'delete';
@@ -190,6 +195,7 @@ export class PreviousSessionsModalComponent {
   protected readonly chatStore = inject(ChatStore);
   protected readonly bootStatus = inject(BootStatusService);
   private readonly tabManager = inject(TabManagerService);
+  private readonly voiceOwner = inject(VoiceOwnerService);
   private readonly dialog = inject(PreviousSessionsDialogService);
   private readonly organizer = inject(SessionOrganizerService);
   private readonly confirmDialog = inject(ConfirmationDialogService);
@@ -345,6 +351,11 @@ export class PreviousSessionsModalComponent {
     return this.tabManager.findTabBySessionId(sessionId) !== null;
   }
 
+  protected voiceFor(sessionId: SessionId): SessionVoice | null {
+    const tab = this.tabManager.findTabBySessionId(sessionId);
+    return tab ? this.voiceOwner.sessionVoice(tab.id) : null;
+  }
+
   protected workflowFor(sessionId: SessionId): WorkflowKind | null {
     return this.tabManager.workflowForSession(
       sessionId,
@@ -475,9 +486,12 @@ export class PreviousSessionsModalComponent {
 
   /** A failed rollback step keeps the row: it is the record of what is left. */
   protected hasFailedRollback(
-    rollback: readonly { readonly ok: boolean; readonly status?: string }[] | undefined,
+    rollback:
+      readonly { readonly ok: boolean; readonly status?: string }[] | undefined,
   ): boolean {
-    return rollback?.some((step) => !step.ok || step.status === 'failed') ?? false;
+    return (
+      rollback?.some((step) => !step.ok || step.status === 'failed') ?? false
+    );
   }
 
   /**
@@ -489,7 +503,8 @@ export class PreviousSessionsModalComponent {
     this.afterRender(() => {
       if (!this.dialog.isOpen() || this.nestedLayerOpen()) return;
       const active = this.document.activeElement;
-      if (active !== null && this.panel().nativeElement.contains(active)) return;
+      if (active !== null && this.panel().nativeElement.contains(active))
+        return;
       this.focusSearch();
     });
   }
@@ -556,7 +571,9 @@ export class PreviousSessionsModalComponent {
     }
     if (this.destroyed || !this.dialog.isOpen()) return;
     if (result === 'opened') {
-      this.announce(`Opened "${this.displayUtils.getSessionDisplayName(session)}".`);
+      this.announce(
+        `Opened "${this.displayUtils.getSessionDisplayName(session)}".`,
+      );
       return;
     }
     if (queryAtOpen !== this.queryGeneration) {

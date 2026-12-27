@@ -12,6 +12,7 @@ import { inject, injectable } from 'tsyringe';
 import {
   TOKENS,
   type BackgroundWorkAdmission,
+  type BackgroundWorkSignal,
   type Logger,
 } from '@ptah-extension/vscode-core';
 import {
@@ -45,15 +46,32 @@ import {
 } from './code-vector-backfill';
 
 const LEASE_MS = 120_000;
+const PACED_INFERENCE_PAUSE_MS = 5_000;
+const PACED_SCAN_PAUSE_MS = 250;
+type Admission = 'clear' | 'paced' | 'stopped';
+type Turn = 'dirty' | 'cursor' | 'drain';
 const IDLE_MS = 30_000;
 const MIB = 1024 * 1024;
+/**
+ * Kinds this coordinator reembeds. Knowledge is deliberately excluded.
+ *
+ * Knowledge chunks are embedded by the knowledge ingestion pipeline, not by
+ * this workspace coordinator, and `embedding_retired_tables` cannot tell a
+ * knowledge namespace from a memory one (see
+ * `vector-index-schema.service.ts`). The hardcoded kind lists below are safe
+ * precisely because `'knowledge'` can never enter them: do NOT "helpfully"
+ * replace them with every `IndexKind`.
+ */
+type ReembedKind = Exclude<IndexKind, 'knowledge'>;
 type Reason = NonNullable<ReembedProgressWire['reasonCode']>;
 type Stage = ReembedProgressWire['stage'];
 type Listener = (progress: ReembedProgressWire) => void;
 interface ActiveIndex {
-  kind: IndexKind;
+  kind: ReembedKind;
   registry: VectorIndexRegistry;
   lease: IndexLease;
+  inferred?: 'warmup' | 'page';
+  turn: Turn;
   count?: ReturnType<typeof scanCoverage>;
   coverage?: ReturnType<typeof scanCoverage>;
 }
@@ -90,6 +108,13 @@ export class ReembedCoordinator
   };
   private current?: ReembedProgressWire;
   private subscription?: Disposable;
+  private unsubscribeGovernor?: () => void;
+  private episode = 0;
+  private nextEligibleAt?: number;
+  private readonly turns = new Map<
+    ReembedKind,
+    Pick<ActiveIndex, 'lease' | 'turn'>
+  >();
   private active?: ActiveIndex;
   private timer?: ReturnType<typeof setTimeout>;
   private running = false;
@@ -120,7 +145,8 @@ export class ReembedCoordinator
     private readonly vec: Pick<VecStatusService, 'available'> &
       Partial<Pick<VecStatusService, 'on'>>,
     @inject(TOKENS.BACKGROUND_WORK_GOVERNOR, { isOptional: true })
-    private readonly governor: BackgroundWorkAdmission | null = null,
+    private readonly governor:
+      (BackgroundWorkAdmission & Partial<BackgroundWorkSignal>) | null = null,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
     private readonly workspace: Pick<
       IWorkspaceProvider,
@@ -254,6 +280,10 @@ export class ReembedCoordinator
     this.router?.invalidate();
     clearTimeout(this.timer);
     this.subscription?.dispose();
+    this.unsubscribeGovernor?.();
+    this.unsubscribeGovernor = undefined;
+    this.nextEligibleAt = undefined;
+    this.turns.clear();
     this.started = false;
     this.warmed = false;
     this.running = false;
@@ -280,8 +310,51 @@ export class ReembedCoordinator
     }
   }
 
+  private observeGovernor() {
+    this.unsubscribeGovernor ??= this.governor?.onChange?.((state) => {
+      if (state === 'disposed') this.dispose();
+      if (state === 'clear') {
+        this.episode++;
+        const paused = (this.nextEligibleAt ?? 0) > Date.now();
+        this.nextEligibleAt = undefined;
+        if (paused && !this.running) this.schedule(0);
+      }
+    });
+  }
+
+  private async admit(signal: AbortSignal): Promise<Admission> {
+    const governor = this.governor;
+    if (!governor || governor.isClear()) {
+      this.nextEligibleAt = undefined;
+      return 'clear';
+    }
+    while (this.nextEligibleAt === undefined) {
+      const episode = this.episode;
+      try {
+        const outcome = await governor.whenClear({
+          lane: 'memory-reembed',
+          signal,
+          maxDeferMs: 5000,
+        });
+        if (signal.aborted) return 'stopped';
+        if (governor.isClear()) return 'clear';
+        if (outcome === 'timeout' && episode === this.episode)
+          this.nextEligibleAt = 0;
+      } catch (error) {
+        // degradation-audit: optional-capability - host shutdown cancels admission.
+        if (signal.aborted) return 'stopped';
+        if (!(error instanceof Error && error.name === 'AbortError'))
+          throw error;
+        this.dispose();
+        return 'stopped';
+      }
+    }
+    return 'paced';
+  }
+
   private schedule(delay: number) {
     if (this.controller.signal.aborted) return;
+    this.observeGovernor();
     if (this.running) {
       this.requested = true;
       return;
@@ -321,8 +394,8 @@ export class ReembedCoordinator
     }
   }
 
-  private defer(reason: Reason) {
-    if (reason !== 'checkpoint-pressure') this.release();
+  private defer(reason: Reason, retainLease = false) {
+    if (reason !== 'checkpoint-pressure' && !retainLease) this.release();
     this.emit('waiting', reason);
     this.backoff = Math.min(10_000, this.backoff * 2);
     return this.backoff;
@@ -395,6 +468,7 @@ export class ReembedCoordinator
       !this.active &&
       !this.manual &&
       !workspacePage &&
+      // Knowledge is excluded by construction; see ReembedKind.
       (['memory', 'code'] as const).every((kind) => {
         const route = schema.lookup(space, kind);
         const job = route && registry.job(route.namespaceId);
@@ -407,15 +481,12 @@ export class ReembedCoordinator
       this.emit('ready');
       return this.started ? IDLE_MS : undefined;
     }
-    if (this.governor && !this.governor.isClear()) {
-      await this.governor.whenClear({
-        lane: 'memory-reembed',
-        signal,
-        maxDeferMs: 5000,
-      });
-      signal.throwIfAborted();
-      if (!this.governor.isClear()) return this.defer('busy');
-    }
+    this.observeGovernor();
+    const episode = this.episode;
+    const admission = await this.admit(signal);
+    if (admission === 'stopped' || signal.aborted) return;
+    const remaining = (this.nextEligibleAt ?? 0) - Date.now();
+    if (remaining > 0) return remaining;
     // Every index is already ready and only retired tables remain: dropping
     // them frees disk and WAL headroom rather than consuming it, so the
     // reservation that protects an active re-embed must not block it.
@@ -423,16 +494,11 @@ export class ReembedCoordinator
     // suspend this call; re-check `active`/`manual` freshly here so a job
     // that started while suspended is never treated as retirement-only.
     const onlyRetirement =
-      indexesReady &&
-      !this.active &&
-      !this.manual &&
-      schema.hasRetiredTables();
+      indexesReady && !this.active && !this.manual && schema.hasRetiredTables();
     // No reservation, claim, renewal or release during WAL pressure.
     if (
       !onlyRetirement &&
-      (!this.checkedAt ||
-        Date.now() - this.checkedAt >= 5000 ||
-        this.pressure)
+      (!this.checkedAt || Date.now() - this.checkedAt >= 5000 || this.pressure)
     ) {
       const reason = await this.preflight(db, signal);
       signal.throwIfAborted();
@@ -445,24 +511,50 @@ export class ReembedCoordinator
         return;
       }
     }
+    // A new busy episode can start while the disk probe is pending.
+    if (
+      episode !== this.episode &&
+      this.nextEligibleAt === undefined &&
+      !this.governor?.isClear()
+    )
+      return 0;
     if (this.manual && this.active?.kind === 'code') this.release();
     if (!this.active) {
-      const kinds: IndexKind[] =
+      // Knowledge is excluded by construction; see ReembedKind.
+      const kinds: ReembedKind[] =
         this.manual && !this.started ? ['memory'] : ['memory', 'code'];
       for (const kind of kinds) {
         const route = schema.register(space, kind);
         const job = registry.job(route.namespaceId);
-        if (job) this.counts[kind] = { done: job.completed, total: job.total };
         if (
           job?.stage === 'ready' &&
           !(kind === 'memory' && this.manual) &&
           schema.resolve(route)
-        )
+        ) {
+          this.counts[kind] = { done: job.completed, total: job.total };
           continue;
+        }
         const lease = registry.claim(route, this.owner, LEASE_MS);
         if (!lease) return this.defer('busy');
-        this.active = { kind, registry, lease };
-        this.emit('preparing');
+        const saved = this.turns.get(kind);
+        const sameJob =
+          saved?.lease.namespaceId === lease.namespaceId &&
+          saved.lease.generation === lease.generation &&
+          saved.lease.selectionRevision === lease.selectionRevision;
+        const turn = sameJob ? saved.turn : 'dirty';
+        this.turns.delete(kind);
+        this.active = { kind, registry, lease, turn };
+        // Only the claim consumed a sequence unless a peer intervened.
+        if (!sameJob || lease.sequence !== saved.lease.sequence + 1) {
+          const claimed = registry.job(lease.namespaceId);
+          if (claimed)
+            this.counts[kind] = {
+              done: claimed.completed,
+              total: claimed.total,
+            };
+        }
+        // A reclaimed job goes straight on to its next page; no stage flicker.
+        if (!sameJob) this.emit('preparing');
         break;
       }
       if (!this.active) {
@@ -490,7 +582,26 @@ export class ReembedCoordinator
     }
     const index = this.active;
     signal.throwIfAborted();
-    return this.processIndex(index, db, schema);
+    index.inferred = undefined;
+    const delay = await this.processIndex(index, db, schema);
+    if (
+      signal.aborted ||
+      delay !== 0 ||
+      admission !== 'paced' ||
+      this.nextEligibleAt === undefined
+    )
+      return delay;
+
+    this.backoff = 250;
+    const pause = index.inferred
+      ? PACED_INFERENCE_PAUSE_MS
+      : PACED_SCAN_PAUSE_MS;
+    this.nextEligibleAt = Date.now() + pause;
+    if (index.inferred === 'page' && this.active === index && !index.coverage) {
+      this.turns.set(index.kind, { lease: index.lease, turn: index.turn });
+      this.release();
+    }
+    return pause;
   }
 
   private async processIndex(
@@ -522,23 +633,9 @@ export class ReembedCoordinator
     if (!this.warmed && (!installed || job.stage !== 'dirty')) {
       this.emit('downloading');
       signal.throwIfAborted();
-      const heartbeat = setInterval(() => {
-        try {
-          if (!registry.renew(lease, LEASE_MS)) clearInterval(heartbeat);
-        } catch (error) {
-          this.logger.warn('[reembed] Warmup lease renewal failed', {
-            busy: busy(error),
-          });
-        }
-      }, LEASE_MS / 3);
-      heartbeat.unref?.();
-      const stop = () => clearInterval(heartbeat);
-      signal.addEventListener('abort', stop, { once: true });
-      try {
-        await this.embedder.warmup?.();
-      } finally {
-        stop();
-        signal.removeEventListener('abort', stop);
+      if (this.embedder.warmup) {
+        index.inferred = 'warmup';
+        await this.withHeartbeat(index, () => this.embedder.warmup?.());
       }
       signal.throwIfAborted();
       this.warmed = true;
@@ -573,6 +670,7 @@ export class ReembedCoordinator
       );
       const next = registry.checkpoint(lease, progress, () => true);
       if (next && manual && this.manual) this.manual.reset = false;
+      index.turn = 'dirty';
       index.count = undefined;
       index.coverage = undefined;
       return this.advance(index, next);
@@ -585,11 +683,18 @@ export class ReembedCoordinator
   }
 
   private advance(index: ActiveIndex, next: IndexLease | null) {
-    if (!next) return this.defer('busy');
+    if (!next) {
+      // An edit racing a repair can invalidate its acknowledgment alone.
+      const retained =
+        !!index.coverage && index.registry.renew(index.lease, LEASE_MS);
+      return this.defer('busy', retained);
+    }
+    const published = next.sequence !== index.lease.sequence;
     index.lease = next;
     const job = index.registry.job(next.namespaceId);
     if (!job) return this.defer('busy');
     this.counts[index.kind] = { done: job.completed, total: job.total };
+    if (published) this.emit(this.current?.stage ?? 'preparing');
     if (job.stage === 'ready') {
       this.release();
       if (index.kind === 'memory' && this.manual && !this.manual.reset) {
@@ -604,14 +709,37 @@ export class ReembedCoordinator
     return 0;
   }
 
-  private async infer(texts: readonly string[]) {
+  private async withHeartbeat<T>(index: ActiveIndex, work: () => T) {
+    const { signal } = this.controller;
+    const { registry, lease } = index;
+    const heartbeat = setInterval(() => {
+      try {
+        if (!registry.renew(lease, LEASE_MS)) clearInterval(heartbeat);
+      } catch (error) {
+        this.logger.warn('[reembed] Inference lease renewal failed', {
+          busy: busy(error),
+        });
+      }
+    }, LEASE_MS / 3);
+    heartbeat.unref?.();
+    const stop = () => clearInterval(heartbeat);
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      return await work();
+    } finally {
+      stop();
+      signal.removeEventListener('abort', stop);
+    }
+  }
+
+  private async infer(index: ActiveIndex, texts: readonly string[]) {
     const signal = this.controller.signal;
     signal.throwIfAborted();
     if (!texts.length) return [];
-    const result = await this.embedder.embed(texts, {
-      inputType: 'document',
-      signal,
-    });
+    index.inferred = 'page';
+    const result = await this.withHeartbeat(index, () =>
+      this.embedder.embed(texts, { inputType: 'document', signal }),
+    );
     signal.throwIfAborted();
     if (!this.vec.available) throw new Error('Vector extension unavailable');
     if (
@@ -631,7 +759,11 @@ export class ReembedCoordinator
   ) {
     const { signal } = this.controller;
     const { lease, registry, kind } = index;
-    const dirty = registry.dirty(lease.namespaceId);
+    const queued = registry.dirty(lease.namespaceId);
+    const live = job.stage === 'embedding' || job.stage === 'rebuilding';
+    if ((!live || index.turn === 'drain') && !queued.length)
+      return this.reconcile(db, index, job);
+    const dirty = live && index.turn === 'cursor' ? [] : queued;
     const progress = (size: number, cursor: string): IndexProgress => {
       const completed = job.completed + size;
       return dirty.length
@@ -644,8 +776,6 @@ export class ReembedCoordinator
           };
     };
     if (kind === 'memory') {
-      if (job.stage === 'dirty' && !dirty.length)
-        return this.reconcile(db, index, job);
       const page = readMemoryPage(db, lease, job.cursor, dirty);
       if (!page) return null;
       const last = page.rows.at(-1);
@@ -661,15 +791,21 @@ export class ReembedCoordinator
         const rows = existing
           ? page.rows.filter((row) => !existing.get(row.rowid))
           : page.rows;
-        const vectors = await this.infer(rows.map((row) => row.text));
+        const vectors = await this.infer(
+          index,
+          rows.map((row) => row.text),
+        );
         signal.throwIfAborted();
-        return publishMemoryPage(
+        const next = publishMemoryPage(
           db,
           lease,
           progress(page.rows.length, String(last?.rowid)),
           { ...page, rows },
           vectors,
         );
+        if (next && live && index.turn !== 'drain')
+          index.turn = dirty.length ? 'cursor' : 'dirty';
+        return next;
       }
     } else {
       const page = readCodePage(db, lease, job.cursor, dirty);
@@ -705,19 +841,26 @@ export class ReembedCoordinator
             }
             return true;
           });
-        const vectors = await this.infer(page.sources.map((row) => row.text));
+        const vectors = await this.infer(
+          index,
+          page.sources.map((row) => row.text),
+        );
         signal.throwIfAborted();
-        return publishCodePage(
+        const next = publishCodePage(
           db,
           lease,
           progress(page.hashes.length, last),
           page,
           vectors,
         );
+        if (next && live && index.turn !== 'drain')
+          index.turn = dirty.length ? 'cursor' : 'dirty';
+        return next;
       }
     }
     signal.throwIfAborted();
-    return this.reconcile(db, index, job);
+    index.turn = 'drain';
+    return queued.length ? lease : this.reconcile(db, index, job);
   }
 
   private reconcile(

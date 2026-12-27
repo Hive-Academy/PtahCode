@@ -24,6 +24,7 @@ function setup(backend?: string) {
     auth: new AuthSecretsService(
       child.resolve(TOKENS.EXTENSION_CONTEXT),
       logger,
+      {} as never,
     ),
   };
 }
@@ -63,6 +64,7 @@ it('preserves native extension SecretStorage writes', async () => {
   const auth = new AuthSecretsService(
     { extension: {}, secrets: { store } } as never,
     logger,
+    {} as never,
   );
   expect(await auth.setProtectedProviderKey('embedding.jina', 'key')).toBe(
     true,

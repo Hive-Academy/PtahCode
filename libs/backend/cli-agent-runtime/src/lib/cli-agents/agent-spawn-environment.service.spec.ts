@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { homedir } from 'os';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as path from 'path';
 import { promises as fsPromises } from 'fs';
 import type {
@@ -7,8 +8,15 @@ import type {
   IMcpServerStatus,
   IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
-import type { CliAdapterManifest, CliDetectionResult, CliType } from '@ptah-extension/shared';
-import { normalizeWorkspaceRoot, PTAH_CLI_PERMISSION_CAPABILITIES } from '@ptah-extension/shared';
+import type {
+  CliAdapterManifest,
+  CliDetectionResult,
+  CliType,
+} from '@ptah-extension/shared';
+import {
+  normalizeWorkspaceRoot,
+  PTAH_CLI_PERMISSION_CAPABILITIES,
+} from '@ptah-extension/shared';
 import {
   AgentSpawnEnvironment,
   DEFAULT_CONCURRENT_AGENTS,
@@ -56,13 +64,31 @@ interface EnvironmentHarness {
 }
 
 describe('memory admission settings', () => {
-  afterEach(() => { delete process.env['PTAH_VERIFY_FAKE_FREE_GB']; });
+  afterEach(() => {
+    delete process.env['PTAH_VERIFY_FAKE_FREE_GB'];
+  });
 
   it('clamps memory and queue timeout settings', () => {
-    expect(makeEnvironment({ config: { minFreeMemoryGb: -1, spawnQueueTimeoutMs: 1 } }).environment.minFreeMemoryGb()).toBe(0);
-    expect(makeEnvironment({ config: { minFreeMemoryGb: 200, spawnQueueTimeoutMs: 900_000 } }).environment.minFreeMemoryGb()).toBe(100);
-    expect(makeEnvironment({ config: { spawnQueueTimeoutMs: 1 } }).environment.spawnQueueTimeoutMs()).toBe(60_000);
-    expect(makeEnvironment({ config: { spawnQueueTimeoutMs: 900_000 } }).environment.spawnQueueTimeoutMs()).toBe(600_000);
+    expect(
+      makeEnvironment({
+        config: { minFreeMemoryGb: -1, spawnQueueTimeoutMs: 1 },
+      }).environment.minFreeMemoryGb(),
+    ).toBe(0);
+    expect(
+      makeEnvironment({
+        config: { minFreeMemoryGb: 200, spawnQueueTimeoutMs: 900_000 },
+      }).environment.minFreeMemoryGb(),
+    ).toBe(100);
+    expect(
+      makeEnvironment({
+        config: { spawnQueueTimeoutMs: 1 },
+      }).environment.spawnQueueTimeoutMs(),
+    ).toBe(60_000);
+    expect(
+      makeEnvironment({
+        config: { spawnQueueTimeoutMs: 900_000 },
+      }).environment.spawnQueueTimeoutMs(),
+    ).toBe(600_000);
   });
 
   it('reads the verification free memory override', () => {
@@ -138,42 +164,112 @@ function makeEnvironment(
 }
 
 describe('AgentSpawnEnvironment', () => {
+  it('restores only the Pi call and checks the lease after dispatch returns', async () => {
+    const other = new AsyncLocalStorage<string>();
+    const ticket = { agentId: 'a', startedAt: 'now' } as Parameters<
+      typeof AgentSpawnEnvironment.captureSpawnAdmission
+    >[0];
+    const check = jest.fn();
+    const lease = jest.fn();
+    await other.run('old', () =>
+      AgentSpawnEnvironment.withPiCall(
+        { ownerId: 'owner', chatMode: 'ask', check, lease },
+        async () => {
+          AgentSpawnEnvironment.captureSpawnAdmission(ticket);
+          await Promise.resolve();
+          AgentSpawnEnvironment.withSpawnAdmission(ticket, () =>
+            expect(other.getStore()).toBe('old'),
+          );
+          expect(lease).not.toHaveBeenCalled();
+        },
+      ),
+    );
+    other.run('new', () =>
+      AgentSpawnEnvironment.withSpawnAdmission(ticket, () => {
+        expect(other.getStore()).toBe('new');
+        expect(AgentSpawnEnvironment.piCall?.ownerId).toBe('owner');
+      }),
+    );
+    expect(lease).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
   it('shares Codex model, effort and legacy sandbox configuration with the API lane', () => {
-    const { environment } = makeEnvironment({ config: {
-      codexModel: 'gpt-configured', codexReasoningEffort: 'max', codexSandboxMode: 'read-only',
-    } });
-    expect(environment.resolveModel('codex-api', undefined).model).toBe('gpt-configured');
-    expect(environment.resolveReasoningEffort('codex-api').effort).toBe('xhigh');
+    const { environment } = makeEnvironment({
+      config: {
+        codexModel: 'gpt-configured',
+        codexReasoningEffort: 'max',
+        codexSandboxMode: 'read-only',
+      },
+    });
+    expect(environment.resolveModel('codex-api', undefined).model).toBe(
+      'gpt-configured',
+    );
+    expect(environment.resolveReasoningEffort('codex-api').effort).toBe(
+      'xhigh',
+    );
     const adapter = {
       name: 'codex-api',
       capabilities: () => ({
-        permissionModes: { plan: { state: 'supported', nativeMode: 'read-only', networkModes: ['deny'] } },
+        permissionModes: {
+          plan: {
+            state: 'supported',
+            nativeMode: 'read-only',
+            networkModes: ['deny'],
+          },
+        },
         networkModes: { deny: { state: 'supported' } },
       }),
     } as unknown as Parameters<typeof environment.resolveLanePolicy>[0];
     expect(environment.resolveLanePolicy(adapter, {})).toMatchObject({
-      cli: 'codex-api', sandboxMode: 'read-only', networkAccess: false,
+      cli: 'codex-api',
+      sandboxMode: 'read-only',
+      networkAccess: false,
       requested: { permissionSource: 'saved', networkSource: 'saved' },
     });
 
-    expect(() => environment.resolveLanePolicy(adapter, { permission: 'ask', parentLevel: 'yolo' }))
-      .toThrow(expect.objectContaining({ refusal: expect.objectContaining({ cli: 'codex-api' }) }));
+    expect(() =>
+      environment.resolveLanePolicy(adapter, {
+        permission: 'ask',
+        parentLevel: 'yolo',
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        refusal: expect.objectContaining({ cli: 'codex-api' }),
+      }),
+    );
 
-    const configured = makeEnvironment({ config: {
-      cliLaneDefaults: { codex: { permission: 'yolo' }, 'codex-api': { permission: 'plan', network: 'deny' } },
-    } });
-    expect(configured.environment.resolveLanePolicy(adapter, {})).toMatchObject({
-      cli: 'codex-api', sandboxMode: 'read-only', networkAccess: false,
+    const configured = makeEnvironment({
+      config: {
+        cliLaneDefaults: {
+          codex: { permission: 'yolo' },
+          'codex-api': { permission: 'plan', network: 'deny' },
+        },
+      },
     });
+    expect(configured.environment.resolveLanePolicy(adapter, {})).toMatchObject(
+      {
+        cli: 'codex-api',
+        sandboxMode: 'read-only',
+        networkAccess: false,
+      },
+    );
   });
 
   it('spawns with yolo permission and network allowed when no lane policy row or permission was requested', () => {
     const { environment } = makeEnvironment();
     const manifest = PTAH_CLI_PERMISSION_CAPABILITIES as CliAdapterManifest;
-    const adapter = { name: 'ptah-cli' as const, capabilities: () => manifest } as unknown as Parameters<typeof environment.resolveLanePolicy>[0];
+    const adapter = {
+      name: 'ptah-cli' as const,
+      capabilities: () => manifest,
+    } as unknown as Parameters<typeof environment.resolveLanePolicy>[0];
 
     expect(environment.resolveLanePolicy(adapter, {})).toMatchObject({
-      requested: { permission: 'yolo', network: 'allow', permissionSource: 'built-in', networkSource: 'built-in' },
+      requested: {
+        permission: 'yolo',
+        network: 'allow',
+        permissionSource: 'built-in',
+        networkSource: 'built-in',
+      },
       permissionMode: 'bypassPermissions',
     });
   });
@@ -181,22 +277,31 @@ describe('AgentSpawnEnvironment', () => {
   it('caps a ptah-cli lane to plan under a plan parent despite the yolo built-in default', () => {
     const { environment } = makeEnvironment();
     const manifest = PTAH_CLI_PERMISSION_CAPABILITIES as CliAdapterManifest;
-    const adapter = { name: 'ptah-cli' as const, capabilities: () => manifest } as unknown as Parameters<typeof environment.resolveLanePolicy>[0];
+    const adapter = {
+      name: 'ptah-cli' as const,
+      capabilities: () => manifest,
+    } as unknown as Parameters<typeof environment.resolveLanePolicy>[0];
 
-    expect(environment.resolveLanePolicy(adapter, { parentLevel: 'plan' })).toMatchObject({
+    expect(
+      environment.resolveLanePolicy(adapter, { parentLevel: 'plan' }),
+    ).toMatchObject({
       requested: { permission: 'plan', permissionSource: 'parent-plan' },
       permissionMode: 'plan',
     });
   });
 
   it('retains valid budget limits when another key is invalid', () => {
-    const { environment, logger } = makeEnvironment({ config: {
-      warnRatio: 2,
+    const { environment, logger } = makeEnvironment({
+      config: {
+        warnRatio: 2,
+        stopWeightedTokens: 2_000,
+        maxDurationMin: 30,
+      },
+    });
+    expect(environment.resolveAgentBudgetSettings()).toMatchObject({
+      warnRatio: 0.85,
       stopWeightedTokens: 2_000,
       maxDurationMin: 30,
-    } });
-    expect(environment.resolveAgentBudgetSettings()).toMatchObject({
-      warnRatio: 0.85, stopWeightedTokens: 2_000, maxDurationMin: 30,
     });
     expect(logger.warn).toHaveBeenCalledTimes(1);
   });
@@ -210,15 +315,23 @@ describe('AgentSpawnEnvironment', () => {
         config: { codexReasoningEffort: 'max' },
         effort: 'high',
       });
-      expect(environment.resolveReasoningEffort('codex', {
-        nativeEfforts: { provenance: 'native', supported: ['max'], default: null },
-      })).toMatchObject({ effort: 'max', step: 2, disposition: 'native-match' });
+      expect(
+        environment.resolveReasoningEffort('codex', {
+          nativeEfforts: {
+            provenance: 'native',
+            supported: ['max'],
+            default: null,
+          },
+        }),
+      ).toMatchObject({ effort: 'max', step: 2, disposition: 'native-match' });
     });
 
     it('uses the Copilot CLI default unless a Copilot effort is selected', () => {
       const { environment } = makeEnvironment({ effort: 'high' });
       expect(environment.resolveReasoningEffort('codex').effort).toBe('high');
-      expect(environment.resolveReasoningEffort('copilot').effort).toBeUndefined();
+      expect(
+        environment.resolveReasoningEffort('copilot').effort,
+      ).toBeUndefined();
     });
 
     it('lets a concrete per-CLI setting win over the UI selection', () => {
@@ -333,57 +446,102 @@ describe('AgentSpawnEnvironment', () => {
   describe('resolveModel()', () => {
     const low = 'gemini-4-hydrogen-low';
     const route = {
-      routeId: 'r', phaseId: 'review', laneId: 'antigravity', source: 'ranking',
-      model: 'lane-default', effort: 'high', decisionModel: null, proposalConfidence: null,
+      routeId: 'r',
+      phaseId: 'review',
+      laneId: 'antigravity',
+      source: 'ranking',
+      model: 'lane-default',
+      effort: 'high',
+      decisionModel: null,
+      proposalConfidence: null,
     } as const;
 
-    it.each([undefined, low])('refuses a below-floor default with request %s', (request) => {
-      const { environment } = makeEnvironment({ config: { antigravityModel: low } });
-      expect(() => environment.resolveModel('antigravity', request, undefined, {
-        ...route, belowFloorModel: low,
-      })).toThrow(expect.objectContaining({
-        name: 'LaneSpawnPolicyError',
-        refusal: expect.objectContaining({ code: 'MODEL_BELOW_EFFORT_FLOOR' }),
-      }));
-    });
+    it.each([undefined, low])(
+      'refuses a below-floor default with request %s',
+      (request) => {
+        const { environment } = makeEnvironment({
+          config: { antigravityModel: low },
+        });
+        expect(() =>
+          environment.resolveModel('antigravity', request, undefined, {
+            ...route,
+            belowFloorModel: low,
+          }),
+        ).toThrow(
+          expect.objectContaining({
+            name: 'LaneSpawnPolicyError',
+            refusal: expect.objectContaining({
+              code: 'MODEL_BELOW_EFFORT_FLOOR',
+            }),
+          }),
+        );
+      },
+    );
 
     it('checks the live policy even when a resumed lane has a stale snapshot', () => {
       const config = { antigravityModel: low, spawnRoutingPolicy: 'off' };
       const { environment } = makeEnvironment({ config });
       const facts = { ...route, belowFloorModel: low, effort: 'xhigh' };
-      expect(environment.resolveModel('antigravity', undefined, undefined, {
-        ...facts, spawnRoutingPolicy: 'enforce',
-      })).toEqual({ model: low, source: 'setting' });
+      expect(
+        environment.resolveModel('antigravity', undefined, undefined, {
+          ...facts,
+          spawnRoutingPolicy: 'enforce',
+        }),
+      ).toEqual({ model: low, source: 'setting' });
       config.spawnRoutingPolicy = 'advise';
-      expect(() => environment.resolveModel('antigravity', undefined, undefined, {
-        ...facts, spawnRoutingPolicy: 'off',
-      })).toThrow('is below the effort floor for review');
+      expect(() =>
+        environment.resolveModel('antigravity', undefined, undefined, {
+          ...facts,
+          spawnRoutingPolicy: 'off',
+        }),
+      ).toThrow('is below the effort floor for review');
     });
 
     it('allows a different requested or replayed model even if the setting remains excluded', () => {
-      const { environment } = makeEnvironment({ config: { antigravityModel: low } });
+      const { environment } = makeEnvironment({
+        config: { antigravityModel: low },
+      });
       const model = 'gemini-4-hydrogen-high';
-      expect(environment.resolveModel('antigravity', model, undefined, {
-        ...route, belowFloorModel: low, spawnRoutingPolicy: 'enforce',
-      })).toEqual({ model, source: 'request' });
+      expect(
+        environment.resolveModel('antigravity', model, undefined, {
+          ...route,
+          belowFloorModel: low,
+          spawnRoutingPolicy: 'enforce',
+        }),
+      ).toEqual({ model, source: 'request' });
     });
 
-    it.each(['gemini-4-hydrogen-high', undefined])('allows a changed or cleared setting (%s)', (model) => {
-      const { environment } = makeEnvironment({ config: { antigravityModel: model } });
-      expect(environment.resolveModel('antigravity', undefined, undefined, {
-        ...route, belowFloorModel: low,
-      })).toEqual({ model, source: model ? 'setting' : 'cli-default' });
-    });
+    it.each(['gemini-4-hydrogen-high', undefined])(
+      'allows a changed or cleared setting (%s)',
+      (model) => {
+        const { environment } = makeEnvironment({
+          config: { antigravityModel: model },
+        });
+        expect(
+          environment.resolveModel('antigravity', undefined, undefined, {
+            ...route,
+            belowFloorModel: low,
+          }),
+        ).toEqual({ model, source: model ? 'setting' : 'cli-default' });
+      },
+    );
 
     it('keeps ordinary defaults and prefers a concrete route over the setting', () => {
-      const { environment } = makeEnvironment({ config: { antigravityModel: low } });
+      const { environment } = makeEnvironment({
+        config: { antigravityModel: low },
+      });
       for (const facts of [undefined, route]) {
-        expect(environment.resolveModel('antigravity', undefined, undefined, facts))
-          .toEqual({ model: low, source: 'setting' });
+        expect(
+          environment.resolveModel('antigravity', undefined, undefined, facts),
+        ).toEqual({ model: low, source: 'setting' });
       }
       const model = 'gemini-4-hydrogen-high';
-      expect(environment.resolveModel('antigravity', undefined, undefined, { ...route, model }))
-        .toEqual({ model, source: 'route' });
+      expect(
+        environment.resolveModel('antigravity', undefined, undefined, {
+          ...route,
+          model,
+        }),
+      ).toEqual({ model, source: 'route' });
     });
 
     it('uses a Claude tier as a model alias only without an explicit model', () => {
@@ -623,27 +781,48 @@ describe('AgentSpawnEnvironment', () => {
   describe('validateWorkingDirectory() — no resolver registered', () => {
     it('accepts the workspace and an injected trusted root, but rejects other directories', async () => {
       const { environment } = makeEnvironment({ trustedRoots: [ROOT_B] });
-      await expect(environment.validateWorkingDirectory(path.join(ROOT_A, 'src'))).resolves.toBeUndefined();
-      await expect(environment.validateWorkingDirectory(path.join(ROOT_B, 'attempt-1'))).resolves.toBeUndefined();
-      await expect(environment.validateWorkingDirectory('D:\\outside\\attempt-1')).rejects.toThrow(/within workspace root/);
+      await expect(
+        environment.validateWorkingDirectory(path.join(ROOT_A, 'src')),
+      ).resolves.toBeUndefined();
+      await expect(
+        environment.validateWorkingDirectory(path.join(ROOT_B, 'attempt-1')),
+      ).resolves.toBeUndefined();
+      await expect(
+        environment.validateWorkingDirectory('D:\\outside\\attempt-1'),
+      ).rejects.toThrow(/within workspace root/);
     });
 
     it('skips an absent trusted root while keeping workspace validation', async () => {
-      const { environment, logger } = makeEnvironment({ trustedRoots: [ROOT_B] });
+      const { environment, logger } = makeEnvironment({
+        trustedRoots: [ROOT_B],
+      });
       mockedRealpath.mockImplementation(async (input) => {
-        if (String(input) === ROOT_B) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        if (String(input) === ROOT_B)
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' });
         return String(input);
       });
-      await expect(environment.validateWorkingDirectory(path.join(ROOT_A, 'src'))).resolves.toBeUndefined();
-      await expect(environment.validateWorkingDirectory('D:\\outside\\src')).rejects.toThrow(/within workspace root/);
-      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Skipping unresolved trusted root'), expect.any(Object));
+      await expect(
+        environment.validateWorkingDirectory(path.join(ROOT_A, 'src')),
+      ).resolves.toBeUndefined();
+      await expect(
+        environment.validateWorkingDirectory('D:\\outside\\src'),
+      ).rejects.toThrow(/within workspace root/);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Skipping unresolved trusted root'),
+        expect.any(Object),
+      );
     });
 
     it('rejects a symlink from a trusted root to a directory outside it', async () => {
       const { environment } = makeEnvironment({ trustedRoots: [ROOT_B] });
       mockedRealpath.mockImplementation(async (input) =>
-        String(input) === path.join(ROOT_B, 'linked') ? 'D:\\outside\\payload' : String(input));
-      await expect(environment.validateWorkingDirectory(path.join(ROOT_B, 'linked'))).rejects.toThrow(/within workspace root/);
+        String(input) === path.join(ROOT_B, 'linked')
+          ? 'D:\\outside\\payload'
+          : String(input),
+      );
+      await expect(
+        environment.validateWorkingDirectory(path.join(ROOT_B, 'linked')),
+      ).rejects.toThrow(/within workspace root/);
     });
 
     it('validates the working directory against the platform provider root, as before', async () => {
@@ -660,7 +839,8 @@ describe('AgentSpawnEnvironment', () => {
       const { environment } = makeEnvironment({ providerRoot: ROOT_A });
       mockedRealpath.mockImplementation(async (input) => {
         const value = String(input);
-        if (value === path.join(ROOT_A, 'linked-out')) return 'D:\\outside\\payload';
+        if (value === path.join(ROOT_A, 'linked-out'))
+          return 'D:\\outside\\payload';
         return value;
       });
 
@@ -681,7 +861,9 @@ describe('AgentSpawnEnvironment', () => {
     it('rejects a Windows sibling whose path only shares the workspace prefix', async () => {
       const { environment } = makeEnvironment({ providerRoot: ROOT_A });
       await expect(
-        environment.validateWorkingDirectory(path.join(`${ROOT_A}-evil`, 'sub')),
+        environment.validateWorkingDirectory(
+          path.join(`${ROOT_A}-evil`, 'sub'),
+        ),
       ).rejects.toThrow(/within workspace root/);
     });
 
@@ -786,6 +968,32 @@ describe('AgentSpawnEnvironment', () => {
       expect(logger.warn).toHaveBeenCalledWith(
         expect.stringContaining('disk full'),
       );
+    });
+  });
+
+  describe('piConfiguredAgent()', () => {
+    const configs = [
+      {
+        id: 'agent-a',
+        name: 'Agent A',
+        providerId: 'anthropic',
+        enabled: true,
+        updatedAt: 1,
+        credentialSource: 'instance' as const,
+      },
+    ];
+
+    it('refuses effort and files on a configured Pi lane with guidance', () => {
+      expect(() =>
+        AgentSpawnEnvironment.piConfiguredAgent(configs, 'agent-a', {
+          effort: 'low',
+        } as never),
+      ).toThrow(/saved agent/i);
+      expect(() =>
+        AgentSpawnEnvironment.piConfiguredAgent(configs, 'agent-a', {
+          files: ['src/index.ts'],
+        } as never),
+      ).toThrow(/task text/i);
     });
   });
 });

@@ -18,9 +18,10 @@ import {
  * makes an eager tool longer, or makes another tool eager, must raise it with
  * a measured reason in the same change.
  */
-const EAGER_TOOL_COUNT = 19;
+const EAGER_TOOL_COUNT = 20;
 // TASK_2026_2479: +7 measured chars, the ptah_agent_spawn CLI enum gained 'codex-api'.
-const EAGER_TOOL_CHAR_BUDGET = 21_232;
+// TASK_2026_2581: +1,000 chars, ptah_project_state_update became eager (measured total 22,000).
+const EAGER_TOOL_CHAR_BUDGET = 22_232;
 
 const deps: ProtocolHandlerDependencies = {
   ptahAPI: {} as PtahAPI,

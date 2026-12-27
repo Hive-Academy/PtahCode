@@ -32,7 +32,10 @@ import {
   type AgentModelInfo,
   type AgentSessionStartConfig,
   type AgentSessionResumeConfig,
+  type ChatQuestionCards,
   type FlatStreamEventUnion,
+  type PermissionChangeSource,
+  type PermissionLevel,
   type ProviderInfo,
   type QueuedFollowUpStateChange,
   type QueuedFollowUpSnapshot,
@@ -58,8 +61,10 @@ import {
   type TrackedSession as ControlledSession,
 } from './codex-chat-session-controls';
 import { z } from 'zod';
+import type { RestoredChildLimit } from '../permission/restore-child-limit';
 import {
   publishUntilAdmitted,
+  startUntilAdmitted,
   type CodexChatAdmission,
 } from './codex-chat-admission';
 import { CodexChatPeerQueue } from './codex-chat-peer-queue';
@@ -80,7 +85,12 @@ export interface CodexChatMetadataPort {
     sessionId: SessionId,
     identity: CodexThreadIdentity,
     title?: string,
+    questionCards?: ChatQuestionCards,
   ): Promise<void>;
+  /** Reads persisted page-question mode for metadata-only resume when available. */
+  readQuestionCards?(
+    sessionId: SessionId,
+  ): Promise<ChatQuestionCards | undefined>;
   /** Called once for a completed native turn. Optional for older host fakes. */
   completedTurn?(sessionId: SessionId): Promise<void>;
   readUsage?(sessionId: SessionId): Promise<{
@@ -128,6 +138,28 @@ export interface CodexChatAdapterPorts {
   }>;
   /** Throws the host's coded option error for unreviewed keys; strips ambient keys. */
   checkOptions(config: AgentSessionResumeConfig): void;
+  /**
+   * Restores the stored limit of a child session on resume, before the profile
+   * is built and the resume is admitted. Returns the resolved level and the
+   * release of the registered limit, or `undefined` when the session has no
+   * limit. A rejection refuses the resume (fail closed).
+   */
+  restoreChildLimit?(
+    sessionId: SessionId,
+    tabId: string | undefined,
+    callerLevel?: RestoredChildLimit['level'],
+  ): Promise<RestoredChildLimit | undefined>;
+  /** Persist the user's child-tab choice under the native thread id. */
+  persistChildUserLevel?(
+    sessionId: SessionId,
+    level: RestoredChildLimit['level'],
+  ): Promise<void>;
+  /** Reports a live level change after it succeeded; it must not throw. */
+  notifyLevelChange?(
+    sessionId: SessionId,
+    level: PermissionLevel,
+    source: PermissionChangeSource,
+  ): void;
   /** Build a validated profile from this session (never focused provider state).
    * Load native resume identity, enforce immutable home/workspace/provider, and
    * reject unsupported caller options rather than dropping them. */
@@ -137,7 +169,10 @@ export interface CodexChatAdapterPorts {
   ): Promise<{
     readonly profile: CodexExecutionProfile & {
       readonly disabledUserMcpServers?: readonly string[];
-      readonly admitChatDispatch?: (home: string, connection: string) => Promise<boolean>;
+      readonly admitChatDispatch?: (
+        home: string,
+        connection: string,
+      ) => Promise<boolean>;
     };
     /** Host-local only. Never persist or send these through MCP or chat RPC. */
     readonly apiLaunch?: {
@@ -189,6 +224,8 @@ export interface CodexChatAdapterPorts {
    * staging call neither hook; a losing open does not close a published winner's state.
    */
   readonly sessions?: CodexChatSessionLifecycle;
+  /** Holds `AskUserQuestion` / `requestUserInput` cards for page-question tabs. */
+  readonly holdPageQuestions?: (tabId: string) => () => void;
   readonly driver: CodexChatDriverGate;
   /** Drain follow-up streams into the same chat channel as the initial stream. */
   publish(
@@ -229,7 +266,10 @@ export interface CodexChatDriverGate {
 export class CodexChatAdapter implements NativeChatAdapter {
   private readonly sessions = new Map<SessionId, TrackedSession>();
   private readonly runtimeContexts = new WeakMap<CodexContext, CodexContext>();
-  private readonly opening = new Map<string, { cancelled: boolean; abortController: AbortController }>();
+  private readonly opening = new Map<
+    string,
+    { cancelled: boolean; abortController: AbortController }
+  >();
   private disposed = false;
   private generation = 0;
   private resolved?: Parameters<
@@ -249,12 +289,41 @@ export class CodexChatAdapter implements NativeChatAdapter {
   private readonly usagePersistenceDisabled =
     new WeakSet<CodexSessionUsageOwner>();
 
+  effectiveRoute(sessionId: string) {
+    const id = this.resolveLiveSessionId(sessionId);
+    const session = id && this.sessions.get(id);
+    if (!session || session.closing || session.abort.signal.aborted)
+      return undefined;
+    const runtime =
+      this.runtimeContexts.get(session.context) ?? session.context;
+    const port: CodexContext & {
+      effectiveRoute?: () =>
+        | {
+            target: string;
+            model: string;
+            permission: NonNullable<CodexContext['turnPermissionLevel']>;
+            network: 'allow' | 'deny';
+          }
+        | undefined;
+    } = runtime;
+    return port.effectiveRoute?.();
+  }
+
   /** Trusted live level for a native chat session, including runtime changes. */
   getPermissionLevel(
     sessionId: string,
   ): 'ask' | 'auto-edit' | 'yolo' | 'plan' | undefined {
     return SessionId.validate(sessionId)
       ? this.sessions.get(sessionId)?.context.turnPermissionLevel
+      : undefined;
+  }
+
+  /** The latest level that was set, also when a running turn keeps an older one. */
+  configuredPermissionLevel(
+    sessionId: string,
+  ): 'ask' | 'auto-edit' | 'yolo' | 'plan' | undefined {
+    return SessionId.validate(sessionId)
+      ? this.sessions.get(sessionId)?.settings.permissionLevel
       : undefined;
   }
 
@@ -357,7 +426,8 @@ export class CodexChatAdapter implements NativeChatAdapter {
   async reset(): Promise<void> {
     this.disposed = true;
     const generation = ++this.generation;
-    for (const opening of new Set(this.opening.values())) opening.abortController.abort();
+    for (const opening of new Set(this.opening.values()))
+      opening.abortController.abort();
     await Promise.all(
       [...this.sessions.values()].map((session) => this.close(session)),
     );
@@ -366,7 +436,8 @@ export class CodexChatAdapter implements NativeChatAdapter {
   dispose(): void {
     this.generation++;
     this.disposed = true;
-    for (const opening of new Set(this.opening.values())) opening.abortController.abort();
+    for (const opening of new Set(this.opening.values()))
+      opening.abortController.abort();
     for (const session of this.sessions.values()) this.endSession(session.id);
   }
 
@@ -382,32 +453,65 @@ export class CodexChatAdapter implements NativeChatAdapter {
     if (this.sessions.has(id)) {
       this.ports.checkOptions(config);
       const session = this.session(id);
-      const keys = (['model', 'effort', 'permissionLevel'] as const).filter(
-        (key) =>
-          config[key] !== undefined && config[key] !== session.settings[key],
-      );
-      if (keys.length > 0) {
-        this.ports.logger.info(
-          'Codex chat: changed session options are not applied to the open thread.',
-          { code: 'codex-active-resume-options-not-applied', keys },
-        );
+      const requestedTab = config.tabId?.trim() || undefined;
+      const sessionTab = session.tabId?.trim() || undefined;
+      if (
+        (requestedTab !== undefined && sessionTab !== requestedTab) ||
+        (config.consumer !== undefined && config.consumer !== session.consumer)
+      ) {
+        throw new CodexChatAdapterError('identity-mismatch', 'resume');
       }
-      // Session-level options are not reapplied to an open thread. Differences
-      // from its retained model/effort/permissionLevel are reported by name only;
-      // other supported inputs (such as systemPrompt) remain unapplied.
-      return this.turn(session, {
-        text: config.prompt ?? '',
-        attachments: [
-          ...(config.files ?? []).map((path) => ({
-            type: 'file' as const,
-            path,
-          })),
-          ...(config.images ?? []).map((image) => ({
-            type: 'image' as const,
-            ...image,
-          })),
-        ],
-      });
+      if (session.busy) throw new CodexChatAdapterError('busy', 'turn');
+      if (session.blocked || session.closing) {
+        throw new CodexChatAdapterError('unavailable', 'turn');
+      }
+      if (config.questionCards === 'cards') this.releasePageQuestions(session);
+      let acquiredRelease: (() => void) | undefined;
+      if (!session.releasePageQuestions && config.questionCards === 'page') {
+        const pageQuestionsTab = requestedTab || sessionTab;
+        if (pageQuestionsTab) {
+          acquiredRelease = this.ports.holdPageQuestions?.(pageQuestionsTab);
+          session.releasePageQuestions = acquiredRelease;
+        }
+      }
+      try {
+        const keys = (['model', 'effort', 'permissionLevel'] as const).filter(
+          (key) =>
+            config[key] !== undefined && config[key] !== session.settings[key],
+        );
+        if (keys.length > 0) {
+          this.ports.logger.info(
+            'Codex chat: changed session options are not applied to the open thread.',
+            { code: 'codex-active-resume-options-not-applied', keys },
+          );
+        }
+        // Session-level options are not reapplied to an open thread. Differences
+        // from its retained model/effort/permissionLevel are reported by name only;
+        // other supported inputs (such as systemPrompt) remain unapplied.
+        return this.turn(session, {
+          text: config.prompt ?? '',
+          attachments: [
+            ...(config.files ?? []).map((path) => ({
+              type: 'file' as const,
+              path,
+            })),
+            ...(config.images ?? []).map((image) => ({
+              type: 'image' as const,
+              ...image,
+            })),
+          ],
+        });
+      } catch (error) {
+        if (acquiredRelease) {
+          session.releasePageQuestions = undefined;
+          try {
+            acquiredRelease();
+          } catch (cleanupError) {
+            this.failure(cleanupError, 'page question cleanup');
+          }
+        }
+        throw error;
+      }
     }
     return this.open(config, id);
   }
@@ -435,7 +539,10 @@ export class CodexChatAdapter implements NativeChatAdapter {
       throw new CodexChatAdapterError('unavailable', 'open');
     if (this.opening.has(key) || (resumeId && this.opening.has(resumeId)))
       throw new CodexChatAdapterError('busy', 'open');
-    const opening = { cancelled: false, abortController: new AbortController() };
+    const opening = {
+      cancelled: false,
+      abortController: new AbortController(),
+    };
     this.opening.set(key, opening);
     if (resumeId) this.opening.set(resumeId, opening);
     const generation = this.generation;
@@ -445,8 +552,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
     let session: TrackedSession | undefined;
     let stagedId: SessionId | undefined;
     let lease: CodexChatDriverLease | undefined;
-    let prepared: Awaited<ReturnType<CodexChatAdapterPorts['profile']>> | undefined;
+    let prepared:
+      Awaited<ReturnType<CodexChatAdapterPorts['profile']>> | undefined;
+    let releasePageQuestions: (() => void) | undefined;
     let admissionRejected = false;
+    let releaseChildLimit: (() => void) | undefined;
     try {
       const consumer = config.consumer ?? 'chat';
       const clientMessageId = z
@@ -456,20 +566,55 @@ export class CodexChatAdapter implements NativeChatAdapter {
         .parse(
           'clientMessageId' in config ? config.clientMessageId : undefined,
         );
-      const profileConfig =
-        'clientMessageId' in config
-          ? (({ clientMessageId: _clientMessageId, ...rest }) => rest)(config)
-          : config;
+      const { checkBeforeDispatch, ...hostConfig } = config;
+      // Before the profile, so the resume runs at the stored level and not at
+      // the saved level of the user, and before the admission, so no turn and
+      // no lane can start without the limit.
+      const restoredLimit = resumeId
+        ? await this.restoreChildLimit(
+            resumeId,
+            config.tabId,
+            config.permissionLevel,
+          )
+        : undefined;
+      releaseChildLimit = restoredLimit?.release;
+      this.checkOpening(opening, generation);
+      const baseConfig =
+        'clientMessageId' in hostConfig
+          ? (({ clientMessageId: _clientMessageId, ...rest }) => rest)(
+              hostConfig,
+            )
+          : hostConfig;
+      const profileConfig = restoredLimit
+        ? { ...baseConfig, permissionLevel: restoredLimit.level }
+        : baseConfig;
       const resolved = await this.prepareProfile(profileConfig, resumeId);
       // Profile resolution may supply a catalog default even for an absent model.
       prepared = preserveTurnSettings
         ? {
             ...resolved,
-            profile: { ...resolved.profile, model: undefined, effort: undefined },
+            profile: {
+              ...resolved.profile,
+              model: undefined,
+              effort: undefined,
+            },
           }
         : resolved;
       this.checkOpening(opening, generation);
+      if (!resumeId) {
+        const pageQuestionsTab =
+          config.questionCards === 'page' && config.tabId?.trim()
+            ? config.tabId
+            : undefined;
+        if (pageQuestionsTab) {
+          releasePageQuestions =
+            this.ports.holdPageQuestions?.(pageQuestionsTab);
+        }
+      }
       if (resumeId) {
+        if (this.sessions.has(resumeId)) {
+          throw new CodexChatAdapterError('busy', 'open');
+        }
         try {
           lease = await this.ports.driver.admit(resumeId, {
             tabId: config.tabId,
@@ -480,9 +625,24 @@ export class CodexChatAdapter implements NativeChatAdapter {
           admissionRejected = true;
           throw error;
         }
+        // The limit lasts as long as the session: it goes with the driver lease.
+        if (releaseChildLimit) {
+          const driverLease = lease;
+          const releaseLimit = releaseChildLimit;
+          lease = {
+            release: () => {
+              try {
+                driverLease.release();
+              } finally {
+                releaseLimit();
+              }
+            },
+          };
+        }
         this.checkOpening(opening, generation);
       }
       scope = this.createScope(() => sink);
+      checkBeforeDispatch?.();
       context = await this.openContext(
         scope,
         prepared,
@@ -494,30 +654,39 @@ export class CodexChatAdapter implements NativeChatAdapter {
       if (
         (resumeId && id !== resumeId) ||
         identity.providerId !== prepared.profile.providerId ||
-        identity.apiTransport !== (identity.providerId === 'codex-api' ? 'env-key' : undefined) ||
+        identity.apiTransport !==
+          (identity.providerId === 'codex-api' ? 'env-key' : undefined) ||
         identity.normalizedHome !== prepared.profile.normalizedHome
       )
         throw new CodexChatAdapterError('identity-mismatch', 'identity');
       this.checkOpening(opening, generation);
       if (prepared.awaitPtahCatalog) {
-        const catalogReady = await prepared.awaitPtahCatalog(opening.abortController.signal);
+        const catalogReady = await prepared.awaitPtahCatalog(
+          opening.abortController.signal,
+        );
         this.checkOpening(opening, generation);
         if (!catalogReady)
           throw new CodexChatAdapterError('ptah-mcp-unavailable', 'open');
       }
       const billing = await this.requirePayer(
-        context, identity, opening.abortController.signal,
+        context,
+        identity,
+        opening.abortController.signal,
       );
       this.checkOpening(opening, generation);
       const text = config.prompt ?? '';
-      const command = !resumeId && consumer === 'chat'
-        ? /^\/([a-z][\w:@.-]*)(?=\s|$)/i.exec(text.trimStart())?.[1]
-        : undefined;
-      const skill = command && !isChatBuiltinCommand(command)
-        ? await context.resolveSkillCommand?.(text)
-        : undefined;
+      const command =
+        !resumeId && consumer === 'chat'
+          ? /^\/([a-z][\w:@.-]*)(?=\s|$)/i.exec(text.trimStart())?.[1]
+          : undefined;
+      const skill =
+        command && !isChatBuiltinCommand(command)
+          ? await context.resolveSkillCommand?.(text)
+          : undefined;
       if (command && !skill) {
-        throw new CodexChatAdapterError('unsupported-command', 'open', { command });
+        throw new CodexChatAdapterError('unsupported-command', 'open', {
+          command,
+        });
       }
       this.checkOpening(opening, generation);
       if (this.sessions.has(id))
@@ -535,6 +704,21 @@ export class CodexChatAdapter implements NativeChatAdapter {
         }
       }
       this.checkOpening(opening, generation);
+      // An explicit mode wins over the stored one, which only fills a gap.
+      const effectiveQuestionCards: ChatQuestionCards | undefined =
+        config.questionCards
+          ? config.questionCards
+          : resumeId
+            ? await this.readStoredQuestionCards(resumeId)
+            : undefined;
+      this.checkOpening(opening, generation);
+      if (
+        resumeId &&
+        effectiveQuestionCards === 'page' &&
+        config.tabId?.trim()
+      ) {
+        releasePageQuestions = this.ports.holdPageQuestions?.(config.tabId);
+      }
       sink = this.buildSink(
         id,
         context,
@@ -546,7 +730,12 @@ export class CodexChatAdapter implements NativeChatAdapter {
       // The Electron host associates the resolved profile object with its tab.
       this.ports.sessions?.opened(id, resolved);
       this.checkOpening(opening, generation);
-      await this.persistMetadata(id, context, config);
+      await this.persistMetadata(
+        id,
+        context,
+        hostConfig,
+        effectiveQuestionCards,
+      );
       this.checkOpening(opening, generation);
       let savedUsage:
         | Awaited<ReturnType<NonNullable<CodexChatMetadataPort['readUsage']>>>
@@ -592,6 +781,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       if (this.sessions.has(id))
         throw new CodexChatAdapterError('busy', 'open');
       if (!lease) throw new CodexChatAdapterError('unavailable', 'open');
+      checkBeforeDispatch?.();
       const published = this.publishSession(
         id,
         this.guardDispatch(context, identity, prepared.profile),
@@ -606,6 +796,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
         config.tabId,
       );
       session = published;
+      session.releasePageQuestions = releasePageQuestions;
       context.setUserInputAnswerHandler?.((answer) =>
         this.deliverUserInputAnswerWithNotice(published, answer.text),
       );
@@ -616,24 +807,39 @@ export class CodexChatAdapter implements NativeChatAdapter {
         ...(!resumeId ? { isNewSession: true as const } : {}),
         timestamp: Date.now(),
       });
-      return this.turn(
-        session,
-        {
-          text,
-          attachments: prepared.profile.attachments,
-          ...(skill && { skill }),
-        },
-        clientMessageId,
-      );
+      const attachments = prepared.profile.attachments;
+      const firstTurn = (admission?: CodexChatAdmission) =>
+        this.turn(
+          published,
+          {
+            text,
+            attachments,
+            ...(checkBeforeDispatch && { checkBeforeDispatch }),
+            ...(skill && { skill }),
+          },
+          clientMessageId,
+          admission,
+        );
+      return checkBeforeDispatch
+        ? await startUntilAdmitted(firstTurn)
+        : firstTurn();
     } catch (error) {
       const failure = admissionRejected ? error : this.failure(error, 'open');
-      if (session) this.sessions.delete(session.id);
+      if (session) {
+        session.releasePageQuestions = undefined;
+        this.sessions.delete(session.id);
+      }
       if (stagedId && !this.sessions.has(stagedId)) {
         try {
           this.ports.sessions?.closed(stagedId);
         } catch (cleanupError) {
           this.failure(cleanupError, 'lifecycle cleanup');
         }
+      }
+      try {
+        releasePageQuestions?.();
+      } catch (cleanupError) {
+        this.failure(cleanupError, 'page question cleanup');
       }
       try {
         prepared?.releasePtahCredential?.();
@@ -645,11 +851,35 @@ export class CodexChatAdapter implements NativeChatAdapter {
         await this.cleanupOpen(context, scope);
       } finally {
         lease?.release();
+        // A limit with no lease (the admission failed) goes here; a repeat is harmless.
+        releaseChildLimit?.();
       }
       throw failure;
     } finally {
       this.opening.delete(key);
       if (resumeId) this.opening.delete(resumeId);
+    }
+  }
+
+  /** Fail closed: a limit that cannot be restored refuses the resume. */
+  private async restoreChildLimit(
+    sessionId: SessionId,
+    tabId: string | undefined,
+    callerLevel?: RestoredChildLimit['level'],
+  ): Promise<RestoredChildLimit | undefined> {
+    if (!this.ports.restoreChildLimit) return undefined;
+    try {
+      return await this.ports.restoreChildLimit(sessionId, tabId, callerLevel);
+    } catch (error) {
+      throw Object.assign(
+        new CodexChatAdapterError('unavailable', 'child limit', {
+          cause: error,
+        }),
+        {
+          message:
+            'This limited child session was not restored, because its stored permission limit could not be read or registered. Start a new child session from the parent session.',
+        },
+      );
     }
   }
 
@@ -660,19 +890,23 @@ export class CodexChatAdapter implements NativeChatAdapter {
     const prepared = await this.ports.profile(config, resumeId);
     const { profile, resume, apiLaunch } = prepared;
     const api = profile.providerId === 'codex-api';
-    const wrongProvider = resume && (
-      !isCodexConnectionId(resume.providerId) ||
-      resume.providerId !== profile.providerId ||
-      resume.apiTransport !== (api ? 'env-key' : undefined)
-    );
+    const wrongProvider =
+      resume &&
+      (!isCodexConnectionId(resume.providerId) ||
+        resume.providerId !== profile.providerId ||
+        resume.apiTransport !== (api ? 'env-key' : undefined));
     const invalidLaunch = api
-      ? !apiLaunch?.apiCredential || !apiLaunch.selection ||
-        !profile.admitChatDispatch || !Array.isArray(profile.disabledUserMcpServers) ||
+      ? !apiLaunch?.apiCredential ||
+        !apiLaunch.selection ||
+        !profile.admitChatDispatch ||
+        !Array.isArray(profile.disabledUserMcpServers) ||
         profile.disabledUserMcpServers.includes('ptah') ||
-        profile.mcpServers.some(server => server.transport === 'stdio')
+        profile.mcpServers.some((server) => server.transport === 'stdio')
       : !!apiLaunch;
     if (
-      wrongProvider || invalidLaunch || !isCodexConnectionId(profile.providerId) ||
+      wrongProvider ||
+      invalidLaunch ||
+      !isCodexConnectionId(profile.providerId) ||
       (resume && resume.normalizedHome !== profile.normalizedHome) ||
       prepared.profile.consumer !== (config.consumer ?? 'chat') ||
       !!resumeId !== !!prepared.resume ||
@@ -684,10 +918,15 @@ export class CodexChatAdapter implements NativeChatAdapter {
         this.failure(cleanupError, 'credential cleanup');
       }
       if (wrongProvider)
-        throw Object.assign(new CodexChatAdapterError('identity-mismatch', 'identity'), {
-          message: 'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
-        });
-      if (invalidLaunch) throw new CodexChatAdapterError('unavailable', 'billing');
+        throw Object.assign(
+          new CodexChatAdapterError('identity-mismatch', 'identity'),
+          {
+            message:
+              'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
+          },
+        );
+      if (invalidLaunch)
+        throw new CodexChatAdapterError('unavailable', 'billing');
       throw new CodexChatAdapterError('identity-mismatch', 'identity');
     }
     return prepared;
@@ -700,23 +939,34 @@ export class CodexChatAdapter implements NativeChatAdapter {
   ) {
     const matches = () => {
       const live = context.identity;
-      return live.providerId === expected.providerId &&
+      return (
+        live.providerId === expected.providerId &&
         live.apiTransport === expected.apiTransport &&
         live.normalizedHome === expected.normalizedHome &&
         live.processGeneration === expected.processGeneration &&
         live.contextId === expected.contextId &&
-        live.threadId === expected.threadId;
+        live.threadId === expected.threadId
+      );
     };
-    const mode = expected.providerId === 'codex-api' ? 'api-key' : 'subscription';
+    const mode =
+      expected.providerId === 'codex-api' ? 'api-key' : 'subscription';
     if (matches()) {
       try {
-        const billing = await this.resolveBilling(context, expected.normalizedHome, signal);
-        if (!signal.aborted && matches() && billing?.billingMode === mode) return billing;
+        const billing = await this.resolveBilling(
+          context,
+          expected.normalizedHome,
+          signal,
+        );
+        if (!signal.aborted && matches() && billing?.billingMode === mode)
+          return billing;
       } catch {
         // Never forward credential-service errors to the stream or logger.
       }
     }
-    throw new CodexChatAdapterError(signal.aborted ? 'cancelled' : 'unavailable', 'billing');
+    throw new CodexChatAdapterError(
+      signal.aborted ? 'cancelled' : 'unavailable',
+      'billing',
+    );
   }
 
   private async resolveBilling(
@@ -773,9 +1023,16 @@ export class CodexChatAdapter implements NativeChatAdapter {
     const runtime = this.runtimeForScope(scope, consumer);
     if (prepared.apiLaunch) {
       const { selection, apiCredential } = prepared.apiLaunch;
-      return runtime.open(prepared.profile, prepared.resume, prepared.secrets, selection, {
-        apiCredential, preserveTurnSettings,
-      });
+      return runtime.open(
+        prepared.profile,
+        prepared.resume,
+        prepared.secrets,
+        selection,
+        {
+          apiCredential,
+          preserveTurnSettings,
+        },
+      );
     }
     return preserveTurnSettings
       ? runtime.open(
@@ -797,17 +1054,43 @@ export class CodexChatAdapter implements NativeChatAdapter {
       : scope.container.resolve<CodexRuntime>(CODEX_RUNTIME_TOKENS.Runtime);
   }
 
+  private releasePageQuestions(session: TrackedSession): void {
+    const release = session.releasePageQuestions;
+    session.releasePageQuestions = undefined;
+    try {
+      release?.();
+    } catch (error) {
+      this.failure(error, 'page question cleanup');
+    }
+  }
+
+  private async readStoredQuestionCards(
+    id: SessionId,
+  ): Promise<ChatQuestionCards | undefined> {
+    if (!this.ports.metadata.readQuestionCards) return undefined;
+    // A failed read rejects the open. A silent fallback would drop the hold.
+    const mode = await this.ports.metadata.readQuestionCards(id);
+    return mode === 'page' ? 'page' : undefined;
+  }
+
   private persistMetadata(
     id: SessionId,
     context: CodexContext,
     config: AgentSessionStartConfig | AgentSessionResumeConfig,
+    questionCards?: ChatQuestionCards,
   ): Promise<void> {
     const title = [
       config.sessionTitle,
       config.sessionName,
       'name' in config ? config.name : undefined,
     ].find((candidate) => candidate?.trim());
-    return this.ports.metadata.save(id, context.identity, title);
+    const mode =
+      questionCards === 'page' || config.questionCards === 'page'
+        ? 'page'
+        : undefined;
+    return mode
+      ? this.ports.metadata.save(id, context.identity, title, mode)
+      : this.ports.metadata.save(id, context.identity, title);
   }
 
   private publishSession(
@@ -815,7 +1098,10 @@ export class CodexChatAdapter implements NativeChatAdapter {
     context: CodexContext,
     sink: CodexChatApprovalSink,
     scope: CodexChatScope,
-    { profile, usageRef }: Awaited<ReturnType<CodexChatAdapterPorts['profile']>>,
+    {
+      profile,
+      usageRef,
+    }: Awaited<ReturnType<CodexChatAdapterPorts['profile']>>,
     usageOwner: CodexSessionUsageOwner,
     billingMode: 'subscription' | 'api-key' | 'unknown',
     ownerKey: string | undefined,
@@ -858,26 +1144,46 @@ export class CodexChatAdapter implements NativeChatAdapter {
   ): CodexContext {
     // The native host binds its check directly inside CodexContext, immediately
     // before the RPC. Other hosts must revalidate through the live billing port.
-    if ('admitChatDispatch' in profile && typeof profile.admitChatDispatch === 'function')
-      return context;
+    const nativeAdmission =
+      'admitChatDispatch' in profile &&
+      typeof profile.admitChatDispatch === 'function';
     const lifetime = new AbortController();
     const check = async (signal = lifetime.signal) => {
       await this.requirePayer(context, identity, signal);
-      if (lifetime.signal.aborted) throw new CodexChatAdapterError('cancelled', 'turn');
+      if (lifetime.signal.aborted)
+        throw new CodexChatAdapterError('cancelled', 'turn');
     };
     const guarded: CodexContext = {
       identity,
-      get turnPermissionLevel() { return context.turnPermissionLevel; },
-      startTurn: async (input) => {
-        await check(input.signal);
-        return context.startTurn(input);
+      get turnPermissionLevel() {
+        return context.turnPermissionLevel;
+      },
+      startTurn: async (
+        input: CodexTurnInput & { checkBeforeDispatch?: () => void },
+      ) => {
+        if (!nativeAdmission) await check(input.signal);
+        const hostCheck = input.checkBeforeDispatch;
+        if (!hostCheck) return context.startTurn(input);
+        const checkDispatch: (route?: unknown) => void = hostCheck;
+        const checkApproval = (actual?: unknown) => {
+          try {
+            checkDispatch(actual);
+          } catch (cause) {
+            throw new CodexChatAdapterError('approval-changed', 'turn', {
+              cause,
+            });
+          }
+        };
+        const guardedInput = { ...input, checkBeforeDispatch: checkApproval };
+        checkApproval();
+        return context.startTurn(guardedInput);
       },
       steer: async (input, turnId) => {
-        await check(input.signal);
+        if (!nativeAdmission) await check(input.signal);
         return context.steer(input, turnId);
       },
       compact: async () => {
-        await check();
+        if (!nativeAdmission) await check();
         return context.compact();
       },
       close: () => {
@@ -893,7 +1199,8 @@ export class CodexChatAdapter implements NativeChatAdapter {
       seedSubagentActivity: context.seedSubagentActivity?.bind(context),
       resolveSkillCommand: context.resolveSkillCommand?.bind(context),
       listSkillCommands: context.listSkillCommands?.bind(context),
-      setUserInputAnswerHandler: context.setUserInputAnswerHandler?.bind(context),
+      setUserInputAnswerHandler:
+        context.setUserInputAnswerHandler?.bind(context),
       cancelPendingUserInput: context.cancelPendingUserInput?.bind(context),
     };
     this.runtimeContexts.set(guarded, context);
@@ -1205,7 +1512,10 @@ export class CodexChatAdapter implements NativeChatAdapter {
           this.runtimeForScope(
             session.scope,
             session.consumer === 'gateway' ? 'gateway' : 'chat',
-          ).markUnsupported(this.runtimeContexts.get(context) ?? context, method),
+          ).markUnsupported(
+            this.runtimeContexts.get(context) ?? context,
+            method,
+          ),
         completedTurn: (id) =>
           this.ports.metadata.completedTurn?.(id) ?? Promise.resolve(),
         callbacks: (id, turn) => this.ports.callbacks(id, turn),
@@ -1239,8 +1549,10 @@ export class CodexChatAdapter implements NativeChatAdapter {
           // Same rule as usage: an unreadable stored row is never written.
           if (this.usagePersistenceDisabled.has(session.usageOwner))
             return Promise.resolve();
-          return this.ports.metadata.persistDuration?.(id, duration) ??
-            Promise.resolve();
+          return (
+            this.ports.metadata.persistDuration?.(id, duration) ??
+            Promise.resolve()
+          );
         },
         interrupt: (id) => this.interruptCurrentTurn(id),
         close: (active) => this.close(active),
@@ -1325,7 +1637,14 @@ export class CodexChatAdapter implements NativeChatAdapter {
         ...image,
       })),
     ];
-    const input: CodexTurnInput = { text, attachments, ...(skill && { skill }) };
+    const input: CodexTurnInput = {
+      text,
+      attachments,
+      ...(skill && { skill }),
+      ...(options?.checkBeforeDispatch && {
+        checkBeforeDispatch: options.checkBeforeDispatch,
+      }),
+    };
     const requireIdle = options?.admission === 'require-idle';
     if (requireIdle) {
       const current = this.sessions.get(id);
@@ -1335,6 +1654,19 @@ export class CodexChatAdapter implements NativeChatAdapter {
         throw new SessionAdmissionRefusedError('busy', id);
     }
     const session = this.session(id);
+    // The hold is per tab, not part of the thread, so an open session follows
+    // the surface that sent this message.
+    if (options?.questionCards === 'cards') {
+      this.releasePageQuestions(session);
+    } else if (
+      options?.questionCards === 'page' &&
+      !session.releasePageQuestions &&
+      session.tabId
+    ) {
+      session.releasePageQuestions = this.ports.holdPageQuestions?.(
+        session.tabId,
+      );
+    }
     if (options?.queueIntent === 'next-turn' && !inboundPeer && !requireIdle) {
       if (!clientMessageId)
         throw this.failure(
@@ -1362,12 +1694,10 @@ export class CodexChatAdapter implements NativeChatAdapter {
             throw new CodexChatAdapterError('unavailable', 'followUp');
           return publishUntilAdmitted(
             (admission) =>
-              this.publish(
-                session,
-                input,
-                clientMessageId,
-                { ...admission, queuedFollowUp: true },
-              ),
+              this.publish(session, input, clientMessageId, {
+                ...admission,
+                queuedFollowUp: true,
+              }),
             this.ports.logger,
           );
         },
@@ -1413,13 +1743,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
     try {
       await publishUntilAdmitted(
         (admission) =>
-          this.publish(
-            session,
-            input,
-            clientMessageId,
-            admission,
-            inboundPeer,
-          ),
+          this.publish(session, input, clientMessageId, admission, inboundPeer),
         this.ports.logger,
       );
     } catch (error) {
@@ -1475,6 +1799,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
   listQueuedFollowUps(id: SessionId): readonly QueuedFollowUpSnapshot[] {
     const session = this.sessions.get(id);
     return session ? this.peerQueue.listFollowUps(session) : [];
+  }
+  /** Follow-ups and peer messages that wait for a turn of this session. */
+  queuedInputCount(id: SessionId): number {
+    const session = this.sessions.get(id);
+    return session ? this.peerQueue.pendingCount(session) : 0;
   }
   steerQueuedFollowUp(
     id: SessionId,
@@ -1581,9 +1910,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
     return this.controls.executeSlashCommand(...args);
   }
   setSessionPermissionLevel(
-    ...[id, level]: Parameters<IAgentAdapter['setSessionPermissionLevel']>
+    ...args: Parameters<IAgentAdapter['setSessionPermissionLevel']>
   ): Promise<void> {
-    return this.controls.setSessionPermissionLevel(id, level);
+    return this.controls.setSessionPermissionLevel(...args);
   }
   setSessionModel(
     ...[id, model]: Parameters<IAgentAdapter['setSessionModel']>

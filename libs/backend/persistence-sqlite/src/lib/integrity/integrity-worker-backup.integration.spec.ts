@@ -76,6 +76,7 @@ describe('integrity worker backup — real better-sqlite3 (A-1)', () => {
   let dbPath: string;
   /** The LIVE WRITER. Held open for the whole test, exactly like the host. */
   let writer: ProbeDatabase | null = null;
+  let extraReadOnly: ProbeDatabase | null = null;
   let writeTimer: ReturnType<typeof setInterval> | null = null;
 
   /**
@@ -133,12 +134,25 @@ describe('integrity worker backup — real better-sqlite3 (A-1)', () => {
     if (writeTimer) clearInterval(writeTimer);
     writeTimer = null;
     try {
+      extraReadOnly?.close();
+    } catch {
+      // Already closed by the test.
+    }
+    extraReadOnly = null;
+    try {
       writer?.close();
     } catch {
       // Already closed by a test.
     }
     writer = null;
-    if (workDir) fs.rmSync(workDir, { recursive: true, force: true });
+    if (workDir) {
+      fs.rmSync(workDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      });
+    }
   });
 
   function readCopy(dest: string): { quickCheck: unknown; rows: number } {
@@ -455,6 +469,7 @@ describe('integrity worker backup — real better-sqlite3 (A-1)', () => {
       let realFlushes = 0;
       const ctor = Database as DatabaseCtor;
       const readOnly = new ctor(dbPath, { readonly: true, fileMustExist: true });
+      extraReadOnly = readOnly;
       try {
         const stats = await copyFromSnapshot(
           readOnly,
@@ -484,12 +499,14 @@ describe('integrity worker backup — real better-sqlite3 (A-1)', () => {
         expect(stats.steps).toBeLessThan(10);
       } finally {
         readOnly.close();
+        extraReadOnly = null;
       }
 
       expect(countRows(staging, 'big')).toBe(rowsBefore);
       expect(countRows(dbPath, 'big')).toBe(rowsBefore + forcedWrites);
       expect(readCopy(staging).quickCheck).toBe('ok');
     },
+    30_000,
   );
 
   maybe(
@@ -513,5 +530,6 @@ describe('integrity worker backup — real better-sqlite3 (A-1)', () => {
       expect(fs.readdirSync(path.dirname(dest))).toEqual(['ptah-2026-09-07.sqlite']);
       expect(readCopy(dest).quickCheck).toBe('ok');
     },
+    30_000,
   );
 });

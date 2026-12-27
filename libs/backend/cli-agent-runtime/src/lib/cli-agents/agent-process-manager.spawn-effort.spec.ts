@@ -259,7 +259,7 @@ describe('native spawn effort and session evidence', () => {
         resolvedModel: 'actual-model', resolvedEffort: 'high',
         effort: null, effortDisposition: 'lane-refused',
       }),
-      { brief: request.task },
+      { brief: request.task, turnSeq: 1 },
     );
     await f.manager.disposeAll();
   });

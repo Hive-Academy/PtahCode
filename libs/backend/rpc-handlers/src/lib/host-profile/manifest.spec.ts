@@ -71,6 +71,26 @@ describe('provider account RPC manifest (TASK_2026_712 D30)', () => {
   });
 });
 
+it('assigns Pi settings to one opt-in host handler', () => {
+  expect(
+    RPC_HANDLER_MANIFEST.filter((entry) =>
+      entry.methods.some((method) => method === 'provider:piSettings'),
+    ),
+  ).toEqual([
+    {
+      key: 'host.piSettings',
+      methods: ['provider:piSettings'],
+      requires: ['piSettings'],
+    },
+  ]);
+  expect(surfaceFor(capabilities({})).excluded).toContain(
+    'provider:piSettings',
+  );
+  expect(surfaceFor(capabilities({ piSettings: true })).registered).toContain(
+    'provider:piSettings',
+  );
+});
+
 describe('remote machines RPC manifest', () => {
   const methods = [...MACHINES_RPC_METHOD_NAMES].sort();
 

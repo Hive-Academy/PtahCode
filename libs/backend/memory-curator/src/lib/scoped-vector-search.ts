@@ -1,4 +1,4 @@
-import type { IEmbedder, Space } from '@ptah-extension/persistence-sqlite';
+import type { IEmbedder, IndexKind, Space } from '@ptah-extension/persistence-sqlite';
 import { LOCAL_INFERENCE } from './embedder/embedder-worker-protocol';
 
 import type { SqlFragment } from './memory-partition';
@@ -67,10 +67,17 @@ export function prefilteredVectorCandidates(
   limit: number,
   eligible: SqlFragment,
   handle?: VectorIndexHandle,
+  /**
+   * The namespace kind this call is allowed to read. Defaults to `'memory'`,
+   * which keeps every shipped caller byte-identical, as D16-EXTRACTION
+   * requires. A knowledge caller passes `'knowledge'`; the KNN statement is the
+   * same, only the namespace it resolves and the handle it accepts differ.
+   */
+  expectedKind: IndexKind = 'memory',
 ): VectorCandidate[] {
   if (!handle) {
-    const reader = new VectorIndexReader(connection.db);
-    const route = reader.lookup(localSpace(), 'memory');
+    const reader = new VectorIndexReader(connection.db, expectedKind);
+    const route = reader.lookup(localSpace(), expectedKind);
     return route
       ? (reader.withResolved(route, (current) =>
           prefilteredVectorCandidates(
@@ -79,11 +86,12 @@ export function prefilteredVectorCandidates(
             limit,
             eligible,
             current,
+            expectedKind,
           ),
         ) ?? [])
       : [];
   }
-  if (handle.kind !== 'memory' || embedding.length !== handle.dim * 4)
+  if (handle.kind !== expectedKind || embedding.length !== handle.dim * 4)
     return [];
   const k = Math.max(1, Math.min(limit, 100));
   const statement = connection.db.prepare(`

@@ -94,6 +94,29 @@ it.each(['gemini-decision', 'ollama'] as const)(
   },
 );
 
+it('uses an Ollama map whose entropy confidence differs from the top probability', async () => {
+  const decide = jest.fn(async () => ({
+    ok: true as const,
+    result: {
+      model: 'clef-2:35b-a3b-cloud',
+      answers: {
+        build: {
+          type: 'choice' as const, choice: 'o2', confidence: 0.2781,
+          probabilities: { o1: 0.2, o2: 0.8 },
+        },
+      },
+    },
+  }));
+  const result = await runLaneRequest({
+    provider: 'ollama', request: 'ship', outcomes, maxRequestBytes: 100_000, logger,
+    phases: [{ ...phases[0], phaseId: 'build', primaryCount: 2, options: lanes.slice(0, 2) }],
+    dispatch: { provider: 'ollama', kind: 'system-one', model: 'test', caller: { decide } },
+  });
+  expect(result.answers.get('build')).toMatchObject({
+    cause: null, choice: 'o2', confidence: 0.8, probabilities: { o1: 0.2, o2: 0.8 },
+  });
+});
+
 it('keeps four lane options when only a narrower batch would fit', async () => {
   const { dispatch, payloads } = capture();
   const input = {

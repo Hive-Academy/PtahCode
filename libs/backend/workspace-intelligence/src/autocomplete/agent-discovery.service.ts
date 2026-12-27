@@ -3,6 +3,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import matter from 'gray-matter';
+import { YAML_FRONTMATTER_OPTIONS } from '@ptah-extension/platform-core';
 import {
   PLATFORM_TOKENS,
   normalizeWorkspaceRoot,
@@ -500,7 +501,10 @@ export class AgentDiscoveryService {
           ? await fs.readFile(filePath, 'utf-8')
           : await readContainedText(realFile, root);
       this.reportedScanFailures.delete(filePath);
-      const { data: frontmatter, content: prompt } = matter(content);
+      const { data: frontmatter, content: prompt } = matter(
+        content,
+        YAML_FRONTMATTER_OPTIONS,
+      );
       if (!frontmatter['name'] || !frontmatter['description']) {
         console.warn(
           `[AgentDiscovery] Invalid agent file (missing name/description): ${filePath}`,

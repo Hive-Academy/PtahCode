@@ -226,6 +226,16 @@ describe('injectSessionStatsSource plan limits across a session switch', () => {
     expect(planTileIds(stats)).toEqual(['plan-status:b']);
   });
 
+  it('shows the main provider and every other account before the session has an id', () => {
+    sessionId.set(null);
+    limitsSnapshot.set({ generatedAt: 1_000, owners: [ownerA, ownerCodex], sessionOwners: {} });
+    const stats = TestBed.runInInjectionContext(() => injectSessionStatsSource({
+      tab: () => null, sessionId, available: () => true, budget: () => null,
+    }));
+    expect(planTileIds(stats)).toEqual(['plan:a:five_hour']);
+    expect(stats.inputs()?.limits?.providerLimits.map((row) => row.id)).toEqual(['provider:owner:c']);
+  });
+
   it('does not borrow an owner the snapshot no longer lists', () => {
     const stats = TestBed.runInInjectionContext(() => injectSessionStatsSource({
       tab: () => null, sessionId, available: () => true, budget: () => null,
@@ -273,6 +283,13 @@ describe('unresolvedSessionOwnerKey', () => {
     expect(unresolvedSessionOwnerKey('a', listed, 'openai-codex')).toBe('c1');
     expect(unresolvedSessionOwnerKey(null, listed, 'anthropic')).toBe('a');
     expect(unresolvedSessionOwnerKey('a', listed, 'z-ai')).toBeNull();
+  });
+
+  it('prefers a configured account over a retired one listed first', () => {
+    const retired = { ...owner('old', 'anthropic'), configured: false };
+    expect(unresolvedSessionOwnerKey(null, [retired, ...listed], 'anthropic')).toBe('a');
+    expect(unresolvedSessionOwnerKey('old', [retired, ...listed], 'anthropic')).toBe('a');
+    expect(unresolvedSessionOwnerKey(null, [retired], 'anthropic')).toBe('old');
   });
 
   it('keeps the last listed owner while the main provider is unknown', () => {

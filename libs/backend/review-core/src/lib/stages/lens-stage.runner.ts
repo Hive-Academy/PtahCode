@@ -80,6 +80,25 @@ export class LensStageRunner {
     return results;
   }
 
+  /**
+   * Reads whichever lenses already have a saved checkpoint for this attempt, regardless of this
+   * call's own signal. `run` above resolves with its own partial progress on abort, but the retry
+   * wrapper that calls it discards that value once the outer signal is aborted too; this lets the
+   * caller recover the same checkpoints `run` would have reused on a resumed attempt, instead of
+   * reporting zero coverage for lenses that in fact already completed.
+   */
+  async readCheckpointedResults(attemptId: string): Promise<LensStageResult> {
+    const stages = await this.repository.getStages(attemptId);
+    const results: LensStageResult = [];
+    for (const [lens] of lenses) {
+      const name = `lens:${lens}`;
+      const prior = stages.filter((row) => row.stage === name).find((row) => row.state === 'completed' ||
+        (row.ordinal === MAX_LENS_FAILOVERS && row.outcome === 'partial'));
+      if (prior) results.push({ lens, result: ResultSchema.parse(await this.repository.getCheckpoint(attemptId, name, prior.ordinal)) });
+    }
+    return results;
+  }
+
   private async runTry(name: string, ordinal: number, request: ReviewLaneRequest, previousReason?: string): Promise<ReviewLaneResult> {
     const { attemptId, signal } = request;
     const startedAt = new Date().toISOString();

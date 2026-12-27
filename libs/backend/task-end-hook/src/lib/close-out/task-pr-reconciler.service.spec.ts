@@ -124,6 +124,9 @@ describe('TaskPrReconcilerService', () => {
         prNumber: merged.number,
         worktreePath: carrier.worktreePath,
         branch: carrier.branch,
+        sessionIds: carrier.sessionIds,
+        linked: true,
+        prUrl: merged.url,
       }),
     );
     expect(run).not.toHaveBeenCalled();

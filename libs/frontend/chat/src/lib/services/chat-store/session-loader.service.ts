@@ -17,7 +17,14 @@ import { deriveLiveModelStats } from './session-live-stats.util';
  * the existing ExecutionTreeBuilder handles all message reconstruction.
  */
 
-import { Injectable, signal, inject, effect, untracked, computed } from '@angular/core';
+import {
+  Injectable,
+  signal,
+  inject,
+  effect,
+  untracked,
+  computed,
+} from '@angular/core';
 import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
   ChatSessionSummary,
@@ -35,6 +42,7 @@ import {
   type SessionOrganizationSummary,
   normalizeModelKey,
   trustedContextWindow,
+  isProviderSessionProviderId,
 } from '@ptah-extension/shared';
 import {
   SessionManager,
@@ -54,12 +62,17 @@ import {
   type FenceReservation,
   type ReplayClaim,
   type ReplayLiveSeed,
+  providerReplyMissing,
 } from './session-history-replayer.service';
 import { SessionLivenessReconcilerService } from './session-liveness-reconciler.service';
 import { StreamViewportController } from '../stream-viewport-controller.service';
 import { HistoryPagingService } from './history-paging.service';
 import { mapChatSendFailureText } from '../message-sender.service';
 import { ProviderSessionResumeNoticeService } from '../provider-session-resume-notice.service';
+import {
+  PROJECT_PAGE_HOST_AVAILABLE,
+  questionCardsFor,
+} from '../project-question-cards';
 import {
   createEmptyStreamingState,
   type TabState,
@@ -174,7 +187,10 @@ function cachedMessagesBehindTail(
     }
   }
   const reply = withoutWhitespace(lastAssistant);
-  if (reply.length >= MIN_REPLY_COMPARE_CHARS && cachedAssistantText.length > 0) {
+  if (
+    reply.length >= MIN_REPLY_COMPARE_CHARS &&
+    cachedAssistantText.length > 0
+  ) {
     // Whitespace-free, so a block the cache split across nodes still matches.
     if (!withoutWhitespace(cachedAssistantText.join('')).includes(reply)) {
       return true;
@@ -225,7 +241,8 @@ function lastRootTexts(events: readonly FlatStreamEventUnion[]): {
       if (event.role === 'user') lastUserId = event.messageId;
       else lastAssistantId = event.messageId;
     } else if (event.eventType === 'text_delta' && roles.has(event.messageId)) {
-      const byBlock = blocks.get(event.messageId) ?? new Map<number, string[]>();
+      const byBlock =
+        blocks.get(event.messageId) ?? new Map<number, string[]>();
       const parts = byBlock.get(event.blockIndex) ?? [];
       parts.push(event.delta);
       byBlock.set(event.blockIndex, parts);
@@ -233,12 +250,16 @@ function lastRootTexts(events: readonly FlatStreamEventUnion[]): {
     }
   }
   const blockTexts = (id: string | null): string[] =>
-    id ? [...(blocks.get(id)?.values() ?? [])].map((parts) => parts.join('')) : [];
+    id
+      ? [...(blocks.get(id)?.values() ?? [])].map((parts) => parts.join(''))
+      : [];
   const userBlocks = blockTexts(lastUserId);
   const assistantBlocks = blockTexts(lastAssistantId);
   return {
     lastUser: normalizeText(userBlocks.join(' ')),
-    lastAssistant: normalizeText(assistantBlocks[assistantBlocks.length - 1] ?? ''),
+    lastAssistant: normalizeText(
+      assistantBlocks[assistantBlocks.length - 1] ?? '',
+    ),
   };
 }
 
@@ -273,16 +294,24 @@ function historyBlockOwners(
   events: readonly FlatStreamEventUnion[],
 ): ReadonlyMap<FlatStreamEventUnion, string> | null {
   if (raw === undefined) return null;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
-      Object.getPrototypeOf(raw) !== Object.prototype) {
-    console.warn('[SessionLoaderService] Ignoring malformed historyBlockOwners');
+  if (
+    !raw ||
+    typeof raw !== 'object' ||
+    Array.isArray(raw) ||
+    Object.getPrototypeOf(raw) !== Object.prototype
+  ) {
+    console.warn(
+      '[SessionLoaderService] Ignoring malformed historyBlockOwners',
+    );
     return null;
   }
   const owners = new Map<FlatStreamEventUnion, string>();
   for (const [key, owner] of Object.entries(raw)) {
     const index = historyEventIndex(key, events.length);
     if (index === null || typeof owner !== 'string' || owner.length === 0) {
-      console.warn('[SessionLoaderService] Ignoring malformed historyBlockOwners');
+      console.warn(
+        '[SessionLoaderService] Ignoring malformed historyBlockOwners',
+      );
       return null;
     }
     owners.set(events[index], owner);
@@ -296,15 +325,25 @@ function historySyntheticToolResults(
 ): ReadonlySet<FlatStreamEventUnion> | null {
   if (raw === undefined) return null;
   if (!Array.isArray(raw)) {
-    console.warn('[SessionLoaderService] Ignoring malformed historySyntheticToolResults');
+    console.warn(
+      '[SessionLoaderService] Ignoring malformed historySyntheticToolResults',
+    );
     return null;
   }
   const results = new Set<FlatStreamEventUnion>();
   const indexes = new Set<number>();
   for (const value of raw) {
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 ||
-        value >= events.length || indexes.has(value) || events[value].eventType !== 'tool_result') {
-      console.warn('[SessionLoaderService] Ignoring malformed historySyntheticToolResults');
+    if (
+      typeof value !== 'number' ||
+      !Number.isSafeInteger(value) ||
+      value < 0 ||
+      value >= events.length ||
+      indexes.has(value) ||
+      events[value].eventType !== 'tool_result'
+    ) {
+      console.warn(
+        '[SessionLoaderService] Ignoring malformed historySyntheticToolResults',
+      );
       return null;
     }
     indexes.add(value);
@@ -366,13 +405,16 @@ function readSessionListPage(
 export class SessionLoaderService {
   private readonly claudeRpcService = inject(ClaudeRpcService);
   private readonly vscodeService = inject(VSCodeService);
+  private readonly pageHostAvailable = inject(PROJECT_PAGE_HOST_AVAILABLE);
   private readonly tabManager = inject(TabManagerService);
   private readonly sessionManager = inject(SessionManager);
   private readonly streamingHandler = inject(StreamingHandlerService);
   private readonly agentMonitorStore = inject(AgentMonitorStore);
   private readonly historyReplayer = inject(SessionHistoryReplayer);
   private readonly historyPaging = inject(HistoryPagingService);
-  private readonly livenessReconciler = inject(SessionLivenessReconcilerService);
+  private readonly livenessReconciler = inject(
+    SessionLivenessReconcilerService,
+  );
   private readonly streamViewport = inject(StreamViewportController);
   private readonly resumeNotice = inject(ProviderSessionResumeNoticeService);
 
@@ -424,6 +466,10 @@ export class SessionLoaderService {
   private switchGeneration = 0;
   private readonly latestResync = new Map<string, number>();
   private readonly compactionResyncTabs = new Set<string>();
+  private readonly preWipeResyncMessages = new Map<
+    string,
+    { sessionId: string; messages: ExecutionChatMessage[] }
+  >();
   private previousTabBindings = new Map<TabId, string | null>();
 
   /**
@@ -518,12 +564,19 @@ export class SessionLoaderService {
    */
   private readonly checkedRestoredTabs = new Set<string>();
   /** Restored-tab checks waiting to run; at most one runs at a time. */
-  private readonly restoredCheckQueue: { sessionId: SessionId; tabId: TabId }[] = [];
+  private readonly restoredCheckQueue: {
+    sessionId: SessionId;
+    tabId: TabId;
+  }[] = [];
   private restoredCheckRunning = false;
   /** Stale restored tabs waiting to become active before their reload. */
   private readonly staleRestoredTabs = new Set<string>();
   /** Stale restored tabs already reloaded once on this page (no reload loops). */
   private readonly reloadedRestoredTabs = new Set<string>();
+  /** Bindings that were already bound and `loaded` when their tab first appeared. */
+  private readonly restoredBindings = new Set<string>();
+  /** Restored bindings first shown during a turn while their provider was unknown. */
+  private readonly unidentifiedRestoredTabs = new Set<string>();
 
   /**
    * `tabId|sessionId|status` of every canvas-visible tab bound to a session.
@@ -579,11 +632,24 @@ export class SessionLoaderService {
       const bindings = this.tabManager.tabs().map((tab) => ({
         tabId: tab.id,
         sessionId: tab.claudeSessionId,
+        status: tab.status,
       }));
       untracked(() => {
-        const current = new Map<TabId, string | null>(bindings.map(({ tabId, sessionId }) => [tabId, sessionId]));
+        for (const { tabId, sessionId, status } of bindings) {
+          // A tab made on this page appears before it has a session.
+          if (
+            sessionId &&
+            status === 'loaded' &&
+            !this.previousTabBindings.has(tabId)
+          )
+            this.restoredBindings.add(`${tabId}|${sessionId}`);
+        }
+        const current = new Map<TabId, string | null>(
+          bindings.map(({ tabId, sessionId }) => [tabId, sessionId]),
+        );
         for (const [tabId, sessionId] of this.previousTabBindings) {
-          if (current.get(tabId) !== sessionId) this.historyReplayer.retirePersistedFilter(tabId);
+          if (current.get(tabId) !== sessionId)
+            this.historyReplayer.retirePersistedFilter(tabId);
         }
         this.previousTabBindings = current;
         this.invalidateChangedCliOutputBindings(bindings);
@@ -938,7 +1004,10 @@ export class SessionLoaderService {
     // Rows cached under another query would show filters the list does not
     // honour; treat them as a miss and read again.
     const cached = this.sessionCache.get(normalizedNew);
-    if (cached?.generation === this.listGeneration && cached.queryKey === sessionListQueryKey(this._listQuery())) {
+    if (
+      cached?.generation === this.listGeneration &&
+      cached.queryKey === sessionListQueryKey(this._listQuery())
+    ) {
       this.sessionCache.delete(normalizedNew);
       this.sessionCache.set(normalizedNew, cached);
       this._sessions.set(cached.sessions);
@@ -963,9 +1032,13 @@ export class SessionLoaderService {
   invalidateTaskLinkRows(stale: ReadonlySet<SessionOrganizationSummary>): void {
     this.listGeneration++;
     if (stale.size) {
-      this._sessions.update(rows => rows.map(row => row.organization && stale.has(row.organization)
-        ? { ...row, organization: undefined }
-        : row));
+      this._sessions.update((rows) =>
+        rows.map((row) =>
+          row.organization && stale.has(row.organization)
+            ? { ...row, organization: undefined }
+            : row,
+        ),
+      );
     }
   }
 
@@ -1070,24 +1143,43 @@ export class SessionLoaderService {
    *
    * Resolves `staleSnapshot: true` only when a targeted compaction reload was
    * contained because the backend could not verify its boundary; the
-   * compaction lifecycle uses it to retry that reload once. Every other
-   * completed or skipped path (including a coalesced duplicate) resolves false.
+   * compaction lifecycle uses it to retry that reload once. `replayed: true`
+   * indicates the transcript replay completed and was applied to the tab.
    */
   async switchSession(
     sessionId: SessionId,
     opts?: SwitchSessionOptions,
-  ): Promise<{ staleSnapshot: boolean }> {
+  ): Promise<{ staleSnapshot: boolean; replayed: boolean }> {
     const unavailableUntil = this.unavailableSessionUntil.get(sessionId) ?? 0;
-    if (unavailableUntil > Date.now() ||
-        (opts?.reason === 'resync' && this.unavailableSessions().has(sessionId))) {
-      if (opts?.reason === 'resync' && opts.targetTabId && opts.liveSeed) {
-        const tab = this.tabManager.findTabByIdAcrossWorkspaces(opts.targetTabId)?.tab;
-        if (tab?.claudeSessionId === sessionId &&
-            !this.historyReplayer.isReplaying(opts.targetTabId)) {
-          opts.liveSeed.apply(opts.liveSeed.events);
+    if (
+      unavailableUntil > Date.now() ||
+      (opts?.reason === 'resync' && this.unavailableSessions().has(sessionId))
+    ) {
+      if (opts?.reason === 'resync' && opts.targetTabId) {
+        const tab = this.tabManager.findTabByIdAcrossWorkspaces(
+          opts.targetTabId,
+        )?.tab;
+        if (
+          tab?.claudeSessionId === sessionId &&
+          !this.historyReplayer.isReplaying(opts.targetTabId)
+        ) {
+          if (opts.liveSeed && opts.liveSeed.events.length > 0) {
+            this.resetResyncTabBeforeSeed(opts.targetTabId);
+            opts.liveSeed.apply(opts.liveSeed.events);
+          }
+          if (
+            !opts.liveSeed?.events.some(
+              (event) => event?.eventType === 'turn_state',
+            )
+          ) {
+            void this.livenessReconciler.reconcileTab(
+              opts.targetTabId,
+              sessionId,
+            );
+          }
         }
       }
-      return { staleSnapshot: false };
+      return { staleSnapshot: false, replayed: false };
     }
     const targetTabId = opts?.targetTabId;
     const loadKey = targetTabId ? `${sessionId}:${targetTabId}` : sessionId;
@@ -1097,8 +1189,12 @@ export class SessionLoaderService {
     const isResync = opts?.reason === 'resync' && targetTabId !== undefined;
     let switchGeneration = this.switchGeneration;
     const isCurrentSwitch = () =>
-      (targetTabId !== undefined || this.switchGeneration === switchGeneration) &&
+      (targetTabId !== undefined ||
+        this.switchGeneration === switchGeneration) &&
       (replayClaim === null || this.historyReplayer.isCurrent(replayClaim));
+    // The banner belongs to the active tab, and a resync can target a tile.
+    const ownsBanner = () =>
+      !isResync || this.tabManager.activeTabSessionId() === sessionId;
     const startedAt = performance.now();
     let loadMs = 0;
     let resumeMs = 0;
@@ -1115,19 +1211,23 @@ export class SessionLoaderService {
         '[SessionLoaderService] Skipping duplicate switchSession for:',
         sessionId,
       );
-      return { staleSnapshot: false };
+      return { staleSnapshot: false, replayed: false };
     }
     if (!targetTabId) switchGeneration = ++this.switchGeneration;
 
     const existingTab =
       targetedTab ?? this.tabManager.findTabBySessionId(sessionId);
-    if (opts?.reason !== 'compaction' && opts?.reason !== 'resync' && existingTab?.hasLiveSession) {
+    if (
+      opts?.reason !== 'compaction' &&
+      opts?.reason !== 'resync' &&
+      existingTab?.hasLiveSession
+    ) {
       const inActiveWorkspace = this.tabManager
         .tabs()
         .some((t) => t.id === existingTab.id);
       if (inActiveWorkspace) {
         this.tabManager.switchTab(existingTab.id);
-        return { staleSnapshot: false };
+        return { staleSnapshot: false, replayed: false };
       }
     }
 
@@ -1139,38 +1239,53 @@ export class SessionLoaderService {
     let reachedCompactionReset = false;
     let staleCompactionSnapshot = false;
     let currentAtEnd: boolean;
-    let loadCompleted = false;
+    const hasLiveSeedEvents = (opts?.liveSeed?.events.length ?? 0) > 0;
+    let resyncApplied = false;
     let preservedContextSeed = false;
     let resumingTabId: string | null = null;
     try {
-      if (isResync && this._inFlightSessions.get(loadKey) &&
-          this._inFlightSessions.get(loadKey)?.reason !== 'resync') {
+      if (
+        isResync &&
+        this._inFlightSessions.get(loadKey) &&
+        this._inFlightSessions.get(loadKey)?.reason !== 'resync'
+      ) {
         reservation = this.historyReplayer.reserveFence(sessionId);
       }
       while (isResync) {
         if (this.latestResync.get(loadKey) !== myGeneration) {
-          return { staleSnapshot: false };
+          return { staleSnapshot: false, replayed: false };
         }
         const current = this._inFlightSessions.get(loadKey);
         if (!current || current.reason === 'resync') break;
-        if (!reservation) reservation = this.historyReplayer.reserveFence(sessionId);
+        if (!reservation)
+          reservation = this.historyReplayer.reserveFence(sessionId);
         await current.settled;
       }
       if (isResync && this.latestResync.get(loadKey) !== myGeneration) {
-        return { staleSnapshot: false };
+        return { staleSnapshot: false, replayed: false };
       }
-      if (targetTabId && isResync) this.requireTargetTab(sessionId, targetTabId);
+      if (targetTabId && isResync)
+        this.requireTargetTab(sessionId, targetTabId);
       let resolveSettled: () => void = () => undefined;
-      const settled = new Promise<void>((resolve) => { resolveSettled = resolve; });
-      inFlight = { reason: opts?.reason ?? 'load', settled, resolve: resolveSettled };
+      const settled = new Promise<void>((resolve) => {
+        resolveSettled = resolve;
+      });
+      inFlight = {
+        reason: opts?.reason ?? 'load',
+        settled,
+        resolve: resolveSettled,
+      };
       this._inFlightSessions.set(loadKey, inFlight);
       if (targetedTab && (isResync || opts?.reason === 'compaction')) {
         replayClaim = this.historyReplayer.claim(
-          targetedTab.id, sessionId, isResync ? opts?.liveSeed : undefined,
+          targetedTab.id,
+          sessionId,
+          isResync ? opts?.liveSeed : undefined,
         );
       }
       if (reservation) {
-        reservationOverflowed = this.historyReplayer.overflowedDuring(reservation);
+        reservationOverflowed =
+          this.historyReplayer.overflowedDuring(reservation);
         this.historyReplayer.releaseReservation(reservation);
         reservation = null;
       }
@@ -1184,28 +1299,35 @@ export class SessionLoaderService {
         sessionId,
       });
       loadMs = performance.now() - startedAt;
-      if (!isCurrentSwitch()) return { staleSnapshot: false };
+      if (!isCurrentSwitch()) return { staleSnapshot: false, replayed: false };
 
       if (replayClaim && !this.historyReplayer.isCurrent(replayClaim)) {
-        return { staleSnapshot: false };
+        return { staleSnapshot: false, replayed: false };
       }
-      if (isResync && (reservationOverflowed ||
-          (replayClaim && this.historyReplayer.overflowedDuring(replayClaim)))) {
+      if (
+        isResync &&
+        (reservationOverflowed ||
+          (replayClaim && this.historyReplayer.overflowedDuring(replayClaim)))
+      ) {
         freshResyncNeeded = true;
-        if (targetTabId && replayClaim && this.historyReplayer.isCurrent(replayClaim)) {
-          this.resetResyncTabBeforeSeed(targetTabId, sessionId, targetedTab?.name);
+        if (
+          targetTabId &&
+          replayClaim &&
+          hasLiveSeedEvents &&
+          this.historyReplayer.isCurrent(replayClaim)
+        ) {
+          this.resetResyncTabBeforeSeed(targetTabId);
         }
-        return { staleSnapshot: false };
+        return { staleSnapshot: false, replayed: false };
       }
 
       if (!loadResult?.success) {
         throw new Error(
           `[SessionLoaderService] session:load failed for ${sessionId}: ${
-             loadResult?.error ?? 'session not found'
+            loadResult?.error ?? 'session not found'
           }`,
         );
       }
-      loadCompleted = true;
       const session = this._sessions().find((s) => s.id === sessionId);
       // Prefer the session-list name, then the existing tab's name (set by the
       // rewind rebind before this call), and only fall back to the raw session
@@ -1230,14 +1352,15 @@ export class SessionLoaderService {
       // targeted reload started. Close/reopen clears that queue through
       // StreamRouter; in-place reload must do the same or history finalization's
       // flush can reinstall the stale two-stub compaction state over the replay.
-      if (targetTabId) {
+      if (targetTabId && !isResync) {
         this.streamingHandler.clearPendingUpdates(resolvedTabId);
       }
-      // A targeted compaction reload must keep the compacted transcript visible
-      // until its immutable snapshot is known to be boundary-ready. Applying
-      // the normal resume initializer here would clear that transcript before a
-      // staleSnapshot response can be contained.
-      if (opts?.reason !== 'compaction' || !targetTabId) {
+      // Targeted compaction and resync reloads must keep the existing transcript
+      // visible until session:load and chat:resume succeed with replacement events.
+      // Applying the normal resume initializer here would wipe messages before a
+      // failed or staleSnapshot response can be contained.
+      if ((opts?.reason !== 'compaction' && !isResync) || !targetTabId) {
+        this.preWipeResyncMessages.delete(resolvedTabId);
         this.tabManager.applyResumingSession(resolvedTabId, {
           sessionId,
           name: title,
@@ -1247,16 +1370,18 @@ export class SessionLoaderService {
         });
         resumingTabId = resolvedTabId;
       }
-      this.sessionManager.setNodeMaps(
-        {
-          agents: new Map(),
-          tools: new Map(),
-        },
-        sessionId,
-      );
-      this.sessionManager.setSessionId(sessionId);
-      this.sessionManager.setStatus('resuming');
-      this.streamingHandler.cleanupSessionDeduplication(sessionId);
+      if (!isResync) {
+        this.sessionManager.setNodeMaps(
+          {
+            agents: new Map(),
+            tools: new Map(),
+          },
+          sessionId,
+        );
+        this.sessionManager.setSessionId(sessionId);
+        this.sessionManager.setStatus('resuming');
+        this.streamingHandler.cleanupSessionDeduplication(sessionId);
+      }
       shellMs = performance.now() - startedAt;
       const activate = opts?.activate === true && !targetTabId;
       const resumeTab = activate
@@ -1264,6 +1389,11 @@ export class SessionLoaderService {
         : undefined;
       const systemPrompt = resumeTab && commandCenterPersonaFor(resumeTab);
       const sessionRole = resumeTab && commandCenterSessionRoleFor(resumeTab);
+      // A resumed New Project wizard tab keeps its questions on the page.
+      const questionCards = questionCardsFor(
+        resumeTab,
+        this.pageHostAvailable(),
+      );
       const resumeStartedAt = performance.now();
       const resumeResult = await this.claudeRpcService.call(
         'chat:resume',
@@ -1273,6 +1403,7 @@ export class SessionLoaderService {
           ...(activate ? { activate: true } : {}),
           ...(systemPrompt ? { systemPrompt } : {}),
           ...(sessionRole ? { sessionRole } : {}),
+          ...(questionCards ? { questionCards } : {}),
           workspacePath,
           historyPage: this.historyPaging.tailRequest(),
           ...(replayClaim && (isResync || opts?.reason === 'compaction')
@@ -1290,25 +1421,44 @@ export class SessionLoaderService {
       resumeMs = performance.now() - resumeStartedAt;
       if (targetTabId) this.requireTargetTab(sessionId, targetTabId);
       if (replayClaim && !this.historyReplayer.isCurrent(replayClaim)) {
-        return { staleSnapshot: false };
+        return { staleSnapshot: false, replayed: false };
       }
       const enforced = resumeResult.data?.sessionRoleEnforced;
       if (typeof enforced === 'boolean') {
-        this.tabManager.setCommandCenterRoleUnenforced(resolvedTabId, !enforced);
+        this.tabManager.setCommandCenterRoleUnenforced(
+          resolvedTabId,
+          !enforced,
+        );
       }
       if (resumeResult.data?.errorCode === 'SESSION_FOLDER_UNAVAILABLE') {
         this.unavailableSessionUntil.delete(sessionId);
-        this.unavailableSessionUntil.set(sessionId, Date.now() + SessionLoaderService.UNAVAILABLE_SESSION_RECHECK_MS);
+        this.unavailableSessionUntil.set(
+          sessionId,
+          Date.now() + SessionLoaderService.UNAVAILABLE_SESSION_RECHECK_MS,
+        );
         while (this.unavailableSessionUntil.size > 128) {
           const oldest = this.unavailableSessionUntil.keys().next().value;
           if (oldest === undefined) break;
           this.unavailableSessionUntil.delete(oldest);
         }
-        this.unavailableSessions.set(new Set(this.unavailableSessionUntil.keys()));
-        this.tabManager.applyResumeFailure(resolvedTabId);
-        this.tabManager.markTabIdle(resolvedTabId);
-        if (isCurrentSwitch()) this.sessionManager.setStatus('loaded');
-        return { staleSnapshot: false };
+        this.unavailableSessions.set(
+          new Set(this.unavailableSessionUntil.keys()),
+        );
+        if (!isResync) {
+          this.tabManager.applyResumeFailure(resolvedTabId);
+          this.tabManager.markTabIdle(resolvedTabId);
+          if (isCurrentSwitch()) this.sessionManager.setStatus('loaded');
+        } else if (
+          targetTabId &&
+          replayClaim &&
+          this.historyReplayer.isCurrent(replayClaim)
+        ) {
+          this.recoverSupersededResyncIfStuck(targetTabId, sessionId);
+          if (hasLiveSeedEvents) {
+            this.resetResyncTabBeforeSeed(targetTabId);
+          }
+        }
+        return { staleSnapshot: false, replayed: false };
       }
       if (activate && resumeResult.data?.activated === true) {
         this.tabManager.markSessionActive(resolvedTabId);
@@ -1321,14 +1471,25 @@ export class SessionLoaderService {
       // A newer resume claimed this tab while this one awaited the RPC. Its
       // reply owns the tab; this older reply must write nothing into it.
       if (!this.historyReplayer.isCurrent(replayClaim)) {
-        return { staleSnapshot: false };
+        return { staleSnapshot: false, replayed: false };
       }
 
       if (resumeResult.data?.cancelled === true) {
-        this.tabManager.applyResumeFailure(resolvedTabId);
-        this.tabManager.markTabIdle(resolvedTabId);
-        if (isCurrentSwitch()) this.sessionManager.setStatus('loaded');
-        return { staleSnapshot: false };
+        if (!isResync) {
+          this.tabManager.applyResumeFailure(resolvedTabId);
+          this.tabManager.markTabIdle(resolvedTabId);
+          if (isCurrentSwitch()) this.sessionManager.setStatus('loaded');
+        } else if (
+          targetTabId &&
+          replayClaim &&
+          this.historyReplayer.isCurrent(replayClaim)
+        ) {
+          this.recoverSupersededResyncIfStuck(targetTabId, sessionId);
+          if (hasLiveSeedEvents) {
+            this.resetResyncTabBeforeSeed(targetTabId);
+          }
+        }
+        return { staleSnapshot: false, replayed: false };
       }
 
       if (
@@ -1343,10 +1504,18 @@ export class SessionLoaderService {
         this.tabManager.markTabIdle(resolvedTabId);
         if (isCurrentSwitch()) this.sessionManager.setStatus('loaded');
         staleCompactionSnapshot = true;
-        return { staleSnapshot: true };
+        return { staleSnapshot: true, replayed: false };
       }
 
+      const events = resumeResult.data?.events;
+      const resyncReady =
+        isResync &&
+        resumeResult.success === true &&
+        Array.isArray(events) &&
+        events.length > 0;
+
       if (opts?.reason === 'compaction' && targetTabId) {
+        this.preWipeResyncMessages.delete(resolvedTabId);
         this.tabManager.applyResumingSession(resolvedTabId, {
           sessionId,
           name: title,
@@ -1355,10 +1524,48 @@ export class SessionLoaderService {
           providerId: session?.providerId,
         });
         reachedCompactionReset = true;
+      } else if (resyncReady) {
+        const existingSnapshot = this.preWipeResyncMessages.get(resolvedTabId);
+        if (!existingSnapshot || existingSnapshot.sessionId !== sessionId) {
+          const currentTab =
+            this.tabManager.findTabByIdAcrossWorkspaces(resolvedTabId)?.tab;
+          if (
+            currentTab?.claudeSessionId === sessionId &&
+            Array.isArray(currentTab.messages)
+          ) {
+            this.preWipeResyncMessages.set(resolvedTabId, {
+              sessionId,
+              messages: [...currentTab.messages],
+            });
+          }
+        }
+        this.streamingHandler.clearPendingUpdates(resolvedTabId);
+        this.tabManager.applyResumingSession(resolvedTabId, {
+          sessionId,
+          name: title,
+          title,
+          streamingState: createEmptyStreamingState(),
+          providerId: session?.providerId,
+        });
+        resumingTabId = resolvedTabId;
+        resyncApplied = true;
+        this.sessionManager.setNodeMaps(
+          {
+            agents: new Map(),
+            tools: new Map(),
+          },
+          sessionId,
+        );
+        this.sessionManager.setSessionId(sessionId);
+        this.sessionManager.setStatus('resuming');
+        this.streamingHandler.cleanupSessionDeduplication(sessionId);
       }
 
-      const events = resumeResult.data?.events;
-      if (resumeResult.success && resumeResult.data?.success) {
+      if (
+        resumeResult.success &&
+        resumeResult.data?.success &&
+        (!isResync || resyncReady)
+      ) {
         this.unavailableSessionUntil.delete(sessionId);
         this.unavailableSessions.update((current) => {
           const next = new Set(current);
@@ -1380,16 +1587,20 @@ export class SessionLoaderService {
       // fetch twice per session per app run. Anything that throws while
       // replaying 250+ events (or a transcript that yields none at all, the
       // failure branch below) therefore cost the whole Agents panel silently.
-      if (isCurrentSwitch()) this.applyCliSessions(cliSessions, sessionId);
-      if (stats) {
-        preservedContextSeed = isResync && this.compactionResyncTabs.has(targetTabId);
+      if (isCurrentSwitch() && (!isResync || resyncReady)) {
+        this.applyCliSessions(cliSessions, sessionId);
+      }
+      if (stats && (!isResync || resyncReady)) {
+        preservedContextSeed =
+          isResync && this.compactionResyncTabs.has(targetTabId);
         this.applyResumeStats(resolvedTabId, sessionId, stats, {
           budget: resumeResult.data?.budget,
           preserveCompactionContextSeed:
             (opts?.reason === 'compaction' && targetTabId != null) ||
-             preservedContextSeed,
+            preservedContextSeed,
         });
-        if (preservedContextSeed && targetTabId) this.compactionResyncTabs.delete(targetTabId);
+        if (preservedContextSeed && targetTabId)
+          this.compactionResyncTabs.delete(targetTabId);
       } else if (
         !targetTabId &&
         resumeResult.success &&
@@ -1405,11 +1616,16 @@ export class SessionLoaderService {
           const replayStartedAt = performance.now();
           if (targetedTab && (isResync || opts?.reason === 'compaction')) {
             this.historyReplayer.setPersistedFilterInputs(replayClaim, {
-              ownerByEvent: historyBlockOwners(resumeResult.data?.historyBlockOwners, events),
-              syntheticResults: historySyntheticToolResults(
-                resumeResult.data?.historySyntheticToolResults, events,
+              ownerByEvent: historyBlockOwners(
+                resumeResult.data?.historyBlockOwners,
+                events,
               ),
-              prefixMark: isResync && opts?.liveSeed !== undefined ? prefixMark : null,
+              syntheticResults: historySyntheticToolResults(
+                resumeResult.data?.historySyntheticToolResults,
+                events,
+              ),
+              prefixMark:
+                isResync && opts?.liveSeed !== undefined ? prefixMark : null,
             });
           }
           const outcome = await this.historyReplayer.replay(
@@ -1417,10 +1633,15 @@ export class SessionLoaderService {
             replayClaim,
             sessionId,
             resumableSubagents,
-            resumeResult.data?.providerId ?? session?.providerId ?? existingTab?.providerId,
+            resumeResult.data?.providerId ??
+              session?.providerId ??
+              existingTab?.providerId,
           );
           if (outcome === 'superseded') {
-            return { staleSnapshot: false };
+            return { staleSnapshot: false, replayed: false };
+          }
+          if (isResync) {
+            this.preWipeResyncMessages.delete(resolvedTabId);
           }
           replayMs = performance.now() - replayStartedAt;
           replayedEvents = events.length;
@@ -1429,6 +1650,9 @@ export class SessionLoaderService {
           // complete: drop the partial state (and its queued flush) and settle
           // the tab through the ordinary failure branch.
           if (this.historyReplayer.isCurrent(replayClaim)) {
+            if (isResync) {
+              this.restorePreWipeResyncMessages(resolvedTabId, sessionId);
+            }
             this.streamingHandler.clearPendingUpdates(resolvedTabId);
             this.tabManager.applyResumeFailure(resolvedTabId);
           }
@@ -1437,12 +1661,27 @@ export class SessionLoaderService {
         }
 
         this.historyPaging.recordTail(resolvedTabId, resumeResult.data);
-        if (!isCurrentSwitch()) return { staleSnapshot: false };
+        // The turn may have started before this tab joined the stream.
+        if (
+          !isResync &&
+          opts?.reason !== 'compaction' &&
+          this.historyReplayer.hasProviderHistory(resolvedTabId)
+        ) {
+          if (this.historyReplayer.overflowedDuring(replayClaim)) {
+            void this.streamViewport.requestStreamResync(resolvedTabId);
+          } else {
+            void this.livenessReconciler.reconcileTab(resolvedTabId, sessionId);
+          }
+        }
+        if (!isCurrentSwitch())
+          return { staleSnapshot: false, replayed: false };
         this.sessionManager.setStatus('loaded');
-        this._resumableSubagents.set(
-          this.withoutDismissed(resumableSubagents ?? []),
-        );
-        this._resumableSubagentsSessionId = sessionId;
+        if (ownsBanner()) {
+          this._resumableSubagents.set(
+            this.withoutDismissed(resumableSubagents ?? []),
+          );
+          this._resumableSubagentsSessionId = sessionId;
+        }
         this.showResumeActivationFailure(
           resolvedTabId,
           opts,
@@ -1450,11 +1689,15 @@ export class SessionLoaderService {
           resumeResult.data,
         );
       } else {
-        this.tabManager.applyResumeFailure(resolvedTabId);
-        if (isCurrentSwitch()) {
-          this.sessionManager.setStatus('loaded');
-          this._resumableSubagents.set([]);
-          this._resumableSubagentsSessionId = sessionId;
+        if (!isResync) {
+          this.tabManager.applyResumeFailure(resolvedTabId);
+          if (isCurrentSwitch()) {
+            this.sessionManager.setStatus('loaded');
+            if (ownsBanner()) {
+              this._resumableSubagents.set([]);
+              this._resumableSubagentsSessionId = sessionId;
+            }
+          }
         }
         throw new Error(
           `[SessionLoaderService] chat:resume failed for ${sessionId}: ${
@@ -1462,19 +1705,33 @@ export class SessionLoaderService {
           }`,
         );
       }
-      return { staleSnapshot: false };
+      return { staleSnapshot: false, replayed: true };
     } catch (error: unknown) {
-      if (!isCurrentSwitch() && resumingTabId === null) return { staleSnapshot: false };
-      if (!isCurrentSwitch() && resumingTabId !== null &&
-          (!replayClaim || this.historyReplayer.isCurrent(replayClaim))) {
+      if (!isCurrentSwitch() && resumingTabId === null) {
+        return { staleSnapshot: false, replayed: false };
+      }
+      if (
+        !isCurrentSwitch() &&
+        resumingTabId !== null &&
+        (!replayClaim || this.historyReplayer.isCurrent(replayClaim))
+      ) {
         this.streamingHandler.clearPendingUpdates(resumingTabId);
         this.tabManager.applyResumeFailure(resumingTabId);
         this.tabManager.markTabIdle(resumingTabId);
       }
-      if (isResync && targetTabId && replayClaim && !loadCompleted && this.historyReplayer.isCurrent(replayClaim)) {
-        this.resetResyncTabBeforeSeed(targetTabId, sessionId, targetedTab?.name);
+      if (
+        isResync &&
+        targetTabId &&
+        replayClaim &&
+        !resyncApplied &&
+        this.historyReplayer.isCurrent(replayClaim)
+      ) {
+        this.recoverSupersededResyncIfStuck(targetTabId, sessionId);
+        if (hasLiveSeedEvents) {
+          this.resetResyncTabBeforeSeed(targetTabId);
+        }
       }
-      if (isCurrentSwitch()) {
+      if (isCurrentSwitch() && ownsBanner() && !isResync) {
         this._resumableSubagents.set([]);
         this._resumableSubagentsSessionId = null;
       }
@@ -1483,61 +1740,136 @@ export class SessionLoaderService {
       let claimOverflowed: boolean;
       try {
         if (reservation) {
-          reservationOverflowed ||= this.historyReplayer.overflowedDuring(reservation);
+          reservationOverflowed ||=
+            this.historyReplayer.overflowedDuring(reservation);
           this.historyReplayer.releaseReservation(reservation);
         }
-        claimOverflowed = replayClaim !== null && this.historyReplayer.overflowedDuring(replayClaim);
-        currentAtEnd = replayClaim !== null && this.historyReplayer.isCurrent(replayClaim);
-        if (!isResync && inFlight && this._inFlightSessions.get(loadKey) === inFlight) {
+        claimOverflowed =
+          replayClaim !== null &&
+          this.historyReplayer.overflowedDuring(replayClaim);
+        currentAtEnd =
+          replayClaim !== null && this.historyReplayer.isCurrent(replayClaim);
+        if (
+          !isResync &&
+          inFlight &&
+          this._inFlightSessions.get(loadKey) === inFlight
+        ) {
           this._inFlightSessions.delete(loadKey);
         }
         this.historyReplayer.release(replayClaim);
       } finally {
-        if (isResync && inFlight && this._inFlightSessions.get(loadKey) === inFlight) {
+        if (
+          isResync &&
+          inFlight &&
+          this._inFlightSessions.get(loadKey) === inFlight
+        ) {
           this._inFlightSessions.delete(loadKey);
         }
         inFlight?.resolve();
       }
-      const latestAtEnd = myGeneration !== null &&
+      const latestAtEnd =
+        myGeneration !== null &&
         this.latestResync.get(loadKey) === myGeneration;
       if (latestAtEnd) {
         this.latestResync.delete(loadKey);
       }
-      if (isResync && (reservationOverflowed || claimOverflowed)) freshResyncNeeded = true;
-      if (opts?.reason === 'compaction' && currentAtEnd && reachedCompactionReset &&
-          (claimOverflowed || opts.compactionDelayed === true)) {
+      if (isResync && (reservationOverflowed || claimOverflowed))
+        freshResyncNeeded = true;
+      if (
+        opts?.reason === 'compaction' &&
+        currentAtEnd &&
+        reachedCompactionReset &&
+        (claimOverflowed || opts.compactionDelayed === true)
+      ) {
         freshResyncNeeded = true;
       }
-      if (freshResyncNeeded && targetTabId &&
-          (isResync ? latestAtEnd && currentAtEnd : currentAtEnd)) {
-        if (opts?.reason === 'compaction' || preservedContextSeed) this.compactionResyncTabs.add(targetTabId);
+      if (
+        freshResyncNeeded &&
+        targetTabId &&
+        (isResync ? latestAtEnd && currentAtEnd : currentAtEnd)
+      ) {
+        if (opts?.reason === 'compaction' || preservedContextSeed)
+          this.compactionResyncTabs.add(targetTabId);
         void this.streamViewport.requestStreamResync(targetTabId);
       }
-      if (targetTabId && currentAtEnd &&
-          (opts?.reason === 'compaction' && (reachedCompactionReset || staleCompactionSnapshot || freshResyncNeeded) ||
-           isResync && !freshResyncNeeded &&
-              !opts?.liveSeed?.events.some((event) => event?.eventType === 'turn_state'))) {
+      if (
+        targetTabId &&
+        currentAtEnd &&
+        ((opts?.reason === 'compaction' &&
+          (reachedCompactionReset ||
+            staleCompactionSnapshot ||
+            freshResyncNeeded)) ||
+          (isResync &&
+            !freshResyncNeeded &&
+            !opts?.liveSeed?.events.some(
+              (event) => event?.eventType === 'turn_state',
+            ) &&
+            this.tabOwnsSession(targetTabId, sessionId)))
+      ) {
         void this.livenessReconciler.reconcileTab(targetTabId, sessionId);
       }
       if (!targetTabId && inFlight) {
-        const bounded = (value: number) => Math.min(600_000, Math.max(0, Math.round(value)));
+        const bounded = (value: number) =>
+          Math.min(600_000, Math.max(0, Math.round(value)));
         console.debug('[SessionLoaderService] cold switch timing', {
-          loadMs: bounded(loadMs), resumeMs: bounded(resumeMs),
-          replayMs: bounded(replayMs), replayedEvents: Math.min(100_000, replayedEvents),
+          loadMs: bounded(loadMs),
+          resumeMs: bounded(resumeMs),
+          replayMs: bounded(replayMs),
+          replayedEvents: Math.min(100_000, replayedEvents),
           shellMs: bounded(shellMs),
         });
       }
     }
   }
 
-  private resetResyncTabBeforeSeed(tabId: string, sessionId: SessionId, name?: string): void {
+  private resetResyncTabBeforeSeed(tabId: string): void {
     this.streamingHandler.clearPendingUpdates(tabId);
-    this.tabManager.applyResumingSession(tabId, {
-      sessionId,
-      name: name ?? sessionId,
-      title: name ?? sessionId,
-      streamingState: createEmptyStreamingState(),
-    });
+    this.tabManager.setStreamingState(tabId, createEmptyStreamingState());
+  }
+
+  private restorePreWipeResyncMessages(
+    tabId: string,
+    sessionId: SessionId,
+  ): boolean {
+    const snapshot = this.preWipeResyncMessages.get(tabId);
+    if (!snapshot) return false;
+    this.preWipeResyncMessages.delete(tabId);
+    if (snapshot.sessionId !== sessionId) return false;
+    const currentTab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (currentTab?.claudeSessionId !== sessionId) return false;
+    if (typeof this.tabManager.setMessages === 'function') {
+      this.tabManager.setMessages(tabId, snapshot.messages);
+    }
+    return true;
+  }
+
+  private recoverSupersededResyncIfStuck(
+    tabId: string,
+    sessionId: SessionId,
+  ): boolean {
+    const currentTab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    const matchesSession = currentTab?.claudeSessionId === sessionId;
+    const isStuckResuming = matchesSession && currentTab.status === 'resuming';
+    if (!isStuckResuming) {
+      if (this.preWipeResyncMessages.get(tabId)?.sessionId === sessionId) {
+        this.preWipeResyncMessages.delete(tabId);
+      }
+      return false;
+    }
+    this.restorePreWipeResyncMessages(tabId, sessionId);
+    this.streamingHandler.clearPendingUpdates(tabId);
+    this.tabManager.applyResumeFailure(tabId);
+    if (this.tabManager.activeTabSessionId() === sessionId) {
+      this.sessionManager.setStatus('loaded');
+    }
+    return true;
+  }
+
+  private tabOwnsSession(tabId: TabId, sessionId: SessionId): boolean {
+    const target =
+      this.tabManager.tabs().find((t) => t.id === tabId) ??
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    return target?.claudeSessionId === sessionId;
   }
 
   private requireTargetTab(sessionId: SessionId, targetTabId: TabId): TabState {
@@ -1588,7 +1920,8 @@ export class SessionLoaderService {
     // unknown live-model placeholder, which would otherwise erase the fresh
     // post-compaction seed before this targeted-reload guard can preserve it.
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
-    const prior = tab?.claudeSessionId === sessionId ? tab.liveModelStats ?? null : null;
+    const prior =
+      tab?.claudeSessionId === sessionId ? (tab.liveModelStats ?? null) : null;
     const compactionContextSeed =
       options?.preserveCompactionContextSeed === true ? prior : null;
 
@@ -1612,7 +1945,8 @@ export class SessionLoaderService {
     if (!snapshot) {
       const carried =
         this.sameModel(prior, stats.model) &&
-        trustedContextWindow(prior?.contextCapacity, prior?.model ?? '') !== null
+        trustedContextWindow(prior?.contextCapacity, prior?.model ?? '') !==
+          null
           ? contextFillStats(prior, prior?.contextUsed)
           : null;
       this.tabManager.setLiveModelStats(
@@ -1651,7 +1985,8 @@ export class SessionLoaderService {
           derived.live.model,
         ) === null &&
         this.sameModel(prior, snapshot.model) &&
-        trustedContextWindow(prior?.contextCapacity, prior?.model ?? '') !== null
+        trustedContextWindow(prior?.contextCapacity, prior?.model ?? '') !==
+          null
           ? contextFillStats(prior, snapshot.contextTokens)
           : null;
       this.tabManager.setLiveModelStats(tabId, carried ?? derived.live);
@@ -2080,7 +2415,9 @@ export class SessionLoaderService {
     for (const agent of agents) {
       this._dismissedSubagentIds.add(agent.toolCallId);
     }
-    this._resumableSubagents.update((current) => this.withoutDismissed(current));
+    this._resumableSubagents.update((current) =>
+      this.withoutDismissed(current),
+    );
 
     const bySession = new Map<string, string[]>();
     for (const agent of agents) {
@@ -2123,9 +2460,11 @@ export class SessionLoaderService {
   /**
    * Called for the active tab and each canvas-visible tab bound to a session.
    * A binding first seen while `loaded` was restored from storage: queue its
-   * one transcript check. A binding first seen in any other status is live on
-   * this page (restore coerces every in-flight status to `loaded`), so its
-   * cache is current and it is never checked.
+   * one transcript check. Restore coerces every in-flight status to `loaded`,
+   * but a liveness probe can mark a hidden restored tab as streaming before it
+   * is first shown. A provider-session tab is checked then too, because its
+   * journal holds the running reply. Any other binding first seen in another
+   * status is never checked.
    */
   private observeSessionTab(
     sessionId: SessionId,
@@ -2133,18 +2472,50 @@ export class SessionLoaderService {
     status: string,
   ): void {
     const key = `${tabId}|${sessionId}`;
-    if (status === 'loaded' && this.staleRestoredTabs.has(key) &&
-        this.tabManager.activeTabId() === tabId && !this.anyTabStreaming()) {
+    if (
+      status === 'loaded' &&
+      this.staleRestoredTabs.has(key) &&
+      this.tabManager.activeTabId() === tabId &&
+      !this.anyTabStreaming()
+    ) {
       this.staleRestoredTabs.delete(key);
       void this.reloadStaleRestoredTab(sessionId, TabId.from(tabId));
       return;
     }
     if (this.checkedRestoredTabs.has(key)) return;
     if (status === 'fresh' || status === 'draft') return;
+    if (status !== 'loaded' || this.unidentifiedRestoredTabs.has(key)) {
+      const restored = this.restoredBindings.has(key);
+      const providerId = restored
+        ? this.restoredProvider(sessionId, tabId)
+        : undefined;
+      if (restored && providerId === undefined) {
+        // The session list can still be loading. Decide at the next status.
+        this.unidentifiedRestoredTabs.add(key);
+        return;
+      }
+      if (
+        providerId === undefined ||
+        !isProviderSessionProviderId(providerId)
+      ) {
+        this.checkedRestoredTabs.add(key);
+        return;
+      }
+    }
     this.checkedRestoredTabs.add(key);
-    if (status !== 'loaded') return;
     this.restoredCheckQueue.push({ sessionId, tabId: TabId.from(tabId) });
     void this.drainRestoredTabChecks();
+  }
+
+  /** A tab gets its own provider id only from a resume, so ask the list too. */
+  private restoredProvider(
+    sessionId: SessionId,
+    tabId: string,
+  ): string | undefined {
+    return (
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.providerId ??
+      this._sessions().find((session) => session.id === sessionId)?.providerId
+    );
   }
 
   private async drainRestoredTabChecks(): Promise<void> {
@@ -2168,6 +2539,10 @@ export class SessionLoaderService {
           continue;
         }
         if (!stale) continue;
+        if (stale === 'live') {
+          await this.reloadStaleRestoredTab(next.sessionId, next.tabId, true);
+          continue;
+        }
         if (
           this.tabManager.activeTabId() === next.tabId &&
           !this.anyTabStreaming()
@@ -2187,32 +2562,64 @@ export class SessionLoaderService {
 
   /** A targeted reload resets shared session state; no tab may be streaming. */
   private anyTabStreaming(): boolean {
-    return this.tabManager.tabs().some((tab) => this.tabManager.isTabStreaming(tab.id));
+    return this.tabManager
+      .tabs()
+      .some((tab) => this.tabManager.isTabStreaming(tab.id));
   }
 
   /**
    * Replay the transcript into a restored tab whose cached messages are older
    * than the transcript on disk, in place and without `activate`. At most once
-   * per tab binding per page, and never while the tab is busy.
+   * per tab binding per page, and never while the tab is busy, except for a
+   * provider journal (`live`). That journal holds the running reply, and later
+   * chunks have no message to join without it. The resync path fences those
+   * chunks and accepts a tab with a live session.
    */
   private async reloadStaleRestoredTab(
     sessionId: SessionId,
     tabId: TabId,
+    live = false,
   ): Promise<void> {
     const key = `${tabId}|${sessionId}`;
     if (this.reloadedRestoredTabs.has(key)) return;
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
-    if (!tab || tab.claudeSessionId !== sessionId || tab.status !== 'loaded') {
+    if (!tab || tab.claudeSessionId !== sessionId) return;
+    if (live) {
+      // Replay writes active-workspace tabs only. Check again on return.
+      if (!this.tabManager.tabs().some((candidate) => candidate.id === tabId)) {
+        this.checkedRestoredTabs.delete(key);
+        return;
+      }
+    } else if (tab.status !== 'loaded') {
       return;
     }
     this.reloadedRestoredTabs.add(key);
     try {
-      await this.switchSession(sessionId, { targetTabId: tabId });
+      await this.switchSession(sessionId, {
+        targetTabId: tabId,
+        ...(live ? { reason: 'resync' as const } : {}),
+      });
     } catch (error) {
       console.warn(
         '[SessionLoaderService] Reloading a stale restored tab failed; it keeps its cached messages',
         { sessionId, error },
       );
+    }
+    if (!live) return;
+    // A failed resync, or one that ended in another workspace, leaves the tab
+    // cleared. Put the cached messages back.
+    const after = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (after?.claudeSessionId !== sessionId) return;
+    // A newer resync owns the tab until it settles.
+    if (!this.latestResync.has(`${sessionId}:${tabId}`)) {
+      if (after.messages.length === 0 && tab.messages.length > 0)
+        this.tabManager.setMessages(tabId, tab.messages);
+      if (after.status === 'resuming')
+        this.tabManager.applyResumeFailure(tabId);
+    }
+    if (!this.tabManager.tabs().some((candidate) => candidate.id === tabId)) {
+      this.reloadedRestoredTabs.delete(key);
+      this.checkedRestoredTabs.delete(key);
     }
   }
 
@@ -2220,23 +2627,28 @@ export class SessionLoaderService {
    * Transcript check for a tab restored from storage. Calls chat:resume to
    * populate the backend registry and recover resumable subagents, stats and
    * CLI sessions, and compares the transcript tail with the cached messages.
-   * Resolves `true` only when the tail proves the cache is behind, and
+   * Resolves `true` only when the tail proves the cache is behind, `'live'`
+   * when a provider journal holds a reply that the cache lacks, and
    * `null` when the check was skipped or failed and may run again.
    */
   private async refreshResumableSubagentsForSession(
     sessionId: SessionId,
     tabId: TabId,
-  ): Promise<boolean | null> {
+  ): Promise<boolean | 'live' | null> {
     if (this._inFlightSessions.has(sessionId)) {
       return null;
     }
-    let stale: boolean | null = false;
+    let stale: boolean | 'live' | null = false;
 
     try {
       let resolveSettled: () => void = () => undefined;
-      const settled = new Promise<void>((resolve) => { resolveSettled = resolve; });
+      const settled = new Promise<void>((resolve) => {
+        resolveSettled = resolve;
+      });
       this._inFlightSessions.set(sessionId, {
-        reason: 'load', settled, resolve: resolveSettled,
+        reason: 'load',
+        settled,
+        resolve: resolveSettled,
       });
       const workspacePath = this.vscodeService.config().workspaceRoot;
       const result = await this.claudeRpcService.call(
@@ -2262,10 +2674,11 @@ export class SessionLoaderService {
       if (!restoredTab || restoredTab.claudeSessionId !== sessionId) {
         return false;
       }
-      stale = cachedMessagesBehindTail(
-        restoredTab.messages ?? [],
-        result.data?.events ?? [],
-      );
+      const cached = restoredTab.messages ?? [];
+      const tail = result.data?.events ?? [];
+      stale = providerReplyMissing(tail, sessionId, cached)
+        ? 'live'
+        : cachedMessagesBehindTail(cached, tail);
 
       // Cached tabs already have their parent messages, but the monitor and
       // child execution stores are new after a renderer or app restart.
@@ -2327,7 +2740,7 @@ export class SessionLoaderService {
         error,
       );
       // A proven stale tab still reloads; anything else may be checked again.
-      if (stale !== true) stale = null;
+      if (!stale) stale = null;
     } finally {
       const entry = this._inFlightSessions.get(sessionId);
       this._inFlightSessions.delete(sessionId);

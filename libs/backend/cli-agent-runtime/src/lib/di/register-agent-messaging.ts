@@ -43,7 +43,12 @@ import {
   type ParentSessionExistence,
 } from '../cli-agents/messaging/parent-session-purge.service';
 import type { PtahCliRegistry } from '../ptah-cli';
-import type { ParentLaneLevel } from '../cli-agents/messaging/parent-lane-level';
+import type { ISessionSpawner } from '../session-children/session-spawner.port';
+import {
+  isLimitedParent,
+  type LimitedParent,
+  type ParentLaneLevel,
+} from '../cli-agents/messaging/parent-lane-level';
 import { parentLanePermission } from '../cli-agents/parent-lane-permission';
 
 const envelopeStore = (c: DependencyContainer): AgentMessageEnvelopeStore =>
@@ -247,6 +252,27 @@ export function registerAgentMessagingServices(
           providerSessions,
         });
       };
+      // A parent that is a child session below yolo limits the lanes it resumes.
+      // A level that is not known (app restart) counts as limited.
+      const limitedParent: LimitedParent = (
+        parentSessionId,
+        unrestrictedStored,
+      ) => {
+        if (
+          !parentSessionId ||
+          !c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, true)
+        )
+          return false;
+        const spawner = c.resolve<ISessionSpawner>(
+          CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER,
+        );
+        const isChild = spawner.isChildSession(parentSessionId);
+        return isLimitedParent(
+          isChild,
+          isChild ? parentLevel(parentSessionId) : undefined,
+          unrestrictedStored,
+        );
+      };
       return new AgentLaneResumeService(
         manager,
         new PtahCliLaneResumer(
@@ -263,6 +289,7 @@ export function registerAgentMessagingServices(
           },
           c.resolve<Logger>(TOKENS.LOGGER),
           parentLevel,
+          limitedParent,
         ),
         parentLevel,
         laneResumeModelLookup(
@@ -275,6 +302,8 @@ export function registerAgentMessagingServices(
             ),
           c.resolve<Logger>(TOKENS.LOGGER),
         ),
+        undefined,
+        limitedParent,
       );
     }),
   });

@@ -23,6 +23,10 @@ import type {
   UnattendedSessionPolicyRegistry,
 } from '@ptah-extension/agent-sdk';
 import {
+  limitSdkPermissionMode,
+  readLimitedChildInstructions,
+} from '@ptah-extension/agent-sdk';
+import {
   buildClaudeLaneBootstrapOptions,
   buildClaudeSdkLaneOptions,
 } from '../../claude/claude-sdk-lane-options';
@@ -63,8 +67,13 @@ export const CLAUDE_NATIVE_LANE_TURN_INPUT: LaneTurnInputCapabilities = {
 };
 
 
-export function claudeLaneBashAllowlist(childAllowlist: readonly string[]): readonly string[] {
+export function claudeLaneBashAllowlist(
+  childAllowlist: readonly string[],
+  limitedByChild = false,
+): readonly string[] {
   const entries = childAllowlist.filter((entry) => !/^git\s+(?:add|commit|push)/i.test(entry));
+  // A lane of a limited child gets no command its child could not run itself.
+  if (limitedByChild) return [...new Set(entries)];
   return [...new Set([...entries, 'npx jest', 'npx tsc', 'npx eslint'])];
 }
 
@@ -284,6 +293,13 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       );
       const agentIdHolder = { value: input.agentId };
       const routingId = `claude:${randomUUID()}`;
+      // A limited lane does not load the project CLAUDE.md as a setting
+      // source, so the host adds it as plain text. Text gives no permission.
+      const limitedInstructions = input.limitedByChild
+        ? await readLimitedChildInstructions(input.workingDirectory, (found, kept) =>
+            this.logger.warn('[ClaudeLane] Project instructions cut for a limited lane', { found, kept }),
+          )
+        : undefined;
       const laneContract = renderLaneCompletionContract({
         taskFolder: input.taskFolder,
         deliverables: input.deliverables,
@@ -295,7 +311,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       const options = buildClaudeSdkLaneOptions({
         assembly: {
           ...assembly,
-          systemPromptContent: [assembly.systemPromptContent, laneContract].filter(Boolean).join('\n\n'),
+          systemPromptContent: [assembly.systemPromptContent, laneContract, limitedInstructions].filter(Boolean).join('\n\n'),
         },
         ...(input.phase ? { phase: input.phase } : {}),
         authEnv: {},
@@ -309,17 +325,19 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         registerUnattended: unattended && ((writableRoot) => {
           const { registry, bashAllowlist, permissionDenyWindowMs } = unattended();
           releasePolicy = registry.register(routingId, {
-            bashAllowlist: claudeLaneBashAllowlist(bashAllowlist),
+            bashAllowlist: claudeLaneBashAllowlist(bashAllowlist, input.limitedByChild === true),
             writableRoot,
             denyWindowMs: permissionDenyWindowMs,
             ownerLabel: 'the Claude CLI lane spawner',
             childLabel: agentName,
+            ...(input.limitedByChild ? { limitedByChild: true } : {}),
           });
           abortController.signal.addEventListener('abort', disposePolicy, { once: true });
           return { routingId, denyWindowMs: permissionDenyWindowMs };
         }),
         agentId: input.agentId,
         routingId,
+        ...(input.limitedByChild ? { limitedByChild: true } : {}),
         resumeSessionId: input.resumeSessionId,
         parentSessionId: input.parentSessionId,
         cliAgentResolver: () => agentIdHolder.value,
@@ -336,7 +354,12 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         laneToolGate: input.laneToolGate,
       });
       if (lanePolicy.cli === 'claude' && lanePolicy.permissionMode) {
-        options.permissionMode = lanePolicy.permissionMode;
+        // The translated mode is not limited-aware: `acceptEdits` would let
+        // the CLI approve an in-root edit before `canUseTool` runs.
+        options.permissionMode = limitSdkPermissionMode(
+          lanePolicy.permissionMode,
+          input.limitedByChild === true,
+        );
         delete options.allowDangerouslySkipPermissions;
         if (lanePolicy.requested.permission === 'yolo') {
           options.allowDangerouslySkipPermissions = true;

@@ -600,16 +600,25 @@ describe('launchBenchHost', () => {
         process.env['FIXTURE_REAL_FILE'] = realFile();
         const release = join(root, 'release');
         process.env['FIXTURE_RELEASE_FILE'] = release;
-        // Count completed tree samples, so the release follows one of them.
+        // Wait for a sample that actually saw the handle: sampling starts at
+        // spawn, so an earlier sample can complete before the host opened it,
+        // and releasing then would race the only sample that could catch it.
         const real = platformHandleProbe();
         if (real === null) throw new Error('itWithProbe ran without a probe');
-        let treeSamples = 0;
+        const wanted = realFile();
+        const isWanted = (path: string): boolean =>
+          process.platform === 'win32'
+            ? path.toLowerCase() === wanted.toLowerCase()
+            : path === wanted;
+        let sawRealPath = false;
         const probe: HandleProbe = {
           platform: real.platform,
           holders: (paths) => real.holders(paths),
           treeOpenPaths: async (pid) => {
             const result = await real.treeOpenPaths(pid);
-            treeSamples += 1;
+            if (result.open.some(({ path }) => isWanted(path))) {
+              sawRealPath = true;
+            }
             return result;
           },
         };
@@ -620,7 +629,7 @@ describe('launchBenchHost', () => {
           probe,
         });
 
-        await waitFor(() => treeSamples >= 1);
+        await waitFor(() => sawRealPath);
         await writeFile(release, '');
         await waitFor(() => existsSync(`${release}.done`));
         // Released: only a sample taken during the run can have seen it.

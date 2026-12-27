@@ -6,33 +6,86 @@ describe(CompactSessionCalloutComponent.name, () => {
   it('omits Always on a remote client even for an eligible session', () => {
     TestBed.configureTestingModule({
       imports: [CompactSessionCalloutComponent],
-      providers: [{ provide: VSCodeService, useValue: { isRemoteClient: true } }],
+      providers: [
+        { provide: VSCodeService, useValue: { isRemoteClient: true } },
+      ],
     });
     const fixture = TestBed.createComponent(CompactSessionCalloutComponent);
     fixture.componentRef.setInput('callout', {
-      kind: 'permission', source: 'session', requestId: 'request-1',
-      tabId: 'tab-1', text: 'Approve tool', canAlwaysAllow: true,
+      kind: 'permission',
+      source: 'session',
+      requestId: 'request-1',
+      tabId: 'tab-1',
+      text: 'Approve tool',
+      canAlwaysAllow: true,
     });
     fixture.detectChanges();
-    expect(fixture.componentInstance.permissionItem()?.actions.map(action => action.id))
-      .toEqual(['allow', 'deny', 'deny_with_message']);
+    expect(
+      fixture.componentInstance
+        .permissionItem()
+        ?.actions.map((action) => action.id),
+    ).toEqual(['allow', 'deny', 'deny_with_message']);
   });
 
   it('offers Always only when the session permission supports persistence', () => {
-    TestBed.configureTestingModule({ imports: [CompactSessionCalloutComponent] });
+    TestBed.configureTestingModule({
+      imports: [CompactSessionCalloutComponent],
+    });
     const fixture = TestBed.createComponent(CompactSessionCalloutComponent);
     const permission = {
-      kind: 'permission', source: 'session', requestId: 'request-1',
-      tabId: 'tab-1', text: 'Approve tool', canAlwaysAllow: false,
+      kind: 'permission',
+      source: 'session',
+      requestId: 'request-1',
+      tabId: 'tab-1',
+      text: 'Approve tool',
+      canAlwaysAllow: false,
     };
     fixture.componentRef.setInput('callout', permission);
     fixture.detectChanges();
-    expect(fixture.componentInstance.permissionItem()?.actions.map(action => action.id))
-      .not.toContain('always_allow');
-    fixture.componentRef.setInput('callout', { ...permission, canAlwaysAllow: true });
+    expect(
+      fixture.componentInstance
+        .permissionItem()
+        ?.actions.map((action) => action.id),
+    ).not.toContain('always_allow');
+    fixture.componentRef.setInput('callout', {
+      ...permission,
+      canAlwaysAllow: true,
+    });
     fixture.detectChanges();
-    expect(fixture.componentInstance.permissionItem()?.actions.map(action => action.id))
-      .toContain('always_allow');
+    expect(
+      fixture.componentInstance
+        .permissionItem()
+        ?.actions.map((action) => action.id),
+    ).toContain('always_allow');
+  });
+
+  it('sends a request that needs its full text to the full card', () => {
+    TestBed.configureTestingModule({
+      imports: [CompactSessionCalloutComponent],
+    });
+    const fixture = TestBed.createComponent(CompactSessionCalloutComponent);
+    fixture.componentRef.setInput('callout', {
+      kind: 'permission',
+      source: 'session',
+      requestId: 'request-1',
+      tabId: 'tab-1',
+      text: 'Run a script',
+      canAlwaysAllow: true,
+      needsFullCard: true,
+    });
+    const opened = jest.fn();
+    fixture.componentInstance.openRequest.subscribe(opened);
+    fixture.detectChanges();
+    expect(
+      fixture.componentInstance
+        .permissionItem()
+        ?.actions.map((action) => action.id),
+    ).toEqual(['deny', 'deny_with_message']);
+    const open = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
+    ).find((button) => button.textContent?.trim() === 'Open to read');
+    open?.click();
+    expect(opened).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a fixed height and emits Answer for a question', () => {

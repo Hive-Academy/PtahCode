@@ -17,6 +17,7 @@ import {
   type TabHandoffLink,
   type WorkflowKind,
   isWorkflowKind,
+  isAntigravityTurnState,
 } from '@ptah-extension/chat-types';
 import {
   ExecutionChatMessage,
@@ -59,7 +60,10 @@ import { TabSessionBinding } from './tab-session-binding.service';
 import { ConversationRegistry } from './conversation-registry.service';
 import { TabId } from './identity/ids';
 import { withTerminalFailureSeq } from './terminal-failure-seq';
-import { buildHandoffLineage, lineageOnSessionWrite } from './tab-handoff-lineage';
+import {
+  buildHandoffLineage,
+  lineageOnSessionWrite,
+} from './tab-handoff-lineage';
 import { WorkflowSessionIndexService } from './workflow-session-index.service';
 import { SessionTurnActivityStore } from './session-turn-activity.store';
 import {
@@ -191,6 +195,16 @@ export interface ClosedTabEvent {
    * sets it; absent or false means no stream abort was dispatched by the close.
    */
   readonly streamAbortDispatched?: boolean;
+}
+
+function modelWithoutContext(model: string): LiveModelStatsPayload {
+  return {
+    model,
+    contextKnown: false,
+    contextUsed: 0,
+    contextWindow: 0,
+    contextPercent: 0,
+  };
 }
 
 /**
@@ -679,6 +693,32 @@ export class TabManagerService {
     return direct ? [direct] : [];
   }
 
+  /** A close can run before or after removal, and before routing binds a reader. */
+  sessionViewOnClose(
+    tabId: string,
+    sessionId: SessionId,
+  ): { tabId: string; sessionId: SessionId; stillDisplayed: boolean } {
+    // An active-workspace lookup can return the first-turn placeholder for
+    // a background tab whose real session has already been assigned.
+    if (sessionId === tabId) {
+      sessionId =
+        this.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ??
+        sessionId;
+    }
+    const record = this.conversationRegistry.findContainingSession(sessionId);
+    const stillDisplayed =
+      this.findTabsBySessionId(sessionId).some((tab) => tab.id !== tabId) ||
+      this.tabs().some(
+        (tab) => tab.id !== tabId && tab.claudeSessionId === sessionId,
+      ) ||
+      this.findBackgroundTabsBySessionId(sessionId).some(
+        (tab) => tab.id !== tabId,
+      ) ||
+      (record !== null &&
+        this.tabSessionBinding.surfacesFor(record.id).length > 0);
+    return { tabId, sessionId, stillDisplayed };
+  }
+
   /**
    * Find a tab by session ID with workspace context.
    * Returns both the tab and the workspace it belongs to.
@@ -1091,6 +1131,15 @@ export class TabManagerService {
     return this.workflowIndex.get(sessionId, workspacePath);
   }
 
+  /** A session that was created from a workflow tab (a branch) keeps that workflow when it opens. */
+  rememberWorkflowSession(
+    sessionId: string,
+    workspacePath: string,
+    kind: WorkflowKind,
+  ): void {
+    this.workflowIndex.remember(sessionId, workspacePath, kind);
+  }
+
   forgetWorkflowSession(sessionId: string, workspacePath: string): void {
     this.workflowIndex.forget(sessionId, workspacePath);
   }
@@ -1276,7 +1325,8 @@ export class TabManagerService {
     );
     if (!source) return 'source-absent';
 
-    const sourceTab = this.findTabByIdAcrossWorkspaces(source.tabId)?.tab ?? null;
+    const sourceTab =
+      this.findTabByIdAcrossWorkspaces(source.tabId)?.tab ?? null;
     const tab = this.buildHandoffTab(
       tabId,
       payload,
@@ -1456,8 +1506,15 @@ export class TabManagerService {
             : {}),
         }
       : {};
+    // The backend keeps the wizard's page-only questions on the successor, so
+    // the tab must keep the wizard workflow and mount the project page.
+    const workflow: Partial<TabState> =
+      sourceTab?.workflow === 'harness-new-project'
+        ? { workflow: sourceTab.workflow }
+        : {};
     return {
       ...commandCenter,
+      ...workflow,
       id: tabId,
       // Bound when the backend resolves the new session's SDK id.
       claudeSessionId: null,
@@ -1774,6 +1831,9 @@ export class TabManagerService {
       // one out. Dropping the session id with it is what keeps that honest.
       lastTurnStateRevision: undefined,
       lastTurnStateSessionId: undefined,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
 
     this.emitTabClosed({
@@ -2018,6 +2078,7 @@ export class TabManagerService {
       lastTurnStateRevision: state.revision,
       lastTurnStateSessionId: sessionId,
     };
+    const isAntigravity = isAntigravityTurnState(tab, state);
     let streaming = false;
     switch (state.phase) {
       case 'generating':
@@ -2026,6 +2087,17 @@ export class TabManagerService {
         updates.hasLiveSession = true;
         updates.lastTerminalReason = undefined;
         updates.pendingBackgroundTasks = [];
+        if (isAntigravity) {
+          updates.generatingStartedAt = Number.isFinite(state.timestamp)
+            ? state.timestamp
+            : null;
+          updates.backgroundWorking = state.backgroundWorking ?? false;
+          updates.stallNotice = state.stallNotice ?? null;
+        } else {
+          updates.generatingStartedAt = null;
+          updates.backgroundWorking = undefined;
+          updates.stallNotice = null;
+        }
         streaming = true;
         break;
       case 'awaiting-background':
@@ -2041,6 +2113,9 @@ export class TabManagerService {
       updates.pendingBackgroundTasks = state.backgroundTasks;
       updates.pendingSessionCrons = state.sessionCrons;
       updates.lastTerminalReason = state.terminalReason;
+      updates.backgroundWorking = undefined;
+      updates.stallNotice = null;
+      updates.generatingStartedAt = null;
     }
 
     this._streamingTabIds.update((set) => {
@@ -2130,6 +2205,9 @@ export class TabManagerService {
     this.updateTabInternal(tabId, {
       status: 'loaded',
       lastTerminalReason: state.terminalReason,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
   }
 
@@ -2295,6 +2373,9 @@ export class TabManagerService {
       // exactly right for a conversation whose id does not exist yet.
       lastTurnStateRevision: undefined,
       lastTurnStateSessionId: undefined,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
   }
 
@@ -2313,6 +2394,9 @@ export class TabManagerService {
       // one) still rises monotonically. See `applyTurnState`.
       lastTurnStateRevision: undefined,
       lastTurnStateSessionId: undefined,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
   }
 
@@ -2322,7 +2406,10 @@ export class TabManagerService {
   attachSession(tabId: string, sessionId: string): void {
     this.updateTabInternal(tabId, {
       claudeSessionId: SessionId.from(sessionId),
-      handoffFrom: lineageOnSessionWrite(this.findTabByIdAcrossWorkspaces(tabId)?.tab, sessionId),
+      handoffFrom: lineageOnSessionWrite(
+        this.findTabByIdAcrossWorkspaces(tabId)?.tab,
+        sessionId,
+      ),
     });
     const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
     if (tab && validCommandCenterOrigin(tab.commandCenterOrigin)) {
@@ -2352,7 +2439,10 @@ export class TabManagerService {
   }
 
   setCommandCenterHandsOn(tabId: string, enabled: boolean): void {
-    this.updateTabInternal(tabId, { commandCenterHandsOn: enabled, commandCenterRolePending: false });
+    this.updateTabInternal(tabId, {
+      commandCenterHandsOn: enabled,
+      commandCenterRolePending: false,
+    });
   }
 
   setCommandCenterRolePending(tabId: string, pending: boolean): void {
@@ -2705,7 +2795,10 @@ export class TabManagerService {
   detachSessionAndMarkLoaded(tabId: string): void {
     this.updateTabInternal(tabId, {
       claudeSessionId: null,
-      handoffFrom: lineageOnSessionWrite(this.findTabByIdAcrossWorkspaces(tabId)?.tab, null),
+      handoffFrom: lineageOnSessionWrite(
+        this.findTabByIdAcrossWorkspaces(tabId)?.tab,
+        null,
+      ),
       olderHistoryCursor: undefined,
       status: 'loaded',
     });
@@ -2878,9 +2971,9 @@ export class TabManagerService {
    * `context` is a `session:stats-live` estimate's context-window reading
    * (TASK_2026_626). It is applied in the same update, so a rejected snapshot
    * carries no fill with it, and only when the snapshot is provisional and
-   * the tab already shows a reading for the same model (see
+   * a same-model reading is available from the tab or Antigravity (see
    * {@link liveContextStats}). An authoritative snapshot never writes the
-   * fill; otherwise the fill is left as it is.
+   * fill. A Pi model switch discards the previous model's reading.
    *
    * @returns whether the snapshot was admitted.
    */
@@ -2891,15 +2984,33 @@ export class TabManagerService {
     context?: SessionStatsLiveContext,
   ): boolean {
     if (!this.acceptSessionStats(tabId, snapshot)) return false;
-    const liveModelStats =
-      snapshot.provisional === true && context
-        ? liveContextStats(
-            this.findTabByIdAcrossWorkspaces(tabId)?.tab.liveModelStats,
-            context,
-          )
+    const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    const piModel =
+      tab?.providerId === 'ptah-pi' &&
+      !tab.agentOrigin &&
+      tab.claudeSessionId === snapshot.sessionId &&
+      snapshot.status === 'ok'
+        ? snapshot.model
         : null;
+    const liveModelStats =
+      piModel && tab?.liveModelStats?.model !== piModel
+        ? modelWithoutContext(piModel)
+        : snapshot.provisional === true && context
+          ? liveContextStats(
+              tab?.liveModelStats,
+              context,
+              tab?.claudeSessionId === snapshot.sessionId &&
+                (tab.providerId === 'antigravity-cli' ||
+                  tab.providerId === 'gemini-api') &&
+                snapshot.contextSnapshot?.contextCapacity?.providerId ===
+                  tab.providerId
+                ? snapshot.contextSnapshot
+                : undefined,
+            )
+          : null;
     this.updateTabInternal(tabId, {
       sessionStats: snapshot,
+      ...(piModel && { sessionModel: piModel }),
       ...budgetPatch(snapshot, budget),
       ...(liveModelStats && { liveModelStats }),
     });
@@ -2962,14 +3073,8 @@ export class TabManagerService {
   ): void {
     // Keep the model visible until the loader applies the independent history frame.
     // A legacy model-only record establishes neither numerator nor capacity.
-    const liveModelStats: LiveModelStatsPayload | null = sessionModel
-      ? {
-          model: sessionModel,
-          contextKnown: false,
-          contextUsed: 0,
-          contextWindow: 0,
-          contextPercent: 0,
-        }
+    const liveModelStats = sessionModel
+      ? modelWithoutContext(sessionModel)
       : null;
     this.updateTabInternal(tabId, {
       ...(this.acceptSessionStats(tabId, stats) && {
@@ -3085,6 +3190,9 @@ export class TabManagerService {
       liveBudgetStage: null,
       liveModelStats: null,
       compactionCount: 0,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
 
     const wsPath = this.workspacePartition.activeWorkspacePath;
@@ -3196,6 +3304,9 @@ export class TabManagerService {
       // revision and accepts the first thing the resumed query emits.
       lastTurnStateRevision: undefined,
       lastTurnStateSessionId: undefined,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
   }
 

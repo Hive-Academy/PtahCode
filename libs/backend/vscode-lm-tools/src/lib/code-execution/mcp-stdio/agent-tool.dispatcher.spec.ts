@@ -254,6 +254,31 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
     });
   });
 
+  it('uses the launching lane for decide, spawn verification and the dispatch mark', async () => {
+    const decide = jest.fn().mockResolvedValue({ taskType: 'FEATURE', depth: 'Full' });
+    const verifyUserPin = jest.fn().mockReturnValue('not-named');
+    const markPrimaryDispatched = jest.fn();
+    const rankForSpawn = jest.fn().mockResolvedValue({
+      kind: 'chosen', executor: { cli: 'cursor' }, alternative: null,
+      facts: { routeId: 'ranked', phaseId: 'spawn', laneId: 'cursor', source: 'ranking',
+        model: 'default', effort: 'medium', decisionModel: null, proposalConfidence: null },
+    });
+    const { logger, spawn } = createHarness();
+    const api = { agent: { spawn }, route: {
+      decide, verifyUserPin, rankForSpawn, markPrimaryDispatched, readSpawnRoutingPolicy: () => 'enforce',
+    } } as unknown as PtahAPI;
+    const dispatcher = new AgentToolDispatcher(api, logger, 'parent-session', 'child-lane');
+    const args = { stage: 'pre-flight', request: 'review the parser' };
+    await dispatcher.dispatch('route_decide', request, args);
+    expect(decide).toHaveBeenCalledWith(args, { sessionKey: 'child-lane', deadlineAtMs: expect.any(Number) });
+    await dispatcher.dispatch('agent_spawn', request, {
+      task: 'review the parser', cli: 'claude', modelTier: 'opus', pinReason: 'the parent named Claude',
+    });
+    expect(verifyUserPin).toHaveBeenCalledWith('child-lane', { cli: 'claude' });
+    expect(markPrimaryDispatched).toHaveBeenCalledWith('ranked', 'spawn', 'child-lane', { cli: 'cursor' });
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ cli: 'cursor', modelTier: undefined }), undefined);
+  });
+
   it('serves valid route and outcome calls', async () => {
     const { dispatcher } = createHarness();
     const decide = jest

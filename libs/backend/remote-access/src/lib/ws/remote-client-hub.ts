@@ -1,4 +1,4 @@
-import { isRemoteAccessMessageType } from '@ptah-extension/shared';
+import { isDesktopOnlyMessageType } from '@ptah-extension/shared';
 import type { Clock, RemotePushSink } from '../ports';
 import type { RemoteLog } from '../log';
 import type { DeviceStore } from '../store/device-store';
@@ -17,7 +17,7 @@ function filteredPush(message: unknown): { type: string } | null {
   if (
     typeof type !== 'string' ||
     type === 'auth:ok' ||
-    isRemoteAccessMessageType(type)
+    isDesktopOnlyMessageType(type)
   )
     return null;
   if (type !== 'batch') return message as { type: string };

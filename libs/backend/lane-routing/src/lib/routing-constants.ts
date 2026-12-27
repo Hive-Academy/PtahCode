@@ -54,8 +54,12 @@ export const BURN_ADJUST = {
   high: -12,
 } as const;
 
-/** End-to-end routing budget in milliseconds for each stage. */
-export const ROUTE_DEADLINE_MS = { 'gate-0.1': 8000, 'pre-flight': 4000 } as const;
+/**
+ * End-to-end routing budget in milliseconds for each stage. The gate budget
+ * holds {@link GATHER_BUDGET_MS}, then 6 s for the decision model and the
+ * {@link ROUTE_RETURN_RESERVE_MS}.
+ */
+export const ROUTE_DEADLINE_MS = { 'gate-0.1': 11_000, 'pre-flight': 4000 } as const;
 
 /** Milliseconds reserved for assembling and returning the routing result. */
 export const ROUTE_RETURN_RESERVE_MS = 250;
@@ -196,8 +200,12 @@ export const CHALLENGE_DUE = 9;
 /** Number of recent route records retained for spawn lookup. */
 export const ROUTE_RECORD_CAP = 200;
 
-/** Gather budget inside the overall call budget. Separate from listing. */
-export const GATHER_BUDGET_MS = 2000;
+/**
+ * Gather budget inside the overall call budget. Separate from listing. A
+ * provider usage command (`agy -p /usage`) answers in 3-4 s, so 2 s cut it off
+ * on every cold read.
+ */
+export const GATHER_BUDGET_MS = 5000;
 /** Give limit adapters time to settle before the outer gather cutoff. */
 export const LIMIT_SETTLEMENT_MARGIN_MS = 25;
 

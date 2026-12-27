@@ -9,6 +9,7 @@
     "@ptah-extension/worker-host"
   ],
   "targets": {
+    "typecheck-spec": {},
     "build-main": {
       "executor": "@nx/esbuild:esbuild",
       "inputs": ["production", "^production", "rootPackageFiles"],
@@ -43,6 +44,9 @@
           "@anthropic-ai/claude-agent-sdk",
           "@agentclientprotocol/sdk",
           "@cursor/sdk",
+          "@earendil-works/pi-ai",
+          "@earendil-works/pi-coding-agent",
+          "@earendil-works/pi-mcp",
           "@sentry/node",
           "deepagents",
           "@langchain/core",
@@ -189,8 +193,18 @@
         "thirdParty": false,
         "skipTypeCheck": true,
         "deleteOutputPath": false,
-        "esbuildOptions": { "outExtension": { ".js": ".mjs" }, "banner": { "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } },
-        "external": ["better-sqlite3", "sqlite-vec", "reflect-metadata", "tsyringe"]
+        "esbuildOptions": {
+          "outExtension": { ".js": ".mjs" },
+          "banner": {
+            "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          }
+        },
+        "external": [
+          "better-sqlite3",
+          "sqlite-vec",
+          "reflect-metadata",
+          "tsyringe"
+        ]
       }
     },
     "build-usage-import-worker": {
@@ -211,7 +225,9 @@
         "deleteOutputPath": false,
         "esbuildOptions": {
           "outExtension": { ".js": ".mjs" },
-          "banner": { "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+          "banner": {
+            "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          },
           "alias": {
             "vscode": "./libs/backend/cli-engine/src/lib/shims/vscode-shim.ts"
           }
@@ -253,6 +269,34 @@
           }
         },
         "external": ["web-tree-sitter"]
+      }
+    },
+    "build-pi-worker": {
+      "executor": "@nx/esbuild:esbuild",
+      "dependsOn": [],
+      "outputs": ["{options.outputPath}/pi-worker.mjs"],
+      "options": {
+        "outputPath": "dist/apps/ptah-electron",
+        "main": "apps/ptah-electron/src/di/pi/pi-worker.ts",
+        "outputFileName": "pi-worker.mjs",
+        "tsConfig": "apps/ptah-electron/tsconfig.pi-worker.json",
+        "format": ["esm"],
+        "platform": "node",
+        "target": "node22",
+        "bundle": true,
+        "thirdParty": true,
+        "external": [
+          "@earendil-works/pi-ai",
+          "@earendil-works/pi-coding-agent",
+          "@earendil-works/pi-mcp"
+        ],
+        "skipTypeCheck": true,
+        "deleteOutputPath": false,
+        "esbuildOptions": {
+          "outExtension": {
+            ".js": ".mjs"
+          }
+        }
       }
     },
     "build-ts-diagnostics-worker": {
@@ -468,6 +512,7 @@
         "build-search-worker",
         "build-usage-import-worker",
         "build-tree-sitter-worker",
+        "build-pi-worker",
         "build-ts-diagnostics-worker",
         "build-state-storage-worker",
         "build-workspace-watch-host",
@@ -510,6 +555,7 @@
           "nx build-search-worker ptah-electron",
           "nx build-usage-import-worker ptah-electron",
           "nx build-tree-sitter-worker ptah-electron",
+          "nx build-pi-worker ptah-electron",
           "nx build-ts-diagnostics-worker ptah-electron",
           "nx build-state-storage-worker ptah-electron",
           "nx build-workspace-watch-host ptah-electron",
@@ -571,6 +617,7 @@
           "nx build-search-worker ptah-electron --watch",
           "nx build-usage-import-worker ptah-electron --watch",
           "nx build-tree-sitter-worker ptah-electron --watch",
+          "nx build-pi-worker ptah-electron --watch",
           "nx build-ts-diagnostics-worker ptah-electron --watch",
           "nx build-state-storage-worker ptah-electron --watch",
           "nx build-workspace-watch-host ptah-electron --watch",
@@ -589,10 +636,13 @@
           "node scripts/copy-wasm.js dist/apps/ptah-electron",
           "node apps/ptah-electron/scripts/patch-transformers-onnx-dep.js",
           "node apps/ptah-electron/scripts/prune-dist-deps.js",
+          "node apps/ptah-electron/scripts/fetch-sandbox-runtime.js",
           "electron-builder --config electron-builder.yml --project dist/apps/ptah-electron",
           "node apps/ptah-electron/scripts/verify-packed-native.js",
+          "node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js --release-dir dist/release",
           "node apps/ptah-electron/scripts/verify-packed-wasm.js",
-          "node apps/ptah-electron/scripts/verify-packed-onnx.js"
+          "node apps/ptah-electron/scripts/verify-packed-onnx.js",
+          "node apps/ptah-electron/scripts/verify-packed-pi.js"
         ],
         "parallel": false
       }
@@ -607,10 +657,13 @@
           "node scripts/copy-wasm.js dist/apps/ptah-electron",
           "node apps/ptah-electron/scripts/patch-transformers-onnx-dep.js",
           "node apps/ptah-electron/scripts/prune-dist-deps.js",
+          "node apps/ptah-electron/scripts/fetch-sandbox-runtime.js",
           "node apps/ptah-electron/scripts/package-local-production.js",
           "node apps/ptah-electron/scripts/verify-packed-native.js",
+          "node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js --release-dir dist/release/local-production",
           "node apps/ptah-electron/scripts/verify-packed-wasm.js",
-          "node apps/ptah-electron/scripts/verify-packed-onnx.js"
+          "node apps/ptah-electron/scripts/verify-packed-onnx.js",
+          "node apps/ptah-electron/scripts/verify-packed-pi.js"
         ],
         "parallel": false
       }
@@ -623,7 +676,7 @@
     },
     "validate-deps": {
       "executor": "nx:run-commands",
-      "dependsOn": ["build-main", "build-worker-host"],
+      "dependsOn": ["build-main", "build-worker-host", "build-pi-worker"],
       "options": {
         "command": "node apps/ptah-electron/scripts/validate-deps.js"
       }
@@ -649,6 +702,7 @@
         "build-search-worker",
         "build-usage-import-worker",
         "build-tree-sitter-worker",
+        "build-pi-worker",
         "build-ts-diagnostics-worker",
         "build-state-storage-worker",
         "build-voice-worker",

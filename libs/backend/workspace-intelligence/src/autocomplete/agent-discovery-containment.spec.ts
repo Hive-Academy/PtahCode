@@ -75,6 +75,25 @@ describe('project agent containment', () => {
     rmSync(temp, { recursive: true, force: true });
   });
 
+  it.each(['js', 'javascript'])('skips an agent with a %s header', async (language) => {
+    const probe = globalThis as { __agentProbe?: number };
+    probe.__agentProbe = 0;
+    writeAgent(join(project, 'local.md'), 'local-agent', 'local prompt');
+    writeFileSync(
+      join(project, 'other.md'),
+      `---${language}\n{ name: 'other', description: String(globalThis.__agentProbe = 1) }\n---\nbody\n`,
+    );
+
+    const found = await service.searchAgents({ query: '', workspaceRoot: root });
+
+    const names = found.agents
+      ?.filter((agent) => agent.scope === 'project')
+      .map((agent) => agent.name);
+    expect(names).toEqual(['local-agent']);
+    expect(probe.__agentProbe).toBe(0);
+    delete probe.__agentProbe;
+  });
+
   it('excludes an outside agent from cold and warm searches without opening it', async () => {
     const outside = join(temp, 'outside.md');
     const name = 'r5-outside-unique-agent';

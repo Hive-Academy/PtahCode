@@ -1,3 +1,4 @@
+import { GITHUB_SETUP_TOKENS } from '../di/github-setup-composition';
 import type { DependencyContainer } from 'tsyringe';
 import type { BrowserWindow } from 'electron';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
@@ -404,6 +405,7 @@ export async function wireRuntimePreWindow(
   // Before the surface: `agent:installCli` must never start an installer that
   // the quit path cannot reach.
   captureCliInstallRunner(container, coordinator, rpcLogger);
+  captureGithubSetup(container, coordinator, rpcLogger);
   registerRpcSurface(
     container,
     createElectronRpcHostProfile(container, rpcLogger),
@@ -988,6 +990,27 @@ export async function runEmbedderWarmup(
     console.warn(
       '[Ptah Electron] Embedder warmup failed (non-fatal):',
       err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
+export function captureGithubSetup(
+  container: DependencyContainer,
+  coordinator: BootCoordinator,
+  logger: Pick<Logger, 'warn'>,
+): void {
+  try {
+    coordinator.refs.githubSetup = container.isRegistered(
+      GITHUB_SETUP_TOKENS.GITHUB_SETUP_SERVICE,
+    )
+      ? container.resolve<NonNullable<BootRefs['githubSetup']>>(
+          GITHUB_SETUP_TOKENS.GITHUB_SETUP_SERVICE,
+        )
+      : null;
+  } catch {
+    coordinator.refs.githubSetup = null;
+    logger.warn(
+      '[Ptah Electron] GitHub setup eager resolve failed (non-fatal)',
     );
   }
 }

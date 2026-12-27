@@ -656,26 +656,33 @@ describe('ChatStreamBroadcaster zero-event failures', () => {
   it.each([
     ['provider-no-response', SESSION_ID],
     ['provider-input-closed', 'tab-resume'],
-  ] as const)('preserves %s through one token-owned zero-event teardown', async (cause, tabId) => {
-    const h = makeHarness();
-    h.sdkAdapter.getSessionToken.mockReturnValue('typed-token');
-    const failure = new ProviderTurnEndError(cause);
-    const stream: AsyncIterable<FlatStreamEventUnion> = {
-      [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(failure) }),
-    };
+  ] as const)(
+    'preserves %s through one token-owned zero-event teardown',
+    async (cause, tabId) => {
+      const h = makeHarness();
+      h.sdkAdapter.getSessionToken.mockReturnValue('typed-token');
+      const failure = new ProviderTurnEndError(cause);
+      const stream: AsyncIterable<FlatStreamEventUnion> = {
+        [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(failure) }),
+      };
 
-    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream, tabId);
+      await h.broadcaster.streamEventsToWebview(SESSION_ID, stream, tabId);
 
-    expect(h.sdkAdapter.endSession).not.toHaveBeenCalled();
-    expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledTimes(1);
-    expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
-      SESSION_ID, 'typed-token', cause,
-    );
-    expect(broadcastsFor(h, 'chat:error')).toEqual([
-      expect.objectContaining({ error: failure.message }),
-    ]);
-    expect(broadcastsFor(h, MESSAGE_TYPES.CHAT_SESSION_ENDED)).toHaveLength(1);
-  });
+      expect(h.sdkAdapter.endSession).not.toHaveBeenCalled();
+      expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledTimes(1);
+      expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
+        SESSION_ID,
+        'typed-token',
+        cause,
+      );
+      expect(broadcastsFor(h, 'chat:error')).toEqual([
+        expect.objectContaining({ error: failure.message }),
+      ]);
+      expect(broadcastsFor(h, MESSAGE_TYPES.CHAT_SESSION_ENDED)).toHaveLength(
+        1,
+      );
+    },
+  );
 
   it('reports a failed start with the original error', async () => {
     const h = makeHarness();
@@ -1566,7 +1573,7 @@ describe('ChatStreamBroadcaster handoff flush hook (TASK_2026_876)', () => {
 describe('ChatStreamBroadcaster.noteTabClosed (#1577)', () => {
   const SESSION_B = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff' as SessionId;
 
-  it('leaves a different session\'s active run alone when only the tab id matches', async () => {
+  it("leaves a different session's active run alone when only the tab id matches", async () => {
     const h = makeHarness();
     let release: (() => void) | undefined;
     const gate = new Promise<void>((resolve) => {
@@ -1620,12 +1627,15 @@ describe('ChatStreamBroadcaster.noteTabClosed (#1577)', () => {
     expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(true);
   });
 
-  it('does not touch a different session\'s stream-end record once the tab has been reused', async () => {
+  it("does not touch a different session's stream-end record once the tab has been reused", async () => {
     const h = makeHarness();
     // `makeEvent` hardcodes SESSION_ID in the payload, which would rekey
     // session B's run to SESSION_ID mid-stream (line ~292); each event here
     // must report its OWN call's session id instead.
-    function makeEventFor(id: SessionId, eventType: string): FlatStreamEventUnion {
+    function makeEventFor(
+      id: SessionId,
+      eventType: string,
+    ): FlatStreamEventUnion {
       return {
         eventType,
         sessionId: id,
@@ -1652,6 +1662,134 @@ describe('ChatStreamBroadcaster.noteTabClosed (#1577)', () => {
 
     expect(h.broadcaster.getStreamEnd(SESSION_ID)).toBeUndefined();
     expect(h.broadcaster.getStreamEnd(SESSION_B)?.stopped).toBe(false);
+  });
+});
+
+describe('ChatStreamBroadcaster.detachTab', () => {
+  /** An idle stream of `SESSION_ID`, started under the tab id, that the test ends. */
+  async function openStream(h: Harness) {
+    let end!: (error?: Error) => void;
+    const ended = new Promise<Error | undefined>((settle) => {
+      end = settle;
+    });
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+      const error = await ended;
+      if (error) throw error;
+    }
+    const running = h.broadcaster.streamEventsToWebview(
+      TAB_ID as SessionId,
+      stream(),
+      TAB_ID,
+    );
+    // Until the first event left the batch: an idle stream has none pending.
+    while (h.webviewManager.broadcastMessage.mock.calls.length === 0)
+      await new Promise((settle) => setTimeout(settle, 5));
+    return { running, end };
+  }
+
+  it.each([
+    ['an abort', new Error('Operation aborted')],
+    ['an error', new Error('process died')],
+    ['a clean exit', undefined],
+  ])(
+    'sends the tab nothing after %s, and names only the old session',
+    async (_label, error) => {
+      const h = makeHarness();
+      h.sdkAdapter.getSessionToken.mockReturnValueOnce('old-token');
+      h.turnState.markGenerating(SESSION_ID);
+      const { running, end } = await openStream(h);
+
+      h.broadcaster.detachTab(TAB_ID, SESSION_ID);
+      h.webviewManager.broadcastMessage.mockClear();
+      end(error);
+      await running;
+
+      expect(h.webviewManager.broadcastMessage.mock.calls).toEqual([
+        ['chat:sessionEnded', { sessionId: SESSION_ID }],
+      ]);
+    },
+  );
+
+  it('covers a turn stream that starts while detached, and not one after the end', async () => {
+    const h = makeHarness();
+    async function* turn(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+    }
+    const detached = h.broadcaster.detachTab(TAB_ID, SESSION_ID);
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, turn(), TAB_ID);
+    expect(broadcastsFor(h, 'chat:complete')).toHaveLength(0);
+
+    detached.ended();
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, turn(), TAB_ID);
+    expect(broadcastsFor(h, 'chat:complete')).toHaveLength(1);
+  });
+
+  it.each([
+    ['an error', new Error('process died')],
+    ['a clean exit', undefined],
+  ])(
+    'sends the tab no tile cleanup and no idle state of an Antigravity turn after %s',
+    async (_label, error) => {
+      const h = makeHarness();
+      h.sdkAdapter.getSessionToken.mockReturnValueOnce('old-token');
+      const tasks = [
+        {
+          taskId: 'cmd-1',
+          taskType: 'shell',
+          description: 'npm test',
+          status: 'running' as const,
+        },
+      ];
+      const state = h.turnState.markGenerating(SESSION_ID, {
+        generatingTasks: tasks,
+      });
+      if (!state) throw new Error('expected a generating transition');
+      let end!: () => void;
+      const ended = new Promise<void>((settle) => {
+        end = settle;
+      });
+      let reachedWait!: () => void;
+      const waiting = new Promise<void>((settle) => {
+        reachedWait = settle;
+      });
+      async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+        yield makeEvent('message_start');
+        yield toTurnStateEvent(SESSION_ID, state as NonNullable<typeof state>);
+        reachedWait();
+        await ended;
+        if (error) throw error;
+      }
+      const observed = jest.fn();
+      const running = h.broadcaster.streamEventsToWebview(
+        TAB_ID as SessionId,
+        stream(),
+        TAB_ID,
+      );
+      await waiting;
+      while (h.webviewManager.broadcastMessage.mock.calls.length === 0)
+        await new Promise((settle) => setTimeout(settle, 5));
+
+      h.broadcaster.detachTab(TAB_ID, SESSION_ID);
+      h.broadcaster.onTurnState(observed);
+      h.webviewManager.broadcastMessage.mockClear();
+      end();
+      await running;
+
+      expect(h.webviewManager.broadcastMessage.mock.calls).toEqual([
+        ['chat:sessionEnded', { sessionId: SESSION_ID }],
+      ]);
+      expect(observed).not.toHaveBeenCalled();
+    },
+  );
+
+  it('leaves another session of the tab attached', async () => {
+    const h = makeHarness();
+    const { running, end } = await openStream(h);
+    h.broadcaster.detachTab(TAB_ID, 'another-session');
+    end(new Error('process died'));
+    await running;
+    expect(broadcastsFor(h, 'chat:error')).toHaveLength(1);
   });
 });
 
@@ -1864,4 +2002,422 @@ describe('ChatStreamBroadcaster.onTurnState (P2-D28)', () => {
     expect(listener).not.toHaveBeenCalled();
     expect(turnStateChunks(h).length).toBeGreaterThan(0);
   });
+});
+
+describe('ChatStreamBroadcaster — Antigravity tile cleanup & turn fencing (B4b)', () => {
+  function requireState<T>(value: T | null): T {
+    if (!value) throw new Error('Expected non-null SessionTurnState');
+    return value;
+  }
+
+  it('publishes and flushes empty background_tasks_snapshot on stream error and early detach', async () => {
+    const h = makeHarness();
+    const admitted = requireState(
+      h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+    );
+
+    async function* errorStream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield toTurnStateEvent(SESSION_ID, admitted);
+      yield {
+        id: 'evt-snap-1',
+        eventType: 'background_tasks_snapshot',
+        timestamp: Date.now(),
+        sessionId: SESSION_ID,
+        source: 'stream',
+        messageId: `bg-tasks-${SESSION_ID}`,
+        tasks: [
+          {
+            taskId: 'sh-1',
+            taskType: 'local_bash',
+            description: 'Sleep',
+            command: 'sleep 30',
+            status: 'running',
+          },
+        ],
+      };
+      const updated = requireState(
+        h.turnState.updateGeneratingActivity(SESSION_ID, {
+          backgroundWorking: true,
+          generatingTasks: [
+            {
+              taskId: 'sh-1',
+              taskType: 'local_bash',
+              description: 'Sleep',
+              command: 'sleep 30',
+              status: 'running',
+            },
+          ],
+        }),
+      );
+      yield toTurnStateEvent(SESSION_ID, updated);
+      throw new Error('transport exploded');
+    }
+
+    await h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      errorStream(),
+      TAB_ID,
+    );
+
+    const snapshots = broadcastsFor(h, 'chat:chunk')
+      .map((p) => p['event'] as FlatStreamEventUnion)
+      .filter((e) => e.eventType === 'background_tasks_snapshot');
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[1]).toMatchObject({
+      eventType: 'background_tasks_snapshot',
+      sessionId: SESSION_ID,
+      tasks: [],
+    });
+    expect(broadcastsFor(h, 'chat:error')).toHaveLength(1);
+
+    // Also on early clean exit without terminal (detach)
+    (h.webviewManager.broadcastMessage as jest.Mock).mockClear();
+    const admitted2 = requireState(
+      h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+    );
+    async function* detachStream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield toTurnStateEvent(SESSION_ID, admitted2);
+      yield {
+        id: 'evt-snap-2',
+        eventType: 'background_tasks_snapshot',
+        timestamp: Date.now(),
+        sessionId: SESSION_ID,
+        source: 'stream',
+        messageId: `bg-tasks-${SESSION_ID}`,
+        tasks: [
+          {
+            taskId: 'sh-2',
+            taskType: 'local_bash',
+            description: 'Watch',
+            status: 'running',
+          },
+        ],
+      };
+    }
+
+    await h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      detachStream(),
+      TAB_ID,
+    );
+    const detachSnapshots = broadcastsFor(h, 'chat:chunk')
+      .map((p) => p['event'] as FlatStreamEventUnion)
+      .filter((e) => e.eventType === 'background_tasks_snapshot');
+    expect(detachSnapshots.at(-1)).toMatchObject({
+      eventType: 'background_tasks_snapshot',
+      tasks: [],
+    });
+  });
+
+  it('does not clear Claude SDK background_tasks_snapshot on stream error', async () => {
+    const h = makeHarness();
+    const admitted = requireState(h.turnState.markGenerating(SESSION_ID));
+
+    async function* claudeStream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield toTurnStateEvent(SESSION_ID, admitted);
+      yield {
+        id: 'evt-claude-1',
+        eventType: 'background_tasks_snapshot',
+        timestamp: Date.now(),
+        sessionId: SESSION_ID,
+        source: 'stream',
+        messageId: `background-tasks-${SESSION_ID}`,
+        tasks: [
+          {
+            taskId: 'bash-1',
+            taskType: 'local_bash',
+            description: 'Server',
+            status: 'running',
+          },
+        ],
+      };
+      throw new Error('claude error');
+    }
+
+    await h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      claudeStream(),
+      TAB_ID,
+    );
+    const snapshots = broadcastsFor(h, 'chat:chunk')
+      .map((p) => p['event'] as FlatStreamEventUnion)
+      .filter((e) => e.eventType === 'background_tasks_snapshot');
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]).toMatchObject({ tasks: [{ taskId: 'bash-1' }] });
+  });
+
+  it('settles another provider that fails before its generating state is published', async () => {
+    const h = makeHarness();
+    // eslint-disable-next-line require-yield
+    async function* claudeStream(): AsyncGenerator<FlatStreamEventUnion> {
+      h.turnState.markGenerating(SESSION_ID);
+      throw new Error('claude error');
+    }
+
+    await h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      claudeStream(),
+      TAB_ID,
+    );
+
+    const states = broadcastsFor(h, 'chat:chunk')
+      .map((p) => p['event'] as FlatStreamEventUnion)
+      .filter((e) => e.eventType === 'turn_state');
+    expect(states.at(-1)).toMatchObject({ phase: 'idle' });
+  });
+
+  it('fences by turn so an old stream exiting late cannot clear tiles of the next turn', async () => {
+    const h = makeHarness();
+    let releaseFirstEnd!: () => void;
+    const firstTurn = requireState(
+      h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+    );
+
+    async function* oldStream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield toTurnStateEvent(SESSION_ID, firstTurn);
+      yield {
+        id: 'evt-old-snap',
+        eventType: 'background_tasks_snapshot',
+        timestamp: Date.now(),
+        sessionId: SESSION_ID,
+        source: 'stream',
+        messageId: `bg-tasks-${SESSION_ID}`,
+        tasks: [
+          {
+            taskId: 'old-1',
+            taskType: 'local_bash',
+            description: 'Old',
+            status: 'running',
+          },
+        ],
+      };
+      await new Promise<void>((resolve) => {
+        releaseFirstEnd = resolve;
+      });
+      throw new Error('old stream died late');
+    }
+
+    const oldLoop = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      oldStream(),
+      TAB_ID,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    // Successor turn starts on the same session before oldStream exits
+    h.turnState.forceIdle(SESSION_ID);
+    const secondTurn = requireState(
+      h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+    );
+    let releaseSecondEnd!: () => void;
+    async function* newStream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield toTurnStateEvent(SESSION_ID, secondTurn);
+      yield {
+        id: 'evt-new-snap',
+        eventType: 'background_tasks_snapshot',
+        timestamp: Date.now(),
+        sessionId: SESSION_ID,
+        source: 'stream',
+        messageId: `bg-tasks-${SESSION_ID}`,
+        tasks: [
+          {
+            taskId: 'new-1',
+            taskType: 'local_bash',
+            description: 'New',
+            status: 'running',
+          },
+        ],
+      };
+      await new Promise<void>((resolve) => {
+        releaseSecondEnd = resolve;
+      });
+      yield toTurnStateEvent(
+        SESSION_ID,
+        h.turnState.settleTurn(SESSION_ID, 'completed'),
+      );
+    }
+
+    const newLoop = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      newStream(),
+      TAB_ID,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    // Old stream finishes late: must NOT publish an empty snapshot that clears new-1!
+    releaseFirstEnd();
+    await oldLoop;
+
+    releaseSecondEnd();
+    await newLoop;
+
+    const snapshotsAfterBoth = broadcastsFor(h, 'chat:chunk')
+      .map((p) => p['event'] as FlatStreamEventUnion)
+      .filter(
+        (
+          e,
+        ): e is Extract<
+          FlatStreamEventUnion,
+          { eventType: 'background_tasks_snapshot' }
+        > => e.eventType === 'background_tasks_snapshot',
+      );
+    expect(snapshotsAfterBoth.map((s) => s.tasks.map((t) => t.taskId))).toEqual(
+      [['old-1'], ['new-1']],
+    );
+    expect(h.turnState.get(SESSION_ID)).toBeUndefined();
+  });
+
+  // A provider session keeps one token for all its turns and never ends at
+  // stream exit, so the token check sees no replacement.
+  it.each([
+    ['before the old loop exits', false],
+    ['during the teardown of the old loop', true],
+  ])(
+    'keeps the state of the next turn on the same token when it starts %s',
+    async (_label, duringTeardown) => {
+      const h = makeHarness();
+      h.sdkAdapter.getSessionToken.mockReturnValue('T1');
+      h.sdkAdapter.endSessionIfTokenMatches.mockResolvedValue(false);
+      const firstTurn = requireState(
+        h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+      );
+      let releaseFirst!: () => void;
+      const firstEnd = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      async function* oldStream(): AsyncGenerator<FlatStreamEventUnion> {
+        yield toTurnStateEvent(SESSION_ID, firstTurn);
+        yield toTurnStateEvent(
+          SESSION_ID,
+          h.turnState.settleTurn(SESSION_ID, 'completed'),
+        );
+        await firstEnd;
+      }
+      let releaseSecond!: () => void;
+      const secondEnd = new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      async function* newStream(): AsyncGenerator<FlatStreamEventUnion> {
+        yield toTurnStateEvent(
+          SESSION_ID,
+          requireState(
+            h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+          ),
+        );
+        await secondEnd;
+        yield toTurnStateEvent(
+          SESSION_ID,
+          h.turnState.settleTurn(SESSION_ID, 'completed'),
+        );
+      }
+      let newLoop: Promise<void> | undefined;
+      const startNext = async (): Promise<void> => {
+        newLoop = h.broadcaster.streamEventsToWebview(
+          SESSION_ID,
+          newStream(),
+          TAB_ID,
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      };
+
+      const oldLoop = h.broadcaster.streamEventsToWebview(
+        SESSION_ID,
+        oldStream(),
+        TAB_ID,
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (duringTeardown) {
+        h.sdkAdapter.endSessionIfTokenMatches.mockImplementationOnce(
+          async () => {
+            await startNext();
+            return false;
+          },
+        );
+      } else {
+        await startNext();
+      }
+      releaseFirst();
+      await oldLoop;
+
+      expect(h.turnState.get(SESSION_ID)?.phase).toBe('generating');
+
+      releaseSecond();
+      await newLoop;
+      expect(h.turnState.get(SESSION_ID)).toBeUndefined();
+    },
+  );
+
+  // A turn that fails before its first event knows no provider yet, so the
+  // Antigravity checks do not hold it back.
+  it.each([
+    ['before the old turn fails', false],
+    ['during the teardown of the old turn', true],
+  ])(
+    'keeps the state of the next turn when it starts %s and the old turn sent no event',
+    async (_label, duringTeardown) => {
+      const h = makeHarness();
+      h.sdkAdapter.getSessionToken.mockReturnValue('T1');
+      h.sdkAdapter.endSessionIfTokenMatches.mockResolvedValue(false);
+      let failFirst!: () => void;
+      const firstFails = new Promise<void>((resolve) => {
+        failFirst = resolve;
+      });
+      // eslint-disable-next-line require-yield
+      async function* oldStream(): AsyncGenerator<FlatStreamEventUnion> {
+        await firstFails;
+        throw new Error('prompt failed');
+      }
+      let releaseSecond!: () => void;
+      const secondEnd = new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      async function* newStream(): AsyncGenerator<FlatStreamEventUnion> {
+        yield toTurnStateEvent(
+          SESSION_ID,
+          requireState(
+            h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+          ),
+        );
+        await secondEnd;
+        yield toTurnStateEvent(
+          SESSION_ID,
+          h.turnState.settleTurn(SESSION_ID, 'completed'),
+        );
+      }
+      let newLoop: Promise<void> | undefined;
+      const startNext = async (): Promise<void> => {
+        newLoop = h.broadcaster.streamEventsToWebview(
+          SESSION_ID,
+          newStream(),
+          TAB_ID,
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      };
+
+      const oldLoop = h.broadcaster.streamEventsToWebview(
+        SESSION_ID,
+        oldStream(),
+        TAB_ID,
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (duringTeardown) {
+        h.sdkAdapter.endSessionIfTokenMatches.mockImplementationOnce(
+          async () => {
+            await startNext();
+            return false;
+          },
+        );
+      } else {
+        await startNext();
+      }
+      failFirst();
+      await oldLoop;
+
+      expect(h.turnState.get(SESSION_ID)?.phase).toBe('generating');
+
+      releaseSecond();
+      await newLoop;
+      expect(h.turnState.get(SESSION_ID)).toBeUndefined();
+    },
+  );
 });

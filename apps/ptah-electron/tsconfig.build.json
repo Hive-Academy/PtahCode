@@ -90,6 +90,12 @@
       "@ptah-extension/memory-contracts": [
         "../../libs/backend/memory-contracts/src/index.ts"
       ],
+      "@ptah-extension/knowledge-contracts": [
+        "../../libs/backend/knowledge-contracts/src/index.ts"
+      ],
+      "@ptah-extension/knowledge-ingestion": [
+        "../../libs/backend/knowledge-ingestion/src/index.ts"
+      ],
       "@ptah-extension/plugin-marketplace": [
         "../../libs/backend/plugin-marketplace/src/index.ts"
       ],

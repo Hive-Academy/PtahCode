@@ -443,6 +443,7 @@ describe('isFileBasedSettingKey', () => {
       'agentOrchestration.laneHealthBreaker': true,
       'agentOrchestration.routingGuidance': '',
       'agentOrchestration.childKeywordPromotion': false,
+      'agentOrchestration.delegateFirst.childSessions': false,
       'cron.defaultModel': '',
     };
     it.each(Object.entries(expected))('registers %s with its default', (key, value) => {
@@ -948,6 +949,7 @@ describe('isFileBasedSettingKey', () => {
       'harness.preflightTimeoutMs': 1500,
       'harness.manageGitignore': true,
       'display.autoOpenArtifacts': true,
+      'canvas.maxRunningSessions': 15,
       'notifications.hostEnabled': true,
       'notifications.failureHostEnabled': false,
     };

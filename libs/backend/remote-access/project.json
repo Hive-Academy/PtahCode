@@ -5,6 +5,7 @@
   "sourceRoot": "libs/backend/remote-access/src",
   "tags": ["scope:electron", "type:feature"],
   "targets": {
+    "typecheck-spec": {},
     "test": {
       "options": {
         "passWithNoTests": true

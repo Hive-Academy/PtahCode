@@ -16,6 +16,10 @@ import {
   DEFAULT_CODEX_SANDBOX_MODE,
   SESSION_BUDGET_SETTINGS,
 } from '@ptah-extension/shared';
+import {
+  BROWSER_GLOBAL_AND_KIND_SETTING_DEFAULTS,
+  BROWSER_PROFILE_SETTING_KEY_PATTERN,
+} from './browser-policy-settings-keys';
 
 /** Only values actually present in settings.json are eligible for migration. */
 export const SKILL_SETTINGS_MIGRATIONS = [
@@ -158,6 +162,8 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'agentOrchestration.routingGuidance',
   // Opt-in: child-session keyword tier promotion (default off).
   'agentOrchestration.childKeywordPromotion',
+  // Opt-in: delegate-first gate for child sessions (default off).
+  'agentOrchestration.delegateFirst.childSessions',
   // Model for scheduled runs without their own model; '' = off.
   'cron.defaultModel',
   // Compaction threshold and budgets are file-based for Electron.
@@ -209,9 +215,13 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'ptahCliAgents',
   'browser.allowLocalhost',
   'browser.recordingDir',
+  // Real-profile browser policy (TASK_2026_2543). Per-profile keys are matched
+  // by BROWSER_PROFILE_SETTING_KEY_PATTERN below.
+  ...Object.keys(BROWSER_GLOBAL_AND_KIND_SETTING_DEFAULTS),
   'workflows.disabled',
   'diff.renderSideBySide',
   'display.autoOpenArtifacts',
+  'canvas.maxRunningSessions',
   'editorLauncher.lastTarget',
   'memory.embeddingModel',
   'memory.curatorModel',
@@ -321,6 +331,9 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   ]),
   // Session budget (TASK_2026_597 N7): ten keys spread from the shared table.
   ...Object.keys(SESSION_BUDGET_SETTINGS_DEFAULTS),
+  // Built-in Pi chat harness (TASK_2026_2549_3549). Unused until a
+  // model is saved here.
+  'provider.ptah-pi.selection',
 ]);
 
 /**
@@ -347,6 +360,8 @@ export const FILE_BASED_OBJECT_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   // Expects an array of rule objects; listing it here also keeps an invalid
   // plain-object value whole so the router can validate and report it.
   'agentOrchestration.routingRules',
+  // Source, connection, model and limits of new Pi chats.
+  'provider.ptah-pi.selection',
 ]);
 
 /**
@@ -414,6 +429,7 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   // Free-text guidance for the decision model, max 1000 chars (clamped on read).
   'agentOrchestration.routingGuidance': '',
   'agentOrchestration.childKeywordPromotion': false,
+  'agentOrchestration.delegateFirst.childSessions': false,
   'cron.defaultModel': '',
   // Compaction budgets: see ADVANCED_SETTINGS_DEFAULTS.
   // Preserve old reader defaults until every host has run agentBudgetV1.
@@ -447,6 +463,7 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   ptahCliAgents: [],
   'browser.allowLocalhost': false,
   'browser.recordingDir': '',
+  ...BROWSER_GLOBAL_AND_KIND_SETTING_DEFAULTS,
   'workflows.disabled': false,
   'diff.renderSideBySide': true,
   'memory.embeddingModel': 'Alibaba-NLP/gte-modernbert-base',
@@ -592,6 +609,7 @@ export function isFileBasedSettingKey(key: string): boolean {
   if (PROVIDER_BASE_URL_PATTERN.test(key)) return true;
   if (PROVIDER_SCOPED_TIER_PATTERN.test(key)) return true;
   if (PROVIDER_AUTH_MODEL_PATTERN.test(key)) return true;
+  if (BROWSER_PROFILE_SETTING_KEY_PATTERN.test(key)) return true;
   if (SCOPED_SETTING_PREFIX_PATTERN.test(key)) return true;
   return false;
 }

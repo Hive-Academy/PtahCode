@@ -8,6 +8,8 @@ import {
   output,
 } from '@angular/core';
 import { TabManagerService } from '@ptah-extension/chat';
+import { VoiceOwnerService } from '@ptah-extension/chat-state';
+import { SessionVoiceMarkComponent } from '@ptah-extension/chat-ui';
 import { CanvasRenderMetricsService } from '../canvas-render-metrics.service';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
 import { CanvasLaneTabsComponent } from '../canvas-detail/canvas-lane-tabs.component';
@@ -21,6 +23,7 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
     CanvasFocusHeaderComponent,
     CanvasLaneTabsComponent,
     CanvasLaneViewComponent,
+    SessionVoiceMarkComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block h-full min-h-0 min-w-0' },
@@ -37,20 +40,45 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
     `,
   ],
   template: `
-    <section class="group/pane relative flex h-full min-h-0 flex-col bg-base-100">
+    <section
+      class="group/pane relative flex h-full min-h-0 flex-col bg-base-100"
+    >
       @if (focusedTabId(); as id) {
+        <div
+          class="hidden shrink-0 justify-end border-b border-surface-border px-2 compact:flex"
+        >
+          <button
+            #detailsTrigger
+            type="button"
+            data-details-trigger
+            class="min-h-11 min-w-11 rounded px-3 text-sm text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            (click)="toggleDetailsRequested.emit(detailsTrigger)"
+          >
+            Session details
+          </button>
+        </div>
         @if (splitDisplayed()) {
-        <ptah-canvas-focus-header
-          class="absolute right-2 top-2 z-20 rounded bg-base-100 opacity-0 hover:opacity-100 group-hover/pane:opacity-100 focus-within:opacity-100"
-          (closeSplitRequested)="closeSplitRequested.emit(paneId())"
-          (closePaneRequested)="closePaneRequested.emit(paneId())"
-          (swapPanesRequested)="swapPanesRequested.emit(paneId())"
-        />
+          <ptah-canvas-focus-header
+            class="absolute right-2 top-2 z-20 rounded bg-base-100 opacity-0 hover:opacity-100 group-hover/pane:opacity-100 focus-within:opacity-100"
+            (closeSplitRequested)="closeSplitRequested.emit(paneId())"
+            (closePaneRequested)="closePaneRequested.emit(paneId())"
+            (swapPanesRequested)="swapPanesRequested.emit(paneId())"
+          />
+          @if (voice(); as mark) {
+            <!-- Always visible, left of the pane controls that show on hover. -->
+            <ptah-session-voice-mark
+              class="absolute right-10 compact:right-[3.75rem] top-2 z-20 h-7 items-center rounded bg-base-100 px-1.5"
+              [voice]="mark"
+            />
+          }
         }
         <!-- In split, pr-10 keeps the chips clear of the floating pane controls (right-2, 28px). -->
         <ptah-canvas-lane-tabs
           class="block"
-          [class.pr-10]="splitDisplayed()"
+          [class.pr-10]="splitDisplayed() && !voice()"
+          [class.pr-20]="splitDisplayed() && voice()"
+          [class.compact:pr-14]="splitDisplayed() && !voice()"
+          [class.compact:pr-32]="splitDisplayed() && voice()"
           [panelId]="panelId()"
           [tabId]="id"
           [laneKey]="detail.laneKeyFor(id)"
@@ -86,9 +114,14 @@ export class CanvasFocusAreaComponent {
   readonly closeSplitRequested = output<'left' | 'right'>();
   readonly closePaneRequested = output<'left' | 'right'>();
   readonly swapPanesRequested = output<'left' | 'right'>();
+  readonly toggleDetailsRequested = output<HTMLElement>();
   readonly tabs = inject(TabManagerService);
   readonly detail = inject(CanvasDetailService);
   private readonly metrics = inject(CanvasRenderMetricsService);
+  private readonly voiceOwner = inject(VoiceOwnerService);
+  protected readonly voice = computed(() =>
+    this.voiceOwner.sessionVoice(this.focusedTabId() ?? ''),
+  );
   readonly tab = computed(
     () =>
       this.tabs.findTabByIdAcrossWorkspaces(this.focusedTabId() ?? '')?.tab ??

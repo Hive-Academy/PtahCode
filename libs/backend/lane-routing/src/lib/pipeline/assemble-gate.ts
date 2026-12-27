@@ -197,6 +197,7 @@ function chosenFactsOf(
     preferenceChangedChoice: flags.preference,
     ...(preferenceSource !== undefined ? { preferenceSource } : {}),
     reportedConfidence: resolution.reported,
+    confidenceIsProbability: resolution.reportedIsProbability === true,
     fallbackCause: resolution.cause,
     ...(resolution.proposal !== null
       ? { modelProposalOption: resolution.proposal.option }

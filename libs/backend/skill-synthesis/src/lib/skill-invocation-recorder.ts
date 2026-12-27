@@ -14,12 +14,19 @@ export interface RecordSkillEventInput {
   readonly contextId: string | null;
   readonly isError: boolean;
   readonly invokedAt: number;
-  readonly source: 'tool-use' | 'slash-command' | 'prompt-expansion' | 'subagent';
+  readonly source:
+    'tool-use' | 'slash-command' | 'prompt-expansion' | 'subagent';
   /** Subagent-source only; transcript-derived metrics (NULL when unavailable). */
   readonly metrics?: SubagentRunMetrics | null;
   /** Exact task attribution (TASK_YYYY_NNN) for subagent runs, else NULL. */
   readonly taskId?: string | null;
   readonly runId?: string | null;
+  /**
+   * The hook's own `toolUseId`. It identifies ONE tool call, so it separates two
+   * distinct calls that share a time bucket, which the bucket key merged into
+   * one event (TASK_2026_2569 E).
+   */
+  readonly toolUseId?: string | null;
 }
 
 @injectable()
@@ -36,12 +43,15 @@ export class SkillInvocationRecorder {
     if (!input.slug || input.slug.length === 0) return;
     if (blankToUndefined(input.sessionId) === undefined) return;
 
+    // Most exact key first. The time bucket is the LAST resort: it merges two
+    // distinct calls of the same skill inside one bucket (TASK_2026_2569 E).
     const key =
       input.source === 'subagent' && blankToUndefined(input.runId ?? '')
         ? `subagent-run:${input.runId}`
-        : `${input.source}|${input.slug}|${input.sessionId}|${Math.floor(input.invokedAt / DEDUP_BUCKET_MS)}`;
+        : blankToUndefined(input.toolUseId ?? '')
+          ? `tool-use:${input.toolUseId}`
+          : `${input.source}|${input.slug}|${input.sessionId}|${Math.floor(input.invokedAt / DEDUP_BUCKET_MS)}`;
     if (this.seen.has(key)) return;
-    this.remember(key);
 
     try {
       this.store.recordSkillEvent({
@@ -62,6 +72,9 @@ export class SkillInvocationRecorder {
         taskId: input.taskId ?? null,
         runId: input.source === 'subagent' ? (input.runId ?? null) : null,
       });
+      // Only AFTER the insert. Remembering first left the key suppressing the
+      // retry of a call that was never recorded (TASK_2026_2569 E).
+      this.remember(key);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn('[skill-synthesis] recordSkillEvent failed', {

@@ -32,7 +32,7 @@ import {
 } from '../decision-model/system-one.client';
 import { SystemOneResultSchema } from '../decision-model/system-one.schema';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
-import { validateChoiceAnswer } from '../pipeline/answer-validation';
+import { liftAboveChance, validateChoiceAnswer } from '../pipeline/answer-validation';
 import { systemOneClientOptions } from '../pipeline/model-refine';
 import {
   DECISION_REQUEST_TIMEOUT_MS,
@@ -437,7 +437,11 @@ function readReportedChoice(payload: unknown): ReportedChoice {
   }
   return {
     choice,
-    confidence: typeof confidence === 'number' ? confidence : null,
+    // A flat structured answer states a probability. A System One envelope is
+    // already on the concentration scale.
+    confidence: typeof confidence !== 'number' ? null
+      : container === payload
+        ? liftAboveChance(confidence, FAILURE_CLASS_OPTIONS.size) : confidence,
     probabilities,
   };
 }

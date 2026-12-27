@@ -173,6 +173,28 @@ export class SystemOneClient {
    * (`DecisionModelStatus.recheckAfterLiveNotFound`), never to the client.
    */
   async decide(payload: DecisionPayload): Promise<SystemOneCallResult> {
+    const startedMs = performance.now();
+    const budget = { timeoutMs: this.options.timeoutMs ?? SYSTEM_ONE_TIMEOUT_MS };
+    const result = await this.request(payload, budget);
+    try {
+      this.logger?.info('[lane-routing] decision call finished', {
+        model: this.options.model,
+        durationMs: Math.round(performance.now() - startedMs),
+        timeoutMs: budget.timeoutMs,
+        questions: Object.keys(payload.questions).length,
+        outcome: result.ok ? 'ok' : result.cause,
+      });
+    } catch {
+      // degradation-audit: optional-capability - a broken logger cannot discard an answer.
+    }
+    return result;
+  }
+
+  /** Writes the abort budget that the call used to `budget`: a cold model gets a longer one. */
+  private async request(
+    payload: DecisionPayload,
+    budget: { timeoutMs: number },
+  ): Promise<SystemOneCallResult> {
     const body = serializeSystemOneRequest({
       provider: this.options.transport,
       model: this.options.model,
@@ -218,6 +240,7 @@ export class SystemOneClient {
     }
 
     const timeoutMs = await this.requestBudgetMs();
+    budget.timeoutMs = timeoutMs;
     const signal = AbortSignal.timeout(timeoutMs);
     const headers: Record<string, string> = {
       'content-type': 'application/json',

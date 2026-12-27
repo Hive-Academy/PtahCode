@@ -94,7 +94,8 @@ export class SqliteMigrationRunner {
       throw new Error(
         `SqliteMigrationRunner: database reports schema_migrations version ${dbMaxVersion}, ` +
           `but this build only bundles up to ${bundledMaxVersion}. Refusing to downgrade. ` +
-          `Upgrade the application or restore an older database file.`,
+          `Upgrade the application, or restore a backup made before the upgrade. ` +
+          `Do not delete the database: it holds the user data.`,
       );
     }
 

@@ -17,6 +17,8 @@ import {
 } from '@ptah-extension/shared';
 
 import { StreamBatchBuffer } from './stream-batch-buffer';
+import { CHAT_TOKENS } from '../tokens';
+import type { ChatFollowUpQueueService } from '../follow-up/chat-follow-up-queue.service';
 import type { WebviewManager } from './chat-stream-broadcaster.service';
 import {
   LiveMessageProjection,
@@ -96,6 +98,14 @@ export class ChatStreamDeliveryCoordinator {
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(TOKENS.WEBVIEW_MANAGER)
     private readonly webviewManager: WebviewManager,
+    @inject(CHAT_TOKENS.FOLLOW_UP_QUEUE, { isOptional: true })
+    private readonly views?: Pick<
+      ChatFollowUpQueueService,
+      | 'isProviderView'
+      | 'providerStreamTab'
+      | 'markProviderOverflow'
+      | 'takeProviderResync'
+    >,
   ) {
     this.maxTailEvents = STREAM_HIDDEN_TAIL_MAX_EVENTS;
     this.maxTailBytes = STREAM_HIDDEN_TAIL_MAX_BYTES;
@@ -174,11 +184,20 @@ export class ChatStreamDeliveryCoordinator {
     if (event.eventType === 'turn_state' && !event.retirementOnly) {
       state.turnRan = event.phase === 'generating';
     }
-    if (this.visibleTabIds.has(tabId)) {
+    // The renderer schedules by tab id, then fans out by session. Give it
+    // one visible address, including while chat:resume holds its fence.
+    const target = this.visibleTabIds.has(tabId)
+      ? tabId
+      : !surfaceMode && sessionId
+        ? this.visibleProviderView(sessionId)
+        : undefined;
+    if (target) {
+      if (target !== tabId && state.tail.events.length)
+        this.forwardHiddenTail(state, target);
       return this.buffer.push({
         type: MESSAGE_TYPES.CHAT_CHUNK,
         payload: {
-          tabId,
+          tabId: target,
           sessionId,
           event,
           ...(surfaceMode ? { surfaceMode: true } : {}),
@@ -186,16 +205,47 @@ export class ChatStreamDeliveryCoordinator {
       });
     }
     this.metrics.suppressedHiddenEvents++;
-    this.retain(state, event);
+    // A reader can take its history snapshot between any two deltas.
+    // Joining them would remove the id at that boundary.
+    if (!surfaceMode && sessionId && this.views?.providerStreamTab(sessionId)) {
+      state.tail.barrier();
+    }
+    this.retain(tabId, state, event);
     // The rail needs the terminal phase now. Keep the original event in the
     // tail so reveal still finalizes the message after its retained deltas.
-    if (event.eventType === 'turn_state' && !event.retirementOnly &&
-        (event.phase === 'idle' || event.phase === 'failed')) {
+    if (
+      event.eventType === 'turn_state' &&
+      !event.retirementOnly &&
+      (event.phase === 'idle' || event.phase === 'failed')
+    ) {
       return this.buffer.push({
         type: MESSAGE_TYPES.CHAT_CHUNK,
-        payload: { tabId, sessionId, event, statusOnly: true, ...(turnRan ? { turnRan: true } : {}) },
+        payload: {
+          tabId,
+          sessionId,
+          event,
+          statusOnly: true,
+          ...(turnRan ? { turnRan: true } : {}),
+        },
       });
     }
+  }
+
+  private visibleProviderView(sessionId: string): string | undefined {
+    for (const tabId of this.visibleTabIds) {
+      if (this.views?.isProviderView(sessionId, tabId)) return tabId;
+    }
+    return undefined;
+  }
+
+  private forwardHiddenTail(state: TabDeliveryState, tabId: string): void {
+    for (const { event } of state.tail.events) {
+      this.buffer.push({
+        type: MESSAGE_TYPES.CHAT_CHUNK,
+        payload: { tabId, sessionId: state.sessionId, event },
+      });
+    }
+    state.tail.clear();
   }
 
   /** Applies a distinct v2 viewport and emits one catch-up envelope per reveal. */
@@ -226,10 +276,46 @@ export class ChatStreamDeliveryCoordinator {
       this.metrics.requestedResyncs++;
       if (nextVisible.has(tabId)) this.visibleTabIds.delete(tabId);
     }
-    const revealed = [...nextVisible].filter((tabId) => !this.visibleTabIds.has(tabId));
+    const revealed = [...nextVisible].filter(
+      (tabId) => !this.visibleTabIds.has(tabId),
+    );
 
     for (const tabId of revealed) {
+      // A hidden owner may already have discarded its bounded tail. Ask
+      // the visible reader to reload from history through the normal reveal.
+      if (this.views) {
+        for (const [owner, state] of this.states) {
+          if (
+            state.resyncRequired &&
+            state.sessionId &&
+            this.views.providerStreamTab(state.sessionId) === owner &&
+            !nextVisible.has(owner) &&
+            this.views.isProviderView(state.sessionId, tabId)
+          ) {
+            const reader = this.getState(tabId);
+            reader.sessionId = state.sessionId;
+            reader.resyncRequired = true;
+            break;
+          }
+        }
+      }
       await this.reveal(tabId, generation);
+    }
+    if (
+      generation !== this.viewportGeneration ||
+      !revealed.length ||
+      !this.views
+    )
+      return;
+    for (const [owner, state] of this.states) {
+      if (
+        !state.sessionId ||
+        !state.tail.events.length ||
+        this.visibleTabIds.has(owner)
+      )
+        continue;
+      const viewer = this.visibleProviderView(state.sessionId);
+      if (viewer) this.forwardHiddenTail(state, viewer);
     }
   }
 
@@ -299,7 +385,11 @@ export class ChatStreamDeliveryCoordinator {
     return state;
   }
 
-  private retain(state: TabDeliveryState, event: FlatStreamEventUnion): void {
+  private retain(
+    tabId: string,
+    state: TabDeliveryState,
+    event: FlatStreamEventUnion,
+  ): void {
     if (state.resyncRequired) return;
     if (state.tail.append(event, state.lastSequence)) {
       this.metrics.coalescedHiddenDeltas++;
@@ -311,6 +401,8 @@ export class ChatStreamDeliveryCoordinator {
       state.tail.clear();
       state.resyncRequired = true;
       this.metrics.snapshotOverflowResyncs++;
+      if (state.sessionId)
+        this.views?.markProviderOverflow(state.sessionId, tabId);
     }
   }
 
@@ -320,6 +412,13 @@ export class ChatStreamDeliveryCoordinator {
       generation !== this.viewportGeneration ||
       !this.requestedVisibleTabIds.has(tabId)
     ) return;
+    const sessionId = this.views?.takeProviderResync(tabId);
+    if (sessionId) {
+      const reader = this.getState(tabId, sessionId);
+      reader.sessionId = sessionId;
+      reader.tail.clear();
+      reader.resyncRequired = true;
+    }
     const state = this.states.get(tabId) ??
       (this.pendingUnknownResyncTabIds.has(tabId) ? this.getState(tabId) : undefined);
     if (!state) {

@@ -67,7 +67,7 @@ import { isTextEntryTarget } from '../keyboard-target';
   },
   template: `
     <div
-      class="flex h-full items-stretch gap-3 overflow-auto p-4"
+      class="flex h-full min-w-0 items-stretch gap-3 overflow-auto p-4 compact:overflow-x-auto compact:overflow-y-hidden compact:snap-x compact:snap-mandatory compact:px-3 compact:py-2"
       role="group"
       aria-label="Task board lanes"
     >

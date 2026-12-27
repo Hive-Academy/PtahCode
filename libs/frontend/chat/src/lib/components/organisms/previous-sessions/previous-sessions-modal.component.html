@@ -197,6 +197,7 @@
           [organizationAvailable]="view.organizationAvailable()"
           [isCurrent]="isCurrent(row.session.id)"
           [isOpenInTab]="isOpenInTab(row.session.id)"
+          [voice]="voiceFor(row.session.id)"
           [workflow]="workflowFor(row.session.id)"
           [editing]="editingSessionId() === row.session.id"
           [editingName]="editingSessionName()"
