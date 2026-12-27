@@ -2,7 +2,7 @@ import { OverlayContainer } from '@angular/cdk/overlay';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import { PTAH_CLOCK } from '@ptah-extension/ui';
 import type {
   ReviewFinding,
@@ -860,5 +860,86 @@ describe('ReviewRunsPageComponent', () => {
       fixture.debugElement.query(By.directive(ReviewSettingsDrawerComponent)),
     ).toBeNull();
     expect(document.activeElement).toBe(opener);
+  });
+
+  describe('remote client', () => {
+    const HOST_ONLY = [
+      'review:updateSettings',
+      'review:setPublicationPause',
+      'review:setBotToken',
+      'review:clearBotToken',
+      'review:getBotIdentity',
+      'file:open',
+    ];
+
+    async function mountRemote(remote: boolean) {
+      const call = jest.fn().mockImplementation((method: string) =>
+        Promise.resolve({
+          isSuccess: () => true,
+          data:
+            method === 'review:listRepositories'
+              ? []
+              : method === 'review:listRuns'
+                ? {
+                    runs: [run],
+                    nextCursor: null,
+                    poll: {
+                      status: null,
+                      error: null,
+                      lastSuccessAt: null,
+                      lastErrorAt: null,
+                    },
+                  }
+                : { settings: null, hasToken: false },
+        }),
+      );
+      TestBed.configureTestingModule({
+        imports: [ReviewRunsPageComponent],
+        providers: [
+          { provide: ClaudeRpcService, useValue: { call } },
+          clockProvider,
+        ],
+      });
+      if (remote) {
+        jest
+          .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+          .mockImplementation((method) => !HOST_ONLY.includes(method));
+      }
+      const fixture = TestBed.createComponent(ReviewRunsPageComponent);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      return { fixture, call, store: TestBed.inject(ReviewRunsStore) };
+    }
+
+    const buttonLabels = (el: HTMLElement) =>
+      Array.from(el.querySelectorAll('header button')).map((b) =>
+        b.textContent?.trim(),
+      );
+
+    it('hides Pause and Review settings and sends no host-only call', async () => {
+      const { fixture, call, store } = await mountRemote(true);
+      expect(buttonLabels(fixture.nativeElement)).toEqual(['Refresh']);
+      await store.setPublicationPause(true);
+      await store.saveSettings();
+      await store.setBotToken('x');
+      await store.clearBotToken();
+      await store.loadBotIdentity();
+      fixture.componentInstance.openSettings();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.settingsOpen()).toBe(false);
+      const methods = call.mock.calls.map(([method]) => method as string);
+      expect(methods).toContain('review:getSettings');
+      expect(methods.filter((m) => HOST_ONLY.includes(m))).toEqual([]);
+    });
+
+    it('desktop keeps Pause and Review settings', async () => {
+      const { fixture } = await mountRemote(false);
+      expect(buttonLabels(fixture.nativeElement)).toEqual([
+        'Pause',
+        'Refresh',
+        'Review settings',
+      ]);
+    });
   });
 });

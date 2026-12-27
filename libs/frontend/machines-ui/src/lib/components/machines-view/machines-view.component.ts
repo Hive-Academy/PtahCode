@@ -13,7 +13,11 @@ import {
   type OnInit,
 } from '@angular/core';
 import { ArrowLeft, LucideAngularModule } from 'lucide-angular';
-import { ClockService, LAYOUT_BREAKPOINT_QUERIES } from '@ptah-extension/core';
+import {
+  ClockService,
+  LAYOUT_BREAKPOINT_QUERIES,
+  VSCodeService,
+} from '@ptah-extension/core';
 import { InboxLayoutComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import {
   MachinesStore,
@@ -88,6 +92,7 @@ export type MachinesPaneMode =
         class="compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
         [attr.inert]="wizardOpen() ? '' : null"
         [pendingApprovals]="store.pendingApprovalCount()"
+        [canAdd]="canManage()"
         (add)="openAdd()"
       />
 
@@ -227,6 +232,7 @@ export type MachinesPaneMode =
                         [pairingOutcome]="pairingForSelection()"
                         [banners]="banners()"
                         [busy]="busy()"
+                        [canManage]="canManage()"
                         [confirmingRemove]="confirmingRemove()"
                         [actionError]="actionError()"
                         (openReadiness)="showReadiness()"
@@ -245,7 +251,10 @@ export type MachinesPaneMode =
                     store.machines().length === 0 &&
                     !store.error()
                   ) {
-                    <ptah-machines-intro (add)="openAdd()" />
+                    <ptah-machines-intro
+                      [canAdd]="canManage()"
+                      (add)="openAdd()"
+                    />
                   } @else if (store.loading()) {
                     <div
                       class="flex flex-col gap-[var(--ptah-gap-heading)] p-[var(--ptah-surface-pad)]"
@@ -279,6 +288,15 @@ export type MachinesPaneMode =
 })
 export class MachinesViewComponent implements OnInit {
   protected readonly store = inject(MachinesStore);
+  private readonly vscode = inject(VSCodeService);
+
+  /**
+   * Adding, pairing, repairing, removing and retrying a machine are host-only.
+   * A remote browser keeps the list, sessions and approvals, so it hides these.
+   */
+  protected readonly canManage = computed(() =>
+    this.vscode.isAvailableRemotely('machines:add'),
+  );
 
   protected readonly paneMode = signal<MachinesPaneMode>('detail');
   protected readonly wizardOpen = computed(
@@ -424,7 +442,8 @@ export class MachinesViewComponent implements OnInit {
   }
 
   protected openAdd(): void {
-    if (this.wizardOpen() || this.confirmingRemove()) return;
+    if (!this.canManage() || this.wizardOpen() || this.confirmingRemove())
+      return;
     this.leaveDetail(() => {
       this.returnMode = this.paneMode();
       this.removeTarget.set(null);
@@ -433,7 +452,12 @@ export class MachinesViewComponent implements OnInit {
   }
 
   protected openRepair(): void {
-    if (this.wizardOpen() || this.confirmingRemove() || !this.selected())
+    if (
+      !this.canManage() ||
+      this.wizardOpen() ||
+      this.confirmingRemove() ||
+      !this.selected()
+    )
       return;
     this.leaveDetail(() => {
       const trigger = this.host.nativeElement.ownerDocument.activeElement;
@@ -540,7 +564,7 @@ export class MachinesViewComponent implements OnInit {
 
   protected async retryOrphan(notice: MachineRemovalNotice): Promise<void> {
     const tracked = this.orphanCleanup();
-    if (!tracked || this.retryingOrphan()) return;
+    if (!this.canManage() || !tracked || this.retryingOrphan()) return;
     this.orphanRetryFailed.set(false);
     this.retryingOrphan.set(true);
     const result = await this.store.cleanupSecurityTunnel({
@@ -574,6 +598,7 @@ export class MachinesViewComponent implements OnInit {
   }
 
   protected askRemove(): void {
+    if (!this.canManage()) return;
     this.removeTarget.set(this.selected());
   }
 
@@ -582,6 +607,7 @@ export class MachinesViewComponent implements OnInit {
   }
 
   protected async remove(machine: RemoteMachine): Promise<void> {
+    if (!this.canManage()) return;
     // The confirmation belongs to one machine. Reject a removal of another one.
     if (this.removeTarget()?.machineId !== machine.machineId) {
       this.removeTarget.set(null);
@@ -594,6 +620,7 @@ export class MachinesViewComponent implements OnInit {
   }
 
   protected async retry(machine: RemoteMachine): Promise<void> {
+    if (!this.canManage()) return;
     await this.act('Retry failed', () => this.store.retry(machine.machineId));
   }
 

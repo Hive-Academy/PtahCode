@@ -55,6 +55,7 @@ import { reviewPaneTier } from './review-pane-tier';
         [paused]="store.settings()?.globalPublicationPaused ?? false"
         [pauseAvailable]="store.settings() !== null"
         [pauseSaving]="store.pauseSaving()"
+        [canEdit]="store.canEditSettings()"
         [refreshing]="store.isRefreshing()"
         [lastRefreshedAt]="store.lastRefreshedAt()"
         (pauseRequested)="pausePublication()"
@@ -293,6 +294,7 @@ export class ReviewRunsPageComponent implements OnInit {
   readonly pauseOffConfirmation = signal(false);
   readonly statuses = ReviewStateSchema.options;
   openSettings(): void {
+    if (!this.store.canEditSettings()) return;
     this.settingsOpen.set(true);
     void this.store.loadSettings();
     void this.store.loadLanes();

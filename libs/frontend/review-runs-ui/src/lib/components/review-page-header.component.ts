@@ -54,16 +54,18 @@ import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
         ></span
         >{{ paused() ? 'Publishing paused' : 'Publishing live' }}
       </span>
-      <button
-        type="button"
-        ptahButton
-        variant="ghost"
-        class="compact:px-1"
-        [disabled]="!pauseAvailable() || pauseSaving()"
-        (click)="paused() ? resumeRequested.emit() : pauseRequested.emit()"
-      >
-        {{ paused() ? 'Resume' : 'Pause' }}
-      </button>
+      @if (canEdit()) {
+        <button
+          type="button"
+          ptahButton
+          variant="ghost"
+          class="compact:px-1"
+          [disabled]="!pauseAvailable() || pauseSaving()"
+          (click)="paused() ? resumeRequested.emit() : pauseRequested.emit()"
+        >
+          {{ paused() ? 'Resume' : 'Pause' }}
+        </button>
+      }
       <button
         type="button"
         ptahButton
@@ -75,15 +77,17 @@ import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
       >
         Refresh
       </button>
-      <button
-        type="button"
-        ptahButton
-        variant="ghost"
-        class="compact:px-1"
-        (click)="openSettings.emit()"
-      >
-        Review settings
-      </button>
+      @if (canEdit()) {
+        <button
+          type="button"
+          ptahButton
+          variant="ghost"
+          class="compact:px-1"
+          (click)="openSettings.emit()"
+        >
+          Review settings
+        </button>
+      }
     </header>
   `,
 })
@@ -93,6 +97,8 @@ export class ReviewPageHeaderComponent {
   /** Settings are loaded; the pause action may call the RPC. */
   readonly pauseAvailable = input(false);
   readonly pauseSaving = input(false);
+  /** False on a remote browser: the pause and the settings are host-only. */
+  readonly canEdit = input(true);
   readonly refreshing = input(false);
   readonly lastRefreshedAt = input<Date | null>(null);
   readonly pauseRequested = output<void>();

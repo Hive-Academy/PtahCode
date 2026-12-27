@@ -191,38 +191,40 @@ export function machineRemovalMessage({
         >
           Readiness check
         </button>
-        <div class="dropdown dropdown-end">
-          <button
-            type="button"
-            #machineActions
-            ptahIconButton
-            variant="secondary"
-            [disabled]="securityBusy()"
-            label="More machine actions"
-            data-testid="machine-actions"
-          >
-            <lucide-angular
-              [img]="MoreIcon"
-              class="h-4 w-4"
-              aria-hidden="true"
-            />
-          </button>
-          <ul
-            class="dropdown-content menu z-10 w-52 rounded-box border border-surface-border bg-base-200 p-1 text-sm"
-          >
-            <li>
-              <button
-                type="button"
-                class="compact:min-h-11 compact:min-w-11 text-state-err focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                data-testid="machine-remove"
-                [disabled]="securityBusy() || !!activeFlow()?.draft"
-                (click)="askRemove.emit()"
-              >
-                Remove machine
-              </button>
-            </li>
-          </ul>
-        </div>
+        @if (canManage()) {
+          <div class="dropdown dropdown-end">
+            <button
+              type="button"
+              #machineActions
+              ptahIconButton
+              variant="secondary"
+              [disabled]="securityBusy()"
+              label="More machine actions"
+              data-testid="machine-actions"
+            >
+              <lucide-angular
+                [img]="MoreIcon"
+                class="h-4 w-4"
+                aria-hidden="true"
+              />
+            </button>
+            <ul
+              class="dropdown-content menu z-10 w-52 rounded-box border border-surface-border bg-base-200 p-1 text-sm"
+            >
+              <li>
+                <button
+                  type="button"
+                  class="compact:min-h-11 compact:min-w-11 text-state-err focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                  data-testid="machine-remove"
+                  [disabled]="securityBusy() || !!activeFlow()?.draft"
+                  (click)="askRemove.emit()"
+                >
+                  Remove machine
+                </button>
+              </li>
+            </ul>
+          </div>
+        }
       </div>
     </header>
 
@@ -359,7 +361,7 @@ export function machineRemovalMessage({
           <span class="font-bold text-base-content">{{ banner.label }}</span>
           <span class="text-base-content">{{ banner.text }}</span>
         </span>
-        @switch (banner.action) {
+        @switch (canManage() ? banner.action : null) {
           @case ('repair') {
             <button
               type="button"
@@ -389,7 +391,7 @@ export function machineRemovalMessage({
       </div>
     }
 
-    @if (security(); as row) {
+    @if (canManage() && security(); as row) {
       <ptah-machine-security
         [security]="row"
         [busy]="
@@ -591,6 +593,8 @@ export class MachineOverviewComponent {
   public readonly machine = input.required<RemoteMachine>();
   public readonly banners = input.required<readonly MachineBanner[]>();
   public readonly busy = input(false);
+  /** False on a remote browser: pairing, repair, retry and removal are host-only. */
+  public readonly canManage = input(true);
   public readonly confirmingRemove = input(false);
   public readonly actionError = input<MachinesActionError | null>(null);
 
