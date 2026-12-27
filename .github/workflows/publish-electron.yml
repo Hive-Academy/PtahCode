@@ -534,7 +534,7 @@ jobs:
             *com.apple.security.device.audio-input*) ;;
             *) echo "::error::The signed app has no audio-input entitlement."; exit 1 ;;
           esac
-          if [ "$SIGNED" != "true" ]; then
+          if [ "$SIGNED" = "false" ]; then
             echo "Ad-hoc signature: Gatekeeper and notarization checks skipped."
             exit 0
           fi
