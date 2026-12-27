@@ -174,7 +174,10 @@ describe('DecisionModelRowComponent', () => {
             connections: connectionsState,
           },
         },
-        { provide: VSCodeService, useValue: { isElectron: true } },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true, isElectron: true },
+        },
         SettingsSaveFeedbackService,
       ],
     });

@@ -29,9 +29,7 @@ type MobileSurfaceId =
  * fixes them. Each batch removes its entries; a listed surface that passes
  * fails the run so stale entries cannot linger.
  */
-const KNOWN_OVERFLOW: Partial<Record<MobileSurfaceId, string>> = {
-  settings: 'B9',
-};
+const KNOWN_OVERFLOW: Partial<Record<MobileSurfaceId, string>> = {};
 
 function assertInsideSandbox(): void {
   if (process.env['PTAH_MOBILE_GUARD_SANDBOX'] !== '1') {
@@ -100,7 +98,10 @@ function formatOverflowFailures(
     );
   }
 
-  if (m.mainHost.found && (m.mainHost.left < 0 || m.mainHost.right > m.vw + 1)) {
+  if (
+    m.mainHost.found &&
+    (m.mainHost.left < 0 || m.mainHost.right > m.vw + 1)
+  ) {
     failures.push(
       `(c) main area ${m.mainHost.selector} bounds [${m.mainHost.left}, ${m.mainHost.right}] exceed [0, ${m.vw + 1}]`,
     );

@@ -188,7 +188,19 @@ describe('SettingsComponent deep-link', () => {
     await fixture.componentInstance.ngOnInit();
 
     expect(fixture.componentInstance.activeSettingsTab()).toBe('orchestration');
+    expect(fixture.componentInstance.compactDetail()).toBe(true);
     expect(appState.consumePendingSettingsTab()).toBeNull();
+  });
+
+  it('starts at the section list without a target and keeps the selected section on Back', () => {
+    const fixture = TestBed.createComponent(SettingsComponent);
+    const page = fixture.componentInstance;
+    expect(page.compactDetail()).toBe(false);
+    page.setActiveTab('tools');
+    expect(page.compactDetail()).toBe(true);
+    page.backToSettingsList();
+    expect(page.compactDetail()).toBe(false);
+    expect(page.selectedSettingsTab()).toBe('tools');
   });
   it('routes Codex to Providers and clears the drawer request on tab departure', () => {
     vscodeServiceStub.isElectron = true;
@@ -436,7 +448,10 @@ describe('SettingsComponent agents-routing landing', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateFake() },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -535,7 +550,10 @@ describe('SettingsComponent agents-routing landing', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateFake() },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -614,7 +632,10 @@ describe('SettingsComponent agents-routing landing', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateFake() },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -691,7 +712,10 @@ describe('SettingsComponent agents-routing landing', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateFake() },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -757,7 +781,10 @@ describe('SettingsComponent header', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateFake() },
-        { provide: VSCodeService, useValue: { isElectron } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -1064,7 +1091,10 @@ describe('SettingsComponent security copy', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateStub },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -1229,7 +1259,10 @@ describe('SettingsComponent deferred tabs', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateFake() },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -1491,7 +1524,10 @@ describe('SettingsComponent deep-linked provider request', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateStub },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },

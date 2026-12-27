@@ -291,9 +291,53 @@ describe('ProvidersSettingsStateService', () => {
   });
   afterEach(() => TestBed.resetTestingModule());
 
+  it.each(['refreshCliModels', 'redetectClis', 'refresh'] as const)(
+    'does not read ptahCliAgents remotely through %s',
+    async (method) => {
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+        .mockReturnValue(true);
+      handlers.set('agent:detectClis', async () => success({ clis: [] }));
+      await service[method]();
+      expect(
+        call.mock.calls.filter(
+          ([name, params]) =>
+            name === 'settings:get' &&
+            (params as { key: string }).key === 'ptahCliAgents',
+        ),
+      ).toEqual([]);
+      expect(service.cliModels().status).toBe('unloaded');
+      expect(service.cliModels().error).toBeNull();
+      if (method === 'redetectClis') {
+        expect(call).toHaveBeenCalledWith('ptahCli:list', {}, undefined);
+        expect(service.cliRedetecting()).toBe(false);
+      }
+    },
+  );
+
+  it('still reads ptahCliAgents on desktop', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(false);
+    await service.refreshCliModels();
+    expect(call).toHaveBeenCalledWith(
+      'settings:get',
+      { key: 'ptahCliAgents' },
+      undefined,
+    );
+    expect(service.cliModels().status).toBe('ready');
+  });
+
   it('loads workspace eligibility on open and refreshes it after a settings commit', async () => {
+    const eligibilityRefresh = jest.spyOn(
+      service,
+      'refreshBackgroundEligibility',
+    );
     expect(service.backgroundEligibility().status).toBe('unloaded');
     await service.open();
+    // Open and save deliberately do not await advisory eligibility reads.
+    expect(eligibilityRefresh).toHaveBeenCalledTimes(1);
+    await eligibilityRefresh.mock.results[0].value;
     expect(call).toHaveBeenCalledWith(
       'provider:getBackgroundEligibility',
       { workspaceRoot: '/workspace' },
@@ -322,15 +366,23 @@ describe('ProvidersSettingsStateService', () => {
       { enhancement: { timeoutMs: 90000 } },
       await context(),
     );
+    expect(eligibilityRefresh).toHaveBeenCalledTimes(2);
+    await eligibilityRefresh.mock.results[1].value;
     expect(service.backgroundEligibility().data).toBe(refreshed);
   });
 
   it('clears outdated eligibility on refresh failure while retaining the saved pin', async () => {
+    const eligibilityRefresh = jest.spyOn(
+      service,
+      'refreshBackgroundEligibility',
+    );
     const pair = { provider: 'copilot-cli', model: 'saved-model' };
     handlers.set('wizard:get-setup-model', async () =>
       success({ committed: pair, state: { kind: 'set', pair } }),
     );
     await service.open();
+    expect(eligibilityRefresh).toHaveBeenCalledTimes(1);
+    await eligibilityRefresh.mock.results[0].value;
     const pending = deferred<RpcResult<unknown>>();
     handlers.set('provider:getBackgroundEligibility', () => pending.promise);
 
@@ -798,13 +850,21 @@ describe('ProvidersSettingsStateService', () => {
       const key = (params as { key: string }).key;
       return success({
         success: true,
-        value: key in enhancementResponse ? enhancementResponse[key] : undefined,
+        value:
+          key in enhancementResponse ? enhancementResponse[key] : undefined,
       });
     });
     await service.refreshIntern();
     await service.refreshVoiceRefiner();
-    expect(service.intern().data).toEqual({ provider: 'ollama', model: 'qwen3:8b' });
-    expect(service.voiceRefiner()).toEqual({ status: 'ready', data: {}, error: null });
+    expect(service.intern().data).toEqual({
+      provider: 'ollama',
+      model: 'qwen3:8b',
+    });
+    expect(service.voiceRefiner()).toEqual({
+      status: 'ready',
+      data: {},
+      error: null,
+    });
   });
 
   it('fails the Voice refiner section on a non-string value', async () => {
@@ -3574,7 +3634,12 @@ describe('ProvidersSettingsStateService', () => {
           key: sentinel,
         });
         handlers.set('auth:getApiKeyStatus', async () =>
-          success({ providers: [slot('codex', codex === 'missing' ? 'saved' : 'missing'), slot('antigravity', gemini)] }),
+          success({
+            providers: [
+              slot('codex', codex === 'missing' ? 'saved' : 'missing'),
+              slot('antigravity', gemini),
+            ],
+          }),
         );
         handlers.set('auth:getAuthStatus', async () =>
           success({
@@ -3586,12 +3651,15 @@ describe('ProvidersSettingsStateService', () => {
             },
           }),
         );
-        const logs = (['debug', 'info', 'log', 'warn', 'error'] as const).map((level) =>
-          jest.spyOn(console, level).mockImplementation(() => undefined),
+        const logs = (['debug', 'info', 'log', 'warn', 'error'] as const).map(
+          (level) =>
+            jest.spyOn(console, level).mockImplementation(() => undefined),
         );
         try {
           await service.refreshConnections();
-          expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain(sentinel);
+          expect(
+            JSON.stringify(logs.map((log) => log.mock.calls)),
+          ).not.toContain(sentinel);
         } finally {
           logs.forEach((log) => log.mockRestore());
         }
@@ -3608,8 +3676,12 @@ describe('ProvidersSettingsStateService', () => {
             name: CONNECTION_DISPLAY_NAMES[id],
             hasKey: status === 'saved',
           });
-          expect(rows[0].keyUnreadable).toBe(status === 'unreadable' ? true : undefined);
-          expect(rows[0].keyHint).toBe(status === 'saved' ? '•••• demo' : undefined);
+          expect(rows[0].keyUnreadable).toBe(
+            status === 'unreadable' ? true : undefined,
+          );
+          expect(rows[0].keyHint).toBe(
+            status === 'saved' ? '•••• demo' : undefined,
+          );
         }
         expect(entries.find((e) => e.id === 'openai-codex')).toMatchObject({
           authMode: 'oauth',
@@ -3630,14 +3702,22 @@ describe('ProvidersSettingsStateService', () => {
 
     it.each([undefined, -1, 0.5, Number.MAX_SAFE_INTEGER + 1])(
       'never supplies invalid key revision %s or falls back to the home revision',
-      async revision => {
-        handlers.set('auth:getApiKeyStatus', async () => success({ providers: [] }));
-        handlers.set('auth:getAuthStatus', async () => success({
-          codexHome: { revision: 7, busy: true, reason: 'stale' },
-          nativeApiKeyStatus: { 'codex-api': { status: 'saved', revision, keyHint: 'SENTINEL' } },
-        }));
+      async (revision) => {
+        handlers.set('auth:getApiKeyStatus', async () =>
+          success({ providers: [] }),
+        );
+        handlers.set('auth:getAuthStatus', async () =>
+          success({
+            codexHome: { revision: 7, busy: true, reason: 'stale' },
+            nativeApiKeyStatus: {
+              'codex-api': { status: 'saved', revision, keyHint: 'SENTINEL' },
+            },
+          }),
+        );
         await service.refreshConnections();
-        const api = service.connections().data?.find(entry => entry.id === 'codex-api');
+        const api = service
+          .connections()
+          .data?.find((entry) => entry.id === 'codex-api');
         expect(api).toMatchObject({ configured: true, hasKey: true });
         expect(api?.keyRevision).toBeUndefined();
         expect(api?.keyHint).toBeUndefined();
@@ -3647,7 +3727,9 @@ describe('ProvidersSettingsStateService', () => {
     it.each([true, false])(
       'treats an absent slot as unsupported regardless of the home (busy=%s)',
       async (busy) => {
-        handlers.set('auth:getApiKeyStatus', async () => success({ providers: [] }));
+        handlers.set('auth:getApiKeyStatus', async () =>
+          success({ providers: [] }),
+        );
         const codexHome = {
           homeAccount: 'unknown',
           installed: true,
@@ -3661,8 +3743,14 @@ describe('ProvidersSettingsStateService', () => {
           success({ codexHome, nativeApiKeyStatus: {} }),
         );
         await service.refreshConnections();
-        const api = service.connections().data?.find((e) => e.id === 'codex-api');
-        expect(api).toMatchObject({ codexHome, configured: false, runtimeInstalled: true });
+        const api = service
+          .connections()
+          .data?.find((e) => e.id === 'codex-api');
+        expect(api).toMatchObject({
+          codexHome,
+          configured: false,
+          runtimeInstalled: true,
+        });
         expect(api?.nativeUnavailable).toBe(true);
         expect(api?.keyRevision).toBeUndefined();
       },
@@ -3671,7 +3759,9 @@ describe('ProvidersSettingsStateService', () => {
     it.each([true, false])(
       'ignores legacy consent for an unsaved API account (confirmed=%s)',
       async (activeAccountConfirmed) => {
-        handlers.set('auth:getApiKeyStatus', async () => success({ providers: [] }));
+        handlers.set('auth:getApiKeyStatus', async () =>
+          success({ providers: [] }),
+        );
         handlers.set('auth:getAuthStatus', async () =>
           success({
             codexAuthenticated: true,
@@ -3688,7 +3778,9 @@ describe('ProvidersSettingsStateService', () => {
         );
         await service.refreshConnections();
         const entries = service.connections().data ?? [];
-        expect(entries.find((e) => e.id === 'openai-codex')?.configured).toBe(false);
+        expect(entries.find((e) => e.id === 'openai-codex')?.configured).toBe(
+          false,
+        );
         expect(entries.find((e) => e.id === 'codex-api')).toMatchObject({
           configured: false,
           hasKey: false,

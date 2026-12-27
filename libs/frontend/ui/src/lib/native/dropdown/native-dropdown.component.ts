@@ -36,6 +36,7 @@
  * </ptah-native-dropdown>
  * ```
  */
+import { CdkTrapFocus } from '@angular/cdk/a11y';
 import {
   Component,
   ChangeDetectionStrategy,
@@ -63,6 +64,7 @@ export const DROPDOWN_POSITION_TIMEOUT_MS = 1000;
 @Component({
   selector: 'ptah-native-dropdown',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [CdkTrapFocus],
   providers: [FloatingUIService],
   template: `
     <!-- Trigger element (always rendered) -->
@@ -90,9 +92,11 @@ export const DROPDOWN_POSITION_TIMEOUT_MS = 1000;
         <!-- Floating content - starts hidden until positioned -->
         <div
           #floatingRef
+          [cdkTrapFocus]="hasBackdrop()"
           class="dropdown-panel surface-3 z-50 rounded-xl p-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
           style="visibility: hidden;"
           [attr.role]="panelRole()"
+          tabindex="-1"
         >
           <ng-content select="[content]" />
         </div>
@@ -135,9 +139,31 @@ export const DROPDOWN_POSITION_TIMEOUT_MS = 1000;
       .ptah-dropdown-layer > [role='presentation'] {
         pointer-events: auto;
       }
+
+      @media (max-width: 639.98px),
+        (max-height: 499.98px) and (max-width: 1023.98px) {
+        .dropdown-panel {
+          box-sizing: border-box;
+          max-width: calc(100vw - 16px);
+          max-height: calc(100dvh - 16px);
+          overflow: auto;
+          overscroll-behavior: contain;
+        }
+
+        :host
+          ::ng-deep
+          .dropdown-panel
+          :is(button, a[href], [role='option'], [role='menuitem']) {
+          min-width: 44px;
+          min-height: 44px;
+        }
+      }
     `,
   ],
-  host: { '(document:click)': 'onDocumentClick($event)' },
+  host: {
+    '(document:click)': 'onDocumentClick($event)',
+    '(document:keydown.escape)': 'onEscape($event)',
+  },
 })
 export class NativeDropdownComponent implements OnDestroy {
   private readonly floatingUI = inject(FloatingUIService);
@@ -267,7 +293,11 @@ export class NativeDropdownComponent implements OnDestroy {
     const positioned = await this.positionPanel(trigger, floating);
     // Closed, reopened or destroyed while positioning ran: the close path
     // already hid the shell and cancelled the request, so report nothing.
-    if (this.destroyed || generation !== this.openGeneration || !this.isOpen()) {
+    if (
+      this.destroyed ||
+      generation !== this.openGeneration ||
+      !this.isOpen()
+    ) {
       return;
     }
     if (!positioned) {
@@ -323,7 +353,10 @@ export class NativeDropdownComponent implements OnDestroy {
   }
 
   /** Make the panel visible under the trigger without a position pass. */
-  private revealUnderTrigger(floating: HTMLElement, trigger: HTMLElement): void {
+  private revealUnderTrigger(
+    floating: HTMLElement,
+    trigger: HTMLElement,
+  ): void {
     if (trigger.isConnected) {
       const rect = trigger.getBoundingClientRect();
       floating.style.position = 'fixed';
@@ -365,7 +398,12 @@ export class NativeDropdownComponent implements OnDestroy {
     this.layerElement = null;
     this.layerShowing = false;
     if (layer) layer.style.display = '';
-    if (!layer || !showing || !layer.isConnected || typeof layer.hidePopover !== 'function') {
+    if (
+      !layer ||
+      !showing ||
+      !layer.isConnected ||
+      typeof layer.hidePopover !== 'function'
+    ) {
       return;
     }
     try {
@@ -383,8 +421,24 @@ export class NativeDropdownComponent implements OnDestroy {
   handleBackdropClick(): void {
     this.backdropClicked.emit();
     if (this.closeOnBackdropClick()) {
+      this.restoreTriggerFocus();
       this.closed.emit();
     }
+  }
+
+  onEscape(event: Event): void {
+    if (!this.isOpen() || event.defaultPrevented) return;
+    event.preventDefault();
+    this.restoreTriggerFocus();
+    this.closed.emit();
+  }
+
+  private restoreTriggerFocus(): void {
+    const trigger = this.triggerRef()?.nativeElement;
+    const opener = trigger?.querySelector<HTMLElement>(
+      'button, a[href], input, textarea, [tabindex]:not([tabindex="-1"])',
+    );
+    (opener ?? trigger)?.focus();
   }
 
   /**

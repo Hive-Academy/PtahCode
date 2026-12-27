@@ -31,7 +31,10 @@ jest.mock('@ptah-extension/core', () => {
 type RpcReply = { success: boolean; data?: unknown; error?: string };
 
 const DEFAULTS: Record<string, unknown> = Object.fromEntries(
-  ADVANCED_SETTINGS.map((setting) => [setting.key, setting.default ?? undefined]),
+  ADVANCED_SETTINGS.map((setting) => [
+    setting.key,
+    setting.default ?? undefined,
+  ]),
 );
 
 const keysOf = (groupId: AdvancedSettingGroupId): string[] =>
@@ -106,13 +109,21 @@ describe('AdvancedSettingsGroupComponent', () => {
     fixture.detectChanges();
     expect(host().querySelector('ptah-form-section[wide]')).not.toBeNull();
     for (const field of host().querySelectorAll('ptah-field')) {
-      expect(field.querySelector('[data-appearance]')?.getAttribute('data-appearance')).toBe('floating');
+      expect(
+        field
+          .querySelector('[data-appearance]')
+          ?.getAttribute('data-appearance'),
+      ).toBe('floating');
     }
     fixture.componentRef.setInput('headingStyle', 'caps');
     fixture.detectChanges();
     expect(host().querySelector('ptah-form-section')).toBeNull();
     for (const field of host().querySelectorAll('ptah-field')) {
-      expect(field.querySelector('[data-appearance]')?.getAttribute('data-appearance')).toBe('floating');
+      expect(
+        field
+          .querySelector('[data-appearance]')
+          ?.getAttribute('data-appearance'),
+      ).toBe('floating');
     }
   });
 
@@ -148,7 +159,10 @@ describe('AdvancedSettingsGroupComponent', () => {
     TestBed.configureTestingModule({
       imports: [AdvancedSettingsGroupComponent],
       providers: [
-        { provide: VSCodeService, useValue: {} },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true },
+        },
         { provide: SettingsSaveFeedbackService, useValue: feedback },
       ],
     });
@@ -165,7 +179,10 @@ describe('AdvancedSettingsGroupComponent', () => {
     if (undo) await undo();
     await settle();
     expect(field(key).value).toBe('');
-    expect(writes()).toEqual([{ key, value: 800000 }, { key, value: null }]);
+    expect(writes()).toEqual([
+      { key, value: 800000 },
+      { key, value: null },
+    ]);
   });
 
   it('shows the model default, saves a threshold, clears it and supports Undo', async () => {
@@ -173,12 +190,17 @@ describe('AdvancedSettingsGroupComponent', () => {
     const key = 'compaction.threshold';
     expect(field(key).value).toBe('');
     expect(field(key).placeholder).toBe('Model default');
-    expect(field(key).closest('ptah-field')?.querySelector('.ptah-field__footer')?.textContent)
-      .toContain('Model default or 100,000 to 1,000,000 tokens');
+    expect(
+      field(key).closest('ptah-field')?.querySelector('.ptah-field__footer')
+        ?.textContent,
+    ).toContain('Model default or 100,000 to 1,000,000 tokens');
     await enter(key, '800000');
     expect(writes()).toEqual([{ key, value: 800000 }]);
     await enter(key, '');
-    expect(writes()).toEqual([{ key, value: 800000 }, { key, value: null }]);
+    expect(writes()).toEqual([
+      { key, value: 800000 },
+      { key, value: null },
+    ]);
     expect(field(key).getAttribute('aria-invalid')).not.toBe('true');
     const undo = lastUndo;
     expect(undo).not.toBeNull();
@@ -192,7 +214,9 @@ describe('AdvancedSettingsGroupComponent', () => {
     fixture.componentRef.setInput('contentSurface', false);
     fixture.detectChanges();
     expect(
-      (fixture.nativeElement as HTMLElement).querySelector('section')?.hasAttribute('data-glass-surface'),
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('section')
+        ?.hasAttribute('data-glass-surface'),
     ).toBe(false);
   });
 
@@ -202,7 +226,8 @@ describe('AdvancedSettingsGroupComponent', () => {
     );
     const header = (): HTMLElement =>
       host().querySelector('[section-header]') as HTMLElement;
-    const heading = (): HTMLElement => header().querySelector('h3') as HTMLElement;
+    const heading = (): HTMLElement =>
+      header().querySelector('h3') as HTMLElement;
     const classesOf = (element: Element): string[] =>
       (element.getAttribute('class') ?? '').split(/\s+/);
 
@@ -217,7 +242,12 @@ describe('AdvancedSettingsGroupComponent', () => {
     it('defaults to the small uppercase label with no divider', async () => {
       await createWith();
       expect(classesOf(heading())).toEqual(
-        expect.arrayContaining(['text-xs', 'font-bold', 'uppercase', 'tracking-wider']),
+        expect.arrayContaining([
+          'text-xs',
+          'font-bold',
+          'uppercase',
+          'tracking-wider',
+        ]),
       );
       expect(classesOf(heading())).not.toContain('text-base');
       expect(classesOf(header())).not.toContain('border-b');
@@ -228,15 +258,21 @@ describe('AdvancedSettingsGroupComponent', () => {
       const section = host().querySelector('section');
       const headingId = section?.getAttribute('aria-labelledby');
       expect(headingId).toBeTruthy();
-      expect(host().querySelector(`[id="${headingId}"]`)?.textContent).toContain(group?.title);
+      expect(
+        host().querySelector(`[id="${headingId}"]`)?.textContent,
+      ).toContain(group?.title);
       expect(byTestId('settings-section-memory-upkeep')).not.toBeNull();
     });
 
     it("'section' uses the shared section title and description", async () => {
       await createWith('section');
       expect(host().querySelector('ptah-form-section[wide]')).not.toBeNull();
-      expect(host().querySelector('ptah-form-section h3')?.textContent).toContain(group?.title);
-      expect(host().querySelector('ptah-form-section')?.textContent).toContain(group?.description);
+      expect(
+        host().querySelector('ptah-form-section h3')?.textContent,
+      ).toContain(group?.title);
+      expect(host().querySelector('ptah-form-section')?.textContent).toContain(
+        group?.description,
+      );
     });
 
     it("'section' keeps the agent-limits note of the context-budgets group", async () => {
@@ -245,15 +281,17 @@ describe('AdvancedSettingsGroupComponent', () => {
       fixture.componentRef.setInput('headingStyle', 'section');
       fixture.detectChanges();
       await settle();
-      expect(host().querySelector('ptah-form-section [aside]')?.textContent).toContain(
-        'Agent limits apply even when compaction is off.',
-      );
+      expect(
+        host().querySelector('ptah-form-section [aside]')?.textContent,
+      ).toContain('Agent limits apply even when compaction is off.');
     });
 
     it('reads only the group keys, in parallel with a 5 s timeout, and shows the saved values', async () => {
       await create('memory-upkeep');
       expect(
-        (fixture.nativeElement as HTMLElement).querySelector('section')?.getAttribute('data-glass-surface'),
+        (fixture.nativeElement as HTMLElement)
+          .querySelector('section')
+          ?.getAttribute('data-glass-surface'),
       ).toBe('content');
       const groupKeys = keysOf('memory-upkeep');
       expect(
@@ -395,33 +433,53 @@ describe('AdvancedSettingsGroupComponent', () => {
         'advanced-setting-memory.retention.processedDays-field',
       );
       expect(help?.textContent).toContain('1 to 365 days');
-      expect(help?.querySelector('.ptah-field__footer')?.textContent).not.toContain('Applies on the next cleanup run.');
-      const setting = ADVANCED_SETTINGS.find((item) => item.key === 'memory.retention.processedDays');
+      expect(
+        help?.querySelector('.ptah-field__footer')?.textContent,
+      ).not.toContain('Applies on the next cleanup run.');
+      const setting = ADVANCED_SETTINGS.find(
+        (item) => item.key === 'memory.retention.processedDays',
+      );
       const trigger = help?.querySelector<HTMLButtonElement>('button');
-      expect(trigger?.getAttribute('aria-label')).toBe('More about ' + setting?.label);
-      expect(help?.querySelector('[id="advanced-setting-memory.retention.processedDays-help"]')?.textContent)
-        .toContain(setting?.help);
+      expect(trigger?.getAttribute('aria-label')).toBe(
+        'More about ' + setting?.label,
+      );
+      expect(
+        help?.querySelector(
+          '[id="advanced-setting-memory.retention.processedDays-help"]',
+        )?.textContent,
+      ).toContain(setting?.help);
       expect(help?.querySelector('button[aria-label^="About "]')).toBeNull();
       trigger?.click();
       fixture.detectChanges();
       await settle();
-      expect(overlay().querySelector('[content]')?.textContent).toContain(setting?.help);
-      expect(overlay().querySelector('[content]')?.textContent).toContain('Applies on the next cleanup run.');
-      expect(field('memory.retention.processedDays').getAttribute('aria-describedby'))
-        .toContain('advanced-setting-memory.retention.processedDays-help');
+      expect(overlay().querySelector('[content]')?.textContent).toContain(
+        setting?.help,
+      );
+      expect(overlay().querySelector('[content]')?.textContent).toContain(
+        'Applies on the next cleanup run.',
+      );
+      expect(
+        field('memory.retention.processedDays').getAttribute(
+          'aria-describedby',
+        ),
+      ).toContain('advanced-setting-memory.retention.processedDays-help');
     });
 
     it('marks a restart key with the restart note and badge', async () => {
       await create('scheduled-jobs');
       const restart = byTestId('advanced-setting-cron.maxConcurrentJobs-field');
-      expect(restart?.querySelector('.ptah-field__footer')?.textContent).not.toContain('Restart Ptah to apply.');
+      expect(
+        restart?.querySelector('.ptah-field__footer')?.textContent,
+      ).not.toContain('Restart Ptah to apply.');
       restart?.querySelector<HTMLButtonElement>('button')?.click();
       fixture.detectChanges();
       await settle();
-      expect(overlay().querySelector('[content]')?.textContent).toContain('Restart Ptah to apply.');
-      expect(restart?.querySelector('[data-restart-badge]')?.textContent?.trim()).toBe(
-        'Restart',
+      expect(overlay().querySelector('[content]')?.textContent).toContain(
+        'Restart Ptah to apply.',
       );
+      expect(
+        restart?.querySelector('[data-restart-badge]')?.textContent?.trim(),
+      ).toBe('Restart');
       await create('memory-upkeep');
       expect(host().querySelector('[data-restart-badge]')).toBeNull();
     });
@@ -434,11 +492,15 @@ describe('AdvancedSettingsGroupComponent', () => {
           ?.textContent,
       ).toContain('Applies to the next Codex agent you start.');
       await create('background-queries');
-      const background = byTestId('advanced-setting-internalQuery.maxConcurrent-field');
+      const background = byTestId(
+        'advanced-setting-internalQuery.maxConcurrent-field',
+      );
       background?.querySelector<HTMLButtonElement>('button')?.click();
       fixture.detectChanges();
       await settle();
-      expect(overlay().querySelector('[content]')?.textContent).toContain('Applies right away.');
+      expect(overlay().querySelector('[content]')?.textContent).toContain(
+        'Applies right away.',
+      );
     });
   });
 
@@ -449,13 +511,9 @@ describe('AdvancedSettingsGroupComponent', () => {
       expect(writes()).toEqual([
         { key: 'memory.retention.processedDays', value: 30 },
       ]);
-      expect(
-        toastMessage(),
-        ).toContain('Saved Keep processed records for.');
+      expect(toastMessage()).toContain('Saved Keep processed records for.');
       expect(field('memory.retention.processedDays').value).toBe('30');
-      expect(
-        byTestId('advanced-group-memory-upkeep-status'),
-      ).toBeNull();
+      expect(byTestId('advanced-group-memory-upkeep-status')).toBeNull();
     });
 
     it('the toast Undo writes the previous read-back value back', async () => {
@@ -519,18 +577,28 @@ describe('AdvancedSettingsGroupComponent', () => {
       const input = field('compaction.toolOutputBudgetTokens');
       expect(input.getAttribute('inputmode')).toBe('numeric');
       expect(
-        input.closest('[data-ptah-field]')?.querySelector('[ptahFieldTrailing]')?.textContent?.trim(),
+        input
+          .closest('[data-ptah-field]')
+          ?.querySelector('[ptahFieldTrailing]')
+          ?.textContent?.trim(),
       ).toBe('tokens');
       expect(
-        field('agentBudget.handoffContextTokens').getAttribute(
-          'inputmode',
-        ),
+        field('agentBudget.handoffContextTokens').getAttribute('inputmode'),
       ).toBe('numeric');
-      for (const key of ['agentBudget.warnRatio', 'agentBudget.stopWeightedTokens', 'agentBudget.handoffContextTokens', 'agentBudget.maxDurationMin']) {
+      for (const key of [
+        'agentBudget.warnRatio',
+        'agentBudget.stopWeightedTokens',
+        'agentBudget.handoffContextTokens',
+        'agentBudget.maxDurationMin',
+      ]) {
         expect(byTestId(`advanced-setting-${key}`)).not.toBeNull();
       }
-      expect(byTestId('advanced-setting-compaction.subagentHandoffTokens')).toBeNull();
-      expect(byTestId('advanced-setting-compaction.subagentStopWeightedTokens')).toBeNull();
+      expect(
+        byTestId('advanced-setting-compaction.subagentHandoffTokens'),
+      ).toBeNull();
+      expect(
+        byTestId('advanced-setting-compaction.subagentStopWeightedTokens'),
+      ).toBeNull();
       await enter('compaction.toolOutputBudgetTokens', '3000');
       expect(writes()).toEqual([
         { key: 'compaction.toolOutputBudgetTokens', value: 3000 },
@@ -557,9 +625,13 @@ describe('AdvancedSettingsGroupComponent', () => {
     fixture.componentRef.setInput('headingStyle', 'section');
     fixture.detectChanges();
     await settle();
-    const formSection = (): Element | null => host().querySelector('ptah-form-section');
-    const inner = (): Element | null => host().querySelector('ptah-form-section > section');
-    expect(host().querySelector('section')?.getAttribute('data-glass-surface')).toBe('content');
+    const formSection = (): Element | null =>
+      host().querySelector('ptah-form-section');
+    const inner = (): Element | null =>
+      host().querySelector('ptah-form-section > section');
+    expect(
+      host().querySelector('section')?.getAttribute('data-glass-surface'),
+    ).toBe('content');
     expect(inner()?.classList.contains(FLUSH)).toBe(true);
     fixture.componentRef.setInput('contentSurface', false);
     fixture.detectChanges();
@@ -570,15 +642,24 @@ describe('AdvancedSettingsGroupComponent', () => {
 
   describe('rowLayout', () => {
     const controls = (): HTMLElement[] =>
-      Array.from(host().querySelectorAll<HTMLElement>('ptah-setting-row [data-ptah-setting-control]'));
-    const rows = (): HTMLElement[] => Array.from(host().querySelectorAll<HTMLElement>('ptah-setting-row'));
+      Array.from(
+        host().querySelectorAll<HTMLElement>(
+          'ptah-setting-row [data-ptah-setting-control]',
+        ),
+      );
+    const rows = (): HTMLElement[] =>
+      Array.from(host().querySelectorAll<HTMLElement>('ptah-setting-row'));
     const TRIM = ['first:[&>div]:pt-0', 'last:[&>div]:pb-0'];
 
     it("default renders today's rows: no right-edge alignment and no trimmed padding", async () => {
       await create('codex-agents');
       expect(rows().length).toBeGreaterThan(0);
-      expect(controls().some((control) => control.classList.contains('justify-end'))).toBe(false);
-      expect(rows().some((row) => TRIM.some((name) => row.classList.contains(name)))).toBe(false);
+      expect(
+        controls().some((control) => control.classList.contains('justify-end')),
+      ).toBe(false);
+      expect(
+        rows().some((row) => TRIM.some((name) => row.classList.contains(name))),
+      ).toBe(false);
     });
 
     it("'aligned' puts each switch at the right edge and trims the row padding", async () => {
@@ -588,8 +669,16 @@ describe('AdvancedSettingsGroupComponent', () => {
       fixture.detectChanges();
       await settle();
       expect(rows().length).toBeGreaterThan(0);
-      expect(controls().every((control) => control.classList.contains('justify-end'))).toBe(true);
-      expect(rows().every((row) => TRIM.every((name) => row.classList.contains(name)))).toBe(true);
+      expect(
+        controls().every((control) =>
+          control.classList.contains('justify-end'),
+        ),
+      ).toBe(true);
+      expect(
+        rows().every((row) =>
+          TRIM.every((name) => row.classList.contains(name)),
+        ),
+      ).toBe(true);
     });
   });
 
@@ -604,9 +693,7 @@ describe('AdvancedSettingsGroupComponent', () => {
         { key: 'agentOrchestration.codexWebSearch', value: false },
       ]);
       expect(box.checked).toBe(false);
-      expect(
-        toastMessage(),
-        ).toContain('Saved Codex web search.');
+      expect(toastMessage()).toContain('Saved Codex web search.');
     });
 
     it('the text beside the toggle follows the read-back value', async () => {
@@ -649,9 +736,7 @@ describe('AdvancedSettingsGroupComponent', () => {
       box.dispatchEvent(new Event('change'));
       await settle();
       expect(box.checked).toBe(true);
-      expect(
-        toastMessage(),
-        ).toContain(
+      expect(toastMessage()).toContain(
         'Could not save Manage .gitignore. The saved setting is unchanged.',
       );
     });
@@ -676,9 +761,7 @@ describe('AdvancedSettingsGroupComponent', () => {
       expect(
         byTestId('advanced-setting-cron.maxConcurrentJobs-error')?.textContent,
       ).toContain(fixed);
-      expect(
-        toastMessage(),
-        ).toContain(fixed);
+      expect(toastMessage()).toContain(fixed);
       expect(field('cron.maxConcurrentJobs').value).toBe('8');
       expect(stored['cron.maxConcurrentJobs']).toBe(
         DEFAULTS['cron.maxConcurrentJobs'],
@@ -746,5 +829,56 @@ describe('AdvancedSettingsGroupComponent', () => {
         field('memory.retention.stuckDays').getAttribute('aria-disabled'),
       ).toBeNull();
     });
+  });
+
+  describe('on a paired phone', () => {
+    beforeEach(() => {
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+        .mockImplementation((method) => method !== 'settings:set');
+    });
+
+    it.each<AdvancedSettingGroupId>([
+      'context-budgets',
+      'background-queries',
+      'memory-upkeep',
+      'scheduled-jobs',
+      'workspace-harness',
+    ])('shows one notice for %s and sends no read', async (groupId) => {
+      await create(groupId);
+      expect(mockRpcCall).not.toHaveBeenCalled();
+      expect(
+        host().querySelectorAll('[data-desktop-only-notice]'),
+      ).toHaveLength(1);
+      expect(host().textContent).toContain(
+        'See and change this in the desktop app.',
+      );
+      expect(host().querySelector('input, ptah-alert')).toBeNull();
+      expect(host().textContent).not.toContain('Retry');
+    });
+
+    it('reads the canvas limit, disables it, and writes nothing', async () => {
+      const [key] = keysOf('canvas');
+      stored[key] = 7;
+      await create('canvas');
+
+      expect(reads().map((read) => read.key)).toEqual([key]);
+      expect(field(key).value).toBe('7');
+      expect(field(key).disabled).toBe(true);
+      const notice = host().querySelector('[data-desktop-only-notice]');
+      expect(field(key).getAttribute('aria-describedby')?.split(' ')).toContain(
+        notice?.id,
+      );
+      await enter(key, '9');
+      expect(writes()).toEqual([]);
+    });
+  });
+
+  it('shows no desktop-only notice on the desktop and keeps the canvas limit enabled', async () => {
+    // A phone may read one key, so the canvas group must hold only that key.
+    expect(keysOf('canvas')).toEqual(['canvas.maxRunningSessions']);
+    await create('canvas');
+    expect(host().querySelector('[data-desktop-only-notice]')).toBeNull();
+    expect(field('canvas.maxRunningSessions').disabled).toBe(false);
   });
 });

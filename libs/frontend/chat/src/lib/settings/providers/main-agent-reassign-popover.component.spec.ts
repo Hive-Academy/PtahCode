@@ -266,6 +266,24 @@ describe('MainAgentReassignPopoverComponent', () => {
     TestBed.resetTestingModule();
   });
 
+  it('disables remote provider selection with a visible reason and no blocked write', async () => {
+    fixture.destroy();
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation(
+        (method) =>
+          !['auth:saveSettings', 'provider:setAccountSelection'].includes(
+            method,
+          ),
+      );
+    fixture = TestBed.createComponent(Host);
+    fixture.detectChanges();
+    await flush();
+    expect(selectControl('main-agent-provider').disabled()).toBe(true);
+    expect(query('main-agent-popover')?.textContent).toContain('desktop app');
+    nothingWritten();
+  });
+
   it('is one column: every label above its control, a 3 x 2 effort grid, a Save / Cancel footer', () => {
     expect(query('main-agent-popover')?.getAttribute('role')).toBe('dialog');
     // The dialog's own overflow-y-auto is only the short-window fallback; the body is the scroll area at normal sizes.
@@ -357,9 +375,17 @@ describe('MainAgentReassignPopoverComponent', () => {
       .queryAllNodes(By.directive(CdkConnectedOverlay))
       .map((node) => node.injector.get(CdkConnectedOverlay))
       .find((overlay) => {
-        const origin = overlay.origin as HTMLElement | { elementRef?: { nativeElement?: HTMLElement } };
-        const element = origin instanceof HTMLElement ? origin : origin?.elementRef?.nativeElement;
-        return !!element && !!provider?.contains(element) && overlay.overlayRef.hasAttached();
+        const origin = overlay.origin as
+          HTMLElement | { elementRef?: { nativeElement?: HTMLElement } };
+        const element =
+          origin instanceof HTMLElement
+            ? origin
+            : origin?.elementRef?.nativeElement;
+        return (
+          !!element &&
+          !!provider?.contains(element) &&
+          overlay.overlayRef.hasAttached()
+        );
       });
     if (!connected) throw new Error('Missing provider overlay');
     const update = jest.spyOn(connected.overlayRef, 'updatePosition');
@@ -375,14 +401,20 @@ describe('MainAgentReassignPopoverComponent', () => {
       .spyOn(anchor as HTMLElement, 'getBoundingClientRect')
       .mockReturnValue({ top: 406, bottom: 406 } as DOMRect);
     const height = window.innerHeight;
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 });
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: 768,
+    });
     try {
       document.documentElement.dispatchEvent(new Event('scroll'));
       await flush();
       expect(query('main-agent-popover')?.style.maxHeight).toBe('390px');
     } finally {
       rect.mockRestore();
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true,
+        value: height,
+      });
     }
   });
 
@@ -623,50 +655,76 @@ describe('MainAgentReassignPopoverComponent', () => {
   });
 
   describe('provider (D6: confirm, "ends running chat sessions", no Undo)', () => {
-    function geminiRoute(status: 'authentication-deferred' | 'unauthenticated') {
-      state.connections.set(ready([
-        connection('antigravity-cli', 'Shared', 'cli'),
-        connection('gemini-api', 'Shared'),
-      ]));
-      state.route.set(ready({
-        ...ROUTE,
-        driverProviderId: 'antigravity-cli',
-        providers: [
-          { id: 'antigravity-cli', type: 'cli', status: 'connected' },
-          { id: 'gemini-api', type: 'apiKey', status },
-        ],
-      }));
+    function geminiRoute(
+      status: 'authentication-deferred' | 'unauthenticated',
+    ) {
+      state.connections.set(
+        ready([
+          connection('antigravity-cli', 'Shared', 'cli'),
+          connection('gemini-api', 'Shared'),
+        ]),
+      );
+      state.route.set(
+        ready({
+          ...ROUTE,
+          driverProviderId: 'antigravity-cli',
+          providers: [
+            { id: 'antigravity-cli', type: 'cli', status: 'connected' },
+            { id: 'gemini-api', type: 'apiKey', status },
+          ],
+        }),
+      );
       fixture.detectChanges();
     }
 
-    it.each(['global', 'app', 'workspace'] as const)('saves the exact Antigravity (API) id, model and effort to %s', async (applyTo) => {
-      state.writeScopes.mockReturnValue(['global', 'app', 'workspace']);
-      state.mainSources.update((sources) => ({ ...sources }));
-      geminiRoute('authentication-deferred');
-      choose('main-agent-save-to', applyTo);
-      choose('main-agent-provider', 'gemini-api');
-      await flush();
-      expect(loader.listModels).toHaveBeenLastCalledWith('gemini-api');
-      expect(modelField().defaultLabel()).toBe('Default (chosen by Antigravity (API))');
-      expect(query('main-agent-provider-copy')?.textContent).toContain('Gemini checks the key when a session opens.');
-      choose('main-agent-model', 'model-b');
-      effortButton('high')?.click();
-      buttonNamed('Use for main agent')?.click();
-      await flush();
-      await save();
-      expect(state.activateConnection).toHaveBeenCalledWith('gemini-api', applyTo, CONTEXT);
-      expect(state.saveSettings).toHaveBeenCalledWith({
-        model: { model: 'model-b', applyTo },
-        effort: { effort: 'high', applyTo },
-      }, CONTEXT);
-    });
+    it.each(['global', 'app', 'workspace'] as const)(
+      'saves the exact Antigravity (API) id, model and effort to %s',
+      async (applyTo) => {
+        state.writeScopes.mockReturnValue(['global', 'app', 'workspace']);
+        state.mainSources.update((sources) => ({ ...sources }));
+        geminiRoute('authentication-deferred');
+        choose('main-agent-save-to', applyTo);
+        choose('main-agent-provider', 'gemini-api');
+        await flush();
+        expect(loader.listModels).toHaveBeenLastCalledWith('gemini-api');
+        expect(modelField().defaultLabel()).toBe(
+          'Default (chosen by Antigravity (API))',
+        );
+        expect(query('main-agent-provider-copy')?.textContent).toContain(
+          'Gemini checks the key when a session opens.',
+        );
+        choose('main-agent-model', 'model-b');
+        effortButton('high')?.click();
+        buttonNamed('Use for main agent')?.click();
+        await flush();
+        await save();
+        expect(state.activateConnection).toHaveBeenCalledWith(
+          'gemini-api',
+          applyTo,
+          CONTEXT,
+        );
+        expect(state.saveSettings).toHaveBeenCalledWith(
+          {
+            model: { model: 'model-b', applyTo },
+            effort: { effort: 'high', applyTo },
+          },
+          CONTEXT,
+        );
+      },
+    );
 
     it('follows a reloaded workspace override and the inherited driver after clearing it', async () => {
       geminiRoute('authentication-deferred');
-      state.route.set(ready({
-        ...ROUTE, driverProviderId: 'gemini-api', storedAuthMethodScope: 'workspace',
-        providers: [{ id: 'gemini-api', type: 'apiKey', status: 'connected' }],
-      }));
+      state.route.set(
+        ready({
+          ...ROUTE,
+          driverProviderId: 'gemini-api',
+          storedAuthMethodScope: 'workspace',
+          providers: [
+            { id: 'gemini-api', type: 'apiKey', status: 'connected' },
+          ],
+        }),
+      );
       state.model.set(ready({ model: 'model-b' }));
       state.effort.set(ready({ effort: 'high' }));
       await flush();
@@ -678,7 +736,9 @@ describe('MainAgentReassignPopoverComponent', () => {
       state.model.set(ready({ model: 'model-a' }));
       state.effort.set(ready({ effort: 'medium' }));
       await flush();
-      expect(selectControl('main-agent-provider').value()).toBe('antigravity-cli');
+      expect(selectControl('main-agent-provider').value()).toBe(
+        'antigravity-cli',
+      );
       expect(loader.listModels).toHaveBeenLastCalledWith('antigravity-cli');
       expect(modelField().selectedId()).toBe('model-a');
       expect(effortButton('medium')?.getAttribute('aria-pressed')).toBe('true');
@@ -699,7 +759,11 @@ describe('MainAgentReassignPopoverComponent', () => {
     it('keeps the CLI assignment and skips follow-up writes when API activation fails', async () => {
       geminiRoute('authentication-deferred');
       state.activateConnection.mockImplementationOnce(async () => {
-        state.commit.set({ ...idle, status: 'failed', message: 'Could not save.' });
+        state.commit.set({
+          ...idle,
+          status: 'failed',
+          message: 'Could not save.',
+        });
         return { started: true, selectionReread: 'not-run' };
       });
       choose('main-agent-provider', 'gemini-api');
@@ -722,9 +786,7 @@ describe('MainAgentReassignPopoverComponent', () => {
 
     it('keeps an uninstalled Copilot driver selected and labels it Not installed', async () => {
       const copilot = connection('copilot-cli', 'GitHub Copilot', 'cli');
-      state.connections.set(
-        ready([connection('first', 'First'), copilot]),
-      );
+      state.connections.set(ready([connection('first', 'First'), copilot]));
       const copilotRoute = { id: copilot.id, type: 'cli' } as const;
       const route = {
         ...ROUTE,
@@ -752,7 +814,10 @@ describe('MainAgentReassignPopoverComponent', () => {
       state.route.set(
         ready({
           ...ROUTE,
-          providers: [...ROUTE.providers, { ...copilotRoute, status: 'connected' }],
+          providers: [
+            ...ROUTE.providers,
+            { ...copilotRoute, status: 'connected' },
+          ],
         }),
       );
       await flush();
@@ -815,9 +880,11 @@ describe('MainAgentReassignPopoverComponent', () => {
       expect(modelField().selectedId()).toBe('');
       expect(modelField().includeDefault()).toBe(true);
       expect(modelField().defaultLabel()).toBe('Provider default');
-      expect(modelField().options().map(({ id }) => id)).not.toContain(
-        'custom/old-provider-model',
-      );
+      expect(
+        modelField()
+          .options()
+          .map(({ id }) => id),
+      ).not.toContain('custom/old-provider-model');
       expect(query('main-agent-provider-copy')?.textContent?.trim()).toBe(
         'New main-agent requests use Second. Changing the provider ends running chat sessions in this workspace.',
       );
@@ -1470,7 +1537,10 @@ describe('MainAgentReassignPopoverComponent', () => {
           { provide: ProvidersSettingsStateService, useValue: state },
           { provide: PROVIDER_MODELS_LOADER, useValue: loader },
           SettingsSaveFeedbackService,
-          { provide: VSCodeService, useValue: { isElectron } },
+          {
+            provide: VSCodeService,
+            useValue: { isAvailableRemotely: () => true, isElectron },
+          },
         ],
       });
       fixture = TestBed.createComponent(Host);
@@ -1480,11 +1550,14 @@ describe('MainAgentReassignPopoverComponent', () => {
     });
 
     it('renders all three Save to choices in the connected listbox', async () => {
-      const trigger = query('main-agent-save-to')
-        ?.querySelector<HTMLButtonElement>('button[role="combobox"]');
+      const trigger = query(
+        'main-agent-save-to',
+      )?.querySelector<HTMLButtonElement>('button[role="combobox"]');
       trigger?.click();
       await flush();
-      const listbox = document.getElementById(trigger?.getAttribute('aria-controls') ?? '');
+      const listbox = document.getElementById(
+        trigger?.getAttribute('aria-controls') ?? '',
+      );
       expect(
         Array.from(listbox?.querySelectorAll('[role="option"]') ?? []).map(
           (option) => option.textContent?.trim(),
@@ -1767,7 +1840,10 @@ describe('MainAgentReassignPopoverComponent: Account (P6 MP)', () => {
         },
         {
           provide: VSCodeService,
-          useValue: { isElectron: options.electron ?? true },
+          useValue: {
+            isAvailableRemotely: () => true,
+            isElectron: options.electron ?? true,
+          },
         },
         { provide: ProviderAccountsStateService, useValue: accounts },
         { provide: ClaudeAmbientStatusService, useValue: ambient },

@@ -13,6 +13,7 @@ import {
 } from '@angular/core';
 import {
   AuthStateService,
+  VSCodeService,
   credentialLabels,
   injectWallClock,
   ProvidersSettingsStateService,
@@ -71,6 +72,7 @@ import {
   type NativeCardState,
   type SiblingKeyHint,
 } from './provider-connection-card.state';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import { SiblingKeyHintComponent } from './sibling-key-hint.component';
 
 const AUTH_MODE_LABELS: Readonly<Record<ConnectionKind, string>> = {
@@ -123,6 +125,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    DesktopOnlyNoticeComponent,
     PiSettingsComponent,
     NativeDrawerComponent,
     NativeTabGroupComponent,
@@ -265,27 +268,36 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
                         (openRequested)="openSiblingRequested.emit($event)"
                       />
                     }
-                    <ptah-connection-credentials-tab
-                      [connection]="current"
-                      [kind]="kind()"
-                      [isActiveDriver]="isDriver()"
-                      [keyUnreadableInSubtitle]="keyUnreadableInSubtitle()"
-                      [showingSiblingHint]="siblingKeyHint() !== null"
-                      (openSiblingRequested)="openSiblingRequested.emit($event)"
-                      [saving]="saving()"
-                      [setup]="credentialsSetup()"
-                      [setupError]="credentialsSetupError()"
-                      [commit]="credentialsCommit()"
-                      [externalAuth]="externalAuth()"
-                      [verifyDraftConnection]="verifyDraftConnection()"
-                      [cancelDraftVerification]="cancelDraftVerification()"
-                      (replaceKeyRequested)="emitReplace(current, $event)"
-                      (deleteKeyRequested)="deleteKeyRequested.emit()"
-                      (externalActionRequested)="
-                        externalActionRequested.emit($event)
-                      "
-                      (keyRetryRequested)="keyRetryRequested.emit()"
-                    />
+                    @if (canEditCredentials()) {
+                      <ptah-connection-credentials-tab
+                        [connection]="current"
+                        [kind]="kind()"
+                        [isActiveDriver]="isDriver()"
+                        [keyUnreadableInSubtitle]="keyUnreadableInSubtitle()"
+                        [showingSiblingHint]="siblingKeyHint() !== null"
+                        (openSiblingRequested)="
+                          openSiblingRequested.emit($event)
+                        "
+                        [saving]="saving()"
+                        [setup]="credentialsSetup()"
+                        [setupError]="credentialsSetupError()"
+                        [commit]="credentialsCommit()"
+                        [externalAuth]="externalAuth()"
+                        [verifyDraftConnection]="verifyDraftConnection()"
+                        [cancelDraftVerification]="cancelDraftVerification()"
+                        (replaceKeyRequested)="emitReplace(current, $event)"
+                        (deleteKeyRequested)="deleteKeyRequested.emit()"
+                        (externalActionRequested)="
+                          externalActionRequested.emit($event)
+                        "
+                        (keyRetryRequested)="keyRetryRequested.emit()"
+                      />
+                    } @else {
+                      <ptah-desktop-only-notice
+                        text="Sign in or change the key in the desktop app. Overview shows the current status."
+                        data-testid="connection-credentials-desktop-only"
+                      />
+                    }
                     @if (setupFallback()) {
                       <p
                         class="mt-4 text-xs text-base-content-muted"
@@ -319,18 +331,25 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
                     animate.enter="ptah-motion-enter"
                     animate.leave="ptah-motion-leave"
                   >
-                    <ptah-connection-advanced-tab
-                      [connection]="current"
-                      [isDriver]="isDriver()"
-                      [verifyDraftConnection]="verifyDraftConnection()"
-                      [cancelDraftVerification]="cancelDraftVerification()"
-                    />
-                    <p
-                      class="mt-4 text-xs text-base-content-muted"
-                      data-testid="connection-setup-copy"
-                    >
-                      {{ setupCopy() }}
-                    </p>
+                    @if (canEditCredentials()) {
+                      <ptah-connection-advanced-tab
+                        [connection]="current"
+                        [isDriver]="isDriver()"
+                        [verifyDraftConnection]="verifyDraftConnection()"
+                        [cancelDraftVerification]="cancelDraftVerification()"
+                      />
+                      <p
+                        class="mt-4 text-xs text-base-content-muted"
+                        data-testid="connection-setup-copy"
+                      >
+                        {{ setupCopy() }}
+                      </p>
+                    } @else {
+                      <ptah-desktop-only-notice
+                        text="See and change these settings in the desktop app."
+                        data-testid="connection-advanced-desktop-only"
+                      />
+                    }
                   </div>
                 }
               }
@@ -443,6 +462,11 @@ export class ConnectionDetailDrawerComponent {
 
   private readonly state = inject(ProvidersSettingsStateService);
   private readonly auth = inject(AuthStateService);
+  private readonly vscode = inject(VSCodeService);
+  /** Keys, sign-in, endpoints and setup are changed in the desktop app only. */
+  protected readonly canEditCredentials = computed(() =>
+    this.vscode.isAvailableRemotely('auth:setApiKey'),
+  );
 
   protected readonly activeTab = signal<string | null>('overview');
   protected readonly kind = computed<ConnectionKind>(() => {
@@ -657,6 +681,7 @@ export class ConnectionDetailDrawerComponent {
   });
   /** "Edit in setup" (D14) stays on a tab whose body does not yet hold every edit it replaces. */
   protected readonly setupFallback = computed(() => {
+    if (!this.canEditCredentials()) return false;
     switch (this.activeTabId()) {
       case 'credentials':
         return !CREDENTIALS_COMPLETE.has(this.kind());

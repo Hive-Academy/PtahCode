@@ -110,6 +110,18 @@ describe('NativeDrawerComponent', () => {
     expect(panel().classList).not.toContain('max-w-2xl');
   });
 
+  it('retains the navigation drawer width marker and a reachable close control', async () => {
+    host.widthClass.set('w-[min(88vw,360px)] max-w-full ptah-nav-drawer-safe');
+    await open();
+    expect(panel().classList.contains('ptah-nav-drawer-safe')).toBe(true);
+    expect(panel().classList.contains('w-[min(88vw,360px)]')).toBe(true);
+    expect(
+      q('[data-testid="native-drawer-close"]')?.classList.contains(
+        'compact:min-h-11',
+      ),
+    ).toBe(true);
+  });
+
   it('projects header, body and footer slots', async () => {
     await open();
     const body = q('[data-testid="native-drawer-body"]') as HTMLElement;
@@ -120,7 +132,9 @@ describe('NativeDrawerComponent', () => {
 
   it('slides in from the right by default and from the left when asked', async () => {
     await open();
-    expect(panel().closest('.cdk-global-overlay-wrapper')?.getAttribute('style')).toContain('flex-end');
+    expect(
+      panel().closest('.cdk-global-overlay-wrapper')?.getAttribute('style'),
+    ).toContain('flex-end');
     expect(panel().className).not.toContain('ptah-drawer-panel-left');
 
     host.isOpen.set(false);
@@ -128,15 +142,21 @@ describe('NativeDrawerComponent', () => {
     host.side.set('left');
     await open();
     expect(panel().className).toContain('ptah-drawer-panel-left');
-    expect(panel().closest('.cdk-global-overlay-wrapper')?.getAttribute('style')).toContain('flex-start');
+    expect(
+      panel().closest('.cdk-global-overlay-wrapper')?.getAttribute('style'),
+    ).toContain('flex-start');
   });
 
   it('moves focus to the first focusable element in the panel and emits opened', async () => {
-    const layout = jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100);
+    const layout = jest
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockReturnValue(100);
     try {
       (q('#opener') as HTMLButtonElement).focus();
       await open();
-      expect(document.activeElement).toBe(q('[data-testid="native-drawer-close"]'));
+      expect(document.activeElement).toBe(
+        q('[data-testid="native-drawer-close"]'),
+      );
       expect(host.openedCount).toBe(1);
     } finally {
       layout.mockRestore();
@@ -164,17 +184,25 @@ describe('NativeDrawerComponent', () => {
 
   it('closes a portaled searchable select before it closes the drawer', async () => {
     await open();
-    const trigger = panel().querySelector<HTMLButtonElement>('.ptah-select__trigger') as HTMLButtonElement;
+    const trigger = panel().querySelector<HTMLButtonElement>(
+      '.ptah-select__trigger',
+    ) as HTMLButtonElement;
     trigger.click();
     await open();
-    const search = q<HTMLInputElement>('.cdk-overlay-pane .ptah-select__search') as HTMLInputElement;
+    const search = q<HTMLInputElement>(
+      '.cdk-overlay-pane .ptah-select__search',
+    ) as HTMLInputElement;
     expect(document.activeElement).toBe(search);
-    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    search.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
     fixture.detectChanges();
     expect(host.closedCount).toBe(0);
     expect(document.activeElement).toBe(trigger);
     expect(q('.ptah-select__panel')).toBeNull();
-    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
     expect(host.closedCount).toBe(1);
   });
 
@@ -215,7 +243,9 @@ describe('NativeDrawerComponent', () => {
     const close = q('[data-testid="native-drawer-close"]') as HTMLButtonElement;
     expect(close.getAttribute('aria-label')).toBe('Close panel');
     expect(close.querySelector('lucide-angular svg')).toBeTruthy();
-    expect(close.querySelector('lucide-angular')?.getAttribute('aria-hidden')).toBe('true');
+    expect(
+      close.querySelector('lucide-angular')?.getAttribute('aria-hidden'),
+    ).toBe('true');
     expect(close.textContent).not.toContain('×');
     close.click();
     expect(host.closedCount).toBe(1);
@@ -224,8 +254,12 @@ describe('NativeDrawerComponent', () => {
   it('installs CDK focus boundaries around the drawer', async () => {
     await open();
     const dialog = panel().closest('[role="dialog"]');
-    expect(dialog?.previousElementSibling?.classList).toContain('cdk-focus-trap-anchor');
-    expect(dialog?.nextElementSibling?.classList).toContain('cdk-focus-trap-anchor');
+    expect(dialog?.previousElementSibling?.classList).toContain(
+      'cdk-focus-trap-anchor',
+    );
+    expect(dialog?.nextElementSibling?.classList).toContain(
+      'cdk-focus-trap-anchor',
+    );
   });
 
   it('leaves interior Tab presses alone', async () => {

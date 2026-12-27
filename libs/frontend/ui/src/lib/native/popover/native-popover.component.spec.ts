@@ -122,6 +122,13 @@ describe('NativePopoverComponent', () => {
     expect(host.openedCount).toBe(1);
   });
 
+  it('keeps focus trapping and viewport push on the anchored panel', async () => {
+    await open();
+    const trap = fixture.debugElement.query(By.directive(CdkTrapFocus));
+    expect(trap).toBeTruthy();
+    expect(panel()?.classList.contains('ptah-popover-capped')).toBe(true);
+  });
+
   it('uses matching preferred and fallback alignment and offset', async () => {
     await open();
     expect(connected().positions).toEqual([

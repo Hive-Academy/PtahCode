@@ -120,7 +120,11 @@ describe('ConnectionDetailDrawerComponent', () => {
         },
         {
           provide: VSCodeService,
-          useValue: { isElectron: true, config: signal({}) },
+          useValue: {
+            isAvailableRemotely: () => true,
+            isElectron: true,
+            config: signal({}),
+          },
         },
         {
           provide: CodexSignInService,
@@ -283,6 +287,28 @@ describe('ConnectionDetailDrawerComponent', () => {
       ?.click();
     fixture.detectChanges();
   }
+
+  it('shows remote Credentials and Advanced notices without editors or blocked calls', () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockReturnValue(false);
+    render({ connection: SOVEREIGNEG });
+    const rpc = TestBed.inject(ClaudeRpcService).call as jest.Mock;
+    rpc.mockClear();
+    selectTab('Credentials');
+    expect(
+      root().querySelector(
+        '[data-testid="connection-credentials-desktop-only"]',
+      ),
+    ).not.toBeNull();
+    expect(root().querySelector('ptah-connection-credentials-tab')).toBeNull();
+    selectTab('Advanced');
+    expect(
+      root().querySelector('[data-testid="connection-advanced-desktop-only"]'),
+    ).not.toBeNull();
+    expect(root().textContent).not.toContain('Edit in setup');
+    expect(rpc).not.toHaveBeenCalled();
+  });
 
   describe('Codex Overview', () => {
     const codexHome = {

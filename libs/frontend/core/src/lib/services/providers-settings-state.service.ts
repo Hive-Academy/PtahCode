@@ -234,11 +234,14 @@ function isBackgroundEligibilityResult(
   });
 }
 
-type SettingsConnection = ProvidersConnection & { readonly keyRevision?: number };
+type SettingsConnection = ProvidersConnection & {
+  readonly keyRevision?: number;
+};
 
 @Injectable({ providedIn: 'root' })
 export class ProvidersSettingsStateService {
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly vscode = inject(VSCodeService);
   private readonly accounts = inject(VSCodeService).isElectron
     ? inject(ProviderAccountsStateService)
     : null;
@@ -738,7 +741,10 @@ export class ProvidersSettingsStateService {
         ]);
         const customIds = new Set(accepted.map((entry) => entry.id));
         const home = auth.codexHome;
-        const stableHome = home?.installed && !home.busy && home.reason !== 'stale' ? home : undefined;
+        const stableHome =
+          home?.installed && !home.busy && home.reason !== 'stale'
+            ? home
+            : undefined;
         const entries = getAllAnthropicProviders();
         const savedSetupIds = new Set(
           await Promise.all(
@@ -770,15 +776,25 @@ export class ProvidersSettingsStateService {
             const host =
               isCodexConnectionId(entry.id) || entry.id === 'antigravity-cli'
                 ? undefined
-                : status.providers.find((provider) => provider.provider === slot);
+                : status.providers.find(
+                    (provider) => provider.provider === slot,
+                  );
             const nativeKey = isNativeApiProviderId(entry.id)
               ? auth.nativeApiKeyStatus?.[entry.id]
               : undefined;
-            const codexKey = entry.id === 'codex-api' ? auth.nativeApiKeyStatus?.['codex-api'] : undefined;
-            const keyUnreadable = host?.keyUnreadable === true || nativeKey?.status === 'unreadable';
-            const hasKey = codexKey?.status === 'saved' || host?.hasApiKey === true;
-            const hint = codexKey?.status === 'saved' ? codexKey.keyHint : host?.keyHint;
-            const nativeUnavailable = !nativeKey || nativeKey.status === 'disabled';
+            const codexKey =
+              entry.id === 'codex-api'
+                ? auth.nativeApiKeyStatus?.['codex-api']
+                : undefined;
+            const keyUnreadable =
+              host?.keyUnreadable === true ||
+              nativeKey?.status === 'unreadable';
+            const hasKey =
+              codexKey?.status === 'saved' || host?.hasApiKey === true;
+            const hint =
+              codexKey?.status === 'saved' ? codexKey.keyHint : host?.keyHint;
+            const nativeUnavailable =
+              !nativeKey || nativeKey.status === 'disabled';
             // Native CLI auth has no stored setup of its own; an installed CLI is the connection.
             // An API connection never counts the CLI's sign-in as its own (no fallback).
             const authenticated = isNativeApiProviderId(entry.id)
@@ -786,7 +802,8 @@ export class ProvidersSettingsStateService {
               : sessionRow
                 ? sessionRow.installed && sessionRow.authenticated
                 : entry.id === 'openai-codex'
-                  ? stableHome?.homeAccount === 'chatgpt' && !auth.codexTokenStale
+                  ? stableHome?.homeAccount === 'chatgpt' &&
+                    !auth.codexTokenStale
                   : entry.nativeAuth
                     ? auth.claudeCliInstalled === true
                     : false;
@@ -795,18 +812,25 @@ export class ProvidersSettingsStateService {
               id: entry.id,
               name: connectionDisplayName(entry.id) ?? entry.name,
               hasKey: !keyUnreadable && hasKey,
-              ...(codexKey && codexKey.status !== 'disabled' && codexKey.revision !== undefined &&
-                Number.isSafeInteger(codexKey.revision) && codexKey.revision >= 0
-                ? { keyRevision: codexKey.revision } : {}),
-              ...(isCodexConnectionId(entry.id) && home ? { codexHome: home } : {}),
+              ...(codexKey &&
+              codexKey.status !== 'disabled' &&
+              codexKey.revision !== undefined &&
+              Number.isSafeInteger(codexKey.revision) &&
+              codexKey.revision >= 0
+                ? { keyRevision: codexKey.revision }
+                : {}),
+              ...(isCodexConnectionId(entry.id) && home
+                ? { codexHome: home }
+                : {}),
               ...hostKeyHint(!keyUnreadable && hasKey ? hint : undefined),
               // An unreadable key (M-6) is unknown, not absent: configured, with no hint and `hasKey` false.
               ...(keyUnreadable ? { keyUnreadable: true } : {}),
               ...(isNativeApiProviderId(entry.id)
                 ? {
-                    runtimeInstalled: entry.id === 'codex-api'
-                      ? home?.installed === true
-                      : sessionRow?.installed === true,
+                    runtimeInstalled:
+                      entry.id === 'codex-api'
+                        ? home?.installed === true
+                        : sessionRow?.installed === true,
                     ...(nativeUnavailable
                       ? { nativeUnavailable: true as const }
                       : {}),
@@ -1092,6 +1116,8 @@ export class ProvidersSettingsStateService {
   }
   /** The CLI summary omits pinned models. Project only model fields from persisted non-secret configuration. */
   async refreshCliModels(): Promise<void> {
+    // settings:get is refused per key; ptahCliAgents is not remotely readable.
+    if (this.vscode.isRemoteClient) return;
     await this.read(this.cliModelsStore, async () => {
       const result = await this.require('settings:get', {
         key: 'ptahCliAgents',
@@ -1208,7 +1234,7 @@ export class ProvidersSettingsStateService {
       await Promise.all([
         this.refreshOrchestration(missingFields),
         this.refreshCliAgents(),
-        this.refreshCliModels(),
+        ...(this.vscode.isRemoteClient ? [] : [this.refreshCliModels()]),
       ]);
       let reads: readonly Promise<void>[];
       do {

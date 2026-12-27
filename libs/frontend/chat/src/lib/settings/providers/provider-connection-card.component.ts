@@ -52,6 +52,13 @@ import {
 } from './provider-connection-card.state';
 import { SiblingKeyHintComponent } from './sibling-key-hint.component';
 
+/** Actions that only read or check; every other one ends in setup, a key or a sign-in. */
+const CHECK_ACTIONS: ReadonlySet<ConnectionCardAction> = new Set([
+  'retry',
+  'check-again',
+  'check-connection',
+]);
+
 interface InlineAction {
   readonly label: string;
   readonly testId: string;
@@ -213,7 +220,9 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
         type="button"
         [class]="
           'absolute inset-0 z-0 w-full cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content ' +
-          (isSubCard() ? 'rounded-[var(--ptah-card-radius-inset)]' : 'rounded-xl')
+          (isSubCard()
+            ? 'rounded-[var(--ptah-card-radius-inset)]'
+            : 'rounded-xl')
         "
         [attr.aria-label]="cardAriaLabel()"
         [attr.title]="triggerTitle()"
@@ -546,6 +555,8 @@ export class ProviderConnectionCardComponent {
   readonly nativeState = input<NativeCardState | null>(null);
   /** D-14 hint of a CLI connection (`siblingKeyHint()`); `null` hides it. */
   readonly siblingKeyHint = input<SiblingKeyHint | null>(null);
+  /** False on a paired phone: setup, key and sign-in actions are left out, and the page says why. */
+  readonly canSetUp = input(true);
 
   // --- Actions ---
   /** The card itself was activated: open this connection's details (the drawer). */
@@ -750,7 +761,8 @@ export class ProviderConnectionCardComponent {
     return action ? this.describe(action) : null;
   });
 
-  private describe(action: ConnectionCardAction): InlineAction {
+  private describe(action: ConnectionCardAction): InlineAction | null {
+    if (!this.canSetUp() && !CHECK_ACTIONS.has(action)) return null;
     const name = this.displayName();
     switch (action) {
       case 'activate-key':

@@ -1,8 +1,19 @@
-import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { LucideAngularModule } from 'lucide-angular';
 import { NativePopoverComponent } from '@ptah-extension/ui';
 import type { ScopedSettingEntry, SettingScope } from '@ptah-extension/shared';
-import { SettingScopeRowComponent, scopeBadgeLook, scopeBadgeShown } from './setting-scope-row.component';
+import {
+  SettingScopeRowComponent,
+  scopeBadgeLook,
+  scopeBadgeShown,
+} from './setting-scope-row.component';
 import { injectAppScopeName } from './app-scope-label';
 
 /** One Main Agent field that may carry a D16 scope badge. */
@@ -18,6 +29,8 @@ export interface MainAgentScopeField {
   /** Pre-formatted value shown in "Will use … from …" (authentication), else the raw fallback. */
   readonly fallbackValueLabel: string | null;
   readonly disabled: boolean;
+  /** Why the clear actions are off for good (not while a save runs). */
+  readonly disabledReason?: string | null;
 }
 
 export interface MainAgentScopeClear {
@@ -47,35 +60,73 @@ const LAYER_ORDER: readonly SettingScope[] = ['global', 'app', 'workspace'];
 @Component({
   selector: 'ptah-main-agent-scope-badges',
   standalone: true,
-  imports: [LucideAngularModule, NativePopoverComponent, SettingScopeRowComponent],
+  imports: [
+    LucideAngularModule,
+    NativePopoverComponent,
+    SettingScopeRowComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   // The layer badges are items of the node head's own row, so they can wrap under the title when the node is narrow.
   host: { class: 'contents' },
   template: `
     @for (group of groups(); track group.scope) {
-      <ptah-native-popover [isOpen]="openLayer() === group.scope" placement="bottom-start" [hasBackdrop]="true"
-        backdropClass="transparent" (closed)="openLayer.set(null)">
-        <button trigger type="button" [class]="look(group.scope).tone + ' whitespace-nowrap'" aria-haspopup="dialog"
-          [attr.aria-expanded]="openLayer() === group.scope" [attr.aria-label]="layerAriaLabel(group)"
-          (click)="toggle(group.scope)" data-testid="main-scope-layer" [attr.data-layer]="group.scope"
-          [attr.data-fields]="fieldNames(group)">
+      <ptah-native-popover
+        [isOpen]="openLayer() === group.scope"
+        placement="bottom-start"
+        [hasBackdrop]="true"
+        backdropClass="transparent"
+        (closed)="openLayer.set(null)"
+      >
+        <button
+          trigger
+          type="button"
+          [class]="look(group.scope).tone + ' whitespace-nowrap'"
+          aria-haspopup="dialog"
+          [attr.aria-expanded]="openLayer() === group.scope"
+          [attr.aria-label]="layerAriaLabel(group)"
+          (click)="toggle(group.scope)"
+          data-testid="main-scope-layer"
+          [attr.data-layer]="group.scope"
+          [attr.data-fields]="fieldNames(group)"
+        >
           @if (look(group.scope).icon; as icon) {
-            <lucide-angular [img]="icon" [class]="look(group.scope).iconTone" aria-hidden="true" />
+            <lucide-angular
+              [img]="icon"
+              [class]="look(group.scope).iconTone"
+              aria-hidden="true"
+            />
           }
           {{ group.label }}
         </button>
-        <div content role="dialog" [attr.aria-label]="group.label" class="w-max max-w-[18rem] space-y-ptah-label p-ptah-controls text-xs"
-          data-testid="main-scope-layer-popover">
+        <div
+          content
+          role="dialog"
+          [attr.aria-label]="group.label"
+          class="w-max max-w-[18rem] space-y-ptah-label p-ptah-controls text-xs"
+          data-testid="main-scope-layer-popover"
+        >
           <p class="font-semibold text-base-content">{{ group.label }}</p>
           <ul class="flex flex-col items-start gap-ptah-inline">
             @for (field of group.fields; track field.key) {
               <li>
-                <ptah-setting-scope-row [fieldName]="field.fieldName" [shortFieldName]="field.shortFieldName" [scope]="field.entry.scope"
-                  [hasOverride]="field.entry.hasOverride" [supportedTargets]="field.supportedTargets" [workspaceName]="workspaceName()"
-                  [fallbackPreview]="field.entry.fallbackPreview" [credentialSource]="field.entry.credentialSource"
-                  [fallbackValueLabel]="field.fallbackValueLabel" [hasIntermediateAppLayer]="field.entry.fallbackPreview?.scope === 'app'"
-                  [disabled]="field.disabled" (clearRequested)="clear(field.key, 'nearest')"
-                  (useGlobalRequested)="clear(field.key, 'all-above-global')" />
+                <ptah-setting-scope-row
+                  [fieldName]="field.fieldName"
+                  [shortFieldName]="field.shortFieldName"
+                  [scope]="field.entry.scope"
+                  [hasOverride]="field.entry.hasOverride"
+                  [supportedTargets]="field.supportedTargets"
+                  [workspaceName]="workspaceName()"
+                  [fallbackPreview]="field.entry.fallbackPreview"
+                  [credentialSource]="field.entry.credentialSource"
+                  [fallbackValueLabel]="field.fallbackValueLabel"
+                  [hasIntermediateAppLayer]="
+                    field.entry.fallbackPreview?.scope === 'app'
+                  "
+                  [disabled]="field.disabled"
+                  [disabledReason]="field.disabledReason ?? null"
+                  (clearRequested)="clear(field.key, 'nearest')"
+                  (useGlobalRequested)="clear(field.key, 'all-above-global')"
+                />
               </li>
             }
           </ul>
@@ -96,10 +147,14 @@ export class MainAgentScopeBadgesComponent {
 
   /** Fields that render a badge, grouped by the layer that wins for them; layers without one are left out. */
   protected readonly groups = computed<readonly ScopeLayerGroup[]>(() => {
-    const shown = this.fields().filter((field) => scopeBadgeShown(field.entry.scope, field.entry.hasOverride));
-    return LAYER_ORDER
-      .map((scope) => ({ scope, label: this.layerLabel(scope), fields: shown.filter((field) => field.entry.scope === scope) }))
-      .filter((group) => group.fields.length > 0);
+    const shown = this.fields().filter((field) =>
+      scopeBadgeShown(field.entry.scope, field.entry.hasOverride),
+    );
+    return LAYER_ORDER.map((scope) => ({
+      scope,
+      label: this.layerLabel(scope),
+      fields: shown.filter((field) => field.entry.scope === scope),
+    })).filter((group) => group.fields.length > 0);
   });
 
   protected toggle(scope: SettingScope): void {

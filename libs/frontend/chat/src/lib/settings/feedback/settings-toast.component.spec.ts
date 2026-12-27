@@ -6,7 +6,10 @@ import {
 } from '@ptah-extension/core';
 import { NativeDrawerComponent } from '@ptah-extension/ui';
 import { SettingsSaveFeedbackService } from './settings-save-feedback.service';
-import { SettingsToastComponent, TOAST_PLACEMENT_STYLES } from './settings-toast.component';
+import {
+  SettingsToastComponent,
+  TOAST_PLACEMENT_STYLES,
+} from './settings-toast.component';
 import { isDisabledControl } from './busy-disabled.testing';
 
 const EMPTY: ProvidersSettingsCommit = {
@@ -26,7 +29,9 @@ describe('SettingsToastComponent', () => {
   const query = (testId: string): HTMLElement | null =>
     fixture.nativeElement.querySelector(`[data-testid="${testId}"]`);
 
-  function settlesTo(outcome: Partial<ProvidersSettingsCommit>): jest.Mock<Promise<boolean>> {
+  function settlesTo(
+    outcome: Partial<ProvidersSettingsCommit>,
+  ): jest.Mock<Promise<boolean>> {
     return jest.fn(async () => {
       commit.set({ ...EMPTY, ...outcome });
       return true;
@@ -79,7 +84,9 @@ describe('SettingsToastComponent', () => {
     it('fills only the toned region, and only after the tick', () => {
       feedback.announce('Account added', 'status');
       fixture.detectChanges();
-      expect(query('settings-toast-message')?.textContent).toBe('Account added');
+      expect(query('settings-toast-message')?.textContent).toBe(
+        'Account added',
+      );
       expect(text('settings-toast-live-status')).toBe('');
       expect(text('settings-toast-live-alert')).toBe('');
 
@@ -143,7 +150,9 @@ describe('SettingsToastComponent', () => {
     });
 
     it('a destroyed component leaves no pending announce timer', () => {
-      const component = fixture.componentInstance as unknown as { liveStatus: () => string };
+      const component = fixture.componentInstance as unknown as {
+        liveStatus: () => string;
+      };
       feedback.announce('Gone', 'status');
       fixture.detectChanges();
       fixture.destroy();
@@ -161,7 +170,9 @@ describe('SettingsToastComponent', () => {
     it('the floating card takes the glass overlay role, so glass themes give it a near-opaque fill', () => {
       feedback.announce('Saved', 'status');
       fixture.detectChanges();
-      expect(query('settings-toast')?.getAttribute('data-glass-surface')).toBe('overlay');
+      expect(query('settings-toast')?.getAttribute('data-glass-surface')).toBe(
+        'overlay',
+      );
     });
   });
 
@@ -176,9 +187,13 @@ describe('SettingsToastComponent', () => {
     fixture.detectChanges();
 
     const toast = query('settings-toast');
-    expect(toast?.textContent).toContain('Saved main agent model to This workspace.');
+    expect(toast?.textContent).toContain(
+      'Saved main agent model to This workspace.',
+    );
     await afterAnnounceTick();
-    expect(query('settings-toast-live-status')?.textContent?.trim()).toBe('Saved main agent model to This workspace.');
+    expect(query('settings-toast-live-status')?.textContent?.trim()).toBe(
+      'Saved main agent model to This workspace.',
+    );
     expect(query('settings-toast-live-alert')?.textContent?.trim()).toBe('');
 
     const undoClick = jest.spyOn(feedback, 'undo');
@@ -201,9 +216,13 @@ describe('SettingsToastComponent', () => {
     fixture.detectChanges();
 
     const toast = query('settings-toast');
-    expect(toast?.textContent).toContain('Could not save effort. Not saved: effort.');
+    expect(toast?.textContent).toContain(
+      'Could not save effort. Not saved: effort.',
+    );
     await afterAnnounceTick();
-    expect(query('settings-toast-live-alert')?.textContent).toContain('Could not save effort. Not saved: effort.');
+    expect(query('settings-toast-live-alert')?.textContent).toContain(
+      'Could not save effort. Not saved: effort.',
+    );
     expect(query('settings-toast-live-status')?.textContent?.trim()).toBe('');
     expect(query('settings-toast-undo')).toBeNull();
   });
@@ -219,7 +238,9 @@ describe('SettingsToastComponent', () => {
     fixture.detectChanges();
 
     expect(isDisabledControl(query('settings-toast-undo'))).toBe(true);
-    expect((query('settings-toast-undo') as HTMLButtonElement).disabled).toBe(false);
+    expect((query('settings-toast-undo') as HTMLButtonElement).disabled).toBe(
+      false,
+    );
   });
 
   describe('inline (Batch 55b CS-1, the drawer Models & Tiers tab)', () => {
@@ -230,7 +251,12 @@ describe('SettingsToastComponent', () => {
 
     it('renders the same toast in the flow of the panel, with -inline test ids and no page region', async () => {
       const undo = jest.fn().mockResolvedValue(true);
-      await feedback.save({ label: 'opus tier model', scope: 'global', write: settlesTo({ status: 'saved' }), undo });
+      await feedback.save({
+        label: 'opus tier model',
+        scope: 'global',
+        write: settlesTo({ status: 'saved' }),
+        undo,
+      });
       fixture.detectChanges();
       expect(query('settings-toast-region')).toBeNull();
       expect(query('settings-toast')).toBeNull();
@@ -240,25 +266,40 @@ describe('SettingsToastComponent', () => {
       expect(toast?.className).not.toContain('shadow-lg');
       expect(toast?.hasAttribute('data-glass-surface')).toBe(false);
       expect(toast?.closest('.fixed')).toBeNull();
-      expect(query('settings-toast-inline-message')?.textContent).toBe('Saved opus tier model to All Ptah apps.');
+      expect(query('settings-toast-inline-message')?.textContent).toBe(
+        'Saved opus tier model to All Ptah apps.',
+      );
       await afterAnnounceTick();
-      expect(query('settings-toast-inline-live-status')?.textContent?.trim()).toBe('Saved opus tier model to All Ptah apps.');
+      expect(
+        query('settings-toast-inline-live-status')?.textContent?.trim(),
+      ).toBe('Saved opus tier model to All Ptah apps.');
       query('settings-toast-inline-undo')?.click();
       await Promise.resolve();
       expect(undo).toHaveBeenCalledTimes(1);
     });
 
     it('a failure is announced in the inline alert region with no Undo, and Dismiss removes and clears it', async () => {
-      await feedback.save({ label: 'opus tier model', scope: 'global', write: settlesTo({ status: 'failed' }), undo: null });
+      await feedback.save({
+        label: 'opus tier model',
+        scope: 'global',
+        write: settlesTo({ status: 'failed' }),
+        undo: null,
+      });
       fixture.detectChanges();
-      expect(query('settings-toast-inline-live-alert')?.textContent?.trim()).toBe('');
+      expect(
+        query('settings-toast-inline-live-alert')?.textContent?.trim(),
+      ).toBe('');
       await afterAnnounceTick();
-      expect(query('settings-toast-inline-live-alert')?.textContent).toContain('Could not save');
+      expect(query('settings-toast-inline-live-alert')?.textContent).toContain(
+        'Could not save',
+      );
       expect(query('settings-toast-inline-undo')).toBeNull();
       query('settings-toast-inline-dismiss')?.click();
       fixture.detectChanges();
       expect(query('settings-toast-inline')).toBeNull();
-      expect(query('settings-toast-inline-live-alert')?.textContent?.trim()).toBe('');
+      expect(
+        query('settings-toast-inline-live-alert')?.textContent?.trim(),
+      ).toBe('');
     });
   });
 
@@ -284,7 +325,12 @@ describe('SettingsToastComponent', () => {
     let previousShow: PropertyDescriptor | undefined;
 
     async function showToast(): Promise<HTMLElement> {
-      await feedback.save({ label: 'voice', scope: 'app', write: settlesTo({ status: 'saved' }), undo: null });
+      await feedback.save({
+        label: 'voice',
+        scope: 'app',
+        write: settlesTo({ status: 'saved' }),
+        undo: null,
+      });
       fixture.detectChanges();
       // A second pass runs the effect once the view query sees the new region.
       fixture.detectChanges();
@@ -295,16 +341,20 @@ describe('SettingsToastComponent', () => {
       previousShow = Object.getOwnPropertyDescriptor(proto, 'showPopover');
       // jsdom may not know :popover-open; report a closed popover.
       const realMatches = Element.prototype.matches;
-      jest
-        .spyOn(Element.prototype, 'matches')
-        .mockImplementation(function (this: Element, selector: string) {
-          return selector === ':popover-open' ? false : realMatches.call(this, selector);
-        });
+      jest.spyOn(Element.prototype, 'matches').mockImplementation(function (
+        this: Element,
+        selector: string,
+      ) {
+        return selector === ':popover-open'
+          ? false
+          : realMatches.call(this, selector);
+      });
     });
 
     afterEach(() => {
       jest.restoreAllMocks();
-      if (previousShow) Object.defineProperty(proto, 'showPopover', previousShow);
+      if (previousShow)
+        Object.defineProperty(proto, 'showPopover', previousShow);
       else Reflect.deleteProperty(proto, 'showPopover');
     });
 
@@ -354,7 +404,12 @@ describe('SettingsToastComponent', () => {
     }
 
     async function showToast(): Promise<HTMLElement> {
-      await feedback.save({ label: 'voice', scope: 'app', write: settlesTo({ status: 'saved' }), undo: null });
+      await feedback.save({
+        label: 'voice',
+        scope: 'app',
+        write: settlesTo({ status: 'saved' }),
+        undo: null,
+      });
       fixture.detectChanges();
       fixture.detectChanges();
       show.mockClear();
@@ -363,15 +418,34 @@ describe('SettingsToastComponent', () => {
     }
 
     beforeEach(() => {
-      previousShow = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'showPopover');
-      previousHide = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'hidePopover');
+      previousShow = Object.getOwnPropertyDescriptor(
+        HTMLElement.prototype,
+        'showPopover',
+      );
+      previousHide = Object.getOwnPropertyDescriptor(
+        HTMLElement.prototype,
+        'hidePopover',
+      );
       const opened = new WeakSet<HTMLElement>();
-      show = jest.fn(function (this: HTMLElement) { opened.add(this); });
-      hide = jest.fn(function (this: HTMLElement) { opened.delete(this); });
-      Object.defineProperty(HTMLElement.prototype, 'showPopover', { configurable: true, value: show });
-      Object.defineProperty(HTMLElement.prototype, 'hidePopover', { configurable: true, value: hide });
+      show = jest.fn(function (this: HTMLElement) {
+        opened.add(this);
+      });
+      hide = jest.fn(function (this: HTMLElement) {
+        opened.delete(this);
+      });
+      Object.defineProperty(HTMLElement.prototype, 'showPopover', {
+        configurable: true,
+        value: show,
+      });
+      Object.defineProperty(HTMLElement.prototype, 'hidePopover', {
+        configurable: true,
+        value: hide,
+      });
       const realMatches = Element.prototype.matches;
-      jest.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+      jest.spyOn(Element.prototype, 'matches').mockImplementation(function (
+        this: Element,
+        selector: string,
+      ) {
         return selector === ':popover-open'
           ? this instanceof HTMLElement && opened.has(this)
           : realMatches.call(this, selector);
@@ -384,9 +458,19 @@ describe('SettingsToastComponent', () => {
     afterEach(() => {
       overlay.remove();
       jest.restoreAllMocks();
-      if (previousShow) Object.defineProperty(HTMLElement.prototype, 'showPopover', previousShow);
+      if (previousShow)
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'showPopover',
+          previousShow,
+        );
       else Reflect.deleteProperty(HTMLElement.prototype, 'showPopover');
-      if (previousHide) Object.defineProperty(HTMLElement.prototype, 'hidePopover', previousHide);
+      if (previousHide)
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'hidePopover',
+          previousHide,
+        );
       else Reflect.deleteProperty(HTMLElement.prototype, 'hidePopover');
     });
 
@@ -398,7 +482,9 @@ describe('SettingsToastComponent', () => {
       await Promise.resolve();
       expect(hide).toHaveBeenCalledTimes(1);
       expect(show).toHaveBeenCalledTimes(1);
-      expect(hide.mock.invocationCallOrder[0]).toBeLessThan(show.mock.invocationCallOrder[0]);
+      expect(hide.mock.invocationCallOrder[0]).toBeLessThan(
+        show.mock.invocationCallOrder[0],
+      );
     });
 
     it('ignores its own toggle, closed toggles, and ordinary details toggles', async () => {
@@ -484,18 +570,30 @@ describe('SettingsToastComponent', () => {
       drawer.componentRef.setInput('widthClass', widthClass);
       drawer.componentRef.setInput('isOpen', true);
       drawer.detectChanges();
-      const body = document.querySelector<HTMLElement>('.cdk-overlay-container [data-testid="native-drawer-body"]');
+      const body = document.querySelector<HTMLElement>(
+        '.cdk-overlay-container [data-testid="native-drawer-body"]',
+      );
       if (!body) throw new Error('Expected a portaled drawer body');
       return { drawer, body };
     }
 
     /** Rules of {@link TOAST_PLACEMENT_STYLES}: selector -> declarations, keyed with the media condition. */
-    function rules(): Array<{ media: string | null; selector: string; body: string }> {
-      const out: Array<{ media: string | null; selector: string; body: string }> = [];
-      const re = /@media\s*\(([^)]*)\)\s*\{\s*([^{}]+)\{([^{}]*)\}\s*\}|([^{}@]+)\{([^{}]*)\}/g;
+    function rules(): Array<{
+      media: string | null;
+      selector: string;
+      body: string;
+    }> {
+      const out: Array<{
+        media: string | null;
+        selector: string;
+        body: string;
+      }> = [];
+      const re =
+        /@media\s*\(([^)]*)\)\s*\{\s*([^{}]+)\{([^{}]*)\}\s*\}|([^{}@]+)\{([^{}]*)\}/g;
       let m: RegExpExecArray | null;
       while ((m = re.exec(TOAST_PLACEMENT_STYLES)) !== null) {
-        if (m[1] !== undefined) out.push({ media: m[1].trim(), selector: m[2].trim(), body: m[3] });
+        if (m[1] !== undefined)
+          out.push({ media: m[1].trim(), selector: m[2].trim(), body: m[3] });
         else out.push({ media: null, selector: m[4].trim(), body: m[5] });
       }
       return out;
@@ -506,58 +604,123 @@ describe('SettingsToastComponent', () => {
 
       expect(region?.classList.contains('bottom-6')).toBe(true);
       expect(region?.classList.contains('right-6')).toBe(true);
-      expect(region?.classList.contains('ptah-settings-toast-region')).toBe(true);
+      expect(region?.classList.contains('ptah-settings-toast-region')).toBe(
+        true,
+      );
       // The old arbitrary lift moved into the stylesheet.
-      expect([...(region?.classList ?? [])].some((c) => c.includes('bottom-28'))).toBe(false);
-      expect(query('settings-toast-message')?.classList.contains('ptah-settings-toast-message')).toBe(true);
-      expect(region?.querySelector('[data-testid="settings-toast"]')).not.toBeNull();
-      expect(region?.querySelector('[data-testid="settings-toast-live-status"]')).toBeNull();
-      expect(region?.querySelector('[data-testid="settings-toast-live-alert"]')).toBeNull();
+      expect(
+        [...(region?.classList ?? [])].some((c) => c.includes('bottom-28')),
+      ).toBe(false);
+      expect(
+        query('settings-toast-message')?.classList.contains(
+          'ptah-settings-toast-message',
+        ),
+      ).toBe(true);
+      expect(
+        region?.querySelector('[data-testid="settings-toast"]'),
+      ).not.toBeNull();
+      expect(
+        region?.querySelector('[data-testid="settings-toast-live-status"]'),
+      ).toBeNull();
+      expect(
+        region?.querySelector('[data-testid="settings-toast-live-alert"]'),
+      ).toBeNull();
     });
 
     it('ships the placement stylesheet unscoped, so its body:has() rules can reach the page', () => {
-      const def = (SettingsToastComponent as unknown as {
-        ɵcmp: { encapsulation: ViewEncapsulation };
-      }).ɵcmp;
+      const def = (
+        SettingsToastComponent as unknown as {
+          ɵcmp: { encapsulation: ViewEncapsulation };
+        }
+      ).ɵcmp;
       expect(def.encapsulation).toBe(ViewEncapsulation.None);
       // jest-preset-angular strips component styles, so the rules are checked through TOAST_PLACEMENT_STYLES.
     });
 
+    it('overrides desktop drawer placement in compact portrait and short landscape viewports', () => {
+      const compact = TOAST_PLACEMENT_STYLES.slice(
+        TOAST_PLACEMENT_STYLES.indexOf('@media (max-width: 639.98px)'),
+      );
+      expect(compact).toContain(
+        '(max-height: 499.98px) and (max-width: 1023.98px)',
+      );
+      expect(compact).toContain('width: calc(100vw - 16px)');
+      expect(compact).toContain('max-width: calc(100vw - 16px)');
+      expect(compact).toContain('env(safe-area-inset-bottom)');
+      expect(compact).toContain(
+        'body:has(.ptah-drawer-panel) .ptah-settings-toast-region',
+      );
+    });
+
     it('narrow window: lifts above the footer, caps the message and reserves drawer scroll space', () => {
       const all = rules();
-      const lift = all.find((r) => r.media === null && r.selector.endsWith('.ptah-settings-toast-region'));
-      expect(lift?.body).toContain('bottom: calc(var(--ptah-space-12) * 2 + var(--ptah-space-4))');
-      const cap = all.find((r) => r.media === null && r.selector.endsWith('.ptah-settings-toast-message'));
+      const lift = all.find(
+        (r) =>
+          r.media === null &&
+          r.selector.endsWith('.ptah-settings-toast-region'),
+      );
+      expect(lift?.body).toContain(
+        'bottom: calc(var(--ptah-space-12) * 2 + var(--ptah-space-4))',
+      );
+      const cap = all.find(
+        (r) =>
+          r.media === null &&
+          r.selector.endsWith('.ptah-settings-toast-message'),
+      );
       expect(cap?.body).toContain('max-height: 3lh');
       expect(cap?.body).toContain('overflow-y: auto');
-      const reserves = all.filter((r) => r.selector.includes("[data-testid='native-drawer-body']"));
-      expect(reserves.map((r) => r.media)).toEqual(['width < 51rem', 'width < 61rem']);
-      for (const r of reserves) expect(r.body).toContain('padding-bottom: calc(var(--ptah-space-12) * 3)');
+      const reserves = all.filter((r) =>
+        r.selector.includes("[data-testid='native-drawer-body']"),
+      );
+      expect(reserves.map((r) => r.media)).toEqual([
+        'width < 51rem',
+        'width < 61rem',
+      ]);
+      for (const r of reserves)
+        expect(r.body).toContain(
+          'padding-bottom: calc(var(--ptah-space-12) * 3)',
+        );
     });
 
     it('wide window: moves beside the drawer, a max-w-lg panel from 51rem and any other panel from 61rem', () => {
-      const beside = rules().filter((r) => r.body.includes('left: var(--ptah-space-6)'));
-      expect(beside.map((r) => r.media)).toEqual(['width >= 51rem', 'width >= 61rem']);
+      const beside = rules().filter((r) =>
+        r.body.includes('left: var(--ptah-space-6)'),
+      );
+      expect(beside.map((r) => r.media)).toEqual([
+        'width >= 51rem',
+        'width >= 61rem',
+      ]);
       for (const r of beside) {
         expect(r.body).toContain('right: auto');
         expect(r.body).toContain('bottom: var(--ptah-space-6)');
       }
-      expect(beside[0].body).toContain('calc(100vw - 32rem - var(--ptah-space-12))');
-      expect(beside[1].body).toContain('calc(100vw - 42rem - var(--ptah-space-12))');
+      expect(beside[0].body).toContain(
+        'calc(100vw - 32rem - var(--ptah-space-12))',
+      );
+      expect(beside[1].body).toContain(
+        'calc(100vw - 42rem - var(--ptah-space-12))',
+      );
     });
 
     it('selectors match only while a drawer panel is rendered, and the reserve only while a page toast shows', async () => {
       const all = rules();
-      const pick = (match: (r: (typeof all)[number]) => boolean): (typeof all)[number] => {
+      const pick = (
+        match: (r: (typeof all)[number]) => boolean,
+      ): (typeof all)[number] => {
         const found = all.find(match);
         if (!found) throw new Error('placement rule missing');
         return found;
       };
-      const lift = pick((r) => r.media === null && r.selector.endsWith('.ptah-settings-toast-region'));
+      const lift = pick(
+        (r) =>
+          r.media === null &&
+          r.selector.endsWith('.ptah-settings-toast-region'),
+      );
       const lgBeside = pick((r) => r.media === 'width >= 51rem');
       const reserveLg = pick((r) => r.media === 'width < 51rem');
       const reserveOther = pick((r) => r.media === 'width < 61rem');
-      const condition = (selector: string): string => selector.replace(/\s+\.ptah-settings-toast-region$/, '');
+      const condition = (selector: string): string =>
+        selector.replace(/\s+\.ptah-settings-toast-region$/, '');
 
       const host = document.createElement('ptah-native-drawer');
       document.body.appendChild(host);
@@ -566,8 +729,12 @@ describe('SettingsToastComponent', () => {
 
       const lg = mountDrawer('w-full max-w-lg');
       try {
-        expect(document.querySelector(condition(lift.selector))).toBe(document.body);
-        expect(document.querySelector(condition(lgBeside.selector))).toBe(document.body);
+        expect(document.querySelector(condition(lift.selector))).toBe(
+          document.body,
+        );
+        expect(document.querySelector(condition(lgBeside.selector))).toBe(
+          document.body,
+        );
         // No page toast yet: no space is reserved.
         expect(document.querySelector(reserveLg.selector)).toBeNull();
         const region = await showToast();

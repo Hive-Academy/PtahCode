@@ -3863,7 +3863,14 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
             ),
           },
         },
-        { provide: VSCodeService, useValue: { isElectron, isRemoteClient } },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isAvailableRemotely: () => !isRemoteClient,
+            isElectron,
+            isRemoteClient,
+          },
+        },
         { provide: ProviderAccountsStateService, useValue: accounts },
         { provide: ClaudeAmbientStatusService, useValue: ambient },
         SHELL_LOADER,
@@ -4111,6 +4118,24 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
       await requestDrawer(GEMINI_REQUEST);
       expect(openDrawer()).toBeNull();
     });
+  });
+
+  it.each([
+    ['desktop', false],
+    ['paired phone', true],
+  ])('offers provider setup only on the desktop: %s', async (_host, remote) => {
+    await setup(true, claudeCli, remote);
+    const find = (id: string) =>
+      element.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    expect(find('connect-provider') === null).toBe(remote);
+    expect(find('connections-desktop-only') !== null).toBe(remote);
+    // Reading stays: the filter and every connection's details.
+    expect(find('connections-filter')).not.toBeNull();
+    expect(find('provider-card-details-trigger')).not.toBeNull();
+    if (remote)
+      expect(find('connections-desktop-only')?.textContent).toContain(
+        'desktop app',
+      );
   });
 
   it.each([false, true])(

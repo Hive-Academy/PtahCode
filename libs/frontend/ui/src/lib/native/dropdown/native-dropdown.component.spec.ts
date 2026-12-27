@@ -117,6 +117,26 @@ describe('NativeDropdownComponent', () => {
     expect(compiled.querySelector('.menu-panel')).toBeTruthy();
   });
 
+  it('traps focus with a backdrop and returns it to the trigger on Escape', async () => {
+    host.isOpen.set(true);
+    fixture.detectChanges();
+    await flushAll();
+    const item = panel().querySelector<HTMLButtonElement>('.menu-item');
+    item?.focus();
+    expect(document.activeElement).toBe(item);
+    panel().dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(host.closedCount).toBe(1);
+    expect(document.activeElement).toBe(
+      fixture.nativeElement.querySelector('#trigger-btn'),
+    );
+  });
+
   it('should give the panel role="listbox" by default', () => {
     host.isOpen.set(true);
     fixture.detectChanges();
@@ -206,12 +226,20 @@ describe('NativeDropdownComponent', () => {
         show: Object.getOwnPropertyDescriptor(proto, 'showPopover'),
         hide: Object.getOwnPropertyDescriptor(proto, 'hidePopover'),
       };
-      Object.defineProperty(proto, 'showPopover', { configurable: true, value: show });
-      Object.defineProperty(proto, 'hidePopover', { configurable: true, value: hide });
+      Object.defineProperty(proto, 'showPopover', {
+        configurable: true,
+        value: show,
+      });
+      Object.defineProperty(proto, 'hidePopover', {
+        configurable: true,
+        value: hide,
+      });
       return () => {
-        if (previous.show) Object.defineProperty(proto, 'showPopover', previous.show);
+        if (previous.show)
+          Object.defineProperty(proto, 'showPopover', previous.show);
         else Reflect.deleteProperty(proto, 'showPopover');
-        if (previous.hide) Object.defineProperty(proto, 'hidePopover', previous.hide);
+        if (previous.hide)
+          Object.defineProperty(proto, 'hidePopover', previous.hide);
         else Reflect.deleteProperty(proto, 'hidePopover');
       };
     }

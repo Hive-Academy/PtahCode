@@ -96,6 +96,25 @@ import { restorePopoverFocus } from '../../overlays/shared/restore-popover-focus
       overflow: auto;
       overscroll-behavior: contain;
     }
+
+    @media (max-width: 639.98px),
+      (max-height: 499.98px) and (max-width: 1023.98px) {
+      .popover-panel {
+        box-sizing: border-box;
+        max-width: calc(100vw - 16px);
+        max-height: calc(100dvh - 16px);
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+
+      :host
+        ::ng-deep
+        .popover-panel
+        :is(button, a[href], [role='option'], [role='menuitem']) {
+        min-width: 44px;
+        min-height: 44px;
+      }
+    }
   `,
 })
 export class NativePopoverComponent implements OnChanges, OnDestroy {

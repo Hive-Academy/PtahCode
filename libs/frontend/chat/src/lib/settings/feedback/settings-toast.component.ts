@@ -64,6 +64,19 @@ export const TOAST_PLACEMENT_STYLES = `
       max-width: min(24rem, calc(100vw - 42rem - var(--ptah-space-12)));
     }
   }
+  @media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
+    body:has(.ptah-drawer-panel) .ptah-settings-toast-region,
+    .ptah-settings-toast-region {
+      left: 8px;
+      right: 8px;
+      bottom: calc(8px + env(safe-area-inset-bottom));
+      width: calc(100vw - 16px);
+      max-width: calc(100vw - 16px);
+    }
+    body:has(.ptah-drawer-panel) .ptah-settings-toast-region {
+      bottom: calc(var(--ptah-space-12) * 2 + var(--ptah-space-4) + env(safe-area-inset-bottom));
+    }
+  }
 `;
 
 /**
@@ -95,7 +108,12 @@ export const TOAST_PLACEMENT_STYLES = `
 @Component({
   selector: 'ptah-settings-toast',
   standalone: true,
-  imports: [NgTemplateOutlet, LucideAngularModule, SettingsBusyDisabledDirective, PtahIconButtonDirective],
+  imports: [
+    NgTemplateOutlet,
+    LucideAngularModule,
+    SettingsBusyDisabledDirective,
+    PtahIconButtonDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   encapsulation: ViewEncapsulation.None,
   styles: [TOAST_PLACEMENT_STYLES],
@@ -106,13 +124,17 @@ export const TOAST_PLACEMENT_STYLES = `
       aria-live="polite"
       aria-atomic="true"
       [attr.data-testid]="testId('settings-toast-live-status')"
-    >{{ liveStatus() }}</div>
+    >
+      {{ liveStatus() }}
+    </div>
     <div
       class="sr-only"
       role="alert"
       aria-atomic="true"
       [attr.data-testid]="testId('settings-toast-live-alert')"
-    >{{ liveAlert() }}</div>
+    >
+      {{ liveAlert() }}
+    </div>
 
     @if (feedback.toast(); as toast) {
       @if (inline()) {
@@ -124,7 +146,9 @@ export const TOAST_PLACEMENT_STYLES = `
           class="fixed inset-auto bottom-6 right-6 z-50 m-0 h-auto w-auto max-w-sm overflow-visible border-0 bg-transparent p-0 text-inherit ptah-settings-toast-region"
           data-testid="settings-toast-region"
         >
-          <ng-container *ngTemplateOutlet="body; context: { $implicit: toast }" />
+          <ng-container
+            *ngTemplateOutlet="body; context: { $implicit: toast }"
+          />
         </div>
       }
     }
@@ -138,7 +162,11 @@ export const TOAST_PLACEMENT_STYLES = `
         [class.border-error/40]="toast.tone === 'alert'"
         [attr.data-testid]="testId('settings-toast')"
       >
-        <span class="ptah-settings-toast-message min-w-0 flex-1" [attr.data-testid]="testId('settings-toast-message')">{{ toast.message }}</span>
+        <span
+          class="ptah-settings-toast-message min-w-0 flex-1"
+          [attr.data-testid]="testId('settings-toast-message')"
+          >{{ toast.message }}</span
+        >
         @if (toast.canUndo) {
           <button
             type="button"
@@ -152,11 +180,16 @@ export const TOAST_PLACEMENT_STYLES = `
         }
         <button
           type="button"
-          ptahIconButton label="Dismiss notification"
+          ptahIconButton
+          label="Dismiss notification"
           (click)="feedback.dismiss()"
           [attr.data-testid]="testId('settings-toast-dismiss')"
         >
-          <lucide-angular [img]="XIcon" class="w-3 h-3 opacity-60" aria-hidden="true" />
+          <lucide-angular
+            [img]="XIcon"
+            class="w-3 h-3 opacity-60"
+            aria-hidden="true"
+          />
         </button>
       </div>
     </ng-template>
@@ -192,7 +225,9 @@ export class SettingsToastComponent {
       if (!toast) return;
       this.announceTimer = setTimeout(() => {
         this.announceTimer = null;
-        (toast.tone === 'alert' ? this.liveAlert : this.liveStatus).set(toast.message);
+        (toast.tone === 'alert' ? this.liveAlert : this.liveStatus).set(
+          toast.message,
+        );
       }, ANNOUNCE_DELAY_MS);
     });
     this.destroyRef.onDestroy(() => this.clearAnnounceTimer());
@@ -213,21 +248,30 @@ export class SettingsToastComponent {
     const region = this.region()?.nativeElement;
     const target = event.target;
     if (
-      !('newState' in event) || event.newState !== 'open' ||
-      !region || !this.feedback.toast() || this.inline() || target === region ||
+      !('newState' in event) ||
+      event.newState !== 'open' ||
+      !region ||
+      !this.feedback.toast() ||
+      this.inline() ||
+      target === region ||
       !(target instanceof HTMLElement) ||
       !(target.hasAttribute('popover') || target.tagName === 'DIALOG') ||
       // Another page toast re-raising itself must not re-raise this one (loop).
       target.matches('[data-testid="settings-toast-region"]') ||
       this.raisePending
-    ) return;
+    )
+      return;
     this.raisePending = true;
     queueMicrotask(() => {
       this.raisePending = false;
       if (
-        !this.destroyRef.destroyed && this.feedback.toast() && !this.inline() &&
-        this.region()?.nativeElement === region && region.isConnected
-      ) this.raiseRegion(region);
+        !this.destroyRef.destroyed &&
+        this.feedback.toast() &&
+        !this.inline() &&
+        this.region()?.nativeElement === region &&
+        region.isConnected
+      )
+        this.raiseRegion(region);
     });
   };
 
@@ -260,6 +304,8 @@ export class SettingsToastComponent {
   }
 
   protected testId(base: string): string {
-    return this.inline() ? base.replace('settings-toast', 'settings-toast-inline') : base;
+    return this.inline()
+      ? base.replace('settings-toast', 'settings-toast-inline')
+      : base;
   }
 }

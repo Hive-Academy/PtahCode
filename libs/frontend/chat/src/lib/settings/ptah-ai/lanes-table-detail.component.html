@@ -50,7 +50,7 @@
           >{{ system.permission.detail }}</span
         >
         @if (nativeIsLong(system.permission.detail)) {
-          <button
+          <button class="compact:!min-h-11 compact:!min-w-11"
             type="button"
             ptahButton
             variant="link"
@@ -123,7 +123,7 @@
   <ng-content />
   <div ptahDetailActions class="lane-detail-footer" data-testid="lane-detail-footer">
     <span class="test-action">
-      <button
+      <button class="compact:!min-h-11 compact:!min-w-11"
         type="button"
         ptahButton
         variant="outline"
@@ -143,7 +143,7 @@
     </span>
     <div class="quiet-actions" [class.system-actions]="systemRow() !== null">
       @if (systemRow(); as system) {
-        @if (system.credentialAction) {
+        @if (system.credentialAction && vscode.isAvailableRemotely('agent:openCliSignIn')) {
           <ptah-native-popover
             [isOpen]="isOpen('credentials')"
             [keepInViewport]="true"
@@ -153,7 +153,7 @@
             (opened)="focusCredentialKey()"
             (closed)="popoverClosed.emit()"
           >
-            <button
+            <button class="compact:!min-h-11 compact:!min-w-11"
               trigger
               type="button"
               ptahButton
@@ -177,7 +177,7 @@
             }
           </ptah-native-popover>
         }
-        @if (!system.installed) {
+        @if (!system.installed && vscode.isAvailableRemotely('agent:installCli')) {
           <ptah-native-popover
             [isOpen]="isOpen('install')"
             [keepInViewport]="true"
@@ -186,7 +186,7 @@
             backdropClass="transparent"
             (closed)="popoverClosed.emit()"
           >
-            <button
+            <button class="compact:!min-h-11 compact:!min-w-11"
               trigger
               type="button"
               ptahButton
@@ -213,7 +213,7 @@
           </ptah-native-popover>
         }
         @if (!system.credentialAction && (system.cli === 'codex' || system.cli === 'codex-api')) {
-          <button
+          <button class="compact:!min-h-11 compact:!min-w-11"
             type="button"
             ptahButton
             variant="outline"
@@ -225,11 +225,12 @@
           </button>
         }
       } @else if (instanceRow(); as instance) {
-        <button
+        <button class="compact:!min-h-11 compact:!min-w-11"
           type="button"
           ptahButton
           variant="outline"
           size="sm"
+          [disabled]="!vscode.isAvailableRemotely('ptahCli:update')"
           [attr.data-testid]="'cli-matrix-tiers-' + instance.id"
           (click)="tiers.emit(instance)"
         >
