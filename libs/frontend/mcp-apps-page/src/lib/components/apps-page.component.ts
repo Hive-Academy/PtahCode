@@ -137,6 +137,11 @@ export const APPS_PAGE_STYLES = `
   }
 `;
 
+function isSurfaceFocusKey(key: string | null): boolean {
+  if (key === null) return false;
+  return key.startsWith('apps:switcher:') || !key.startsWith('apps:');
+}
+
 @Component({
   selector: 'ptah-apps-page',
   standalone: true,
@@ -378,9 +383,13 @@ export class AppsPageComponent {
   protected readonly session = inject(AppsSessionService);
   private readonly layout = inject(ElectronLayoutService);
   protected readonly isCompact = inject(LayoutBreakpointService).isCompact;
-  /** A remembered surface-tab focus reopens the surface pane, so focus can return to it. */
+  /**
+   * A remembered focus inside the surface pane (a tab, or a surface control
+   * keyed `surfaceId:nodeId:control`) reopens that pane, so focus can return.
+   * The page's own controls use `apps:` keys other than `apps:switcher:`.
+   */
   protected readonly compactSurfaceOpen = signal(
-    this.session.lastFocusKey()?.startsWith('apps:switcher:') ?? false,
+    isSurfaceFocusKey(this.session.lastFocusKey()),
   );
   private readonly injector = inject(Injector);
   private readonly vscode = inject(VSCodeService, { optional: true });
