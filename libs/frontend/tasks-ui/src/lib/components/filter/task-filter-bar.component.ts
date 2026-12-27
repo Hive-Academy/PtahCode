@@ -360,7 +360,7 @@ export class TaskFacetMenuComponent {
           type="button"
           ptahButton
           variant="secondary"
-          class="hidden compact:!inline-flex"
+          class="!hidden compact:!inline-flex"
           data-testid="task-filter-toggle"
           [attr.aria-expanded]="filtersOpen()"
           aria-controls="task-filter-options"
@@ -383,7 +383,7 @@ export class TaskFacetMenuComponent {
             type="button"
             ptahButton
             variant="ghost"
-            class="hidden compact:!inline-flex"
+            class="!hidden compact:!inline-flex"
             data-testid="task-filter-clear-compact"
             (click)="filterChange.emit(EMPTY_FILTER)"
           >
