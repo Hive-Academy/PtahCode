@@ -5,6 +5,7 @@ import {
   createFlatStreamProjector,
   providerMessageTokenUsage,
   type FlatStreamProjector,
+  type ProviderBackgroundTask,
   type ProviderSession,
   type ProviderSessionEvent,
   type ProviderSessionPermission,
@@ -14,12 +15,14 @@ import {
 } from '@ptah-extension/provider-session-contracts';
 import {
   resolveContextCapacity,
+  type BackgroundTaskSnapshotEntry,
   type ChatQuestionCards,
   type EffortLevel,
   type FlatStreamEventUnion,
   type LiveStatsCallback,
   type ResultStatsPayload,
   type SessionId,
+  type TurnStallNotice,
 } from '@ptah-extension/shared';
 import {
   toTurnStateEvent,
@@ -192,7 +195,11 @@ export interface ProviderSessionTurnDependencies {
   current(session: ProviderSessionChatSession): ProviderSession | undefined;
   readonly turnState: Pick<
     SessionTurnStateRegistry,
-    'markGenerating' | 'settleTurn' | 'recordFailure' | 'forceIdle'
+    | 'markGenerating'
+    | 'updateGeneratingActivity'
+    | 'settleTurn'
+    | 'recordFailure'
+    | 'forceIdle'
   >;
   readonly logger: Logger;
   /** Canonical path of a file reference (`fs.promises.realpath` in production). */
@@ -268,6 +275,8 @@ export async function* streamProviderSessionTurn(
     | undefined;
   let pendingPreview = false;
   let lastEvent: ProviderSessionEvent | undefined;
+  let hasLiveTiles = false;
+  let lastEmittedTasksKey = '[]';
   const consumed =
     options.clientMessageId === undefined
       ? {}
@@ -379,6 +388,12 @@ export async function* streamProviderSessionTurn(
       await interruptQuietly(live, turnId, deps.logger);
     }
     yield* userEcho(session.id, turnId, input.text, options);
+    if (antigravity) {
+      const generating = deps.turnState.markGenerating(session.id, {
+        generatingTasks: [],
+      });
+      if (generating) yield toTurnStateEvent(session.id, generating);
+    }
     while (!terminal) {
       let next: IteratorResult<ProviderSessionEvent>;
       try {
@@ -452,6 +467,33 @@ export async function* streamProviderSessionTurn(
         terminal = true;
         usage ??= event.usage;
       }
+      if (antigravity && event.type === 'backgroundActivity') {
+        const generatingTasks = toBackgroundSnapshotEntries(event.tasks);
+        const tasksKey = JSON.stringify(generatingTasks);
+        if (tasksKey !== lastEmittedTasksKey) {
+          lastEmittedTasksKey = tasksKey;
+          hasLiveTiles = generatingTasks.length > 0;
+          yield backgroundTasksSnapshotEvent(session.id, generatingTasks);
+        }
+        const updated = deps.turnState.updateGeneratingActivity(session.id, {
+          backgroundWorking: event.active,
+          generatingTasks,
+        });
+        if (updated) yield toTurnStateEvent(session.id, updated);
+      }
+      if (antigravity && event.type === 'turnStalled') {
+        const stallNotice: TurnStallNotice | null =
+          event.active && event.reason !== undefined
+            ? {
+                reason: event.reason,
+                silentMs: Math.max(0, Math.round(event.silentMs ?? 0)),
+              }
+            : null;
+        const updated = deps.turnState.updateGeneratingActivity(session.id, {
+          stallNotice,
+        });
+        if (updated) yield toTurnStateEvent(session.id, updated);
+      }
       // A failed prompt can end before its response carries usage. The latest
       // observation belongs only on the display, never in recordProviderUsage.
       const observed =
@@ -508,6 +550,11 @@ export async function* streamProviderSessionTurn(
           ),
         });
         pendingPreview = false;
+      }
+      if (antigravity && hasLiveTiles) {
+        hasLiveTiles = false;
+        lastEmittedTasksKey = '[]';
+        yield backgroundTasksSnapshotEvent(session.id, []);
       }
       yield {
         ...toTurnStateEvent(session.id, settle(session.id, event, deps)),
@@ -572,6 +619,33 @@ function settle(
     sessionId,
     event.status === 'completed' ? 'completed' : 'aborted_streaming',
   );
+}
+
+function toBackgroundSnapshotEntries(
+  tasks: readonly ProviderBackgroundTask[],
+): BackgroundTaskSnapshotEntry[] {
+  return tasks.map((task) => ({
+    taskId: task.taskId,
+    taskType: task.taskType,
+    description: task.description,
+    ...(task.command !== undefined ? { command: task.command } : {}),
+    status: 'running',
+  }));
+}
+
+function backgroundTasksSnapshotEvent(
+  sessionId: SessionId,
+  tasks: readonly BackgroundTaskSnapshotEntry[],
+): FlatStreamEventUnion {
+  return {
+    id: randomUUID(),
+    eventType: 'background_tasks_snapshot',
+    timestamp: Date.now(),
+    sessionId,
+    source: 'stream',
+    messageId: `bg-tasks-${sessionId}`,
+    tasks,
+  };
 }
 
 /** A failed, broken terminal for a stream that ended before its terminal. */

@@ -713,3 +713,33 @@ it.each(['failed', 'cancelled'] as const)(
     );
   },
 );
+
+it('ignores backgroundActivity and turnStalled without emitting stream events', () => {
+  const p = createFlatStreamProjector();
+  expect(
+    p.project(
+      event({
+        type: 'backgroundActivity',
+        active: true,
+        tasks: [
+          {
+            taskId: 'bg-1',
+            taskType: 'local_bash',
+            description: 'Sleep',
+            command: 'sleep 30',
+          },
+        ],
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    p.project(
+      event({
+        type: 'turnStalled',
+        active: true,
+        reason: 'inactive',
+        silentMs: 900_000,
+      }),
+    ),
+  ).toEqual([]);
+});

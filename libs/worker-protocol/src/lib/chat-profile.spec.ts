@@ -2,6 +2,7 @@ import {
   V2_METHOD_SCHEMAS,
   ADMIN2_METHOD_SCHEMAS,
   FailureSchema,
+  HistoryEventSchema,
   ReceiptSchema,
   WaitSchema,
   WorkSchema,
@@ -182,5 +183,47 @@ describe('profile 2 method table', () => {
       expect(WaitSchema.safeParse({ ...wait, hookMs }).success).toBe(true);
     for (const hookMs of [0, -1, 1.5, 3570001, Infinity])
       expect(WaitSchema.safeParse({ ...wait, hookMs }).success).toBe(false);
+  });
+});
+
+describe('turn_state activity of a running turn', () => {
+  const state = {
+    id: 'turn-state-1',
+    eventType: 'turn_state',
+    timestamp: 1,
+    sessionId: 's',
+    messageId: 'm',
+    phase: 'generating',
+    revision: 2,
+    backgroundTasks: [],
+    sessionCrons: [],
+    terminalReason: null,
+  };
+  const task = {
+    taskId: 'tool-1',
+    taskType: 'shell',
+    description: 'npm test',
+    status: 'running',
+  };
+
+  it('accepts a state without and with the activity fields', () => {
+    expect(HistoryEventSchema.safeParse(state).success).toBe(true);
+    expect(
+      HistoryEventSchema.safeParse({
+        ...state,
+        backgroundWorking: true,
+        stallNotice: { reason: 'reply-unsettled', silentMs: 30_000 },
+        generatingTasks: [task],
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    { stallNotice: { reason: 'inactive', silentMs: 1, extra: true } },
+    { generatingTasks: [{ ...task, extra: true }] },
+  ])('rejects unknown keys %j', (bad) => {
+    expect(HistoryEventSchema.safeParse({ ...state, ...bad }).success).toBe(
+      false,
+    );
   });
 });

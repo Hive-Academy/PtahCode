@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { WORKER_METHOD_SCHEMAS as legacy } from './methods';
 import {
+  BackgroundTaskSnapshotEntrySchema,
   SdkBackgroundTaskSummarySchema,
   SdkSessionCronSummarySchema,
   SdkTurnFailedPayloadSchema,
+  TurnStallNoticeSchema,
 } from '@ptah-extension/shared/schemas';
 import { FlatStreamEventSchema, EventFrameSchema } from './frames';
 
@@ -374,6 +376,11 @@ const members = {
     error: SdkTurnFailedPayloadSchema.shape.error.optional(),
     consumedClientMessageId: optionalText,
     retirementOnly: z.boolean().optional(),
+    backgroundWorking: z.boolean().optional(),
+    stallNotice: TurnStallNoticeSchema.strict().nullable().optional(),
+    generatingTasks: z
+      .array(BackgroundTaskSnapshotEntrySchema.strict())
+      .optional(),
   }),
 } satisfies Record<
   z.infer<typeof FlatStreamEventSchema>['eventType'],

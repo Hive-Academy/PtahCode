@@ -17,6 +17,7 @@ import {
   type TabHandoffLink,
   type WorkflowKind,
   isWorkflowKind,
+  isAntigravityTurnState,
 } from '@ptah-extension/chat-types';
 import {
   ExecutionChatMessage,
@@ -701,7 +702,8 @@ export class TabManagerService {
     // a background tab whose real session has already been assigned.
     if (sessionId === tabId) {
       sessionId =
-        this.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ?? sessionId;
+        this.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ??
+        sessionId;
     }
     const record = this.conversationRegistry.findContainingSession(sessionId);
     const stillDisplayed =
@@ -712,7 +714,8 @@ export class TabManagerService {
       this.findBackgroundTabsBySessionId(sessionId).some(
         (tab) => tab.id !== tabId,
       ) ||
-      (record !== null && this.tabSessionBinding.surfacesFor(record.id).length > 0);
+      (record !== null &&
+        this.tabSessionBinding.surfacesFor(record.id).length > 0);
     return { tabId, sessionId, stillDisplayed };
   }
 
@@ -1828,6 +1831,9 @@ export class TabManagerService {
       // one out. Dropping the session id with it is what keeps that honest.
       lastTurnStateRevision: undefined,
       lastTurnStateSessionId: undefined,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
 
     this.emitTabClosed({
@@ -2072,6 +2078,7 @@ export class TabManagerService {
       lastTurnStateRevision: state.revision,
       lastTurnStateSessionId: sessionId,
     };
+    const isAntigravity = isAntigravityTurnState(tab, state);
     let streaming = false;
     switch (state.phase) {
       case 'generating':
@@ -2080,6 +2087,17 @@ export class TabManagerService {
         updates.hasLiveSession = true;
         updates.lastTerminalReason = undefined;
         updates.pendingBackgroundTasks = [];
+        if (isAntigravity) {
+          updates.generatingStartedAt = Number.isFinite(state.timestamp)
+            ? state.timestamp
+            : null;
+          updates.backgroundWorking = state.backgroundWorking ?? false;
+          updates.stallNotice = state.stallNotice ?? null;
+        } else {
+          updates.generatingStartedAt = null;
+          updates.backgroundWorking = undefined;
+          updates.stallNotice = null;
+        }
         streaming = true;
         break;
       case 'awaiting-background':
@@ -2095,6 +2113,9 @@ export class TabManagerService {
       updates.pendingBackgroundTasks = state.backgroundTasks;
       updates.pendingSessionCrons = state.sessionCrons;
       updates.lastTerminalReason = state.terminalReason;
+      updates.backgroundWorking = undefined;
+      updates.stallNotice = null;
+      updates.generatingStartedAt = null;
     }
 
     this._streamingTabIds.update((set) => {
@@ -2184,6 +2205,9 @@ export class TabManagerService {
     this.updateTabInternal(tabId, {
       status: 'loaded',
       lastTerminalReason: state.terminalReason,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
   }
 
@@ -2349,6 +2373,9 @@ export class TabManagerService {
       // exactly right for a conversation whose id does not exist yet.
       lastTurnStateRevision: undefined,
       lastTurnStateSessionId: undefined,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
   }
 
@@ -2367,6 +2394,9 @@ export class TabManagerService {
       // one) still rises monotonically. See `applyTurnState`.
       lastTurnStateRevision: undefined,
       lastTurnStateSessionId: undefined,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
   }
 
@@ -3160,6 +3190,9 @@ export class TabManagerService {
       liveBudgetStage: null,
       liveModelStats: null,
       compactionCount: 0,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
 
     const wsPath = this.workspacePartition.activeWorkspacePath;
@@ -3271,6 +3304,9 @@ export class TabManagerService {
       // revision and accepts the first thing the resumed query emits.
       lastTurnStateRevision: undefined,
       lastTurnStateSessionId: undefined,
+      backgroundWorking: undefined,
+      stallNotice: null,
+      generatingStartedAt: null,
     });
   }
 

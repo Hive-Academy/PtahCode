@@ -9,10 +9,7 @@
  * the lane classifies stderr itself (`classifyCliStderr`).
  */
 import type { CliOutputSegment } from '@ptah-extension/shared';
-import {
-  completedTurnTelemetry,
-  turnIdentity,
-} from '@ptah-extension/shared';
+import { completedTurnTelemetry, turnIdentity } from '@ptah-extension/shared';
 import type { ProviderSessionEventBody } from './provider-session-events';
 
 function safeStringify(value: unknown): string {
@@ -64,7 +61,11 @@ export function projectToCliSegments(
     }
     case 'fileChange':
       return [
-        { type: 'file-change', content: event.path, changeKind: event.changeKind },
+        {
+          type: 'file-change',
+          content: event.path,
+          changeKind: event.changeKind,
+        },
       ];
     case 'plan':
       return [
@@ -84,7 +85,12 @@ export function projectToCliSegments(
             ? `${provider} turn usage.`
             : `${provider} turn telemetry unavailable.`,
           ...(usage
-            ? { usage: { ...usage, model: usage.model ?? `${provider}/unknown` } }
+            ? {
+                usage: {
+                  ...usage,
+                  model: usage.model ?? `${provider}/unknown`,
+                },
+              }
             : {}),
           turnTelemetry: completedTurnTelemetry({
             ...turnIdentity({
@@ -127,14 +133,18 @@ export function projectToCliSegments(
       return [];
     case 'terminal':
       if (event.status !== 'completed' && event.usage) {
-        return [{
-          type: 'info',
-          content: 'Provider turn usage.',
-          usage: { ...event.usage, model: event.usage.model ?? 'unknown' },
-        }];
+        return [
+          {
+            type: 'info',
+            content: 'Provider turn usage.',
+            usage: { ...event.usage, model: event.usage.model ?? 'unknown' },
+          },
+        ];
       }
       return [];
     case 'sessionUsage':
+    case 'backgroundActivity':
+    case 'turnStalled':
       return [];
     default: {
       const unknownEvent: never = event;
