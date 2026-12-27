@@ -63,6 +63,24 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
       fieldset[disabled] {
         opacity: 0.75;
       }
+      @media (max-width: 639.98px),
+        (max-height: 499.98px) and (max-width: 1023.98px) {
+        article {
+          min-width: 0;
+          padding-bottom: env(safe-area-inset-bottom);
+        }
+        ptah-bot-save-bar {
+          position: static !important;
+        }
+        :host ::ng-deep ptah-bot-save-bar ptah-form-actions {
+          position: static !important;
+        }
+        :host ::ng-deep ptah-bot-identity-runtime-section section,
+        :host ::ng-deep ptah-bot-skills-tools-section section,
+        :host ::ng-deep ptah-bot-memory-approval-section section {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
     `,
   ],
   template: `@if (store.draft(); as draft) {

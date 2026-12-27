@@ -56,6 +56,34 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
     { provide: PROVIDER_MODELS_LOADER, useClass: BotsProviderModelsLoader },
   ],
   styleUrl: './bots-page.css',
+  styles: [
+    `
+      @media (max-width: 639.98px),
+        (max-height: 499.98px) and (max-width: 1023.98px) {
+        :host {
+          padding: 12px;
+        }
+        .roster {
+          padding: 0;
+          min-width: 0;
+        }
+        .filters {
+          width: 100%;
+        }
+        .search-filter,
+        .scope-filter {
+          flex: 1 1 100%;
+          max-width: none;
+        }
+        .filters .archive-filter {
+          min-height: 44px;
+        }
+        .pagination {
+          flex-wrap: wrap;
+        }
+      }
+    `,
+  ],
   template: `
     <header>
       <div>

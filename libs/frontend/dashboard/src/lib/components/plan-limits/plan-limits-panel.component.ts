@@ -14,7 +14,10 @@ import {
   PlanLimitsStore,
 } from '@ptah-extension/core';
 import { TabManagerService, resolveTabModel } from '@ptah-extension/chat-state';
-import { modelPoolKeyForModel, type LocalTimeOptions } from '@ptah-extension/shared';
+import {
+  modelPoolKeyForModel,
+  type LocalTimeOptions,
+} from '@ptah-extension/shared';
 import {
   PtahSectionHeaderComponent,
   PtahSkeletonComponent,
@@ -57,46 +60,97 @@ function byRank(a: ProviderLimitCard, b: ProviderLimitCard): number {
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
-  styles: [`
-    :host { container-type: inline-size; }
-    .board {
-      --board-columns: 72px 112px minmax(0, 1fr);
-      --board-label-min: 9.6rem;
-      --board-figures: 2.6rem 3.9rem;
-      --board-line-columns: fit-content(45%) minmax(0, 1fr) var(--board-figures);
-      display: grid;
-      gap: 10px;
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .board-heads {
-      display: grid;
-      grid-template-columns: var(--board-columns);
-      gap: 14px;
-      margin-bottom: -4px;
-      padding: 0 15px;
-      font-size: 12px;
-      color: color-mix(in oklch, var(--base-content-muted) 78%, transparent);
-    }
-    .board-heads > :first-child { grid-column: 1 / 3; }
-    .board-heads-line { display: grid; grid-template-columns: minmax(0, 1fr) var(--board-figures); gap: 12px; }
-    .board-heads-line > :not(:first-child) { text-align: right; white-space: nowrap; }
-    .board-heads--second { display: none; }
-    @container (max-width: 634px) {
-      .board {
-        --board-columns: 72px 92px minmax(0, 1fr);
-        --board-label-min: 0;
-        --board-line-columns: minmax(0, 6.5rem) minmax(0, 1fr) var(--board-figures);
+  styles: [
+    `
+      :host {
+        container-type: inline-size;
       }
-    }
-    /* Below this width two columns leave no length for the bars. A single
+      .board {
+        --board-columns: 72px 112px minmax(0, 1fr);
+        --board-label-min: 9.6rem;
+        --board-figures: 2.6rem 3.9rem;
+        --board-line-columns: fit-content(45%) minmax(0, 1fr)
+          var(--board-figures);
+        display: grid;
+        gap: 10px;
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .board-heads {
+        display: grid;
+        grid-template-columns: var(--board-columns);
+        gap: 14px;
+        margin-bottom: -4px;
+        padding: 0 15px;
+        font-size: 12px;
+        color: color-mix(in oklch, var(--base-content-muted) 78%, transparent);
+      }
+      .board-heads > :first-child {
+        grid-column: 1 / 3;
+      }
+      .board-heads-line {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) var(--board-figures);
+        gap: 12px;
+      }
+      .board-heads-line > :not(:first-child) {
+        text-align: right;
+        white-space: nowrap;
+      }
+      .board-heads--second {
+        display: none;
+      }
+      @container (max-width: 634px) {
+        .board {
+          --board-columns: 72px 92px minmax(0, 1fr);
+          --board-label-min: 0;
+          --board-line-columns: minmax(0, 6.5rem) minmax(0, 1fr)
+            var(--board-figures);
+        }
+      }
+      /* Below this width two columns leave no length for the bars. A single
        provider keeps the full width, and the last of an odd number fills its
        line. */
-    @container (min-width: 1240px) {
-      .board--two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .board--two .board-heads--second { display: grid; }
-      .board--two > ptah-plan-limit-board-row:last-child:nth-child(odd) { grid-column: 1 / -1; }
-    }
-  `],
+      @container (min-width: 1240px) {
+        .board--two {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .board--two .board-heads--second {
+          display: grid;
+        }
+        .board--two > ptah-plan-limit-board-row:last-child:nth-child(odd) {
+          grid-column: 1 / -1;
+        }
+      }
+      @media (max-width: 639.98px),
+        (max-height: 499.98px) and (max-width: 1023.98px) {
+        .board-heads {
+          display: none;
+        }
+        .board {
+          --board-columns: 72px minmax(0, 1fr);
+          --board-label-min: 0;
+        }
+        :host ::ng-deep .board-head {
+          flex-wrap: wrap;
+          white-space: normal;
+        }
+        :host ::ng-deep .board-body {
+          grid-template-columns: var(--board-columns);
+        }
+        :host ::ng-deep .board-list {
+          grid-column: 1 / -1;
+          grid-template-columns:
+            minmax(0, 1fr) minmax(2rem, 0.9fr)
+            2.6rem 3.9rem;
+          margin-top: 8px;
+        }
+        :host ::ng-deep .board-line {
+          grid-template-columns: subgrid;
+          min-height: 44px;
+        }
+      }
+    `,
+  ],
   template: `
     <section
       ptahSurface
@@ -112,19 +166,31 @@ function byRank(a: ProviderLimitCard, b: ProviderLimitCard): number {
         size="section"
         [level]="2"
       >
-        <div actions class="flex flex-wrap gap-ptah-label" data-testid="plan-limits-summary">
+        <div
+          actions
+          class="flex flex-wrap gap-ptah-label"
+          data-testid="plan-limits-summary"
+        >
           @if (reachedCount() > 0) {
             <ptah-ui-status-badge
               status="failed"
-              [label]="reachedCount() + (reachedCount() === 1 ? ' limit reached' : ' limits reached')"
+              [label]="
+                reachedCount() +
+                (reachedCount() === 1 ? ' limit reached' : ' limits reached')
+              "
             />
           }
           @if (nearCount() > 0) {
-            <ptah-ui-status-badge status="pending" [label]="nearCount() + ' near limit'" />
+            <ptah-ui-status-badge
+              status="pending"
+              [label]="nearCount() + ' near limit'"
+            />
           }
         </div>
       </ptah-section-header>
-      <p class="sr-only" aria-live="polite" data-testid="plan-limits-live">{{ liveText() }}</p>
+      <p class="sr-only" aria-live="polite" data-testid="plan-limits-live">
+        {{ liveText() }}
+      </p>
 
       @if (cards().length === 0 && compacts().length === 0) {
         @if (loading()) {
@@ -134,11 +200,22 @@ function byRank(a: ProviderLimitCard, b: ProviderLimitCard): number {
               <!-- The shape of a board row: header line, circle, window lines.
                    Every block is a ptah-skeleton component, never a raw
                    DaisyUI class, which the ui-class-audit blocks. -->
-              <div class="surface-1 flex h-[127px] flex-col gap-3 rounded-ptah-surface px-3.5 py-3" aria-hidden="true">
-                <div class="w-40"><ptah-skeleton shape="lines" size="sm" [lines]="1" /></div>
+              <div
+                class="surface-1 flex h-[127px] flex-col gap-3 rounded-ptah-surface px-3.5 py-3"
+                aria-hidden="true"
+              >
+                <div class="w-40">
+                  <ptah-skeleton shape="lines" size="sm" [lines]="1" />
+                </div>
                 <div class="flex items-center gap-3.5">
-                  <div class="h-[72px] w-[72px] shrink-0 overflow-hidden rounded-full"><ptah-skeleton shape="block" /></div>
-                  <div class="min-w-0 flex-1"><ptah-skeleton shape="lines" size="sm" [lines]="2" /></div>
+                  <div
+                    class="h-[72px] w-[72px] shrink-0 overflow-hidden rounded-full"
+                  >
+                    <ptah-skeleton shape="block" />
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <ptah-skeleton shape="lines" size="sm" [lines]="2" />
+                  </div>
                 </div>
               </div>
             }
@@ -175,16 +252,30 @@ function byRank(a: ProviderLimitCard, b: ProviderLimitCard): number {
           </p>
         }
         @if (!hasSelectedCard()) {
-          <p class="text-xs text-base-content-muted" data-testid="plan-limits-no-selected">
+          <p
+            class="text-xs text-base-content-muted"
+            data-testid="plan-limits-no-selected"
+          >
             No usage reading returned for the selected provider
           </p>
         }
-        <div class="board" [class.board--two]="cards().length + compacts().length > 1" data-testid="plan-limits-board">
+        <div
+          class="board"
+          [class.board--two]="cards().length + compacts().length > 1"
+          data-testid="plan-limits-board"
+        >
           @if (hasWindows()) {
             @for (head of ['first', 'second']; track head) {
-              <div class="board-heads" [class.board-heads--second]="head === 'second'" aria-hidden="true">
+              <div
+                class="board-heads"
+                [class.board-heads--second]="head === 'second'"
+                aria-hidden="true"
+              >
                 <span>Nearest limit</span>
-                <div class="board-heads-line"><span>Other windows</span><span>Used</span><span>Resets in</span></div>
+                <div class="board-heads-line">
+                  <span>Other windows</span><span>Used</span
+                  ><span>Resets in</span>
+                </div>
               </div>
             }
           }
@@ -221,7 +312,11 @@ export class PlanLimitsPanelComponent {
    * global selection. Its pool is the selected card's pool in use.
    */
   private readonly chatModel = computed(
-    () => resolveTabModel(this.tabManager.activeTab(), this.modelState.currentModel()).model,
+    () =>
+      resolveTabModel(
+        this.tabManager.activeTab(),
+        this.modelState.currentModel(),
+      ).model,
   );
   private readonly timeOptions: LocalTimeOptions = {
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -248,7 +343,10 @@ export class PlanLimitsPanelComponent {
     const model = this.chatModel();
     // A known model resolves to its pool ("In use", headline scoped to it);
     // an unknown model leaves the scoped (pool-named) headline.
-    const build = (owner: Parameters<typeof buildProviderLimitCard>[0], isSelected: boolean) =>
+    const build = (
+      owner: Parameters<typeof buildProviderLimitCard>[0],
+      isSelected: boolean,
+    ) =>
       buildProviderLimitCard(owner, {
         selected: isSelected,
         now,
@@ -269,21 +367,27 @@ export class PlanLimitsPanelComponent {
   });
 
   protected readonly reachedCount = computed(
-    () => this.cards().filter((card) => card.vm.status?.id === 'at-limit').length,
+    () =>
+      this.cards().filter((card) => card.vm.status?.id === 'at-limit').length,
   );
   protected readonly nearCount = computed(
-    () => this.cards().filter((card) => card.vm.status?.id === 'near-limit').length,
+    () =>
+      this.cards().filter((card) => card.vm.status?.id === 'near-limit').length,
   );
 
   /** Polite announcement of worst-state changes only, not every percent tick. */
   protected readonly liveText = computed(() =>
     this.cards()
-      .filter((card) => card.vm.status !== null && card.vm.status.id !== 'stale')
+      .filter(
+        (card) => card.vm.status !== null && card.vm.status.id !== 'stale',
+      )
       .map((card) => `${card.vm.title}: ${card.vm.status?.text.toLowerCase()}`)
       .join('. '),
   );
 
-  protected readonly hasSelectedCard = computed(() => this.groups().selected.length > 0);
+  protected readonly hasSelectedCard = computed(
+    () => this.groups().selected.length > 0,
+  );
 
   /** The column heads name window lines, so they need at least one window. */
   protected readonly hasWindows = computed(() =>
@@ -296,7 +400,9 @@ export class PlanLimitsPanelComponent {
     return this.groups()
       .withoutReadings.filter((record) => !isUsageOnlyOwner(record.owner))
       .map((record) =>
-        compactBoardCard(buildProviderLimitCompact(record.owner, now, this.timeOptions)),
+        compactBoardCard(
+          buildProviderLimitCompact(record.owner, now, this.timeOptions),
+        ),
       );
   });
 
