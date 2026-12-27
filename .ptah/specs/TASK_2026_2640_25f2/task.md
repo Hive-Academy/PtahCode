@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2640_25f2
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Give persistence-sqlite tests a 30 s time limit
 depends_on: []
 created: '2026-12-27T21:04:34.964Z'
-updated: '2026-12-27T21:04:53.503Z'
+updated: '2026-12-27T21:05:28.377Z'
 description: >-
   Real-disk SQLite tests exceed the 5 s Jest default on slow Windows runners and
   fail the publish build.
