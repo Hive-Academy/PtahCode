@@ -90,12 +90,18 @@ jobs:
         # Lockfile only, no `npm install` fallback (githubactions:S8543).
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      # Always run — cached node_modules may be missing Linux platform
-      # binaries (npm/cli#4828: package-lock.json generated on Windows omits
-      # them). Without unrs-resolver, Angular's build emits incomplete
-      # output (missing index.html in browser/), breaking copy-renderer.
+      # Cached node_modules may be missing Linux platform binaries
+      # (npm/cli#4828: package-lock.json generated on Windows omits them).
+      # Without unrs-resolver, Angular's build emits incomplete output
+      # (missing index.html in browser/), breaking copy-renderer. Install
+      # only when the probe finds them missing, as setup-ci does.
       - name: Install Linux platform binaries
-        run: npm install @rollup/rollup-linux-x64-gnu@4.63.4 @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
+        run: |
+          if node -e "require('@rollup/rollup-linux-x64-gnu'); require('@unrs/resolver-binding-linux-x64-gnu')" >/dev/null 2>&1; then
+            echo "Linux platform binaries already present; skipping install."
+            exit 0
+          fi
+          npm install @rollup/rollup-linux-x64-gnu@4.63.4 @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
 
       # The install above skips lifecycle scripts, which also skips the root
       # postinstall. Run it explicitly on a fresh install: it builds
@@ -129,18 +135,25 @@ jobs:
         with:
           main-branch-name: main
 
-      # Build the Electron app + renderer ahead of time. The e2e Nx target
-      # also depends on these via `dependsOn`, but running them explicitly
-      # here gives clearer log sections in CI and lets the e2e step focus
-      # purely on Playwright execution.
+      # Build the Electron app + renderer once per shard. The step below runs
+      # Playwright directly. Going through `nx run ptah-electron-e2e:e2e`
+      # would run these same builds a second time, through its `dependsOn`.
       - name: Build Electron main + preload (development)
         run: node_modules/.bin/nx run ptah-electron:build-dev
 
       - name: Copy renderer assets into Electron dist
         run: node_modules/.bin/nx run ptah-electron:copy-renderer-dev
 
+      # Specs are split by measured duration, not by test count (see
+      # tools/ci/assign-e2e-shard.mjs and .github/ci/e2e-weights.json).
+      - name: Assign Electron E2E specs to this shard
+        run: node tools/ci/assign-e2e-shard.mjs ${{ matrix.shard }} 4 > "$RUNNER_TEMP/e2e-specs.txt"
+
       - name: Run Electron E2E specs under xvfb
-        run: xvfb-run --auto-servernum dbus-run-session -- node_modules/.bin/nx run ptah-electron-e2e:e2e --skip-nx-cache -- --grep-invert @perf --shard=${{ matrix.shard }}/4
+        shell: bash
+        run: |
+          mapfile -t SPECS < "$RUNNER_TEMP/e2e-specs.txt"
+          xvfb-run --auto-servernum dbus-run-session -- node_modules/.bin/playwright test --config=apps/ptah-electron-e2e/playwright.config.ts --grep-invert @perf "${SPECS[@]}"
 
       - name: Upload Playwright report on failure
         if: failure()
