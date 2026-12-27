@@ -128,7 +128,7 @@ describe('AppsPageComponent — splitter (B20)', () => {
             error: signal(null),
             notice: signal(null),
             lastFocusKey: focusKey,
-            recordFocusKey: jest.fn(),
+            recordFocusKey: jest.fn((key: string | null) => focusKey.set(key)),
           },
         },
       ],
@@ -467,6 +467,36 @@ describe('AppsPageComponent — splitter (B20)', () => {
       ).toBe(open);
     },
   );
+
+  it('shows the conversation after the focus moved from the app pane back to the Open app button', async () => {
+    compact.set(true);
+    focusKey.set('chart-surface:node-3:input');
+    const page = mount(390);
+    const layout = () => page.querySelector('.apps-layout');
+    expect(layout()?.classList.contains('apps-compact-surface-open')).toBe(
+      true,
+    );
+    page
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="apps-back-to-conversation"]',
+      )
+      ?.click();
+    fixture.detectChanges();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(
+      page.querySelector('[data-testid="apps-open-surface"]'),
+    );
+    // The Open app button records its own key, so the surface key is replaced.
+    expect(focusKey()).toBe('apps:open-surface');
+    fixture.destroy();
+    page.remove();
+    const again = mount(390);
+    expect(
+      again
+        .querySelector('.apps-layout')
+        ?.classList.contains('apps-compact-surface-open'),
+    ).toBe(false);
+  });
 
   it('exposes exactly one separator to assistive technology (R10 moderate)', () => {
     mount(1000);

@@ -194,6 +194,7 @@ function isSurfaceFocusKey(key: string | null): boolean {
                 variant="ghost"
                 size="xs"
                 data-testid="apps-open-surface"
+                data-apps-focus-key="apps:open-surface"
                 (click)="openSurface()"
               >
                 Open app
