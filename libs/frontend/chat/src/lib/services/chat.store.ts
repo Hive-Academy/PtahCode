@@ -263,6 +263,7 @@ export class ChatStore {
       });
       return result?.replayed === true;
     } catch {
+      // degradation-audit: reported - the failure is logged here and the caller keeps the tab marked for a retry on the next reconnect.
       console.warn('[ChatStore] Stream resync failed');
       return false;
     }

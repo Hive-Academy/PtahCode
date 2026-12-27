@@ -103,6 +103,7 @@ export class StreamViewportController {
       this.v2Accepted = result.data?.acceptedProtocolVersion === 2;
       return this.v2Accepted;
     } catch {
+      // degradation-audit: reported - the failure is logged here and the viewport is cleared so a later effect re-declares it.
       if (generation === this.declarationGeneration) {
         this.v2Accepted = false;
         this.declaredViewport = null;
