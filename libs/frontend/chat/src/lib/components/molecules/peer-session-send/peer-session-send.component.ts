@@ -36,10 +36,10 @@ import { PeerSessionSendDialogComponent } from './peer-session-send-dialog.compo
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [LucideAngularModule, PeerSessionSendDialogComponent],
   template: `
-    <!-- Composer status-line pill (h-6) -->
+    <!-- Composer status-line pill -->
     <button
       type="button"
-      class="inline-flex items-center gap-1 h-6 px-1.5 rounded-full text-xs font-normal min-w-0 text-base-content-muted hover:text-base-content hover:bg-base-content/5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-base-content/30"
+      class="inline-flex items-center gap-1 h-6 px-1.5 compact:min-h-11 compact:min-w-11 compact:justify-center rounded-full text-xs font-normal min-w-0 text-base-content-muted hover:text-base-content hover:bg-base-content/5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-base-content/30"
       (click)="open()"
       [title]="triggerTooltip()"
       [attr.aria-label]="triggerTooltip()"

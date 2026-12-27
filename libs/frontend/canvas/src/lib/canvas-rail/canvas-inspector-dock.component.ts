@@ -1,24 +1,47 @@
 import {
-  ChangeDetectionStrategy, Component, DestroyRef, Injector,
-  afterNextRender, computed, effect, inject, input, linkedSignal, model, output, signal, untracked,
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  Injector,
+  afterNextRender,
+  computed,
+  effect,
+  inject,
+  input,
+  linkedSignal,
+  model,
+  output,
+  signal,
+  untracked,
 } from '@angular/core';
 import {
-  INSPECTOR_TAB_WIDTH, InspectorDockController, InspectorOpenStateService,
-  PROJECT_PAGE_HOST_AVAILABLE, TabManagerService, injectSessionStatsSource, usesProjectPage,
+  INSPECTOR_TAB_WIDTH,
+  InspectorDockController,
+  InspectorOpenStateService,
+  PROJECT_PAGE_HOST_AVAILABLE,
+  TabManagerService,
+  injectSessionStatsSource,
+  usesProjectPage,
 } from '@ptah-extension/chat';
 import { SessionInspectorComponent } from '@ptah-extension/chat/inspector';
-import { SplitHandleComponent, type CompactRailState } from '@ptah-extension/chat-ui';
+import {
+  SplitHandleComponent,
+  type CompactRailState,
+} from '@ptah-extension/chat-ui';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
 import { CanvasLaneTabsComponent } from '../canvas-detail/canvas-lane-tabs.component';
+import { LayoutBreakpointService } from '@ptah-extension/core';
 
 const TABBABLE =
   'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]';
 /** Narrowest chat beside the docked sidebar (px); below it the sidebar opens as an overlay. */
 const CHAT_MIN_BESIDE_DOCK = 560;
-const PANE_OVERLAYS =
-  '[role="dialog"], [role="menu"]';
+const PANE_OVERLAYS = '[role="dialog"], [role="menu"]';
 
-export function isCanvasInspectorTabbable(element: HTMLElement, sheet?: HTMLElement): boolean {
+export function isCanvasInspectorTabbable(
+  element: HTMLElement,
+  sheet?: HTMLElement,
+): boolean {
   if (element.tabIndex < 0 || (element as HTMLButtonElement).disabled)
     return false;
   if (element.closest('[hidden], [inert]')) return false;
@@ -43,22 +66,29 @@ export function isCanvasInspectorTabbable(element: HTMLElement, sheet?: HTMLElem
   return true;
 }
 
-
 /**
  * Inspector state shared by the board's header and its dock composition.
  * Sources can depend on required inputs: consume this state after input binding.
  */
 export function injectCanvasInspectorDockState(sources: {
   focusedId: () => string | null;
-  focusedTab: () => NonNullable<ReturnType<TabManagerService['findTabByIdAcrossWorkspaces']>>['tab'] | null;
+  focusedTab: () =>
+    | NonNullable<
+        ReturnType<TabManagerService['findTabByIdAcrossWorkspaces']>
+      >['tab']
+    | null;
   width: () => number;
   leftRailWidth: () => number;
   splitDisplayed: () => boolean;
 }) {
   const openState = inject(InspectorOpenStateService);
+  const breakpoints = inject(LayoutBreakpointService);
   const pageHostAvailable = inject(PROJECT_PAGE_HOST_AVAILABLE);
   const detailsOpen = signal(false);
-  const compactSheet = computed(() => sources.width() > 0 && sources.width() < 400);
+  const compactSheet = computed(
+    () =>
+      breakpoints.isCompact() || (sources.width() > 0 && sources.width() < 400),
+  );
   const compactSheetOpen = computed(() => compactSheet() && detailsOpen());
   const stats = injectSessionStatsSource({
     tab: sources.focusedTab,
@@ -79,10 +109,13 @@ export function injectCanvasInspectorDockState(sources: {
       const id = sources.focusedId();
       return {
         split: false,
-        open: id ? openState.dockedOpen(
-          id, sources.focusedTab()?.viewMode ?? 'full',
-          dockOpenByDefault(),
-        ) : false,
+        open: id
+          ? openState.dockedOpen(
+              id,
+              sources.focusedTab()?.viewMode ?? 'full',
+              dockOpenByDefault(),
+            )
+          : false,
       };
     },
     // While split stays on, a focused-pane switch or a tab update keeps the user's choice;
@@ -90,14 +123,21 @@ export function injectCanvasInspectorDockState(sources: {
     computation: (source, previous) =>
       source.split && previous?.source.split ? previous.value : source.open,
   });
-  const dockShown = computed(() =>
-    sources.focusedId() !== null,
+  const dockShown = computed(
+    () => sources.focusedId() !== null && !compactSheet(),
   );
   // The compact inspector replaces the expanded dock; it never reduces this input.
-  const dockAvailableWidth = computed(() => Math.max(0, sources.width() - sources.leftRailWidth()));
+  const dockAvailableWidth = computed(() =>
+    Math.max(0, sources.width() - sources.leftRailWidth()),
+  );
   return {
-    detailsOpen, compactSheet, compactSheetOpen, stats,
-    dockOpen, dockShown, dockAvailableWidth,
+    detailsOpen,
+    compactSheet,
+    compactSheetOpen,
+    stats,
+    dockOpen,
+    dockShown,
+    dockAvailableWidth,
   };
 }
 
@@ -105,175 +145,193 @@ export function injectCanvasInspectorDockState(sources: {
   selector: 'ptah-canvas-inspector-dock',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [SessionInspectorComponent,
-    SplitHandleComponent, CanvasLaneTabsComponent],
+  imports: [
+    SessionInspectorComponent,
+    SplitHandleComponent,
+    CanvasLaneTabsComponent,
+  ],
   providers: [InspectorDockController],
-  host: { class: 'contents', '(document:keydown.escape)': 'onDocumentEscape($event)' },
-  styles: [`
-    /* Glass on: the docked inspector is a floating pane (data-glass-surface='chrome')
+  host: {
+    class: 'contents',
+    '(document:keydown.escape)': 'onDocumentEscape($event)',
+  },
+  styles: [
+    `
+      /* Glass on: the docked inspector is a floating pane (data-glass-surface='chrome')
        like the sessions rail and the Electron git dock, so it drops its solid
        fill and its flush left edge; as an overlay it is a near-opaque
        data-glass-surface='overlay' panel. Solid themes keep both. */
-    :host-context([data-glass='on']) aside[data-inspector-dock] {
-      background: transparent;
-      border-left: 0;
-    }
-  `],
+      :host-context([data-glass='on']) aside[data-inspector-dock] {
+        background: transparent;
+        border-left: 0;
+      }
+    `,
+  ],
   template: `
-        @if (dockShown() && !compactSheetOpen()) {
-          @if (focusedId(); as id) {
-            <!-- Every inspector reference is deferred so it stays out of the initial bundle.
+    @if (dockShown() && !compactSheet()) {
+      @if (focusedId(); as id) {
+        <!-- Every inspector reference is deferred so it stays out of the initial bundle.
                  The block wraps the rail's @if, so it loads while the dock is open too and a
                  later collapse renders the rail (and its focus target) synchronously.
                  @loading holds the rail's width while the chunk loads. -->
-            @defer (on immediate) {
-              @if (!dockOpen()) {
-                <ptah-session-inspector
-                  class="block h-full shrink-0"
-                  [style.width.px]="occupiedWidth()"
-                  data-inspector-rail
-                  [tabId]="id"
-                  presentation="rail"
-                  [limitSummary]="stats()?.limitSummary"
-                  [hasLaneSurface]="true"
-                  [stats]="stats()"
-                  [selectedAgentKey]="detail.laneKeyFor(id)"
-                  [sessionTitle]="sessionTab(id)?.title ?? ''"
-                  (expandRequested)="expandInspector($event)"
-                >
-                  <ptah-canvas-lane-tabs inspectorRailAgents
-                    [panelId]="panelId()" [tabId]="id" [rail]="true"
-                    [laneKey]="detail.laneKeyFor(id)"
-                    (laneSelected)="detail.selectLaneFor(id, $event)"
-                    (railPicked)="selectRailAgent(id, $event)"
-                    (expandRequested)="expandInspector('agents')" />
-                </ptah-session-inspector>
-              }
-            } @loading {
-              @if (!dockOpen()) {
-                <div class="block h-full shrink-0" [style.width.px]="occupiedWidth()" aria-hidden="true"></div>
-              }
-            }
-            @if (dockShown() && dockOpen()) {
-              @if (overlay()) { <div class="w-14 shrink-0" aria-hidden="true"></div> }
-              <!-- 0 px slot: the grip overlays the dock's leading edge and adds no layout width. -->
-              @if (!overlay()) {
-              <div class="relative z-10 w-0 shrink-0">
-                <ptah-split-handle
-                  class="absolute inset-y-0 left-0 w-3"
-                  orientation="vertical"
-                  appearance="grip"
-                  label="Resize session details"
-                  [inverted]="true"
-                  [size]="dock.width()"
-                  [min]="dock.minWidth"
-                  [max]="dockedMaxWidth()"
-                  (sizeChange)="dock.preview($event)"
-                  (sizeCommit)="dock.commit()"
-                  (sizeCancel)="dock.cancel()"
-                  (sizeReset)="dock.reset()"
-                />
-              </div>
-              }
-              <!-- The overlay is absolute inside the board's relative layout box, never fixed to the
+        @defer (on immediate) {
+          @if (!dockOpen()) {
+            <ptah-session-inspector
+              class="block h-full shrink-0"
+              [style.width.px]="occupiedWidth()"
+              data-inspector-rail
+              [tabId]="id"
+              presentation="rail"
+              [limitSummary]="stats()?.limitSummary"
+              [hasLaneSurface]="true"
+              [stats]="stats()"
+              [selectedAgentKey]="detail.laneKeyFor(id)"
+              [sessionTitle]="sessionTab(id)?.title ?? ''"
+              (expandRequested)="expandInspector($event)"
+            >
+              <ptah-canvas-lane-tabs
+                inspectorRailAgents
+                [panelId]="panelId()"
+                [tabId]="id"
+                [rail]="true"
+                [laneKey]="detail.laneKeyFor(id)"
+                (laneSelected)="detail.selectLaneFor(id, $event)"
+                (railPicked)="selectRailAgent(id, $event)"
+                (expandRequested)="expandInspector('agents')"
+              />
+            </ptah-session-inspector>
+          }
+        } @loading {
+          @if (!dockOpen()) {
+            <div
+              class="block h-full shrink-0"
+              [style.width.px]="occupiedWidth()"
+              aria-hidden="true"
+            ></div>
+          }
+        }
+        @if (dockShown() && dockOpen()) {
+          @if (overlay()) {
+            <div class="w-14 shrink-0" aria-hidden="true"></div>
+          }
+          <!-- 0 px slot: the grip overlays the dock's leading edge and adds no layout width. -->
+          @if (!overlay()) {
+            <div class="relative z-10 w-0 shrink-0">
+              <ptah-split-handle
+                class="absolute inset-y-0 left-0 w-3"
+                orientation="vertical"
+                appearance="grip"
+                label="Resize session details"
+                [inverted]="true"
+                [size]="dock.width()"
+                [min]="dock.minWidth"
+                [max]="dockedMaxWidth()"
+                (sizeChange)="dock.preview($event)"
+                (sizeCommit)="dock.commit()"
+                (sizeCancel)="dock.cancel()"
+                (sizeReset)="dock.reset()"
+              />
+            </div>
+          }
+          <!-- The overlay is absolute inside the board's relative layout box, never fixed to the
                    window: the app top bar and the Git rail must not cover its title row or edge.
                    The keydown handler yields null, never false, when docked: Angular calls
                    preventDefault on a false result, which blocked Enter/Space on every button inside. -->
-              <aside
-                class="flex h-full max-w-full shrink-0 flex-col border-l border-base-content/10 bg-base-100"
-                tabindex="-1"
-                [class.absolute]="overlay()"
-                [class.right-0]="overlay()"
-                [class.z-50]="overlay()"
-                [attr.role]="overlay() ? 'dialog' : null"
-                aria-label="Session details"
-                [class.inset-y-0]="overlay()"
-                (keydown.escape)="closeDock()"
-                (keydown)="overlay() ? onSheetKeydown($event) : null"
-                data-inspector-dock
-                [attr.data-glass-surface]="overlay() ? 'overlay' : 'chrome'"
-                [style.width.px]="dock.width()"
+          <aside
+            class="flex h-full max-w-full shrink-0 flex-col border-l border-base-content/10 bg-base-100"
+            tabindex="-1"
+            [class.absolute]="overlay()"
+            [class.right-0]="overlay()"
+            [class.z-50]="overlay()"
+            [attr.role]="overlay() ? 'dialog' : null"
+            aria-label="Session details"
+            [class.inset-y-0]="overlay()"
+            (keydown.escape)="closeDock()"
+            (keydown)="overlay() ? onSheetKeydown($event) : null"
+            data-inspector-dock
+            [attr.data-glass-surface]="overlay() ? 'overlay' : 'chrome'"
+            [style.width.px]="dock.width()"
+          >
+            <!-- The expanded inspector loads on open; @loading shows a skeleton meanwhile. -->
+            @defer (when dockOpen()) {
+              <ptah-session-inspector
+                class="min-h-0 flex-1"
+                [tabId]="id"
+                presentation="embedded"
+                [hasLaneSurface]="true"
+                [stats]="stats()"
+                (laneRequested)="detail.selectLaneFor(id, $event)"
+                (agentSelected)="detail.selectLaneFor(id, $event)"
+                (closeRequested)="closeDock()"
+                [sessionTitle]="sessionTab(id)?.title ?? ''"
+                [sessionStatus]="state()"
+                [running]="state() === 'running'"
+                [workflow]="sessionTab(id)?.workflow ?? null"
+                [branch]="sessionTab(id)?.agentOrigin?.branch ?? null"
+                [selectedAgentKey]="detail.laneKeyFor(id)"
+                [focusSection]="inspectorSection()"
+              />
+            } @loading {
+              <div
+                class="flex min-h-0 flex-1 flex-col gap-2 p-4"
+                role="status"
+                aria-label="Loading session details"
+                data-inspector-skeleton
               >
-                <!-- The expanded inspector loads on open; @loading shows a skeleton meanwhile. -->
-                @defer (when dockOpen()) {
-                  <ptah-session-inspector
-                    class="min-h-0 flex-1"
-                    [tabId]="id"
-                    presentation="embedded"
-                    [hasLaneSurface]="true"
-                    [stats]="stats()"
-                    (laneRequested)="detail.selectLaneFor(id, $event)"
-                    (agentSelected)="detail.selectLaneFor(id, $event)"
-                    (closeRequested)="closeDock()"
-                    [sessionTitle]="sessionTab(id)?.title ?? ''"
-                    [sessionStatus]="state()"
-                    [running]="state() === 'running'"
-                    [workflow]="sessionTab(id)?.workflow ?? null"
-                    [branch]="sessionTab(id)?.agentOrigin?.branch ?? null"
-                    [selectedAgentKey]="detail.laneKeyFor(id)"
-                    [focusSection]="inspectorSection()"
-                  />
-                } @loading {
-                  <div
-                    class="flex min-h-0 flex-1 flex-col gap-2 p-4"
-                    role="status"
-                    aria-label="Loading session details"
-                    data-inspector-skeleton
-                  >
-                    <div class="skeleton h-4 w-32"></div>
-                    <div class="skeleton h-3 w-full"></div>
-                    <div class="skeleton h-3 w-3/4"></div>
-                  </div>
-                }
-              </aside>
+                <div class="skeleton h-4 w-32"></div>
+                <div class="skeleton h-3 w-full"></div>
+                <div class="skeleton h-3 w-3/4"></div>
+              </div>
             }
-          }
+          </aside>
         }
-        @if (compactSheetOpen()) {
-          @if (focusedId(); as id) {
+      }
+    }
+    @if (compactSheetOpen()) {
+      @if (focusedId(); as id) {
+        <div
+          class="absolute inset-0 z-50 overflow-hidden bg-base-100"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Session details"
+          tabindex="-1"
+          data-compact-sheet
+          data-glass-surface="overlay"
+          (keydown)="onSheetKeydown($event)"
+        >
+          @defer (when compactSheetOpen()) {
+            <ptah-session-inspector
+              class="block h-full min-h-0"
+              [tabId]="id"
+              presentation="sheet"
+              [hasLaneSurface]="true"
+              [stats]="stats()"
+              (laneRequested)="openLaneFromCompactSheet(id, $event)"
+              (agentSelected)="detail.selectLaneFor(id, $event)"
+              (closeRequested)="closeCompactSheet()"
+              [sessionTitle]="sessionTab(id)?.title ?? ''"
+              [sessionStatus]="state()"
+              [running]="state() === 'running'"
+              [workflow]="sessionTab(id)?.workflow ?? null"
+              [branch]="sessionTab(id)?.agentOrigin?.branch ?? null"
+              [selectedAgentKey]="detail.laneKeyFor(id)"
+              [focusSection]="inspectorSection()"
+            />
+          } @loading {
             <div
-              class="absolute inset-0 z-50 overflow-y-auto bg-base-100"
-              role="dialog"
-              aria-modal="true"
-              aria-label="Session details"
-              tabindex="-1"
-              data-compact-sheet
-              data-glass-surface="overlay"
-              (keydown)="onSheetKeydown($event)"
+              class="flex flex-col gap-2 p-4"
+              role="status"
+              aria-label="Loading session details"
+              data-inspector-skeleton
             >
-              @defer (when compactSheetOpen()) {
-                <ptah-session-inspector
-                  [tabId]="id"
-                  presentation="sheet"
-                  [hasLaneSurface]="true"
-                  [stats]="stats()"
-                  (laneRequested)="openLaneFromCompactSheet(id, $event)"
-                  (agentSelected)="detail.selectLaneFor(id, $event)"
-                  (closeRequested)="closeCompactSheet()"
-                  [sessionTitle]="sessionTab(id)?.title ?? ''"
-                  [sessionStatus]="state()"
-                  [running]="state() === 'running'"
-                  [workflow]="sessionTab(id)?.workflow ?? null"
-                  [branch]="sessionTab(id)?.agentOrigin?.branch ?? null"
-                  [selectedAgentKey]="detail.laneKeyFor(id)"
-                  [focusSection]="inspectorSection()"
-                />
-              } @loading {
-                <div
-                  class="flex flex-col gap-2 p-4"
-                  role="status"
-                  aria-label="Loading session details"
-                  data-inspector-skeleton
-                >
-                  <div class="skeleton h-4 w-32"></div>
-                  <div class="skeleton h-3 w-full"></div>
-                  <div class="skeleton h-3 w-3/4"></div>
-                </div>
-              }
+              <div class="skeleton h-4 w-32"></div>
+              <div class="skeleton h-3 w-full"></div>
+              <div class="skeleton h-3 w-3/4"></div>
             </div>
           }
-        }
-
+        </div>
+      }
+    }
   `,
 })
 export class CanvasInspectorDockComponent {
@@ -290,8 +348,10 @@ export class CanvasInspectorDockComponent {
   readonly dockOpen = model(false);
   readonly detailsOpen = model(false);
   readonly layoutChanged = output<void>();
-  readonly overlay = computed(() =>
-    this.splitDisplayed() || this.availableWidth() - this.dock.width() < CHAT_MIN_BESIDE_DOCK,
+  readonly overlay = computed(
+    () =>
+      this.splitDisplayed() ||
+      this.availableWidth() - this.dock.width() < CHAT_MIN_BESIDE_DOCK,
   );
   /**
    * The grip's maximum keeps the chat at least `CHAT_MIN_BESIDE_DOCK` wide, so a drag
@@ -300,7 +360,10 @@ export class CanvasInspectorDockComponent {
   readonly dockedMaxWidth = computed(() =>
     Math.max(
       this.dock.minWidth,
-      Math.min(this.dock.maxWidth(), Math.floor(this.availableWidth() - CHAT_MIN_BESIDE_DOCK)),
+      Math.min(
+        this.dock.maxWidth(),
+        Math.floor(this.availableWidth() - CHAT_MIN_BESIDE_DOCK),
+      ),
     ),
   );
   readonly compactWidth = INSPECTOR_TAB_WIDTH;
@@ -310,17 +373,27 @@ export class CanvasInspectorDockComponent {
   private readonly openState = inject(InspectorOpenStateService);
   private readonly injector = inject(Injector);
   private railInvokerKey: string | null = null;
+  private detailsInvoker: HTMLElement | null = null;
   private detailsFocusObserver: MutationObserver | null = null;
   readonly inspectorSection =
     signal<ReturnType<SessionInspectorComponent['focusSection']>>(null);
-  readonly compactSheetOpen = computed(() => this.compactSheet() && this.detailsOpen());
+  readonly compactSheetOpen = computed(
+    () => this.compactSheet() && this.detailsOpen(),
+  );
   /** The rail replaces the expanded dock; neither width is subtracted twice. */
   readonly occupiedWidth = computed(() =>
-    this.dockShown() ? (this.dockOpen() && !this.overlay() ? this.dock.width() : this.compactWidth) : 0,
+    this.dockShown()
+      ? this.dockOpen() && !this.overlay()
+        ? this.dock.width()
+        : this.compactWidth
+      : 0,
   );
 
   constructor() {
-    this.dock.bind(() => this.dockShown() && this.dockOpen(), this.availableWidth);
+    this.dock.bind(
+      () => this.dockShown() && this.dockOpen(),
+      this.availableWidth,
+    );
     // A host resize can still flip the overlay and unmount the grip, which then reports
     // nothing: drop its uncommitted draft so it cannot outlive the drag.
     effect(() => {
@@ -340,7 +413,9 @@ export class CanvasInspectorDockComponent {
     this.stopDetailsFocusObserver();
     afterNextRender(
       () => {
-        const shell = this.root().querySelector<HTMLElement>('[data-compact-sheet]');
+        const shell = this.root().querySelector<HTMLElement>(
+          '[data-compact-sheet]',
+        );
         if (!shell || !this.detailsOpen()) return;
         shell.focus();
         const focusClose = () => {
@@ -371,7 +446,26 @@ export class CanvasInspectorDockComponent {
     event?.stopPropagation();
     this.stopDetailsFocusObserver();
     this.detailsOpen.set(false);
-    afterNextRender(() => this.focusRailExpand(), { injector: this.injector });
+    afterNextRender(() => this.restoreDetailsFocus(), {
+      injector: this.injector,
+    });
+  }
+
+  private restoreDetailsFocus(): void {
+    const invoker = this.detailsInvoker;
+    this.detailsInvoker = null;
+    if (invoker?.isConnected) {
+      invoker.focus();
+      return;
+    }
+    const trigger = this.root().querySelector<HTMLElement>(
+      '[data-details-trigger]',
+    );
+    if (trigger) {
+      trigger.focus();
+      return;
+    }
+    this.focusRailExpand();
   }
 
   /**
@@ -386,8 +480,9 @@ export class CanvasInspectorDockComponent {
     const find = () => {
       const rail = root.querySelector('[data-inspector-rail]');
       if (key && rail) {
-        const control = Array.from(rail.querySelectorAll<HTMLElement>('[data-rail-control]'))
-          .find((candidate) => candidate.dataset['railControl'] === key);
+        const control = Array.from(
+          rail.querySelectorAll<HTMLElement>('[data-rail-control]'),
+        ).find((candidate) => candidate.dataset['railControl'] === key);
         if (control) return control;
       }
       return rail?.querySelector<HTMLElement>('[data-inspector-expand]');
@@ -442,8 +537,12 @@ export class CanvasInspectorDockComponent {
   private setDockExpanded(open: boolean): void {
     const id = this.focusedId();
     // The split overlay is transient: it never overwrites the persisted single-view state.
-    if (id && !this.splitDisplayed())
-      this.openState.setDocked(id, this.sessionTab(id)?.viewMode ?? 'full', open);
+    if (id && !this.splitDisplayed() && !this.compactSheet())
+      this.openState.setDocked(
+        id,
+        this.sessionTab(id)?.viewMode ?? 'full',
+        open,
+      );
     this.dockOpen.set(open);
   }
 
@@ -453,10 +552,15 @@ export class CanvasInspectorDockComponent {
     >,
   ): void {
     const root = this.root();
-    const invoker = root.ownerDocument.activeElement?.closest<HTMLElement>('[data-rail-control]');
-    this.railInvokerKey = invoker && root.contains(invoker) && invoker.closest('[data-inspector-rail]')
-      ? invoker.dataset['railControl'] ?? null
-      : null;
+    const invoker = root.ownerDocument.activeElement?.closest<HTMLElement>(
+      '[data-rail-control]',
+    );
+    this.railInvokerKey =
+      invoker &&
+      root.contains(invoker) &&
+      invoker.closest('[data-inspector-rail]')
+        ? (invoker.dataset['railControl'] ?? null)
+        : null;
     this.inspectorSection.set(section ?? null);
     if (this.compactSheet()) {
       this.detailsOpen.set(true);
@@ -474,8 +578,16 @@ export class CanvasInspectorDockComponent {
     this.railInvokerKey = null;
     this.stopDetailsFocusObserver();
     if (this.compactSheet()) {
+      if (!this.detailsOpen()) {
+        const active = this.root().ownerDocument.activeElement;
+        this.detailsInvoker = active instanceof HTMLElement ? active : null;
+      }
       this.detailsOpen.set(!this.detailsOpen());
       if (this.detailsOpen()) this.focusDetailsShell();
+      else
+        afterNextRender(() => this.restoreDetailsFocus(), {
+          injector: this.injector,
+        });
       return;
     }
     this.setDockExpanded(!this.dockOpen());
@@ -531,11 +643,14 @@ export class CanvasInspectorDockComponent {
       const loaded = dock.querySelector<HTMLElement>('[data-inspector-close]');
       if (!loaded) return;
       // Only move focus the user has not moved elsewhere meanwhile.
-      if (this.dockShown() && this.dockOpen() && root.ownerDocument.activeElement === tab)
+      if (
+        this.dockShown() &&
+        this.dockOpen() &&
+        root.ownerDocument.activeElement === tab
+      )
         loaded.focus();
       this.stopDetailsFocusObserver();
     });
     this.detailsFocusObserver.observe(dock, { childList: true, subtree: true });
   }
-
 }

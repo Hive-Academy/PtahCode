@@ -165,6 +165,12 @@ interface RailCloseRequest {
       :host-context([data-glass='on']) .canvas-rail-board-layout {
         gap: 8px;
       }
+      @media (max-width: 639.98px),
+        (max-height: 499.98px) and (max-width: 1023.98px) {
+        ::ng-deep ptah-canvas-rail [data-action='open-beside'] {
+          display: none;
+        }
+      }
       @keyframes rail-pane-enter {
         from {
           opacity: 0;
@@ -358,12 +364,12 @@ interface RailCloseRequest {
               </div>
             }
             <div
-              class="flex min-h-0 min-w-0 flex-1 overflow-x-auto"
-              [class.overflow-y-auto]="splitStacked() && splitDisplayed()"
-              [class.overflow-y-hidden]="!splitStacked() || !splitDisplayed()"
-              [class.flex-col]="splitStacked() && splitDisplayed()"
-              [class.flex-row]="!splitStacked() || !splitDisplayed()"
-              [class.gap-1]="splitDisplayed()"
+              class="flex min-h-0 min-w-0 flex-1 overflow-x-auto compact:overflow-x-hidden"
+              [class.overflow-y-auto]="splitStacked() && splitVisible()"
+              [class.overflow-y-hidden]="!splitStacked() || !splitVisible()"
+              [class.flex-col]="splitStacked() && splitVisible()"
+              [class.flex-row]="!splitStacked() || !splitVisible()"
+              [class.gap-1]="splitVisible()"
               [attr.inert]="compactSheetOpen() ? '' : null"
               data-testid="rail-pane-container"
             >
@@ -374,26 +380,24 @@ interface RailCloseRequest {
                   <section
                     class="relative flex-1"
                     data-testid="canvas-tile"
-                    [animate.enter]="splitDisplayed() ? 'rail-pane-enter' : ''"
-                    [class.min-w-[360px]]="splitDisplayed()"
-                    [class.compact:min-w-0]="splitDisplayed()"
-                    [class.min-h-0]="!splitDisplayed() || !splitStacked()"
-                    [class.min-h-[240px]]="splitDisplayed() && splitStacked()"
+                    [animate.enter]="splitVisible() ? 'rail-pane-enter' : ''"
+                    [class.min-w-[360px]]="splitVisible()"
+                    [class.min-w-0]="!splitVisible()"
+                    [class.min-h-0]="!splitVisible() || !splitStacked()"
+                    [class.min-h-[240px]]="splitVisible() && splitStacked()"
                     [class.overflow-hidden]="orchestratorLane"
                     [class.overflow-y-auto]="!orchestratorLane"
-                    [class.border-base-content-muted]="splitDisplayed()"
+                    [class.border-base-content-muted]="splitVisible()"
                     [class.border-l]="
-                      splitDisplayed() &&
+                      splitVisible() &&
                       !splitStacked() &&
                       paneNumber(side) === 2
                     "
                     [class.border-t]="
-                      splitDisplayed() &&
-                      splitStacked() &&
-                      paneNumber(side) === 2
+                      splitVisible() && splitStacked() && paneNumber(side) === 2
                     "
                     [attr.data-pane-divider]="
-                      splitDisplayed() && paneNumber(side) === 2
+                      splitVisible() && paneNumber(side) === 2
                         ? splitStacked()
                           ? 'horizontal'
                           : 'vertical'
@@ -410,7 +414,8 @@ interface RailCloseRequest {
                       [focusedTabId]="id"
                       [paneId]="side"
                       [paneFocused]="activeSide() === side"
-                      [splitDisplayed]="splitDisplayed()"
+                      [splitDisplayed]="splitVisible()"
+                      (toggleDetailsRequested)="toggleDetails()"
                       (closeSplitRequested)="closeSplit()"
                       (closePaneRequested)="closePane($event)"
                       (swapPanesRequested)="swapPanes()"
@@ -545,6 +550,9 @@ export class CanvasRailBoardComponent {
     'right',
   ]);
   readonly splitDisplayed = computed(() => !!this.otherTabId());
+  readonly splitVisible = computed(
+    () => this.splitDisplayed() && !(this.breakpoints?.isCompact() ?? false),
+  );
   readonly splitStacked = computed(() => this.layout.containerWidth() < 1440);
   effectiveLaneKind(
     tabId: string,
@@ -1065,6 +1073,8 @@ export class CanvasRailBoardComponent {
   }
 
   paneTab(side: 'left' | 'right'): string | null {
+    if (this.breakpoints?.isCompact() && side !== this.activeSide())
+      return null;
     const focused = this.store.focusedTabIdFor(this.workspacePath());
     const other = this.otherTabId();
     if (side !== this.activeSide()) {
@@ -1118,6 +1128,7 @@ export class CanvasRailBoardComponent {
   }
 
   openBeside(id: string): void {
+    if (this.breakpoints?.isCompact()) return;
     const ids = this.orderedTiles().map((tile) => tile.tabId);
     const current = this.activeId();
     if (!ids.includes(id) || !current || !ids.includes(current)) {

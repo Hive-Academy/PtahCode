@@ -44,6 +44,18 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
       class="group/pane relative flex h-full min-h-0 flex-col bg-base-100"
     >
       @if (focusedTabId(); as id) {
+        <div
+          class="hidden shrink-0 justify-end border-b border-surface-border px-2 compact:flex"
+        >
+          <button
+            type="button"
+            data-details-trigger
+            class="min-h-11 min-w-11 rounded px-3 text-sm text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            (click)="toggleDetailsRequested.emit()"
+          >
+            Session details
+          </button>
+        </div>
         @if (splitDisplayed()) {
           <ptah-canvas-focus-header
             class="absolute right-2 top-2 z-20 rounded bg-base-100 opacity-0 hover:opacity-100 group-hover/pane:opacity-100 focus-within:opacity-100"
@@ -101,6 +113,7 @@ export class CanvasFocusAreaComponent {
   readonly closeSplitRequested = output<'left' | 'right'>();
   readonly closePaneRequested = output<'left' | 'right'>();
   readonly swapPanesRequested = output<'left' | 'right'>();
+  readonly toggleDetailsRequested = output<void>();
   readonly tabs = inject(TabManagerService);
   readonly detail = inject(CanvasDetailService);
   private readonly metrics = inject(CanvasRenderMetricsService);

@@ -295,6 +295,7 @@ class FocusStub {
   readonly closeSplitRequested = output<'left' | 'right'>();
   readonly closePaneRequested = output<'left' | 'right'>();
   readonly swapPanesRequested = output<'left' | 'right'>();
+  readonly toggleDetailsRequested = output<void>();
 }
 @Component({
   selector: 'ptah-session-inspector',
@@ -882,7 +883,7 @@ describe('CanvasRailBoardComponent rendering', () => {
       'utf8',
     );
     expect(source).toMatch(
-      /<section[^>]*data-testid="canvas-tile"[^>]*\[animate\.enter\]="splitDisplayed\(\) \? 'rail-pane-enter' : ''"/,
+      /<section[^>]*data-testid="canvas-tile"[^>]*\[animate\.enter\]="splitVisible\(\) \? 'rail-pane-enter' : ''"/,
     );
     expect(source).toMatch(
       /\[data-testid=['"]rail-pane-container['"]\]:has\(> \.rail-pane-enter\) \{\s*overflow: clip;\s*\}/,
@@ -1512,7 +1513,7 @@ describe('CanvasRailBoardComponent rendering', () => {
     ).not.toBeNull();
   });
 
-  it('split and the compact sheet start from the rail with no separator', async () => {
+  it('split starts from the rail and a narrow board hides it without a separator', async () => {
     const { fixture, width } = mount();
     fixture.componentInstance.openBeside('b');
     fixture.detectChanges();
@@ -1526,7 +1527,7 @@ describe('CanvasRailBoardComponent rendering', () => {
     fixture.detectChanges();
     await completeDeferBlocks(fixture);
     fixture.detectChanges();
-    expect(dockParts(fixture.nativeElement).tab).not.toBeNull();
+    expect(dockParts(fixture.nativeElement).tab).toBeNull();
     expect(dockParts(fixture.nativeElement).separator).toBeNull();
   });
 
@@ -2519,8 +2520,8 @@ describe('CanvasRailBoardComponent rendering', () => {
         expect(pane.classList).toContain('min-h-[240px]');
         expect(pane.classList).not.toContain('min-h-[400px]');
         expect(pane.classList.contains('min-w-[360px]')).toBe(true);
-        // Compact splits drop the fixed minimum width so the pane fits a phone screen.
-        expect(pane.classList).toContain('compact:min-w-0');
+        // A compact window shows one pane, so the fixed minimum width is not set there.
+        expect(pane.classList).not.toContain('min-w-0');
         // The pane's floating controls live in the focus area; the wrapper adds no control over them.
         expect(
           pane.querySelector('ptah-canvas-focus-area [data-header-menu]'),
@@ -2602,7 +2603,9 @@ describe('CanvasRailBoardComponent rendering', () => {
     expect(instance.dockOpen()).toBe(false);
     // Expand from the rail: the sidebar opens as an overlay over the panes.
     fixture.nativeElement
-      .querySelector('[data-inspector-rail] [data-inspector-expand]')
+      .querySelector<HTMLButtonElement>(
+        '[data-inspector-rail] [data-inspector-expand]',
+      )
       .click();
     fixture.detectChanges();
     await completeDeferBlocks(fixture);
@@ -3946,6 +3949,77 @@ describe('CanvasRailBoardComponent rendering', () => {
     class DrawerPortalOutletHostComponent {
       readonly drawer = inject(NavigationDrawerService);
     }
+
+    it('keeps a split through compact while showing one pane and a details sheet', async () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('expanded');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+      try {
+        const { fixture, width } = mount(
+          true,
+          2,
+          'a',
+          undefined,
+          false,
+          false,
+          true,
+        );
+        const instance = fixture.componentInstance;
+        instance.openBeside('b');
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelectorAll('[data-pane-side]'),
+        ).toHaveLength(2);
+
+        width.set(844);
+        fake.setBreakpoint('compact');
+        fixture.detectChanges();
+        expect(instance.splitDisplayed()).toBe(true);
+        expect(instance.splitVisible()).toBe(false);
+        expect(
+          fixture.nativeElement.querySelectorAll('[data-pane-side]'),
+        ).toHaveLength(1);
+        expect(instance.dockShown()).toBe(false);
+        expect(
+          fixture.nativeElement.querySelector('[data-inspector-rail]'),
+        ).toBeNull();
+
+        instance.toggleDetails();
+        fixture.detectChanges();
+        await completeDeferBlocks(fixture);
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-compact-sheet]'),
+        ).not.toBeNull();
+        fixture.nativeElement
+          .querySelector<HTMLButtonElement>('[data-inspector-close]')
+          .click();
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-compact-sheet]'),
+        ).toBeNull();
+        expect(
+          fixture.nativeElement
+            .querySelector('[data-testid="rail-pane-container"]')
+            ?.hasAttribute('inert'),
+        ).toBe(false);
+
+        fake.setBreakpoint('expanded');
+        width.set(1400);
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelectorAll('[data-pane-side]'),
+        ).toHaveLength(2);
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
 
     it('opens sessions in the compact drawer and keeps the inline rail at medium and expanded widths', () => {
       const prevMatchMedia = window.matchMedia;
