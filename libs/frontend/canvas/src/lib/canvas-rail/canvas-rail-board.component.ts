@@ -409,7 +409,6 @@ interface RailCloseRequest {
                       [paneId]="side"
                       [paneFocused]="activeSide() === side"
                       [splitDisplayed]="splitVisible()"
-                      [showDetailsOpener]="compactSheet()"
                       (toggleDetailsRequested)="toggleDetails($event)"
                       (closeSplitRequested)="closeSplit()"
                       (closePaneRequested)="closePane($event)"

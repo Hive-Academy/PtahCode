@@ -81,7 +81,7 @@ describe(InspectorGitSectionComponent.name, () => {
     expect(root.textContent).toContain('feat/inspector');
   });
 
-  it('shows the branch and signed counts in the shared section and opens Review changes', () => {
+  it('shows the branch and signed counts in the shared section and opens Review changes', async () => {
     const { fixture, root, openScm } = render(knownGit);
     const reviewRequested = jest.fn();
     fixture.componentInstance.reviewRequested.subscribe(reviewRequested);
@@ -103,8 +103,31 @@ describe(InspectorGitSectionComponent.name, () => {
     expect(review?.textContent?.trim()).toBe('Review changes');
     expect(review?.tabIndex).toBe(0);
     review?.click();
-    expect(reviewRequested).toHaveBeenCalledTimes(1);
     expect(openScm).toHaveBeenCalledTimes(1);
+    expect(openScm).toHaveBeenCalledWith({ returnToDetailsTrigger: true });
+    expect(reviewRequested).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(reviewRequested).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not emit reviewRequested when openScm rejects', async () => {
+    const { fixture, root, openScm } = render(knownGit);
+    openScm.mockRejectedValueOnce(new Error('No workspace folder'));
+    const errorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    try {
+      const reviewRequested = jest.fn();
+      fixture.componentInstance.reviewRequested.subscribe(reviewRequested);
+      root
+        .querySelector<HTMLButtonElement>('button[data-ptah-button]')
+        ?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(reviewRequested).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('labels partial counts and distinguishes zero from unavailable', () => {

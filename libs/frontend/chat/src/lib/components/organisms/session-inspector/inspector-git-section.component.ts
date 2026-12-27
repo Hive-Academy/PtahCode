@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -213,6 +214,7 @@ export class InspectorGitSectionComponent {
   /** Bumped by `Retry` so the tracking effect untracks and tracks again. */
   private readonly retryNonce = signal(0);
   protected readonly retrying = signal(false);
+  private destroyed = false;
 
   private readonly lookup = computed(() =>
     this.tabs.findTabByIdAcrossWorkspaces(this.tabId()),
@@ -256,6 +258,9 @@ export class InspectorGitSectionComponent {
   });
 
   constructor() {
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+    });
     effect((onCleanup) => {
       const root = this.gitRoot();
       const tabId = this.tabId();
@@ -277,10 +282,16 @@ export class InspectorGitSectionComponent {
   }
 
   protected reviewChanges(): void {
-    this.reviewRequested.emit();
-    this.changeSetActions.openScm().catch((error: unknown) => {
-      // openScm already logs and restores the dock; nothing else to undo.
-      console.error('[SessionInspector] Could not open the review', error);
-    });
+    this.changeSetActions
+      .openScm({ returnToDetailsTrigger: true })
+      .then(() => {
+        if (!this.destroyed) {
+          this.reviewRequested.emit();
+        }
+      })
+      .catch((error: unknown) => {
+        // openScm already logs and restores the dock; nothing else to undo.
+        console.error('[SessionInspector] Could not open the review', error);
+      });
   }
 }

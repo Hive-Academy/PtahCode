@@ -313,28 +313,40 @@ describe('ChangeSetActionsService', () => {
         configurable: true,
       });
       try {
+        const opener = document.createElement('button');
+        const secondOpener = document.createElement('button');
         let compactOpen = false;
+        let currentSessionId = 0;
         const openCompact = jest.fn(() => {
           compactOpen = true;
+          currentSessionId += 1;
           return true;
         });
         const closeCompact = jest.fn(() => {
           compactOpen = false;
+          currentSessionId += 1;
         });
         const service = create();
         TestBed.inject(CompactGitBridge).register({
           isOpen: () => compactOpen,
           open: openCompact,
           close: closeCompact,
+          sessionId: () => currentSessionId,
         });
 
-        await service.openScm();
+        await service.openScm({ returnToDetailsTrigger: true });
 
         expect(openCompact).toHaveBeenCalledTimes(1);
+        expect(openCompact).toHaveBeenLastCalledWith({
+          returnToDetailsTrigger: true,
+        });
         expect(mockSelectComparison).toHaveBeenCalledWith('worktree');
         expect(setEditorPanelVisible).not.toHaveBeenCalled();
 
-        await service.review(CHANGE_SET);
+        // A second open request while the compact sheet is already open must not
+        // re-invoke open() (preserving the original return target).
+        await service.review(CHANGE_SET, secondOpener);
+        expect(openCompact).toHaveBeenCalledTimes(1);
         expect(mockOpenChangeSet).toHaveBeenCalledTimes(1);
         expect(setEditorPanelVisible).not.toHaveBeenCalled();
 
@@ -342,11 +354,83 @@ describe('ChangeSetActionsService', () => {
         mockOpenFile.mockImplementation(() => {
           throw new Error('boom');
         });
-        await expect(service.openFile(CHANGE_SET, 'src/a.ts')).rejects.toThrow(
-          'Could not open src/a.ts.',
-        );
+        await expect(
+          service.openFile(CHANGE_SET, 'src/a.ts', opener),
+        ).rejects.toThrow('Could not open src/a.ts.');
+        expect(openCompact).toHaveBeenCalledTimes(2);
+        expect(openCompact).toHaveBeenLastCalledWith({ opener });
         expect(closeCompact).toHaveBeenCalledTimes(1);
+        expect(closeCompact).toHaveBeenLastCalledWith({ restoreFocus: false });
         expect(setEditorPanelVisible).not.toHaveBeenCalled();
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('refuses when compact handler is missing or returns false and scopes rollback to the opening identity', async () => {
+      const prevMatchMedia = window.matchMedia;
+      Object.defineProperty(window, 'matchMedia', {
+        value: jest.fn((query: string) => ({
+          matches: query === LAYOUT_BREAKPOINT_QUERIES.compact,
+          media: query,
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        })),
+        configurable: true,
+      });
+      try {
+        const service = create();
+        await expect(service.openScm()).rejects.toThrow(
+          'Could not open the review.',
+        );
+        expect(setEditorPanelVisible).not.toHaveBeenCalled();
+
+        let compactOpen = false;
+        let currentSessionId = 0;
+        const closeCompact = jest.fn(() => {
+          compactOpen = false;
+          currentSessionId += 1;
+        });
+        const bridge = TestBed.inject(CompactGitBridge);
+        bridge.register({
+          isOpen: () => compactOpen,
+          open: () => false,
+          close: closeCompact,
+          sessionId: () => currentSessionId,
+        });
+        await expect(service.openScm()).rejects.toThrow(
+          'Could not open the review.',
+        );
+        expect(closeCompact).not.toHaveBeenCalled();
+
+        // Simulate request A failing after the user went Back and reopened Git
+        // from the toolbar (advancing sessionId): A's rollback must not close B.
+        bridge.register({
+          isOpen: () => compactOpen,
+          open: () => {
+            compactOpen = true;
+            currentSessionId += 1;
+            return true;
+          },
+          close: closeCompact,
+          sessionId: () => currentSessionId,
+        });
+        mockSelectComparison.mockImplementationOnce(() => {
+          // Close A and reopen toolbar B before A rejects.
+          compactOpen = false;
+          currentSessionId += 1;
+          compactOpen = true;
+          currentSessionId += 1;
+          throw new Error('late failure');
+        });
+        await expect(service.openScm()).rejects.toThrow(
+          'Could not open the review.',
+        );
+        expect(compactOpen).toBe(true);
+        expect(closeCompact).not.toHaveBeenCalled();
       } finally {
         Object.defineProperty(window, 'matchMedia', {
           value: prevMatchMedia,

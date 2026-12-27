@@ -355,14 +355,18 @@ function contentChildren(
   const content: HTMLElement = fixture.nativeElement.querySelector(
     '.chat-scroll-content',
   );
-    return Array.from(content.children).flatMap((child) =>
-      child.classList.contains('chat-msg-item') ? Array.from(child.children) : [child],
-    ).map(
-    (child) =>
-      child.getAttribute('data-ptah-transcript-message-id') ??
-      child.getAttribute('data-testid') ??
-      child.tagName,
-  );
+  return Array.from(content.children)
+    .flatMap((child) =>
+      child.classList.contains('chat-msg-item')
+        ? Array.from(child.children)
+        : [child],
+    )
+    .map(
+      (child) =>
+        child.getAttribute('data-ptah-transcript-message-id') ??
+        child.getAttribute('data-testid') ??
+        child.tagName,
+    );
 }
 
 function deferred<T>(): {
@@ -427,10 +431,16 @@ describe('ChatTranscriptComponent display wiring (TASK_2026_623 Task 24.1)', () 
       await settle(fixture);
       query(fixture, 'turn-summary-chip-toggle')?.click();
       fixture.detectChanges();
-      query(fixture, 'turn-summary-review-all')?.click();
-      query(fixture, 'turn-summary-file-action')?.click();
-      expect(review).toHaveBeenCalledWith(TURN_1_CHANGE_SET);
-      expect(openFile).toHaveBeenCalledWith(TURN_1_CHANGE_SET, TURN_1_CHANGE_SET.files[0].path);
+      const reviewButton = query(fixture, 'turn-summary-review-all');
+      const fileButton = query(fixture, 'turn-summary-file-action');
+      reviewButton?.click();
+      fileButton?.click();
+      expect(review).toHaveBeenCalledWith(TURN_1_CHANGE_SET, reviewButton);
+      expect(openFile).toHaveBeenCalledWith(
+        TURN_1_CHANGE_SET,
+        TURN_1_CHANGE_SET.files[0].path,
+        fileButton,
+      );
     });
     it('shows a failed chip review action and clears the error on retry', async () => {
       configure({
@@ -438,7 +448,8 @@ describe('ChatTranscriptComponent display wiring (TASK_2026_623 Task 24.1)', () 
         changeSets: signal([TURN_1_CHANGE_SET]),
       });
       const actions = TestBed.inject(ChangeSetActionsService);
-      const review = jest.spyOn(actions, 'review')
+      const review = jest
+        .spyOn(actions, 'review')
         .mockRejectedValueOnce(new Error('Review is unavailable right now.'))
         .mockResolvedValueOnce(undefined);
       const fixture = mount(TAB);
@@ -451,7 +462,9 @@ describe('ChatTranscriptComponent display wiring (TASK_2026_623 Task 24.1)', () 
       const alert = query(fixture, 'chat-change-set-error');
       expect(alert?.getAttribute('role')).toBe('alert');
       expect(alert?.textContent).toContain('Review is unavailable right now.');
-      expect(alert?.querySelector('lucide-angular')?.getAttribute('aria-hidden')).toBe('true');
+      expect(
+        alert?.querySelector('lucide-angular')?.getAttribute('aria-hidden'),
+      ).toBe('true');
 
       query(fixture, 'turn-summary-review-all')?.click();
       await settle(fixture);
@@ -497,7 +510,6 @@ describe('ChatTranscriptComponent display wiring (TASK_2026_623 Task 24.1)', () 
         selection: null,
       });
     });
-
   });
 
   describe('lazy turn-recap load (decisions #101, #104)', () => {

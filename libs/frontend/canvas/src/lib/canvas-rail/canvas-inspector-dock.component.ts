@@ -120,7 +120,7 @@ export function injectCanvasInspectorDockState(sources: {
       source.split && previous?.source.split ? previous.value : source.open,
   });
   const dockShown = computed(
-    () => sources.focusedId() !== null && !compactSheet(),
+    () => sources.focusedId() !== null && !breakpoints.isCompact(),
   );
   // The compact inspector replaces the expanded dock; it never reduces this input.
   const dockAvailableWidth = computed(() =>
@@ -164,7 +164,7 @@ export function injectCanvasInspectorDockState(sources: {
     `,
   ],
   template: `
-    @if (dockShown() && !compactSheet()) {
+    @if (dockShown() && !compactSheetOpen() && !isCompactViewport()) {
       @if (focusedId(); as id) {
         <!-- Every inspector reference is deferred so it stays out of the initial bundle.
                  The block wraps the rail's @if, so it loads while the dock is open too and a
@@ -376,12 +376,15 @@ export class CanvasInspectorDockComponent {
   private detailsFocusObserver: MutationObserver | null = null;
   readonly inspectorSection =
     signal<ReturnType<SessionInspectorComponent['focusSection']>>(null);
+  protected readonly isCompactViewport = computed(() =>
+    this.breakpoints.isCompact(),
+  );
   readonly compactSheetOpen = computed(
     () => this.compactSheet() && this.detailsOpen(),
   );
   /** The rail replaces the expanded dock; neither width is subtracted twice. */
   readonly occupiedWidth = computed(() =>
-    this.dockShown()
+    this.dockShown() && !this.isCompactViewport()
       ? this.dockOpen() && !this.overlay()
         ? this.dock.width()
         : this.compactWidth
@@ -457,12 +460,14 @@ export class CanvasInspectorDockComponent {
       invoker.focus();
       return;
     }
-    const trigger = this.root().querySelector<HTMLElement>(
-      '[data-details-trigger]',
-    );
-    if (trigger) {
-      trigger.focus();
-      return;
+    if (this.breakpoints.isCompact()) {
+      const trigger = this.root().querySelector<HTMLElement>(
+        '[data-details-trigger]',
+      );
+      if (trigger) {
+        trigger.focus();
+        return;
+      }
     }
     this.focusRailExpand();
   }

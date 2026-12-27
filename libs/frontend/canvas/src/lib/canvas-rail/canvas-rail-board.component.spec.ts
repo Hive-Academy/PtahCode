@@ -298,7 +298,6 @@ class FocusStub {
   readonly paneId = input<'left' | 'right'>('left');
   readonly paneFocused = input(true);
   readonly splitDisplayed = input(false);
-  readonly showDetailsOpener = input(false);
   readonly closeSplitRequested = output<'left' | 'right'>();
   readonly closePaneRequested = output<'left' | 'right'>();
   readonly swapPanesRequested = output<'left' | 'right'>();
@@ -1562,7 +1561,7 @@ describe('CanvasRailBoardComponent rendering', () => {
     ).not.toBeNull();
   });
 
-  it('split starts from the rail and a narrow board hides it without a separator', async () => {
+  it('split and the compact sheet start from the rail with no separator', async () => {
     const { fixture, width } = mount();
     fixture.componentInstance.openBeside('b');
     fixture.detectChanges();
@@ -1576,7 +1575,7 @@ describe('CanvasRailBoardComponent rendering', () => {
     fixture.detectChanges();
     await completeDeferBlocks(fixture);
     fixture.detectChanges();
-    expect(dockParts(fixture.nativeElement).tab).toBeNull();
+    expect(dockParts(fixture.nativeElement).tab).not.toBeNull();
     expect(dockParts(fixture.nativeElement).separator).toBeNull();
   });
 
@@ -4015,6 +4014,9 @@ describe('CanvasRailBoardComponent rendering', () => {
           true,
         );
         const instance = fixture.componentInstance;
+        width.set(1500);
+        fixture.detectChanges();
+        expect(instance.splitStacked()).toBe(false);
         instance.openBeside('b');
         fixture.detectChanges();
         expect(
@@ -4458,7 +4460,7 @@ describe('CanvasRailBoardComponent rendering', () => {
       }
     });
 
-    it('keeps a 44 px Session details opener on a narrow (<400 px) desktop board and reopens after closing', async () => {
+    it('keeps the inspector rail on a narrow (<400 px) desktop board and shows the 44 px Session details opener only in compact viewport', async () => {
       const prevMatchMedia = window.matchMedia;
       const fake = createFakeMatchMedia('expanded');
       Object.defineProperty(window, 'matchMedia', {
@@ -4475,69 +4477,128 @@ describe('CanvasRailBoardComponent rendering', () => {
           true,
           true,
         );
-        width.set(1024);
-        fixture.detectChanges();
-        await completeDeferBlocks(fixture);
-        fixture.detectChanges();
-        expect(
-          fixture.nativeElement.querySelector('[data-details-trigger]'),
-        ).toBeNull();
-        expect(
-          fixture.nativeElement.querySelector('[data-inspector-rail]'),
-        ).not.toBeNull();
+        document.body.appendChild(fixture.nativeElement);
+        try {
+          width.set(1024);
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          const desktopTrigger =
+            fixture.nativeElement.querySelector<HTMLButtonElement>(
+              '[data-details-trigger]',
+            );
+          expect(
+            desktopTrigger?.parentElement?.classList.contains('hidden'),
+          ).toBe(true);
+          expect(
+            fixture.nativeElement.querySelector('[data-inspector-rail]'),
+          ).not.toBeNull();
 
-        width.set(380);
-        fixture.detectChanges();
-        await completeDeferBlocks(fixture);
-        fixture.detectChanges();
-        expect(
-          fixture.nativeElement.querySelector('[data-inspector-rail]'),
-        ).toBeNull();
-        expect(
-          fixture.nativeElement.querySelector('[data-compact-sheet]'),
-        ).toBeNull();
-        const trigger = fixture.nativeElement.querySelector<HTMLButtonElement>(
-          '[data-details-trigger]',
-        );
-        expect(trigger).not.toBeNull();
-        expect(trigger?.classList.contains('min-h-11')).toBe(true);
-        expect(trigger?.classList.contains('min-w-11')).toBe(true);
+          // Narrow (<400 px) desktop board preserves the main-branch inspector rail
+          // with no visible opener row until the rail opens the details sheet.
+          width.set(380);
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          expect(
+            fixture.nativeElement.querySelector('[data-inspector-rail]'),
+          ).not.toBeNull();
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).toBeNull();
+          expect(
+            fixture.nativeElement
+              .querySelector<HTMLButtonElement>('[data-details-trigger]')
+              ?.parentElement?.classList.contains('hidden'),
+          ).toBe(true);
 
-        trigger?.click();
-        fixture.detectChanges();
-        await completeDeferBlocks(fixture);
-        fixture.detectChanges();
-        expect(
-          fixture.nativeElement.querySelector('[data-compact-sheet]'),
-        ).not.toBeNull();
+          const railExpand =
+            fixture.nativeElement.querySelector<HTMLButtonElement>(
+              '[data-inspector-expand]',
+            );
+          railExpand?.click();
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).not.toBeNull();
+          expect(
+            fixture.nativeElement.querySelector('[data-inspector-rail]'),
+          ).toBeNull();
 
-        fixture.nativeElement
-          .querySelector<HTMLButtonElement>('[data-inspector-close]')
-          ?.click();
-        fixture.detectChanges();
-        expect(
-          fixture.nativeElement.querySelector('[data-compact-sheet]'),
-        ).toBeNull();
+          fixture.nativeElement
+            .querySelector<HTMLButtonElement>('[data-inspector-close]')
+            ?.click();
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          await fixture.whenStable();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).toBeNull();
+          const restoredExpand =
+            fixture.nativeElement.querySelector<HTMLButtonElement>(
+              '[data-inspector-expand]',
+            );
+          expect(restoredExpand).not.toBeNull();
+          expect(document.activeElement).toBe(restoredExpand);
 
-        const triggerAfterClose =
-          fixture.nativeElement.querySelector<HTMLButtonElement>(
-            '[data-details-trigger]',
-          );
-        expect(triggerAfterClose).not.toBeNull();
-        triggerAfterClose?.click();
-        fixture.detectChanges();
-        expect(
-          fixture.nativeElement.querySelector('[data-compact-sheet]'),
-        ).not.toBeNull();
+          // Compact viewport suppresses the rail and exposes the 44 px opener row.
+          fake.setBreakpoint('compact');
+          fixture.detectChanges();
+          expect(
+            fixture.nativeElement.querySelector('[data-inspector-rail]'),
+          ).toBeNull();
+          const compactTrigger =
+            fixture.nativeElement.querySelector<HTMLButtonElement>(
+              '[data-details-trigger]',
+            );
+          expect(compactTrigger).not.toBeNull();
+          expect(
+            compactTrigger?.parentElement?.classList.contains('compact:flex'),
+          ).toBe(true);
+          expect(compactTrigger?.classList.contains('min-h-11')).toBe(true);
+          expect(compactTrigger?.classList.contains('min-w-11')).toBe(true);
 
-        width.set(1024);
-        fixture.detectChanges();
-        expect(
-          fixture.nativeElement.querySelector('[data-details-trigger]'),
-        ).toBeNull();
-        expect(
-          fixture.nativeElement.querySelector('[data-inspector-dock]'),
-        ).not.toBeNull();
+          compactTrigger?.click();
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).not.toBeNull();
+
+          fixture.nativeElement
+            .querySelector<HTMLButtonElement>('[data-inspector-close]')
+            ?.click();
+          fixture.detectChanges();
+          await fixture.whenStable();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).toBeNull();
+          expect(document.activeElement).toBe(compactTrigger);
+
+          compactTrigger?.click();
+          fixture.detectChanges();
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).not.toBeNull();
+
+          fake.setBreakpoint('expanded');
+          width.set(1024);
+          fixture.detectChanges();
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).toBeNull();
+          expect(
+            fixture.nativeElement.querySelector('[data-inspector-dock]'),
+          ).not.toBeNull();
+        } finally {
+          fixture.nativeElement.remove();
+        }
       } finally {
         Object.defineProperty(window, 'matchMedia', {
           value: prevMatchMedia,

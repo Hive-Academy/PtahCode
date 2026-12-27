@@ -559,4 +559,39 @@ describe('CanvasInspectorDockComponent', () => {
       });
     }
   });
+
+  it('keeps the inspector rail on a narrow desktop board until the details sheet opens', async () => {
+    const { fixture } = mount();
+    fixture.componentRef.setInput('dockOpen', false);
+    fixture.componentRef.setInput('compactSheet', true);
+    fixture.detectChanges();
+    await completeDeferBlocks(fixture);
+
+    expect(
+      fixture.nativeElement.querySelector('[data-inspector-rail]'),
+    ).not.toBeNull();
+    expect(fixture.componentInstance.occupiedWidth()).toBe(INSPECTOR_TAB_WIDTH);
+
+    fixture.componentInstance.expandInspector('agents');
+    fixture.detectChanges();
+    await completeDeferBlocks(fixture);
+
+    expect(
+      fixture.nativeElement.querySelector('[data-compact-sheet]'),
+    ).not.toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('[data-inspector-rail]'),
+    ).toBeNull();
+
+    fixture.componentInstance.closeCompactSheet();
+    fixture.detectChanges();
+    await completeDeferBlocks(fixture);
+
+    expect(
+      fixture.nativeElement.querySelector('[data-compact-sheet]'),
+    ).toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('[data-inspector-rail]'),
+    ).not.toBeNull();
+  });
 });
