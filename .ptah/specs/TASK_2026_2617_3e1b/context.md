@@ -43,7 +43,7 @@
 | 8 | B7 Tasks, Reviews, Machines on phone | TASK_2026_2629_3cbb | - | next (2 of 4) |
 | 9 | B8 Apps, Bots, Analytics, Voice on phone | TASK_2026_2630_6544 | - | Analytics, Voice, Bots first (3 of 4); Apps page: no more work |
 | 10 | B6 Canvas detail, inspector, split panes | TASK_2026_2631_5523 | #2074 | in review (remote-first order, 1 of 4) |
-| 11 | B4 Tablet and narrow window: overlay drawers, git dock as sheet | - | - | not started, last; remote needs only |
+| 11 | B4 Tablet and narrow window: overlay drawers, git dock as sheet | TASK_2026_2639_cac5 | #2076 | in review (stacked on #2074) |
 
 The session that changes the state of a phase updates its row in the same pull request.
 
