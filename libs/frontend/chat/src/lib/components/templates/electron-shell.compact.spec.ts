@@ -902,13 +902,14 @@ describe('ElectronShellComponent compact branch & state split', () => {
     try {
       expect(bridge.epoch).toBe(epoch);
       expect(bridge.open()).toBe(false);
+      // The refusal marks the request stale, so its caller shows no error.
+      expect(bridge.epoch).toBeGreaterThan(epoch);
     } finally {
       surfaceRouterStub.pendingSurface.mockReturnValue(null);
     }
 
     // Settled, but the surface effect has not run yet.
     appStateStub.currentView.set('analytics');
-    expect(bridge.epoch).toBe(epoch);
     expect(bridge.open()).toBe(false);
     fixture.detectChanges();
     expect(sheet()).toBeNull();

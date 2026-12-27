@@ -16,6 +16,7 @@ import {
   ChangeSetActionsService,
   CompactGitBridge,
   REVIEW_COMMANDS,
+  StaleReviewRequestError,
 } from './change-set-actions.service';
 import { ChangeSetStore, type ChangeSetMarks } from './change-set.store';
 
@@ -418,6 +419,32 @@ describe('ChangeSetActionsService', () => {
       }
     });
 
+    it.each([
+      ['a cancellation when the shell moves the epoch', 1, true],
+      ['a failure when the epoch stays', 0, false],
+    ])('reports a refused compact open as %s', async (_, step, stale) => {
+      const restoreMatchMedia = useCompactBreakpoint();
+      try {
+        const service = create();
+        let epoch = 0;
+        TestBed.inject(CompactGitBridge).register({
+          isOpen: () => false,
+          open: () => {
+            epoch += step;
+            return false;
+          },
+          close: jest.fn(),
+          epoch: () => epoch,
+        });
+        const error: unknown = await service.openScm().catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(Error);
+        expect(error instanceof StaleReviewRequestError).toBe(stale);
+        expect(mockSelectComparison).not.toHaveBeenCalled();
+      } finally {
+        restoreMatchMedia();
+      }
+    });
+
     it('refuses when compact handler is missing or returns false without navigating', async () => {
       const restoreMatchMedia = useCompactBreakpoint();
       try {
@@ -492,10 +519,11 @@ describe('ChangeSetActionsService', () => {
         current = false;
         deferred.resolve();
 
-        expect((await pending).map((result) => result.status)).toEqual([
-          'rejected',
-          'rejected',
-        ]);
+        for (const result of await pending)
+          expect(result).toMatchObject({
+            status: 'rejected',
+            reason: expect.any(StaleReviewRequestError),
+          });
         expect(openCompact).not.toHaveBeenCalled();
         expect(mockOpenChangeSet).not.toHaveBeenCalled();
       } finally {
@@ -557,7 +585,7 @@ describe('ChangeSetActionsService', () => {
         epoch += 1;
         deferred.resolve();
 
-        await expect(promise).rejects.toThrow('Could not open the review.');
+        await expect(promise).rejects.toBeInstanceOf(StaleReviewRequestError);
         expect(openCompact).not.toHaveBeenCalled();
         expect(mockSelectComparison).not.toHaveBeenCalled();
         expect(setEditorPanelVisible).not.toHaveBeenCalled();
@@ -589,7 +617,7 @@ describe('ChangeSetActionsService', () => {
         current = false;
         deferred.resolve();
 
-        await expect(promise).rejects.toThrow('Could not open the review.');
+        await expect(promise).rejects.toBeInstanceOf(StaleReviewRequestError);
         expect(openCompact).not.toHaveBeenCalled();
         expect(mockSelectComparison).not.toHaveBeenCalled();
       } finally {

@@ -24,7 +24,10 @@ import {
   LucideAngularModule,
   TriangleAlert,
 } from 'lucide-angular';
-import { ChangeSetActionsService } from '../../../services/change-set/change-set-actions.service';
+import {
+  ChangeSetActionsService,
+  StaleReviewRequestError,
+} from '../../../services/change-set/change-set-actions.service';
 import { SessionWorktreeLookup } from '../../../services/session-git-scope/session-worktree-lookup.service';
 import {
   SessionGitStatsStore,
@@ -297,6 +300,7 @@ export class InspectorGitSectionComponent {
         }
       })
       .catch((error: unknown) => {
+        if (error instanceof StaleReviewRequestError) return;
         // openScm already logs and restores the dock; nothing else to undo.
         console.error('[SessionInspector] Could not open the review', error);
       });

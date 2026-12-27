@@ -41,6 +41,14 @@ export const REVIEW_COMMANDS = {
   openScm: 'ptah.review.openScm',
 } as const;
 
+/**
+ * A compact request that the user left behind while the git chunk loaded. It is
+ * a cancellation, not a failure, so callers must not report it to the user.
+ */
+export class StaleReviewRequestError extends Error {
+  override readonly name = 'StaleReviewRequestError';
+}
+
 export interface CompactGitOpenOptions {
   readonly opener?: HTMLElement | null;
   readonly returnToDetailsTrigger?: boolean;
@@ -113,7 +121,8 @@ export class CompactGitBridge {
  *   Control shows the working-tree comparison.
  *
  * Every method rejects with a user-facing `Error` on failure, so the card's
- * container can show it inline. `@ptah-extension/git-ui` is imported
+ * container can show it inline, and with {@link StaleReviewRequestError} when
+ * the user left a pending compact request behind. `@ptah-extension/git-ui` is imported
  * dynamically for the same reason the file-link router does it: the dock
  * must stay out of the eager chat chunk.
  */
@@ -229,16 +238,19 @@ export class ChangeSetActionsService {
       } catch (error: unknown) {
         throwCompactOpenFailure(failureText, error);
       }
-      const wasOpen = compactGit.isOpen();
       // The user may have gone Back, changed view or left compact mode while the
       // chunk loaded: such a request is stale and must not open or navigate.
-      if (
+      const isStale = () =>
         !this.breakpoints?.isCompact() ||
         compactGit.epoch !== epoch ||
-        compactOptions?.isCurrent?.() === false ||
-        !compactGit.open(compactOptions)
-      ) {
-        throw new Error(failureText);
+        compactOptions?.isCurrent?.() === false;
+      if (isStale()) throw new StaleReviewRequestError(failureText);
+      const wasOpen = compactGit.isOpen();
+      if (!compactGit.open(compactOptions)) {
+        // The shell moves the epoch when it refuses because the user is leaving.
+        throw isStale()
+          ? new StaleReviewRequestError(failureText)
+          : new Error(failureText);
       }
       try {
         navigate(navigation);

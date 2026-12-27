@@ -72,7 +72,10 @@ import {
   PtahUiLiveWindow,
 } from '@ptah-extension/chat-ui';
 import { ChangeSetStore } from '../../../services/change-set/change-set.store';
-import { ChangeSetActionsService } from '../../../services/change-set/change-set-actions.service';
+import {
+  ChangeSetActionsService,
+  StaleReviewRequestError,
+} from '../../../services/change-set/change-set-actions.service';
 import {
   anchorChangeSets,
   NO_CHANGE_SET_ANCHORS,
@@ -1349,6 +1352,8 @@ export class ChatTranscriptComponent {
     try {
       await action();
     } catch (error: unknown) {
+      // The user moved on; nothing failed.
+      if (error instanceof StaleReviewRequestError) return;
       this.setChangeSetError(
         key,
         error instanceof Error && error.message
