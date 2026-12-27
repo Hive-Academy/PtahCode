@@ -43,7 +43,7 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - **Phone layouts.** Touch targets are at least 44 px, and phone screens show one pane at a time. (#2051)
 - **Antigravity slash commands.** The command menu of an Antigravity chat shows the agent commands and the command files in `.claude/commands` of the project and of the user. `/compact`, `/usage` and `/clear` run as commands. (#2050)
 - **Long Antigravity turns.** The chat shows "Working" with the elapsed time, a tile for a command that runs in the background, and the real duration at the end. A notice shows when a turn makes no progress. (#2052)
-- **Send into a running Antigravity turn.** A queued message goes into the running turn. Stop ends the turn and keeps the chat ready for the next message. This needs Antigravity 1.6.4 or newer. (#2056)
+- **Send into a running Antigravity turn.** **Send now** puts a queued message into the running turn (Antigravity 1.6.4 or newer). Stop ends the turn and keeps the chat ready for the next message. (#2056)
 
 ## Improvements
 
