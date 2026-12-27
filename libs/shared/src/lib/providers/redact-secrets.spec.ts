@@ -343,3 +343,29 @@ describe('redactSecrets', () => {
     expect(Date.now() - start).toBeLessThan(2000);
   });
 });
+
+describe('provider key shapes from the v2.1.5 release review', () => {
+  // Fixtures are joined at run time: they are not real keys, and a literal
+  // key shape would trip the push-protection scanner. Each body is short or
+  // lowercase, so only the provider rule matches it, not the generic base64 rule.
+  const fixtures: ReadonlyArray<readonly [string, string]> = [
+    ['Stripe live key', ['sk', 'live', 'aB3dE5fG7hJ9kL1mN2pQ'].join('_')],
+    ['Stripe restricted key', ['rk', 'test', 'aB3dE5fG7hJ9kL1mN2pQ'].join('_')],
+    [
+      'npm token',
+      ['npm', 'abcdefghijklmnopqrstuvwxyz0123456789'.slice(0, 36)].join('_'),
+    ],
+    [
+      'SendGrid key',
+      [
+        'SG',
+        'abcdefghijklmnopqrstuv',
+        'abcdefghijklmnopqrstuvwxyz0123456789abcdefg',
+      ].join('.'),
+    ],
+  ];
+
+  it.each(fixtures)('redacts the %s', (_label, secret) => {
+    expect(redactSecrets(`see ${secret} here`)).toBe(`see ${REDACTED} here`);
+  });
+});
