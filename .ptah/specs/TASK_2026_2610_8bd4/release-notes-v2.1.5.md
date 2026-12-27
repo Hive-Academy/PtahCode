@@ -4,7 +4,7 @@
 Draft, not published. Reconciled against merged main through #2030 (including
 #1974, #1985, #2000, #2005, #2008, #2015, #2017, #2020, #2021, #2022, #2027,
 Mobile #2025/#2032/#2035/#2037, Spaces #2023/#2026/#2028/#2031/#2034/#2036/#2038/#2039/#2040/#2041/#2042,
-and #2030), then #2043 to #2060. Add #2050, #2052 and #2056 when they merge.
+and #2030), then #2043 to #2060, including #2050, #2052 and #2056.
 The release workflow writes the Windows notice and the generated PR list.
 Put the text below between the two. Start at "Ptah Desktop v2.1.5".
 -->
@@ -41,6 +41,9 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - **Change the provider of a chat.** Continue a chat with another provider without loss of context. (#2047, #2058)
 - **Grok plan limits.** Grok shows its plan limits as cards and bars. A Grok that is not signed in counts as a provider without plan limits. (#2054)
 - **Phone layouts.** Touch targets are at least 44 px, and phone screens show one pane at a time. (#2051)
+- **Antigravity slash commands.** The command menu of an Antigravity chat shows the agent commands and the command files in `.claude/commands` of the project and of the user. `/compact`, `/usage` and `/clear` run as commands. (#2050)
+- **Long Antigravity turns.** The chat shows "Working" with the elapsed time, a tile for a command that runs in the background, and the real duration at the end. A notice shows when a turn makes no progress. (#2052)
+- **Send into a running Antigravity turn.** A queued message goes into the running turn. Stop ends the turn and keeps the chat ready for the next message. This needs Antigravity 1.6.4 or newer. (#2056)
 
 ## Improvements
 
