@@ -101,6 +101,12 @@ export const GATEWAY_STOP_BUDGET_MS = 2000;
 export const MCP_GATEWAY_DISPOSE_BUDGET_MS = 3000;
 
 /**
+ * Budget for the App connection manager dispose. Its remote MCP sessions are
+ * closed best effort; a slow server cannot hold the quit.
+ */
+export const SPACE_CONNECTIONS_DISPOSE_BUDGET_MS = 3000;
+
+/**
  * How long a quit may wait for the real-profile browsers. Chrome writes its
  * cookies while it closes, and a forced end can lose the user's logins. The
  * driver itself forces the end of a Chrome that hangs, inside this time.
@@ -257,6 +263,12 @@ export interface QuitSequenceDeps {
    * promise settles once they finished. Never rejects.
    */
   disposeMcpGateway: () => Promise<void>;
+  /**
+   * Closes the App connection manager of Spaces: the remote MCP app sessions
+   * and the pending state writes. A no-op when Spaces was never used. Never
+   * rejects.
+   */
+  disposeSpaceConnections?: () => Promise<void>;
   /** `event.preventDefault()` — only called when the quit must be deferred. */
   deferQuit: () => void;
   /** `app.quit()` — only called after a deferred quit has finished draining. */
@@ -269,6 +281,8 @@ export interface QuitSequenceDeps {
   gatewayStopBudgetMs?: number;
   /** Override for tests. Defaults to {@link MCP_GATEWAY_DISPOSE_BUDGET_MS}. */
   mcpGatewayDisposeBudgetMs?: number;
+  /** Override for tests. Defaults to {@link SPACE_CONNECTIONS_DISPOSE_BUDGET_MS}. */
+  spaceConnectionsDisposeBudgetMs?: number;
   /** Override for tests. Defaults to {@link AGENT_REAP_BUDGET_MS}. */
   agentReapBudgetMs?: number;
   /** Override for tests. Defaults to {@link METADATA_FLUSH_BUDGET_MS}. */
@@ -292,10 +306,12 @@ export type DisposalDeps = Pick<
   | 'clearTimers'
   | 'disposeVoiceWorker'
   | 'disposeMcpGateway'
+  | 'disposeSpaceConnections'
   | 'flushSessionMetadataStores'
   | 'githubSetupStopBudgetMs'
   | 'gatewayStopBudgetMs'
   | 'mcpGatewayDisposeBudgetMs'
+  | 'spaceConnectionsDisposeBudgetMs'
   | 'agentReapBudgetMs'
   | 'metadataFlushBudgetMs'
   | 'runCheckKillBudgetMs'
@@ -644,6 +660,13 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
     'MCP gateway dispose',
     deps.disposeMcpGateway,
   );
+  // Started with the gateway, so it runs on the same quit tick. It drains the
+  // Spaces state writes and closes the remote MCP sessions. A quit with Spaces
+  // unused does nothing here.
+  const spaceConnectionsStopped = startNonFatal(
+    'Space connections dispose',
+    deps.disposeSpaceConnections ?? (() => Promise.resolve()),
+  );
   // Captured pre-window beside `cliRegistry`, so disposed beside it. Nothing
   // consumes it yet (Batch 11 moves the git watcher onto it, and that consumer
   // will stop in `disposeBeforePersistence`). This kills the watch host process
@@ -658,6 +681,12 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
     () => mcpGatewayStopped,
     deps.mcpGatewayDisposeBudgetMs ?? MCP_GATEWAY_DISPOSE_BUDGET_MS,
     'quitting with stdio MCP servers possibly still alive.',
+  );
+  await withBudget(
+    'Space connections dispose',
+    () => spaceConnectionsStopped,
+    deps.spaceConnectionsDisposeBudgetMs ?? SPACE_CONNECTIONS_DISPOSE_BUDGET_MS,
+    'quitting with Spaces app sessions possibly still open.',
   );
   if (compilerStopped) await compilerStopped;
 }
