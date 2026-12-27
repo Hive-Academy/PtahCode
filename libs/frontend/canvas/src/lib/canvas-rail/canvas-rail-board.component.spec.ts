@@ -33,6 +33,8 @@ import {
   PreviousSessionsDialogService,
   RailTranscriptRetentionCoordinator,
   RecentSessionsStore,
+  SessionAgentRosterService,
+  SessionAgentTrayService,
   SessionInspectorStore,
   SessionOrganizerService,
   SessionRowActionsService,
@@ -43,12 +45,16 @@ import { SessionInspectorComponent } from '@ptah-extension/chat/inspector';
 import {
   AppStateManager,
   AuthStateService,
+  ClaudeRpcService,
   LAYOUT_BREAKPOINT_QUERIES,
+  ModelStateService,
   NavigationDrawerService,
   PlanLimitsStore,
   SURFACE_ACTIVE,
   VSCodeService,
+  WallClockService,
 } from '@ptah-extension/core';
+import { PTAH_CLOCK, PtahIconButtonDirective } from '@ptah-extension/ui';
 import {
   AgentMonitorStore,
   BackgroundAgentStore,
@@ -292,10 +298,11 @@ class FocusStub {
   readonly paneId = input<'left' | 'right'>('left');
   readonly paneFocused = input(true);
   readonly splitDisplayed = input(false);
+  readonly showDetailsOpener = input(false);
   readonly closeSplitRequested = output<'left' | 'right'>();
   readonly closePaneRequested = output<'left' | 'right'>();
   readonly swapPanesRequested = output<'left' | 'right'>();
-  readonly toggleDetailsRequested = output<void>();
+  readonly toggleDetailsRequested = output<HTMLElement>();
 }
 @Component({
   selector: 'ptah-session-inspector',
@@ -310,7 +317,11 @@ class FocusStub {
       </button>
       <ng-content select="[inspectorRailAgents]" />
     } @else {
-      <div [attr.role]="presentation() === 'sheet' ? 'dialog' : null">
+      <div
+        [attr.role]="
+          presentation() === 'sheet' && ownsModal() ? 'dialog' : null
+        "
+      >
         <button
           data-inspector-close
           aria-expanded="true"
@@ -331,6 +342,7 @@ class FocusStub {
 class InspectorStub {
   readonly tabId = input.required<string>();
   readonly presentation = input('embedded');
+  readonly ownsModal = input(true);
   readonly sessionTitle = input('');
   readonly sessionStatus = input('');
   readonly workflow = input<string | null>(null);
@@ -345,6 +357,7 @@ class InspectorStub {
   readonly limitSummary = input<unknown>();
   readonly laneRequested = output<string>();
   readonly agentSelected = output<string>();
+  readonly reviewRequested = output<void>();
   readonly closeRequested = output<void>();
 }
 
@@ -453,6 +466,7 @@ describe('CanvasRailBoardComponent actions', () => {
       activeSide: signal<'left' | 'right'>('left'),
       visualOrder: signal<readonly ('left' | 'right')[]>(['left', 'right']),
       splitDisplayed: () => false,
+      splitVisible: () => false,
       anchor: jest.fn(),
       newSessionRequested: { emit: jest.fn() },
       host: { nativeElement: document.createElement('div') },
@@ -524,6 +538,7 @@ describe('CanvasRailBoardComponent rendering', () => {
     realCard = false,
     realFocus = false,
     isElectron = false,
+    realInspector = false,
   ) {
     sourceState.set('idle');
     jest
@@ -694,9 +709,30 @@ describe('CanvasRailBoardComponent rendering', () => {
         {
           provide: SessionInspectorStore,
           useValue: {
-            modelFor: (id: string) => () => ({
-              needsYouCount: needsYou()[id] ?? 0,
-            }),
+            modelFor: (id: string) => () =>
+              realInspector
+                ? {
+                    tabId: id,
+                    sessionId: null,
+                    orchestrator: {
+                      model: null,
+                      state: { kind: 'idle' },
+                      contextPercent: null,
+                      contextWindow: null,
+                      tokens: null,
+                      cost: null,
+                      turns: null,
+                      requests: [],
+                    },
+                    agents: { status: 'unknown', data: null },
+                    requests: [],
+                    needsYouCount: needsYou()[id] ?? 0,
+                  }
+                : {
+                    needsYouCount: needsYou()[id] ?? 0,
+                  },
+            answerMissed: () => false,
+            clearAnswerMiss: jest.fn(),
           },
         },
         ...(surface ? [{ provide: SURFACE_ACTIVE, useValue: surface }] : []),
@@ -708,6 +744,7 @@ describe('CanvasRailBoardComponent rendering', () => {
           useValue: {
             onTabClosed: () => () => undefined,
             activeTabId: () => focused(),
+            backgroundTabsRevision: () => 0,
             findTabByIdAcrossWorkspaces: (id: string) => ({
               tab: {
                 title: id,
@@ -737,10 +774,22 @@ describe('CanvasRailBoardComponent rendering', () => {
     });
     TestBed.overrideComponent(CanvasInspectorDockComponent, {
       set: {
-        imports: [InspectorStub, NgTemplateOutlet, SplitHandleComponent],
+        imports: [
+          realInspector ? SessionInspectorComponent : InspectorStub,
+          NgTemplateOutlet,
+          SplitHandleComponent,
+        ],
         schemas: [NO_ERRORS_SCHEMA],
       },
     });
+    if (realInspector) {
+      TestBed.overrideComponent(SessionInspectorComponent, {
+        set: {
+          imports: [NgTemplateOutlet, PtahIconButtonDirective],
+          schemas: [NO_ERRORS_SCHEMA],
+        },
+      });
+    }
     if (realFocus) {
       // The real focus area renders its own markup; its header, lane tabs and lane view stay inert.
       TestBed.overrideComponent(CanvasFocusAreaComponent, {
@@ -2736,9 +2785,7 @@ describe('CanvasRailBoardComponent rendering', () => {
     const sheet = fixture.nativeElement.querySelector<HTMLElement>(
       '[data-compact-sheet]',
     )!;
-    const inspector = sheet.querySelector(
-      'ptah-session-inspector [role="dialog"]',
-    )!;
+    const inspector = sheet.querySelector('ptah-session-inspector')!;
     const nested = document.createElement('div');
     nested.setAttribute('role', 'dialog');
     nested.innerHTML = '<button type="button">Nested action</button>';
@@ -3979,9 +4026,17 @@ describe('CanvasRailBoardComponent rendering', () => {
         fixture.detectChanges();
         expect(instance.splitDisplayed()).toBe(true);
         expect(instance.splitVisible()).toBe(false);
+        const compactPanes =
+          fixture.nativeElement.querySelectorAll('[data-pane-side]');
+        expect(compactPanes).toHaveLength(1);
+        expect(compactPanes[0].getAttribute('data-pane-side')).toBe('right');
+        expect(compactPanes[0].getAttribute('aria-label')).toBe(
+          'Focused session: b',
+        );
         expect(
-          fixture.nativeElement.querySelectorAll('[data-pane-side]'),
-        ).toHaveLength(1);
+          fixture.nativeElement.querySelector('[data-canvas-rail-announcement]')
+            ?.textContent,
+        ).not.toContain('stacked');
         expect(instance.dockShown()).toBe(false);
         expect(
           fixture.nativeElement.querySelector('[data-inspector-rail]'),
@@ -4010,9 +4065,30 @@ describe('CanvasRailBoardComponent rendering', () => {
         fake.setBreakpoint('expanded');
         width.set(1400);
         fixture.detectChanges();
+        const expandedPanes =
+          fixture.nativeElement.querySelectorAll('[data-pane-side]');
+        expect(expandedPanes).toHaveLength(2);
+        const leftPane = fixture.nativeElement.querySelector(
+          '[data-pane-side="left"]',
+        );
+        const rightPane = fixture.nativeElement.querySelector(
+          '[data-pane-side="right"]',
+        );
+        expect(instance.paneTab('left')).toBe('a');
+        expect(instance.paneTab('right')).toBe('b');
+        expect(leftPane?.getAttribute('aria-label')).toBe('Top session: a');
+        expect(rightPane?.getAttribute('aria-label')).toBe(
+          'Bottom session: b, active',
+        );
+        const focusStubs = fixture.debugElement
+          .queryAll(By.directive(FocusStub))
+          .map((de) => de.componentInstance as FocusStub);
         expect(
-          fixture.nativeElement.querySelectorAll('[data-pane-side]'),
-        ).toHaveLength(2);
+          focusStubs.find((stub) => stub.paneId() === 'left')?.focusedTabId(),
+        ).toBe('a');
+        expect(
+          focusStubs.find((stub) => stub.paneId() === 'right')?.focusedTabId(),
+        ).toBe('b');
       } finally {
         Object.defineProperty(window, 'matchMedia', {
           value: prevMatchMedia,
@@ -4374,6 +4450,284 @@ describe('CanvasRailBoardComponent rendering', () => {
         expect(restoredRail.surfaceActive()).toBe(false);
 
         outletFixture.destroy();
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('keeps a 44 px Session details opener on a narrow (<400 px) desktop board and reopens after closing', async () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('expanded');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+      try {
+        const { fixture, width } = mount(
+          true,
+          2,
+          'a',
+          undefined,
+          false,
+          true,
+          true,
+        );
+        width.set(1024);
+        fixture.detectChanges();
+        await completeDeferBlocks(fixture);
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-details-trigger]'),
+        ).toBeNull();
+        expect(
+          fixture.nativeElement.querySelector('[data-inspector-rail]'),
+        ).not.toBeNull();
+
+        width.set(380);
+        fixture.detectChanges();
+        await completeDeferBlocks(fixture);
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-inspector-rail]'),
+        ).toBeNull();
+        expect(
+          fixture.nativeElement.querySelector('[data-compact-sheet]'),
+        ).toBeNull();
+        const trigger = fixture.nativeElement.querySelector<HTMLButtonElement>(
+          '[data-details-trigger]',
+        );
+        expect(trigger).not.toBeNull();
+        expect(trigger?.classList.contains('min-h-11')).toBe(true);
+        expect(trigger?.classList.contains('min-w-11')).toBe(true);
+
+        trigger?.click();
+        fixture.detectChanges();
+        await completeDeferBlocks(fixture);
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-compact-sheet]'),
+        ).not.toBeNull();
+
+        fixture.nativeElement
+          .querySelector<HTMLButtonElement>('[data-inspector-close]')
+          ?.click();
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-compact-sheet]'),
+        ).toBeNull();
+
+        const triggerAfterClose =
+          fixture.nativeElement.querySelector<HTMLButtonElement>(
+            '[data-details-trigger]',
+          );
+        expect(triggerAfterClose).not.toBeNull();
+        triggerAfterClose?.click();
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-compact-sheet]'),
+        ).not.toBeNull();
+
+        width.set(1024);
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-details-trigger]'),
+        ).toBeNull();
+        expect(
+          fixture.nativeElement.querySelector('[data-inspector-dock]'),
+        ).not.toBeNull();
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('restores focus to the real Session details button after close and Escape even when a touch tap left focus elsewhere', async () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('compact');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+      try {
+        const { fixture, width } = mount(
+          true,
+          2,
+          'a',
+          undefined,
+          false,
+          true,
+          true,
+        );
+        document.body.appendChild(fixture.nativeElement);
+        try {
+          width.set(390);
+          fixture.detectChanges();
+          const composer = document.createElement('input');
+          fixture.nativeElement.appendChild(composer);
+          const trigger =
+            fixture.nativeElement.querySelector<HTMLButtonElement>(
+              '[data-details-trigger]',
+            );
+          expect(trigger).not.toBeNull();
+          if (!trigger) throw new Error('Expected details trigger');
+
+          composer.focus();
+          expect(document.activeElement).toBe(composer);
+          trigger.click();
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          await fixture.whenStable();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+          const close = fixture.nativeElement.querySelector<HTMLButtonElement>(
+            '[data-inspector-close]',
+          );
+          expect(document.activeElement).toBe(close);
+
+          close?.click();
+          fixture.detectChanges();
+          await fixture.whenStable();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          expect(document.activeElement).toBe(trigger);
+
+          composer.focus();
+          expect(document.activeElement).toBe(composer);
+          trigger.click();
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          document.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+          );
+          fixture.detectChanges();
+          await fixture.whenStable();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          expect(document.activeElement).toBe(trigger);
+        } finally {
+          fixture.nativeElement.remove();
+        }
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('exposes one named modal with the real inspector loaded and makes notice dismiss and board siblings inert until closed', async () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('compact');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+      try {
+        TestBed.configureTestingModule({
+          providers: [
+            {
+              provide: SessionAgentRosterService,
+              useValue: { roster: () => ({ rows: [] }) },
+            },
+            {
+              provide: SessionAgentTrayService,
+              useValue: { extrasFor: () => new Map() },
+            },
+            {
+              provide: ModelStateService,
+              useValue: { availableModels: () => [] },
+            },
+            {
+              provide: WallClockService,
+              useValue: {
+                now: () => signal(0),
+                acquire: () => () => undefined,
+              },
+            },
+            {
+              provide: PTAH_CLOCK,
+              useValue: { now: signal(0), acquire: () => () => undefined },
+            },
+            {
+              provide: ClaudeRpcService,
+              useValue: { call: jest.fn() },
+            },
+          ],
+        });
+        const { fixture, width } = mount(
+          true,
+          2,
+          'a',
+          undefined,
+          false,
+          true,
+          true,
+          true,
+        );
+        const dismissed = jest.fn();
+        fixture.componentInstance.noticeDismissed.subscribe(dismissed);
+        fixture.componentRef.setInput('notice', {
+          kind: 'cap',
+          key: 'cap-1',
+          text: 'Running session cap reached.',
+        });
+        width.set(390);
+        fixture.detectChanges();
+
+        const trigger = fixture.nativeElement.querySelector<HTMLButtonElement>(
+          '[data-details-trigger]',
+        );
+        trigger?.click();
+        fixture.detectChanges();
+        await completeDeferBlocks(fixture);
+        fixture.detectChanges();
+
+        const dialogs =
+          fixture.nativeElement.querySelectorAll('[role="dialog"]');
+        const modals = fixture.nativeElement.querySelectorAll(
+          '[aria-modal="true"]',
+        );
+        expect(dialogs).toHaveLength(1);
+        expect(modals).toHaveLength(1);
+        expect(dialogs[0].getAttribute('aria-label')).toBe('Session details');
+        expect(
+          fixture.nativeElement.querySelector(
+            'ptah-session-inspector [role="dialog"]',
+          ),
+        ).toBeNull();
+        expect(
+          fixture.nativeElement.querySelector(
+            'ptah-session-inspector [aria-modal="true"]',
+          ),
+        ).toBeNull();
+
+        const dismissBtn =
+          fixture.nativeElement.querySelector<HTMLButtonElement>(
+            '[aria-label="Dismiss notice"]',
+          );
+        const paneContainer = fixture.nativeElement.querySelector(
+          '[data-testid="rail-pane-container"]',
+        );
+        expect(dismissBtn?.closest('[inert]')).not.toBeNull();
+        expect(paneContainer?.closest('[inert]')).not.toBeNull();
+
+        fixture.nativeElement
+          .querySelector<HTMLButtonElement>('[data-inspector-close]')
+          ?.click();
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-compact-sheet]'),
+        ).toBeNull();
+        expect(dismissBtn?.closest('[inert]')).toBeNull();
+        expect(paneContainer?.closest('[inert]')).toBeNull();
+
+        dismissBtn?.click();
+        expect(dismissed).toHaveBeenCalledWith('cap-1');
       } finally {
         Object.defineProperty(window, 'matchMedia', {
           value: prevMatchMedia,

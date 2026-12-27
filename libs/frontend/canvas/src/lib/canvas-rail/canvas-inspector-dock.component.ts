@@ -46,11 +46,7 @@ export function isCanvasInspectorTabbable(
     return false;
   if (element.closest('[hidden], [inert]')) return false;
   const overlay = element.closest(PANE_OVERLAYS);
-  const inspectorDialog =
-    sheet &&
-    overlay?.parentElement?.matches('ptah-session-inspector') &&
-    overlay.parentElement.parentElement === sheet;
-  if (overlay && overlay !== sheet && !inspectorDialog) return false;
+  if (overlay && overlay !== sheet) return false;
   if (typeof element.checkVisibility === 'function')
     return element.checkVisibility({ visibilityProperty: true });
   // Environments without checkVisibility (jsdom): walk the computed styles.
@@ -304,10 +300,12 @@ export function injectCanvasInspectorDockState(sources: {
               class="block h-full min-h-0"
               [tabId]="id"
               presentation="sheet"
+              [ownsModal]="false"
               [hasLaneSurface]="true"
               [stats]="stats()"
               (laneRequested)="openLaneFromCompactSheet(id, $event)"
               (agentSelected)="detail.selectLaneFor(id, $event)"
+              (reviewRequested)="handOffToCompactGit()"
               (closeRequested)="closeCompactSheet()"
               [sessionTitle]="sessionTab(id)?.title ?? ''"
               [sessionStatus]="state()"
@@ -371,6 +369,7 @@ export class CanvasInspectorDockComponent {
   readonly detail = inject(CanvasDetailService);
   private readonly tabs = inject(TabManagerService);
   private readonly openState = inject(InspectorOpenStateService);
+  private readonly breakpoints = inject(LayoutBreakpointService);
   private readonly injector = inject(Injector);
   private railInvokerKey: string | null = null;
   private detailsInvoker: HTMLElement | null = null;
@@ -513,6 +512,14 @@ export class CanvasInspectorDockComponent {
     this.closeCompactSheet();
   }
 
+  /** Close the compact details sheet without stealing focus when handing over to compact Git. */
+  handOffToCompactGit(): void {
+    if (!this.breakpoints.isCompact()) return;
+    this.stopDetailsFocusObserver();
+    this.detailsInvoker = null;
+    this.detailsOpen.set(false);
+  }
+
   onSheetKeydown(event: KeyboardEvent): void {
     if (event.key !== 'Tab') return;
     const sheet = event.currentTarget;
@@ -574,13 +581,22 @@ export class CanvasInspectorDockComponent {
   }
 
   /** The Stats tab opens or closes the single-focus dock. */
-  toggleDetails(): void {
+  toggleDetails(opener?: HTMLElement): void {
     this.railInvokerKey = null;
     this.stopDetailsFocusObserver();
     if (this.compactSheet()) {
       if (!this.detailsOpen()) {
-        const active = this.root().ownerDocument.activeElement;
-        this.detailsInvoker = active instanceof HTMLElement ? active : null;
+        if (opener?.isConnected) {
+          this.detailsInvoker = opener;
+        } else {
+          const active = this.root().ownerDocument.activeElement;
+          const trigger =
+            active instanceof HTMLElement
+              ? active.closest<HTMLElement>('[data-details-trigger]')
+              : null;
+          this.detailsInvoker =
+            trigger && this.root().contains(trigger) ? trigger : null;
+        }
       }
       this.detailsOpen.set(!this.detailsOpen());
       if (this.detailsOpen()) this.focusDetailsShell();

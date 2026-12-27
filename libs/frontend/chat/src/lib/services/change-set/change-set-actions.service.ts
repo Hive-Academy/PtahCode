@@ -1,6 +1,7 @@
 import { Injectable, Injector, inject } from '@angular/core';
 import {
   ElectronLayoutService,
+  LayoutBreakpointService,
   VSCodeService,
   rpcCall,
 } from '@ptah-extension/core';
@@ -40,6 +41,46 @@ export const REVIEW_COMMANDS = {
   openScm: 'ptah.review.openScm',
 } as const;
 
+export interface CompactGitHandler {
+  readonly isOpen: () => boolean;
+  readonly open: () => boolean;
+  readonly close: () => void;
+}
+
+/**
+ * Coordinates compact-viewport review requests with the shell's full-screen
+ * Git sheet without mutating desktop `ElectronLayoutService` state.
+ */
+@Injectable({ providedIn: 'root' })
+export class CompactGitBridge {
+  private handler: CompactGitHandler | null = null;
+
+  register(handler: CompactGitHandler): () => void {
+    this.handler = handler;
+    return () => {
+      if (this.handler === handler) {
+        this.handler = null;
+      }
+    };
+  }
+
+  get hasHandler(): boolean {
+    return this.handler !== null;
+  }
+
+  isOpen(): boolean {
+    return this.handler?.isOpen() ?? false;
+  }
+
+  open(): boolean {
+    return this.handler?.open() ?? false;
+  }
+
+  close(): void {
+    this.handler?.close();
+  }
+}
+
 /**
  * Opens what a change-set surface asks for (the turn summary chip, the
  * Display panel, the inspector git section), in the host's own review surface
@@ -65,6 +106,10 @@ export class ChangeSetActionsService {
   private readonly layout = inject(ElectronLayoutService);
   private readonly store = inject(ChangeSetStore);
   private readonly injector = inject(Injector);
+  private readonly breakpoints = inject(LayoutBreakpointService, {
+    optional: true,
+  });
+  private readonly compactGit = inject(CompactGitBridge, { optional: true });
 
   /** Review every file of the change set. */
   async review(changeSet: TurnChangeSet): Promise<void> {
@@ -136,6 +181,25 @@ export class ChangeSetActionsService {
     failureText: string,
     navigate: (navigation: ReviewNavigation) => void,
   ): Promise<void> {
+    if (this.breakpoints?.isCompact()) {
+      const compactGit = this.compactGit;
+      if (!compactGit?.hasHandler) {
+        throw new Error(failureText);
+      }
+      const wasOpen = compactGit.isOpen();
+      if (!compactGit.open()) {
+        throw new Error(failureText);
+      }
+      try {
+        const git = await import('@ptah-extension/git-ui');
+        navigate(this.injector.get(git.ReviewNavigationService));
+      } catch (error: unknown) {
+        if (!wasOpen) compactGit.close();
+        console.error(`${LOG_PREFIX} Failed to open the compact review`, error);
+        throw new Error(failureText, { cause: error });
+      }
+      return;
+    }
     const dockWasVisible = this.layout.editorPanelVisible();
     this.layout.setEditorPanelVisible(true);
     try {

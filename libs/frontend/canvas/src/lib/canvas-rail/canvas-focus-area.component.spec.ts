@@ -407,4 +407,29 @@ describe('CanvasFocusAreaComponent', () => {
     expect(tabs().classList.contains('compact:pr-32')).toBe(true);
     expect(tabs().classList.contains('compact:pr-14')).toBe(false);
   });
+
+  it('shows the 44 px Session details opener only when showDetailsOpener is true and emits the real button', () => {
+    const { fixture } = mountWithLanes();
+    const emitted: HTMLElement[] = [];
+    fixture.componentInstance.toggleDetailsRequested.subscribe((button) =>
+      emitted.push(button),
+    );
+    expect(
+      fixture.nativeElement.querySelector('[data-details-trigger]'),
+    ).toBeNull();
+
+    fixture.componentRef.setInput('showDetailsOpener', true);
+    fixture.detectChanges();
+
+    const trigger = fixture.nativeElement.querySelector<HTMLButtonElement>(
+      '[data-details-trigger]',
+    );
+    expect(trigger).not.toBeNull();
+    expect(trigger?.textContent?.trim()).toBe('Session details');
+    expect(trigger?.classList.contains('min-h-11')).toBe(true);
+    expect(trigger?.classList.contains('min-w-11')).toBe(true);
+
+    trigger?.click();
+    expect(emitted).toEqual([trigger]);
+  });
 });

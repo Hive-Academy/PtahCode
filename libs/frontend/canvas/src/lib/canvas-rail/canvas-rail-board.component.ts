@@ -165,12 +165,6 @@ interface RailCloseRequest {
       :host-context([data-glass='on']) .canvas-rail-board-layout {
         gap: 8px;
       }
-      @media (max-width: 639.98px),
-        (max-height: 499.98px) and (max-width: 1023.98px) {
-        ::ng-deep ptah-canvas-rail [data-action='open-beside'] {
-          display: none;
-        }
-      }
       @keyframes rail-pane-enter {
         from {
           opacity: 0;
@@ -357,6 +351,7 @@ interface RailCloseRequest {
           <div
             class="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
             [attr.data-glass-surface]="isElectron ? null : 'chrome'"
+            [attr.inert]="compactSheetOpen() ? '' : null"
           >
             @if (notice()) {
               <div class="mx-auto w-full max-w-[780px] shrink-0 p-4">
@@ -370,7 +365,6 @@ interface RailCloseRequest {
               [class.flex-col]="splitStacked() && splitVisible()"
               [class.flex-row]="!splitStacked() || !splitVisible()"
               [class.gap-1]="splitVisible()"
-              [attr.inert]="compactSheetOpen() ? '' : null"
               data-testid="rail-pane-container"
             >
               @for (side of sides; track side) {
@@ -415,7 +409,8 @@ interface RailCloseRequest {
                       [paneId]="side"
                       [paneFocused]="activeSide() === side"
                       [splitDisplayed]="splitVisible()"
-                      (toggleDetailsRequested)="toggleDetails()"
+                      [showDetailsOpener]="compactSheet()"
+                      (toggleDetailsRequested)="toggleDetails($event)"
                       (closeSplitRequested)="closeSplit()"
                       (closePaneRequested)="closePane($event)"
                       (swapPanesRequested)="swapPanes()"
@@ -873,7 +868,7 @@ export class CanvasRailBoardComponent {
       if (other && focused === other) {
         this.otherTabId.set(this.lastFocusedId);
         this.activeSide.set(this.opposite(this.activeSide()));
-      } else if (other) {
+      } else if (this.splitVisible()) {
         this.announceReplaced(focused);
       }
       this.lastFocusedId = focused;
@@ -882,7 +877,7 @@ export class CanvasRailBoardComponent {
     let wasStacked = this.splitStacked();
     effect(() => {
       const stacked = this.splitStacked();
-      if (stacked !== wasStacked && this.splitDisplayed()) {
+      if (stacked !== wasStacked && this.splitVisible()) {
         this.announce(
           stacked
             ? 'Sessions stacked top and bottom.'
@@ -1107,7 +1102,7 @@ export class CanvasRailBoardComponent {
 
   paneLabel(side: 'left' | 'right', id: string): string {
     const title = this.title(id);
-    return this.splitDisplayed()
+    return this.splitVisible()
       ? `${this.panePlace(side)} session: ${title}${this.activeSide() === side ? ', active' : ''}`
       : `Focused session: ${title}`;
   }
@@ -1235,7 +1230,7 @@ export class CanvasRailBoardComponent {
       this.anchor();
       return;
     }
-    if (this.splitDisplayed() && id !== this.lastFocusedId)
+    if (this.splitVisible() && id !== this.lastFocusedId)
       this.announceReplaced(id);
     this.lastFocusedId = id;
     this.store.focusTile(id);
@@ -1307,8 +1302,8 @@ export class CanvasRailBoardComponent {
       Number.isFinite(px) ? Math.max(0, Math.round(px)) : 0,
     );
   }
-  toggleDetails(): void {
-    this.inspector()?.toggleDetails();
+  toggleDetails(opener?: HTMLElement): void {
+    this.inspector()?.toggleDetails(opener);
   }
   closeDock(): void {
     this.inspector()?.closeDock();
@@ -1680,8 +1675,7 @@ export class CanvasRailBoardComponent {
     )
       return;
     const [top, bottom] = this.visualOrder();
-    if (!this.splitDisplayed() || !this.splitStacked() || top === 'left')
-      return;
+    if (!this.splitVisible() || !this.splitStacked() || top === 'left') return;
     const target = event.target;
     if (!(target instanceof HTMLElement) || target.closest(PANE_OVERLAYS))
       return;

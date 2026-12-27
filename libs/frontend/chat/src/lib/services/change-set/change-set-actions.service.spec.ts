@@ -6,10 +6,15 @@
  * `file-link-router.service.spec.ts` does it.
  */
 import { TestBed } from '@angular/core/testing';
-import { ElectronLayoutService, VSCodeService } from '@ptah-extension/core';
+import {
+  ElectronLayoutService,
+  LAYOUT_BREAKPOINT_QUERIES,
+  VSCodeService,
+} from '@ptah-extension/core';
 import type { TurnChangeSet } from '@ptah-extension/shared';
 import {
   ChangeSetActionsService,
+  CompactGitBridge,
   REVIEW_COMMANDS,
 } from './change-set-actions.service';
 import { ChangeSetStore, type ChangeSetMarks } from './change-set.store';
@@ -294,6 +299,60 @@ describe('ChangeSetActionsService', () => {
         'Could not open the review.',
       );
       expect(setEditorPanelVisible).not.toHaveBeenCalledWith(false);
+    });
+
+    it('routes openScm, review and openFile to CompactGitBridge in compact without mutating desktop editorPanelVisible', async () => {
+      const prevMatchMedia = window.matchMedia;
+      Object.defineProperty(window, 'matchMedia', {
+        value: jest.fn((query: string) => ({
+          matches: query === LAYOUT_BREAKPOINT_QUERIES.compact,
+          media: query,
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        })),
+        configurable: true,
+      });
+      try {
+        let compactOpen = false;
+        const openCompact = jest.fn(() => {
+          compactOpen = true;
+          return true;
+        });
+        const closeCompact = jest.fn(() => {
+          compactOpen = false;
+        });
+        const service = create();
+        TestBed.inject(CompactGitBridge).register({
+          isOpen: () => compactOpen,
+          open: openCompact,
+          close: closeCompact,
+        });
+
+        await service.openScm();
+
+        expect(openCompact).toHaveBeenCalledTimes(1);
+        expect(mockSelectComparison).toHaveBeenCalledWith('worktree');
+        expect(setEditorPanelVisible).not.toHaveBeenCalled();
+
+        await service.review(CHANGE_SET);
+        expect(mockOpenChangeSet).toHaveBeenCalledTimes(1);
+        expect(setEditorPanelVisible).not.toHaveBeenCalled();
+
+        compactOpen = false;
+        mockOpenFile.mockImplementation(() => {
+          throw new Error('boom');
+        });
+        await expect(service.openFile(CHANGE_SET, 'src/a.ts')).rejects.toThrow(
+          'Could not open src/a.ts.',
+        );
+        expect(closeCompact).toHaveBeenCalledTimes(1);
+        expect(setEditorPanelVisible).not.toHaveBeenCalled();
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
     });
   });
 });

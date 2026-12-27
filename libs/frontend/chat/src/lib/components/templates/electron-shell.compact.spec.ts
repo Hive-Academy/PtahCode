@@ -50,6 +50,8 @@ jest.mock('@ptah-extension/chat-ui/ptah-ui', () => {
   return { PtahUiMessageTextComponent: PtahUiMessageTextStubComponent };
 });
 
+const mockSelectComparison = jest.fn();
+
 jest.mock('@ptah-extension/git-ui', () => {
   @Component({
     selector: 'ptah-review-shell',
@@ -59,7 +61,14 @@ jest.mock('@ptah-extension/git-ui', () => {
   })
   class ReviewShellStubComponent {}
 
-  return { ReviewShellComponent: ReviewShellStubComponent };
+  class ReviewNavigationService {
+    selectComparison = mockSelectComparison;
+  }
+
+  return {
+    ReviewShellComponent: ReviewShellStubComponent,
+    ReviewNavigationService,
+  };
 });
 
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -85,6 +94,8 @@ import { MODEL_REFRESH_CONTROL } from '@ptah-extension/chat-state';
 import { NotificationSoundService } from '@ptah-extension/notification-center';
 import { ChatFailedTurnAttentionService } from '../../services/chat-failed-turn-attention.service';
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
+import { ChangeSetActionsService } from '../../services/change-set/change-set-actions.service';
+import { ChangeSetStore } from '../../services/change-set/change-set.store';
 import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
 import { AppShellComponent } from './app-shell.component';
 import { McpServersCardComponent } from '../molecules/mcp-servers-card.component';
@@ -239,7 +250,11 @@ describe('ElectronShellComponent compact branch & state split', () => {
     openSetup: jest.fn(() => openSetupResult),
   };
 
-  async function mount(initialCompact: boolean, beforeCreate?: () => void) {
+  async function mount(
+    initialCompact: boolean,
+    beforeCreate?: () => void,
+    extraProviders: unknown[] = [],
+  ) {
     appShellCreateCount = 0;
     fakeMedia = createFakeMatchMedia(initialCompact);
     const win = window as unknown as { matchMedia?: typeof window.matchMedia };
@@ -285,6 +300,7 @@ describe('ElectronShellComponent compact branch & state split', () => {
             setState: setStateSpy,
           },
         },
+        ...extraProviders,
       ],
     })
       .overrideComponent(ElectronShellComponent, {
@@ -922,5 +938,52 @@ describe('ElectronShellComponent compact branch & state split', () => {
     expect(notifications.snackbars().map((item) => item.key)).toEqual([
       'req-2',
     ]);
+  });
+
+  it('routes inspector Review changes to compact Git on a paired phone without changing desktop editorPanelVisible', async () => {
+    const gitUi = jest.requireMock<{
+      ReviewNavigationService: new () => unknown;
+    }>('@ptah-extension/git-ui');
+    mockSelectComparison.mockReset();
+
+    await mount(
+      true,
+      () => {
+        layoutStub.editorPanelVisible.set(false);
+      },
+      [
+        gitUi.ReviewNavigationService,
+        { provide: ChangeSetStore, useValue: { marksFor: jest.fn() } },
+      ],
+    );
+
+    const detailsSheetOpen = signal(true);
+    await TestBed.inject(ChangeSetActionsService).openScm();
+    detailsSheetOpen.set(false);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    fixture.detectChanges();
+
+    expect(detailsSheetOpen()).toBe(false);
+    expect(
+      el().querySelectorAll('[data-testid="compact-git-sheet"]'),
+    ).toHaveLength(1);
+    expect(mockSelectComparison).toHaveBeenCalledWith('worktree');
+    expect(layoutStub.editorPanelVisible()).toBe(false);
+    expect(layoutStub.setEditorPanelVisible).not.toHaveBeenCalled();
+    expect(layoutStub.toggleEditorPanel).not.toHaveBeenCalled();
+    expect(layoutStub.persistLayout).not.toHaveBeenCalled();
+    expect(setStateSpy).not.toHaveBeenCalled();
+
+    // Widening back to expanded must not reveal a newly opened desktop Git dock.
+    fakeMedia.setCompact(false);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    fixture.detectChanges();
+
+    expect(el().querySelector('[data-testid="compact-git-sheet"]')).toBeNull();
+    expect(el().querySelector('.electron-git-dock')).toBeNull();
+    expect(layoutStub.editorPanelVisible()).toBe(false);
+    expect(layoutStub.setEditorPanelVisible).not.toHaveBeenCalled();
   });
 });

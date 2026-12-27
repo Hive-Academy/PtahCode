@@ -9,6 +9,7 @@ import {
 import { By } from '@angular/platform-browser';
 import { INSPECTOR_TAB_WIDTH, TabManagerService } from '@ptah-extension/chat';
 import { SplitHandleComponent } from '@ptah-extension/chat-ui';
+import { LAYOUT_BREAKPOINT_QUERIES } from '@ptah-extension/core';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
 import { CanvasInspectorDockComponent } from './canvas-inspector-dock.component';
 
@@ -30,7 +31,11 @@ import { CanvasInspectorDockComponent } from './canvas-inspector-dock.component'
         Cost
       </button>
     } @else {
-      <div [attr.role]="presentation() === 'sheet' ? 'dialog' : null">
+      <div
+        [attr.role]="
+          presentation() === 'sheet' && ownsModal() ? 'dialog' : null
+        "
+      >
         <button
           data-inspector-close
           aria-expanded="true"
@@ -45,12 +50,16 @@ import { CanvasInspectorDockComponent } from './canvas-inspector-dock.component'
         <button data-lane (click)="laneRequested.emit('agent-1')">
           Open lane
         </button>
+        <button data-review-changes (click)="reviewRequested.emit()">
+          Review changes
+        </button>
       </div>
     }`,
 })
 class InspectorStub {
   readonly tabId = input.required<string>();
   readonly presentation = input('embedded');
+  readonly ownsModal = input(true);
   readonly sessionTitle = input('');
   readonly sessionStatus = input('');
   readonly running = input(false);
@@ -66,6 +75,7 @@ class InspectorStub {
   readonly limitSummary = input<unknown>();
   readonly laneRequested = output<string>();
   readonly agentSelected = output<string>();
+  readonly reviewRequested = output<void>();
   readonly closeRequested = output<void>();
 }
 
@@ -449,5 +459,104 @@ describe('CanvasInspectorDockComponent', () => {
     fixture.detectChanges();
     expect(component.dock.width()).toBe(336);
     expect(localStorage.getItem(DOCK_WIDTH_KEY)).toBeNull();
+  });
+
+  it('restores focus to the passed opener after close and Escape even when focus stayed on another input', async () => {
+    const { fixture } = mount();
+    const host: HTMLElement = fixture.nativeElement;
+    document.body.appendChild(host);
+    try {
+      fixture.componentRef.setInput('dockOpen', false);
+      fixture.componentRef.setInput('compactSheet', true);
+      fixture.detectChanges();
+      const composer = document.createElement('input');
+      const opener = document.createElement('button');
+      opener.dataset['detailsTrigger'] = '';
+      host.append(composer, opener);
+
+      // Simulate touch tap: focus stays on composer while opener is passed.
+      composer.focus();
+      expect(document.activeElement).toBe(composer);
+      fixture.componentInstance.toggleDetails(opener);
+      fixture.detectChanges();
+      await completeDeferBlocks(fixture);
+      expect(host.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+      expect(host.querySelectorAll('[aria-modal="true"]')).toHaveLength(1);
+      expect(
+        host.querySelector('[data-compact-sheet]')?.getAttribute('aria-label'),
+      ).toBe('Session details');
+      expect(
+        host.querySelector('ptah-session-inspector [role="dialog"]'),
+      ).toBeNull();
+
+      host.querySelector<HTMLButtonElement>('[data-inspector-close]')?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(document.activeElement).toBe(opener);
+
+      // Reopen with focus back on composer, then dismiss with Escape.
+      composer.focus();
+      fixture.componentInstance.toggleDetails(opener);
+      fixture.detectChanges();
+      await completeDeferBlocks(fixture);
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      host.remove();
+    }
+  });
+
+  it('closes the compact sheet without restoring details focus when handing over to compact Git', async () => {
+    const prevMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      value: jest.fn((query: string) => ({
+        matches: query === LAYOUT_BREAKPOINT_QUERIES.compact,
+        media: query,
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+      })),
+      configurable: true,
+    });
+    try {
+      const { fixture } = mount();
+      const host: HTMLElement = fixture.nativeElement;
+      document.body.appendChild(host);
+      try {
+        const opener = document.createElement('button');
+        opener.dataset['detailsTrigger'] = '';
+        host.append(opener);
+        const openerFocusSpy = jest.spyOn(opener, 'focus');
+
+        fixture.componentRef.setInput('dockShown', false);
+        fixture.componentRef.setInput('compactSheet', true);
+        fixture.detectChanges();
+        fixture.componentInstance.toggleDetails(opener);
+        fixture.detectChanges();
+        await completeDeferBlocks(fixture);
+
+        expect(fixture.componentInstance.detailsOpen()).toBe(true);
+        host.querySelector<HTMLButtonElement>('[data-review-changes]')?.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+        expect(fixture.componentInstance.detailsOpen()).toBe(false);
+        expect(host.querySelector('[data-compact-sheet]')).toBeNull();
+        expect(openerFocusSpy).not.toHaveBeenCalled();
+      } finally {
+        host.remove();
+      }
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        value: prevMatchMedia,
+        configurable: true,
+      });
+    }
   });
 });

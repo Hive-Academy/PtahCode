@@ -32,18 +32,27 @@ function render(git: SessionGitState, originBranch?: string) {
         provide: TabManagerService,
         useValue: {
           findTabByIdAcrossWorkspaces: () => ({
-            tab: { claudeSessionId: 'session-1', agentOrigin: { branch: originBranch } },
+            tab: {
+              claudeSessionId: 'session-1',
+              agentOrigin: { branch: originBranch },
+            },
             workspacePath: '/workspace',
           }),
         },
       },
-      { provide: UnavailableGitRootsStore, useValue: {
-        roots: () => paused() ? [{ path: '/workspace' }] : [],
-        isPaused: () => paused(),
-      } },
+      {
+        provide: UnavailableGitRootsStore,
+        useValue: {
+          roots: () => (paused() ? [{ path: '/workspace' }] : []),
+          isPaused: () => paused(),
+        },
+      },
       { provide: VSCodeService, useValue: { config: () => ({}) } },
       { provide: SessionGitStatsStore, useValue: { stateFor: state, track } },
-      { provide: SessionWorktreeLookup, useValue: { worktreeFor: () => ({ worktreePath: null }) } },
+      {
+        provide: SessionWorktreeLookup,
+        useValue: { worktreeFor: () => ({ worktreePath: null }) },
+      },
       { provide: ChangeSetActionsService, useValue: { openScm } },
     ],
   });
@@ -61,7 +70,9 @@ describe(InspectorGitSectionComponent.name, () => {
     paused.set(true);
     fixture.detectChanges();
     expect(root.querySelectorAll('[role="status"]')).toHaveLength(1);
-    expect(root.querySelector('[role="status"]')?.textContent).toContain('Ptah will check again.');
+    expect(root.querySelector('[role="status"]')?.textContent).toContain(
+      'Ptah will check again.',
+    );
     expect(root.textContent).not.toContain('Review changes');
     expect(root.textContent).not.toContain('feat/inspector');
     paused.set(false);
@@ -71,26 +82,36 @@ describe(InspectorGitSectionComponent.name, () => {
   });
 
   it('shows the branch and signed counts in the shared section and opens Review changes', () => {
-    const { root, openScm } = render(knownGit);
+    const { fixture, root, openScm } = render(knownGit);
+    const reviewRequested = jest.fn();
+    fixture.componentInstance.reviewRequested.subscribe(reviewRequested);
     const section = root.querySelector('ptah-surface-section[role="region"]');
     const heading = section?.querySelector('h3');
     expect(heading?.textContent?.trim()).toBe('GIT');
     expect(section?.getAttribute('aria-labelledby')).toBe(heading?.id);
-    expect(root.querySelector('ptah-description-list [title="feat/inspector"]')?.textContent).toBe('feat/inspector');
+    expect(
+      root.querySelector('ptah-description-list [title="feat/inspector"]')
+        ?.textContent,
+    ).toBe('feat/inspector');
     expect(root.querySelector('[data-ptah-badge]')).toBeNull();
     const counts = root.querySelector('[title="Uncommitted changes"]');
     expect(counts?.querySelector('.diff-add-text')?.textContent).toBe('+128');
     expect(counts?.querySelector('.diff-del-text')?.textContent).toBe('−42');
-    const review = root.querySelector<HTMLButtonElement>('button[data-ptah-button]');
+    const review = root.querySelector<HTMLButtonElement>(
+      'button[data-ptah-button]',
+    );
     expect(review?.textContent?.trim()).toBe('Review changes');
     expect(review?.tabIndex).toBe(0);
     review?.click();
+    expect(reviewRequested).toHaveBeenCalledTimes(1);
     expect(openScm).toHaveBeenCalledTimes(1);
   });
 
   it('labels partial counts and distinguishes zero from unavailable', () => {
     const { root } = render({ ...knownGit, additions: 0, partial: true });
-    const counts = root.querySelector('[title="Some files could not be counted"]');
+    const counts = root.querySelector(
+      '[title="Some files could not be counted"]',
+    );
     expect(counts?.querySelector('.diff-add-text')?.textContent).toBe('+0+');
     expect(counts?.querySelector('.diff-del-text')?.textContent).toBe('−42+');
   });
@@ -99,12 +120,17 @@ describe(InspectorGitSectionComponent.name, () => {
     const { root } = render({ ...knownGit, branch: 'HEAD' });
     const branch = root.querySelector('[title="HEAD"]');
     expect(branch?.textContent).toBe('HEAD');
-    expect(branch?.nextElementSibling?.querySelector('[data-ptah-badge]')?.textContent).toBe('detached');
+    expect(
+      branch?.nextElementSibling?.querySelector('[data-ptah-badge]')
+        ?.textContent,
+    ).toBe('detached');
   });
 
   it('keeps the session origin branch and still shows detached HEAD for the working root', () => {
     const { root } = render({ ...knownGit, branch: 'HEAD' }, 'feat/origin');
-    expect(root.querySelector('[title="feat/origin"]')?.textContent).toBe('feat/origin');
+    expect(root.querySelector('[title="feat/origin"]')?.textContent).toBe(
+      'feat/origin',
+    );
     const badge = root.querySelector('[data-ptah-badge]');
     expect(badge?.textContent).toBe('detached');
     expect(badge?.previousElementSibling?.textContent).toBe('HEAD');
@@ -112,7 +138,9 @@ describe(InspectorGitSectionComponent.name, () => {
 
   it('shows a muted dash for an unknown branch without inferring detached HEAD', () => {
     const { root } = render({ ...knownGit, branch: null });
-    expect(root.querySelector('.font-mono.text-base-content-muted')?.textContent).toBe('—');
+    expect(
+      root.querySelector('.font-mono.text-base-content-muted')?.textContent,
+    ).toBe('—');
     expect(root.querySelector('.sr-only')?.textContent).toBe('Unknown branch');
     expect(root.querySelector('[data-ptah-badge]')).toBeNull();
   });
@@ -129,7 +157,10 @@ describe(InspectorGitSectionComponent.name, () => {
   });
 
   it('retries a failed read once while busy and releases tracking on destroy', () => {
-    const { fixture, root, state, track, untrack } = render({ kind: 'unknown', reason: 'failed' });
+    const { fixture, root, state, track, untrack } = render({
+      kind: 'unknown',
+      reason: 'failed',
+    });
     expect(track).toHaveBeenCalledWith('/workspace', 'tab-1');
     const alert = root.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain('Could not read git status');

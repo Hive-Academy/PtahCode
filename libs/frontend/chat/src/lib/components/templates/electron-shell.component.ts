@@ -100,6 +100,7 @@ import { RemoteAccessToastComponent } from '../../settings/advanced/remote-acces
 import { NotificationFocusCoordinator } from '../../services/notification-focus-coordinator.service';
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
 import { CommandCenterVoiceIndicatorComponent } from './command-center-voice-indicator.component';
+import { CompactGitBridge } from '../../services/change-set/change-set-actions.service';
 import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
 import { CompactTopBarComponent } from './shell/compact-top-bar.component';
 import { NavigationDrawerComponent } from './shell/navigation-drawer.component';
@@ -994,6 +995,7 @@ export class ElectronShellComponent {
   protected readonly breakpoints = inject(LayoutBreakpointService);
   protected readonly navDrawer = inject(NavigationDrawerService);
   protected readonly compactGitOpen = signal(false);
+  private readonly compactGitBridge = inject(CompactGitBridge);
   private compactGitOpener: HTMLElement | null = null;
 
   protected onCompactNotificationPanelChange(open: boolean): void {
@@ -1113,6 +1115,12 @@ export class ElectronShellComponent {
     if (routerSub) {
       this.destroyRef.onDestroy(() => routerSub.unsubscribe());
     }
+    const unregisterCompactGit = this.compactGitBridge.register({
+      isOpen: () => this.compactGitOpen(),
+      open: () => this.openCompactGitFromAction(),
+      close: () => this.closeCompactGit(),
+    });
+    this.destroyRef.onDestroy(unregisterCompactGit);
     effect(() => {
       const bell = this.notificationCenter();
       if (!bell) return;
@@ -1228,8 +1236,8 @@ export class ElectronShellComponent {
     });
   }
 
-  protected openCompactGit(): void {
-    if (!this.layout.hasWorkspaceFolders?.()) return;
+  protected openCompactGit(preferredOpener?: HTMLElement | null): boolean {
+    if (!this.layout.hasWorkspaceFolders?.()) return false;
     this.beginShellNavigation();
     if (this.navDrawer.isOpen()) {
       this.navDrawer.close({ restoreFocus: false });
@@ -1239,11 +1247,21 @@ export class ElectronShellComponent {
     );
     const active = this.document.activeElement;
     this.compactGitOpener =
-      moreBtn ?? (active instanceof HTMLElement ? active : null);
+      (preferredOpener?.isConnected ? preferredOpener : null) ??
+      moreBtn ??
+      (active instanceof HTMLElement ? active : null);
     this.compactGitOpen.set(true);
     afterNextRender(() => this.compactGitBackBtn()?.nativeElement.focus(), {
       injector: this.injector,
     });
+    return true;
+  }
+
+  private openCompactGitFromAction(): boolean {
+    const detailsTrigger = this.document.querySelector<HTMLElement>(
+      '[data-details-trigger]',
+    );
+    return this.openCompactGit(detailsTrigger);
   }
 
   protected onCompactGitEscape(event: Event): void {
