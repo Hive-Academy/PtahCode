@@ -21,6 +21,12 @@ import type {
   ProviderSessionEvent,
   ProviderUsage,
 } from './provider-session-events';
+import type {
+  AntigravitySlashCommandKind,
+  AntigravitySlashTemplateRef,
+  ProviderAvailableCommand,
+  ProviderSlashTemplateScan,
+} from './provider-slash-command';
 
 /** Lexical validation also works when the saved worktree has been removed. */
 export function isPiWorkingDirectory(value: unknown): value is string {
@@ -144,6 +150,13 @@ export interface AcpProviderSessionOpenRequest {
   readonly onSpawn?: (process: ProviderSessionSpawnedProcess) => void;
   /** Join process exit on failed open and close. For callers with their own response deadline. */
   readonly waitForProcessExit?: boolean;
+  /** Host-owned contained `.claude/commands` lookup for Antigravity chats. */
+  readonly antigravityTemplates?: AntigravityTemplateLookup;
+}
+
+export interface AntigravityTemplateLookup {
+  scanForDispatch(signal?: AbortSignal): Promise<ProviderSlashTemplateScan>;
+  read(ref: AntigravitySlashTemplateRef, signal?: AbortSignal): Promise<string>;
 }
 
 export interface PiSourceSelection {
@@ -282,10 +295,18 @@ export interface ProviderTurnFile {
   readonly name: string;
 }
 
+export interface PreparedProviderSlashTurn {
+  readonly kind: AntigravitySlashCommandKind;
+  readonly resolvedSnapshotVersion: number;
+  readonly dispatchText: string;
+}
+
 export interface ProviderTurnInput {
-  /** Host provenance for a user-entered Pi command. */
+  /** Host provenance for a user-entered slash command. */
   readonly userTypedSlash?: true;
   readonly text: string;
+  /** Pre-resolved slash turn produced during cancellable preflight. */
+  readonly preparedSlash?: PreparedProviderSlashTurn;
   /** Renderer identity of the submitted user message, when available. */
   readonly clientMessageId?: string;
   readonly inboundPeer?: { readonly label: string };
@@ -295,6 +316,7 @@ export interface ProviderTurnInput {
 
 export interface ProviderTurnReceipt {
   readonly turnId: string;
+  readonly slashCommandKind?: AntigravitySlashCommandKind;
 }
 
 export interface ProviderSession {
@@ -336,6 +358,7 @@ export interface ProviderSession {
   steer?(
     input: ProviderTurnInput,
     expectedTurnId: string,
+    onAccepted?: () => void,
   ): Promise<ProviderTurnReceipt>;
   /** Ends the turn and keeps the process. */
   interrupt(turnId: string): Promise<boolean>;
@@ -347,6 +370,14 @@ export interface ProviderSession {
   getPermission?(): ProviderSessionPolicy['permission'] | undefined;
   isTurnRunning(): boolean;
   getPid(): number | undefined;
+  getAvailableCommands?(): readonly ProviderAvailableCommand[] | undefined;
+  onCommandsUpdated?(
+    listener: (commands: readonly ProviderAvailableCommand[]) => void,
+  ): () => void;
+  prepareSlashTurn?(
+    input: ProviderTurnInput,
+    signal: AbortSignal,
+  ): Promise<PreparedProviderSlashTurn | undefined>;
   close(options?: { readonly idle?: boolean }): Promise<void>;
 }
 

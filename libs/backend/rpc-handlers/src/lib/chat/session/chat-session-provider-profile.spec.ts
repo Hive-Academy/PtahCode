@@ -68,6 +68,7 @@ import { createMockLogger } from '@ptah-extension/shared/testing';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import type { ModelSettings } from '@ptah-extension/settings-core';
 import {
+  SlashCommandInterceptor,
   AuthRequiredError,
   SessionIdResolvedCallbackRegistry,
 } from '@ptah-extension/agent-sdk';
@@ -742,6 +743,72 @@ describe('chat launch preparation by provider', () => {
     return { ...h, active, prepare, account, servers };
   }
 
+  it.each(['start', 'continue', 'queued continue'] as const)(
+    'sends a leading file path unchanged on Antigravity %s',
+    async (operation) => {
+      const h = launchHarness('antigravity-cli');
+      const prompt = '/home/me/a.ts explain this';
+      const interceptor = new SlashCommandInterceptor(
+        createMockLogger() as unknown as Logger,
+      );
+      const intercept = jest.spyOn(interceptor, 'intercept');
+      Object.assign(h.service, { slashCommandInterceptor: interceptor });
+      const queued = operation === 'queued continue';
+      if (queued)
+        Object.assign(h.service, {
+          ptahCli: {
+            handleContinue: h.handleContinue,
+            hasSession: () => false,
+          },
+          followUpQueue: {
+            stopGeneration: () => 0,
+            acceptedRetry: jest.fn(),
+            beginAdmission: jest.fn(),
+            assertTabOwnsSession: jest.fn(),
+            liveIdentity: jest.fn(),
+            isAbandoned: () => false,
+            commitAdmission: jest.fn(),
+            acceptResumed: jest.fn(),
+            rejectAdmission: jest.fn(),
+            endAdmission: jest.fn(),
+            receipt: jest.fn(),
+          },
+        });
+      const params = {
+        ...continueParams(prompt),
+        ...(queued && {
+          queueIntent: 'next-turn' as const,
+          clientMessageId: 'prompt1',
+        }),
+      };
+      const result = await (operation === 'start'
+        ? h.service.startSession(params)
+        : h.service.continueSession(params));
+      expect(result).toEqual(expect.objectContaining({ success: true }));
+      expect(intercept).not.toHaveBeenCalled();
+      expect(h.executeSlashCommand).not.toHaveBeenCalled();
+      const dispatch =
+        operation === 'start' ? h.startChatSession : h.resumeSession;
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      const config = dispatch.mock.calls[0][operation === 'start' ? 0 : 1];
+      expect(config.prompt).toBe(prompt);
+      expect(config).not.toHaveProperty('userTypedSlash');
+      expect(h.sendMessageToSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('handles mixed case clear locally on Antigravity start', async () => {
+    const h = launchHarness('antigravity-cli');
+    Object.assign(h.service, {
+      slashCommandInterceptor: new SlashCommandInterceptor(
+        createMockLogger() as unknown as Logger,
+      ),
+    });
+    await expect(
+      h.service.startSession(continueParams('/ClEaR')),
+    ).resolves.toMatchObject({ success: true, settled: true });
+    expect(h.startChatSession).not.toHaveBeenCalled();
+  });
   async function launch(h: Harness, operation: (typeof operations)[number]) {
     const params = continueParams('Hello');
     if (operation === 'start') return h.service.startSession(params);
@@ -753,7 +820,8 @@ describe('chat launch preparation by provider', () => {
     ['ptah-pi', '  /orchestrate x', false, true],
     ['ptah-pi', 'plain', false, false],
     ['ptah-pi', '/orchestrate x', true, false],
-    ['antigravity-cli', '/orchestrate x', false, false],
+    ['antigravity-cli', '/compact', false, true],
+    ['antigravity-cli', '/project/a.ts explain', false, false],
   ] as const)(
     'derives the typed slash marker for %s %s carry-over=%s',
     async (provider, prompt, carryOver, expected) => {

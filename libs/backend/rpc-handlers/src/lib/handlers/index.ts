@@ -40,7 +40,11 @@ export { SessionRpcHandlers } from './session-rpc.handlers';
 export { ChildTabCloseCoordinator } from './child-tab-close-coordinator';
 export { SessionHandoffCloser } from './session-handoff-closer';
 export { ContextRpcHandlers } from './context-rpc.handlers';
-export { AutocompleteRpcHandlers } from './autocomplete-rpc.handlers';
+export {
+  AUTOCOMPLETE_ANTIGRAVITY_LOOKUP,
+  AutocompleteRpcHandlers,
+  type AntigravityCommandLookup,
+} from './autocomplete-rpc.handlers';
 export { SubagentRpcHandlers } from './subagent-rpc.handlers';
 export { LlmRpcHandlers } from './llm-rpc-app.handlers';
 export { PluginRpcHandlers } from './plugin-rpc.handlers';

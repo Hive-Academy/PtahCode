@@ -2,6 +2,7 @@ import {
   V2_METHOD_SCHEMAS,
   ADMIN2_METHOD_SCHEMAS,
   FailureSchema,
+  HistoryEventSchema,
   ReceiptSchema,
   WaitSchema,
   WorkSchema,
@@ -183,4 +184,77 @@ describe('profile 2 method table', () => {
     for (const hookMs of [0, -1, 1.5, 3570001, Infinity])
       expect(WaitSchema.safeParse({ ...wait, hookMs }).success).toBe(false);
   });
+});
+
+describe('turn_state activity of a running turn', () => {
+  const state = {
+    id: 'turn-state-1',
+    eventType: 'turn_state',
+    timestamp: 1,
+    sessionId: 's',
+    messageId: 'm',
+    phase: 'generating',
+    revision: 2,
+    backgroundTasks: [],
+    sessionCrons: [],
+    terminalReason: null,
+  };
+  const task = {
+    taskId: 'tool-1',
+    taskType: 'shell',
+    description: 'npm test',
+    status: 'running',
+  };
+
+  it('accepts a state without and with the activity fields', () => {
+    expect(HistoryEventSchema.safeParse(state).success).toBe(true);
+    expect(
+      HistoryEventSchema.safeParse({
+        ...state,
+        backgroundWorking: true,
+        stallNotice: { reason: 'reply-unsettled', silentMs: 30_000 },
+        generatingTasks: [task],
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    { stallNotice: { reason: 'inactive', silentMs: 1, extra: true } },
+    { generatingTasks: [{ ...task, extra: true }] },
+  ])('rejects unknown keys %j', (bad) => {
+    expect(HistoryEventSchema.safeParse({ ...state, ...bad }).success).toBe(
+      false,
+    );
+  });
+});
+
+describe('B4a optional steer boundary payload', () => {
+  const boundary = {
+    id: 'steer:1',
+    eventType: 'message_start',
+    timestamp: 1,
+    sessionId: 's',
+    messageId: 'client-1',
+    clientMessageId: 'client-1',
+    role: 'user',
+    promptBoundary: 'steered',
+  };
+  it('accepts old peers and retains empty text, images and attachment names', () => {
+    expect(HistoryEventSchema.safeParse(boundary).success).toBe(true);
+    const payload = {
+      ...boundary,
+      steeredText: '',
+      imageCount: 1,
+      attachmentNames: ['diagram.png'],
+    };
+    expect(HistoryEventSchema.parse(payload)).toEqual(payload);
+  });
+  it.each([{ steeredText: 1 }, { attachmentNames: [1] }])(
+    'rejects malformed payload %j',
+    (payload) => {
+      expect(
+        HistoryEventSchema.safeParse({ ...boundary, ...payload }).success,
+      ).toBe(false);
+    },
+  );
 });

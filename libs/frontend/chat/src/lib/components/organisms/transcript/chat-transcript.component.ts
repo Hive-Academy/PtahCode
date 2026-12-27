@@ -32,8 +32,11 @@ import {
   QueuedFollowUpStore,
   TabManagerService,
 } from '@ptah-extension/chat-state';
-import type { TabViewMode } from '@ptah-extension/chat-types';
-import { DOCUMENT } from '@angular/common';
+import {
+  isAntigravityGeneratingTab,
+  type TabViewMode,
+} from '@ptah-extension/chat-types';
+import { DOCUMENT, NgTemplateOutlet } from '@angular/common';
 import {
   SESSION_CARD_ACTIONS,
   SESSION_CONTEXT,
@@ -93,11 +96,19 @@ import {
   STREAM_PRESENTATION_RECORDS_ENABLED,
   StreamPresentationStore,
 } from '../../../services/stream-presentation-store.service';
+import { showsPendingStatsOnLastRootOnly } from '../../../services/steered-turn-stats';
 import { SessionAgentRosterService } from '../../../services/session-agents/session-agent-roster.service';
 import type { SessionAgent } from '../../../services/session-agents/session-agent-roster';
-import type { TurnContext } from '../../../utils/turn-facts.utils';
+import {
+  formatLiveTurnLabel,
+  formatTurnStallNotice,
+  type TurnContext,
+  type TurnGeneratingStatus,
+} from '../../../utils/turn-facts.utils';
+import { TurnDisclosureRowComponent } from '../../molecules/turn/turn-disclosure-row.component';
 import {
   liveTurnIdsOf,
+  resolveCurrentAssistantTurn,
   streamingTurnIdsOf,
   NO_SESSION_AGENTS,
   NO_TURN_AGENTS,
@@ -233,6 +244,7 @@ function findAgentNode(
 @Component({
   selector: 'ptah-chat-transcript',
   imports: [
+    NgTemplateOutlet,
     LucideAngularModule,
     MessageBubbleComponent,
     LaneEventRowComponent,
@@ -250,6 +262,7 @@ function findAgentNode(
     SingleChatSubagentViewComponent,
     PtahButtonDirective,
     QueuedFollowUpsComponent,
+    TurnDisclosureRowComponent,
   ],
   providers: [
     TranscriptRenderWindow,
@@ -521,7 +534,8 @@ export class ChatTranscriptComponent {
     );
     if (nonFinalizedTrees.length === 0) return [];
 
-    return nonFinalizedTrees.map((tree) =>
+    const splitSteer = showsPendingStatsOnLastRootOnly(streamingState);
+    return nonFinalizedTrees.map((tree, index) =>
       createExecutionChatMessage({
         id: tree.id,
         role: 'assistant',
@@ -529,11 +543,12 @@ export class ChatTranscriptComponent {
         // The default is now, which would add the duration to the end time.
         ...(tree.startTime !== undefined && { timestamp: tree.startTime }),
         sessionId: this.sessionId() ?? undefined,
-        ...(pendingStats && {
-          tokens: pendingStats.tokens,
-          cost: pendingStats.cost,
-          duration: pendingStats.duration,
-        }),
+        ...(pendingStats &&
+          (!splitSteer || index === nonFinalizedTrees.length - 1) && {
+            tokens: pendingStats.tokens,
+            cost: pendingStats.cost,
+            duration: pendingStats.duration,
+          }),
       }),
     );
   });
@@ -796,12 +811,47 @@ export class ChatTranscriptComponent {
 
   private readonly turnContextBuilder = new TranscriptTurnContexts();
 
+  private _frozenAntigravityStatus: TurnGeneratingStatus | null = null;
+
+  /**
+   * Generating status for an Antigravity chat in `generating` state, gated
+   * on `workActive` so hidden tabs freeze until reactivated.
+   */
+  private readonly antigravityStatus = computed<TurnGeneratingStatus | null>(
+    () => {
+      if (!this.workActive()) return this._frozenAntigravityStatus;
+      const tab = this._tab();
+      const next: TurnGeneratingStatus | null = isAntigravityGeneratingTab(tab)
+        ? {
+            startedAt: tab?.generatingStartedAt ?? null,
+            backgroundWorking: tab?.backgroundWorking === true,
+            stallNotice: tab?.stallNotice ?? null,
+          }
+        : null;
+      this._frozenAntigravityStatus = next;
+      return next;
+    },
+  );
+
+  protected readonly antigravityGenerating = computed(
+    () => this.antigravityStatus() !== null,
+  );
+
+  private readonly antigravityGeneratingStatus =
+    computed<TurnGeneratingStatus | null>(() => {
+      const status = this.antigravityStatus();
+      return status && this.vm().isStreaming ? status : null;
+    });
+
   /**
    * Turn facts per assistant message id (A1 §2): the bubble's `turn` input.
    * Unchanged turns keep their context objects while another turn streams.
    */
   protected readonly turnContexts = computed<TurnContexts>(() =>
-    this.turnContextBuilder.compute(this.turnMessages()),
+    this.turnContextBuilder.compute(
+      this.turnMessages(),
+      this.antigravityGeneratingStatus(),
+    ),
   );
 
   /** The tab's density preference (design-spec §3.8); `full` when unset. */
@@ -859,14 +909,34 @@ export class ChatTranscriptComponent {
     return next;
   });
 
+  private readonly currentAntigravityTurn = computed(() => {
+    if (!this.antigravityGeneratingStatus()) {
+      return { currentTurnId: null, hasPendingAssistant: false };
+    }
+    return resolveCurrentAssistantTurn(
+      this.turnMessages(),
+      this.turnContexts(),
+    );
+  });
+
+  private readonly antigravityPending = computed(
+    () =>
+      this.antigravityGeneratingStatus() !== null &&
+      this.currentAntigravityTurn().hasPendingAssistant,
+  );
+
   /** Turns with a message still streaming. */
-  private readonly streamingTurnIds = computed<ReadonlySet<string>>(() =>
-    streamingTurnIdsOf(
+  private readonly streamingTurnIds = computed<ReadonlySet<string>>(() => {
+    if (this.antigravityGeneratingStatus()) {
+      const currentId = this.currentAntigravityTurn().currentTurnId;
+      return currentId ? new Set([currentId]) : EMPTY_STRING_SET;
+    }
+    return streamingTurnIdsOf(
       this.turnMessages(),
       this.vm().streamingBoundary,
       this.turnContexts(),
-    ),
-  );
+    );
+  });
 
   /** Turns still streaming, or with an agent still running. */
   protected readonly liveTurnIds = computed<ReadonlySet<string>>(() =>
@@ -886,11 +956,28 @@ export class ChatTranscriptComponent {
     ].sort((a, b) => a - b),
   );
 
-  /** Share the root clock while a live turn is shown. */
+  /** Share the root clock while a live turn or Antigravity pending status is shown. */
   protected readonly liveNow = injectWallClock(
     'second',
-    () => this.hasLiveTurn() && this.workActive(),
+    () =>
+      (this.hasLiveTurn() || this.antigravityPending()) && this.workActive(),
   );
+
+  /** Pre-assistant noninteractive status row for an Antigravity generating turn. */
+  protected readonly antigravityPendingStatus = computed(() => {
+    const status = this.antigravityGeneratingStatus();
+    if (!status || !this.antigravityPending()) return null;
+    return {
+      label: formatLiveTurnLabel(
+        status.backgroundWorking ? 'Working in background' : 'Working',
+        status.startedAt,
+        this.liveNow(),
+      ),
+      extraMeta: formatTurnStallNotice(status.stallNotice),
+      metaTone: (status.stallNotice ? 'warning' : 'muted') as
+        'muted' | 'warning',
+    };
+  });
 
   /**
    * The display-panel feed (TASK_2026_623, component 7): host sources,

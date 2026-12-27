@@ -161,6 +161,8 @@ describe('ChatInputComponent', () => {
     Array<{
       id: string;
       status: string;
+      claudeSessionId?: string;
+      providerId?: string;
       streamingState?: { currentMessageId: string | null } | null;
     }>
   >([]);
@@ -337,6 +339,20 @@ describe('ChatInputComponent', () => {
 
   it('should be created', () => {
     expect(component).toBeTruthy();
+  });
+
+  it('closes the command list on send', async () => {
+    component.handleInput({ target: { value: '/usage' } } as unknown as Event);
+    component.composerInput.handleSlashActivated({
+      query: 'usage',
+      cursorPosition: 6,
+    });
+    expect(component.composerInput.showSuggestions()).toBe(true);
+
+    await component.handleSend();
+
+    expect(component.currentMessage()).toBe('');
+    expect(component.composerInput.showSuggestions()).toBe(false);
   });
 
   it('keeps the canvas draft and attachments when nine other sessions run', async () => {
@@ -580,14 +596,16 @@ describe('ChatInputComponent', () => {
     createComponent({ sessionContextTabId: 'tile-A' });
     tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
     const attachments = TestBed.inject(ComposerAttachmentsService);
-    attachments.files.set([{
-      path: '/project/a.ts',
-      name: 'a.ts',
-      size: 0,
-      type: 'text',
-      isLarge: false,
-      tokenEstimate: 0,
-    }]);
+    attachments.files.set([
+      {
+        path: '/project/a.ts',
+        name: 'a.ts',
+        size: 0,
+        type: 'text',
+        isLarge: false,
+        tokenEstimate: 0,
+      },
+    ]);
     attachments.images.set([
       {
         id: 'image-1',
@@ -901,7 +919,9 @@ describe('ChatInputComponent', () => {
     });
 
     it('agree through the PostCompact advisory fallback', async () => {
-      const debug = jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+      const debug = jest
+        .spyOn(console, 'debug')
+        .mockImplementation(() => undefined);
       try {
         lifecycle.handleCompactionStart(SESS);
         expect(component.resolvedIsCompacting()).toBe(banner());
@@ -920,11 +940,15 @@ describe('ChatInputComponent', () => {
         expect(banner()).toBe(false);
         expect(debug).toHaveBeenCalledTimes(2);
         expect(debug).toHaveBeenCalledWith(
-          expect.stringContaining('PostCompact advisory fallback applying one targeted reload'),
+          expect.stringContaining(
+            'PostCompact advisory fallback applying one targeted reload',
+          ),
           expect.objectContaining({ sessionId: SESS }),
         );
         expect(debug).toHaveBeenCalledWith(
-          expect.stringContaining('[ChatStore] PostCompact advisory received; waiting briefly for real compact_boundary'),
+          expect.stringContaining(
+            '[ChatStore] PostCompact advisory received; waiting briefly for real compact_boundary',
+          ),
           { sessionId: SESS },
         );
       } finally {
@@ -933,7 +957,9 @@ describe('ChatInputComponent', () => {
     });
 
     it('agree through the safety timeout', () => {
-      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const warn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
       try {
         lifecycle.handleCompactionStart(SESS);
         expect(component.resolvedIsCompacting()).toBe(true);
@@ -943,7 +969,9 @@ describe('ChatInputComponent', () => {
         expect(banner()).toBe(false);
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn).toHaveBeenCalledWith(
-          expect.stringContaining('[ChatStore] Compaction safety timeout reached'),
+          expect.stringContaining(
+            '[ChatStore] Compaction safety timeout reached',
+          ),
         );
       } finally {
         warn.mockRestore();
@@ -1100,7 +1128,9 @@ describe('ChatInputComponent', () => {
 
       const input = document.createElement('textarea');
       input.value = 'keep typing';
-      input.addEventListener('input', (event) => component.handleInput(event), { once: true });
+      input.addEventListener('input', (event) => component.handleInput(event), {
+        once: true,
+      });
       input.dispatchEvent(new Event('input'));
 
       expect(component.currentMessage()).toBe('keep typing');
@@ -1225,6 +1255,29 @@ describe('ChatInputComponent', () => {
       });
 
       expect(mockCommandDiscovery.fetchCommands).toHaveBeenCalled();
+    });
+
+    it('scopes command discovery to the active tab session, workspaceRoot, and provider', () => {
+      activeTabIdSignal.set('tab-1');
+      tabsSignal.set([
+        {
+          id: 'tab-1',
+          status: 'loaded',
+          claudeSessionId: 'sess-tab-1',
+          providerId: 'antigravity-cli',
+        },
+      ]);
+
+      component.composerInput.handleSlashActivated({
+        query: '',
+        cursorPosition: 1,
+      });
+
+      expect(mockCommandDiscovery.fetchCommands).toHaveBeenCalledWith({
+        sessionId: 'sess-tab-1',
+        workspaceRoot: '/ws',
+        providerId: 'antigravity-cli',
+      });
     });
   });
 
@@ -1364,7 +1417,10 @@ describe('ChatInputComponent', () => {
     });
 
     it('lists the whole catalogue after the commands when / activates', () => {
-      component.composerInput.handleSlashActivated({ query: '', cursorPosition: 1 });
+      component.composerInput.handleSlashActivated({
+        query: '',
+        cursorPosition: 1,
+      });
 
       const results = component.composerInput.filteredSuggestions();
 
@@ -1388,8 +1444,8 @@ describe('ChatInputComponent', () => {
         cursorPosition: query.length + 1,
       });
 
-      const prompts = component
-        .composerInput.filteredSuggestions()
+      const prompts = component.composerInput
+        .filteredSuggestions()
         .filter((s) => s.type === 'prompt');
 
       expect(
@@ -1398,10 +1454,13 @@ describe('ChatInputComponent', () => {
     });
 
     it('exposes the category label with the matched prompt', () => {
-      component.composerInput.handleSlashActivated({ query: 'security', cursorPosition: 9 });
+      component.composerInput.handleSlashActivated({
+        query: 'security',
+        cursorPosition: 9,
+      });
 
-      const prompts = component
-        .composerInput.filteredSuggestions()
+      const prompts = component.composerInput
+        .filteredSuggestions()
         .filter((s) => s.type === 'prompt');
 
       expect(prompts).toEqual([
@@ -1416,9 +1475,12 @@ describe('ChatInputComponent', () => {
     });
 
     it('prefills the composer with the prompt text when a prompt is selected', () => {
-      component.composerInput.handleSlashActivated({ query: 'security', cursorPosition: 9 });
-      const prompts = component
-        .composerInput.filteredSuggestions()
+      component.composerInput.handleSlashActivated({
+        query: 'security',
+        cursorPosition: 9,
+      });
+      const prompts = component.composerInput
+        .filteredSuggestions()
         .filter((s) => s.type === 'prompt');
       expect(prompts.length).toBe(1);
 
@@ -1765,17 +1827,27 @@ describe('ChatInputComponent', () => {
           provideZonelessChangeDetection(),
           {
             provide: ChatStore,
-            useValue: { ...mockChatStore, currentSessionId: signal('sess-1'), sendOrQueueMessage },
+            useValue: {
+              ...mockChatStore,
+              currentSessionId: signal('sess-1'),
+              sendOrQueueMessage,
+            },
           },
           { provide: TabManagerService, useValue: mockTabManager },
           { provide: AutopilotStateService, useValue: mockAutopilotState },
           { provide: AppStateManager, useValue: { setCurrentView: jest.fn() } },
-          { provide: FilePickerService, useValue: { ...mockFilePicker, fetchError: signal(null) } },
+          {
+            provide: FilePickerService,
+            useValue: { ...mockFilePicker, fetchError: signal(null) },
+          },
           { provide: CommandDiscoveryFacade, useValue: mockCommandDiscovery },
           { provide: ClaudeRpcService, useValue: mockRpcService },
           {
             provide: VSCodeService,
-            useValue: { ...mockVSCodeService, config: () => ({ workspaceRoot: '/ws' }) },
+            useValue: {
+              ...mockVSCodeService,
+              config: () => ({ workspaceRoot: '/ws' }),
+            },
           },
           { provide: VoiceInputService, useValue: mockVoiceInput },
           {
@@ -1784,7 +1856,10 @@ describe('ChatInputComponent', () => {
           },
           {
             provide: AuthStateService,
-            useValue: { authMethodLabel: signal(null), loadAuthStatus: jest.fn() },
+            useValue: {
+              authMethodLabel: signal(null),
+              loadAuthStatus: jest.fn(),
+            },
           },
           { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
           ComposerCompactStore,
@@ -1830,7 +1905,9 @@ describe('ChatInputComponent', () => {
       fixture.detectChanges();
 
       expect(store.forTab('tab-1')).toBeNull();
-      expect(root.querySelector('[data-testid="chat-folder-unavailable-notice"]')).toBeNull();
+      expect(
+        root.querySelector('[data-testid="chat-folder-unavailable-notice"]'),
+      ).toBeNull();
       expect(sendBtn?.disabled).toBe(false);
 
       // If a retry hits SESSION_FOLDER_UNAVAILABLE, keep the draft text intact.

@@ -26,7 +26,9 @@ import {
  */
 function createAcpSessionUpdateMapper(
   options?: AcpSessionUpdateMapperOptions,
-): { map(update: SessionUpdate): { output: string; segments: CliOutputSegment[] } } {
+): {
+  map(update: SessionUpdate): { output: string; segments: CliOutputSegment[] };
+} {
   const mapper = createEventMapper(options);
   return {
     map(update) {
@@ -526,7 +528,9 @@ describe('replayed history through the stream projector', () => {
         return [];
       }
       const meta = params['_meta'];
-      return isRecord(meta) && meta['isReplay'] === true ? [params['update']] : [];
+      return isRecord(meta) && meta['isReplay'] === true
+        ? [params['update']]
+        : [];
     });
   }
 
@@ -536,22 +540,22 @@ describe('replayed history through the stream projector', () => {
     let sequence = 0;
     const rows = replayedUpdates('grok-p2-session-load-replay.ndjson').flatMap(
       (update) =>
-        mapper
-          .map(update as SessionUpdate)
-          .flatMap((body) =>
-            projector.project({
-              contextId: 'agent-1',
-              processGeneration: 1,
-              sessionId: 'sess-replay',
-              turnId: 'replay',
-              sequence: ++sequence,
-              replayed: true,
-              ...body,
-            }),
-          ),
+        mapper.map(update as SessionUpdate).flatMap((body) =>
+          projector.project({
+            contextId: 'agent-1',
+            processGeneration: 1,
+            sessionId: 'sess-replay',
+            turnId: 'replay',
+            sequence: ++sequence,
+            replayed: true,
+            ...body,
+          }),
+        ),
     );
 
-    const user = rows.filter((row) => row.messageId === 'replay:user:user-message-1');
+    const user = rows.filter(
+      (row) => row.messageId === 'replay:user:user-message-1',
+    );
     expect(user.map((row) => row.eventType)).toEqual([
       'message_start',
       'text_delta',
@@ -577,11 +581,20 @@ describe('replayed history through the stream projector', () => {
   it('numbers id-less user turns on each role change and keeps chunks of one turn together (M-1)', () => {
     const mapper = createEventMapper();
     const user = (text: string) =>
-      ({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } }) as SessionUpdate;
+      ({
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text },
+      }) as SessionUpdate;
     const agent = (text: string) =>
-      ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }) as SessionUpdate;
-    const ids = [user('a'), user('b'), agent('ok'), user('c')].flatMap((update) =>
-      mapper.map(update).flatMap((body) => (body.type === 'userText' ? [body.itemId] : [])),
+      ({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text },
+      }) as SessionUpdate;
+    const ids = [user('a'), user('b'), agent('ok'), user('c')].flatMap(
+      (update) =>
+        mapper
+          .map(update)
+          .flatMap((body) => (body.type === 'userText' ? [body.itemId] : [])),
     );
     expect(ids).toEqual(['user-message-1', 'user-message-1', 'user-message-2']);
   });
@@ -589,13 +602,35 @@ describe('replayed history through the stream projector', () => {
   it('keeps one user turn across an update that maps to no event (review M-3)', () => {
     const mapper = createEventMapper();
     const user = (text: string) =>
-      ({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } }) as SessionUpdate;
+      ({
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text },
+      }) as SessionUpdate;
     const agent = (text: string) =>
-      ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }) as SessionUpdate;
-    const usage = { sessionUpdate: 'usage_update', used: 1, size: 10 } as unknown as SessionUpdate;
-    const commands = { sessionUpdate: 'available_commands_update', availableCommands: [] } as unknown as SessionUpdate;
-    const ids = [user('a'), usage, commands, user('b'), agent('ok'), user('c')].flatMap((update) =>
-      mapper.map(update).flatMap((body) => (body.type === 'userText' ? [body.itemId] : [])),
+      ({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text },
+      }) as SessionUpdate;
+    const usage = {
+      sessionUpdate: 'usage_update',
+      used: 1,
+      size: 10,
+    } as unknown as SessionUpdate;
+    const commands = {
+      sessionUpdate: 'available_commands_update',
+      availableCommands: [],
+    } as unknown as SessionUpdate;
+    const ids = [
+      user('a'),
+      usage,
+      commands,
+      user('b'),
+      agent('ok'),
+      user('c'),
+    ].flatMap((update) =>
+      mapper
+        .map(update)
+        .flatMap((body) => (body.type === 'userText' ? [body.itemId] : [])),
     );
     expect(ids).toEqual(['user-message-1', 'user-message-1', 'user-message-2']);
   });
@@ -614,28 +649,38 @@ describe('tool metadata lifetime (PR #1445 review)', () => {
     toolCallId: 'call-1',
     status: 'completed',
   } as SessionUpdate;
-  const toolName = (bodies: ReturnType<ReturnType<typeof createEventMapper>['map']>) =>
-    bodies.find((body) => body.type === 'toolCompleted');
+  const toolName = (
+    bodies: ReturnType<ReturnType<typeof createEventMapper>['map']>,
+  ) => bodies.find((body) => body.type === 'toolCompleted');
 
   it('uses the remembered title for the final update, then releases it', () => {
     const mapper = createEventMapper();
     mapper.map(started);
-    expect(toolName(mapper.map(completed))).toMatchObject({ toolName: 'Run tests', kind: 'execute' });
+    expect(toolName(mapper.map(completed))).toMatchObject({
+      toolName: 'Run tests',
+      kind: 'execute',
+    });
     // A duplicate final update no longer finds the released entry.
-    expect(toolName(mapper.map(completed))).toMatchObject({ toolName: undefined, kind: undefined });
+    expect(toolName(mapper.map(completed))).toMatchObject({
+      toolName: undefined,
+      kind: undefined,
+    });
   });
 
   it('releaseTools forgets tools that never finished', () => {
     const mapper = createEventMapper();
     mapper.map(started);
     mapper.releaseTools();
-    expect(toolName(mapper.map(completed))).toMatchObject({ toolName: undefined });
+    expect(toolName(mapper.map(completed))).toMatchObject({
+      toolName: undefined,
+    });
   });
 });
 
 describe('tool calls across ACP updates (PR #1450 review)', () => {
   type Bodies = ReturnType<ReturnType<typeof createEventMapper>['map']>;
-  const completion = (bodies: Bodies) => bodies.find((body) => body.type === 'toolCompleted');
+  const completion = (bodies: Bodies) =>
+    bodies.find((body) => body.type === 'toolCompleted');
 
   it('4651900750: a tool_call that arrives failed starts and finishes the tool at once', () => {
     const mapper = createEventMapper();
@@ -647,7 +692,10 @@ describe('tool calls across ACP updates (PR #1450 review)', () => {
       status: 'failed',
       rawOutput: 'no such file',
     } as SessionUpdate);
-    expect(bodies.map((body) => body.type)).toEqual(['toolStarted', 'toolCompleted']);
+    expect(bodies.map((body) => body.type)).toEqual([
+      'toolStarted',
+      'toolCompleted',
+    ]);
     expect(completion(bodies)).toMatchObject({
       toolId: 'call-f',
       status: 'failed',
@@ -703,7 +751,11 @@ describe('tool calls across ACP updates (PR #1450 review)', () => {
           status: 'completed',
         } as SessionUpdate),
       ),
-    ).toMatchObject({ output: 'done', kind: 'search', toolName: 'Search the repo' });
+    ).toMatchObject({
+      output: 'done',
+      kind: 'search',
+      toolName: 'Search the repo',
+    });
   });
 
   it('4651900758: an explicit value on the final update wins over the retained one', () => {
@@ -722,7 +774,9 @@ describe('tool calls across ACP updates (PR #1450 review)', () => {
           toolCallId: 'call-x',
           status: 'completed',
           title: 'New title',
-          content: [{ type: 'content', content: { type: 'text', text: 'final' } }],
+          content: [
+            { type: 'content', content: { type: 'text', text: 'final' } },
+          ],
         } as SessionUpdate),
       ),
     ).toMatchObject({ output: 'final', toolName: 'New title' });
@@ -761,20 +815,28 @@ describe('ACP chat tool cards', () => {
 
   it.each([
     ['ptah_lane', { pattern: 'x' }, 'mcp__ptah__ptah_grep', { pattern: 'x' }],
-    ['"ptah_lane"', '{"pattern":"x"}', 'mcp__ptah__ptah_grep', { pattern: 'x' }],
+    [
+      '"ptah_lane"',
+      '{"pattern":"x"}',
+      'mcp__ptah__ptah_grep',
+      { pattern: 'x' },
+    ],
     ['github', { pattern: 'x' }, 'mcp__github__ptah_grep', { pattern: 'x' }],
-  ])('names an agy MCP call on server %s instead of a blank Bash card', (ServerName, Arguments, toolName, toolInput) => {
-    const project = projectUpdates();
-    expect(
-      project({
-        sessionUpdate: 'tool_call',
-        toolCallId: 'mcp',
-        kind: 'execute',
-        title: 'MCP Tool ptah_grep',
-        rawInput: { ServerName, ToolName: 'ptah_grep', Arguments },
-      })[1],
-    ).toMatchObject({ toolName, toolInput });
-  });
+  ])(
+    'names an agy MCP call on server %s instead of a blank Bash card',
+    (ServerName, Arguments, toolName, toolInput) => {
+      const project = projectUpdates();
+      expect(
+        project({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'mcp',
+          kind: 'execute',
+          title: 'MCP Tool ptah_grep',
+          rawInput: { ServerName, ToolName: 'ptah_grep', Arguments },
+        })[1],
+      ).toMatchObject({ toolName, toolInput });
+    },
+  );
 
   it('names a Ptah tool that agy calls directly', () => {
     expect(
@@ -785,18 +847,27 @@ describe('ACP chat tool cards', () => {
         title: 'Run mcp_ptah_lane_ptah_grep',
         rawInput: { pattern: 'x' },
       })[1],
-    ).toMatchObject({ toolName: 'mcp__ptah__ptah_grep', toolInput: { pattern: 'x' } });
+    ).toMatchObject({
+      toolName: 'mcp__ptah__ptah_grep',
+      toolInput: { pattern: 'x' },
+    });
   });
 
   it('opens a new thinking and text block after a tool call when chunks carry no message id', () => {
     const project = projectUpdates();
-    const chunk = (sessionUpdate: 'agent_thought_chunk' | 'agent_message_chunk', text: string) =>
-      project({ sessionUpdate, content: { type: 'text', text } });
+    const chunk = (
+      sessionUpdate: 'agent_thought_chunk' | 'agent_message_chunk',
+      text: string,
+    ) => project({ sessionUpdate, content: { type: 'text', text } });
     const rows = [
       ...chunk('agent_thought_chunk', 'A1'),
       ...chunk('agent_thought_chunk', 'A2'),
       ...chunk('agent_message_chunk', 'before'),
-      ...project({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read' }),
+      ...project({
+        sessionUpdate: 'tool_call',
+        toolCallId: 't1',
+        title: 'Read',
+      }),
       ...chunk('agent_thought_chunk', 'B'),
       ...chunk('agent_message_chunk', 'after'),
     ].flatMap((row) =>
@@ -931,7 +1002,12 @@ describe('ACP chat tool cards', () => {
 
   it('replaces the displayed paths when tool content is replaced or cleared', () => {
     const project = projectUpdates();
-    const first = { type: 'diff', path: 'a.ts', oldText: 'old', newText: 'new' } as const;
+    const first = {
+      type: 'diff',
+      path: 'a.ts',
+      oldText: 'old',
+      newText: 'new',
+    } as const;
     const second = { ...first, path: 'b.ts' };
     project({
       sessionUpdate: 'tool_call',
@@ -941,16 +1017,28 @@ describe('ACP chat tool cards', () => {
       locations: [{ path: first.path }],
       content: [first, second],
     });
-    const update = { sessionUpdate: 'tool_call_update', toolCallId: 'edit' } as const;
+    const update = {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'edit',
+    } as const;
     expect(project({ ...update, content: [second] })).toEqual([
       expect.objectContaining({
-        eventType: 'tool_start', toolName: 'Edit',
-        toolInput: { file_path: second.path, old_string: 'old', new_string: 'new' },
+        eventType: 'tool_start',
+        toolName: 'Edit',
+        toolInput: {
+          file_path: second.path,
+          old_string: 'old',
+          new_string: 'new',
+        },
       }),
     ]);
     expect(project({ ...update, status: 'in_progress' })).toEqual([]);
     expect(project({ ...update, content: [], status: 'completed' })).toEqual([
-      expect.objectContaining({ eventType: 'tool_start', toolName: 'FileChange', toolInput: undefined }),
+      expect.objectContaining({
+        eventType: 'tool_start',
+        toolName: 'FileChange',
+        toolInput: undefined,
+      }),
       expect.objectContaining({ eventType: 'tool_result' }),
     ]);
   });
@@ -1006,5 +1094,89 @@ describe('ACP chat tool cards', () => {
     const update = replay.events().find((row) => row.type === 'toolUpdated');
     expect(update).toBeDefined();
     expect(update?.presentation).toBeUndefined();
+  });
+
+  it('classifies Antigravity task tools from metadata without classifying by title alone or capturing MCP', () => {
+    const mapper = createEventMapper({ classifyAntigravityTaskTool: true });
+    const projector = createFlatStreamProjector();
+    let seq = 0;
+    const project = (update: Record<string, unknown>) =>
+      mapper.map(update as unknown as SessionUpdate).flatMap((body) =>
+        projector.project({
+          contextId: 'agent',
+          processGeneration: 1,
+          turnId: 'turn',
+          sequence: ++seq,
+          ...body,
+        }),
+      );
+
+    // Subagent with subagent_type metadata (even if ACP kind is 'execute') stays on agent surface
+    const taskEvents = project({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'task-1',
+      kind: 'execute',
+      title: 'Explore codebase',
+      rawInput: {
+        subagent_type: 'Explore',
+        description: 'Inspect files',
+        prompt: 'Look at src',
+      },
+    });
+    expect(taskEvents).toContainEqual(
+      expect.objectContaining({
+        eventType: 'tool_start',
+        toolCallId: 'task-1',
+        isTaskTool: true,
+        agentType: 'Explore',
+        agentDescription: 'Inspect files',
+      }),
+    );
+    expect(taskEvents).toContainEqual(
+      expect.objectContaining({
+        eventType: 'agent_start',
+        toolCallId: 'task-1',
+        agentType: 'Explore',
+      }),
+    );
+
+    // Title alone ('Task' or 'Agent') without task metadata stays an ordinary tool
+    const titleOnly = project({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'title-only-1',
+      kind: 'read',
+      title: 'Task',
+      rawInput: { path: 'readme.md' },
+    });
+    expect(titleOnly).toContainEqual(
+      expect.objectContaining({
+        eventType: 'tool_start',
+        toolCallId: 'title-only-1',
+        isTaskTool: false,
+      }),
+    );
+    expect(titleOnly.some((e) => e.eventType === 'agent_start')).toBe(false);
+
+    // MCP call with subagent_type in arguments stays an MCP tool, not a task card
+    const mcpEvents = project({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'mcp-1',
+      kind: 'execute',
+      title: 'MCP Tool ptah_agent_spawn',
+      rawInput: {
+        ServerName: 'ptah_lane',
+        ToolName: 'ptah_agent_spawn',
+        Arguments: { subagent_type: 'codex', prompt: 'work' },
+      },
+    });
+    expect(mcpEvents).toContainEqual(
+      expect.objectContaining({
+        eventType: 'tool_start',
+        toolCallId: 'mcp-1',
+        isTaskTool: false,
+        toolName: 'mcp__ptah__ptah_agent_spawn',
+      }),
+    );
+    expect(mcpEvents.some((e) => e.eventType === 'agent_start')).toBe(false);
   });
 });

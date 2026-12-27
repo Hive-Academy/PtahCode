@@ -17,6 +17,7 @@ import {
   type ExecutionChatMessage,
   type ExecutionNode,
 } from '@ptah-extension/shared';
+import { showsPendingStatsOnLastRootOnly } from './steered-turn-stats';
 import { transcriptOrderKey } from '../components/organisms/transcript/transcript-change-set-anchors';
 import { mergeTranscriptMessages } from '../components/organisms/transcript/transcript-message-order';
 import { filterCompactionNoise } from '../components/organisms/transcript/transcript-filter.utils';
@@ -269,14 +270,20 @@ export class StreamPresentationStore {
     const sessionId = tab.claudeSessionId;
     const messages: ExecutionChatMessage[] = [];
     const built = new Set<string>();
+    const splitSteer = showsPendingStatsOnLastRootOnly(state);
+    const lastEligible = trees
+      .filter((tree) => !records.finalizedIds.has(tree.id))
+      .at(-1);
     for (const tree of trees) {
+      const effectiveStats =
+        !splitSteer || tree === lastEligible ? pendingStats : undefined;
       if (records.finalizedIds.has(tree.id)) continue;
       built.add(tree.id);
       const previous = memo.get(tree.id);
       if (
         previous &&
         previous.tree === tree &&
-        previous.stats === pendingStats &&
+        previous.stats === effectiveStats &&
         previous.sessionId === sessionId
       ) {
         messages.push(previous.message);
@@ -289,13 +296,13 @@ export class StreamPresentationStore {
         // The default is now, which would add the duration to the end time.
         ...(tree.startTime !== undefined && { timestamp: tree.startTime }),
         sessionId: sessionId ?? undefined,
-        ...(pendingStats && {
-          tokens: pendingStats.tokens,
-          cost: pendingStats.cost,
-          duration: pendingStats.duration,
+        ...(effectiveStats && {
+          tokens: effectiveStats.tokens,
+          cost: effectiveStats.cost,
+          duration: effectiveStats.duration,
         }),
       });
-      memo.set(tree.id, { tree, stats: pendingStats, sessionId, message });
+      memo.set(tree.id, { tree, stats: effectiveStats, sessionId, message });
       messages.push(message);
     }
     for (const treeId of memo.keys()) {

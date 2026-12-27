@@ -1,12 +1,14 @@
 ---
 id: TASK_2026_2622_4f8a
-status: in_progress
+status: in_review
 type: BUGFIX
-title: "Fix Antigravity main chat: sessions, usage, stalls, long turns, commands"
+title: 'Fix Antigravity main chat: sessions, usage, stalls, long turns, commands'
 depends_on: []
-created: "2026-12-26T14:53:35.443Z"
-updated: "2026-12-26T14:53:35.443Z"
-description: "Load and continue a session during a running turn, live usage and compaction, spendSummary stalls, steering and stuck turns, slash commands."
+created: '2026-12-26T14:53:35.443Z'
+updated: '2026-12-26T17:58:00.315Z'
+description: >-
+  Load and continue a session during a running turn, live usage and compaction,
+  spendSummary stalls, steering and stuck turns, slash commands.
 estimate: XL
 labels:
   - antigravity

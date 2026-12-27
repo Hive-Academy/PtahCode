@@ -40,6 +40,8 @@ export {
   ImagePickerRpcHandlers,
   SessionRpcHandlers,
   ContextRpcHandlers,
+  AUTOCOMPLETE_ANTIGRAVITY_LOOKUP,
+  type AntigravityCommandLookup,
   AutocompleteRpcHandlers,
   SubagentRpcHandlers,
   LlmRpcHandlers,

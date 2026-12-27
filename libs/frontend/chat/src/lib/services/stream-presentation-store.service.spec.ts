@@ -20,6 +20,7 @@ import type {
   MessageStartEvent,
 } from '@ptah-extension/shared';
 import { filterCompactionNoise } from '../components/organisms/transcript/transcript-filter.utils';
+import { renderRows, steeredTurnRows } from '../testing/steered-turn';
 import { StreamPresentationStore } from './stream-presentation-store.service';
 
 jest.mock('../components/organisms/transcript/transcript-filter.utils', () => {
@@ -198,11 +199,41 @@ describe('StreamPresentationStore — memoization', () => {
       makeTab(
         'a',
         [],
-        makeState({ tokens: 5 } as StreamingState['pendingStats']),
+        makeState({ tokens: { input: 5, output: 0 }, cost: null, duration: 1 }),
       ),
     );
     expect(record()).not.toBe(first);
     expect(record().streamingState).toBe(tree);
+  });
+
+  it('attaches split Antigravity usage only to the last eligible root and memoizes effective stats', () => {
+    const { state, trees } = renderRows(steeredTurnRows().flat());
+    expect(trees).toHaveLength(2);
+    buildTree.mockReturnValue(trees);
+    const withStats = (input: number): StreamingState => ({
+      ...state,
+      pendingStats: { tokens: { input, output: 0 }, cost: null, duration: 1 },
+    });
+    store.sync(makeTab('a', [], withStats(37000)));
+    const slots = store.structureFor('a')().slots;
+    expect(slots[0].record().tokens).toBeUndefined();
+    expect(slots[1].record().tokens).toEqual({ input: 37000, output: 0 });
+    const first = slots[0].record();
+    store.sync(makeTab('a', [], withStats(38000)));
+    expect(slots[0].record()).toBe(first);
+    expect(slots[1].record().tokens).toEqual({ input: 38000, output: 0 });
+  });
+
+  it('shows a live delta after a replay only if the replay kept the start of its root', () => {
+    const [, , afterSteer, live] = steeredTurnRows();
+    expect(live.map((row) => row.eventType)).toEqual(['text_delta']);
+    expect(
+      JSON.stringify(renderRows([...afterSteer, ...live]).trees),
+    ).toContain('after live');
+    const withoutStart = afterSteer.filter(
+      (row) => row.eventType !== 'message_start',
+    );
+    expect(renderRows([...withoutStart, ...live]).trees).toEqual([]);
   });
 
   it('releases records on tab close only, not on a same-ids tabs() emit', () => {

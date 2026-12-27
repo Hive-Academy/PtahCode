@@ -19,6 +19,9 @@ interface Turn {
   chars: number;
   readonly timestamp: number;
   readonly promptLength: number;
+  readonly steerGroups: Set<string>;
+  /** Roots whose start was trimmed; a late row of one has nothing to attach to. */
+  readonly trimmedRoots: Set<string>;
 }
 
 /** One journal per pool entry. No process or credential survives its entry. */
@@ -113,6 +116,8 @@ export class ProviderLiveHistory {
       chars: 0,
       timestamp: prompt[0].timestamp,
       promptLength: prompt.length,
+      steerGroups: new Set(),
+      trimmedRoots: new Set(),
     };
     this.turns.push(turn);
     for (const row of prompt) this.append(turn, row);
@@ -134,10 +139,62 @@ export class ProviderLiveHistory {
         ...bounded,
         sessionId: this.sessionId,
       })) {
-        this.append(turn, row);
+        if (
+          event.type === 'steerInjected' &&
+          row.eventType === 'message_start'
+        ) {
+          const { promptBoundary: _boundary, ...start } = row;
+          const base = {
+            sessionId: this.sessionId,
+            messageId: row.messageId,
+            timestamp: row.timestamp,
+            source: 'history' as const,
+          };
+          const group: FlatStreamEventUnion[] = [
+            { ...start, source: 'history' },
+            {
+              ...base,
+              id: row.id + ':text',
+              eventType: 'text_delta',
+              blockIndex: 0,
+              delta: event.text,
+            },
+            {
+              ...base,
+              id: row.id + ':complete',
+              eventType: 'message_complete',
+            },
+          ];
+          this.appendGroup(turn, group);
+        } else this.append(turn, row);
       }
       if (event.type === 'terminal') return;
     }
+  }
+
+  private appendGroup(turn: Turn, rows: FlatStreamEventUnion[]): void {
+    const size = rows.reduce((sum, row) => sum + JSON.stringify(row).length, 0);
+    if (size > MAX_CHARS) {
+      this.markTruncated(turn.timestamp);
+      return;
+    }
+    while (
+      this.count + rows.length > MAX_EVENTS ||
+      this.chars + size > MAX_CHARS
+    ) {
+      const oldest = this.turns[0];
+      this.markTruncated(oldest.timestamp);
+      if (oldest !== turn) {
+        this.turns.shift();
+        this.chars -= oldest.chars;
+        this.count -= oldest.rows.length;
+      } else if (!this.trimTurn(turn)) return;
+    }
+    turn.steerGroups.add(rows[0].messageId);
+    turn.rows.push(...rows);
+    turn.chars += size;
+    this.chars += size;
+    this.count += rows.length;
   }
 
   private append(turn: Turn, row: FlatStreamEventUnion): void {
@@ -172,6 +229,7 @@ export class ProviderLiveHistory {
       row = { ...row, delta: row.delta.slice(-MAX_INPUT) };
       chars = JSON.stringify(row).length;
     }
+    if (turn.trimmedRoots.has(row.messageId)) return;
     turn.rows.push(row);
     turn.chars += chars;
     this.count++;
@@ -182,15 +240,36 @@ export class ProviderLiveHistory {
     // The renderer starts its id fence at the user echo and tracks the
     // open reply from the assistant start. Keep both anchors and leave
     // individual live delta ids intact.
-    const first = turn.rows[turn.promptLength];
-    const keepStart =
-      first?.eventType === 'message_start' && first.role === 'assistant';
-    const index = turn.promptLength + (keepStart ? 1 : 0);
+    const index = oldestTrimmableRow(turn);
+    const candidate = turn.rows[index];
+    if (candidate && turn.steerGroups.has(candidate.messageId)) {
+      const group = turn.rows.filter(
+        (row) => row.messageId === candidate.messageId,
+      );
+      const size = group.reduce(
+        (sum, row) => sum + JSON.stringify(row).length,
+        0,
+      );
+      for (let i = turn.rows.length - 1; i >= 0; i--) {
+        if (turn.rows[i].messageId === candidate.messageId)
+          turn.rows.splice(i, 1);
+      }
+      turn.steerGroups.delete(candidate.messageId);
+      this.count -= group.length;
+      turn.chars -= size;
+      this.chars -= size;
+      return true;
+    }
     const [removed] = turn.rows.splice(index, 1);
     let size: number;
     if (removed) {
       size = JSON.stringify(removed).length;
       this.count--;
+      if (
+        isRootStart(removed) &&
+        !turn.rows.some((row) => row.messageId === removed.messageId)
+      )
+        turn.trimmedRoots.add(removed.messageId);
     } else {
       const input = turn.rows[1];
       if (input?.eventType !== 'text_delta' || input.delta.length <= MAX_INPUT)
@@ -203,6 +282,35 @@ export class ProviderLiveHistory {
     this.chars -= size;
     return true;
   }
+}
+
+function isRootStart(row: FlatStreamEventUnion): boolean {
+  return (
+    row.eventType === 'message_start' &&
+    row.role === 'assistant' &&
+    !row.parentToolUseId
+  );
+}
+
+/**
+ * Index of the oldest row that can go, or the row count when only anchors are
+ * left. A steer splits a turn into roots. The first start of a root stays while
+ * rows of that root remain, and the start of the newest root always stays,
+ * because the next live row can belong to it.
+ */
+function oldestTrimmableRow({ rows, promptLength }: Turn): number {
+  const anchored = new Set<string>();
+  for (let index = promptLength; index < rows.length; index++) {
+    const row = rows[index];
+    if (!isRootStart(row) || anchored.has(row.messageId)) return index;
+    anchored.add(row.messageId);
+    const used = rows.some(
+      (other, at) => at > index && other.messageId === row.messageId,
+    );
+    if (!used && rows.some((other, at) => at > index && isRootStart(other)))
+      return index;
+  }
+  return rows.length;
 }
 
 /** Snapshot-only, so the notice never consumes or evicts a journal turn. */
