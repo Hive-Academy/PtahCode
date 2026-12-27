@@ -1216,6 +1216,10 @@ describe('CommandCenterPageComponent', () => {
       "ptah-command-rail-tabs [role='tab'] { min-height: 44px",
     );
     expect(css).toContain('.stage { height: 64px; }');
+    // The action strip stays beside the title and scrolls, so it never wraps to its own row.
+    expect(css).toMatch(
+      /ptah-command-center-header header > div:nth-child\(2\) \{[^}]*flex: 1 1 0;[^}]*min-width: 0;[^}]*overflow-x: auto/,
+    );
     fixture.destroy();
   });
 

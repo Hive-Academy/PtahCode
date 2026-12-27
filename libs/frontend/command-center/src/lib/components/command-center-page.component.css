@@ -346,7 +346,9 @@
     font-size: 14px;
   }
   :host ::ng-deep ptah-command-center-header header > div:nth-child(2) {
-    flex: 1 1 auto;
+    /* Zero basis and min-width 0: the strip shrinks beside the title and scrolls. */
+    flex: 1 1 0;
+    min-width: 0;
     flex-wrap: nowrap;
     overflow-x: auto;
     white-space: nowrap;

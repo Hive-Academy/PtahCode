@@ -89,6 +89,7 @@ describe('AppsPageComponent — splitter (B20)', () => {
   let layout: ElectronLayoutService;
   let setState: jest.Mock;
   const compact = signal(false);
+  const focusKey = signal<string | null>(null);
   let frames: FrameRequestCallback[];
   const originalResizeObserver = globalThis.ResizeObserver;
 
@@ -108,6 +109,7 @@ describe('AppsPageComponent — splitter (B20)', () => {
     });
     setState = jest.fn();
     compact.set(false);
+    focusKey.set(null);
     TestBed.configureTestingModule({
       imports: [AppsPageComponent],
       providers: [
@@ -125,7 +127,7 @@ describe('AppsPageComponent — splitter (B20)', () => {
             isProcessing: signal(false),
             error: signal(null),
             notice: signal(null),
-            lastFocusKey: signal(null),
+            lastFocusKey: focusKey,
             recordFocusKey: jest.fn(),
           },
         },
@@ -445,6 +447,26 @@ describe('AppsPageComponent — splitter (B20)', () => {
     expect(setWidth).not.toHaveBeenCalled();
     expect(commitWidth).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['apps:switcher:chart', true],
+    ['chart-surface:node-3:input', true],
+    ['apps:composer', false],
+    ['apps:splitter', false],
+    [null, false],
+  ])(
+    'compact pane for remembered focus key %s opens the surface: %s',
+    (key, open) => {
+      compact.set(true);
+      focusKey.set(key);
+      const page = mount(390);
+      expect(
+        page
+          .querySelector('.apps-layout')
+          ?.classList.contains('apps-compact-surface-open'),
+      ).toBe(open);
+    },
+  );
 
   it('exposes exactly one separator to assistive technology (R10 moderate)', () => {
     mount(1000);
