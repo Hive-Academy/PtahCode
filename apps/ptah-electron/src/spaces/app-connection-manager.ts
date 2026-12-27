@@ -1301,6 +1301,9 @@ export class AppConnectionManager {
     throttle.pendingPath = null;
     const parsed = parseSpaceId(spaceId);
     if (pathToWrite === null || !parsed) return;
+    // A connection that is being removed, or already gone, must not get a
+    // write: the removal deletes its keys and does not drain this write.
+    if (this.isConnectionRemoved(parsed.connectionId)) return;
     void this.trackStateWrite(
       parsed.connectionId,
       this.deps.state.update(spaceLastPathKey(spaceId), pathToWrite),
@@ -1319,13 +1322,17 @@ export class AppConnectionManager {
     return this.connectionGenerations.get(connectionId) ?? 0;
   }
 
-  private isConnectionUnavailable(connectionId: string): boolean {
+  /** True when the connection is being removed or no longer exists in the store. */
+  private isConnectionRemoved(connectionId: string): boolean {
     return (
-      this.disposed ||
       this.removingConnections.has(connectionId) ||
       (this.deps.store.isRemoving?.(connectionId) ?? false) ||
       this.deps.store.hasConnection?.(connectionId) === false
     );
+  }
+
+  private isConnectionUnavailable(connectionId: string): boolean {
+    return this.disposed || this.isConnectionRemoved(connectionId);
   }
 
   private isSessionCurrent(
