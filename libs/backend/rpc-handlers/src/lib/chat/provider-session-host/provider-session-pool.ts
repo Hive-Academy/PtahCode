@@ -1091,7 +1091,7 @@ function sameConnection(
   return (
     entry.profile === request.profile &&
     (entry.profile !== 'antigravity' ||
-      entry.workspaceRoot === resolve(request.workspaceRoot)) &&
+      sameWorkspaceRoot(entry.workspaceRoot, request.workspaceRoot)) &&
     (request.profile !== 'pi' ||
       (entry.openOptionsKey === request.openOptionsKey &&
         (!request.nativeSessionId ||
