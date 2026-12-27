@@ -1434,65 +1434,58 @@ describe('UsageAnalyticsService', () => {
     );
   });
 
-  it(
-    'does not count the contribution beyond the fact limit in sessions',
-    async () => {
-      const today = Math.floor(Date.now() / 86_400_000) * 86_400_000;
-      const base: UsageContribution = {
-        key: 'a',
-        timestampMs: today,
-        providerId: 'anthropic',
-        modelId: 'm',
-        inputUncachedTokens: 1,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        outputTokens: 0,
-        sourceId: 'claude-ledger',
-      };
-      const contributions = Array.from(
-        { length: 100_000 },
-        (_, i): UsageContribution => ({
-          ...base,
-          key: String(i),
-          modelId: `m${i}`,
-        }),
-      );
-      contributions.push({
+  it('does not count the contribution beyond the fact limit in sessions', async () => {
+    reportFactGroupsNearLimit(1);
+    const today = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+    const base: UsageContribution = {
+      key: 'a',
+      timestampMs: today,
+      providerId: 'anthropic',
+      modelId: 'm',
+      inputUncachedTokens: 1,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+      sourceId: 'claude-ledger',
+    };
+    // The first contribution takes the last free fact; the second is beyond the limit.
+    const contributions: UsageContribution[] = [
+      base,
+      {
         ...base,
         key: 'overflow',
         modelId: 'overflow',
         sessionId: 'session-overflow',
-      });
-      const claude: UsageSource = {
-        read: async () => ({
-          contributions,
-          status: { sourceId: 'claude-ledger', status: 'complete' },
+      },
+    ];
+    const claude: UsageSource = {
+      read: async () => ({
+        contributions,
+        status: { sourceId: 'claude-ledger', status: 'complete' },
+      }),
+    };
+    const service = new UsageAnalyticsService(
+      claude,
+      {
+        price: async () => ({
+          costUsd: null,
+          cacheSavingsUsd: null,
+          costSource: 'unpriced',
+          priceSource: 'unavailable',
         }),
-      };
-      const service = new UsageAnalyticsService(
-        claude,
-        {
-          price: async () => ({
-            costUsd: null,
-            cacheSavingsUsd: null,
-            costSource: 'unpriced',
-            priceSource: 'unavailable',
-          }),
-        },
-        { warn: jest.fn() },
-      );
-      const summary = await service.summarize({ range: 7 }, '');
-      expect(summary.facts).toHaveLength(100_000);
-      expect(summary.sources[0]).toMatchObject({
-        status: 'partial',
-        reason: 'fact-limit',
-      });
-      expect(summary.sessionCount).toBe(0);
-      expect(summary.messageCount).toBe(0);
-      expect(summary.topSessions).toEqual([]);
-    },
-    LARGE_FIXTURE_TIMEOUT_MS,
-  );
+      },
+      { warn: jest.fn() },
+    );
+    const summary = await service.summarize({ range: 7 }, '');
+    expect(summary.facts.map((fact) => fact.modelId)).toEqual(['m']);
+    expect(summary.sources[0]).toMatchObject({
+      status: 'partial',
+      reason: 'fact-limit',
+    });
+    expect(summary.sessionCount).toBe(0);
+    expect(summary.messageCount).toBe(0);
+    expect(summary.topSessions).toEqual([]);
+  });
 
   it('deduplicates and groups day/provider/model, keeps unpriced null, and propagates partial status', async () => {
     const today = Math.floor(Date.now() / 86_400_000) * 86_400_000;
@@ -1647,6 +1640,27 @@ describe('UsageAnalyticsService', () => {
     });
   });
 });
+
+/**
+ * Makes the service's fact map report that only `freeFacts` entries are left
+ * under the 100,000-fact response limit. A real fill prices and validates
+ * 100,000 contributions, which passes the Jest time limit on a slow host. Only a
+ * map with fact keys (they start with the day) reports the higher size. The real
+ * limit with 100,000 rows is covered by the SQL fact cap test.
+ */
+function reportFactGroupsNearLimit(freeFacts: number): void {
+  const realSize = Object.getOwnPropertyDescriptor(Map.prototype, 'size')?.get;
+  if (!realSize) throw new Error('Map size getter not found');
+  jest.spyOn(Map.prototype, 'size', 'get').mockImplementation(function (
+    this: Map<unknown, unknown>,
+  ) {
+    const size: number = realSize.call(this);
+    const firstKey: unknown = this.keys().next().value;
+    const holdsFacts =
+      typeof firstKey === 'string' && /^\["\d{4}-\d{2}-\d{2}",/.test(firstKey);
+    return holdsFacts ? size + 100_000 - freeFacts : size;
+  });
+}
 
 /**
  * A `SessionStatsRepository` whose every summary read is a spy with an empty

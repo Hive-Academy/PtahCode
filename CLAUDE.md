@@ -179,9 +179,59 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   `ptah_task_close_out_status { runId }`. The manual cleanup hook
   `ptah_task_cleanup_completed { runId, taskId, workspaceRoot }` retries the cleanup steps; it
   returns `pending-user-approval` unless the opt-in setting below allows removal.
-- This authorization does not permit merges, force pushes, history rewrites, branch
-  deletion, or worktree removal. Keep the branch and worktree until the user authorizes
-  cleanup. Never bypass a permission denial through another tool or agent.
+- This is also standing authorization for the coordinating session of a worktree to merge
+  its task pull request with a merge commit on its exact head
+  (`gh pr merge <n> --merge --admin --match-head-commit <sha>`; `--admin` is needed because
+  the `main` ruleset wants an approval that the author account cannot give). All of these
+  must be true for that `<sha>`:
+  - Every check run and every workflow job on `<sha>` ended and passed, in all workflows
+    (CI, privacy, task carrier, Semgrep, e2e, GitGuardian and the others). Only the cases
+    under "CI results that do not block" are exceptions. A cancelled job is not a pass. A
+    job that its workflow skips by its own `if` or path condition is not a failure.
+  - The CI workflow ran for `<sha>`. If `paths-ignore` stops CI for a docs-only head, the
+    other checks must pass, and the review must confirm that the diff changes only ignored
+    paths.
+  - The independent review covered the change up to `<sha>`. A later commit needs a review
+    of its own diff.
+  - The findings of the review bots (PtahCode Review, CodeRabbit) for `<sha>` are read. A
+    review bot run that ended in failure does not block. A review bot run that is still
+    running blocks for at most 30 minutes after CI for `<sha>` ends. This bot rule does not
+    apply to GitGuardian or to any other check run.
+  - No confirmed defect is open.
+  Follow a merge order that the user or a program task set. A child session started with
+  `ptah_session_start` does not use this authorization: it reports to its parent that the
+  pull request is ready, and the parent merges.
+- It does not permit force pushes, history rewrites, branch deletion, or worktree removal.
+  Keep the branch and worktree until the user authorizes cleanup. A public release or a store
+  submission, such as a merge to `release/electron`, needs the explicit approval of the user
+  every time. Never bypass a permission denial through another tool or agent.
+
+### CI results that do not block
+
+- A job of a run for the current head SHA that was not started ("The job was not acquired by
+  Runner") is not a failure. Start its failed jobs again (`gh run rerun <id> --failed`)
+  when that run ends. Never start a run of an older head again: the CI concurrency group
+  then cancels the run of the current head. A run cancelled by a newer push needs nothing.
+- A test fails only by a timeout or a timing assertion, and the pull request changes neither
+  its project nor a project that it depends on. This is a known slow test. Start the job
+  again once. If it fails again, examine it as a real defect. Record each such test as a
+  follow-up to make it independent of runner speed.
+- GitGuardian: an incident does not block only if the user marked it as a false positive or a
+  test value, or if the agent checked each flagged value in every commit of the pull request
+  and each one is an invented test value in a spec file. Any other incident, and any doubt,
+  stops the merge and goes to the user. A secret that a later commit removes stays in history.
+
+### Questions to the user
+
+- The coordinating session of each worktree decides normal workflow steps without a
+  question: corrections, reviews, commits, pushes, new CI attempts, and merges under the rule
+  above. No coordinating session asks the user to repeat these authorizations. Lanes and
+  subagents keep their limits: they never merge, and they commit or push only when the
+  coordinator delegates that step to them explicitly.
+- Ask the user for a public release or store submission, a destructive action from the list
+  above, a real secret, a cost in money, an action outside the repository that other people
+  see, a security or privacy trade-off, or a change of the agreed scope. Put all open
+  questions in one message. Do not ask a question again while it is still open.
 
 ## Sessions: one coordinator per worktree
 
@@ -190,9 +240,10 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 - A parent orchestrator that started a child session for a worktree does not start lanes or
   commit in that worktree while the child is live. It sends instructions to the child
   (`ptah_session_send`), or it stops the child first (`ptah_session_stop`).
-- Before each commit, the coordinator reads `git log -3` and `git status`. If it finds a commit
-  or a changed file that it did not make, it makes no commit, reports the fact, and asks which
-  session coordinates.
+- Before each commit, the coordinator reads `git log -3` and `git status`. A commit or a
+  changed file from one of its own lanes or subagents, or from a session that it delegated the
+  work to, is normal: continue. In any other case, make no commit and first agree with the
+  other sessions which one coordinates. Ask the user only if no session answers.
 - A child session reports to its parent at the end of each batch. If the report is not
   delivered, the child writes the same text to `status.md` in the task folder.
 - A program (epic) task keeps one table of its phases in its `context.md`: phase, task ID, pull

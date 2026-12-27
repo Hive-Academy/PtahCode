@@ -136,6 +136,105 @@ const platformDesc = Object.getOwnPropertyDescriptor(
   'platform',
 ) as PropertyDescriptor;
 
+/** Yields to real I/O until `condition` holds; the deadline only stops a hang. */
+async function until(
+  condition: () => boolean | Promise<boolean>,
+): Promise<void> {
+  const deadline = Date.now() + 4_000;
+  while (!(await condition())) {
+    if (Date.now() > deadline) throw new Error('Condition never held');
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
+const heldTimerRestores: Array<() => void> = [];
+
+/**
+ * Holds every `setTimeout` of the given delays until the test fires it, so
+ * that runner speed cannot fire it. Other delays stay real. `now` is the
+ * manager clock that matches the held timers.
+ */
+function holdTimers(...delays: number[]) {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const held = new Map<
+    ReturnType<typeof setTimeout>,
+    { delayMs: number; run: () => void }
+  >();
+  let nowMs = 1_000_000;
+
+  const setSpy = jest.spyOn(globalThis, 'setTimeout').mockImplementation(((
+    run: (...a: unknown[]) => void,
+    ms?: number,
+    ...args: unknown[]
+  ) => {
+    if (ms === undefined || !delays.includes(ms)) {
+      return realSetTimeout(run, ms, ...args);
+    }
+    const handle = realSetTimeout(() => undefined, 2_147_483_647);
+    handle.unref();
+    held.set(handle, { delayMs: ms, run: () => run(...args) });
+    return handle;
+  }) as typeof setTimeout);
+  const clearSpy = jest.spyOn(globalThis, 'clearTimeout').mockImplementation(((
+    handle: ReturnType<typeof setTimeout>,
+  ) => {
+    held.delete(handle);
+    realClearTimeout(handle);
+  }) as typeof clearTimeout);
+
+  heldTimerRestores.push(() => {
+    for (const handle of held.keys()) realClearTimeout(handle);
+    held.clear();
+    setSpy.mockRestore();
+    clearSpy.mockRestore();
+  });
+
+  const pending = (delayMs: number) =>
+    [...held].filter(([, t]) => t.delayMs === delayMs).map(([h]) => h);
+
+  return {
+    now: () => nowMs,
+    pending,
+    /** Advances the clock by `delayMs` and runs the timers of that delay. */
+    fire(delayMs: number): void {
+      const due = pending(delayMs);
+      if (due.length === 0) throw new Error(`No pending ${delayMs} ms timer`);
+      nowMs += delayMs;
+      for (const handle of due) {
+        const timer = held.get(handle);
+        if (!timer) continue;
+        realClearTimeout(handle);
+        held.delete(handle);
+        timer.run();
+      }
+    },
+  };
+}
+
+/** A real `fetch` that counts, per HTTP method, the bodies read to their end. */
+function observeBodyEnds() {
+  const ended: Record<string, number> = {};
+  const observed: typeof fetch = async (input, init) => {
+    const res = await fetch(input, init);
+    const method = init?.method ?? 'GET';
+    if (!res.body) return res;
+    const body = res.body.pipeThrough(
+      new TransformStream({
+        flush: () => {
+          ended[method] = (ended[method] ?? 0) + 1;
+        },
+      }),
+    );
+    return new Response(body, { status: res.status, headers: res.headers });
+  };
+  return { fetch: observed, ended: (method: string) => ended[method] ?? 0 };
+}
+
+afterEach(() => {
+  for (const restore of heldTimerRestores.splice(0)) restore();
+});
+
 async function createHarness(
   options: {
     requestTimeoutMs?: number;
@@ -348,7 +447,12 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
   });
 
   it('handles 401 without retry, sets state=unauthorized, stops timer, and redacts key/body', async () => {
-    const h = await createHarness({ manifestPollMs: 50 });
+    const timers = holdTimers(70_000, 71_000);
+    const h = await createHarness({
+      manifestPollMs: 70_000,
+      offlineBackoffMs: [71_000],
+      now: timers.now,
+    });
     activeManagers.push(h.manager);
     const conn = await h.addConnection(app.mcpUrl, app.appKey);
     const opened = await h.manager.openSpace({
@@ -356,6 +460,7 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
     });
     if (!opened.ok) throw new Error(opened.message);
 
+    expect(timers.pending(70_000)).toHaveLength(1);
     await app.control.fault({ kind: 'unauthorized' });
     const res = await h.manager.appRequest({
       instanceId: opened.instanceId,
@@ -384,13 +489,9 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
       reason: 'unauthorized',
     });
 
-    // Wait past poll interval: timer must stay stopped while unauthorized.
-    const callsBefore =
-      (await app.control.state()).calls['dashboard_manifest'] ?? 0;
-    await new Promise((r) => setTimeout(r, 120));
-    const callsAfter =
-      (await app.control.state()).calls['dashboard_manifest'] ?? 0;
-    expect(callsAfter).toBe(callsBefore);
+    // The poll timer must be stopped while unauthorized.
+    expect(timers.pending(70_000)).toEqual([]);
+    expect(timers.pending(71_000)).toEqual([]);
 
     const leaks = JSON.stringify([
       res,
@@ -482,20 +583,30 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
   );
 
   it('refuses GET redirect without leaking Authorization header', async () => {
-    const h = await createHarness();
+    const gets: Array<Promise<Response>> = [];
+    const h = await createHarness({
+      fetch: (input, init) => {
+        const response = fetch(input, init);
+        if (init?.method === 'GET') gets.push(response);
+        return response;
+      },
+    });
     activeManagers.push(h.manager);
     const conn = await h.addConnection(app.mcpUrl, app.appKey);
 
     await app.control.fault({ kind: 'redirect', status: 307, method: 'GET' });
     await h.manager.listSpaces({ connectionId: conn.id });
-    await new Promise((r) => setTimeout(r, 50));
+    await until(() => gets.length > 0);
+    await Promise.allSettled(gets);
 
     const s = await app.control.state();
     expect(s.redirectTargetRequests).toEqual([]);
   });
 
   it('closes transport immediately on dropped SSE stream and marks offline', async () => {
-    const h = await createHarness();
+    // The request timer never fires, so the call can only settle on the drop.
+    holdTimers(75_000);
+    const h = await createHarness({ requestTimeoutMs: 75_000 });
     activeManagers.push(h.manager);
     const conn = await h.addConnection(app.mcpUrl, app.appKey);
     const opened = await h.manager.openSpace({
@@ -504,7 +615,6 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
     if (!opened.ok) throw new Error(opened.message);
 
     await app.control.fault({ kind: 'drop' });
-    const started = Date.now();
     const res = await h.manager.appRequest({
       instanceId: opened.instanceId,
       method: 'tools/call',
@@ -513,7 +623,6 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
         arguments: { id: 'r1', status: 'done' },
       },
     });
-    expect(Date.now() - started).toBeLessThan(2000);
     expect(res).toEqual({
       ok: false,
       error: {
@@ -530,7 +639,8 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
   });
 
   it('maps request timeout to reason=timeout and does not retry', async () => {
-    const h = await createHarness({ requestTimeoutMs: 150 });
+    const timers = holdTimers(75_000);
+    const h = await createHarness({ requestTimeoutMs: 75_000 });
     activeManagers.push(h.manager);
     const conn = await h.addConnection(app.mcpUrl, app.appKey);
     const opened = await h.manager.openSpace({
@@ -538,8 +648,8 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
     });
     if (!opened.ok) throw new Error(opened.message);
 
-    await app.control.fault({ kind: 'delay', delayMs: 2_000 });
-    const res = await h.manager.appRequest({
+    await app.control.fault({ kind: 'delay', delayMs: 600_000 });
+    const request = h.manager.appRequest({
       instanceId: opened.instanceId,
       method: 'tools/call',
       params: {
@@ -547,7 +657,11 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
         arguments: { id: 'r1', status: 'done' },
       },
     });
-    expect(res).toEqual({
+    await until(
+      async () => (await app.control.state()).calls['update_record'] === 1,
+    );
+    timers.fire(75_000);
+    expect(await request).toEqual({
       ok: false,
       error: {
         code: -32002,
@@ -609,6 +723,7 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
 
   it('throttles space:reportState to at most once per second and flushes latest path', async () => {
     let nowMs = 10_000;
+    const timers = holdTimers(900);
     const h = await createHarness({
       reportStateThrottleMs: 1000,
       now: () => nowMs,
@@ -628,7 +743,9 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
     expect(h.state.get(spaceLastPathKey(spaceId))).toBe('/one');
 
     nowMs += 1_000;
-    await new Promise((r) => setTimeout(r, 950));
+    expect(timers.pending(900)).toHaveLength(1);
+    timers.fire(900);
+    await until(() => h.state.get(spaceLastPathKey(spaceId)) === '/three');
     expect(h.state.get(spaceLastPathKey(spaceId))).toBe('/three');
   });
 
@@ -1083,9 +1200,12 @@ describe('AppConnectionManager (protocol edge cases)', () => {
         return { body: { result: {} } };
       },
       async (url) => {
+        // Polls run only when the test fires them.
+        const timers = holdTimers(70_000, 71_000, 72_000);
         const h = await createHarness({
-          manifestPollMs: 40,
-          offlineBackoffMs: [40, 80, 120],
+          manifestPollMs: 70_000,
+          offlineBackoffMs: [71_000, 72_000],
+          now: timers.now,
         });
         activeManagers.push(h.manager);
         const conn = await h.addConnection(url, 'key-1');
@@ -1120,12 +1240,21 @@ describe('AppConnectionManager (protocol edge cases)', () => {
             return orig(...args);
           });
 
+        const enqueue = jest.spyOn(
+          h.manager as unknown as {
+            enqueueManifestRefresh: (...args: unknown[]) => Promise<unknown>;
+          },
+          'enqueueManifestRefresh',
+        );
+
         const p1 = h.manager.reportSpaceState({ spaceId, menuChanged: true });
         await manifestStarted;
         const p2 = h.manager.reportSpaceState({ spaceId, menuChanged: true });
         const p3 = h.manager.reportSpaceState({ spaceId, menuChanged: true });
         const p4 = h.manager.reportSpaceState({ spaceId, menuChanged: true });
 
+        // All four must reach the queue while the first is still in flight.
+        await until(() => enqueue.mock.calls.length === 4);
         blockManifest = false;
         releaseManifest();
         const refreshed = await Promise.all([p1, p2, p3, p4]);
@@ -1143,7 +1272,9 @@ describe('AppConnectionManager (protocol edge cases)', () => {
         failOffline = true;
         await h.manager.refreshManifest(spaceId);
         const afterFirstFail = manifestCalls;
-        await new Promise((r) => setTimeout(r, 150));
+        timers.fire(71_000);
+        // The failed poll schedules the next one with the next backoff step.
+        await until(() => timers.pending(72_000).length === 1);
         expect(manifestCalls).toBeGreaterThan(afterFirstFail);
         expect(
           (await h.manager.listSpaces({ connectionId: conn.id })).connections[0]
@@ -1244,13 +1375,15 @@ describe('AppConnectionManager (protocol edge cases)', () => {
         'launch_v1',
       ]);
 
-      // Wait briefly for GET SSE stream to attach, then emit notifications/tools/list_changed.
-      await new Promise((r) => setTimeout(r, 30));
+      await until(() => sseRef.res !== null);
       toolSetVersion = 2;
       sseRef.res?.write(
         'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n',
       );
-      await new Promise((r) => setTimeout(r, 60));
+      await until(async () => {
+        const { spaces } = await h.manager.listSpaces({});
+        return spaces[0]?.launchToolName === 'launch_v2';
+      });
 
       const refreshed = await h.manager.listSpaces({});
       expect(refreshed.spaces.map((s) => s.launchToolName)).toEqual([
@@ -2004,6 +2137,7 @@ describe('AppConnectionManager (round-1 fixes)', () => {
     let initializeDone = false;
     let initCount = 0;
     const events: string[] = [];
+    let releaseInitialize: (() => void) | null = null;
 
     await withCustomMcpServer(
       async (reqMethod, msg, res) => {
@@ -2016,7 +2150,9 @@ describe('AppConnectionManager (round-1 fixes)', () => {
         if (msg.method === 'initialize') {
           initCount++;
           initializeInFlight = true;
-          await new Promise((r) => setTimeout(r, 60));
+          await new Promise<void>((resolve) => {
+            releaseInitialize = resolve;
+          });
           initializeInFlight = false;
           if (failInitialize) {
             res
@@ -2089,15 +2225,34 @@ describe('AppConnectionManager (round-1 fixes)', () => {
         res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }));
       },
       async (url) => {
-        // Success case: concurrent listSpaces + openSpace wait for 60ms initialize.
+        // Releases initialize only after both calls wait on the connection.
+        const releaseAfterBothJoined = async (
+          manager: AppConnectionManager,
+        ) => {
+          const connect = jest.spyOn(
+            manager as unknown as {
+              ensureConnected: (...args: unknown[]) => Promise<unknown>;
+            },
+            'ensureConnected',
+          );
+          await until(
+            () => connect.mock.calls.length >= 2 && releaseInitialize !== null,
+          );
+          releaseInitialize?.();
+          releaseInitialize = null;
+        };
+
+        // Success case: concurrent listSpaces + openSpace wait for one initialize.
         const h1 = await createHarness();
         activeManagers.push(h1.manager);
         const conn1 = await h1.addConnection(url, 'key-c1');
         const spaceId1 = `${conn1.id}:launch_app`;
 
+        const joined1 = releaseAfterBothJoined(h1.manager);
         const [listed, opened] = await Promise.all([
           h1.manager.listSpaces({ connectionId: conn1.id }),
           h1.manager.openSpace({ spaceId: spaceId1 }),
+          joined1,
         ]);
         expect(initCount).toBe(1);
         expect(listed.connections[0].state).toBe('connected');
@@ -2107,7 +2262,7 @@ describe('AppConnectionManager (round-1 fixes)', () => {
         expect(initEndIdx).toBeGreaterThanOrEqual(0);
         expect(firstToolsListIdx).toBeGreaterThan(initEndIdx);
 
-        // Failure case: 60ms delayed initialize fails; both concurrent calls fail without sending tools/list.
+        // Failure case: the held initialize fails; both concurrent calls fail without sending tools/list.
         events.length = 0;
         initCount = 0;
         initializeDone = false;
@@ -2116,9 +2271,11 @@ describe('AppConnectionManager (round-1 fixes)', () => {
         const h2 = await createHarness();
         activeManagers.push(h2.manager);
         const conn2 = await h2.addConnection(url, 'key-c2');
+        const joined2 = releaseAfterBothJoined(h2.manager);
         const [listedFail, openFail] = await Promise.all([
           h2.manager.listSpaces({ connectionId: conn2.id }),
           h2.manager.openSpace({ spaceId: `${conn2.id}:launch_app` }),
+          joined2,
         ]);
         expect(initCount).toBe(1);
         expect(events).toEqual(['start:initialize']);
@@ -2227,7 +2384,7 @@ describe('AppConnectionManager (round-1 fixes)', () => {
         // 1. Clean GET EOF closes transport immediately as offline/network.
         getMode = 'eof';
         await h.manager.listSpaces({});
-        await new Promise((r) => setTimeout(r, 40));
+        await until(() => h.manager.getConnectionState(conn.id) === 'offline');
         expect(h.manager.getConnectionState(conn.id)).toBe('offline');
 
         // 2. Normal POST SSE EOF after JSON-RPC result succeeds without closing transport.
@@ -2489,7 +2646,11 @@ describe('AppConnectionManager (round-1 fixes)', () => {
         res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }));
       },
       async (url) => {
-        const h = await createHarness({ manifestPollMs: 45 });
+        const timers = holdTimers(70_000);
+        const h = await createHarness({
+          manifestPollMs: 70_000,
+          now: timers.now,
+        });
         activeManagers.push(h.manager);
         const conn = await h.addConnection(url, 'key-poll');
         const spaceId = `${conn.id}:launch_app`;
@@ -2498,10 +2659,17 @@ describe('AppConnectionManager (round-1 fixes)', () => {
         await h.manager.listSpaces({});
 
         // Slow openSpace manifest refresh vs queued refreshManifest must preserve newer result.
+        const enqueue = jest.spyOn(
+          h.manager as unknown as {
+            enqueueManifestRefresh: (...args: unknown[]) => Promise<unknown>;
+          },
+          'enqueueManifestRefresh',
+        );
         holdFirstManifest = true;
         const openSlow = h.manager.openSpace({ spaceId });
         await firstManifestGate;
         const queuedRefresh = h.manager.refreshManifest(spaceId);
+        await until(() => enqueue.mock.calls.length === 2);
         releaseFirstManifest();
         await Promise.all([openSlow, queuedRefresh]);
 
@@ -2510,12 +2678,14 @@ describe('AppConnectionManager (round-1 fixes)', () => {
         });
         expect(afterOverlap.spaces[0].manifest?.home).toBe('/fresh');
 
-        // Sustained appRequest traffic every 15ms across >2 poll intervals (140ms) must not starve polling.
+        // Sustained appRequest traffic must not starve polling: it leaves the
+        // pending poll timer in place instead of pushing it back.
         const opened = await h.manager.openSpace({ spaceId });
         if (!opened.ok) throw new Error(opened.message);
         const beforeTrafficPolls = manifestCallIndex;
+        const scheduledPoll = timers.pending(70_000);
+        expect(scheduledPoll).toHaveLength(1);
         for (let i = 0; i < 9; i++) {
-          await new Promise((r) => setTimeout(r, 15));
           const reqRes = await h.manager.appRequest({
             instanceId: opened.instanceId,
             method: 'tools/call',
@@ -2523,10 +2693,17 @@ describe('AppConnectionManager (round-1 fixes)', () => {
           });
           expect(reqRes.ok).toBe(true);
         }
-        await new Promise((r) => setTimeout(r, 20));
-        expect(manifestCallIndex - beforeTrafficPolls).toBeGreaterThanOrEqual(
-          2,
-        );
+        expect(timers.pending(70_000)).toEqual(scheduledPoll);
+
+        // Two consecutive intervals each poll once and schedule the next.
+        for (const polls of [1, 2]) {
+          timers.fire(70_000);
+          await until(
+            () =>
+              manifestCallIndex === beforeTrafficPolls + polls &&
+              timers.pending(70_000).length === 1,
+          );
+        }
       },
     );
   });
@@ -3371,7 +3548,13 @@ describe('AppConnectionManager (round-2 fixes)', () => {
         }
       },
       async (url) => {
-        const h = await createHarness({ requestTimeoutMs: 5_000 });
+        // The request timer never fires, so no call here can settle by timeout.
+        holdTimers(75_000);
+        const bodies = observeBodyEnds();
+        const h = await createHarness({
+          requestTimeoutMs: 75_000,
+          fetch: bodies.fetch,
+        });
         activeManagers.push(h.manager);
         const conn = await h.addConnection(url, 'key-sse-id');
         const opened = await h.manager.openSpace({
@@ -3392,6 +3575,7 @@ describe('AppConnectionManager (round-2 fixes)', () => {
 
         // (b1) Matching JSON-RPC error WITH SSE event ID returns upstream error and stays connected.
         mode = 'error-with-event-id';
+        const postsBefore = bodies.ended('POST');
         const errWithId = await h.manager.appRequest({
           instanceId: opened.instanceId,
           method: 'tools/call',
@@ -3401,7 +3585,9 @@ describe('AppConnectionManager (round-2 fixes)', () => {
           ok: false,
           error: { code: -32045, message: 'tool failed cleanly' },
         });
-        await new Promise((r) => setTimeout(r, 20));
+        // Let the client consume the end of that POST stream.
+        await until(() => bodies.ended('POST') > postsBefore);
+        await new Promise((r) => setImmediate(r));
         expect(h.manager.getConnectionState(conn.id)).toBe('connected');
 
         // (b2) Matching JSON-RPC error WITHOUT SSE event ID returns upstream error and stays connected.
@@ -3417,16 +3603,13 @@ describe('AppConnectionManager (round-2 fixes)', () => {
         });
         expect(h.manager.getConnectionState(conn.id)).toBe('connected');
 
-        // (a) Unrelated response ID (999) + EOF settles immediately (<500ms, well below 5000ms timeout) as network drop.
+        // (a) Unrelated response ID (999) + EOF settles without the request timeout as network drop.
         mode = 'wrong-id-eof';
-        const t0 = Date.now();
         const wrongIdRes = await h.manager.appRequest({
           instanceId: opened.instanceId,
           method: 'tools/call',
           params: { name: 'ping_tool' },
         });
-        const elapsedMs = Date.now() - t0;
-        expect(elapsedMs).toBeLessThan(500);
         expect(wrongIdRes).toEqual({
           ok: false,
           error: {
@@ -3444,6 +3627,7 @@ describe('AppConnectionManager (round-2 fixes)', () => {
     const runOrder = async (order: 'get-first' | 'post-first') => {
       let getStreamRes: ServerResponse | null = null;
       let getClosed = false;
+      const bodies = observeBodyEnds();
 
       await withCustomMcpServer(
         async (reqMethod, msg, res) => {
@@ -3569,7 +3753,9 @@ describe('AppConnectionManager (round-2 fixes)', () => {
                 getClosed = true;
                 getStreamRes.end();
               }
-              await new Promise((r) => setTimeout(r, 65));
+              // The 404 follows only after the client has read the GET EOF.
+              await until(() => bodies.ended('GET') > 0);
+              await new Promise((r) => setImmediate(r));
               res
                 .writeHead(404, { 'content-type': 'application/json' })
                 .end('expired');
@@ -3585,7 +3771,10 @@ describe('AppConnectionManager (round-2 fixes)', () => {
           }
         },
         async (url) => {
-          const h = await createHarness({ requestTimeoutMs: 2_000 });
+          const h = await createHarness({
+            requestTimeoutMs: 75_000,
+            fetch: bodies.fetch,
+          });
           activeManagers.push(h.manager);
           const disposeSpy = jest.spyOn(
             h.manager as unknown as {
@@ -3598,8 +3787,7 @@ describe('AppConnectionManager (round-2 fixes)', () => {
             spaceId: `${conn.id}:launch_app`,
           });
           if (!opened.ok) throw new Error(opened.message);
-          // Allow GET SSE stream to connect.
-          await new Promise((r) => setTimeout(r, 20));
+          await until(() => getStreamRes !== null);
 
           const callsBefore = disposeSpy.mock.calls.length;
           const res = await h.manager.appRequest({
@@ -3607,7 +3795,8 @@ describe('AppConnectionManager (round-2 fixes)', () => {
             method: 'tools/call',
             params: { name: 'ping_tool' },
           });
-          await new Promise((r) => setTimeout(r, 20));
+          // Disposal aborts the streams, so no later signal can dispose again.
+          await Promise.all(disposeSpy.mock.results.map((r) => r.value));
 
           expect(res).toEqual({
             ok: false,
@@ -3757,9 +3946,11 @@ describe('AppConnectionManager (round-2 fixes)', () => {
         }
       },
       async (url) => {
+        const timers = holdTimers(70_000, 71_000);
         const h = await createHarness({
-          manifestPollMs: 5_000,
-          offlineBackoffMs: [30, 30, 30],
+          manifestPollMs: 70_000,
+          offlineBackoffMs: [71_000],
+          now: timers.now,
         });
         activeManagers.push(h.manager);
         const conn = await h.addConnection(url, 'key-recover');
@@ -3782,8 +3973,9 @@ describe('AppConnectionManager (round-2 fixes)', () => {
         expect(dropRes.ok).toBe(false);
         expect(h.manager.getConnectionState(conn.id)).toBe('offline');
 
-        // Wait past offline backoff timer so pollConnectionManifests runs recovery.
-        await new Promise((r) => setTimeout(r, 90));
+        // The offline backoff timer runs pollConnectionManifests recovery.
+        timers.fire(71_000);
+        await until(() => timers.pending(70_000).length === 1);
         expect(initCount).toBeGreaterThanOrEqual(2);
         expect(toolsListCount).toBeGreaterThanOrEqual(2);
         expect(manifestCalls).toBeGreaterThanOrEqual(2);
@@ -3803,11 +3995,13 @@ describe('AppConnectionManager (round-2 fixes)', () => {
         });
         expect(h.manager.getConnectionState(conn.id)).toBe('offline');
         const initsBeforeRemove = initCount;
+        expect(timers.pending(71_000)).toHaveLength(1);
         expect(await h.store.removeConnection(conn.id)).toEqual({
           ok: true,
           warning: null,
         });
-        await new Promise((r) => setTimeout(r, 70));
+        expect(timers.pending(70_000)).toEqual([]);
+        expect(timers.pending(71_000)).toEqual([]);
         expect(initCount).toBe(initsBeforeRemove);
       },
     );

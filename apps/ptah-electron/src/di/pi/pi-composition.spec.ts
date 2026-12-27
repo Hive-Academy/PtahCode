@@ -151,6 +151,14 @@ async function until(check: () => boolean) {
   }
   throw new Error('Missing Pi frame');
 }
+/** A point that a mock reaches, so that a test waits for it and not for a time. */
+function signal() {
+  let fire!: () => void;
+  const fired = new Promise<void>((resolve) => (fire = resolve));
+  return { fire, fired };
+}
+/** Runs after all pending promise callbacks of the mocked process cleanup. */
+const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
 const key = 'fake-local-only-123456789';
 const saved = 'provider.ptah-pi.selection';
 const choice = {
@@ -3464,7 +3472,8 @@ setTimeout(() => {}, 60000);
         activeQueries++;
         maxConcurrentQueries = Math.max(maxConcurrentQueries, activeQueries);
         try {
-          await new Promise((resolve) => setTimeout(resolve, 10));
+          // Stays in flight for a turn, so that a second query would overlap.
+          await drain();
           return currentRows;
         } finally {
           activeQueries--;
@@ -3476,7 +3485,8 @@ setTimeout(() => {}, 60000);
     try {
       const windows: Array<{ pid: number; childTime: number }> = [];
       let nativeId: string | undefined;
-      for (let i = 0; i < 6; i++) {
+      // Two preserved workers are enough: without sharing they need 6 queries.
+      for (let i = 0; i < 2; i++) {
         const start = nowMs;
         const session = await h.openWin('many-win', nativeId);
         nativeId ??= session.nativeSessionId;
@@ -3523,7 +3533,7 @@ setTimeout(() => {}, 60000);
 
       await g.ports.release('many-win' as never, 'tab-closed');
 
-      // For all 6 preserved workers: 1 shared initial query, 1 separate
+      // For all preserved workers: 1 shared initial query, 1 separate
       // confirmation query and 1 sweep query after the kills.
       expect(h.querySpy).toHaveBeenCalledTimes(3);
       expect(maxConcurrentQueries).toBe(1);
@@ -3545,16 +3555,23 @@ setTimeout(() => {}, 60000);
     const sweepGate = new Promise<void>((resolve) => (finishSweep = resolve));
     let queries = 0;
     let slowPid = 0;
+    const slowKill = signal();
+    const sweepQuery = signal();
     const h = setupWin32PreservedWorkerHarness(g, {
       queryImpl: async (currentRows) => {
-        if (++queries === 3) await sweepGate;
+        if (++queries === 3) {
+          sweepQuery.fire();
+          await sweepGate;
+        }
         return currentRows;
       },
       killImpl: async (pid) => {
-        if (pid === slowPid) await killGate;
+        if (pid === slowPid) {
+          slowKill.fire();
+          await killGate;
+        }
       },
     });
-    const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
     try {
       const rows: Parameters<typeof h.setRows>[0] = [];
       let nativeId: string | undefined;
@@ -3572,12 +3589,13 @@ setTimeout(() => {}, 60000);
       }
       h.setRows(rows);
       const releasing = g.ports.release('slow-kill' as never, 'tab-closed');
-      await flush();
+      await Promise.all([slowKill.fired, sweepQuery.fired]);
+      await drain();
       expect(h.killedPids).toEqual(rows.map((row) => row.ProcessId));
       // The sweep of the first worker runs while the second kill is pending.
       expect(h.querySpy).toHaveBeenCalledTimes(3);
       finishKill();
-      await flush();
+      await drain();
       expect(h.querySpy).toHaveBeenCalledTimes(4);
       finishSweep();
       await releasing;
@@ -3592,15 +3610,17 @@ setTimeout(() => {}, 60000);
     const g = await fixture(undefined, 'ask');
     const gates: Array<() => void> = [];
     let gated = false;
+    const queried = [signal(), signal()];
+    let queries = 0;
     const h = setupWin32PreservedWorkerHarness(g, {
       queryImpl: async (currentRows) => {
+        queried[queries++]?.fire();
         if (gated) await new Promise<void>((resolve) => gates.push(resolve));
         return currentRows;
       },
     });
     let nowMs = 1_700_000_000_000;
     const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowMs);
-    const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
     try {
       const preserve = async (name: string) => {
         const start = nowMs;
@@ -3625,14 +3645,16 @@ setTimeout(() => {}, 60000);
       nowMs = betweenExits;
       gated = true;
       const releaseB = g.ports.release('chat-b' as never, 'tab-closed');
-      await flush();
+      await queried[0]?.fired;
+      await drain();
       expect(h.querySpy).toHaveBeenCalledTimes(1);
       const releaseA = g.ports.release('chat-a' as never, 'tab-closed');
-      await flush();
+      await queried[1]?.fired;
+      await drain();
       expect(h.querySpy).toHaveBeenCalledTimes(2);
 
       gates[0]?.();
-      await flush();
+      await drain();
       // B's confirmation is a new query, not the one that A already started.
       expect(h.querySpy).toHaveBeenCalledTimes(3);
 

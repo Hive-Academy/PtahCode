@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
+import { performance } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import {
   canonicalUsageProviderId,
@@ -52,20 +52,52 @@ function sqlValue(value: unknown): string | number | null {
 }
 
 /**
- * One statement or one event-loop block may take only a small part of the whole
- * read. A share does not depend on the speed of the host: a shared CI runner is
- * 2-4 times slower than a workstation, so a limit in milliseconds fails there
- * without a regression. A bounded read stays near 2%.
+ * The most ledger statements that may run in one event-loop turn: the three
+ * reads of one slice. A count does not depend on the speed of the host, unlike
+ * a stall measured in milliseconds. A slow host can only add time-based yields,
+ * which lowers the count.
  */
-const MAX_STALL_SHARE = 0.1;
+const MAX_LEDGER_STATEMENTS_PER_TURN = 3;
 
-function expectNoStall(
-  maxSqlMs: number,
-  maxTickGapMs: number,
-  wallMs: number,
-): void {
-  expect(maxSqlMs / wallMs).toBeLessThan(MAX_STALL_SHARE);
-  expect(maxTickGapMs / wallMs).toBeLessThan(MAX_STALL_SHARE);
+/** 90 days in slices of at most 3 days. */
+const EXPECTED_SLICES = 30;
+const MAX_SLICE_RANGE_MS = 3 * 86_400_000;
+const GROUP_SLICE_SQL = 'GROUP BY 1, 2, 3, 4, 5, 6';
+
+/**
+ * The time range that a ledger statement binds: its earliest to its latest
+ * timestamp. A statement that binds no range can read the whole ledger.
+ */
+function boundRangeMs(params: readonly unknown[]): number {
+  const times = params.filter(
+    (p): p is number => typeof p === 'number' && p > 1e12,
+  );
+  return times.length
+    ? Math.max(...times) - Math.min(...times)
+    : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Numbers the event-loop turns. Work that records the same number ran without
+ * giving the loop back.
+ */
+function countEventLoopTurns(): { current: () => number; stop: () => void } {
+  let turn = 0;
+  let running = true;
+  let pending: NodeJS.Immediate | undefined;
+  const tick = (): void => {
+    turn++;
+    pending = running ? setImmediate(tick) : undefined;
+  };
+  pending = setImmediate(tick);
+  return {
+    current: () => turn,
+    stop: () => {
+      running = false;
+      if (pending) clearImmediate(pending);
+      pending = undefined;
+    },
+  };
 }
 
 /**
@@ -96,27 +128,27 @@ const NOOP_LOGGER = {
 
 function wrapRawDb(
   raw: DatabaseSync,
-  onQuery?: (sql: string, ms: number) => void,
+  onQuery?: (sql: string, ms: number, params: readonly unknown[]) => void,
 ): Pick<SqliteDatabase, 'exec' | 'prepare'> {
   return {
     exec: (sql) => {
       const t0 = performance.now();
       raw.exec(sql);
-      onQuery?.(`EXEC ${sql}`, performance.now() - t0);
+      onQuery?.(`EXEC ${sql}`, performance.now() - t0, []);
     },
     prepare: (sql) => {
       const stmt = raw.prepare(sql);
-      const wrap = <T>(fn: () => T): T => {
+      const wrap = <T>(params: readonly unknown[], fn: () => T): T => {
         const t0 = performance.now();
         try {
           return fn();
         } finally {
-          onQuery?.(sql, performance.now() - t0);
+          onQuery?.(sql, performance.now() - t0, params);
         }
       };
       return {
         run: (...values: unknown[]) =>
-          wrap(() => {
+          wrap(values, () => {
             const r = stmt.run(...values.map(sqlValue));
             return {
               changes: Number(r.changes),
@@ -124,9 +156,9 @@ function wrapRawDb(
             };
           }),
         get: (...values: unknown[]) =>
-          wrap(() => stmt.get(...values.map(sqlValue))),
+          wrap(values, () => stmt.get(...values.map(sqlValue))),
         all: (...values: unknown[]) =>
-          wrap(() => stmt.all(...values.map(sqlValue))),
+          wrap(values, () => stmt.all(...values.map(sqlValue))),
         iterate: function* (...values: unknown[]): IterableIterator<unknown> {
           yield* stmt.iterate(...values.map(sqlValue));
         },
@@ -561,13 +593,14 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
   beforeEach(() => disableTimeBudgets());
   afterEach(() => jest.restoreAllMocks());
 
-  it('slices a 90-day 100k-row ledger into bounded yielding chunks and serves unchanged repeats from cache', async () => {
+  it('slices a 90-day 20k-row ledger into bounded yielding chunks and serves unchanged repeats from cache', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-b3-perf-'));
     const dbFile = path.join(tmpDir, 'sessions.sqlite');
     const codexHome = path.join(tmpDir, 'codex-home');
     const targetWorkspace = '/synthetic/repo-alpha/wt-1';
     const nowMs = Date.now();
-    const TOTAL_ROWS = 100_000;
+    // The slice and yield counts follow the 90-day range, not the row count.
+    const TOTAL_ROWS = 20_000;
 
     const seeded = await seedSyntheticDb(
       dbFile,
@@ -581,9 +614,19 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
     let totalSqlMs = 0;
     let maxSqlText = '';
     let turnQueries = 0;
-    const wrappedDb = wrapRawDb(seeded.raw, (sql, ms) => {
+    let turns: ReturnType<typeof countEventLoopTurns> | undefined;
+    const statementsPerTurn = new Map<number, number>();
+    const ledgerRangesMs: number[] = [];
+    let groupSliceQueries = 0;
+    const wrappedDb = wrapRawDb(seeded.raw, (sql, ms, params) => {
       totalSqlMs += ms;
-      if (sql.includes('session_usage_turns')) turnQueries++;
+      if (sql.includes('session_usage_turns')) {
+        turnQueries++;
+        const turn = turns?.current() ?? 0;
+        statementsPerTurn.set(turn, (statementsPerTurn.get(turn) ?? 0) + 1);
+        ledgerRangesMs.push(boundRangeMs(params));
+      }
+      if (sql.includes(GROUP_SLICE_SQL)) groupSliceQueries++;
       if (ms > maxSqlMs) {
         maxSqlMs = ms;
         maxSqlText = sql.replace(/\s+/g, ' ').trim().slice(0, 140);
@@ -635,50 +678,48 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
       totalSqlMs = 0;
       maxSqlText = '';
       turnQueries = 0;
-      const eld = monitorEventLoopDelay({ resolution: 1 });
-      eld.enable();
-      let maxTickGapMs = 0;
-      let yieldTicks = 0;
-      let lastTick = performance.now();
-      const tickTimer = setInterval(() => {
-        const now = performance.now();
-        const gap = now - lastTick;
-        if (gap > maxTickGapMs) maxTickGapMs = gap;
-        yieldTicks++;
-        lastTick = now;
-      }, 5);
+      statementsPerTurn.clear();
+      ledgerRangesMs.length = 0;
+      groupSliceQueries = 0;
+      turns = countEventLoopTurns();
 
       const t0 = performance.now();
-      const summary = await service.summarize({ range: 90 }, targetWorkspace);
+      let summary: Awaited<ReturnType<typeof service.summarize>>;
+      try {
+        summary = await service.summarize({ range: 90 }, targetWorkspace);
+      } finally {
+        turns.stop();
+      }
       const wallMs = performance.now() - t0;
 
-      clearInterval(tickTimer);
-      eld.disable();
       UsageSummarySchema.parse(summary);
 
-      const eldMaxMs = eld.max / 1e6;
       console.log(
-        `[B3 ${label}] wall=${wallMs.toFixed(1)}ms sqlTotal=${totalSqlMs.toFixed(1)}ms sqlMax=${maxSqlMs.toFixed(1)}ms eldMax=${eldMaxMs.toFixed(1)}ms tickGapMax=${maxTickGapMs.toFixed(1)}ms yieldTicks=${yieldTicks} turnQueries=${turnQueries} facts=${summary.facts.length} slowestSql=${maxSqlText}`,
+        `[B3 ${label}] wall=${wallMs.toFixed(1)}ms sqlTotal=${totalSqlMs.toFixed(1)}ms sqlMax=${maxSqlMs.toFixed(1)}ms ledgerTurns=${statementsPerTurn.size} turnQueries=${turnQueries} facts=${summary.facts.length} slowestSql=${maxSqlText}`,
       );
       return {
         summary,
-        wallMs,
-        totalSqlMs,
-        maxSqlMs,
-        eldMaxMs,
-        maxTickGapMs,
-        yieldTicks,
         turnQueries,
+        ledgerTurns: statementsPerTurn.size,
+        maxStatementsPerTurn: Math.max(0, ...statementsPerTurn.values()),
+        groupSliceQueries,
+        ledgerRangesMs: [...ledgerRangesMs],
       };
     };
 
     try {
       const cold = await measure('COLD 90d');
-      // Deterministic structural invariants: 90d window is sliced into 30+ bounded chunks
-      // and yields back to the event loop repeatedly while running.
-      expect(cold.turnQueries).toBeGreaterThanOrEqual(30);
-      expect(cold.yieldTicks).toBeGreaterThanOrEqual(20);
-      expectNoStall(cold.maxSqlMs, cold.maxTickGapMs, cold.wallMs);
+      // The 90-day window is read in 30 slices. Every ledger statement covers at
+      // most 3 days, and the loop gets control back between the statements.
+      expect(cold.groupSliceQueries).toBe(EXPECTED_SLICES);
+      expect(Math.max(...cold.ledgerRangesMs)).toBeLessThanOrEqual(
+        MAX_SLICE_RANGE_MS,
+      );
+      expect(cold.turnQueries).toBeGreaterThanOrEqual(EXPECTED_SLICES);
+      expect(cold.ledgerTurns).toBeGreaterThanOrEqual(EXPECTED_SLICES);
+      expect(cold.maxStatementsPerTurn).toBeLessThanOrEqual(
+        MAX_LEDGER_STATEMENTS_PER_TURN,
+      );
 
       // Repeated call on unchanged ledger hits the cache with zero ledger table scans.
       const cached = await measure('CACHED 90d');
@@ -900,14 +941,14 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
     }
   });
 
-  it('reads one consistent 90d snapshot with zero discarded passes and bounded event-loop delay while another connection commits between slices (S5)', async () => {
+  it('reads one consistent 90d snapshot with zero discarded passes, yielding between slices, while another connection commits between slices (S5)', async () => {
     const tmpDir = fs.mkdtempSync(
       path.join(os.tmpdir(), 'ptah-s5-concurrent-'),
     );
     const dbFile = path.join(tmpDir, 'sessions.sqlite');
     const targetWorkspace = '/synthetic/repo-alpha/wt-1';
     const nowMs = Date.now();
-    const TOTAL_ROWS = 100_000;
+    const TOTAL_ROWS = 20_000;
 
     const seeded = await seedSyntheticDb(
       dbFile,
@@ -940,12 +981,19 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
     const windowSince = today - 89 * 86_400_000;
 
     let commitBetweenSlices = false;
+    let turns: ReturnType<typeof countEventLoopTurns> | undefined;
+    const statementsPerTurn = new Map<number, number>();
+    const sliceTurns = new Set<number>();
     const store = new SessionStoreDatabase(dbFile, NOOP_LOGGER, (file) => {
       const raw = new DatabaseSync(file);
       openedConnections++;
       activeConnections++;
-      const wrapped = wrapRawDb(raw, (_sql, ms) => {
+      const wrapped = wrapRawDb(raw, (sql, ms) => {
         if (ms > maxSqlMs) maxSqlMs = ms;
+        if (sql.includes('session_usage_turns')) {
+          const turn = turns?.current() ?? 0;
+          statementsPerTurn.set(turn, (statementsPerTurn.get(turn) ?? 0) + 1);
+        }
       });
       return {
         open: true,
@@ -953,11 +1001,12 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
         exec: (sql: string) => wrapped.exec(sql),
         prepare: (sql: string) => {
           const stmt = wrapped.prepare(sql);
-          if (!sql.includes('GROUP BY 1, 2, 3, 4, 5, 6')) return stmt;
+          if (!sql.includes(GROUP_SLICE_SQL)) return stmt;
           return {
             ...stmt,
             all: (...params: unknown[]) => {
               groupSliceQueries++;
+              sliceTurns.add(turns?.current() ?? 0);
               const from = typeof params[1] === 'number' ? params[1] : 0;
               const until = typeof params[2] === 'number' ? params[2] : 0;
               if (from === windowSince) snapshotStarts++;
@@ -1045,37 +1094,35 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
       commitCount = 0;
       commitBetweenSlices = true;
 
-      const eld = monitorEventLoopDelay({ resolution: 1 });
-      eld.enable();
-      let maxTickGapMs = 0;
-      let lastTick = performance.now();
-      const tickTimer = setInterval(() => {
-        const now = performance.now();
-        const gap = now - lastTick;
-        if (gap > maxTickGapMs) maxTickGapMs = gap;
-        lastTick = now;
-      }, 5);
+      statementsPerTurn.clear();
+      sliceTurns.clear();
+      turns = countEventLoopTurns();
 
       const t0 = performance.now();
-      const summary = await service.summarize({ range: 90 }, targetWorkspace);
+      let summary: Awaited<ReturnType<typeof service.summarize>>;
+      try {
+        summary = await service.summarize({ range: 90 }, targetWorkspace);
+      } finally {
+        turns.stop();
+        turns = undefined;
+        commitBetweenSlices = false;
+      }
       const wallMs = performance.now() - t0;
 
-      clearInterval(tickTimer);
-      eld.disable();
-      commitBetweenSlices = false;
-
-      const eldMaxMs = eld.max / 1e6;
-      const expectedSlices = 30;
       const discardedPasses = Math.max(0, snapshotStarts - 1);
       console.log(
-        `[S5 concurrent] wall=${wallMs.toFixed(1)}ms sqlMax=${maxSqlMs.toFixed(1)}ms eldMax=${eldMaxMs.toFixed(1)}ms tickGapMax=${maxTickGapMs.toFixed(1)}ms slices=${groupSliceQueries} discardedPasses=${discardedPasses} commits=${commitCount} openedConns=${openedConnections} activeConns=${activeConnections}`,
+        `[S5 concurrent] wall=${wallMs.toFixed(1)}ms sqlMax=${maxSqlMs.toFixed(1)}ms slices=${groupSliceQueries} discardedPasses=${discardedPasses} commits=${commitCount} openedConns=${openedConnections} activeConns=${activeConnections}`,
       );
 
-      expect(commitCount).toBe(expectedSlices);
+      expect(commitCount).toBe(EXPECTED_SLICES);
       expect(discardedPasses).toBe(0);
-      expect(groupSliceQueries).toBe(expectedSlices);
-      expect(maxGroupRangeMs).toBeLessThanOrEqual(3 * 86_400_000);
-      expectNoStall(maxSqlMs, maxTickGapMs, wallMs);
+      expect(groupSliceQueries).toBe(EXPECTED_SLICES);
+      expect(maxGroupRangeMs).toBeLessThanOrEqual(MAX_SLICE_RANGE_MS);
+      // Each slice runs in its own event-loop turn.
+      expect(sliceTurns.size).toBe(EXPECTED_SLICES);
+      expect(Math.max(...statementsPerTurn.values())).toBeLessThanOrEqual(
+        MAX_LEDGER_STATEMENTS_PER_TURN,
+      );
       expect(activeConnections).toBe(1);
       // The 30-slice WAL snapshot must match the pre-write facts identically (zero mid-flight leaks).
       expect(summary.facts).toEqual(expectedPreMid.facts);
