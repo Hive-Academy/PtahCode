@@ -294,6 +294,28 @@ describe('ProviderSessionPool acquire', () => {
     await h.pool.dispose();
   });
 
+  it('keeps a live Antigravity entry when only the workspace root case differs on Windows', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const h = harness();
+      const first = await h.pool.acquire('s1', {
+        ...h.request(),
+        workspaceRoot: '/Work/Repo',
+      });
+      h.sessions[0].running = true;
+      await expect(
+        h.pool.acquire('s1', { ...h.request(), workspaceRoot: '/work/repo/' }),
+      ).resolves.toBe(first);
+      h.sessions[0].running = false;
+      expect(first.close).not.toHaveBeenCalled();
+      expect(h.open).toHaveBeenCalledTimes(1);
+      await h.pool.dispose();
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('invalidates loaded history and resumed sessions after a revision change', async () => {
     const h = harness();
     const api = {
