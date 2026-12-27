@@ -3,10 +3,15 @@ import {
   Component,
   computed,
   DestroyRef,
+  ElementRef,
+  effect,
   inject,
+  Injector,
   signal,
+  afterNextRender,
 } from '@angular/core';
 import { LucideAngularModule, X } from 'lucide-angular';
+import { AppStateManager } from '@ptah-extension/core';
 import {
   SPEC_ROOT,
   TASK_ESTIMATES,
@@ -179,7 +184,7 @@ import {
         <!-- Hidden (not destroyed) under an open task, so its drafts and open
              menus survive Back. -->
         <div
-          class="flex flex-shrink-0 flex-wrap items-start gap-2 border-b border-surface-border bg-surface-1 p-3 text-base-content"
+          class="flex flex-shrink-0 flex-wrap items-start gap-2 border-b border-surface-border bg-surface-1 p-3 text-base-content compact:p-2"
           [class.hidden]="detailOpen()"
           data-testid="task-view-bar"
         >
@@ -205,7 +210,7 @@ import {
             (noticeDismissed)="views.clearNotice()"
           />
           <ptah-task-filter-bar
-            class="min-w-0 flex-1"
+            class="min-w-0 flex-1 compact:w-full compact:flex-none"
             [filter]="store.filter()"
             [sort]="store.sort()"
             [knownLabels]="store.knownLabels()"
@@ -221,17 +226,17 @@ import {
 
       @if (store.loaded() && !store.noWorkspace() && !detailOpen()) {
         <div
-          class="flex flex-shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-surface-border px-4 py-2 text-xs text-base-content-muted"
+          class="flex flex-shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-surface-border px-4 py-2 text-xs text-base-content-muted compact:px-2 compact:py-1"
           data-testid="tasks-status-rail"
         >
           <span class="font-semibold text-base-content">From disk</span>
           <span aria-hidden="true">·</span>
-          <span class="font-mono">{{ specRoot }}/</span>
+          <span class="min-w-0 break-all font-mono">{{ specRoot }}/</span>
           @if (store.excludedCount() > 0) {
             <span aria-hidden="true">·</span>
             <button
               type="button"
-              class="rounded-btn px-1 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+              class="rounded-btn px-1 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11"
               aria-haspopup="dialog"
               [attr.aria-expanded]="exclusionsOpen()"
               data-testid="tasks-excluded-trigger"
@@ -285,7 +290,7 @@ import {
                 [pending]="store.pending()"
                 [outcomes]="store.lastRunOutcomes()"
                 [agentTargets]="agentDiscovery.availableAgents()"
-                (taskSelect)="store.openTask($event)"
+                (taskSelect)="onOpenTask($event)"
                 (taskToggle)="onTaskToggle($event)"
                 (selectionToggle)="onSelectionToggle($event)"
                 (escapePressed)="onBoardEscape()"
@@ -303,7 +308,7 @@ import {
                 [pending]="store.pending()"
                 [outcomes]="store.lastRunOutcomes()"
                 [agentTargets]="agentDiscovery.availableAgents()"
-                (taskSelect)="store.openTask($event)"
+                (taskSelect)="onOpenTask($event)"
                 (taskToggle)="onTaskToggle($event)"
                 (selectionToggle)="onSelectionToggle($event)"
                 (escapePressed)="onBoardEscape()"
@@ -330,15 +335,17 @@ import {
             [busy]="writing()"
             [starting]="detailStarting()"
             [isSibling]="store.selectedTaskIsSibling()"
-            [worktree]="store.selectedTaskSnapshot()?.target.worktree ?? undefined"
+            [worktree]="
+              store.selectedTaskSnapshot()?.target.worktree ?? undefined
+            "
             [loading]="store.detailLoading()"
             [openDocument]="store.openDocument()"
             [documentContent]="store.documentContent()"
             [documentLoading]="store.documentLoading()"
-            (closed)="store.closeTask()"
+            (closed)="onCloseTask()"
             (readDocument)="store.readDocument($event)"
             (openArtifact)="store.openArtifact($event)"
-            (openTask)="store.openTask($event)"
+            (openTask)="onOpenTask($event)"
             (applyMetadata)="onApplyMetadata($event)"
             (startTask)="onStartTask($event)"
             (statusChange)="onStatusChange($event)"
@@ -419,6 +426,11 @@ export class TasksViewComponent {
   protected readonly views = inject(TaskViewsService);
   protected readonly viewMode = inject(TaskViewModeService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
+  private readonly appState = inject(AppStateManager);
+  private openingTaskId: string | null = null;
+  private lastWorkspacePath: string | undefined;
 
   /** Workspace-relative spec root, named in the status rail. */
   protected readonly specRoot = SPEC_ROOT;
@@ -436,6 +448,32 @@ export class TasksViewComponent {
   });
 
   protected readonly detailOpen = this.store.detailPageVisible;
+
+  protected onOpenTask(taskId: string): void {
+    this.openingTaskId = taskId;
+    void this.store.openTask(taskId);
+  }
+
+  protected onCloseTask(): void {
+    this.store.closeTask();
+    const taskId = this.openingTaskId;
+    this.openingTaskId = null;
+    if (taskId) {
+      afterNextRender(
+        () => {
+          const rows =
+            this.host.nativeElement.querySelectorAll<HTMLElement>(
+              '[data-task-id]',
+            );
+          const row = Array.from(rows).find(
+            (candidate) => candidate.dataset['taskId'] === taskId,
+          );
+          row?.focus({ focusVisible: true });
+        },
+        { injector: this.injector },
+      );
+    }
+  }
 
   /** The open task is launching from the detail header's Start in chat. */
   protected readonly detailStarting = computed(() => {
@@ -517,6 +555,11 @@ export class TasksViewComponent {
   ]);
 
   public constructor() {
+    effect(() => {
+      const workspacePath = this.appState.workspaceInfo()?.path;
+      if (workspacePath !== this.lastWorkspacePath) this.openingTaskId = null;
+      this.lastWorkspacePath = workspacePath;
+    });
     this.store.attachSurface();
     this.destroyRef.onDestroy(() => this.store.detachSurface());
     void this.store.loadBoard();
@@ -598,7 +641,7 @@ export class TasksViewComponent {
     this.closePalette();
     switch (action.kind) {
       case 'openTask':
-        void this.store.openTask(action.taskId);
+        this.onOpenTask(action.taskId);
         return;
       case 'applyView':
         void this.views.applyView(action.viewId);
@@ -659,13 +702,15 @@ export class TasksViewComponent {
     this.store.toggleSelection(toggle.taskId);
   }
 
-  /** Escape clears a selection first, then closes the open task. */
+  /** Escape closes detail first, then clears a board selection. */
   protected onBoardEscape(): void {
-    if (this.store.selectionCount() > 0) {
-      this.store.clearSelection();
+    if (this.store.selectedTaskId() !== null) {
+      this.onCloseTask();
       return;
     }
-    if (this.store.selectedTaskId() !== null) this.store.closeTask();
+    if (this.store.selectionCount() > 0) {
+      this.store.clearSelection();
+    }
   }
 
   /**

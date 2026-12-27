@@ -49,7 +49,7 @@ import { reviewPaneTier } from './review-pane-tier';
   host: { class: 'block h-full w-full' },
   template: `
     <main
-      class="mx-auto flex h-full w-full max-w-[1920px] min-h-0 flex-col gap-4 p-4 min-[1024px]:p-6"
+      class="mx-auto flex h-full w-full max-w-[1920px] min-h-0 flex-col gap-4 p-4 min-[1024px]:p-6 compact:!p-3 compact:gap-2"
     >
       <ptah-review-page-header
         [paused]="store.settings()?.globalPublicationPaused ?? false"
@@ -132,31 +132,35 @@ import { reviewPaneTier } from './review-pane-tier';
               </span>
             </div>
             @if (!tier.hasLeading()) {
-            <div class="mb-3">
-              <label class="sr-only" for="review-repo-filter">Repository</label>
-              <select
-                id="review-repo-filter"
-                ptahSelect class="w-full"
-                [value]="store.repoFilter()"
-                (change)="setRepo($event)"
-              >
-                <option value="all">All repositories</option>
-                @for (
-                  repo of store.repositories();
-                  track repo.owner + '/' + repo.name
-                ) {
-                  <option [value]="repo.owner + '/' + repo.name">
-                    {{ repo.owner }}/{{ repo.name }}
-                  </option>
-                }
-              </select>
-            </div>
+              <div class="mb-3 compact:mb-2">
+                <label class="sr-only" for="review-repo-filter"
+                  >Repository</label
+                >
+                <select
+                  id="review-repo-filter"
+                  ptahSelect
+                  class="w-full"
+                  [value]="store.repoFilter()"
+                  (change)="setRepo($event)"
+                >
+                  <option value="all">All repositories</option>
+                  @for (
+                    repo of store.repositories();
+                    track repo.owner + '/' + repo.name
+                  ) {
+                    <option [value]="repo.owner + '/' + repo.name">
+                      {{ repo.owner }}/{{ repo.name }}
+                    </option>
+                  }
+                </select>
+              </div>
             }
-            <div class="mb-3">
+            <div class="mb-3 compact:mb-2">
               <label class="sr-only" for="review-state-filter">State</label>
               <select
                 id="review-state-filter"
-                ptahSelect class="w-full"
+                ptahSelect
+                class="w-full"
                 [value]="store.stateFilter()"
                 (change)="setState($event)"
               >
@@ -169,7 +173,7 @@ import { reviewPaneTier } from './review-pane-tier';
             <input
               type="text"
               ptahInput
-              class="mb-4 w-full"
+              class="mb-4 w-full compact:mb-2"
               aria-label="Search runs"
               placeholder="Search runs"
               [value]="store.searchQuery()"

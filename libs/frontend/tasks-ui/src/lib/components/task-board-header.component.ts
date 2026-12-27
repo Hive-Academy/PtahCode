@@ -51,7 +51,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
   },
   template: `
     <header
-      class="flex flex-wrap items-center gap-x-4 gap-y-2 bg-surface-1 border-b border-surface-border px-4 py-3"
+      class="flex flex-wrap items-center gap-x-4 gap-y-2 bg-surface-1 border-b border-surface-border px-4 py-3 compact:gap-x-2 compact:gap-y-1 compact:px-2 compact:py-1"
     >
       <div class="flex min-w-0 items-baseline gap-3">
         <h1 class="text-xl font-semibold text-base-content">Tasks</h1>
@@ -69,7 +69,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
 
       <div class="hidden flex-1 min-[760px]:block"></div>
 
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex min-w-0 flex-wrap items-center gap-2 compact:gap-1">
         <div
           class="flex items-center gap-1"
           role="group"
@@ -104,6 +104,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
           aria-haspopup="dialog"
           [attr.aria-expanded]="paletteOpen()"
           data-testid="tasks-palette-trigger"
+          aria-label="Commands"
           title="Open the command palette (Ctrl+K / Cmd+K)"
           (click)="openPalette.emit()"
         >
@@ -112,7 +113,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
             class="h-4 w-4"
             aria-hidden="true"
           />
-          Commands
+          <span class="compact:hidden">Commands</span>
         </button>
 
         <details
@@ -122,7 +123,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
         >
           <!-- Keep raw: ptahButton only supports button and anchor hosts; this summary controls the native details menu. -->
           <summary
-            class="btn btn-ghost btn-sm gap-1.5 border border-surface-border focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+            class="btn btn-ghost btn-sm gap-1.5 border border-surface-border focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11"
             aria-label="Manage tasks: reindex, registry, tidy finished, review stale tasks, excluded folders"
           >
             <lucide-angular
@@ -130,15 +131,15 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
               class="h-4 w-4"
               aria-hidden="true"
             />
-            Manage
+            <span class="compact:hidden">Manage</span>
           </summary>
           <ul
-            class="dropdown-content menu z-40 mt-1 w-60 gap-0.5 bg-surface-2 border border-surface-border rounded-box p-1 text-sm text-base-content shadow-[var(--elev-shadow-raised)]"
+            class="dropdown-content menu z-40 mt-1 w-60 max-w-[calc(100vw-1rem)] gap-0.5 bg-surface-2 border border-surface-border rounded-box p-1 text-sm text-base-content shadow-[var(--elev-shadow-raised)] compact:max-h-[50dvh] compact:overflow-y-auto compact:flex-nowrap"
           >
             <li>
               <button
                 type="button"
-                class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11"
                 data-testid="tasks-reindex"
                 [disabled]="busy() || loading() || !canWrite()"
                 title="Reindex .ptah/specs"
@@ -156,7 +157,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
             <li>
               <button
                 type="button"
-                class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11"
                 data-testid="tasks-registry"
                 [disabled]="busy() || !canWrite()"
                 title="Regenerate registry.md"
@@ -173,7 +174,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
             <li>
               <button
                 type="button"
-                class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11"
                 data-testid="tasks-sweep-trigger"
                 aria-haspopup="dialog"
                 [disabled]="busy() || sweeping() || !canWrite()"
@@ -191,7 +192,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
             <li>
               <button
                 type="button"
-                class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11"
                 data-testid="tasks-hygiene-trigger"
                 aria-haspopup="dialog"
                 [disabled]="busy() || !canWrite()"
@@ -209,7 +210,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
             <li>
               <button
                 type="button"
-                class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11"
                 data-testid="tasks-maintenance-excluded"
                 aria-haspopup="dialog"
                 (click)="closeMenu(manage); openExclusions.emit()"
@@ -230,11 +231,12 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
           ptahButton
           variant="primary"
           data-testid="tasks-create-trigger"
+          aria-label="New Task"
           [disabled]="!canWrite()"
           (click)="createTask.emit()"
         >
           <lucide-angular [img]="PlusIcon" class="h-4 w-4" aria-hidden="true" />
-          New Task
+          <span class="compact:hidden">New Task</span>
         </button>
       </div>
     </header>

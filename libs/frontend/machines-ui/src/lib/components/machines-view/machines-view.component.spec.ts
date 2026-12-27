@@ -655,9 +655,11 @@ describe('MachinesViewComponent', () => {
     const { fixture, store } = await setup([HORUS]);
     await click(fixture, 'machine-readiness');
     expect(store.readiness).toHaveBeenCalledWith('m1');
+    expect(document.activeElement).toBe(q(fixture, 'machines-back'));
     expect(host(fixture).querySelector('ptah-readiness-panel')).not.toBeNull();
     await click(fixture, 'machines-back');
     expect(q(fixture, 'machine-detail')).not.toBeNull();
+    expect(document.activeElement).toBe(q(fixture, 'machine-readiness'));
   });
 
   it('add machine from the header opens the form; cancel closes it', async () => {
@@ -718,6 +720,7 @@ describe('MachinesViewComponent remote sessions', () => {
     await flush();
     fixture.detectChanges();
     expect(openSession).toHaveBeenCalledWith('m1', 's1');
+    expect(document.activeElement).toBe(q(fixture, 'machines-session-back'));
     expect(
       element
         .querySelector('[data-testid="remote-session-title"]')

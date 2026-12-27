@@ -152,10 +152,19 @@ interface TaskViewRow {
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'contents' },
+  styles: `
+    @media (max-width: 639.98px),
+      (max-height: 499.98px) and (max-width: 1023.98px) {
+      .dropdown-content button:not([ptahButton]) {
+        min-height: 44px;
+        min-width: 44px;
+      }
+    }
+  `,
   template: `
     <details class="dropdown" data-testid="task-view-menu">
       <summary
-        class="btn btn-ghost btn-sm gap-1.5 border border-surface-border text-sm text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+        class="btn btn-ghost btn-sm gap-1.5 border border-surface-border text-sm text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11"
         [class.btn-active]="activeView() !== null"
         [attr.aria-label]="triggerAriaLabel()"
         data-testid="task-view-menu-trigger"
@@ -183,7 +192,7 @@ interface TaskViewRow {
       </summary>
 
       <div
-        class="dropdown-content z-30 mt-1 flex w-[min(26rem,calc(100vw-1rem))] flex-col gap-2 rounded-box border border-surface-border bg-surface-2 p-3 text-base-content shadow-[var(--elev-shadow-raised)]"
+        class="dropdown-content z-30 mt-1 flex w-[min(26rem,calc(100vw-1rem))] flex-col gap-2 rounded-box border border-surface-border bg-surface-2 p-3 text-base-content shadow-[var(--elev-shadow-raised)] compact:max-h-[50dvh] compact:overflow-y-auto"
         data-testid="task-view-menu-panel"
       >
         @if (error(); as message) {
