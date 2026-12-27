@@ -115,6 +115,20 @@ describe(InspectorGitSectionComponent.name, () => {
     expect(reviewRequested).toHaveBeenCalledTimes(1);
   });
 
+  it('drops a pending review request when the inspector is reused for another session', async () => {
+    const { fixture, root, openScm } = render(knownGit);
+    const reviewRequested = jest.fn();
+    fixture.componentInstance.reviewRequested.subscribe(reviewRequested);
+    root.querySelector<HTMLButtonElement>('button[data-ptah-button]')?.click();
+    const { isCurrent } = openScm.mock.calls[0][0];
+    expect(isCurrent()).toBe(true);
+
+    fixture.componentRef.setInput('tabId', 'tab-2');
+    expect(isCurrent()).toBe(false);
+    await Promise.resolve();
+    expect(reviewRequested).not.toHaveBeenCalled();
+  });
+
   it('does not emit reviewRequested when openScm rejects', async () => {
     const { fixture, root, openScm } = render(knownGit);
     openScm.mockRejectedValueOnce(new Error('No workspace folder'));

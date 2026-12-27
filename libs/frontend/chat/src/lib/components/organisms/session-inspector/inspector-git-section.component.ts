@@ -282,13 +282,17 @@ export class InspectorGitSectionComponent {
   }
 
   protected reviewChanges(): void {
+    // The inspector is reused when the focused session changes, so a request
+    // belongs to the session it started from, not only to a live component.
+    const requestedTabId = this.tabId();
+    const isCurrent = () => !this.destroyed && this.tabId() === requestedTabId;
     this.changeSetActions
       .openScm({
         returnToDetailsTrigger: true,
-        isCurrent: () => !this.destroyed,
+        isCurrent,
       })
       .then(() => {
-        if (!this.destroyed) {
+        if (isCurrent()) {
           this.reviewRequested.emit();
         }
       })
