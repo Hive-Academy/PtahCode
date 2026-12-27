@@ -1,6 +1,6 @@
 import { computed, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { RpcResult, SURFACE_ACTIVE } from '@ptah-extension/core';
+import { RpcResult, SURFACE_ACTIVE, VSCodeService } from '@ptah-extension/core';
 import { provideMarkdownRendering } from '@ptah-extension/markdown';
 import { InboxLayoutComponent } from '@ptah-extension/ui';
 import type {
@@ -134,6 +134,7 @@ async function setup(
   machines: readonly RemoteMachine[] = [HORUS],
   extra: Record<string, unknown> = {},
   api?: ReturnType<typeof profileApi>,
+  viewOnly = false,
 ) {
   TestBed.resetTestingModule();
   const list = signal<readonly RemoteMachine[]>(machines);
@@ -215,6 +216,12 @@ async function setup(
       provideMarkdownRendering({ extensions: 'basic' }),
     ],
   });
+  if (viewOnly) {
+    // A remote browser: the host blocks every machine-management method.
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation((method) => !method.startsWith('machines:add'));
+  }
   const fixture = TestBed.createComponent(MachinesViewComponent);
   document.body.appendChild(fixture.nativeElement);
   fixture.detectChanges();
@@ -655,9 +662,11 @@ describe('MachinesViewComponent', () => {
     const { fixture, store } = await setup([HORUS]);
     await click(fixture, 'machine-readiness');
     expect(store.readiness).toHaveBeenCalledWith('m1');
+    expect(document.activeElement).toBe(q(fixture, 'machines-back'));
     expect(host(fixture).querySelector('ptah-readiness-panel')).not.toBeNull();
     await click(fixture, 'machines-back');
     expect(q(fixture, 'machine-detail')).not.toBeNull();
+    expect(document.activeElement).toBe(q(fixture, 'machine-readiness'));
   });
 
   it('add machine from the header opens the form; cancel closes it', async () => {
@@ -718,6 +727,7 @@ describe('MachinesViewComponent remote sessions', () => {
     await flush();
     fixture.detectChanges();
     expect(openSession).toHaveBeenCalledWith('m1', 's1');
+    expect(document.activeElement).toBe(q(fixture, 'machines-session-back'));
     expect(
       element
         .querySelector('[data-testid="remote-session-title"]')
@@ -972,5 +982,33 @@ describe('MachinesViewComponent security entry points', () => {
     expect(host(fixture).querySelector('ptah-readiness-panel')).not.toBeNull();
     expect(q(fixture, 'machines-back')?.textContent).toContain('Anubis');
     expect(document.activeElement).toBe(q(fixture, 'machines-add'));
+  });
+
+  it('remote client: hides add, remove and retry but keeps the readiness check', async () => {
+    const desktop = await setup([ANUBIS]);
+    expect(q(desktop.fixture, 'machine-retry')).not.toBeNull();
+    expect(q(desktop.fixture, 'machine-remove')).not.toBeNull();
+
+    const { fixture } = await setup([ANUBIS], {}, undefined, true);
+    expect(q(fixture, 'machines-add')).toBeNull();
+    expect(q(fixture, 'machine-actions')).toBeNull();
+    expect(q(fixture, 'machine-remove')).toBeNull();
+    expect(q(fixture, 'machine-repair')).toBeNull();
+    expect(q(fixture, 'machine-retry')).toBeNull();
+    expect(q(fixture, 'machine-readiness')).not.toBeNull();
+  });
+
+  it('remote client: the empty state offers no Add machine and points to the desktop app', async () => {
+    const { fixture } = await setup([], {}, undefined, true);
+    expect(q(fixture, 'machines-empty-add')).toBeNull();
+    expect(q(fixture, 'machines-empty-view-only')?.textContent).toContain(
+      'desktop app',
+    );
+  });
+
+  it('desktop: still shows Add machine and the machine actions menu', async () => {
+    const { fixture } = await setup([HORUS]);
+    expect(q(fixture, 'machines-add')).not.toBeNull();
+    expect(q(fixture, 'machine-actions')).not.toBeNull();
   });
 });
