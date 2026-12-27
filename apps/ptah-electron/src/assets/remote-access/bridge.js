@@ -61,6 +61,7 @@
     rpcCall: 'rpc:call',
     rpcResponse: 'rpc:response',
   };
+  const RECONNECT_MESSAGE_TYPE = 'remote:reconnected';
   const PANEL_ID = 'ptah.panel.remote';
   const UPLOAD_EXTENSION_PATTERN = /^[a-z0-9]{1,10}$/;
   const UPLOAD_KINDS = ['image', 'file'];
@@ -153,12 +154,6 @@
       title: 'This device is not paired',
       body: PAIR_AGAIN_BODY,
       action: 'pair',
-    },
-    connected: {
-      title: 'Connected',
-      body: 'Loading the latest state from your computer.',
-      action: null,
-      busy: true,
     },
   };
 
@@ -265,7 +260,11 @@
     ) {
       return null;
     }
-    const result = { uploadId: body.uploadId, kind: body.kind, size: body.size };
+    const result = {
+      uploadId: body.uploadId,
+      kind: body.kind,
+      size: body.size,
+    };
     if (body.mediaType !== undefined) result.mediaType = body.mediaType;
     return Object.freeze(result);
   }
@@ -371,18 +370,23 @@
 
   let socket = null;
   let authed = false;
+  let started = false;
   let modulesStarted = false;
+  let moduleLoadFailed = false;
   let mainLoaded = false;
   let stopped = false;
   let attempt = 0;
   let failedUpgradesWithSession = 0;
   let outageStartedAt = null;
+  let stoppedByOutage = false;
+  let wakeWindowDeadline = null;
+  let wakeAttemptUsed = false;
   let retryTimer = null;
   let countdownTimer = null;
   /** The ten-minute outage deadline across attempts (design 6.2, O4). */
   let outageTimer = null;
-  /** The abort controller of the session check in flight, if any. */
-  let sessionController = null;
+  /** Cancels the session check in flight, if any, without scheduling a retry. */
+  let cancelSessionCheckFn = null;
   const pendingCalls = new Set();
   const pushQueue = [];
 
@@ -404,6 +408,9 @@
 
   function goToPair(reason) {
     stopped = true;
+    stoppedByOutage = false;
+    wakeWindowDeadline = null;
+    cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
     const target = reason
@@ -414,9 +421,20 @@
 
   function reloadPage() {
     stopped = true;
+    stoppedByOutage = false;
+    wakeWindowDeadline = null;
+    cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
     window.location.reload();
+  }
+
+  function cancelSessionCheck() {
+    if (cancelSessionCheckFn) {
+      const cancel = cancelSessionCheckFn;
+      cancelSessionCheckFn = null;
+      cancel();
+    }
   }
 
   function clearTimers() {
@@ -567,7 +585,11 @@
       return Object.freeze(capabilities);
     }
     // An empty unavailable list would imply that every method is available.
-    return Object.freeze({ incomplete: true, permissionCeiling: 'auto-edit', alwaysAllow: false });
+    return Object.freeze({
+      incomplete: true,
+      permissionCeiling: 'auto-edit',
+      alwaysAllow: false,
+    });
   }
 
   function buildConfig(config, capabilities) {
@@ -598,15 +620,26 @@
 
   function onAuthOk(frame) {
     authed = true;
-    if (modulesStarted) {
-      // First successful reconnect: reload to get the latest state (P1).
-      showOverlay('connected');
+    cancelSessionCheck();
+    clearTimers();
+    resetRetryState();
+    if (modulesStarted && moduleLoadFailed) {
       reloadPage();
       return;
     }
-    resetRetryState();
     hideOverlay();
     window.ptahConfig = buildConfig(frame.config, frame.capabilities);
+    if (modulesStarted) {
+      // Re-synchronise in place: keep Angular state and ask the renderer to re-pull.
+      deliverPush({
+        type: RECONNECT_MESSAGE_TYPE,
+        payload: {
+          workspaceRoot: window.ptahConfig.workspaceRoot,
+          workspaceName: window.ptahConfig.workspaceName,
+        },
+      });
+      return;
+    }
     startModules();
   }
 
@@ -626,6 +659,7 @@
       el.addEventListener(
         'error',
         function () {
+          moduleLoadFailed = true;
           flushPushQueue();
           showOverlay('protocol-error');
         },
@@ -722,14 +756,20 @@
         onUnauthorized(reason, token);
         return;
       case REMOTE_CLOSE.PROTOCOL:
-        if (!readTabFlag(RELOAD_FLAGS.protocol) && setTabFlag(RELOAD_FLAGS.protocol)) {
+        if (
+          !readTabFlag(RELOAD_FLAGS.protocol) &&
+          setTabFlag(RELOAD_FLAGS.protocol)
+        ) {
           reloadPage();
         } else {
           stop('protocol-error');
         }
         return;
       case REMOTE_CLOSE.MESSAGE_TOO_BIG:
-        if (!readTabFlag(RELOAD_FLAGS.tooBig) && setTabFlag(RELOAD_FLAGS.tooBig)) {
+        if (
+          !readTabFlag(RELOAD_FLAGS.tooBig) &&
+          setTabFlag(RELOAD_FLAGS.tooBig)
+        ) {
           stopped = true;
           showOverlay('message-too-large', null, 'Reloading...', true);
           retryTimer = setTimeout(reloadPage, TOO_BIG_RELOAD_DELAY_MS);
@@ -770,6 +810,9 @@
 
   function stop(stateId) {
     stopped = true;
+    stoppedByOutage = false;
+    wakeWindowDeadline = null;
+    cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
     showOverlay(stateId);
@@ -781,6 +824,9 @@
       // A separate deadline: a silent socket or a stalled reply fires no other event.
       outageTimer = setTimeout(onOutageExpired, OUTAGE_LIMIT_MS);
     }
+    if (wakeWindowDeadline !== null) {
+      return Date.now() >= wakeWindowDeadline;
+    }
     return Date.now() - outageStartedAt >= OUTAGE_LIMIT_MS;
   }
 
@@ -791,12 +837,10 @@
     }
   }
 
-  /** Ten minutes without a reconnect: abandon the attempt in flight and show O4. */
-  function onOutageExpired() {
-    outageTimer = null;
+  /** Abandon any attempt in flight and show O4, allowing one bounded wake window on wake. */
+  function expireOutage() {
     if (stopped) return;
-    if (sessionController) sessionController.abort();
-    sessionController = null;
+    cancelSessionCheck();
     const ws = socket;
     socket = null;
     authed = false;
@@ -809,18 +853,30 @@
     }
     failPendingCalls();
     stop('cannot-reach');
+    if (!wakeAttemptUsed) {
+      stoppedByOutage = true;
+    }
+  }
+
+  /** Ten minutes without a reconnect: abandon the attempt in flight and show O4. */
+  function onOutageExpired() {
+    outageTimer = null;
+    expireOutage();
   }
 
   function resetRetryState() {
     attempt = 0;
     failedUpgradesWithSession = 0;
     outageStartedAt = null;
+    stoppedByOutage = false;
+    wakeWindowDeadline = null;
+    wakeAttemptUsed = false;
     clearOutageTimer();
   }
 
   function checkSession(wasAuthed) {
     if (noteOutage()) {
-      stop('cannot-reach');
+      expireOutage();
       return;
     }
     const token = readToken();
@@ -829,16 +885,17 @@
       return;
     }
     showOverlay('reconnecting');
+    cancelSessionCheck();
     const controller =
       typeof AbortController === 'function' ? new AbortController() : null;
-    sessionController = controller;
     let settled = false;
+    let cancel = null;
     // True once per check: the first of reply, failure or timeout wins.
     const settle = function () {
       if (settled || stopped) return false;
       settled = true;
       clearTimeout(timer);
-      if (sessionController === controller) sessionController = null;
+      if (cancelSessionCheckFn === cancel) cancelSessionCheckFn = null;
       return true;
     };
     const timer = setTimeout(function () {
@@ -846,6 +903,13 @@
       if (controller) controller.abort();
       onSessionUnreachable();
     }, SESSION_TIMEOUT_MS);
+    cancel = function () {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (controller) controller.abort();
+    };
+    cancelSessionCheckFn = cancel;
     const request = {
       method: 'GET',
       headers: { Authorization: 'Bearer ' + token },
@@ -915,10 +979,13 @@
   function scheduleReconnect() {
     if (stopped) return;
     if (noteOutage()) {
-      stop('cannot-reach');
+      expireOutage();
       return;
     }
-    const base = Math.min(BACKOFF_MAX_MS, BACKOFF_START_MS * Math.pow(2, attempt));
+    const base = Math.min(
+      BACKOFF_MAX_MS,
+      BACKOFF_START_MS * Math.pow(2, attempt),
+    );
     const delay = Math.min(
       BACKOFF_MAX_MS,
       Math.round(base * (0.75 + Math.random() * 0.5)),
@@ -937,7 +1004,7 @@
         countdownTimer = null;
       }
       if (noteOutage()) {
-        stop('cannot-reach');
+        expireOutage();
         return;
       }
       connect();
@@ -951,10 +1018,68 @@
 
   function retryNow() {
     stopped = false;
+    cancelSessionCheck();
     clearTimers();
     resetRetryState();
     showOverlay('reconnecting');
     connect();
+  }
+
+  function hasActiveSocket() {
+    return (
+      socket !== null &&
+      (socket.readyState === 0 ||
+        socket.readyState === 1 ||
+        socket.readyState === 2)
+    );
+  }
+
+  function startWakeWindow() {
+    wakeAttemptUsed = true;
+    stopped = false;
+    stoppedByOutage = false;
+    wakeWindowDeadline = Date.now() + SESSION_TIMEOUT_MS;
+    attempt = 0;
+    clearOutageTimer();
+    outageTimer = setTimeout(onOutageExpired, SESSION_TIMEOUT_MS);
+  }
+
+  /** Reconnect promptly when the tab returns to foreground or the network comes back. */
+  function reconnectNow() {
+    if (!started || hasActiveSocket()) return;
+    const deadlinePassed =
+      outageStartedAt !== null &&
+      Date.now() - outageStartedAt >= OUTAGE_LIMIT_MS;
+    if (stopped) {
+      if (
+        !stoppedByOutage ||
+        wakeAttemptUsed ||
+        !deadlinePassed ||
+        document.visibilityState === 'hidden'
+      ) {
+        return;
+      }
+      startWakeWindow();
+    } else if (wakeWindowDeadline !== null) {
+      if (Date.now() >= wakeWindowDeadline) {
+        expireOutage();
+        return;
+      }
+    } else if (deadlinePassed) {
+      if (document.visibilityState === 'hidden' || wakeAttemptUsed) {
+        expireOutage();
+        return;
+      }
+      startWakeWindow();
+    }
+    cancelSessionCheck();
+    clearTimers();
+    showOverlay('reconnecting');
+    connect();
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState === 'visible') reconnectNow();
   }
 
   // ---------------------------------------------------------- overlay (U4)
@@ -1133,6 +1258,10 @@
       goToPair(null);
       return;
     }
+    started = true;
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pageshow', reconnectNow);
+    window.addEventListener('online', reconnectNow);
     showOverlay('connecting');
     connect();
   }

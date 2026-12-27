@@ -1,8 +1,5 @@
 import { DestroyRef, Injectable, effect, inject } from '@angular/core';
-import {
-  ClaudeRpcService,
-  SurfaceRouterService,
-} from '@ptah-extension/core';
+import { ClaudeRpcService, SurfaceRouterService } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
 
 export type StreamTier = 'focused' | 'visible' | 'hidden';
@@ -65,10 +62,55 @@ export class StreamViewportController {
         resyncTabIds: [tabId],
       });
       if (!result?.success) {
+        if (this.declaredViewport === viewport) this.declaredViewport = null;
         console.warn('[StreamViewportController] stream resync request failed');
       }
     } catch {
+      if (this.declaredViewport === viewport) this.declaredViewport = null;
       console.warn('[StreamViewportController] stream resync request failed');
+    }
+  }
+
+  /**
+   * Re-declare the active viewport after a remote transport reconnect and ask
+   * the host for fresh stream snapshots on tabs that may have missed chunks.
+   * Returns true when the host accepted v2 (and will push snapshots).
+   */
+  async resyncOnReconnect(resyncTabIds: readonly string[]): Promise<boolean> {
+    if (this.declarationTimer !== null) {
+      clearTimeout(this.declarationTimer);
+      this.declarationTimer = null;
+    }
+    const generation = ++this.declarationGeneration;
+    const viewport = this.deriveViewport();
+    this.currentViewport = viewport;
+    this.declaredViewport = viewport;
+    const uniqueResync = [
+      ...new Set(resyncTabIds.filter((tabId) => tabId.length > 0)),
+    ];
+    try {
+      const result = await this.rpc.call('chat:setStreamViewport', {
+        protocolVersion: 2,
+        ...viewport,
+        ...(uniqueResync.length > 0 ? { resyncTabIds: uniqueResync } : {}),
+      });
+      if (generation !== this.declarationGeneration) return this.v2Accepted;
+      if (!result?.success) {
+        this.v2Accepted = false;
+        this.declaredViewport = null;
+        return false;
+      }
+      this.v2Accepted = result.data?.acceptedProtocolVersion === 2;
+      return this.v2Accepted;
+    } catch {
+      if (generation === this.declarationGeneration) {
+        this.v2Accepted = false;
+        this.declaredViewport = null;
+      }
+      console.warn(
+        '[StreamViewportController] reconnect viewport resync failed',
+      );
+      return false;
     }
   }
 
@@ -83,7 +125,9 @@ export class StreamViewportController {
 
     return {
       ...(isChatSurface && activeTabId ? { focusedTabId: activeTabId } : {}),
-      visibleTabIds: [...visible].sort((left, right) => left.localeCompare(right)),
+      visibleTabIds: [...visible].sort((left, right) =>
+        left.localeCompare(right),
+      ),
     };
   }
 
@@ -114,9 +158,17 @@ export class StreamViewportController {
         ...viewport,
       });
       if (generation !== this.declarationGeneration) return;
-      this.v2Accepted = result?.success === true && result.data?.acceptedProtocolVersion === 2;
+      if (!result?.success) {
+        this.v2Accepted = false;
+        this.declaredViewport = null;
+        return;
+      }
+      this.v2Accepted = result.data?.acceptedProtocolVersion === 2;
     } catch {
-      if (generation === this.declarationGeneration) this.v2Accepted = false;
+      if (generation === this.declarationGeneration) {
+        this.v2Accepted = false;
+        this.declaredViewport = null;
+      }
       console.warn('[StreamViewportController] viewport declaration failed');
     }
   }

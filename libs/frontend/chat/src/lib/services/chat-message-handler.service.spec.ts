@@ -25,7 +25,7 @@ import {
   SurfaceId,
   TabManagerService,
 } from '@ptah-extension/chat-state';
-import { CommandDiscoveryFacade } from '@ptah-extension/core';
+import { ClaudeRpcService, CommandDiscoveryFacade } from '@ptah-extension/core';
 import { ChatMessageHandler } from './chat-message-handler.service';
 import { StreamFlushScheduler } from './stream-flush-scheduler.service';
 import { StreamViewportController } from './stream-viewport-controller.service';
@@ -36,6 +36,7 @@ import { SessionOrganizerService } from './session-list/session-organizer.servic
 import { SessionOrganizationCache } from './session-organization/session-organization-cache.store';
 import { HandoffChainClient } from './session-inspector/handoff-chain.client';
 import { FollowUpQueueService } from './chat-store/follow-up-queue.service';
+import { SessionLivenessReconcilerService } from './chat-store/session-liveness-reconciler.service';
 
 const VALID_UUID = '11111111-1111-4111-8111-111111111111';
 const SESS_VALID = SessionId.create();
@@ -1621,6 +1622,615 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
       });
 
       expect(invalidateCommands).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('REMOTE_RECONNECTED', () => {
+    it('re-pulls sessions, liveness, follow-ups, pending questions, and resyncs only visible in-flight or changed tabs', async () => {
+      const streamingTab = {
+        id: 'tab-stream',
+        claudeSessionId: SESS_VALID,
+        status: 'streaming',
+        lastTurnStateRevision: 3,
+      };
+      const idleSession = SessionId.create();
+      const idleTab = {
+        id: 'tab-idle',
+        claudeSessionId: idleSession,
+        status: 'loaded',
+        lastTurnStateRevision: 1,
+      };
+      const draftTab = {
+        id: 'tab-draft',
+        claudeSessionId: null,
+        status: 'draft',
+        lastTurnStateRevision: undefined,
+      };
+      const tabs = [streamingTab, idleTab, draftTab];
+      const reconcileRestoredTabs = jest.fn().mockResolvedValue(undefined);
+      const resyncOnReconnect = jest.fn().mockResolvedValue(true);
+      const reconcileFollowUps = jest.fn().mockResolvedValue(undefined);
+      const adoptLiveChildren = jest.fn().mockResolvedValue(undefined);
+      const rpcCall = jest.fn().mockResolvedValue({
+        success: true,
+        data: { success: true, questions: [makeValidAskUserQuestionRequest()] },
+      });
+
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [
+          ChatMessageHandler,
+          { provide: ChatStore, useValue: chatStore },
+          {
+            provide: FollowUpQueueService,
+            useValue: {
+              handleStateEvent: handleQueuedState,
+              reconcile: reconcileFollowUps,
+            },
+          },
+          {
+            provide: StreamFlushScheduler,
+            useValue: {
+              enqueue: (_tabId: string | undefined, work: () => void) => work(),
+              enqueueSnapshot: (_snapshot: unknown, work: () => void) => work(),
+            },
+          },
+          {
+            provide: StreamViewportController,
+            useValue: { resyncOnReconnect },
+          },
+          { provide: StreamRouter, useValue: streamRouter },
+          {
+            provide: AgentMonitorStore,
+            useValue: { resolveParentSessionId: jest.fn() },
+          },
+          {
+            provide: TabManagerService,
+            useValue: {
+              ...tabManager,
+              tabs: () => tabs,
+              activeWorkspacePath: '/work/space',
+              visibleTabIds: () => new Set(['tab-stream', 'tab-idle']),
+              activeTabId: () => 'tab-stream',
+            },
+          },
+          { provide: TurnStateApplier, useValue: turnStateApplier },
+          {
+            provide: AgentSessionAdoptionService,
+            useValue: { ...agentSessionAdoption, adoptLiveChildren },
+          },
+          { provide: SessionOrganizerService, useValue: organizer },
+          { provide: SessionOrganizationCache, useValue: organizationCache },
+          { provide: HandoffChainClient, useValue: handoffChain },
+          {
+            provide: CommandDiscoveryFacade,
+            useValue: { invalidateCommands },
+          },
+          {
+            provide: SessionLivenessReconcilerService,
+            useValue: { reconcileRestoredTabs },
+          },
+          { provide: ClaudeRpcService, useValue: { call: rpcCall } },
+        ],
+      });
+
+      const localHandler = TestBed.inject(ChatMessageHandler);
+      expect(localHandler.handledMessageTypes).toContain(
+        MESSAGE_TYPES.REMOTE_RECONNECTED,
+      );
+
+      localHandler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      expect(chatStore.loadSessions).toHaveBeenCalledTimes(1);
+      expect(adoptLiveChildren).toHaveBeenCalledWith('/work/space');
+      expect(reconcileFollowUps).toHaveBeenCalledWith('tab-stream', SESS_VALID);
+      expect(reconcileFollowUps).toHaveBeenCalledWith('tab-idle', idleSession);
+      expect(reconcileRestoredTabs).toHaveBeenCalledTimes(1);
+      expect(resyncOnReconnect).toHaveBeenCalledWith(['tab-stream']);
+      expect(chatStore.resyncStream).not.toHaveBeenCalled();
+      expect(chatStore.handleQuestionRequest).toHaveBeenCalled();
+    });
+
+    it('falls back to chatStore.resyncStream when v2 viewport resync is not accepted', async () => {
+      const streamingTab = {
+        id: 'tab-stream',
+        claudeSessionId: SESS_VALID,
+        status: 'streaming',
+        lastTurnStateRevision: 2,
+      };
+      const resyncOnReconnect = jest.fn().mockResolvedValue(false);
+
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [
+          ChatMessageHandler,
+          { provide: ChatStore, useValue: chatStore },
+          {
+            provide: FollowUpQueueService,
+            useValue: { handleStateEvent: handleQueuedState },
+          },
+          {
+            provide: StreamFlushScheduler,
+            useValue: {
+              enqueue: (_tabId: string | undefined, work: () => void) => work(),
+              enqueueSnapshot: (_snapshot: unknown, work: () => void) => work(),
+            },
+          },
+          {
+            provide: StreamViewportController,
+            useValue: { resyncOnReconnect },
+          },
+          { provide: StreamRouter, useValue: streamRouter },
+          {
+            provide: AgentMonitorStore,
+            useValue: { resolveParentSessionId: jest.fn() },
+          },
+          {
+            provide: TabManagerService,
+            useValue: {
+              ...tabManager,
+              tabs: () => [streamingTab],
+              visibleTabIds: () => new Set(['tab-stream']),
+              activeTabId: () => 'tab-stream',
+            },
+          },
+          { provide: TurnStateApplier, useValue: turnStateApplier },
+          {
+            provide: AgentSessionAdoptionService,
+            useValue: agentSessionAdoption,
+          },
+          { provide: SessionOrganizerService, useValue: organizer },
+          { provide: SessionOrganizationCache, useValue: organizationCache },
+          { provide: HandoffChainClient, useValue: handoffChain },
+          {
+            provide: CommandDiscoveryFacade,
+            useValue: { invalidateCommands },
+          },
+          {
+            provide: SessionLivenessReconcilerService,
+            useValue: {
+              reconcileRestoredTabs: jest.fn().mockResolvedValue(undefined),
+            },
+          },
+        ],
+      });
+
+      const localHandler = TestBed.inject(ChatMessageHandler);
+      localHandler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      expect(resyncOnReconnect).toHaveBeenCalledWith(['tab-stream']);
+      expect(chatStore.resyncStream).toHaveBeenCalledWith(
+        'tab-stream',
+        SESS_VALID,
+      );
+    });
+
+    it('remembers a tab whose resync fails so the next reconnect retries it even when loaded', async () => {
+      const tab = {
+        id: 'tab-stream',
+        claudeSessionId: SESS_VALID,
+        status: 'streaming',
+        lastTurnStateRevision: 2,
+      };
+      const resyncOnReconnect = jest.fn().mockResolvedValue(false);
+      chatStore.resyncStream
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [
+          ChatMessageHandler,
+          { provide: ChatStore, useValue: chatStore },
+          {
+            provide: FollowUpQueueService,
+            useValue: { handleStateEvent: handleQueuedState },
+          },
+          {
+            provide: StreamFlushScheduler,
+            useValue: {
+              enqueue: (_tabId: string | undefined, work: () => void) => work(),
+              enqueueSnapshot: (_snapshot: unknown, work: () => void) => work(),
+            },
+          },
+          {
+            provide: StreamViewportController,
+            useValue: { resyncOnReconnect },
+          },
+          { provide: StreamRouter, useValue: streamRouter },
+          {
+            provide: AgentMonitorStore,
+            useValue: { resolveParentSessionId: jest.fn() },
+          },
+          {
+            provide: TabManagerService,
+            useValue: {
+              ...tabManager,
+              tabs: () => [tab],
+              visibleTabIds: () => new Set(['tab-stream']),
+              activeTabId: () => 'tab-stream',
+            },
+          },
+          { provide: TurnStateApplier, useValue: turnStateApplier },
+          {
+            provide: AgentSessionAdoptionService,
+            useValue: agentSessionAdoption,
+          },
+          { provide: SessionOrganizerService, useValue: organizer },
+          { provide: SessionOrganizationCache, useValue: organizationCache },
+          { provide: HandoffChainClient, useValue: handoffChain },
+          {
+            provide: CommandDiscoveryFacade,
+            useValue: { invalidateCommands },
+          },
+          {
+            provide: SessionLivenessReconcilerService,
+            useValue: {
+              reconcileRestoredTabs: jest.fn().mockResolvedValue(undefined),
+            },
+          },
+        ],
+      });
+
+      const localHandler = TestBed.inject(ChatMessageHandler);
+      localHandler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      expect(chatStore.resyncStream).toHaveBeenCalledTimes(1);
+
+      // Even if the tab is now idle/loaded with the same revision, the next
+      // reconnect must retry the failed resync.
+      tab.status = 'loaded';
+      localHandler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      expect(chatStore.resyncStream).toHaveBeenCalledTimes(2);
+      expect(chatStore.resyncStream).toHaveBeenLastCalledWith(
+        'tab-stream',
+        SESS_VALID,
+      );
+
+      // Once resync succeeds, a third reconnect on an unchanged loaded tab skips it.
+      localHandler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      expect(chatStore.resyncStream).toHaveBeenCalledTimes(2);
+    });
+
+    it('coalesces overlapping REMOTE_RECONNECTED runs so a newer reconnect supersedes stale results', async () => {
+      const streamingTab = {
+        id: 'tab-stream',
+        claudeSessionId: SESS_VALID,
+        status: 'streaming',
+        lastTurnStateRevision: 3,
+      };
+      let resolveFirstLiveness!: () => void;
+      let resolveSecondLiveness!: () => void;
+      const reconcileRestoredTabs = jest
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveFirstLiveness = resolve;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveSecondLiveness = resolve;
+            }),
+        );
+      let resolveFirstQuestions!: (value: unknown) => void;
+      let resolveSecondQuestions!: (value: unknown) => void;
+      const staleQuestion = {
+        ...makeValidAskUserQuestionRequest(),
+        toolUseId: 'tool-stale',
+      };
+      const freshQuestion = {
+        ...makeValidAskUserQuestionRequest(),
+        toolUseId: 'tool-fresh',
+      };
+      let pendingQuestionCalls = 0;
+      const rpcCall = jest.fn((method: string) => {
+        if (method !== 'chat:pending-questions') {
+          return Promise.resolve({ success: true, data: {} });
+        }
+        pendingQuestionCalls += 1;
+        return pendingQuestionCalls === 1
+          ? new Promise((resolve) => {
+              resolveFirstQuestions = resolve;
+            })
+          : new Promise((resolve) => {
+              resolveSecondQuestions = resolve;
+            });
+      });
+      const resyncOnReconnect = jest.fn().mockResolvedValue(false);
+      chatStore.resyncStream.mockResolvedValue(true);
+
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [
+          ChatMessageHandler,
+          { provide: ChatStore, useValue: chatStore },
+          {
+            provide: FollowUpQueueService,
+            useValue: { handleStateEvent: handleQueuedState },
+          },
+          {
+            provide: StreamFlushScheduler,
+            useValue: {
+              enqueue: (_tabId: string | undefined, work: () => void) => work(),
+              enqueueSnapshot: (_snapshot: unknown, work: () => void) => work(),
+            },
+          },
+          {
+            provide: StreamViewportController,
+            useValue: { resyncOnReconnect },
+          },
+          { provide: StreamRouter, useValue: streamRouter },
+          {
+            provide: AgentMonitorStore,
+            useValue: { resolveParentSessionId: jest.fn() },
+          },
+          {
+            provide: TabManagerService,
+            useValue: {
+              ...tabManager,
+              tabs: () => [streamingTab],
+              visibleTabIds: () => new Set(['tab-stream']),
+              activeTabId: () => 'tab-stream',
+            },
+          },
+          { provide: TurnStateApplier, useValue: turnStateApplier },
+          {
+            provide: AgentSessionAdoptionService,
+            useValue: agentSessionAdoption,
+          },
+          { provide: SessionOrganizerService, useValue: organizer },
+          { provide: SessionOrganizationCache, useValue: organizationCache },
+          { provide: HandoffChainClient, useValue: handoffChain },
+          {
+            provide: CommandDiscoveryFacade,
+            useValue: { invalidateCommands },
+          },
+          {
+            provide: SessionLivenessReconcilerService,
+            useValue: { reconcileRestoredTabs },
+          },
+          { provide: ClaudeRpcService, useValue: { call: rpcCall } },
+        ],
+      });
+
+      const localHandler = TestBed.inject(ChatMessageHandler);
+      localHandler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      // Second reconnect arrives before the first finishes.
+      localHandler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+
+      // First run finishes late — its results must be discarded.
+      resolveFirstLiveness();
+      resolveFirstQuestions({
+        success: true,
+        data: { success: true, questions: [staleQuestion] },
+      });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      expect(resyncOnReconnect).not.toHaveBeenCalled();
+      expect(chatStore.resyncStream).not.toHaveBeenCalled();
+      expect(chatStore.handleQuestionRequest).not.toHaveBeenCalled();
+
+      // Second (current) run finishes and applies its resync and questions.
+      resolveSecondLiveness();
+      resolveSecondQuestions({
+        success: true,
+        data: { success: true, questions: [freshQuestion] },
+      });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      expect(resyncOnReconnect).toHaveBeenCalledTimes(1);
+      expect(resyncOnReconnect).toHaveBeenCalledWith(['tab-stream']);
+      expect(chatStore.resyncStream).toHaveBeenCalledTimes(1);
+      expect(chatStore.handleQuestionRequest).toHaveBeenCalledTimes(1);
+      expect(chatStore.handleQuestionRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ toolUseId: 'tool-fresh' }),
+      );
+    });
+
+    it('keeps pendingReconnectResyncTabs when resyncStream reports false and clears it only when applied', async () => {
+      const tabState = {
+        id: 'tab-cancel',
+        claudeSessionId: 'session-cancel',
+        status: 'streaming',
+        lastTurnStateRevision: 3,
+      };
+      const reconcileRestoredTabs = jest.fn().mockResolvedValue(undefined);
+      const resyncOnReconnect = jest.fn().mockResolvedValue(false);
+      // First resync returns false (e.g., cancelled/unavailable/overflow), second succeeds.
+      chatStore.resyncStream
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [
+          ChatMessageHandler,
+          { provide: ChatStore, useValue: chatStore },
+          {
+            provide: FollowUpQueueService,
+            useValue: { handleStateEvent: handleQueuedState },
+          },
+          {
+            provide: StreamFlushScheduler,
+            useValue: {
+              enqueue: (_tabId: string | undefined, work: () => void) => work(),
+              enqueueSnapshot: (_snapshot: unknown, work: () => void) => work(),
+            },
+          },
+          {
+            provide: StreamViewportController,
+            useValue: { resyncOnReconnect },
+          },
+          { provide: StreamRouter, useValue: streamRouter },
+          {
+            provide: AgentMonitorStore,
+            useValue: { resolveParentSessionId: jest.fn() },
+          },
+          {
+            provide: TabManagerService,
+            useValue: {
+              ...tabManager,
+              tabs: () => [tabState],
+              visibleTabIds: () => new Set(['tab-cancel']),
+              activeTabId: () => 'tab-cancel',
+            },
+          },
+          { provide: TurnStateApplier, useValue: turnStateApplier },
+          {
+            provide: AgentSessionAdoptionService,
+            useValue: agentSessionAdoption,
+          },
+          { provide: SessionOrganizerService, useValue: organizer },
+          { provide: SessionOrganizationCache, useValue: organizationCache },
+          { provide: HandoffChainClient, useValue: handoffChain },
+          {
+            provide: CommandDiscoveryFacade,
+            useValue: { invalidateCommands },
+          },
+          {
+            provide: SessionLivenessReconcilerService,
+            useValue: { reconcileRestoredTabs },
+          },
+          {
+            provide: ClaudeRpcService,
+            useValue: {
+              call: jest.fn().mockResolvedValue({ success: true, data: {} }),
+            },
+          },
+        ],
+      });
+
+      const localHandler = TestBed.inject(ChatMessageHandler);
+      localHandler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(chatStore.resyncStream).toHaveBeenCalledTimes(1);
+
+      // Even if the tab settled to loaded with no revision change, the pending marker remains
+      // because the first resync returned false.
+      tabState.status = 'loaded';
+      localHandler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(chatStore.resyncStream).toHaveBeenCalledTimes(2);
+
+      // Once applied (returned true), the pending marker is deleted and a third reconnect skips it.
+      localHandler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(chatStore.resyncStream).toHaveBeenCalledTimes(2);
+    });
+
+    it('records tabs whose revision changed during a superseded reconcileRestoredTabs probe for the next reconnect', async () => {
+      const tabState = {
+        id: 'tab-rev',
+        claudeSessionId: 'session-rev',
+        status: 'loaded',
+        lastTurnStateRevision: 1,
+      };
+      let resolveFirstProbe!: () => void;
+      let resolveSecondProbe!: () => void;
+      let probeCalls = 0;
+      const reconcileRestoredTabs = jest.fn(() => {
+        probeCalls += 1;
+        return probeCalls === 1
+          ? new Promise<void>((resolve) => {
+              resolveFirstProbe = resolve;
+            })
+          : new Promise<void>((resolve) => {
+              resolveSecondProbe = resolve;
+            });
+      });
+      const resyncOnReconnect = jest.fn().mockResolvedValue(false);
+      chatStore.resyncStream.mockResolvedValue(true);
+
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [
+          ChatMessageHandler,
+          { provide: ChatStore, useValue: chatStore },
+          {
+            provide: FollowUpQueueService,
+            useValue: { handleStateEvent: handleQueuedState },
+          },
+          {
+            provide: StreamFlushScheduler,
+            useValue: {
+              enqueue: (_tabId: string | undefined, work: () => void) => work(),
+              enqueueSnapshot: (_snapshot: unknown, work: () => void) => work(),
+            },
+          },
+          {
+            provide: StreamViewportController,
+            useValue: { resyncOnReconnect },
+          },
+          { provide: StreamRouter, useValue: streamRouter },
+          {
+            provide: AgentMonitorStore,
+            useValue: { resolveParentSessionId: jest.fn() },
+          },
+          {
+            provide: TabManagerService,
+            useValue: {
+              ...tabManager,
+              tabs: () => [tabState],
+              visibleTabIds: () => new Set(['tab-rev']),
+              activeTabId: () => 'tab-rev',
+            },
+          },
+          { provide: TurnStateApplier, useValue: turnStateApplier },
+          {
+            provide: AgentSessionAdoptionService,
+            useValue: agentSessionAdoption,
+          },
+          { provide: SessionOrganizerService, useValue: organizer },
+          { provide: SessionOrganizationCache, useValue: organizationCache },
+          { provide: HandoffChainClient, useValue: handoffChain },
+          {
+            provide: CommandDiscoveryFacade,
+            useValue: { invalidateCommands },
+          },
+          {
+            provide: SessionLivenessReconcilerService,
+            useValue: { reconcileRestoredTabs },
+          },
+          {
+            provide: ClaudeRpcService,
+            useValue: {
+              call: jest.fn().mockResolvedValue({ success: true, data: {} }),
+            },
+          },
+        ],
+      });
+
+      const localHandler = TestBed.inject(ChatMessageHandler);
+      // Reconnect 1 snapshots rev 1 while loaded.
+      localHandler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      // During probe 1, the tab's revision advances to 2 while remaining loaded.
+      tabState.lastTurnStateRevision = 2;
+      // Reconnect 2 arrives and snapshots rev 2 (so rev 2 === prevRevision 2 for reconnect 2).
+      localHandler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+
+      // Probe 1 finishes late (superseded): must still record tab-rev in pendingReconnectResyncTabs.
+      resolveFirstProbe();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(chatStore.resyncStream).not.toHaveBeenCalled();
+
+      // Probe 2 finishes: sees tab-rev in pendingReconnectResyncTabs and resyncs it.
+      resolveSecondProbe();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(chatStore.resyncStream).toHaveBeenCalledTimes(1);
+      expect(chatStore.resyncStream).toHaveBeenCalledWith(
+        'tab-rev',
+        'session-rev',
+      );
     });
   });
 });
