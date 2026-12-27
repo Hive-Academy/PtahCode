@@ -1420,7 +1420,11 @@ export class ProvidersSettingsStateService {
         this.effort(),
         this.memory(),
         ...(this.vscode.isRemoteClient
-          ? []
+          ? // Tiers are read only after Models and tiers opened: a failed
+            // refresh of a loaded view still counts as a refresh failure.
+            this.tierRequest
+            ? [this.tiers()]
+            : []
           : [
               this.enhancement(),
               this.intern(),

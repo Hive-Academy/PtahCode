@@ -378,6 +378,41 @@ describe('ProvidersSettingsStateService', () => {
     });
   });
 
+  it('keeps the refresh warning when a loaded tier view fails to refresh after a remote commit', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    const reviewed = await context();
+    handlers.set('provider:setModelTier', async () =>
+      success({ success: true }),
+    );
+    handlers.set('provider:getModelTiers', async () =>
+      success({ sonnet: 'm1', opus: null, haiku: null }),
+    );
+    await service.refreshTiers({ providerId: 'anthropic', scope: 'global' });
+    expect(service.tiers().status).toBe('ready');
+    let reads = 0;
+    handlers.set('provider:getModelTiers', async () => {
+      reads += 1;
+      return new RpcResult(false, undefined, 'raw failure');
+    });
+    await service.saveSettings(
+      {
+        tiers: [
+          {
+            providerId: 'anthropic',
+            tier: 'sonnet',
+            modelId: 'm1',
+            scope: 'global',
+          },
+        ],
+      },
+      reviewed,
+    );
+    expect(reads).toBeGreaterThan(0);
+    expect(service.commit()).toMatchObject({ refreshFailed: true });
+  });
+
   it('loads workspace eligibility on open and refreshes it after a settings commit', async () => {
     const eligibilityRefresh = jest.spyOn(
       service,

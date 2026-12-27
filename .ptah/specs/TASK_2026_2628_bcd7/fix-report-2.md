@@ -45,3 +45,14 @@ Unchecked by design in this headless lane: rendered Electron/mobile screenshots,
 - Follow-ups (not in this pull request): Check key for a draft key at the saved address (review 2,
   item 3); rendered modal layout test (item 8); stale host value at the real write (item 5, partial);
   models-path-only probe message (item R-5).
+
+## Review 3 (57241d3645) triage
+
+- Fixed: a failed refresh of an already loaded tier view now keeps the refresh warning after a
+  remote commit (readiness includes tiers when Models and tiers asked for them).
+- Decision, not a defect: the Codex sandbox picker blocks only the move to full access. The host
+  guard (`permission-transition-guard.ts`) blocks the same move, and the remote policy allows other
+  sandbox changes below full access. A stricter reduce-only rule is a policy change for the host
+  and the picker together: follow-up.
+- Follow-up (Low): stale Reset/Undo with a network-only Codex row can still send a request that the
+  host refuses. Result: one failed save, no privilege gain.
