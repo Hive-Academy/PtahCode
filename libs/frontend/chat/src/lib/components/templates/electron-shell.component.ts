@@ -1252,7 +1252,8 @@ export class ElectronShellComponent {
   protected openCompactGit(options?: CompactGitOpenOptions): boolean {
     if (!this.breakpoints.isCompact()) return false;
     if (!this.layout.hasWorkspaceFolders?.()) return false;
-    this.beginShellNavigation();
+    // Not a stale moment: bump only the id so overlapping requests stay valid.
+    this.shellNavigationId += 1;
     if (this.navDrawer.isOpen()) {
       this.navDrawer.close({ restoreFocus: false });
     }
@@ -1523,6 +1524,9 @@ export class ElectronShellComponent {
 
   /** Claims the navigation: bumps {@link shellNavigationId} and returns it. */
   private beginShellNavigation(): number {
+    // Every user navigation also makes a pending compact git request stale,
+    // before the async route or the surface effect can notice the change.
+    this.compactGitEpoch += 1;
     return ++this.shellNavigationId;
   }
   /** Runs that need input plus terminal runs not opened yet; drives the badge. */

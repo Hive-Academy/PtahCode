@@ -2,6 +2,8 @@
 
 Fixed in this pull request (review rounds 3 and 4): the compact git sheet now opens only after the git chunk loaded. A request that became stale (Back, surface change, forced navigation, leaving compact mode) is rejected through an epoch counter, so it cannot reopen the sheet or navigate. The refusal test now checks that the shell was asked once.
 
+Review 5 (bf8a9692cc) found two more stale paths (forced shell navigation before the surface effect; leaving details for another lane). Both are fixed in the next commit: every user navigation bumps the epoch, and the inspector passes an `isCurrent` check that the service asks after the chunk loaded.
+
 Open edge cases of the "Review changes" handoff (each needs a cold git chunk, none touches desktop):
 
 1. A delayed import failure cannot return keyboard focus to the opener, because the sheet marks the app inert while it renders. Keep a separate failure target.

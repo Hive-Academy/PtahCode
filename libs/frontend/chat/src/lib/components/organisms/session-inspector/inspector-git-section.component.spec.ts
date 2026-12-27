@@ -104,7 +104,12 @@ describe(InspectorGitSectionComponent.name, () => {
     expect(review?.tabIndex).toBe(0);
     review?.click();
     expect(openScm).toHaveBeenCalledTimes(1);
-    expect(openScm).toHaveBeenCalledWith({ returnToDetailsTrigger: true });
+    expect(openScm).toHaveBeenCalledWith({
+      returnToDetailsTrigger: true,
+      isCurrent: expect.any(Function),
+    });
+    // The request is current while the section lives.
+    expect(openScm.mock.calls[0][0].isCurrent()).toBe(true);
     expect(reviewRequested).not.toHaveBeenCalled();
     await Promise.resolve();
     expect(reviewRequested).toHaveBeenCalledTimes(1);

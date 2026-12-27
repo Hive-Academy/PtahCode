@@ -44,6 +44,11 @@ export const REVIEW_COMMANDS = {
 export interface CompactGitOpenOptions {
   readonly opener?: HTMLElement | null;
   readonly returnToDetailsTrigger?: boolean;
+  /**
+   * Asked once more after the git chunk loaded. Return false when the caller
+   * went away meanwhile (for example the details sheet closed or switched lane).
+   */
+  readonly isCurrent?: () => boolean;
 }
 
 export interface CompactGitHandler {
@@ -227,6 +232,7 @@ export class ChangeSetActionsService {
       if (
         !this.breakpoints?.isCompact() ||
         compactGit.epoch !== epoch ||
+        compactOptions?.isCurrent?.() === false ||
         !compactGit.open(compactOptions)
       ) {
         throw new Error(failureText);

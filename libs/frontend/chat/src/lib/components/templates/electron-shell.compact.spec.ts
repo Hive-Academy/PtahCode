@@ -1322,6 +1322,18 @@ describe('ElectronShellComponent compact branch & state split', () => {
           epochBeforeBack,
         );
 
+        // Forced shell navigation also makes a pending request stale, before the
+        // route or the surface effect settles.
+        const epochBeforeNavigation = TestBed.inject(CompactGitBridge).epoch;
+        (
+          fixture.componentInstance as unknown as {
+            beginShellNavigation: () => number;
+          }
+        ).beginShellNavigation();
+        expect(TestBed.inject(CompactGitBridge).epoch).toBeGreaterThan(
+          epochBeforeNavigation,
+        );
+
         // Re-open details for refused-transition check.
         detailsTrigger?.click();
         fixture.detectChanges();

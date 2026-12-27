@@ -283,7 +283,10 @@ export class InspectorGitSectionComponent {
 
   protected reviewChanges(): void {
     this.changeSetActions
-      .openScm({ returnToDetailsTrigger: true })
+      .openScm({
+        returnToDetailsTrigger: true,
+        isCurrent: () => !this.destroyed,
+      })
       .then(() => {
         if (!this.destroyed) {
           this.reviewRequested.emit();
