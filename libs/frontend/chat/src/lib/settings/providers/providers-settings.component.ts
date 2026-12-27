@@ -637,6 +637,7 @@ function apiUsageRows(
                     : null
                 "
                 [usedByLabels]="usedByLabels()[entry.connection.id] ?? noLabels"
+                [usagePartial]="usage().partial"
                 [keyUnreadable]="entry.connection.keyUnreadable === true"
                 [connectedAccounts]="
                   isClaudeCli(entry.connection) ? connectedAccounts() : null
@@ -840,6 +841,7 @@ function apiUsageRows(
             [canEdit]="canStartSetup()"
             [usedBy]="usage().byProvider[connection.id] ?? []"
             [usageComplete]="usageComplete(connection.id)"
+            [usagePartial]="usage().partial"
             [usageError]="usageErrorFor(connection.id)"
             [customProtocol]="state.customEntry(connection.id)?.lane ?? null"
             [credentialsSetup]="credentialsSetup()"
@@ -1369,10 +1371,12 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
             : null,
       curatorProvider:
         memory.status === 'ready' ? (memory.data?.curatorProvider ?? '') : null,
-      enhancementProvider:
-        enhancement.status === 'ready'
+      enhancementProvider: this.isRemoteClient
+        ? null
+        : enhancement.status === 'ready'
           ? (enhancement.data?.provider ?? '')
           : null,
+      enhancementUnavailable: this.isRemoteClient,
       cliAgents: agents.status === 'ready' ? agents.data : null,
       codexHome: this.codexHome(),
       codexApiSaved:
@@ -1505,7 +1509,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     const sources = [
       this.state.route(),
       this.state.memory(),
-      this.state.enhancement(),
+      ...(this.isRemoteClient ? [] : [this.state.enhancement()]),
       this.state.cliAgents(),
       this.state.orchestration(),
     ];

@@ -4558,4 +4558,53 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
       expect(card('claude-cli')).not.toBeNull();
     });
   });
+
+  describe('on a remote client with skipped Enhancement preference read', () => {
+    it('completes Used by on cards and in the drawer as partial without permanent Loading', async () => {
+      await setup(true, claudeCli, true);
+      stateStub.enhancement.set(unloaded());
+      stateStub.memory.set(ready({ curatorProvider: '' }));
+      await render();
+
+      const countText = card('first')
+        ?.querySelector('[data-testid="used-by-count"]')
+        ?.textContent?.trim();
+      expect(countText).toBe('Used by 2 (partial)');
+      const usedFor = card('first')
+        ?.querySelector('[data-testid="used-for"]')
+        ?.textContent?.trim();
+      expect(usedFor).toContain('Main agent');
+      expect(usedFor).toContain('Memory curator');
+      expect(usedFor).not.toContain('Enhancement');
+
+      card('first')
+        ?.querySelector<HTMLElement>(
+          '[data-testid="provider-card-details-trigger"]',
+        )
+        ?.click();
+      await render();
+      expect(
+        document.querySelector('[data-testid="connection-used-by-loading"]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-testid="connection-used-by-error"]'),
+      ).toBeNull();
+      expect(
+        document
+          .querySelector('[data-testid="connection-used-by-count"]')
+          ?.textContent?.trim(),
+      ).toBe('2 known routes');
+      expect(
+        document.querySelector('[data-used-by="memory-curator"]'),
+      ).not.toBeNull();
+      expect(document.querySelector('[data-used-by="enhancement"]')).toBeNull();
+      expect(
+        document.querySelector('[data-testid="connection-used-by-partial"]')
+          ?.textContent,
+      ).toContain('Enhancement is not shown');
+      expect(
+        document.querySelector('[data-testid="connection-follows-main"]'),
+      ).not.toBeNull();
+    });
+  });
 });

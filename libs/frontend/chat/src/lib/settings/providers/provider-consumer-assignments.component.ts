@@ -224,7 +224,7 @@ const TIMEOUT_DEFAULT_SEC = 120;
             </div>
             @if (desktopOnly(row.retryKey)) {
               <ptah-desktop-only-notice
-                class="mt-auto"
+                class="self-end"
                 text="See and change this in the desktop app."
                 [attr.data-testid]="'consumer-desktop-only-' + row.id"
               />

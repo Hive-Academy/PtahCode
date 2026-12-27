@@ -377,8 +377,25 @@ export class NativeDropdownComponent implements OnDestroy {
     if (trigger.isConnected) {
       const rect = trigger.getBoundingClientRect();
       floating.style.position = 'fixed';
-      floating.style.left = `${rect.left}px`;
-      floating.style.top = `${rect.bottom}px`;
+      if (this.compact()) {
+        const edgePadding = 8;
+        const panelRect = floating.getBoundingClientRect();
+        const panelWidth = panelRect.width || floating.offsetWidth;
+        const panelHeight = panelRect.height || floating.offsetHeight;
+        const maxLeft = Math.max(
+          edgePadding,
+          window.innerWidth - edgePadding - panelWidth,
+        );
+        const maxTop = Math.max(
+          edgePadding,
+          window.innerHeight - edgePadding - panelHeight,
+        );
+        floating.style.left = `${Math.min(Math.max(rect.left, edgePadding), maxLeft)}px`;
+        floating.style.top = `${Math.min(Math.max(rect.bottom, edgePadding), maxTop)}px`;
+      } else {
+        floating.style.left = `${rect.left}px`;
+        floating.style.top = `${rect.bottom}px`;
+      }
     }
     floating.style.visibility = 'visible';
   }

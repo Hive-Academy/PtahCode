@@ -561,6 +561,75 @@ describe('NativeDropdownComponent', () => {
       }
     });
 
+    it.each(['reject', 'timeout'] as const)(
+      'clamps the compact fallback on both axes at 844x390 when positioning %s',
+      async (mode) => {
+        viewport(844, 390);
+        const triggerBtn = fixture.nativeElement.querySelector(
+          '.dropdown-trigger',
+        ) as HTMLElement;
+        const rectSpy = jest
+          .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+          .mockImplementation(function (this: HTMLElement) {
+            if (this === triggerBtn) {
+              return {
+                x: 700,
+                y: 180,
+                left: 700,
+                top: 180,
+                right: 800,
+                bottom: 210,
+                width: 100,
+                height: 30,
+                toJSON: () => ({}),
+              } as DOMRect;
+            }
+            return {
+              x: 0,
+              y: 0,
+              left: 0,
+              top: 0,
+              right: 320,
+              bottom: 320,
+              width: 320,
+              height: 320,
+              toJSON: () => ({}),
+            } as DOMRect;
+          });
+
+        try {
+          if (mode === 'reject') {
+            mockedCompute.mockRejectedValueOnce(new Error('compute failed'));
+            host.isOpen.set(true);
+            fixture.detectChanges();
+            await flushAll();
+          } else {
+            jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });
+            try {
+              mockedCompute.mockReturnValueOnce(new Promise(() => undefined));
+              host.isOpen.set(true);
+              fixture.detectChanges();
+              await flushAll();
+              jest.advanceTimersByTime(DROPDOWN_POSITION_TIMEOUT_MS);
+              await flushAll();
+            } finally {
+              jest.useRealTimers();
+            }
+          }
+
+          const left = Number.parseFloat(panel().style.left);
+          const top = Number.parseFloat(panel().style.top);
+          expect(panel().style.visibility).toBe('visible');
+          expect(left).toBeGreaterThanOrEqual(8);
+          expect(left + 320).toBeLessThanOrEqual(844 - 8);
+          expect(top).toBeGreaterThanOrEqual(8);
+          expect(top + 320).toBeLessThanOrEqual(390 - 8);
+        } finally {
+          rectSpy.mockRestore();
+        }
+      },
+    );
+
     it('does not emit opened when closed before positioning resolves', async () => {
       let resolvePosition: (value: { x: number; y: number }) => void = () =>
         undefined;

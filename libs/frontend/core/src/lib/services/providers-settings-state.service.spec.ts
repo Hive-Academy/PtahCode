@@ -343,6 +343,41 @@ describe('ProvidersSettingsStateService', () => {
     expect(service.cliModels().status).toBe('ready');
   });
 
+  it('excludes skipped remote sections from readiness after a verified remote commit', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    const reviewed = await context();
+    handlers.set('provider:setModelTier', async () =>
+      success({ success: true }),
+    );
+    handlers.set('provider:getModelTiers', async () =>
+      success({ sonnet: 'm1', opus: null, haiku: null }),
+    );
+    await service.saveSettings(
+      {
+        tiers: [
+          {
+            providerId: 'anthropic',
+            tier: 'sonnet',
+            modelId: 'm1',
+            scope: 'global',
+          },
+        ],
+      },
+      reviewed,
+    );
+    expect(service.enhancement().status).toBe('unloaded');
+    expect(service.intern().status).toBe('unloaded');
+    expect(service.voiceRefiner().status).toBe('unloaded');
+    expect(service.cliModels().status).toBe('unloaded');
+    expect(service.commit()).toMatchObject({
+      status: 'saved',
+      refreshFailed: false,
+      message: null,
+    });
+  });
+
   it('loads workspace eligibility on open and refreshes it after a settings commit', async () => {
     const eligibilityRefresh = jest.spyOn(
       service,
@@ -2371,6 +2406,65 @@ describe('ProvidersSettingsStateService', () => {
       });
       expect(service.orchestration().data?.cliLaneDefaults?.codex).toEqual({
         permission: 'ask',
+      });
+    });
+
+    it('refuses a stale remote reset when the host lowers the row during scope refresh', async () => {
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+        .mockReturnValue(true);
+      const manifest = {
+        permissionModes: {
+          plan: { state: 'supported', networkModes: ['allow', 'deny'] },
+          ask: { state: 'supported', networkModes: ['allow', 'deny'] },
+          'auto-edit': { state: 'supported', networkModes: ['allow', 'deny'] },
+          yolo: { state: 'supported', networkModes: ['allow', 'deny'] },
+        },
+        networkModes: {
+          allow: { state: 'supported' },
+          deny: { state: 'supported' },
+        },
+      };
+      persisted = { permission: 'yolo', network: 'allow' };
+      handlers.set('agent:getConfig', async () =>
+        success({
+          cliLaneDefaults: persisted === undefined ? {} : { codex: persisted },
+          detectedClis: [
+            { cli: 'codex', installed: true, messagingMode: 'none', manifest },
+          ],
+        }),
+      );
+      await service.refreshOrchestration();
+      const reviewed = await context();
+      let scopeRefreshCount = 0;
+      const baseScopes = handlers.get('config:getScopes');
+      if (!baseScopes) throw new Error('Expected config:getScopes handler');
+      handlers.set('config:getScopes', async (params) => {
+        scopeRefreshCount += 1;
+        // Host lowers the row while refreshScopes runs inside ProvidersCommitService.run.
+        if (scopeRefreshCount === 1) {
+          persisted = { permission: 'plan', network: 'deny' };
+        }
+        return baseScopes(params);
+      });
+
+      await service.saveSettings(
+        { orchestration: { cliLaneDefaults: { codex: null } } },
+        reviewed,
+      );
+
+      expect(
+        call.mock.calls.filter(([method]) => method === 'agent:setConfig'),
+      ).toHaveLength(0);
+      expect(service.commit()).toMatchObject({
+        status: 'failed',
+        saved: [],
+        unsaved: ['agentOrchestration.cliLaneDefaults.codex'],
+        refreshFailed: false,
+      });
+      expect(service.orchestration().data?.cliLaneDefaults?.codex).toEqual({
+        permission: 'plan',
+        network: 'deny',
       });
     });
   });

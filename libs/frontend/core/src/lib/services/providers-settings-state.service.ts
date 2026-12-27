@@ -1317,10 +1317,14 @@ export class ProvidersSettingsStateService {
     if (patch.orchestration?.cliLaneDefaults) {
       const rows = patch.orchestration.cliLaneDefaults;
       return this.runCommit(
-        laneDefaultOperations(rows, (method, params) =>
-          this.require(method, params),
+        laneDefaultOperations(
+          rows,
+          (method, params) => this.require(method, params),
+          {
+            isRemoteClient: this.vscode.isRemoteClient,
+            detectedClis: this.orchestration().data?.detectedClis,
+          },
         ),
-
         context,
       );
     }
@@ -1415,12 +1419,16 @@ export class ProvidersSettingsStateService {
         this.model(),
         this.effort(),
         this.memory(),
-        this.enhancement(),
-        this.intern(),
-        this.voiceRefiner(),
+        ...(this.vscode.isRemoteClient
+          ? []
+          : [
+              this.enhancement(),
+              this.intern(),
+              this.voiceRefiner(),
+              this.cliModels(),
+            ]),
         this.setupModel(),
         this.cliAgents(),
-        this.cliModels(),
         this.orchestration(),
         this.connections(),
       ].every((state) => state.status === 'ready'),

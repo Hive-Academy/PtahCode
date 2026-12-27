@@ -288,7 +288,8 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
                   <span aria-hidden="true">&#32;&#183;&#160;</span>
                 }
                 <span data-testid="used-by-count"
-                  >Used by {{ shownUsedByCount() }}</span
+                  >Used by {{ shownUsedByCount()
+                  }}{{ usagePartial() ? ' (partial)' : '' }}</span
                 >
                 @if (usedByLabels().length) {
                   <span
@@ -541,6 +542,8 @@ export class ProviderConnectionCardComponent {
    * Consumer names to append to "Used by N" when the count is known.
    */
   readonly usedByLabels = input<readonly string[]>([]);
+  /** True when an unavailable remote source (Enhancement) is omitted from the count. */
+  readonly usagePartial = input<boolean>(false);
   /**
    * Claude CLI only (D41): signed-in named accounts + the existing login when connected. Display only;
    * hidden for `null` (loading, failed or not applicable) and `0`. Never carries a name or other detail.
@@ -738,7 +741,7 @@ export class ProviderConnectionCardComponent {
       this.cardTitle(),
       this.provenanceTitle(),
       this.usageOverflows() && count !== null && this.usedByLabels().length
-        ? `Used by ${count}: ${this.usedForText()}`
+        ? `Used by ${count}${this.usagePartial() ? ' (partial)' : ''}: ${this.usedForText()}`
         : null,
     ]
       .filter((part): part is string => part !== null)

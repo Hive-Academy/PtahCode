@@ -122,6 +122,9 @@ describe('ConnectionDetailDrawerComponent', () => {
           provide: VSCodeService,
           useValue: {
             isAvailableRemotely: () => true,
+            get isRemoteClient() {
+              return false;
+            },
             isElectron: true,
             config: signal({}),
           },
@@ -311,19 +314,68 @@ describe('ConnectionDetailDrawerComponent', () => {
     expect(rpc).not.toHaveBeenCalled();
   });
 
-  it('keeps the Codex sandbox picker in remote Credentials', () => {
+  it('keeps the Codex sandbox picker in remote Credentials, allows reduction, and blocks full-access escalation', async () => {
     jest
       .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
       .mockReturnValue(false);
-    render({ connection: connection({ id: 'codex-cli', authMode: 'cli' }) });
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    let sandboxMode = 'danger-full-access';
+    const rpcCall = jest
+      .spyOn(TestBed.inject(ClaudeRpcService), 'call')
+      .mockImplementation(async (method, params) => {
+        if (method === 'agent:getConfig') {
+          return new RpcResult(true, { codexSandboxMode: sandboxMode });
+        }
+        if (method === 'agent:setConfig') {
+          const next = (params as { codexSandboxMode?: string })
+            ?.codexSandboxMode;
+          if (next) sandboxMode = next;
+          return new RpcResult(true, { success: true });
+        }
+        return new RpcResult(true, {});
+      });
+    render({ connection: connection({ id: 'openai-codex', authMode: 'cli' }) });
     selectTab('Credentials');
     expect(root().querySelector('ptah-codex-sandbox-setting')).not.toBeNull();
     expect(root().querySelector('ptah-connection-credentials-tab')).toBeNull();
-    expect(TestBed.inject(ClaudeRpcService).call).toHaveBeenCalledWith(
-      'agent:getConfig',
-      undefined,
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    fixture.detectChanges();
+    expect(rpcCall).toHaveBeenCalledWith('agent:getConfig', undefined, {
+      timeout: 5000,
+    });
+
+    const reduceRadio = byTestId('codex-sandbox-workspace-write-network') as
+      HTMLInputElement | undefined;
+    expect(reduceRadio).toBeTruthy();
+    if (!reduceRadio) throw new Error('Expected reduceRadio');
+    reduceRadio.checked = true;
+    reduceRadio.dispatchEvent(new Event('change'));
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    fixture.detectChanges();
+
+    expect(rpcCall).toHaveBeenCalledWith(
+      'agent:setConfig',
+      { codexSandboxMode: 'workspace-write-network' },
       { timeout: 5000 },
     );
+
+    const fullAccessRadio = byTestId('codex-sandbox-danger-full-access') as
+      HTMLInputElement | undefined;
+    if (!fullAccessRadio) throw new Error('Expected fullAccessRadio');
+    expect(fullAccessRadio.getAttribute('aria-disabled')).toBe('true');
+    const setCallsBeforeEscalation = rpcCall.mock.calls.filter(
+      ([method]) => method === 'agent:setConfig',
+    ).length;
+    fullAccessRadio.dispatchEvent(new Event('change'));
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    fixture.detectChanges();
+
+    expect(byTestId('codex-sandbox-confirm')).toBeNull();
+    expect(
+      rpcCall.mock.calls.filter(([method]) => method === 'agent:setConfig'),
+    ).toHaveLength(setCallsBeforeEscalation);
   });
 
   describe('Codex Overview', () => {

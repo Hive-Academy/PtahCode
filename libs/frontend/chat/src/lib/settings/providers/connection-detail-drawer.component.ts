@@ -248,6 +248,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
                       [saving]="saving()"
                       [usedBy]="usedBy()"
                       [usageComplete]="usageComplete()"
+                      [usagePartial]="usagePartial()"
                       [usageError]="usageError()"
                       (checkConnectionRequested)="checkFromOverview()"
                       (retryUsageRequested)="retryUsageRequested.emit()"
@@ -299,7 +300,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
                         text="Sign in or change the key in the desktop app. Overview shows the current status."
                         data-testid="connection-credentials-desktop-only"
                       />
-                      @if (current.id === 'codex-cli') {
+                      @if (current.id === 'openai-codex') {
                         <ptah-codex-sandbox-setting />
                       }
                     }
@@ -419,6 +420,7 @@ export class ConnectionDetailDrawerComponent {
   readonly canEdit = input(false);
   readonly usedBy = input<readonly UsedBy[]>([]);
   readonly usageComplete = input(false);
+  readonly usagePartial = input(false);
   readonly usageError = input(false);
   /** Wire protocol of a custom entry; `null` for a catalog connection or while it is unknown. */
   readonly customProtocol = input<CustomProtocol | null>(null);
