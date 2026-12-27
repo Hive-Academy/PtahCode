@@ -1474,6 +1474,42 @@ describe('available commands', () => {
     return h.session;
   }
 
+  it('publishes pathless changes including first empty while refreshing lane paths', async () => {
+    const h = start({}, (agent) =>
+      agent.handle('session/prompt', async (params, fake) => {
+        for (const availableCommands of [
+          [],
+          [],
+          ...[1, 2].map((n) => [
+            {
+              name: 'test',
+              description: 'desc',
+              _meta: { path: 'private' + n },
+            },
+          ]),
+        ]) {
+          await fake.sessionUpdate(String(params['sessionId']), {
+            sessionUpdate: 'available_commands_update',
+            availableCommands,
+          });
+        }
+        return { result: { stopReason: 'end_turn' } };
+      }),
+    );
+    await h.session.start();
+    const updated = jest.fn();
+    expect(h.session.getAvailableCommandsSnapshot()).toBeUndefined();
+    const off = h.session.onCommandsUpdated(updated);
+    await h.session.prompt('hi');
+    off();
+    expect(updated.mock.calls).toEqual([
+      [[]],
+      [[{ name: 'test', description: 'desc' }]],
+    ]);
+    expect(h.session.getCommandsVersion()).toBe(2);
+    expect(h.session.getAvailableCommands()[0]?.path).toBe('private2');
+  });
+
   it('keeps the latest Grok list: 55 entries, skills carry their SKILL.md path', async () => {
     const commands = (await captured('grok-plain-turn.ndjson')).getAvailableCommands();
     expect(commands).toHaveLength(55);

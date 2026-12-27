@@ -7,6 +7,7 @@
  * sweep. The chat adapter, the history port and per-tab close all go
  * through it.
  */
+import { resolve } from 'node:path';
 import {
   ProviderSessionChatAdapterError,
   type ProviderSessionReleaseReason,
@@ -17,6 +18,7 @@ import {
   type McpCallerToolProfile,
 } from '@ptah-extension/platform-core';
 import {
+  type ProviderAvailableCommand,
   type ProviderSession,
   type ProviderSessionAttach,
   type AcpProviderSessionOpenRequest,
@@ -32,6 +34,7 @@ import type {
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { ProviderSessionPidLedger } from './provider-session-pid-ledger';
 import { ProviderLiveHistory } from './provider-live-history';
+import { sameWorkspaceRoot } from '../../utils/workspace-authorization';
 
 /** Host-wide live process cap (agy unpacks about 1 GB per process). */
 export const PROVIDER_SESSION_MAX_LIVE = 3;
@@ -178,6 +181,18 @@ export class ProviderSessionHistoryError extends Error {
 }
 
 export interface ProviderSessionPoolDeps {
+  readonly antigravityTemplates?: (
+    scope: {
+      workspaceRoot: string;
+      providerId: string | undefined;
+      sessionId: string;
+    },
+    fresh: boolean,
+  ) => AcpProviderSessionOpenRequest['antigravityTemplates'];
+  readonly invalidateCommands?: (scope: {
+    sessionId: string;
+    providerId?: string;
+  }) => void;
   /** The runtime injected for a profile; `undefined` when not bound in this host. */
   readonly runtimeFor: (
     profile: ProviderSessionProfileId,
@@ -189,6 +204,9 @@ export interface ProviderSessionPoolDeps {
 }
 
 interface PoolEntry {
+  readonly workspaceRoot: string;
+  readonly entryGeneration: number;
+  detachCommands?: () => void;
   readonly providerId: string | undefined;
   readonly keyRevision: number | undefined;
   readonly sessionId: string;
@@ -227,6 +245,7 @@ interface OpenInFlight {
 
 export class ProviderSessionPool {
   /** Insertion order is LRU order: a touch re-inserts the entry. */
+  private generation = 0;
   private readonly entries = new Map<string, PoolEntry>();
   private readonly locks = new Map<string, Promise<void>>();
   /** Opens in flight; they hold a cap slot before they own an entry. */
@@ -239,6 +258,46 @@ export class ProviderSessionPool {
   private openSequence = 0;
 
   constructor(private readonly deps: ProviderSessionPoolDeps) {}
+  peekAvailableCommands(scope: {
+    sessionId: string;
+    providerId: string;
+    profile: ProviderSessionProfileId;
+    workspaceRoot: string;
+  }): readonly ProviderAvailableCommand[] | undefined {
+    const entry = this.entries.get(scope.sessionId);
+    if (
+      !entry ||
+      entry.profile !== 'antigravity' ||
+      entry.profile !== scope.profile ||
+      entry.providerId !== scope.providerId ||
+      !sameWorkspaceRoot(entry.workspaceRoot, scope.workspaceRoot)
+    )
+      return undefined;
+    return entry.session.getAvailableCommands?.();
+  }
+
+  private watchCommands(entry: PoolEntry): void {
+    if (entry.profile !== 'antigravity') return;
+    const { sessionId, entryGeneration, session } = entry;
+    const notify = () => {
+      const current = this.entries.get(sessionId);
+      if (current === entry && current.entryGeneration === entryGeneration)
+        this.invalidateCommands(entry);
+    };
+    entry.detachCommands = session.onCommandsUpdated?.(notify);
+    if (session.getAvailableCommands?.() !== undefined) notify();
+  }
+
+  private invalidateCommands({ sessionId, providerId }: PoolEntry): void {
+    try {
+      this.deps.invalidateCommands?.({ sessionId, providerId });
+    } catch (error) {
+      this.deps.logger.warn('Command invalidation failed.', {
+        sessionId,
+        error,
+      });
+    }
+  }
 
   /**
    * The live session for `sessionId`, opening (or resuming) one when none is
@@ -564,7 +623,7 @@ export class ProviderSessionPool {
     try {
       // Built before a slot is taken: a refused build (CLI not installed)
       // evicts nobody.
-      const openRequest = await raceAbort(
+      const built = await raceAbort(
         Promise.resolve().then(() =>
           request.profile === 'pi'
             ? request.build({ attach })
@@ -582,6 +641,22 @@ export class ProviderSessionPool {
         ),
         signal,
       );
+      const openRequest =
+        built.profile === 'antigravity' &&
+        built.consumer === 'chat' &&
+        this.deps.antigravityTemplates
+          ? {
+              ...built,
+              antigravityTemplates: this.deps.antigravityTemplates(
+                {
+                  workspaceRoot: built.policy.cwd,
+                  providerId: request.providerId,
+                  sessionId,
+                },
+                !attach,
+              ),
+            }
+          : built;
       if (
         openRequest.profile !== request.profile ||
         (openRequest.profile === 'pi' && openRequest.runId !== sessionId)
@@ -633,6 +708,8 @@ export class ProviderSessionPool {
       if (this.disposed)
         throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
       const entry: PoolEntry = {
+        workspaceRoot: resolve(request.workspaceRoot),
+        entryGeneration: ++this.generation,
         sessionId,
         profile: request.profile,
         providerId: request.providerId,
@@ -657,6 +734,7 @@ export class ProviderSessionPool {
         lastActiveAt: Date.now(),
       };
       this.entries.set(sessionId, entry);
+      this.watchCommands(entry);
       this.recordPid(entry);
       this.startSweep();
       return entry;
@@ -823,6 +901,8 @@ export class ProviderSessionPool {
   ): Promise<void> {
     if (this.entries.get(entry.sessionId) !== entry) return;
     this.entries.delete(entry.sessionId);
+    entry.detachCommands?.();
+    if (entry.profile === 'antigravity') this.invalidateCommands(entry);
     entry.history?.dispose();
     if (this.entries.size === 0) this.stopSweep();
     this.deps.logger.debug('Closing provider session.', {
@@ -1010,6 +1090,8 @@ function sameConnection(
 ): boolean {
   return (
     entry.profile === request.profile &&
+    (entry.profile !== 'antigravity' ||
+      entry.workspaceRoot === resolve(request.workspaceRoot)) &&
     (request.profile !== 'pi' ||
       (entry.openOptionsKey === request.openOptionsKey &&
         (!request.nativeSessionId ||

@@ -13,9 +13,11 @@ export type {
   ProviderSessionCapabilities,
   ProviderSessionLogger,
   AcpProviderSessionOpenRequest,
+  AntigravityTemplateLookup,
   PiChatRuntimePort,
   PiProviderSessionOpenRequest,
   PiSourceSelection,
+  PreparedProviderSlashTurn,
   ProviderSessionOpenRequest,
   ProviderSessionSpawnedProcess,
   ProviderSessionPermission,
@@ -27,6 +29,21 @@ export type {
   ProviderTurnInput,
   ProviderTurnReceipt,
 } from './lib/provider-session.types';
+export type {
+  AntigravitySlashCommandKind,
+  AntigravitySlashResolution,
+  AntigravitySlashTemplateRef,
+  ProviderAvailableCommand,
+  ProviderSlashTemplateScan,
+} from './lib/provider-slash-command';
+export {
+  ANTIGRAVITY_COLD_START_CHAT_COMMANDS,
+  expandSlashCommandTemplate,
+  isProviderSlashTraversal,
+  isValidProviderSlashCommandName,
+  parseProviderSlashCommand,
+  resolveAntigravitySlashCommand,
+} from './lib/provider-slash-command';
 export type {
   ProviderApprovalDecision,
   ProviderApprovalRequest,

@@ -19,6 +19,7 @@ import type {
   RequestPermissionRequest,
 } from '@agentclientprotocol/sdk';
 import type {
+  ProviderAvailableCommand,
   ProviderMcpAttachment,
   ProviderSessionLogger,
   ProviderUsage,
@@ -216,6 +217,7 @@ export interface AcpExtensionHooks {
 }
 
 export interface AcpVendorProfile {
+  readonly coldStartChatCommands?: readonly ProviderAvailableCommand[];
   /** The lane type this profile serves. */
   readonly vendor: CliType;
   /** Human name used in every message, e.g. "Grok". */

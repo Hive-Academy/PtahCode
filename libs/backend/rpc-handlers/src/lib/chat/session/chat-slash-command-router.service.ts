@@ -12,12 +12,17 @@
  */
 
 import { injectable, inject } from 'tsyringe';
+import {
+  isProviderSlashTraversal,
+  parseProviderSlashCommand,
+} from '@ptah-extension/provider-session-contracts';
 import { Logger, RpcUserError, TOKENS } from '@ptah-extension/vscode-core';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import { SessionChildRegistry } from '@ptah-extension/cli-agent-runtime';
 import type { ModelSettings } from '@ptah-extension/settings-core';
 import {
   AuthRequiredError,
+  ProviderSessionChatAdapter,
   CodexChatAdapter,
   isCodexChatAdapterError,
   SDK_TOKENS,
@@ -44,6 +49,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   MESSAGE_TYPES,
+  isGeminiConnectionId,
   PROVIDER_ACCOUNT_RESULT_CODES,
   isChatBuiltinCommand,
   isSafeProviderAccountSummary,
@@ -276,8 +282,19 @@ export class ChatSlashCommandRouterService {
         pluginConfigAncestorRoots?: readonly string[];
         readHandoffBlocker?: () => string | undefined;
       },
+    preparationProviderId?: string,
   ): Promise<(ChatContinueResult & { startedQuery?: true }) | null> {
-    const interceptResult = this.slashCommandInterceptor.intercept(prompt);
+    const antigravity = isGeminiConnectionId(preparationProviderId);
+    if (antigravity && isProviderSlashTraversal(prompt))
+      throw new RpcUserError(
+        'Invalid command path.',
+        'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+      );
+    if (antigravity && !parseProviderSlashCommand(prompt)) return null;
+    const interceptResult = this.slashCommandInterceptor.intercept(
+      prompt,
+      antigravity,
+    );
 
     if (interceptResult.action === 'passthrough') {
       return null; // Not a slash command, caller continues with normal flow
@@ -360,6 +377,7 @@ export class ChatSlashCommandRouterService {
         },
       );
       if (
+        !antigravity &&
         interceptResult.commandName === 'compact' &&
         this.manualCompactAdmission
       ) {
@@ -431,6 +449,31 @@ export class ChatSlashCommandRouterService {
             );
         if (
           execution.runtime === 'provider-session' &&
+          (execution.seed.profile === 'antigravity' ||
+            (execution.seed.profile === 'pi' &&
+              interceptResult.commandName !== 'compact'))
+        ) {
+          const userCommand = {
+            ...config,
+            prompt,
+            userTypedSlash: true as const,
+            files: params.files,
+            images: params.images,
+            clientMessageId: params.clientMessageId,
+          };
+          const stream = await this.sdkAdapter.resumeSession(
+            sessionId,
+            userCommand,
+          );
+          this.streamBroadcaster.streamEventsToWebview(
+            sessionId,
+            stream,
+            tabId,
+          );
+          return { success: true, sessionId, startedQuery: true };
+        }
+        if (
+          execution.runtime === 'provider-session' &&
           execution.seed.profile !== 'pi' &&
           interceptResult.commandName === 'compact'
         ) {
@@ -469,30 +512,6 @@ export class ChatSlashCommandRouterService {
               },
             );
           }
-        }
-        if (
-          execution.runtime === 'provider-session' &&
-          execution.seed.profile === 'pi' &&
-          interceptResult.commandName !== 'compact'
-        ) {
-          const userCommand = {
-            ...config,
-            prompt,
-            userTypedSlash: true as const,
-            files: params.files,
-            images: params.images,
-            clientMessageId: params.clientMessageId,
-          };
-          const stream = await this.sdkAdapter.resumeSession(
-            sessionId,
-            userCommand,
-          );
-          this.streamBroadcaster.streamEventsToWebview(
-            sessionId,
-            stream,
-            tabId,
-          );
-          return { success: true, sessionId, startedQuery: true };
         }
         if (
           execution.runtime === 'codex-app-server' ||
@@ -637,6 +656,11 @@ export class ChatSlashCommandRouterService {
             : {}),
         };
       } catch (slashError) {
+        if (
+          antigravity &&
+          ProviderSessionChatAdapter.isCompactCoalesced(slashError)
+        )
+          return { success: true, sessionId, settled: true };
         if (isCodexChatAdapterError(slashError)) {
           if (
             command === '/compact' &&

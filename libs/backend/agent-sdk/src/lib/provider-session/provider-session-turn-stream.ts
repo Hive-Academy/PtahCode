@@ -1,3 +1,4 @@
+import type { ManualCompactAdmission } from '../helpers/compaction/manual-compact-admission.types';
 import { randomUUID } from 'node:crypto';
 import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import {
@@ -73,6 +74,7 @@ export interface ProviderSessionChatSession {
   inheritedPermission?: ProviderSessionPermission;
   lastRequestTokens?: number;
   compaction?: AntigravityCompaction;
+  preAdmissionAbort?: AbortController;
   busy: boolean;
   turnId?: string;
   /** Stop arrived before the prompt receipt; interrupt as soon as it lands. */
@@ -83,6 +85,57 @@ export interface ProviderSessionChatSession {
   releaseChildLimit?: () => void;
   /** Session-lifetime usage; created at the first turn with usage. */
   usage?: ProviderSessionUsageLedger;
+}
+
+/** A successful no-op. No provider turn exists to stream. */
+export class CompactCoalesced extends Error {}
+
+function admissionFailure(
+  error: unknown,
+  preflight: AbortController | undefined,
+  deps: ProviderSessionTurnDependencies,
+) {
+  if (preflight?.signal.aborted)
+    return new ProviderSessionChatAdapterError('cancelled', 'slash');
+  if (error instanceof CompactCoalesced || error instanceof RpcUserError)
+    return error;
+  // The ACP package also runs in headless lanes. Keep RPC types in the chat host.
+  if (
+    preflight &&
+    error instanceof Error &&
+    'errorCode' in error &&
+    error.errorCode === 'PROVIDER_SESSION_UNSUPPORTED_OPTION'
+  )
+    return new RpcUserError(error.message, error.errorCode);
+  return deps.failure(error, 'prompt');
+}
+
+async function prepareCommand(
+  live: ProviderSession,
+  input: ProviderTurnInput,
+  signal: AbortSignal,
+) {
+  if (!live.prepareSlashTurn)
+    throw new ProviderSessionChatAdapterError('unsupported-option', 'slash');
+  signal.throwIfAborted();
+  // Stop must settle admission even when the mode RPC has not answered.
+  let cancel!: () => void;
+  const stopped = new Promise<never>((_, reject) => {
+    cancel = () =>
+      reject(new ProviderSessionChatAdapterError('cancelled', 'slash'));
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+  try {
+    const turn = await Promise.race([
+      live.prepareSlashTurn(input, signal),
+      stopped,
+    ]);
+    if (!turn)
+      throw new ProviderSessionChatAdapterError('unsupported-option', 'slash');
+    return turn;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
 }
 
 export interface ProviderSessionTurnInput {
@@ -135,6 +188,8 @@ export interface ProviderSessionTurnOptions {
 }
 
 export interface ProviderSessionTurnDependencies {
+  readonly manualCompactAdmission?: ManualCompactAdmission;
+  current(session: ProviderSessionChatSession): ProviderSession | undefined;
   readonly turnState: Pick<
     SessionTurnStateRegistry,
     'markGenerating' | 'settleTurn' | 'recordFailure' | 'forceIdle'
@@ -200,6 +255,13 @@ export async function* streamProviderSessionTurn(
   let turnId: string | undefined;
   let usage: ProviderUsage | undefined;
   const antigravity = session.prepared.seed.profile === 'antigravity';
+  const preflight =
+    antigravity && input.userTypedSlash ? new AbortController() : undefined;
+  session.preAdmissionAbort = preflight;
+  let reservationId: string | undefined;
+  let nativeCompact: boolean;
+  let detachCommands: (() => void) | undefined;
+  let commandsChanged = false;
   let progress: ProviderUsage | undefined;
   let context:
     | Pick<ProviderUsage, 'contextTokens' | 'contextWindow' | 'model'>
@@ -229,16 +291,34 @@ export async function* streamProviderSessionTurn(
             option: 'images',
           },
         );
-      const prompt = {
+      const prompt: ProviderTurnInput = {
         ...(await providerTurnInput(session, input, deps.realpath)),
         ...(options.clientMessageId && {
           clientMessageId: options.clientMessageId,
         }),
         ...(options.inboundPeer && { inboundPeer: options.inboundPeer }),
       };
+      // A coalesced compact never reaches prompt's version guard. Reject stale
+      // decisions here too, including changes during the final permission wait.
+      if (preflight && deps.manualCompactAdmission) {
+        detachCommands = live.onCommandsUpdated?.(() => {
+          commandsChanged = true;
+        });
+      }
+      const preparedSlash = preflight
+        ? await prepareCommand(live, prompt, preflight.signal)
+        : undefined;
       // Last wait before the prompt: the level can change during those above.
       await deps.waitForLowerPermission(session);
-      if (session.closing || session.stopRequested || session.pendingInterrupt)
+      if (
+        session.closing ||
+        session.stopRequested ||
+        session.pendingInterrupt ||
+        (preflight &&
+          (preflight.signal.aborted ||
+            session.live !== live ||
+            deps.current(session) !== live))
+      )
         throw new ProviderSessionChatAdapterError('cancelled', 'turn');
       events = live.events(subscription.signal)[Symbol.asyncIterator]();
       if (
@@ -254,15 +334,32 @@ export async function* streamProviderSessionTurn(
       // attachment checks have succeeded; publish the snapshot before prompt
       // can issue its first MCP call. Pi retains its native atomic guard.
       if (!live.guardedPrompt) options.checkBeforeDispatch?.();
+      if (
+        preparedSlash?.kind === 'native-compact' &&
+        deps.manualCompactAdmission
+      ) {
+        if (commandsChanged)
+          throw new RpcUserError(
+            'Available commands changed. Try the command again.',
+            'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+          );
+        const admission = deps.manualCompactAdmission.admitManualCompact(
+          session.id,
+        );
+        reservationId = admission.reservationId;
+        if (admission.decision.action !== 'send') throw new CompactCoalesced();
+      }
       const receipt =
         options.checkBeforeDispatch && live.guardedPrompt
           ? await live.guardedPrompt(prompt, options.checkBeforeDispatch)
-          : await live.prompt(prompt);
+          : await live.prompt(
+              preparedSlash ? { ...prompt, preparedSlash } : prompt,
+            );
+      nativeCompact = receipt.slashCommandKind === 'native-compact';
       turnId = receipt.turnId;
       session.turnId = turnId;
     } catch (error) {
-      const failure =
-        error instanceof RpcUserError ? error : deps.failure(error, 'prompt');
+      const failure = admissionFailure(error, preflight, deps);
       // The acquire used the sending tab. A refused send does not move the chat.
       if (input.tabId && input.tabId !== session.tabId)
         deps.restoreTab(session);
@@ -271,6 +368,8 @@ export async function* streamProviderSessionTurn(
         deps.broken(session);
       options.admission?.rejected(failure);
       throw failure;
+    } finally {
+      detachCommands?.();
     }
     admitted = true;
     if (input.tabId) deps.bindTab(session, input.tabId);
@@ -380,7 +479,7 @@ export async function* streamProviderSessionTurn(
         yield* session.compaction.finish(
           session.id,
           turnId,
-          input.text,
+          nativeCompact,
           event.status === 'completed',
           usage?.model,
         );
@@ -417,6 +516,17 @@ export async function* streamProviderSessionTurn(
       if (event.disposition === 'broken') deps.broken(session);
     }
   } finally {
+    session.preAdmissionAbort = undefined;
+    if (reservationId !== undefined) {
+      try {
+        deps.manualCompactAdmission?.releaseManualReservation(
+          session.id,
+          reservationId,
+        );
+      } catch (error) {
+        deps.failure(error, 'release compact reservation');
+      }
+    }
     subscription.abort();
     if (pendingPreview && session.usage) {
       deps.liveStats?.({
