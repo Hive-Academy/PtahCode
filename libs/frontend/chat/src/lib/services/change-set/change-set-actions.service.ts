@@ -49,9 +49,7 @@ export interface CompactGitOpenOptions {
 export interface CompactGitHandler {
   readonly isOpen: () => boolean;
   readonly open: (options?: CompactGitOpenOptions) => boolean;
-  readonly close: (options?: { readonly restoreFocus?: boolean }) => void;
-  readonly focus?: () => void;
-  readonly sessionId?: () => number;
+  readonly close: () => void;
 }
 
 /**
@@ -61,7 +59,6 @@ export interface CompactGitHandler {
 @Injectable({ providedIn: 'root' })
 export class CompactGitBridge {
   private handler: CompactGitHandler | null = null;
-  private openSeq = 0;
 
   register(handler: CompactGitHandler): () => void {
     this.handler = handler;
@@ -84,45 +81,8 @@ export class CompactGitBridge {
     return this.handler?.open(options) ?? false;
   }
 
-  close(options?: { readonly restoreFocus?: boolean }): void {
-    this.handler?.close(options);
-  }
-
-  /**
-   * Begin a scoped compact open request. Returns commit/rollback hooks bound to
-   * this handler and opening identity, or `null` if the shell refused or had no handler.
-   */
-  beginOpen(options?: CompactGitOpenOptions): {
-    readonly commit: () => void;
-    readonly rollback: () => void;
-  } | null {
-    const handler = this.handler;
-    if (!handler) return null;
-    const wasOpen = handler.isOpen();
-    if (!wasOpen && !handler.open(options)) {
-      return null;
-    }
-    const seq = ++this.openSeq;
-    const capturedSessionId = handler.sessionId?.();
-    const isSameOpening = () =>
-      !wasOpen &&
-      this.handler === handler &&
-      this.openSeq === seq &&
-      (capturedSessionId === undefined ||
-        handler.sessionId?.() === capturedSessionId) &&
-      handler.isOpen();
-    return {
-      commit: () => {
-        if (isSameOpening()) {
-          handler.focus?.();
-        }
-      },
-      rollback: () => {
-        if (isSameOpening()) {
-          handler.close({ restoreFocus: false });
-        }
-      },
-    };
+  close(): void {
+    this.handler?.close();
   }
 }
 
@@ -247,18 +207,20 @@ export class ChangeSetActionsService {
       if (!compactGit?.hasHandler) {
         throw new Error(failureText);
       }
-      const attempt = compactGit.beginOpen(compactOptions);
-      if (!attempt) {
+      let navigation: ReviewNavigation;
+      try {
+        const git = await import('@ptah-extension/git-ui');
+        navigation = this.injector.get(git.ReviewNavigationService);
+      } catch (error: unknown) {
+        throwCompactOpenFailure(failureText, error);
+      }
+      if (!compactGit.open(compactOptions)) {
         throw new Error(failureText);
       }
       try {
-        const git = await import('@ptah-extension/git-ui');
-        navigate(this.injector.get(git.ReviewNavigationService));
-        attempt.commit();
+        navigate(navigation);
       } catch (error: unknown) {
-        attempt.rollback();
-        console.error(`${LOG_PREFIX} Failed to open the compact review`, error);
-        throw new Error(failureText, { cause: error });
+        throwCompactOpenFailure(failureText, error);
       }
       return;
     }
@@ -291,6 +253,12 @@ export class ChangeSetActionsService {
     console.error(`${LOG_PREFIX} ${command} failed: ${reason}`);
     throw new Error(reason);
   }
+}
+
+/** Log a compact review open failure and wrap it for the caller. */
+function throwCompactOpenFailure(failureText: string, error: unknown): never {
+  console.error(`${LOG_PREFIX} Failed to open the compact review`, error);
+  throw new Error(failureText, { cause: error });
 }
 
 /** Only the fields the command validates; `origPath` only for a rename. */

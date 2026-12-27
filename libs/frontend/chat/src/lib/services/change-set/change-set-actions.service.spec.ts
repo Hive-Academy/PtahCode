@@ -19,6 +19,7 @@ import {
 } from './change-set-actions.service';
 import { ChangeSetStore, type ChangeSetMarks } from './change-set.store';
 
+let pendingGitUiImport: Promise<unknown> | null = null;
 const mockOpenChangeSet = jest.fn();
 const mockOpenFile = jest.fn();
 const mockSelectComparison = jest.fn();
@@ -28,7 +29,20 @@ jest.mock('@ptah-extension/git-ui', () => {
     openFile = mockOpenFile;
     selectComparison = mockSelectComparison;
   }
-  return { ReviewNavigationService };
+  const moduleExports = { __esModule: true, ReviewNavigationService };
+  const moduleMock = { ...moduleExports };
+  Object.defineProperty(moduleMock, 'then', {
+    configurable: true,
+    get() {
+      const pending = pendingGitUiImport;
+      if (!pending) return undefined;
+      return (
+        onFulfilled?: (value: unknown) => unknown,
+        onRejected?: (reason: unknown) => unknown,
+      ) => pending.then(() => moduleExports).then(onFulfilled, onRejected);
+    },
+  });
+  return moduleMock;
 });
 
 const mockRpcCall = jest.fn();
@@ -105,6 +119,7 @@ describe('ChangeSetActionsService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    pendingGitUiImport = null;
     mockOpenChangeSet.mockReset();
     mockOpenFile.mockReset();
     mockSelectComparison.mockReset();
@@ -301,7 +316,26 @@ describe('ChangeSetActionsService', () => {
       expect(setEditorPanelVisible).not.toHaveBeenCalledWith(false);
     });
 
-    it('routes openScm, review and openFile to CompactGitBridge in compact without mutating desktop editorPanelVisible', async () => {
+    function deferGitUiImport() {
+      let resolve!: () => void;
+      let reject!: (reason: unknown) => void;
+      pendingGitUiImport = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return {
+        resolve: () => {
+          pendingGitUiImport = null;
+          resolve();
+        },
+        reject: (reason: unknown) => {
+          pendingGitUiImport = null;
+          reject(reason);
+        },
+      };
+    }
+
+    function useCompactBreakpoint(): () => void {
       const prevMatchMedia = window.matchMedia;
       Object.defineProperty(window, 'matchMedia', {
         value: jest.fn((query: string) => ({
@@ -312,26 +346,43 @@ describe('ChangeSetActionsService', () => {
         })),
         configurable: true,
       });
+      return () => {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      };
+    }
+
+    it('routes openScm, review and openFile to CompactGitBridge in compact without mutating desktop editorPanelVisible', async () => {
+      const restoreMatchMedia = useCompactBreakpoint();
       try {
         const opener = document.createElement('button');
         const secondOpener = document.createElement('button');
         let compactOpen = false;
-        let currentSessionId = 0;
-        const openCompact = jest.fn(() => {
-          compactOpen = true;
-          currentSessionId += 1;
-          return true;
-        });
+        let activeOpener: HTMLElement | null | undefined;
+        let openTransitions = 0;
+        const openCompact = jest.fn(
+          (options?: {
+            opener?: HTMLElement | null;
+            returnToDetailsTrigger?: boolean;
+          }) => {
+            if (compactOpen) return true;
+            compactOpen = true;
+            openTransitions += 1;
+            activeOpener = options?.opener;
+            return true;
+          },
+        );
         const closeCompact = jest.fn(() => {
           compactOpen = false;
-          currentSessionId += 1;
+          activeOpener = null;
         });
         const service = create();
         TestBed.inject(CompactGitBridge).register({
           isOpen: () => compactOpen,
           open: openCompact,
           close: closeCompact,
-          sessionId: () => currentSessionId,
         });
 
         await service.openScm({ returnToDetailsTrigger: true });
@@ -343,99 +394,205 @@ describe('ChangeSetActionsService', () => {
         expect(mockSelectComparison).toHaveBeenCalledWith('worktree');
         expect(setEditorPanelVisible).not.toHaveBeenCalled();
 
-        // A second open request while the compact sheet is already open must not
-        // re-invoke open() (preserving the original return target).
+        // A second open request while the compact sheet is already open calls
+        // open() which returns true without replacing the original opener.
         await service.review(CHANGE_SET, secondOpener);
-        expect(openCompact).toHaveBeenCalledTimes(1);
+        expect(openCompact).toHaveBeenCalledTimes(2);
+        expect(openTransitions).toBe(1);
+        expect(activeOpener).toBeUndefined();
         expect(mockOpenChangeSet).toHaveBeenCalledTimes(1);
         expect(setEditorPanelVisible).not.toHaveBeenCalled();
 
         compactOpen = false;
-        mockOpenFile.mockImplementation(() => {
-          throw new Error('boom');
-        });
-        await expect(
-          service.openFile(CHANGE_SET, 'src/a.ts', opener),
-        ).rejects.toThrow('Could not open src/a.ts.');
-        expect(openCompact).toHaveBeenCalledTimes(2);
+        await service.openFile(CHANGE_SET, 'src/a.ts', opener);
+        expect(openCompact).toHaveBeenCalledTimes(3);
         expect(openCompact).toHaveBeenLastCalledWith({ opener });
-        expect(closeCompact).toHaveBeenCalledTimes(1);
-        expect(closeCompact).toHaveBeenLastCalledWith({ restoreFocus: false });
+        expect(activeOpener).toBe(opener);
+        expect(mockOpenFile).toHaveBeenCalledWith('src/a.ts', undefined, {
+          workspaceRoot: 'D:/repo',
+        });
+        expect(closeCompact).not.toHaveBeenCalled();
         expect(setEditorPanelVisible).not.toHaveBeenCalled();
       } finally {
-        Object.defineProperty(window, 'matchMedia', {
-          value: prevMatchMedia,
-          configurable: true,
-        });
+        restoreMatchMedia();
       }
     });
 
-    it('refuses when compact handler is missing or returns false and scopes rollback to the opening identity', async () => {
-      const prevMatchMedia = window.matchMedia;
-      Object.defineProperty(window, 'matchMedia', {
-        value: jest.fn((query: string) => ({
-          matches: query === LAYOUT_BREAKPOINT_QUERIES.compact,
-          media: query,
-          addEventListener: jest.fn(),
-          removeEventListener: jest.fn(),
-        })),
-        configurable: true,
-      });
+    it('refuses when compact handler is missing or returns false without navigating', async () => {
+      const restoreMatchMedia = useCompactBreakpoint();
       try {
         const service = create();
         await expect(service.openScm()).rejects.toThrow(
           'Could not open the review.',
         );
+        expect(mockSelectComparison).not.toHaveBeenCalled();
         expect(setEditorPanelVisible).not.toHaveBeenCalled();
 
-        let compactOpen = false;
-        let currentSessionId = 0;
-        const closeCompact = jest.fn(() => {
-          compactOpen = false;
-          currentSessionId += 1;
-        });
+        const closeCompact = jest.fn();
         const bridge = TestBed.inject(CompactGitBridge);
         bridge.register({
-          isOpen: () => compactOpen,
+          isOpen: () => false,
           open: () => false,
           close: closeCompact,
-          sessionId: () => currentSessionId,
         });
         await expect(service.openScm()).rejects.toThrow(
           'Could not open the review.',
         );
+        expect(mockSelectComparison).not.toHaveBeenCalled();
         expect(closeCompact).not.toHaveBeenCalled();
+      } finally {
+        restoreMatchMedia();
+      }
+    });
 
-        // Simulate request A failing after the user went Back and reopened Git
-        // from the toolbar (advancing sessionId): A's rollback must not close B.
-        bridge.register({
+    it('rejects without opening the compact sheet when the git-ui import fails', async () => {
+      const restoreMatchMedia = useCompactBreakpoint();
+      try {
+        const deferred = deferGitUiImport();
+        const openCompact = jest.fn(() => true);
+        const closeCompact = jest.fn();
+        const service = create();
+        TestBed.inject(CompactGitBridge).register({
+          isOpen: () => false,
+          open: openCompact,
+          close: closeCompact,
+        });
+
+        const promise = service.openScm({ returnToDetailsTrigger: true });
+        await Promise.resolve();
+        expect(openCompact).not.toHaveBeenCalled();
+
+        const chunkError = new Error('chunk load failed');
+        deferred.reject(chunkError);
+
+        await expect(promise).rejects.toMatchObject({
+          message: 'Could not open the review.',
+          cause: chunkError,
+        });
+        expect(openCompact).not.toHaveBeenCalled();
+        expect(closeCompact).not.toHaveBeenCalled();
+        expect(mockSelectComparison).not.toHaveBeenCalled();
+        expect(setEditorPanelVisible).not.toHaveBeenCalled();
+        expect(error).toHaveBeenCalled();
+      } finally {
+        restoreMatchMedia();
+      }
+    });
+
+    it('handles overlapping compact requests during a pending import without opening twice or leaving a failed sheet', async () => {
+      const restoreMatchMedia = useCompactBreakpoint();
+      try {
+        const firstOpener = document.createElement('button');
+        const secondOpener = document.createElement('button');
+        let compactOpen = false;
+        let openTransitions = 0;
+        let keptOpener: HTMLElement | null | undefined;
+        const openCompact = jest.fn(
+          (options?: {
+            opener?: HTMLElement | null;
+            returnToDetailsTrigger?: boolean;
+          }) => {
+            if (compactOpen) return true;
+            compactOpen = true;
+            openTransitions += 1;
+            keptOpener = options?.opener;
+            return true;
+          },
+        );
+        const closeCompact = jest.fn(() => {
+          compactOpen = false;
+        });
+        const service = create();
+        TestBed.inject(CompactGitBridge).register({
+          isOpen: () => compactOpen,
+          open: openCompact,
+          close: closeCompact,
+        });
+
+        const firstImport = deferGitUiImport();
+        const firstReq = service.review(CHANGE_SET, firstOpener);
+        const secondReq = service.openFile(
+          CHANGE_SET,
+          'src/a.ts',
+          secondOpener,
+        );
+        await Promise.resolve();
+        expect(openCompact).not.toHaveBeenCalled();
+
+        firstImport.resolve();
+        await Promise.all([firstReq, secondReq]);
+
+        expect(compactOpen).toBe(true);
+        expect(openTransitions).toBe(1);
+        expect(keptOpener).toBe(firstOpener);
+        expect(mockOpenChangeSet).toHaveBeenCalledTimes(1);
+        expect(mockOpenFile).toHaveBeenCalledTimes(1);
+
+        // Now simulate overlapping requests when the pending import rejects.
+        compactOpen = false;
+        openCompact.mockClear();
+        const failedImport = deferGitUiImport();
+        const failFirst = service.openScm({ returnToDetailsTrigger: true });
+        const failSecond = service.review(CHANGE_SET, secondOpener);
+        await Promise.resolve();
+        expect(openCompact).not.toHaveBeenCalled();
+
+        failedImport.reject(new Error('network down'));
+        await expect(failFirst).rejects.toThrow('Could not open the review.');
+        await expect(failSecond).rejects.toThrow('Could not open the review.');
+        expect(openCompact).not.toHaveBeenCalled();
+        expect(closeCompact).not.toHaveBeenCalled();
+        expect(compactOpen).toBe(false);
+      } finally {
+        restoreMatchMedia();
+      }
+    });
+
+    it('resolves the returned promise only after the compact sheet is open and navigation runs', async () => {
+      const restoreMatchMedia = useCompactBreakpoint();
+      try {
+        const events: string[] = [];
+        let compactOpen = false;
+        const service = create();
+        TestBed.inject(CompactGitBridge).register({
           isOpen: () => compactOpen,
           open: () => {
             compactOpen = true;
-            currentSessionId += 1;
+            events.push('open');
             return true;
           },
-          close: closeCompact,
-          sessionId: () => currentSessionId,
+          close: () => {
+            compactOpen = false;
+          },
         });
-        mockSelectComparison.mockImplementationOnce(() => {
-          // Close A and reopen toolbar B before A rejects.
-          compactOpen = false;
-          currentSessionId += 1;
-          compactOpen = true;
-          currentSessionId += 1;
-          throw new Error('late failure');
+        mockSelectComparison.mockImplementation(() => {
+          expect(compactOpen).toBe(true);
+          events.push('navigate');
         });
-        await expect(service.openScm()).rejects.toThrow(
-          'Could not open the review.',
-        );
-        expect(compactOpen).toBe(true);
-        expect(closeCompact).not.toHaveBeenCalled();
+
+        const deferred = deferGitUiImport();
+        let resolved = false;
+        const promise = service
+          .openScm({ returnToDetailsTrigger: true })
+          .then(() => {
+            expect(compactOpen).toBe(true);
+            resolved = true;
+            events.push('resolved');
+          });
+
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(resolved).toBe(false);
+        expect(compactOpen).toBe(false);
+        expect(events).toEqual([]);
+
+        deferred.resolve();
+        await promise;
+
+        expect(resolved).toBe(true);
+        expect(events).toEqual(['open', 'navigate', 'resolved']);
       } finally {
-        Object.defineProperty(window, 'matchMedia', {
-          value: prevMatchMedia,
-          configurable: true,
-        });
+        restoreMatchMedia();
       }
     });
   });

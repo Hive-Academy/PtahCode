@@ -1104,7 +1104,6 @@ export class ElectronShellComponent {
    * (TASK_2026_385 Batch 3.1 fix pass, FIX 1).
    */
   readonly dockLoadFailed = signal(false);
-  private compactGitSessionId = 0;
 
   constructor() {
     if (this.showSpaceTabs) {
@@ -1122,9 +1121,7 @@ export class ElectronShellComponent {
     const unregisterCompactGit = this.compactGitBridge.register({
       isOpen: () => this.compactGitOpen(),
       open: (options) => this.openCompactGitFromAction(options),
-      close: (options) => this.closeCompactGit(options),
-      focus: () => this.focusCompactGitBack(),
-      sessionId: () => this.compactGitSessionId,
+      close: () => this.closeCompactGit(),
     });
     this.destroyRef.onDestroy(unregisterCompactGit);
     effect(() => {
@@ -1184,9 +1181,6 @@ export class ElectronShellComponent {
         !this.breakpoints.isCompact() ||
         !this.layout.hasWorkspaceFolders?.()
       ) {
-        if (this.compactGitOpen()) {
-          this.compactGitSessionId += 1;
-        }
         this.compactGitOpen.set(false);
         this.compactGitOpener = null;
       }
@@ -1199,9 +1193,6 @@ export class ElectronShellComponent {
       lastCompactSurfaceKey = nextKey;
       if (this.breakpoints.isCompact()) {
         untracked(() => {
-          if (this.compactGitOpen()) {
-            this.compactGitSessionId += 1;
-          }
           this.compactGitOpen.set(false);
           this.compactGitOpener = null;
           if (this.navDrawer.isOpen()) {
@@ -1258,7 +1249,6 @@ export class ElectronShellComponent {
     if (this.compactGitOpen()) {
       return true;
     }
-    this.compactGitSessionId += 1;
     const moreBtn = this.document.querySelector<HTMLElement>(
       '[data-testid="compact-more-menu-button"]',
     );
@@ -1277,13 +1267,6 @@ export class ElectronShellComponent {
       moreBtn ??
       activeOpener;
     this.compactGitOpen.set(true);
-    if (!options?.returnToDetailsTrigger) {
-      this.focusCompactGitBack();
-    }
-    return true;
-  }
-
-  private focusCompactGitBack(): void {
     afterNextRender(
       () => {
         if (this.compactGitOpen()) {
@@ -1292,6 +1275,7 @@ export class ElectronShellComponent {
       },
       { injector: this.injector },
     );
+    return true;
   }
 
   private openCompactGitFromAction(options?: CompactGitOpenOptions): boolean {
@@ -1367,15 +1351,11 @@ export class ElectronShellComponent {
     void this.router.navigate(['/spaces', spaceId]).catch(() => undefined);
   }
 
-  protected closeCompactGit(options?: {
-    readonly restoreFocus?: boolean;
-  }): void {
+  protected closeCompactGit(): void {
     if (!this.compactGitOpen()) return;
     const opener = this.compactGitOpener;
     this.compactGitOpener = null;
-    this.compactGitSessionId += 1;
     this.compactGitOpen.set(false);
-    if (options?.restoreFocus === false) return;
     afterNextRender(
       () => {
         if (opener?.isConnected) {

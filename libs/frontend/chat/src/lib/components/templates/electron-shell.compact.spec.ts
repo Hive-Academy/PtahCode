@@ -52,6 +52,7 @@ jest.mock('@ptah-extension/chat-ui/ptah-ui', () => {
   return { PtahUiMessageTextComponent: PtahUiMessageTextStubComponent };
 });
 
+let pendingGitUiImport: Promise<unknown> | null = null;
 const mockOpenChangeSet = jest.fn();
 const mockOpenFile = jest.fn();
 const mockSelectComparison = jest.fn();
@@ -71,10 +72,24 @@ jest.mock('@ptah-extension/git-ui', () => {
     selectComparison = mockSelectComparison;
   }
 
-  return {
+  const moduleExports = {
+    __esModule: true,
     ReviewShellComponent: ReviewShellStubComponent,
     ReviewNavigationService,
   };
+  const moduleMock = { ...moduleExports };
+  Object.defineProperty(moduleMock, 'then', {
+    configurable: true,
+    get() {
+      const pending = pendingGitUiImport;
+      if (!pending) return undefined;
+      return (
+        onFulfilled?: (value: unknown) => unknown,
+        onRejected?: (reason: unknown) => unknown,
+      ) => pending.then(() => moduleExports).then(onFulfilled, onRejected);
+    },
+  });
+  return moduleMock;
 });
 
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -1000,7 +1015,27 @@ describe('ElectronShellComponent compact branch & state split', () => {
     const gitUi = jest.requireMock<{
       ReviewNavigationService: new () => unknown;
     }>('@ptah-extension/git-ui');
+    pendingGitUiImport = null;
     mockSelectComparison.mockReset();
+
+    function deferGitUiImport() {
+      let resolve!: () => void;
+      let reject!: (reason: unknown) => void;
+      pendingGitUiImport = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return {
+        resolve: () => {
+          pendingGitUiImport = null;
+          resolve();
+        },
+        reject: (reason: unknown) => {
+          pendingGitUiImport = null;
+          reject(reason);
+        },
+      };
+    }
 
     const prevMatchMedia = window.matchMedia;
     fakeMedia = createFakeMatchMedia(true);
@@ -1169,6 +1204,9 @@ describe('ElectronShellComponent compact branch & state split', () => {
       expect(
         el().querySelectorAll('[data-testid="compact-git-sheet"]'),
       ).toHaveLength(1);
+      expect(document.activeElement).toBe(
+        el().querySelector('[data-testid="compact-git-back"]'),
+      );
       expect(mockSelectComparison).toHaveBeenCalledWith('worktree');
       expect(layoutStub.editorPanelVisible()).toBe(false);
       expect(layoutStub.setEditorPanelVisible).not.toHaveBeenCalled();
@@ -1188,7 +1226,7 @@ describe('ElectronShellComponent compact branch & state split', () => {
       ).toBeNull();
       expect(document.activeElement).toBe(detailsTrigger);
 
-      // Failed handoff (import/navigation failure) keeps details open and keeps focus.
+      // Failed import never opens the sheet, keeps details open, keeps body interactive, and preserves focus.
       detailsTrigger?.click();
       fixture.detectChanges();
       const reviewBtnOnFailure = Array.from(
@@ -1203,22 +1241,90 @@ describe('ElectronShellComponent compact branch & state split', () => {
         .spyOn(console, 'error')
         .mockImplementation(() => undefined);
       try {
-        mockSelectComparison.mockImplementationOnce(() => {
-          throw new Error('boom');
-        });
+        const failedImport = deferGitUiImport();
+        const openSpy = jest.spyOn(
+          fixture.componentInstance as unknown as {
+            openCompactGit: () => boolean;
+          },
+          'openCompactGit',
+        );
+        try {
+          reviewBtnOnFailure?.click();
+          await Promise.resolve();
+          fixture.detectChanges();
+          // While pending, details remain open, sheet is not mounted, shell is not inert, and focus stays.
+          expect(el().querySelector('[data-compact-sheet]')).not.toBeNull();
+          expect(
+            el().querySelector('[data-testid="compact-git-sheet"]'),
+          ).toBeNull();
+          expect(
+            el().querySelector('.electron-shell-body')?.hasAttribute('inert'),
+          ).toBe(false);
+          expect(openSpy).not.toHaveBeenCalled();
+          expect(document.activeElement).toBe(reviewBtnOnFailure);
+
+          failedImport.reject(new Error('chunk load failed'));
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          await fixture.whenStable();
+          fixture.detectChanges();
+
+          expect(openSpy).not.toHaveBeenCalled();
+          expect(el().querySelector('[data-compact-sheet]')).not.toBeNull();
+          expect(
+            el().querySelector('[data-testid="compact-git-sheet"]'),
+          ).toBeNull();
+          expect(
+            el().querySelector('.electron-shell-body')?.hasAttribute('inert'),
+          ).toBe(false);
+          expect(document.activeElement).toBe(reviewBtnOnFailure);
+        } finally {
+          openSpy.mockRestore();
+        }
+
+        // Pending import resolves -> sheet opens first, then inspector closes details and Back takes focus.
+        const slowImport = deferGitUiImport();
         reviewBtnOnFailure?.click();
-        await Promise.resolve();
-        await fixture.whenStable();
-        fixture.detectChanges();
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        fixture.detectChanges();
         expect(el().querySelector('[data-compact-sheet]')).not.toBeNull();
         expect(
           el().querySelector('[data-testid="compact-git-sheet"]'),
         ).toBeNull();
-        expect(document.activeElement).toBe(reviewBtnOnFailure);
+
+        slowImport.resolve();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await fixture.whenStable();
+        fixture.detectChanges();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        fixture.detectChanges();
+
+        expect(el().querySelector('[data-compact-sheet]')).toBeNull();
+        expect(
+          el().querySelectorAll('[data-testid="compact-git-sheet"]'),
+        ).toHaveLength(1);
+        expect(document.activeElement).toBe(
+          el().querySelector('[data-testid="compact-git-back"]'),
+        );
+        el()
+          .querySelector<HTMLButtonElement>('[data-testid="compact-git-back"]')
+          ?.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        expect(document.activeElement).toBe(detailsTrigger);
+
+        // Re-open details for refused-transition check.
+        detailsTrigger?.click();
+        fixture.detectChanges();
+        const reviewBtnOnRefusal = Array.from(
+          el().querySelectorAll<HTMLButtonElement>(
+            'ptah-inspector-git-section button',
+          ),
+        ).find((button) => button.textContent?.trim() === 'Review changes');
+        reviewBtnOnRefusal?.focus();
 
         // Refused transition (e.g. shell without folders) keeps details open and keeps focus.
-        const openSpy = jest
+        const refusedOpenSpy = jest
           .spyOn(
             fixture.componentInstance as unknown as {
               openCompactGit: () => boolean;
@@ -1227,7 +1333,7 @@ describe('ElectronShellComponent compact branch & state split', () => {
           )
           .mockReturnValueOnce(false);
         try {
-          reviewBtnOnFailure?.click();
+          reviewBtnOnRefusal?.click();
           await Promise.resolve();
           await fixture.whenStable();
           fixture.detectChanges();
@@ -1235,9 +1341,9 @@ describe('ElectronShellComponent compact branch & state split', () => {
           expect(
             el().querySelector('[data-testid="compact-git-sheet"]'),
           ).toBeNull();
-          expect(document.activeElement).toBe(reviewBtnOnFailure);
+          expect(document.activeElement).toBe(reviewBtnOnRefusal);
         } finally {
-          openSpy.mockRestore();
+          refusedOpenSpy.mockRestore();
         }
       } finally {
         errorSpy.mockRestore();
@@ -1310,6 +1416,68 @@ describe('ElectronShellComponent compact branch & state split', () => {
       expect(document.activeElement).toBe(transcriptBtn);
       expect(document.activeElement).not.toBe(detailsTrigger);
       expect(document.activeElement).not.toBe(secondTranscriptBtn);
+
+      // Overlapping requests during a pending import: resolves to one sheet keeping first opener;
+      // rejects leaves no failed sheet open.
+      mockOpenChangeSet.mockReset();
+      mockOpenFile.mockReset();
+      const overlappingImport = deferGitUiImport();
+      const firstConcurrent = actions.review(changeSet, transcriptBtn);
+      const secondConcurrent = actions.openFile(
+        changeSet,
+        'src/a.ts',
+        secondTranscriptBtn,
+      );
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(
+        el().querySelector('[data-testid="compact-git-sheet"]'),
+      ).toBeNull();
+
+      overlappingImport.resolve();
+      await Promise.all([firstConcurrent, secondConcurrent]);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      expect(
+        el().querySelectorAll('[data-testid="compact-git-sheet"]'),
+      ).toHaveLength(1);
+      expect(mockOpenChangeSet).toHaveBeenCalledTimes(1);
+      expect(mockOpenFile).toHaveBeenCalledTimes(1);
+      el()
+        .querySelector<HTMLButtonElement>('[data-testid="compact-git-back"]')
+        ?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(document.activeElement).toBe(transcriptBtn);
+
+      const errorSpyOverlap = jest
+        .spyOn(console, 'error')
+        .mockImplementation(() => undefined);
+      try {
+        const failedOverlap = deferGitUiImport();
+        const failFirst = actions.review(changeSet, transcriptBtn);
+        const failSecond = actions.openFile(
+          changeSet,
+          'src/a.ts',
+          secondTranscriptBtn,
+        );
+        await Promise.resolve();
+        failedOverlap.reject(new Error('network error'));
+        await expect(failFirst).rejects.toThrow('Could not open the review.');
+        await expect(failSecond).rejects.toThrow('Could not open src/a.ts.');
+        fixture.detectChanges();
+        expect(
+          el().querySelector('[data-testid="compact-git-sheet"]'),
+        ).toBeNull();
+        expect(
+          el().querySelector('.electron-shell-body')?.hasAttribute('inert'),
+        ).toBe(false);
+      } finally {
+        errorSpyOverlap.mockRestore();
+      }
 
       // Widening back to expanded must not reveal a newly opened desktop Git dock.
       fakeMedia.setCompact(false);
