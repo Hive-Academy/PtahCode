@@ -130,21 +130,23 @@ function byRank(a: ProviderLimitCard, b: ProviderLimitCard): number {
           --board-columns: 72px minmax(0, 1fr);
           --board-label-min: 0;
         }
-        :host ::ng-deep .board-head {
+        /* Qualified by the row element: the row's own emulated-scope rules tie
+         an unqualified selector and are injected later, so they would win. */
+        :host ::ng-deep ptah-plan-limit-board-row .board-head {
           flex-wrap: wrap;
           white-space: normal;
         }
-        :host ::ng-deep .board-body {
+        :host ::ng-deep ptah-plan-limit-board-row .board-body {
           grid-template-columns: var(--board-columns);
         }
-        :host ::ng-deep .board-list {
+        :host ::ng-deep ptah-plan-limit-board-row .board-list {
           grid-column: 1 / -1;
           grid-template-columns:
             minmax(0, 1fr) minmax(2rem, 0.9fr)
             2.6rem 3.9rem;
           margin-top: 8px;
         }
-        :host ::ng-deep .board-line {
+        :host ::ng-deep ptah-plan-limit-board-row .board-line {
           grid-template-columns: subgrid;
           min-height: 44px;
         }
