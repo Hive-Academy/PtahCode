@@ -579,7 +579,7 @@ describe('ElectronShellComponent medium branch & state split', () => {
       '[data-testid="native-drawer-panel"]',
     );
     expect(panel).not.toBeNull();
-    expect(panel?.className).toContain('w-[min(90vw,560px)]');
+    expect(panel?.className).toContain('w-[min(90vw,512px)]');
     expect(panel?.className).not.toContain('ptah-drawer-panel-left');
     expect(gitBtn?.getAttribute('aria-expanded')).toBe('true');
 
@@ -638,6 +638,41 @@ describe('ElectronShellComponent medium branch & state split', () => {
     expect(layoutStub.toggleEditorPanel).not.toHaveBeenCalled();
     expect(layoutStub.persistLayout).not.toHaveBeenCalled();
     expect(setStateSpy).not.toHaveBeenCalled();
+  });
+
+  it('hides the Git button and refuses the overlay while git is detached, and closes the overlay on detach', async () => {
+    await mount('medium');
+    const gitBtn = (): HTMLButtonElement | null =>
+      el().querySelector<HTMLButtonElement>(
+        '[data-testid="medium-git-button"]',
+      );
+    gitBtn()?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+    expect(
+      document.querySelector('[data-testid="native-drawer-panel"]'),
+    ).not.toBeNull();
+
+    gitWindowSyncStub.detached.set(true);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+    expect(
+      document.querySelector('[data-testid="native-drawer-panel"]'),
+    ).toBeNull();
+    expect(gitBtn()).toBeNull();
+    expect(
+      (
+        fixture.componentInstance as unknown as {
+          openMediumGit: () => boolean;
+        }
+      ).openMediumGit(),
+    ).toBe(false);
   });
 
   it('routes inspector and transcript review handoffs to the medium Git overlay without mutating layout and enforces stale-request epoch', async () => {

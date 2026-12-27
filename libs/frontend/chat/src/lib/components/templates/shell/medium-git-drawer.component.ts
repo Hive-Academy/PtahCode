@@ -13,7 +13,9 @@ import { NativeDrawerComponent, PtahButtonDirective } from '@ptah-extension/ui';
 
 /**
  * Right-side modal overlay drawer for the Git dock in the `medium` layout
- * (640-1023 px, height >= 500). Uses `ptah-native-drawer` for modal dialog
+ * (640-1023 px, height >= 500). At most 512 px wide, so the review shell keeps
+ * its stacked file tree and never writes the desktop rail width. Mounts the dock
+ * only while open. Uses `ptah-native-drawer` for modal dialog
  * semantics, focus trap, Escape, and backdrop dismissal without touching
  * desktop `ElectronLayoutService` state.
  */
@@ -42,7 +44,7 @@ import { NativeDrawerComponent, PtahButtonDirective } from '@ptah-extension/ui';
     <ptah-native-drawer
       [isOpen]="isOpen()"
       side="right"
-      widthClass="w-[min(90vw,560px)] max-w-full ptah-medium-git-drawer"
+      widthClass="w-[min(90vw,512px)] max-w-full ptah-medium-git-drawer"
       ariaLabel="Git"
       (opened)="onDrawerOpened()"
       (closed)="closed.emit()"
@@ -60,7 +62,7 @@ import { NativeDrawerComponent, PtahButtonDirective } from '@ptah-extension/ui';
             {{ error }}
           </div>
         }
-        @if (dockComponent(); as dock) {
+        @if (isOpen() && dockComponent(); as dock) {
           <div class="min-h-0 flex-1" data-testid="medium-git-dock-slot">
             <ng-container *ngComponentOutlet="dock; injector: dockInjector()" />
           </div>

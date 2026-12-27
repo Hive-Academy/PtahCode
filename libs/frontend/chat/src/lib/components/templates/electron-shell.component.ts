@@ -595,7 +595,11 @@ function extractActiveSpaceId(url: string): string | null {
                 }
               </span>
             }
-            @if (breakpoints.isMedium() && layout.hasWorkspaceFolders()) {
+            @if (
+              breakpoints.isMedium() &&
+              layout.hasWorkspaceFolders() &&
+              !gitWindowSync.detached()
+            ) {
               <button
                 #mediumGitButton
                 type="button"
@@ -1172,6 +1176,12 @@ export class ElectronShellComponent {
   readonly dockLoadFailed = signal(false);
 
   constructor() {
+    // Detaching git while the overlay is open closes the overlay.
+    effect(() => {
+      if (this.gitWindowSync.detached()) {
+        untracked(() => this.closeMediumGit());
+      }
+    });
     if (this.showSpaceTabs) {
       this.spaceCatalog?.ensureLoaded();
     }
@@ -1382,6 +1392,9 @@ export class ElectronShellComponent {
   protected openMediumGit(options?: CompactGitOpenOptions): boolean {
     if (!this.breakpoints.isMedium()) return false;
     if (!this.layout.hasWorkspaceFolders?.()) return false;
+    // The review lives in its own window while detached: a second view would
+    // double the git state and its Detach control would rewrite the saved layout.
+    if (this.gitWindowSync.detached()) return false;
     // Not a stale moment: bump only the id so overlapping requests stay valid.
     this.shellNavigationId += 1;
     if (this.navDrawer.isOpen()) {

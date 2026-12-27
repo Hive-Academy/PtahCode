@@ -229,6 +229,8 @@ export class ChangeSetActionsService {
         throw new Error(failureText);
       }
       const epoch = compactGit.epoch;
+      // Compact and medium use different surfaces: crossing between them makes the request stale.
+      const startedBreakpoint = this.breakpoints?.breakpoint();
       let navigation: ReviewNavigation;
       try {
         const git = await import('@ptah-extension/git-ui');
@@ -240,6 +242,7 @@ export class ChangeSetActionsService {
       // the chunk loaded: such a request is stale and must not open or navigate.
       if (
         !this.isOverlayBreakpoint() ||
+        this.breakpoints?.breakpoint() !== startedBreakpoint ||
         compactGit.epoch !== epoch ||
         compactOptions?.isCurrent?.() === false ||
         !compactGit.open(compactOptions)
