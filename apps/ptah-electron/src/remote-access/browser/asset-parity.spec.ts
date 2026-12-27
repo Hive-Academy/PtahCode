@@ -10,6 +10,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import {
   BROWSER_STORAGE_KEYS,
   PAIRING,
@@ -90,6 +91,12 @@ describe('remote access browser asset parity', () => {
       const version = readLiteral(bridgeJs, 'PROTOCOL_VERSION');
       expect(framesTs).toContain(`v: z.literal(${String(version)}).optional()`);
       expect(framesTs).toContain(`v: ${String(version)};`);
+    });
+
+    it('repeats MESSAGE_TYPES.REMOTE_RECONNECTED', () => {
+      expect(readLiteral(bridgeJs, 'RECONNECT_MESSAGE_TYPE')).toBe(
+        MESSAGE_TYPES.REMOTE_RECONNECTED,
+      );
     });
   });
 

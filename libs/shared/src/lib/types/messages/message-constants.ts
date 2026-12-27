@@ -475,6 +475,12 @@ export const MESSAGE_TYPES = {
    * Pathless payload: `{ sessionId: string; providerId?: string }`.
    */
   AUTOCOMPLETE_COMMANDS_INVALIDATED: 'autocomplete:commandsInvalidated',
+  /**
+   * Remote browser bridge → Renderer: the WebSocket re-authenticated after a
+   * disconnect on an already-started session, so the renderer re-pulls live
+   * state in place without a full page reload.
+   */
+  REMOTE_RECONNECTED: 'remote:reconnected',
 } as const;
 
 /**

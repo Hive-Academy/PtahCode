@@ -24,6 +24,7 @@
 
 import { Injectable, Injector, inject } from '@angular/core';
 import {
+  ClaudeRpcService,
   CommandDiscoveryFacade,
   LoggingService,
   type MessageHandler,
@@ -53,6 +54,7 @@ import {
 } from './provider-carry-over.service';
 import { StreamFlushScheduler } from './stream-flush-scheduler.service';
 import { FollowUpQueueService } from './chat-store/follow-up-queue.service';
+import { SessionLivenessReconcilerService } from './chat-store/session-liveness-reconciler.service';
 import { StreamViewportController } from './stream-viewport-controller.service';
 import { SessionOrganizerService } from './session-list/session-organizer.service';
 import { SessionOrganizationCache } from './session-organization/session-organization-cache.store';
@@ -122,6 +124,9 @@ export class ChatMessageHandler implements MessageHandler {
   });
 
   private static readonly METADATA_DEBOUNCE_MS = 250;
+  private remoteReconnectGeneration = 0;
+  private readonly pendingReconnectResyncTabs = new Map<string, string>();
+  private readonly tabResyncGeneration = new Map<string, number>();
 
   /**
    * Diagnostic label for a payload this handler refused.
@@ -192,6 +197,7 @@ export class ChatMessageHandler implements MessageHandler {
     MESSAGE_TYPES.SESSION_HANDOFF_LINKED,
     MESSAGE_TYPES.CHAT_QUEUED_MESSAGE_STATE,
     MESSAGE_TYPES.AUTOCOMPLETE_COMMANDS_INVALIDATED,
+    MESSAGE_TYPES.REMOTE_RECONNECTED,
   ] as const;
 
   handleMessage(message: { type: string; payload?: unknown }): void {
@@ -327,6 +333,9 @@ export class ChatMessageHandler implements MessageHandler {
         break;
       case MESSAGE_TYPES.AUTOCOMPLETE_COMMANDS_INVALIDATED:
         this.handleAutocompleteCommandsInvalidated(message.payload);
+        break;
+      case MESSAGE_TYPES.REMOTE_RECONNECTED:
+        void this.handleRemoteReconnected();
         break;
     }
   }
@@ -763,32 +772,47 @@ export class ChatMessageHandler implements MessageHandler {
       const sessionId =
         snapshot.sessionId ?? this.tabsSessionId(snapshot.tabId);
       if (sessionId) {
-        if (
+        const tabGen = (this.tabResyncGeneration.get(snapshot.tabId) ?? 0) + 1;
+        this.tabResyncGeneration.set(snapshot.tabId, tabGen);
+        const resyncPromise =
           snapshot.liveSeed !== undefined ||
           snapshot.liveSeedBlocks !== undefined
-        ) {
-          void this.chatStore.resyncStream(snapshot.tabId, sessionId, {
-            events: snapshot.liveSeed ?? [],
-            apply: (events) => {
-              for (const event of events) {
-                this.chatStore.processStreamEvent(
-                  event,
-                  snapshot.tabId,
-                  sessionId,
-                  { fanOut: false },
-                );
-                const originTabId = TabId.safeParse(snapshot.tabId);
-                this.streamRouter.routeStreamEvent(
-                  event,
-                  originTabId ?? undefined,
-                );
-              }
-            },
-            liveSeedBlocks: snapshot.liveSeedBlocks,
-          });
-        } else {
-          void this.chatStore.resyncStream(snapshot.tabId, sessionId);
-        }
+            ? this.chatStore.resyncStream(snapshot.tabId, sessionId, {
+                events: snapshot.liveSeed ?? [],
+                apply: (events) => {
+                  for (const event of events) {
+                    this.chatStore.processStreamEvent(
+                      event,
+                      snapshot.tabId,
+                      sessionId,
+                      { fanOut: false },
+                    );
+                    const originTabId = TabId.safeParse(snapshot.tabId);
+                    this.streamRouter.routeStreamEvent(
+                      event,
+                      originTabId ?? undefined,
+                    );
+                  }
+                },
+                liveSeedBlocks: snapshot.liveSeedBlocks,
+              })
+            : this.chatStore.resyncStream(snapshot.tabId, sessionId);
+        void Promise.resolve(resyncPromise).then(
+          (ok) => {
+            if (this.tabResyncGeneration.get(snapshot.tabId) !== tabGen) return;
+            if (ok === false) {
+              this.pendingReconnectResyncTabs.set(snapshot.tabId, sessionId);
+            } else if (
+              this.pendingReconnectResyncTabs.get(snapshot.tabId) === sessionId
+            ) {
+              this.pendingReconnectResyncTabs.delete(snapshot.tabId);
+            }
+          },
+          () => {
+            if (this.tabResyncGeneration.get(snapshot.tabId) !== tabGen) return;
+            this.pendingReconnectResyncTabs.set(snapshot.tabId, sessionId);
+          },
+        );
       }
       return;
     }
@@ -1194,6 +1218,216 @@ export class ChatMessageHandler implements MessageHandler {
       console.warn(
         '[ChatMessageHandler] permission:session-cleanup received but sessionId is undefined!',
       );
+    }
+  }
+
+  /**
+   * Re-pull live chat and stream state in place after the remote browser
+   * WebSocket re-authenticates without reloading the page.
+   */
+  private async handleRemoteReconnected(): Promise<void> {
+    const generation = ++this.remoteReconnectGeneration;
+    const isCurrent = (): boolean =>
+      this.remoteReconnectGeneration === generation;
+
+    const inFlightStatuses = new Set<string>([
+      'streaming',
+      'resuming',
+      'switching',
+      'awaiting-background',
+      'sleeping',
+    ]);
+    const boundTabs = this.tabManager
+      .tabs()
+      .filter(
+        (tab): tab is typeof tab & { claudeSessionId: string } =>
+          tab.claudeSessionId != null,
+      )
+      .map((tab) => ({
+        tabId: tab.id,
+        sessionId: tab.claudeSessionId,
+        wasInFlight: inFlightStatuses.has(tab.status),
+        prevRevision: tab.lastTurnStateRevision,
+      }));
+
+    // Prune pending-resync markers for tabs that were closed or rebound.
+    const boundById = new Map<string, string>(
+      boundTabs.map((tab) => [tab.tabId, tab.sessionId]),
+    );
+    for (const [tabId, sessionId] of this.pendingReconnectResyncTabs) {
+      if (boundById.get(tabId) !== sessionId) {
+        this.pendingReconnectResyncTabs.delete(tabId);
+      }
+    }
+
+    const initialVisibleIds = this.currentVisibleTabIds();
+    for (const tab of boundTabs) {
+      if (
+        tab.wasInFlight &&
+        (initialVisibleIds.size === 0 || initialVisibleIds.has(tab.tabId))
+      ) {
+        this.pendingReconnectResyncTabs.set(tab.tabId, tab.sessionId);
+      }
+    }
+
+    this.chatStore.loadSessions().catch((err: unknown) => {
+      this.logger.warn(
+        'ChatMessageHandler',
+        'loadSessions after remote reconnect failed',
+        err,
+      );
+    });
+    const workspaceRoot = this.tabManager.activeWorkspacePath ?? null;
+    if (typeof this.agentSessionAdoption.adoptLiveChildren === 'function') {
+      void this.agentSessionAdoption.adoptLiveChildren(workspaceRoot);
+    }
+    for (const { tabId, sessionId } of boundTabs) {
+      if (typeof this.followUps.reconcile === 'function') {
+        void this.followUps.reconcile(tabId, sessionId);
+      }
+    }
+    void this.reconcilePendingQuestions(boundTabs, generation);
+
+    const livenessReconciler = this.injector.get(
+      SessionLivenessReconcilerService,
+      null,
+    );
+    let livenessFailed = false;
+    if (livenessReconciler) {
+      await livenessReconciler.reconcileRestoredTabs().catch((err: unknown) => {
+        livenessFailed = true;
+        this.logger.warn(
+          'ChatMessageHandler',
+          'reconcileRestoredTabs after remote reconnect failed',
+          err,
+        );
+      });
+    }
+    const visibleIds = this.currentVisibleTabIds();
+
+    const tabsAfter = new Map(
+      this.tabManager.tabs().map((tab) => [tab.id, tab]),
+    );
+    if (!isCurrent()) {
+      for (const { tabId, sessionId, prevRevision } of boundTabs) {
+        if (visibleIds.size > 0 && !visibleIds.has(tabId)) continue;
+        const current = tabsAfter.get(tabId);
+        if (!current || current.claudeSessionId !== sessionId) continue;
+        if (current.lastTurnStateRevision !== prevRevision) {
+          this.pendingReconnectResyncTabs.set(tabId, sessionId);
+        }
+      }
+      return;
+    }
+
+    const tabsToResync = boundTabs.filter(
+      ({ tabId, sessionId, wasInFlight, prevRevision }) => {
+        if (visibleIds.size > 0 && !visibleIds.has(tabId)) return false;
+        const current = tabsAfter.get(tabId);
+        if (!current || current.claudeSessionId !== sessionId) return false;
+        return (
+          wasInFlight ||
+          inFlightStatuses.has(current.status) ||
+          current.lastTurnStateRevision !== prevRevision ||
+          this.pendingReconnectResyncTabs.get(tabId) === sessionId ||
+          livenessFailed
+        );
+      },
+    );
+
+    for (const tab of tabsToResync) {
+      this.pendingReconnectResyncTabs.set(tab.tabId, tab.sessionId);
+    }
+
+    const v2Accepted =
+      typeof this.streamViewport.resyncOnReconnect === 'function'
+        ? await this.streamViewport.resyncOnReconnect(
+            tabsToResync.map((tab) => tab.tabId),
+          )
+        : false;
+    if (!isCurrent()) return;
+
+    if (v2Accepted) {
+      for (const tab of tabsToResync) {
+        if (this.pendingReconnectResyncTabs.get(tab.tabId) === tab.sessionId) {
+          this.pendingReconnectResyncTabs.delete(tab.tabId);
+        }
+      }
+      return;
+    }
+
+    if (tabsToResync.length > 0) {
+      await Promise.allSettled(
+        tabsToResync.map(async (tab) => {
+          const tabGen = (this.tabResyncGeneration.get(tab.tabId) ?? 0) + 1;
+          this.tabResyncGeneration.set(tab.tabId, tabGen);
+          try {
+            const ok = await this.chatStore.resyncStream(
+              tab.tabId,
+              tab.sessionId,
+            );
+            if (this.tabResyncGeneration.get(tab.tabId) !== tabGen) return;
+            if (ok === false) {
+              this.pendingReconnectResyncTabs.set(tab.tabId, tab.sessionId);
+            } else if (
+              isCurrent() &&
+              this.pendingReconnectResyncTabs.get(tab.tabId) === tab.sessionId
+            ) {
+              this.pendingReconnectResyncTabs.delete(tab.tabId);
+            }
+          } catch {
+            if (this.tabResyncGeneration.get(tab.tabId) === tabGen) {
+              this.pendingReconnectResyncTabs.set(tab.tabId, tab.sessionId);
+            }
+          }
+        }),
+      );
+    }
+  }
+
+  private currentVisibleTabIds(): Set<string> {
+    const visibleIds = new Set<string>(
+      typeof this.tabManager.visibleTabIds === 'function'
+        ? this.tabManager.visibleTabIds()
+        : [],
+    );
+    const activeTabId =
+      typeof this.tabManager.activeTabId === 'function'
+        ? this.tabManager.activeTabId()
+        : null;
+    if (activeTabId) visibleIds.add(activeTabId);
+    return visibleIds;
+  }
+
+  private async reconcilePendingQuestions(
+    boundTabs: readonly { readonly sessionId: string }[],
+    generation: number,
+  ): Promise<void> {
+    const rpc = this.injector.get(ClaudeRpcService, null);
+    if (!rpc) return;
+    const seenSessions = new Set<string>();
+    for (const { sessionId } of boundTabs) {
+      if (this.remoteReconnectGeneration !== generation) return;
+      if (seenSessions.has(sessionId)) continue;
+      seenSessions.add(sessionId);
+      const parsed = SessionId.safeParse(sessionId);
+      if (!parsed) continue;
+      try {
+        const result = await rpc.call('chat:pending-questions', {
+          sessionId: parsed,
+        });
+        if (this.remoteReconnectGeneration !== generation) return;
+        if (!result.success || !result.data?.success) continue;
+        for (const question of result.data.questions) {
+          this.handleAskUserQuestion(question);
+        }
+      } catch (err: unknown) {
+        this.logger.warn(
+          'ChatMessageHandler',
+          'chat:pending-questions after remote reconnect failed',
+          err,
+        );
+      }
     }
   }
 }
