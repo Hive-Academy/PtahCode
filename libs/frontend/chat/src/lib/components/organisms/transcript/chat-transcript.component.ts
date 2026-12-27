@@ -1352,14 +1352,15 @@ export class ChatTranscriptComponent {
     try {
       await action();
     } catch (error: unknown) {
-      // The user moved on; nothing failed.
-      if (error instanceof StaleReviewRequestError) return;
-      this.setChangeSetError(
-        key,
-        error instanceof Error && error.message
-          ? error.message
-          : 'The review action failed.',
-      );
+      // A stale request is the user moving on, not a failure to report.
+      if (!(error instanceof StaleReviewRequestError)) {
+        this.setChangeSetError(
+          key,
+          error instanceof Error && error.message
+            ? error.message
+            : 'The review action failed.',
+        );
+      }
     }
   }
 
