@@ -365,4 +365,8 @@
   .stats-band {
     min-height: 64px;
   }
+  /* The 64px stage has no room for the metric grid; the Stats tab shows it. */
+  .stage-stats {
+    display: none;
+  }
 }

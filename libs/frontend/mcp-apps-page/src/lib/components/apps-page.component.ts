@@ -1,10 +1,12 @@
 import {
+  afterNextRender,
   ChangeDetectionStrategy,
   Component,
   computed,
   DestroyRef,
   ElementRef,
   inject,
+  Injector,
   signal,
 } from '@angular/core';
 import { LucideAngularModule, X } from 'lucide-angular';
@@ -376,7 +378,11 @@ export class AppsPageComponent {
   protected readonly session = inject(AppsSessionService);
   private readonly layout = inject(ElectronLayoutService);
   protected readonly isCompact = inject(LayoutBreakpointService).isCompact;
-  protected readonly compactSurfaceOpen = signal(false);
+  /** A remembered surface-tab focus reopens the surface pane, so focus can return to it. */
+  protected readonly compactSurfaceOpen = signal(
+    this.session.lastFocusKey()?.startsWith('apps:switcher:') ?? false,
+  );
+  private readonly injector = inject(Injector);
   private readonly vscode = inject(VSCodeService, { optional: true });
   private readonly host =
     inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
@@ -390,19 +396,19 @@ export class AppsPageComponent {
 
   protected openSurface(): void {
     this.compactSurfaceOpen.set(true);
-    queueMicrotask(() =>
-      this.host
-        .querySelector<HTMLElement>('[data-testid="apps-back-to-conversation"]')
-        ?.focus(),
-    );
+    this.focusAfterRender('[data-testid="apps-back-to-conversation"]');
   }
 
   protected closeSurface(): void {
     this.compactSurfaceOpen.set(false);
-    queueMicrotask(() =>
-      this.host
-        .querySelector<HTMLElement>('[data-testid="apps-open-surface"]')
-        ?.focus(),
+    this.focusAfterRender('[data-testid="apps-open-surface"]');
+  }
+
+  /** The destination is visible only after the pane class renders. */
+  private focusAfterRender(selector: string): void {
+    afterNextRender(
+      () => this.host.querySelector<HTMLElement>(selector)?.focus(),
+      { injector: this.injector },
     );
   }
 
