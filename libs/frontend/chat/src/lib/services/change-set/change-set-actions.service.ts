@@ -50,6 +50,8 @@ export interface CompactGitHandler {
   readonly isOpen: () => boolean;
   readonly open: (options?: CompactGitOpenOptions) => boolean;
   readonly close: () => void;
+  /** Changes when a pending request becomes stale (Back, navigation, leaving compact mode). */
+  readonly epoch?: () => number;
 }
 
 /**
@@ -79,6 +81,11 @@ export class CompactGitBridge {
 
   open(options?: CompactGitOpenOptions): boolean {
     return this.handler?.open(options) ?? false;
+  }
+
+  /** Value that changes when a pending open request becomes stale. */
+  get epoch(): number {
+    return this.handler?.epoch?.() ?? 0;
   }
 
   close(): void {
@@ -207,6 +214,7 @@ export class ChangeSetActionsService {
       if (!compactGit?.hasHandler) {
         throw new Error(failureText);
       }
+      const epoch = compactGit.epoch;
       let navigation: ReviewNavigation;
       try {
         const git = await import('@ptah-extension/git-ui');
@@ -214,7 +222,13 @@ export class ChangeSetActionsService {
       } catch (error: unknown) {
         throwCompactOpenFailure(failureText, error);
       }
-      if (!compactGit.open(compactOptions)) {
+      // The user may have gone Back, changed view or left compact mode while the
+      // chunk loaded: such a request is stale and must not open or navigate.
+      if (
+        !this.breakpoints?.isCompact() ||
+        compactGit.epoch !== epoch ||
+        !compactGit.open(compactOptions)
+      ) {
         throw new Error(failureText);
       }
       try {

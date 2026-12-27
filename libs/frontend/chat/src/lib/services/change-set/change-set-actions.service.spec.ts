@@ -479,6 +479,35 @@ describe('ChangeSetActionsService', () => {
       }
     });
 
+    it('rejects a pending compact request that became stale while the git-ui import was loading', async () => {
+      const restoreMatchMedia = useCompactBreakpoint();
+      try {
+        const deferred = deferGitUiImport();
+        let epoch = 0;
+        const openCompact = jest.fn(() => true);
+        const service = create();
+        TestBed.inject(CompactGitBridge).register({
+          isOpen: () => false,
+          open: openCompact,
+          close: jest.fn(),
+          epoch: () => epoch,
+        });
+
+        const promise = service.openScm({ returnToDetailsTrigger: true });
+        await Promise.resolve();
+        // Back, a surface change or leaving compact mode bumps the epoch.
+        epoch += 1;
+        deferred.resolve();
+
+        await expect(promise).rejects.toThrow('Could not open the review.');
+        expect(openCompact).not.toHaveBeenCalled();
+        expect(mockSelectComparison).not.toHaveBeenCalled();
+        expect(setEditorPanelVisible).not.toHaveBeenCalled();
+      } finally {
+        restoreMatchMedia();
+      }
+    });
+
     it('handles overlapping compact requests during a pending import without opening twice or leaving a failed sheet', async () => {
       const restoreMatchMedia = useCompactBreakpoint();
       try {

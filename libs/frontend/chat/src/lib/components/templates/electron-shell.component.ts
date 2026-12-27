@@ -1000,6 +1000,12 @@ export class ElectronShellComponent {
   protected readonly compactGitOpen = signal(false);
   private readonly compactGitBridge = inject(CompactGitBridge);
   private compactGitOpener: HTMLElement | null = null;
+  /**
+   * Counts the moments that make a pending compact git request stale: Back, a
+   * view or surface change, and leaving compact mode. A request that began
+   * before such a moment must not open the sheet when its import settles.
+   */
+  private compactGitEpoch = 0;
 
   protected onCompactNotificationPanelChange(open: boolean): void {
     this.notificationPanelOpen.set(open);
@@ -1122,6 +1128,7 @@ export class ElectronShellComponent {
       isOpen: () => this.compactGitOpen(),
       open: (options) => this.openCompactGitFromAction(options),
       close: () => this.closeCompactGit(),
+      epoch: () => this.compactGitEpoch,
     });
     this.destroyRef.onDestroy(unregisterCompactGit);
     effect(() => {
@@ -1181,6 +1188,7 @@ export class ElectronShellComponent {
         !this.breakpoints.isCompact() ||
         !this.layout.hasWorkspaceFolders?.()
       ) {
+        this.compactGitEpoch += 1;
         this.compactGitOpen.set(false);
         this.compactGitOpener = null;
       }
@@ -1193,6 +1201,7 @@ export class ElectronShellComponent {
       lastCompactSurfaceKey = nextKey;
       if (this.breakpoints.isCompact()) {
         untracked(() => {
+          this.compactGitEpoch += 1;
           this.compactGitOpen.set(false);
           this.compactGitOpener = null;
           if (this.navDrawer.isOpen()) {
@@ -1241,6 +1250,7 @@ export class ElectronShellComponent {
   }
 
   protected openCompactGit(options?: CompactGitOpenOptions): boolean {
+    if (!this.breakpoints.isCompact()) return false;
     if (!this.layout.hasWorkspaceFolders?.()) return false;
     this.beginShellNavigation();
     if (this.navDrawer.isOpen()) {
@@ -1352,6 +1362,7 @@ export class ElectronShellComponent {
   }
 
   protected closeCompactGit(): void {
+    this.compactGitEpoch += 1;
     if (!this.compactGitOpen()) return;
     const opener = this.compactGitOpener;
     this.compactGitOpener = null;

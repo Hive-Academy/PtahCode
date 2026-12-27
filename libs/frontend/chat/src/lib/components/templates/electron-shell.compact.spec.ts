@@ -117,7 +117,10 @@ import { MODEL_REFRESH_CONTROL } from '@ptah-extension/chat-state';
 import { NotificationSoundService } from '@ptah-extension/notification-center';
 import { ChatFailedTurnAttentionService } from '../../services/chat-failed-turn-attention.service';
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
-import { ChangeSetActionsService } from '../../services/change-set/change-set-actions.service';
+import {
+  ChangeSetActionsService,
+  CompactGitBridge,
+} from '../../services/change-set/change-set-actions.service';
 import { ChangeSetStore } from '../../services/change-set/change-set.store';
 import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
 import { SessionGitStatsStore } from '../../services/session-git-stats/session-git-stats.store';
@@ -1305,6 +1308,7 @@ describe('ElectronShellComponent compact branch & state split', () => {
         expect(document.activeElement).toBe(
           el().querySelector('[data-testid="compact-git-back"]'),
         );
+        const epochBeforeBack = TestBed.inject(CompactGitBridge).epoch;
         el()
           .querySelector<HTMLButtonElement>('[data-testid="compact-git-back"]')
           ?.click();
@@ -1312,6 +1316,11 @@ describe('ElectronShellComponent compact branch & state split', () => {
         await fixture.whenStable();
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         expect(document.activeElement).toBe(detailsTrigger);
+
+        // Back makes any request that is still loading stale.
+        expect(TestBed.inject(CompactGitBridge).epoch).toBeGreaterThan(
+          epochBeforeBack,
+        );
 
         // Re-open details for refused-transition check.
         detailsTrigger?.click();
@@ -1336,7 +1345,10 @@ describe('ElectronShellComponent compact branch & state split', () => {
           reviewBtnOnRefusal?.click();
           await Promise.resolve();
           await fixture.whenStable();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
           fixture.detectChanges();
+          // The refusal was consumed: the shell was asked exactly once.
+          expect(refusedOpenSpy).toHaveBeenCalledTimes(1);
           expect(el().querySelector('[data-compact-sheet]')).not.toBeNull();
           expect(
             el().querySelector('[data-testid="compact-git-sheet"]'),
