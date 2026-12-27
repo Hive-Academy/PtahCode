@@ -1203,6 +1203,7 @@ export class ElectronShellComponent {
             this.compactGitSessionId += 1;
           }
           this.compactGitOpen.set(false);
+          this.compactGitOpener = null;
           if (this.navDrawer.isOpen()) {
             this.navDrawer.close({ restoreFocus: false });
           }
