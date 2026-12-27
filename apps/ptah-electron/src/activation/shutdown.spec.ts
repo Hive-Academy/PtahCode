@@ -1158,6 +1158,27 @@ describe('will-quit — the tree-sitter worker', () => {
     expect(deps.disposeSpaceConnections).toHaveBeenCalledTimes(1);
   });
 
+  it('handles an early Space rejection while the MCP gateway is still stopping', async () => {
+    jest.useRealTimers();
+    const unhandled = jest.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const deps = quitDeps(minimalRefs([]));
+      deps.disposeMcpGateway.mockImplementation(
+        () => new Promise<void>((resolve) => setTimeout(resolve, 20)),
+      );
+      deps.disposeSpaceConnections.mockImplementation(() =>
+        Promise.reject(new Error('state write failed')),
+      );
+      handleWillQuit(deps);
+      await new Promise<void>((resolve) => setTimeout(resolve, 60));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(deps.disposeSpaceConnections).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
   it('starts compiler disposal on quit and tolerates rejection', async () => {
     const refs = minimalRefs([]);
     const dispose = jest.fn().mockRejectedValue(new Error('worker lost'));

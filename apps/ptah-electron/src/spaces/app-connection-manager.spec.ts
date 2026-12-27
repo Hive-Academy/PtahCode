@@ -749,6 +749,26 @@ describe('AppConnectionManager (with real B1 sample server)', () => {
     expect(h.state.get(spaceLastPathKey(spaceId))).toBe('/three');
   });
 
+  it('writes a path waiting in the report throttle on dispose', async () => {
+    let nowMs = 10_000;
+    holdTimers(900);
+    const h = await createHarness({
+      reportStateThrottleMs: 1000,
+      now: () => nowMs,
+    });
+    activeManagers.push(h.manager);
+    const conn = await h.addConnection(app.mcpUrl, app.appKey);
+    const spaceId = `${conn.id}:open_dashboard`;
+
+    await h.manager.reportSpaceState({ spaceId, path: '/one' });
+    nowMs += 100;
+    await h.manager.reportSpaceState({ spaceId, path: '/two' });
+    expect(h.state.get(spaceLastPathKey(spaceId))).toBe('/one');
+
+    await h.manager.dispose();
+    expect(h.state.get(spaceLastPathKey(spaceId))).toBe('/two');
+  });
+
   it('executes removal steps 1 -> 2 -> 3 -> 4 in strict order', async () => {
     const order: string[] = [];
     const clearOriginData = jest.fn(async (_host: string) => {

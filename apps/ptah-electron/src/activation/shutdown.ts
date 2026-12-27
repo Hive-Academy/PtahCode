@@ -676,18 +676,24 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
 
   // LAST, so no disposal above queues behind it. On the deferred path the
   // re-issued quit waits for the stdio kills to finish (TASK_2026_979 S3).
-  await withBudget(
-    'MCP gateway dispose',
-    () => mcpGatewayStopped,
-    deps.mcpGatewayDisposeBudgetMs ?? MCP_GATEWAY_DISPOSE_BUDGET_MS,
-    'quitting with stdio MCP servers possibly still alive.',
-  );
-  await withBudget(
-    'Space connections dispose',
-    () => spaceConnectionsStopped,
-    deps.spaceConnectionsDisposeBudgetMs ?? SPACE_CONNECTIONS_DISPOSE_BUDGET_MS,
-    'quitting with Spaces app sessions possibly still open.',
-  );
+  // Both budgets start in this tick, so each handler attaches before any
+  // await. A rejection that settles first is then handled, not reported as
+  // unhandled. Both budgets also run on the same clock.
+  await Promise.all([
+    withBudget(
+      'MCP gateway dispose',
+      () => mcpGatewayStopped,
+      deps.mcpGatewayDisposeBudgetMs ?? MCP_GATEWAY_DISPOSE_BUDGET_MS,
+      'quitting with stdio MCP servers possibly still alive.',
+    ),
+    withBudget(
+      'Space connections dispose',
+      () => spaceConnectionsStopped,
+      deps.spaceConnectionsDisposeBudgetMs ??
+        SPACE_CONNECTIONS_DISPOSE_BUDGET_MS,
+      'quitting with Spaces app sessions possibly still open.',
+    ),
+  ]);
   if (compilerStopped) await compilerStopped;
 }
 
