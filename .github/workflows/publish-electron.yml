@@ -240,7 +240,10 @@ jobs:
     # The macOS leg runs in the mac-release environment. Its five signing
     # secrets live there, and a reviewer must approve each run. Windows and
     # Linux use no environment, so they start without approval.
-    environment: ${{ matrix.environment }}
+    # A dry run from another branch cannot use mac-release, whose branch rule
+    # allows release/electron only. It then builds macOS unsigned, so the whole
+    # build is still tested before a release merge. A publish always uses it.
+    environment: ${{ (needs.prepare.outputs.release_mode == 'publish' || github.ref == 'refs/heads/release/electron') && matrix.environment || '' }}
     # macOS gets extra time: notarization waits for Apple's queue.
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 50 }}
     strategy:
@@ -338,6 +341,10 @@ jobs:
         run: npm run manifest:check
 
       - name: Build Electron app
+        env:
+          # The production renderer needs more than 2 GB, which is the default
+          # heap limit of the 7 GB macOS runner.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npx nx build ptah-electron
 
       # Pre-pack guard: refuses to publish if the platform's sqlite-vec
@@ -347,6 +354,10 @@ jobs:
         run: npx nx validate-deps ptah-electron
 
       - name: Copy renderer
+        env:
+          # The production renderer needs more than 2 GB, which is the default
+          # heap limit of the 7 GB macOS runner.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npx nx copy-renderer ptah-electron
 
       # CRITICAL: compile better-sqlite3 for the Electron ABI before packaging.
