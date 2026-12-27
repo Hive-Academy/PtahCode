@@ -1088,12 +1088,14 @@ describe('CommandCenterPageComponent', () => {
       'utf8',
     );
     const rule = (selector: string) =>
-      styles.match(
-        new RegExp(
-          `^${selector.replace(/[.>]/g, '\\$&')}\\s*\\{([^}]*)\\}`,
-          'm',
-        ),
-      )?.[1];
+      styles
+        .match(
+          new RegExp(
+            `^${selector.replace(/[.>]/g, '\\$&')}\\s*\\{([^}]*)\\}`,
+            'm',
+          ),
+        )?.[1]
+        ?.replace(/\s+/g, ' ');
     const rail = rule('.rail');
     const scroll = rule('.rail-scroll');
     const notices = rule('.rail-notices');
@@ -1101,7 +1103,9 @@ describe('CommandCenterPageComponent', () => {
     const noticeLiveScroller = rule(
       '.rail-scroll.live > .rail-notices.has-notice ~ .live-panel',
     );
-    const narrow = styles.split('@container (max-width: 720px)')[1];
+    const narrow = styles
+      .split('@container (max-width: 720px)')[1]
+      .replace(/\s+/g, ' ');
     expect(rail).toContain('flex-direction: column');
     expect(rail).toContain('overflow: hidden');
     expect(rule('.rail-header')).toContain('flex: none');
@@ -1161,7 +1165,7 @@ describe('CommandCenterPageComponent', () => {
     const css = readFileSync(
       join(__dirname, 'command-center-page.component.css'),
       'utf8',
-    );
+    ).replace(/\s+/g, ' ');
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
     const layout = fixture.nativeElement.querySelector(
@@ -1206,6 +1210,22 @@ describe('CommandCenterPageComponent', () => {
     expect(css).toContain('@container (max-width: 480px)');
     expect(css).toContain('height: 154px');
     expect(css).toContain('min-height: 500px');
+    expect(css).toContain('height: clamp(120px, 24dvh, 210px)');
+    expect(css).toContain('.rail-tabs { block-size: 44px; overflow-x: auto');
+    expect(css).toContain(
+      "ptah-command-rail-tabs [role='tab'] { min-height: 44px",
+    );
+    expect(css).toContain('.stage { height: 64px; }');
+    // Short landscape keeps every metric, including the live duration, as one scrolling row.
+    expect(css).toMatch(
+      /\.stage-stats \{[^}]*flex: 1 1 0;[^}]*min-width: 0;[^}]*overflow-x: auto/,
+    );
+    expect(css).toMatch(/\.stage-stats > div \{[^}]*flex-wrap: nowrap/);
+    expect(css).not.toMatch(/\.stage-stats \{[^}]*display: none/);
+    // The action strip stays beside the title and scrolls, so it never wraps to its own row.
+    expect(css).toMatch(
+      /ptah-command-center-header header > div:nth-child\(2\) \{[^}]*flex: 1 1 0;[^}]*min-width: 0;[^}]*overflow-x: auto/,
+    );
     fixture.destroy();
   });
 

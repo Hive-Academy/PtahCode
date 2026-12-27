@@ -90,19 +90,28 @@ function paletteName(
   selector: 'ptah-command-scene',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: [':host { display: block; height: 100%; min-height: 0; }'],
   template: `
     <div
       #stage
-      class="relative h-full min-h-[320px] w-full overflow-hidden"
+      class="relative h-full min-h-[320px] w-full overflow-hidden compact:min-h-0"
       role="group"
       aria-label="Command Center scene"
     >
       <canvas
         #canvas
         class="absolute inset-0 h-full w-full"
+        [style.visibility]="
+          sceneViewport().sceneRect.height === 0 ? 'hidden' : null
+        "
         aria-hidden="true"
       ></canvas>
-      <div class="pointer-events-none absolute inset-0">
+      <div
+        class="pointer-events-none absolute inset-0"
+        [style.visibility]="
+          sceneViewport().sceneRect.height === 0 ? 'hidden' : null
+        "
+      >
         @if (layout().overflowChip; as chip) {
           <span
             class="absolute right-5 max-w-[90%] rounded-full bg-base-200 px-2 py-1 text-xs text-base-content"
@@ -232,6 +241,14 @@ export class CommandSceneComponent {
   });
 
   private readonly measuredLayout = computed(() => {
+    if (this.sceneViewport().sceneRect.height === 0)
+      return {
+        nodes: [],
+        orbitCount: 0,
+        overflowCompleted: 0,
+        overflowOther: 0,
+        overflowChip: null,
+      };
     const labels = this.overlayLabels();
     const measured = new Map(
       labels.map((label) => [

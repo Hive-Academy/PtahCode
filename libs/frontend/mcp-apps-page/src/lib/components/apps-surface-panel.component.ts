@@ -4,6 +4,7 @@ import {
   Component,
   computed,
   inject,
+  output,
   signal,
 } from '@angular/core';
 import {
@@ -20,6 +21,7 @@ import {
   type SurfaceSelectionChange,
   type SurfaceViewState,
 } from '@ptah-extension/declarative-dashboard';
+import { PtahButtonDirective } from '@ptah-extension/ui';
 import { renderDashboardSpecText } from '@ptah-extension/shared/mcp-apps-contracts';
 import { renderSurfaceText } from '@ptah-extension/shared/mcp-apps-contracts/surface';
 import { AppsSessionService } from '../services/apps-session.service';
@@ -139,7 +141,12 @@ export function appsFallbackText(entry: AppsSurfaceEntry): string {
 @Component({
   selector: 'ptah-apps-surface-panel',
   standalone: true,
-  imports: [SurfaceRendererComponent, LucideAngularModule, DatePipe],
+  imports: [
+    SurfaceRendererComponent,
+    LucideAngularModule,
+    DatePipe,
+    PtahButtonDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [
     `
@@ -162,6 +169,20 @@ export function appsFallbackText(entry: AppsSurfaceEntry): string {
     `,
   ],
   template: `
+    <div
+      class="hidden compact:flex shrink-0 border-b border-base-300 px-3 py-1"
+    >
+      <button
+        type="button"
+        ptahButton
+        variant="ghost"
+        size="xs"
+        data-testid="apps-back-to-conversation"
+        (click)="compactBack.emit()"
+      >
+        Back to conversation
+      </button>
+    </div>
     @if (tabs().length > 1) {
       <div
         role="tablist"
@@ -173,7 +194,7 @@ export function appsFallbackText(entry: AppsSurfaceEntry): string {
           <button
             type="button"
             role="tab"
-            class="tab text-xs px-3 py-1.5 rounded-t-md whitespace-nowrap"
+            class="tab text-xs px-3 py-1.5 rounded-t-md whitespace-nowrap compact:min-h-11 compact:min-w-11"
             [class.tab-active]="tab.active"
             [id]="tab.tabId"
             [attr.aria-selected]="tab.active"
@@ -273,6 +294,7 @@ export function appsFallbackText(entry: AppsSurfaceEntry): string {
   `,
 })
 export class AppsSurfacePanelComponent {
+  public readonly compactBack = output<void>();
   private readonly session = inject(AppsSessionService);
   private readonly operations = inject(AppsSurfaceOperations);
 
