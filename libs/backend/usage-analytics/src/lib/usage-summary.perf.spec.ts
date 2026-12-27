@@ -84,15 +84,18 @@ function boundRangeMs(params: readonly unknown[]): number {
 function countEventLoopTurns(): { current: () => number; stop: () => void } {
   let turn = 0;
   let running = true;
+  let pending: NodeJS.Immediate | undefined;
   const tick = (): void => {
     turn++;
-    if (running) setImmediate(tick);
+    pending = running ? setImmediate(tick) : undefined;
   };
-  setImmediate(tick);
+  pending = setImmediate(tick);
   return {
     current: () => turn,
     stop: () => {
       running = false;
+      if (pending) clearImmediate(pending);
+      pending = undefined;
     },
   };
 }
@@ -681,10 +684,14 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
       turns = countEventLoopTurns();
 
       const t0 = performance.now();
-      const summary = await service.summarize({ range: 90 }, targetWorkspace);
+      let summary: Awaited<ReturnType<typeof service.summarize>>;
+      try {
+        summary = await service.summarize({ range: 90 }, targetWorkspace);
+      } finally {
+        turns.stop();
+      }
       const wallMs = performance.now() - t0;
 
-      turns.stop();
       UsageSummarySchema.parse(summary);
 
       console.log(
@@ -1092,12 +1099,15 @@ describe('analytics:spendSummary performance, caching, coalescing and parity', (
       turns = countEventLoopTurns();
 
       const t0 = performance.now();
-      const summary = await service.summarize({ range: 90 }, targetWorkspace);
+      let summary: Awaited<ReturnType<typeof service.summarize>>;
+      try {
+        summary = await service.summarize({ range: 90 }, targetWorkspace);
+      } finally {
+        turns.stop();
+        turns = undefined;
+        commitBetweenSlices = false;
+      }
       const wallMs = performance.now() - t0;
-
-      turns.stop();
-      turns = undefined;
-      commitBetweenSlices = false;
 
       const discardedPasses = Math.max(0, snapshotStarts - 1);
       console.log(
