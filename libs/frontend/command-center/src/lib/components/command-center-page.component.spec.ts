@@ -1216,6 +1216,12 @@ describe('CommandCenterPageComponent', () => {
       "ptah-command-rail-tabs [role='tab'] { min-height: 44px",
     );
     expect(css).toContain('.stage { height: 64px; }');
+    // Short landscape keeps every metric, including the live duration, as one scrolling row.
+    expect(css).toMatch(
+      /\.stage-stats \{[^}]*flex: 1 1 0;[^}]*min-width: 0;[^}]*overflow-x: auto/,
+    );
+    expect(css).toMatch(/\.stage-stats > div \{[^}]*flex-wrap: nowrap/);
+    expect(css).not.toMatch(/\.stage-stats \{[^}]*display: none/);
     // The action strip stays beside the title and scrolls, so it never wraps to its own row.
     expect(css).toMatch(
       /ptah-command-center-header header > div:nth-child\(2\) \{[^}]*flex: 1 1 0;[^}]*min-width: 0;[^}]*overflow-x: auto/,

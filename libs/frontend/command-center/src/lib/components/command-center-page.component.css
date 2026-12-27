@@ -367,8 +367,26 @@
   .stats-band {
     min-height: 64px;
   }
-  /* The 64px stage has no room for the metric grid; the Stats tab shows it. */
+  /* The 64px stage holds the metrics as one scrolling row beside the caption. */
+  .stats-band {
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 12px;
+    padding-inline-end: 10rem;
+  }
+  .stage-caption {
+    flex: 0 0 auto;
+  }
   .stage-stats {
-    display: none;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-x: auto;
+  }
+  :host ::ng-deep .stage-stats > div {
+    display: flex;
+    flex-wrap: nowrap;
+    width: max-content;
+    white-space: nowrap;
   }
 }
