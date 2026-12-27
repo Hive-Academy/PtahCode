@@ -554,35 +554,37 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
                 class="flex w-60 flex-col gap-0.5"
                 (keydown)="onMenuKeydown($event)"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-action="open-beside"
-                  class="btn btn-ghost btn-sm h-auto min-h-8 flex-col items-start justify-center py-1 text-left font-normal"
-                  [class.opacity-60]="!!splitDisabledReason()"
-                  [attr.aria-disabled]="splitDisabledReason() ? 'true' : null"
-                  [attr.aria-describedby]="
-                    splitDisabledReason() ? reasonId() : null
-                  "
-                  [attr.title]="splitDisabledReason()"
-                  (click)="openBeside()"
-                >
-                  <span>Open beside</span>
-                  @if (splitDisabledReason(); as reason) {
-                    <span
-                      aria-hidden="true"
-                      class="max-w-full truncate text-xs text-base-content-muted"
-                      [id]="reasonId()"
-                      [title]="reason"
-                      >{{ reason }}</span
-                    >
-                  }
-                </button>
+                @if (!breakpoints?.isCompact()) {
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-action="open-beside"
+                    class="btn btn-ghost btn-sm h-auto min-h-8 compact:min-h-11 flex-col items-start justify-center py-1 text-left font-normal"
+                    [class.opacity-60]="!!splitDisabledReason()"
+                    [attr.aria-disabled]="splitDisabledReason() ? 'true' : null"
+                    [attr.aria-describedby]="
+                      splitDisabledReason() ? reasonId() : null
+                    "
+                    [attr.title]="splitDisabledReason()"
+                    (click)="openBeside()"
+                  >
+                    <span>Open beside</span>
+                    @if (splitDisabledReason(); as reason) {
+                      <span
+                        aria-hidden="true"
+                        class="max-w-full truncate text-xs text-base-content-muted"
+                        [id]="reasonId()"
+                        [title]="reason"
+                        >{{ reason }}</span
+                      >
+                    }
+                  </button>
+                }
                 <button
                   type="button"
                   role="menuitem"
                   data-action="rename"
-                  class="btn btn-ghost btn-sm h-auto min-h-8 flex-col items-start justify-center py-1 text-left font-normal"
+                  class="btn btn-ghost btn-sm h-auto min-h-8 compact:min-h-11 flex-col items-start justify-center py-1 text-left font-normal"
                   aria-haspopup="dialog"
                   [attr.aria-disabled]="sessionId() ? null : 'true'"
                   [attr.aria-describedby]="
@@ -606,7 +608,7 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
                     role="menuitem"
                     data-action="organize"
                     aria-haspopup="dialog"
-                    class="btn btn-ghost btn-sm h-auto min-h-8 flex-col items-start justify-center py-1 text-left font-normal"
+                    class="btn btn-ghost btn-sm h-auto min-h-8 compact:min-h-11 flex-col items-start justify-center py-1 text-left font-normal"
                     [attr.aria-disabled]="sessionId() ? null : 'true'"
                     [attr.aria-describedby]="
                       sessionId() ? null : 'rail-organize-reason-' + tabId()

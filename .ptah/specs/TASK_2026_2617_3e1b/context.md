@@ -38,12 +38,12 @@
 | 3 | B2 Mobile shell: top app bar and navigation drawer | TASK_2026_2620_0527 | #2032 | merged |
 | 4 | B3 Sessions and workspaces in the navigation drawer | TASK_2026_2621_80a8 | #2037 | merged |
 | 5 | B5 Chat, composer, permission and question cards | - | #2035 | merged |
-| 6 | Phone check of `main`, shared 44 px touch targets | TASK_2026_2627_60b3 | #2051 | in review |
-| 7 | B9 Settings, dialogs, menus, toasts | TASK_2026_2628_bcd7 | - | in progress |
-| 8 | B7 Tasks, Reviews, Machines on phone | TASK_2026_2629_3cbb | - | in progress |
-| 9 | B8 Apps, Bots, Analytics, Voice on phone | TASK_2026_2630_6544 | - | in progress |
-| 10 | B6 Canvas detail, inspector, split panes | TASK_2026_2631_5523 | - | in progress |
-| 11 | B4 Tablet and narrow window: overlay drawers, git dock as sheet | - | - | not started, after B6 |
+| 6 | Phone check of `main`, shared 44 px touch targets | TASK_2026_2627_60b3 | #2051 | merged |
+| 7 | B9 Settings, dialogs, menus, toasts | TASK_2026_2628_bcd7 | - | remote sections only (4 of 4) |
+| 8 | B7 Tasks, Reviews, Machines on phone | TASK_2026_2629_3cbb | - | next (2 of 4) |
+| 9 | B8 Apps, Bots, Analytics, Voice on phone | TASK_2026_2630_6544 | - | Analytics, Voice, Bots first (3 of 4); Apps page: no more work |
+| 10 | B6 Canvas detail, inspector, split panes | TASK_2026_2631_5523 | #2074 | in review (remote-first order, 1 of 4) |
+| 11 | B4 Tablet and narrow window: overlay drawers, git dock as sheet | - | - | not started, last; remote needs only |
 
 The session that changes the state of a phase updates its row in the same pull request.
 
@@ -55,4 +55,5 @@ The session that changes the state of a phase updates its row in the same pull r
   top bar, one-panel rule, state separation.
 - `implementation-plan.md` - batches B1-B9, one PR each.
 - `decisions.md` - decisions with evidence.
+- `remote-capability-table.md` - what a paired remote client can do per page (sets the batch order).
 - Screenshots: `audit/*.png` (git-ignored, local only).

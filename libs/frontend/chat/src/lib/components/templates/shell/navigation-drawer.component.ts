@@ -59,6 +59,23 @@ import { NavigationDrawerSurfacesComponent } from './navigation-drawer-surfaces.
       min-width: 44px;
       min-height: 44px;
     }
+
+    @media (min-width: 640px) and (max-width: 1023.98px) and (max-height: 499.98px) {
+      .ptah-drawer-panel.ptah-nav-drawer-safe [drawer-footer] {
+        overflow-x: auto;
+      }
+      .ptah-drawer-panel.ptah-nav-drawer-safe
+        [data-testid='nav-surfaces-grid'] {
+        display: flex;
+        width: max-content;
+      }
+      .ptah-drawer-panel.ptah-nav-drawer-safe
+        [data-testid='nav-surfaces-grid']
+        > button {
+        min-width: 44px;
+        min-height: 44px;
+      }
+    }
   `,
   template: `
     <ptah-native-drawer

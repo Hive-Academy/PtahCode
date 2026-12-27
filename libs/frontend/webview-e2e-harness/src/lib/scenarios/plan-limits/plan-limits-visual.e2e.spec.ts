@@ -150,8 +150,15 @@ test.describe('plan limits > session inspector', () => {
         await expect(agentPanel.locator('aside')).toHaveClass(/\bw-0\b/);
 
         // The sidebar's compact rail renders only while the sidebar is closed.
+        // In a compact (phone-size) window the rail is replaced by the
+        // "Session details" opener of the focused pane.
         if (await inspectorExpand.isVisible()) {
           await inspectorExpand.click();
+        } else {
+          const detailsOpener = board.locator('[data-details-trigger]').first();
+          if (await detailsOpener.isVisible()) {
+            await detailsOpener.click();
+          }
         }
         const inspector = board
           .locator('ptah-session-inspector:visible')
@@ -170,10 +177,14 @@ test.describe('plan limits > session inspector', () => {
         // carries the bare number, so the percent is read from the
         // accessible name, which states it in words.
         const cluster = (id: string) =>
-          limits.locator(`[data-testid="limit-cell"][data-provider-id="${id}"]`);
+          limits.locator(
+            `[data-testid="limit-cell"][data-provider-id="${id}"]`,
+          );
         const sessionCluster = cluster('session-provider');
         const chip = (windowKey: string) =>
-          limits.locator(`[data-testid="limit-gauge"][data-window-key="${windowKey}"]`);
+          limits.locator(
+            `[data-testid="limit-gauge"][data-window-key="${windowKey}"]`,
+          );
         const planTile = (windowKey: string) => chip(windowKey).first();
         await expect(sessionCluster.locator('.cell-name')).toBeVisible();
         await expect(planTile('five_hour')).toHaveAttribute(
@@ -195,7 +206,9 @@ test.describe('plan limits > session inspector', () => {
         await expect(opencodeUsage).toHaveText(/^Usage only · /);
         await expect(providerRow('opencode')).not.toContainText('No source');
         await expect(
-          providerRow('opencode').locator('[data-testid="limit-gauge"][data-window-key]'),
+          providerRow('opencode').locator(
+            '[data-testid="limit-gauge"][data-window-key]',
+          ),
         ).toHaveCount(0);
         await expect(limits).toContainText('Usage not tracked');
         const cloud = limits.locator(
@@ -209,7 +222,9 @@ test.describe('plan limits > session inspector', () => {
             '[data-testid="limit-cell"][data-provider-id^="provider:owner:grok#"]',
           ),
         ).toHaveCount(0);
-        await expect(limits).not.toContainText('Grok does not report plan limits.');
+        await expect(limits).not.toContainText(
+          'Grok does not report plan limits.',
+        );
         // The restored cards, including the two that this task brings back.
         await fitViewportHeight(page, limits, width);
         await capture(
@@ -222,12 +237,18 @@ test.describe('plan limits > session inspector', () => {
         // open; opening the cell additionally lists each account's own
         // window reading. Open it, read both, then close it again.
         const ptahCli = providerRow('ptah-cli');
-        const ptahCliDisclose = ptahCli.locator('[data-testid="limit-cell-disclose"]');
+        const ptahCliDisclose = ptahCli.locator(
+          '[data-testid="limit-cell-disclose"]',
+        );
         await expect(
-          limits.locator('[data-testid="limits-dials-reason"][data-provider-id="provider:ptah-cli"]'),
+          limits.locator(
+            '[data-testid="limits-dials-reason"][data-provider-id="provider:ptah-cli"]',
+          ),
         ).toContainText('Multiple accounts');
         await ptahCliDisclose.click();
-        await expect(ptahCli.locator('[data-testid="limit-detail"]')).toBeVisible();
+        await expect(
+          ptahCli.locator('[data-testid="limit-detail"]'),
+        ).toBeVisible();
         await expect(
           ptahCli.locator('[data-testid="limit-detail-owner"]').first(),
         ).toBeVisible();
@@ -238,7 +259,9 @@ test.describe('plan limits > session inspector', () => {
         );
         await page.setViewportSize({ width, height: HEIGHT });
         await ptahCliDisclose.click();
-        await expect(ptahCli.locator('[data-testid="limit-detail"]')).toBeHidden();
+        await expect(
+          ptahCli.locator('[data-testid="limit-detail"]'),
+        ).toBeHidden();
         await capture(
           stats,
           shotPath('session-inspector', 'near', theme, width),
