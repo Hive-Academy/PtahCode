@@ -2471,6 +2471,7 @@ export class SdkQueryOptionsBuilder {
           abortController.signal,
           phase,
           phaseDisallowedTools,
+          botSession.isBotSession,
         ),
         mcpServersOverride,
       ),
@@ -3269,6 +3270,7 @@ export class SdkQueryOptionsBuilder {
     signal?: AbortSignal,
     phase?: PhaseDispatchV1,
     phaseDisallowedTools?: readonly string[],
+    isBotSession = false,
   ): Record<string, McpHttpServerConfig> {
     if (!mcpServerRunning) {
       this.logger.info(
@@ -3317,11 +3319,12 @@ export class SdkQueryOptionsBuilder {
         // This host asks the user before every cron write: the cron branch
         // of `SdkPermissionHandler` runs in `canUseTool` and, ahead of SDK
         // allow rules, in `PreToolUse` (permission/cron-approval-gate.ts).
-        cronWriteApproval: true,
+        // A bot run has no interactive user approval surface.
+        cronWriteApproval: !isBotSession,
         // A chat tab has a person who can answer the approval card that the
         // MCP server shows for an action on a real browser profile.
-        // A sender in a messaging app is not that person.
-        browserApproval: !isGatewayRoutingId(routingSessionId),
+        // A sender in a messaging app or a bot run is not that person.
+        browserApproval: !isBotSession && !isGatewayRoutingId(routingSessionId),
         // A bound gateway means the gateway gate is installed (see above).
         ...(this.mcpGateway && {
           gatewayApproval: { mode: 'host-prompted' },

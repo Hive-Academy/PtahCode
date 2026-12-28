@@ -151,6 +151,11 @@ function makeBuilder(
     ...args: unknown[]
   ) => SdkQueryOptionsBuilder;
 
+  const mcpCallerCredentials = {
+    issue: jest.fn().mockReturnValue('test-token'),
+    revokeSubject: jest.fn(),
+  };
+
   const builder = new ctor(
     logger as unknown as Logger,
     permissionHandler,
@@ -176,10 +181,7 @@ function makeBuilder(
     undefined,
     undefined,
     undefined,
-    {
-      issue: jest.fn().mockReturnValue('test-token'),
-      revokeSubject: jest.fn(),
-    },
+    mcpCallerCredentials,
     undefined,
     undefined,
     undefined,
@@ -201,6 +203,7 @@ function makeBuilder(
     memoryPromptInjector,
     metadataStore,
     memoryOwnerResolver,
+    mcpCallerCredentials,
     access,
   };
 }
@@ -903,6 +906,126 @@ describe('SdkQueryOptionsBuilder — bot policy & memory wiring', () => {
         expect(decision).toMatchObject({ behavior: 'deny' });
       }
       expect(permissionCallback).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('MCP credential approval flags (P5)', () => {
+    it('sets browserApproval=false and cronWriteApproval=false on bot session start including auto mode', async () => {
+      const { builder, mcpCallerCredentials } = makeBuilder({
+        botRunPolicies: activeProvider(
+          makePolicy({ mode: 'auto', initialLevel: 'yolo' }),
+        ),
+      });
+
+      await builder.build({
+        userMessageStream: emptyStream(),
+        abortController: new AbortController(),
+        sessionId: TAB_ID,
+        sessionConfig: {
+          model: 'claude-sonnet-4',
+          projectPath: WORKSPACE,
+          tabId: TAB_ID,
+          botId: BOT_ID,
+        },
+      });
+
+      expect(mcpCallerCredentials.issue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'session',
+          sessionId: TAB_ID,
+          browserApproval: false,
+          cronWriteApproval: false,
+        }),
+        expect.any(String),
+        expect.any(Number),
+      );
+    });
+
+    it('sets browserApproval=false and cronWriteApproval=false on bot session resume from stored metadata', async () => {
+      const { builder, mcpCallerCredentials } = makeBuilder({
+        botRunPolicies: activeProvider(
+          makePolicy({ mode: 'auto', initialLevel: 'yolo' }),
+        ),
+        storedBotId: BOT_ID,
+      });
+
+      await builder.build({
+        userMessageStream: emptyStream(),
+        abortController: new AbortController(),
+        sessionId: SESSION_ID,
+        resumeSessionId: SESSION_ID,
+        sessionConfig: {
+          model: 'claude-sonnet-4',
+          projectPath: WORKSPACE,
+        },
+      });
+
+      expect(mcpCallerCredentials.issue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'session',
+          sessionId: SESSION_ID,
+          browserApproval: false,
+          cronWriteApproval: false,
+        }),
+        expect.any(String),
+        expect.any(Number),
+      );
+    });
+
+    it('keeps browserApproval=true and cronWriteApproval=true for ordinary sessions', async () => {
+      const { builder, mcpCallerCredentials } = makeBuilder({
+        botRunPolicies: { lookup: jest.fn(() => ({ kind: 'none' })) },
+      });
+
+      await builder.build({
+        userMessageStream: emptyStream(),
+        abortController: new AbortController(),
+        sessionId: TAB_ID,
+        sessionConfig: {
+          model: 'claude-sonnet-4',
+          projectPath: WORKSPACE,
+          tabId: TAB_ID,
+        },
+      });
+
+      expect(mcpCallerCredentials.issue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'session',
+          sessionId: TAB_ID,
+          browserApproval: true,
+          cronWriteApproval: true,
+        }),
+        expect.any(String),
+        expect.any(Number),
+      );
+    });
+
+    it('keeps browserApproval=false and cronWriteApproval=true for gateway sessions', async () => {
+      const { builder, mcpCallerCredentials } = makeBuilder({
+        botRunPolicies: { lookup: jest.fn(() => ({ kind: 'none' })) },
+      });
+
+      await builder.build({
+        userMessageStream: emptyStream(),
+        abortController: new AbortController(),
+        sessionId: 'gw-42',
+        sessionConfig: {
+          model: 'claude-sonnet-4',
+          projectPath: WORKSPACE,
+          tabId: 'gw-42',
+        },
+      });
+
+      expect(mcpCallerCredentials.issue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'session',
+          sessionId: 'gw-42',
+          browserApproval: false,
+          cronWriteApproval: true,
+        }),
+        expect.any(String),
+        expect.any(Number),
+      );
     });
   });
 
