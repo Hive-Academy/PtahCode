@@ -1147,4 +1147,115 @@ describe('BotRolloverCoordinator', () => {
       h2.cleanup();
     }
   });
+
+  it('CR-5076076213: confirms kickoff settlement before commitRollover and retains cleanup if cleanup settlement fails', async () => {
+    const { bot, conv, oldLink } = setupActiveConversation(stores);
+    const origSettle = stores.runRepo.settleRun.bind(stores.runRepo);
+
+    // 1. Transient kickoff settlement failure before commitRollover:
+    //    do not promote candidate; failFlight settles kickoff as failed and releases token.
+    const h1 = createHarness(stores);
+    let settleCallCount = 0;
+    const settleSpy1 = jest
+      .spyOn(stores.runRepo, 'settleRun')
+      .mockImplementation((input) => {
+        settleCallCount += 1;
+        // Call 1 settles summaryRun ('completed'); call 2 settles kickoffRun ('completed') -> fail once.
+        if (settleCallCount === 2) {
+          throw new Error('SQLITE_BUSY on kickoff settle');
+        }
+        return origSettle(input);
+      });
+    const commitSpy1 = jest.spyOn(stores.runRepo, 'commitRollover');
+    try {
+      const res1 = await h1.coordinator.rollover(bot.id, ROOT);
+      expect(res1.outcome).toBe('kept');
+      expect(commitSpy1).not.toHaveBeenCalled();
+      expect(res1.conversation.activeLink?.id).toBe(oldLink.id);
+      expect(
+        stores.runRepo.findConversation(bot.id, ROOT)?.activeRun,
+      ).toBeNull();
+    } finally {
+      settleSpy1.mockImplementation(origSettle);
+      settleSpy1.mockRestore();
+      commitSpy1.mockRestore();
+      h1.cleanup();
+    }
+
+    // 2. Persistent kickoff settlement failure (both pre-commit and in failFlight):
+    //    do not promote, keep rollover token + cleanup record until Stop retries and succeeds.
+    const h2 = createHarness(stores);
+    let kickoffFailRemaining = 2;
+    const settleSpy2 = jest
+      .spyOn(stores.runRepo, 'settleRun')
+      .mockImplementation((input) => {
+        const current = stores.runRepo
+          .listRuns({ conversationId: conv.id })
+          .runs.find((r) => r.id === input.runId);
+        // Only fail settlements on the kickoff run (linkId !== oldLink.id).
+        if (
+          current &&
+          current.linkId !== oldLink.id &&
+          kickoffFailRemaining > 0
+        ) {
+          kickoffFailRemaining -= 1;
+          throw new Error('SQLITE_BUSY on kickoff settle');
+        }
+        return origSettle(input);
+      });
+    const commitSpy2 = jest.spyOn(stores.runRepo, 'commitRollover');
+    try {
+      const res2 = await h2.coordinator.rollover(bot.id, ROOT);
+      expect(res2.outcome).toBe('kept');
+      expect(commitSpy2).not.toHaveBeenCalled();
+      const midSnap = stores.runRepo.findConversation(bot.id, ROOT);
+      expect(midSnap?.activeLink?.id).toBe(oldLink.id);
+      expect(midSnap?.conversation.rolloverToken).not.toBeNull();
+      expect(midSnap?.activeRun?.state).toMatch(/starting|running/);
+      expect(h2.coordinator.hasInFlight(conv.id)).toBe(true);
+      expect(h2.onQueueReady).not.toHaveBeenCalled();
+
+      // Stop retries settlement and clears the rollover token.
+      await h2.coordinator.cancel(conv.id, 'Stopped by user.');
+      const afterSnap = stores.runRepo.findConversation(bot.id, ROOT);
+      expect(afterSnap?.conversation.rolloverToken).toBeNull();
+      expect(afterSnap?.activeRun).toBeNull();
+      expect(h2.coordinator.hasInFlight(conv.id)).toBe(false);
+    } finally {
+      settleSpy2.mockImplementation(origSettle);
+      settleSpy2.mockRestore();
+      commitSpy2.mockRestore();
+      h2.cleanup();
+    }
+
+    // 3. Idempotent non-completed kickoff settlement result must not promote candidate.
+    const h3 = createHarness(stores);
+    let settleCount3 = 0;
+    const settleSpy3 = jest
+      .spyOn(stores.runRepo, 'settleRun')
+      .mockImplementation((input) => {
+        settleCount3 += 1;
+        if (settleCount3 === 2) {
+          const settled = origSettle({
+            runId: input.runId,
+            state: 'failed',
+            error: 'PROVIDER_SESSION_RUNTIME_FAILED',
+          });
+          return { settled: false, run: settled.run };
+        }
+        return origSettle(input);
+      });
+    const commitSpy3 = jest.spyOn(stores.runRepo, 'commitRollover');
+    try {
+      const res3 = await h3.coordinator.rollover(bot.id, ROOT);
+      expect(res3.outcome).toBe('kept');
+      expect(commitSpy3).not.toHaveBeenCalled();
+      expect(res3.conversation.activeLink?.id).toBe(oldLink.id);
+    } finally {
+      settleSpy3.mockImplementation(origSettle);
+      settleSpy3.mockRestore();
+      commitSpy3.mockRestore();
+      h3.cleanup();
+    }
+  });
 });

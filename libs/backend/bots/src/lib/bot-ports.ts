@@ -167,6 +167,7 @@ export interface BotHostStartInput {
   readonly systemPrompt: string;
   readonly config: BotResolvedConfig;
   readonly isRolloverKickoff?: boolean;
+  readonly signal?: AbortSignal;
 }
 
 export type BotHostStartResult =
@@ -178,6 +179,11 @@ export type BotHostStartResult =
       readonly started: false;
       readonly code: RpcUserErrorCode;
       readonly reason: string;
+      /**
+       * True only when the host explicitly confirmed no SDK query was launched
+       * and no prompt was delivered (never set on thrown exceptions).
+       */
+      readonly confirmedNotDelivered?: boolean;
     };
 
 export interface BotHostSendInput {
@@ -193,6 +199,7 @@ export interface BotHostSendInput {
   readonly prompt: string;
   readonly systemPrompt: string;
   readonly config: BotResolvedConfig;
+  readonly signal?: AbortSignal;
 }
 
 export type BotHostSendResult =
@@ -201,6 +208,11 @@ export type BotHostSendResult =
       readonly sent: false;
       readonly code: RpcUserErrorCode;
       readonly reason: string;
+      /**
+       * True only when the host explicitly confirmed no prompt was delivered
+       * to the session (never set on thrown exceptions).
+       */
+      readonly confirmedNotDelivered?: boolean;
     };
 
 export interface BotHostSummarizeInput {

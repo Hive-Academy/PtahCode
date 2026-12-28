@@ -499,6 +499,7 @@ describe('SqliteBotRunRepository', () => {
     });
     expect(firstSettle.settled).toBe(true);
     expect(firstSettle.run.state).toBe('stopped');
+    expect(firstSettle.run.startedAt).toBe(1000);
     expect(firstSettle.run.endedAt).toBe(1100);
     expect(firstSettle.run.error).toBe('user-stop');
 
@@ -517,6 +518,97 @@ describe('SqliteBotRunRepository', () => {
     expect(cancelled.map((r) => r.id)).toEqual([r2.id, r3.id]);
     expect(cancelled.every((r) => r.state === 'cancelled')).toBe(true);
     expect(store.runRepo.cancelQueued(conv.id)).toEqual([]);
+
+    // clearStartedAt clears startedAt for confirmed non-delivery stops
+    const r4 = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'cancelled before delivery',
+      }),
+    ).run;
+    store.runRepo.claimNext({
+      conversationId: conv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: bot.name,
+      config: makeConfig(),
+      hostPid: 10,
+      hostStartedAt: 1000,
+      linkId: firstSettle.run.linkId ?? undefined,
+    });
+    const undelivered = store.runRepo.settleRun({
+      runId: r4.id,
+      state: 'stopped',
+      error: null,
+      clearStartedAt: true,
+    });
+    expect(undelivered.settled).toBe(true);
+    expect(undelivered.run.state).toBe('stopped');
+    expect(undelivered.run.startedAt).toBeNull();
+
+    // Minor 1: clearStartedAt must NEVER clear startedAt on a running row or non-stopped terminal state
+    const r5Running = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'already running when stopped',
+      }),
+    ).run;
+    store.runRepo.claimNext({
+      conversationId: conv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: bot.name,
+      config: makeConfig(),
+      hostPid: 10,
+      hostStartedAt: 1000,
+      linkId: firstSettle.run.linkId ?? undefined,
+    });
+    const markedRunning = store.runRepo.markRunning(r5Running.id);
+    expect(markedRunning.startedAt).not.toBeNull();
+    const stoppedRunning = store.runRepo.settleRun({
+      runId: r5Running.id,
+      state: 'stopped',
+      error: null,
+      clearStartedAt: true,
+    });
+    expect(stoppedRunning.settled).toBe(true);
+    expect(stoppedRunning.run.state).toBe('stopped');
+    expect(stoppedRunning.run.startedAt).toBe(markedRunning.startedAt);
+
+    const r6Failed = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'failed while starting',
+      }),
+    ).run;
+    const claimedFailed = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 10,
+        hostStartedAt: 1000,
+        linkId: firstSettle.run.linkId ?? undefined,
+      }),
+    ).run;
+    expect(claimedFailed.startedAt).not.toBeNull();
+    const settledFailed = store.runRepo.settleRun({
+      runId: r6Failed.id,
+      state: 'failed',
+      error: 'PROVIDER_SESSION_RUNTIME_FAILED',
+      clearStartedAt: true,
+    });
+    expect(settledFailed.settled).toBe(true);
+    expect(settledFailed.run.state).toBe('failed');
+    expect(settledFailed.run.startedAt).toBe(claimedFailed.startedAt);
   });
 
   it('binds SDK sessions and resolves links and activeOrLatestRun', () => {
@@ -2006,5 +2098,134 @@ describe('SqliteBotRunRepository', () => {
       }),
     );
     expect(claimedStaleSteer.run.id).toBe(staleSteer.id);
+  });
+
+  it('supports conversation-scoped findRun and linkId-filtered listRuns', () => {
+    const otherBot = makeBot();
+    store.botRepo.save(otherBot, null);
+    const otherConv = store.runRepo.openConversation({
+      botId: otherBot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+    const otherRun = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: otherConv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'other',
+      }),
+    ).run;
+
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+
+    const r1 = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'first',
+      }),
+    ).run;
+    const claimed1 = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 10,
+        hostStartedAt: 1000,
+        initialTabId: 'tab-1',
+      }),
+    );
+    store.runRepo.bindSession('tab-1', 'sdk-link-1');
+    store.runRepo.settleRun({ runId: r1.id, state: 'completed' });
+
+    const r2 = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'second',
+      }),
+    ).run;
+    store.runRepo.claimNext({
+      conversationId: conv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: bot.name,
+      config: makeConfig(),
+      hostPid: 10,
+      hostStartedAt: 1000,
+      linkId: claimed1.link.id,
+    });
+    store.runRepo.settleRun({ runId: r2.id, state: 'completed' });
+
+    // Rollover to a second link for r3
+    store.runRepo.beginRollover(conv.id, 'tok-1', { pid: 10, startedAt: 1000 });
+    const cand = store.runRepo.addCandidate({
+      conversationId: conv.id,
+      token: 'tok-1',
+      tabId: 'tab-2',
+      predecessorLinkId: claimed1.link.id,
+      handoffSummary: null,
+    });
+    store.runRepo.bindSession('tab-2', 'sdk-link-2');
+    store.runRepo.commitRollover(conv.id, 'tok-1', cand.id);
+
+    const r3 = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'third',
+      }),
+    ).run;
+    store.runRepo.claimNext({
+      conversationId: conv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: bot.name,
+      config: makeConfig(),
+      hostPid: 10,
+      hostStartedAt: 1000,
+      linkId: cand.id,
+    });
+    store.runRepo.settleRun({ runId: r3.id, state: 'completed' });
+
+    // findRun scopes by conversationId
+    expect(store.runRepo.findRun(conv.id, r1.id)?.id).toBe(r1.id);
+    expect(store.runRepo.findRun(conv.id, r1.id)?.sessionId).toBe('sdk-link-1');
+    expect(store.runRepo.findRun(conv.id, otherRun.id)).toBeNull();
+    expect(store.runRepo.findRun(otherConv.id, r1.id)).toBeNull();
+
+    // listRuns filters by linkId + cursor before limiting
+    const link1Page1 = store.runRepo.listRuns({
+      conversationId: conv.id,
+      linkId: claimed1.link.id,
+      limit: 1,
+    });
+    expect(link1Page1.runs.map((r) => r.id)).toEqual([r2.id]);
+    expect(link1Page1.nextCursor).toBe('2');
+
+    const link1Page2 = store.runRepo.listRuns({
+      conversationId: conv.id,
+      linkId: claimed1.link.id,
+      cursor: assertDefined(link1Page1.nextCursor),
+      limit: 1,
+    });
+    expect(link1Page2.runs.map((r) => r.id)).toEqual([r1.id]);
+    expect(link1Page2.nextCursor).toBeNull();
+
+    const link2Page = store.runRepo.listRuns({
+      conversationId: conv.id,
+      linkId: cand.id,
+      limit: 10,
+    });
+    expect(link2Page.runs.map((r) => r.id)).toEqual([r3.id]);
+    expect(link2Page.nextCursor).toBeNull();
   });
 });

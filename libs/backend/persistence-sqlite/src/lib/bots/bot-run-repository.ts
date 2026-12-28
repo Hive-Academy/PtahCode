@@ -154,6 +154,11 @@ export interface SettleBotRunInput {
   runId: string;
   state: BotRunTerminalSettleState;
   error?: string | null;
+  /**
+   * Clears `startedAt` only when transitioning `starting -> stopped` after
+   * confirmed non-delivery. Ignored for `running` rows and non-`stopped` states.
+   */
+  clearStartedAt?: boolean;
 }
 
 export interface SettleBotRunResult {
@@ -184,6 +189,7 @@ export interface FailRolloverResult {
 
 export interface ListBotRunsInput {
   conversationId: string;
+  linkId?: string;
   cursor?: string;
   limit?: number;
 }
@@ -242,6 +248,7 @@ export interface BotRunRepository {
     reason: string,
   ): FailRolloverResult;
   listRuns(input: ListBotRunsInput): ListBotRunsResult;
+  findRun(conversationId: string, runId: string): StoredBotRun | null;
   findRunByClientMessageId(
     conversationId: string,
     clientMessageId: string,

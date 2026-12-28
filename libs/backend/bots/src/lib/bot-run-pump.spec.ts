@@ -1382,4 +1382,404 @@ describe('BotRunPump', () => {
       failSpy.mockRestore();
     }
   });
+
+  it('CR-5076076221: rejects steer reservation when post-interrupt read throws', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, sent } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    const first = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Active run',
+    });
+    await pump.dispatchNext(target);
+
+    (host.interruptTurn as jest.Mock).mockResolvedValueOnce(false);
+    const origFind = stores.runRepo.findConversation.bind(stores.runRepo);
+    let findCall = 0;
+    const findSpy = jest
+      .spyOn(stores.runRepo, 'findConversation')
+      .mockImplementation((bId, ws) => {
+        findCall += 1;
+        // Call 1: pre-interrupt check; call 2: post-interrupt read -> throw.
+        if (findCall === 2) {
+          throw new Error('SQLITE_BUSY on post-interrupt read');
+        }
+        return origFind(bId, ws);
+      });
+
+    const steerClientId = randomUUID();
+    try {
+      await expect(
+        pump.steer({
+          target,
+          clientMessageId: steerClientId,
+          source: 'ui',
+          prompt: 'Steer during read failure',
+        }),
+      ).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+
+      const failedSteer = stores.runRepo.findRunByClientMessageId(
+        conv.id,
+        steerClientId,
+      );
+      expect(failedSteer?.state).toBe('failed');
+
+      // Settling active run and dispatching must NOT run the rejected steer.
+      stores.runRepo.settleRun({ runId: first.id, state: 'completed' });
+      await pump.dispatchNext(target);
+      expect(sent).toHaveLength(0);
+    } finally {
+      findSpy.mockImplementation(origFind);
+      findSpy.mockRestore();
+    }
+  });
+
+  it('CR-5076076230: stop aborts host start/send preparation as stopped, and interrupts if launch won race', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, started, sent, retiredUnbound, interrupted } =
+      createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    // 1. Start preparation aborted before SDK launch -> settled as stopped.
+    let startSignalAborted = false;
+    (host.start as jest.Mock).mockImplementationOnce(
+      (input: Parameters<BotSessionHostPort['start']>[0]) =>
+        new Promise((resolve) => {
+          input.signal?.addEventListener('abort', () => {
+            startSignalAborted = true;
+            resolve({
+              started: false,
+              code: 'SESSION_ENDED',
+              reason: 'Cancelled',
+              confirmedNotDelivered: true,
+            });
+          });
+        }),
+    );
+
+    const r1 = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'First start',
+    });
+    const r2Queued = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Queued behind start',
+    });
+    const dispatchStart = pump.dispatchNext(target);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const stopStart = await pump.stop(target);
+    await dispatchStart;
+    expect(startSignalAborted).toBe(true);
+    expect(stopStart.stoppedRunId).toBe(r1.id);
+    expect(stopStart.cancelled.map((c) => c.id)).toEqual([r2Queued.id]);
+    const stoppedR1 = stores.runRepo.findRunByClientMessageId(
+      conv.id,
+      r1.clientMessageId,
+    );
+    expect(stoppedR1?.state).toBe('stopped');
+    expect(stoppedR1?.startedAt).toBeNull();
+    expect(retiredUnbound).toHaveLength(0);
+    expect(started).toHaveLength(0);
+
+    // 2. Launch wins race before abort settles -> stop still interrupts unbound launch.
+    let resolveWinner!: (
+      res: Awaited<ReturnType<BotSessionHostPort['start']>>,
+    ) => void;
+    (host.start as jest.Mock).mockImplementationOnce(
+      (input) =>
+        new Promise((resolve) => {
+          resolveWinner = (res) => {
+            started.push(input);
+            resolve(res);
+          };
+        }),
+    );
+    const r3Win = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Winning start',
+    });
+    const dispatchWin = pump.dispatchNext(target);
+    await new Promise((r) => setTimeout(r, 10));
+    const stopWinPromise = pump.stop(target);
+    resolveWinner({ started: true, sessionId: 'sdk-winner' });
+    const stopWin = await stopWinPromise;
+    await dispatchWin;
+    expect(stopWin.stoppedRunId).toBe(r3Win.id);
+    expect(interrupted).toEqual(['sdk-winner']);
+    interrupted.length = 0;
+    const stoppedWin = stores.runRepo.findRunByClientMessageId(
+      conv.id,
+      r3Win.clientMessageId,
+    );
+    expect(stoppedWin?.state).toBe('stopped');
+    expect(stoppedWin?.startedAt).not.toBeNull();
+
+    // 3. Send preparation aborted before delivery -> settled as stopped without interrupting idle session.
+    let sendSignalAborted = false;
+    (host.send as jest.Mock).mockImplementationOnce(
+      (input: Parameters<BotSessionHostPort['send']>[0]) =>
+        new Promise((resolve) => {
+          input.signal?.addEventListener('abort', () => {
+            sendSignalAborted = true;
+            resolve({
+              sent: false,
+              code: 'SESSION_ENDED',
+              reason: 'Cancelled',
+              confirmedNotDelivered: true,
+            });
+          });
+        }),
+    );
+    const r4Send = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Follow-up send',
+    });
+    const dispatchSend = pump.dispatchNext(target);
+    await new Promise((r) => setTimeout(r, 10));
+    const stopSend = await pump.stop(target);
+    await dispatchSend;
+    expect(sendSignalAborted).toBe(true);
+    expect(stopSend.stoppedRunId).toBe(r4Send.id);
+    expect(interrupted).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+    const stoppedSend = stores.runRepo.findRunByClientMessageId(
+      conv.id,
+      r4Send.clientMessageId,
+    );
+    expect(stoppedSend?.state).toBe('stopped');
+    expect(stoppedSend?.startedAt).toBeNull();
+  });
+
+  it('Major 1: retains confirmed pre-launch cancellation when stopped write fails, retries before interruption, and unblocks dispatch', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, started, retiredUnbound } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    (host.start as jest.Mock).mockImplementationOnce(
+      (input: Parameters<BotSessionHostPort['start']>[0]) =>
+        new Promise((resolve) => {
+          input.signal?.addEventListener('abort', () => {
+            resolve({
+              started: false,
+              code: 'SESSION_ENDED',
+              reason: 'Cancelled before launch',
+              confirmedNotDelivered: true,
+            });
+          });
+        }),
+    );
+
+    const origSettle = stores.runRepo.settleRun.bind(stores.runRepo);
+    let settleCalls = 0;
+    const settleSpy = jest
+      .spyOn(stores.runRepo, 'settleRun')
+      .mockImplementation((input) => {
+        settleCalls += 1;
+        // Fail both the dispatch-side write and the first stop's retry write.
+        if (settleCalls <= 2) {
+          throw new Error('SQLITE_BUSY during stopped settlement');
+        }
+        return origSettle(input);
+      });
+
+    try {
+      const r1 = enqueueOrThrow(stores.runRepo, {
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'Aborted before launch',
+      });
+      const dispatchStart = pump.dispatchNext(target);
+      await new Promise((r) => setTimeout(r, 10));
+
+      // First stop: dispatch write failed, first stop retry write also failed -> rejects PERSISTENCE_UNAVAILABLE
+      // without attempting retireUnboundSession, keeping r1 pending for retry.
+      await expect(pump.stop(target)).rejects.toMatchObject({
+        code: 'PERSISTENCE_UNAVAILABLE',
+      });
+      await dispatchStart;
+      expect(retiredUnbound).toHaveLength(0);
+      expect(
+        stores.runRepo.findRunByClientMessageId(conv.id, r1.clientMessageId)
+          ?.state,
+      ).toBe('starting');
+
+      // Second stop: retries the pending pre-launch settlement under the lock before interruption and succeeds.
+      const stopRetry = await pump.stop(target);
+      expect(stopRetry.stoppedRunId).toBe(r1.id);
+      expect(retiredUnbound).toHaveLength(0);
+      const settledR1 = stores.runRepo.findRunByClientMessageId(
+        conv.id,
+        r1.clientMessageId,
+      );
+      expect(settledR1?.state).toBe('stopped');
+      expect(settledR1?.startedAt).toBeNull();
+
+      // Subsequent dispatch proceeds normally.
+      const r2 = enqueueOrThrow(stores.runRepo, {
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'Next turn after retry',
+      });
+      await pump.dispatchNext(target);
+      expect(started.map((s) => s.runId)).toEqual([r2.id]);
+    } finally {
+      settleSpy.mockImplementation(origSettle);
+      settleSpy.mockRestore();
+    }
+  });
+
+  it('Minor 1: exception during aborted start or send keeps startedAt rather than clearing it', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+    const { host, started, interrupted } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    // 1. Start host throws after abort -> stopped without clearing startedAt.
+    (host.start as jest.Mock).mockImplementationOnce(
+      (input: Parameters<BotSessionHostPort['start']>[0]) =>
+        new Promise((_resolve, reject) => {
+          input.signal?.addEventListener('abort', () => {
+            reject(new Error('IPC error after possible launch'));
+          });
+        }),
+    );
+    const rStartErr = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Throws during start',
+    });
+    const d1 = pump.dispatchNext(target);
+    await new Promise((r) => setTimeout(r, 10));
+    const s1 = await pump.stop(target);
+    await d1;
+    expect(s1.stoppedRunId).toBe(rStartErr.id);
+    const settledStartErr = stores.runRepo.findRunByClientMessageId(
+      conv.id,
+      rStartErr.clientMessageId,
+    );
+    expect(settledStartErr?.state).toBe('stopped');
+    expect(settledStartErr?.startedAt).not.toBeNull();
+
+    // 2. Bind an active session, then send throws after abort -> interrupts session and keeps startedAt.
+    const rOk = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Normal start',
+    });
+    await pump.dispatchNext(target);
+    stores.runRepo.settleRun({ runId: rOk.id, state: 'completed' });
+
+    (host.send as jest.Mock).mockImplementationOnce(
+      (input: Parameters<BotSessionHostPort['send']>[0]) =>
+        new Promise((_resolve, reject) => {
+          input.signal?.addEventListener('abort', () => {
+            reject(new Error('IPC error after possible send'));
+          });
+        }),
+    );
+    const rSendErr = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Throws during send',
+    });
+    const d2 = pump.dispatchNext(target);
+    await new Promise((r) => setTimeout(r, 10));
+    const s2 = await pump.stop(target);
+    await d2;
+    expect(s2.stoppedRunId).toBe(rSendErr.id);
+    expect(interrupted).toEqual([`sdk-${started[0].tabId}`]);
+    const settledSendErr = stores.runRepo.findRunByClientMessageId(
+      conv.id,
+      rSendErr.clientMessageId,
+    );
+    expect(settledSendErr?.state).toBe('stopped');
+    expect(settledSendErr?.startedAt).not.toBeNull();
+  });
 });

@@ -135,7 +135,7 @@ export class BotConversationService {
       params.botId,
       params.workspaceRoot,
     );
-    const snapshot = this.openConversation(
+    let snapshot = this.openConversation(
       resolved.bot.id,
       resolved.workspaceRoot,
     );
@@ -145,6 +145,16 @@ export class BotConversationService {
       workspaceRoot: resolved.workspaceRoot,
     };
     this.pump.rememberTarget(target);
+    if (
+      snapshot.activeRun !== null &&
+      this.pump.hasPendingCancelledPreparation(snapshot.conversation.id)
+    ) {
+      await this.pump.resolvePendingCancelledPreparations(target);
+      snapshot = this.findConversationOrThrow(
+        resolved.bot.id,
+        resolved.workspaceRoot,
+      );
+    }
     if (
       snapshot.queued.length > 0 &&
       snapshot.activeRun === null &&
@@ -184,13 +194,20 @@ export class BotConversationService {
       throw new BotDomainError('BOT_DISABLED', 'Bot is disabled.');
     }
 
-    const snapshot = this.openConversation(bot.id, authorizedRoot);
+    let snapshot = this.openConversation(bot.id, authorizedRoot);
     const target: BotPumpTarget = {
       conversationId: snapshot.conversation.id,
       botId: bot.id,
       workspaceRoot: authorizedRoot,
     };
     this.pump.rememberTarget(target);
+    if (
+      snapshot.activeRun !== null &&
+      this.pump.hasPendingCancelledPreparation(snapshot.conversation.id)
+    ) {
+      await this.pump.resolvePendingCancelledPreparations(target);
+      snapshot = this.findConversationOrThrow(bot.id, authorizedRoot);
+    }
 
     let existing = this.deps.runRepository.findRunByClientMessageId(
       snapshot.conversation.id,
@@ -343,11 +360,21 @@ export class BotConversationService {
     if (!snapshot) {
       return { conversation: null };
     }
-    this.pump.rememberTarget({
+    const target: BotPumpTarget = {
       conversationId: snapshot.conversation.id,
       botId: bot.id,
       workspaceRoot: authorizedRoot,
-    });
+    };
+    this.pump.rememberTarget(target);
+    if (
+      snapshot.activeRun !== null &&
+      this.pump.hasPendingCancelledPreparation(snapshot.conversation.id)
+    ) {
+      await this.pump.resolvePendingCancelledPreparations(target);
+      snapshot =
+        this.deps.runRepository.findConversation(bot.id, authorizedRoot) ??
+        snapshot;
+    }
 
     if (this.reconcileMissedTurnSettle(snapshot)) {
       snapshot =
@@ -362,6 +389,23 @@ export class BotConversationService {
     this.assertNotDisposed();
     await this.ensureReconciled();
     const params = this.parse(BotsRolloverParamsSchema, input);
+    const authorizedRoot = await this.configResolver.authorizeWorkspace(
+      params.workspaceRoot,
+    );
+    const preRollover = this.deps.runRepository.findConversation(
+      params.botId,
+      authorizedRoot,
+    );
+    if (
+      preRollover?.activeRun &&
+      this.pump.hasPendingCancelledPreparation(preRollover.conversation.id)
+    ) {
+      await this.pump.resolvePendingCancelledPreparations({
+        conversationId: preRollover.conversation.id,
+        botId: params.botId,
+        workspaceRoot: authorizedRoot,
+      });
+    }
     return this.rolloverCoordinator.rollover(
       params.botId,
       params.workspaceRoot,

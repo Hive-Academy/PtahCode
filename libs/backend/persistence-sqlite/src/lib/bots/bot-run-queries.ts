@@ -48,6 +48,8 @@ export const SQL_QUEUED_RUNS_FIFO = `${RUN_SELECT} WHERE r.conversation_id = ? A
 export const SQL_ACTIVE_RUN_FOR_CONV = `${RUN_SELECT} WHERE r.conversation_id = ? AND r.state IN ('starting', 'running') LIMIT 1`;
 export const SQL_LIST_RUNS = `${RUN_SELECT} WHERE r.conversation_id = ? ORDER BY r.sequence DESC LIMIT ?`;
 export const SQL_LIST_RUNS_CURSOR = `${RUN_SELECT} WHERE r.conversation_id = ? AND r.sequence < ? ORDER BY r.sequence DESC LIMIT ?`;
+export const SQL_LIST_RUNS_BY_LINK = `${RUN_SELECT} WHERE r.conversation_id = ? AND r.link_id = ? ORDER BY r.sequence DESC LIMIT ?`;
+export const SQL_LIST_RUNS_BY_LINK_CURSOR = `${RUN_SELECT} WHERE r.conversation_id = ? AND r.link_id = ? AND r.sequence < ? ORDER BY r.sequence DESC LIMIT ?`;
 export const SQL_ACTIVE_OR_LATEST_BY_LINK = `${RUN_SELECT} WHERE r.link_id = ? ORDER BY CASE WHEN r.state IN ('starting', 'running') THEN 0 ELSE 1 END, r.sequence DESC LIMIT 1`;
 export const SQL_UNSETTLED_RUNS = `${RUN_SELECT} WHERE r.state IN ('starting', 'running') ORDER BY r.queued_at ASC, r.sequence ASC`;
 
@@ -66,6 +68,8 @@ export const SQL_MARK_RUNNING =
   "UPDATE bot_runs SET state = 'running' WHERE id = ? AND state = 'starting'";
 export const SQL_SETTLE_RUN =
   "UPDATE bot_runs SET state = ?, error_code = ?, ended_at = ? WHERE id = ? AND state IN ('starting', 'running')";
+export const SQL_SETTLE_RUN_CLEAR_STARTED =
+  "UPDATE bot_runs SET state = 'stopped', error_code = ?, started_at = NULL, ended_at = ? WHERE id = ? AND state = 'starting'";
 export const SQL_FAIL_QUEUED_RUN =
   "UPDATE bot_runs SET state = 'failed', error_code = ?, ended_at = ? WHERE id = ? AND state = 'queued'";
 export const SQL_CANCEL_QUEUED =

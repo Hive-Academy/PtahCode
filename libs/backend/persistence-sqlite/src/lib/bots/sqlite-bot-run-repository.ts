@@ -436,9 +436,15 @@ export class SqliteBotRunRepository implements BotRunRepository {
         return { settled: false, run: existing };
 
       const now = this.now();
-      const changed = this.db
-        .prepare(sql.SQL_SETTLE_RUN)
-        .run(state, error, now, runId);
+      const shouldClearStartedAt =
+        input.clearStartedAt === true &&
+        state === 'stopped' &&
+        existing.state === 'starting';
+      const changed = shouldClearStartedAt
+        ? this.db
+            .prepare(sql.SQL_SETTLE_RUN_CLEAR_STARTED)
+            .run(error, now, runId)
+        : this.db.prepare(sql.SQL_SETTLE_RUN).run(state, error, now, runId);
       if (changed.changes !== 1)
         return { settled: false, run: this.loadRunById(runId) };
 
@@ -709,6 +715,10 @@ export class SqliteBotRunRepository implements BotRunRepository {
       codecs.UuidSchema,
       input.conversationId,
     );
+    const linkId =
+      input.linkId === undefined
+        ? undefined
+        : codecs.parseOrInvalid(codecs.UuidSchema, input.linkId);
     const limit =
       input.limit === undefined
         ? codecs.DEFAULT_LIST_LIMIT
@@ -721,11 +731,19 @@ export class SqliteBotRunRepository implements BotRunRepository {
     return this.readAtomic(() => {
       this.loadConversationById(conversationId);
       const rawRows =
-        cursor === undefined
-          ? this.db.prepare(sql.SQL_LIST_RUNS).all(conversationId, limit + 1)
-          : this.db
-              .prepare(sql.SQL_LIST_RUNS_CURSOR)
-              .all(conversationId, cursor, limit + 1);
+        linkId !== undefined
+          ? cursor === undefined
+            ? this.db
+                .prepare(sql.SQL_LIST_RUNS_BY_LINK)
+                .all(conversationId, linkId, limit + 1)
+            : this.db
+                .prepare(sql.SQL_LIST_RUNS_BY_LINK_CURSOR)
+                .all(conversationId, linkId, cursor, limit + 1)
+          : cursor === undefined
+            ? this.db.prepare(sql.SQL_LIST_RUNS).all(conversationId, limit + 1)
+            : this.db
+                .prepare(sql.SQL_LIST_RUNS_CURSOR)
+                .all(conversationId, cursor, limit + 1);
 
       const hasMore = rawRows.length > limit;
       const runs = (hasMore ? rawRows.slice(0, limit) : rawRows).map((raw) =>
@@ -741,6 +759,18 @@ export class SqliteBotRunRepository implements BotRunRepository {
         .map((raw) => codecs.decodeLink(raw));
       return { runs, links, nextCursor };
     });
+  }
+
+  findRun(conversationId: string, runId: string): StoredBotRun | null {
+    const validConvId = codecs.parseOrInvalid(
+      codecs.UuidSchema,
+      conversationId,
+    );
+    const validRunId = codecs.parseOrInvalid(codecs.UuidSchema, runId);
+    const raw = this.db
+      .prepare(sql.SQL_RUN_BY_ID_AND_CONV)
+      .get(validRunId, validConvId);
+    return raw === undefined ? null : codecs.decodeRun(raw);
   }
 
   findRunByClientMessageId(

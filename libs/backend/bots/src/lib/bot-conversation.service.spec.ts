@@ -2224,4 +2224,172 @@ describe('BotConversationService', () => {
       service.dispose();
     }
   });
+
+  it('Major 1: status retries pending pre-launch cancelled preparation and unblocks subsequent message dispatch', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, started } = createFakeHost();
+    const service = new BotConversationService({
+      botRepository: stores.botRepo,
+      runRepository: stores.runRepo,
+      workspaceAuthorization: { authorize: async () => ROOT },
+      sessionHost: host,
+      hostPid: 123,
+      hostStartedAt: 1000,
+    });
+
+    (host.start as jest.Mock).mockImplementationOnce(
+      (input: Parameters<BotSessionHostPort['start']>[0]) =>
+        new Promise((resolve) => {
+          input.signal?.addEventListener('abort', () => {
+            resolve({
+              started: false,
+              code: 'SESSION_ENDED',
+              reason: 'Cancelled before launch',
+              confirmedNotDelivered: true,
+            });
+          });
+        }),
+    );
+
+    const origSettle = stores.runRepo.settleRun.bind(stores.runRepo);
+    let settleAttempt = 0;
+    const settleSpy = jest
+      .spyOn(stores.runRepo, 'settleRun')
+      .mockImplementation((input) => {
+        settleAttempt += 1;
+        // Fail both dispatch write and stop retry write.
+        if (settleAttempt <= 2) {
+          throw new Error('SQLITE_BUSY');
+        }
+        return origSettle(input);
+      });
+
+    try {
+      const msgPromise = service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Cancelled during prep',
+        clientMessageId: randomUUID(),
+        mode: 'if-idle',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      await expect(
+        service.stop({ botId: bot.id, workspaceRoot: ROOT }),
+      ).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+      const firstResult = await msgPromise;
+      expect(firstResult.run.state).toBe('starting');
+
+      const repaired = await service.status({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(repaired.conversation?.phase).toBe('idle');
+      expect(repaired.conversation?.activeRun).toBeNull();
+
+      const next = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Follow-up after status repair',
+        clientMessageId: randomUUID(),
+        mode: 'if-idle',
+      });
+      expect(next.run.state).toBe('running');
+      expect(started.map((s) => s.runId)).toEqual([next.run.id]);
+    } finally {
+      settleSpy.mockImplementation(origSettle);
+      settleSpy.mockRestore();
+      service.dispose();
+    }
+  });
+
+  it('Minor 2: retried Stop after failed pending cancellation write settles under pump lock and returns stoppedRunId', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, started } = createFakeHost();
+    const service = new BotConversationService({
+      botRepository: stores.botRepo,
+      runRepository: stores.runRepo,
+      workspaceAuthorization: { authorize: async () => ROOT },
+      sessionHost: host,
+      hostPid: 123,
+      hostStartedAt: 1000,
+    });
+
+    (host.start as jest.Mock).mockImplementationOnce(
+      (input: Parameters<BotSessionHostPort['start']>[0]) =>
+        new Promise((resolve) => {
+          input.signal?.addEventListener('abort', () => {
+            resolve({
+              started: false,
+              code: 'SESSION_ENDED',
+              reason: 'Cancelled before launch',
+              confirmedNotDelivered: true,
+            });
+          });
+        }),
+    );
+
+    const origSettle = stores.runRepo.settleRun.bind(stores.runRepo);
+    let settleAttempt = 0;
+    const settleSpy = jest
+      .spyOn(stores.runRepo, 'settleRun')
+      .mockImplementation((input) => {
+        settleAttempt += 1;
+        // Fail both dispatch write and first service.stop retry write.
+        if (settleAttempt <= 2) {
+          throw new Error('SQLITE_BUSY');
+        }
+        return origSettle(input);
+      });
+
+    try {
+      const msgPromise = service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Cancelled before launch',
+        clientMessageId: randomUUID(),
+        mode: 'if-idle',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      await expect(
+        service.stop({ botId: bot.id, workspaceRoot: ROOT }),
+      ).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+      const firstResult = await msgPromise;
+      expect(firstResult.run.state).toBe('starting');
+
+      const retriedStop = await service.stop({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(retriedStop.stoppedRunId).toBe(firstResult.run.id);
+      expect(retriedStop.conversation.phase).toBe('idle');
+      expect(retriedStop.conversation.activeRun).toBeNull();
+      expect(host.retireUnboundSession).not.toHaveBeenCalled();
+
+      const runs = await service.runs({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      const settledRow = runs.runs.find((r) => r.id === firstResult.run.id);
+      expect(settledRow?.state).toBe('stopped');
+      expect(settledRow?.startedAt).toBeNull();
+
+      const next = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Next message after retried stop',
+        clientMessageId: randomUUID(),
+        mode: 'if-idle',
+      });
+      expect(next.run.state).toBe('running');
+      expect(started.map((s) => s.runId)).toEqual([next.run.id]);
+    } finally {
+      settleSpy.mockImplementation(origSettle);
+      settleSpy.mockRestore();
+      service.dispose();
+    }
+  });
 });

@@ -434,7 +434,17 @@ export class BotRolloverCoordinator {
         );
       }
 
-      this.settleRunSafely(kickoffRun.id, 'completed');
+      const kickoffSettled = this.deps.runRepository.settleRun({
+        runId: kickoffRun.id,
+        state: 'completed',
+        error: null,
+      });
+      if (kickoffSettled.run.state !== 'completed') {
+        throw new BotDomainError(
+          'BOT_ACTIVE_WORK',
+          'Rollover kickoff run did not complete.',
+        );
+      }
       this.deps.runRepository.commitRollover(
         conversationId,
         token,
@@ -790,30 +800,32 @@ export class BotRolloverCoordinator {
       fallbackCode: 'PROVIDER_SESSION_RUNTIME_FAILED',
       fallbackMessage: 'Rollover failed.',
     });
-    if (summaryTerminatedOrRetired && flight.summaryRunId !== null) {
+    const summarySettled =
+      !summaryTerminatedOrRetired ||
+      flight.summaryRunId === null ||
       this.settleRunSafely(
         flight.summaryRunId,
         terminalState,
         terminalState === 'stopped' ? null : 'PROVIDER_SESSION_RUNTIME_FAILED',
       );
-    }
-    if (flight.kickoffRunId !== null) {
+    const kickoffSettled =
+      flight.kickoffRunId === null ||
       this.settleRunSafely(
         flight.kickoffRunId,
         terminalState,
         terminalState === 'stopped' ? null : 'PROVIDER_SESSION_RUNTIME_FAILED',
       );
-    }
 
-    const tokenReleased = summaryTerminatedOrRetired
-      ? this.tryReleaseRolloverToken(
-          flight.conversationId,
-          bot.id,
-          workspaceRoot,
-          flight.token,
-          cleanReason,
-        )
-      : false;
+    const tokenReleased =
+      summaryTerminatedOrRetired && summarySettled && kickoffSettled
+        ? this.tryReleaseRolloverToken(
+            flight.conversationId,
+            bot.id,
+            workspaceRoot,
+            flight.token,
+            cleanReason,
+          )
+        : false;
 
     if (!tokenReleased) {
       this.pendingCleanups.set(flight.conversationId, {
@@ -1027,25 +1039,19 @@ export class BotRolloverCoordinator {
       return true;
     }
 
-    if (cleanup.summaryRunId !== null) {
-      const terminalState = cleanup.stopRequested ? 'stopped' : 'failed';
-      this.settleRunSafely(
-        cleanup.summaryRunId,
-        terminalState,
-        terminalState === 'stopped'
-          ? null
-          : (options.errorCode ?? 'PROVIDER_SESSION_RUNTIME_FAILED'),
-      );
-    }
-    if (cleanup.kickoffRunId !== null) {
-      const terminalState = cleanup.stopRequested ? 'stopped' : 'failed';
-      this.settleRunSafely(
-        cleanup.kickoffRunId,
-        terminalState,
-        terminalState === 'stopped'
-          ? null
-          : (options.errorCode ?? 'PROVIDER_SESSION_RUNTIME_FAILED'),
-      );
+    const terminalState = cleanup.stopRequested ? 'stopped' : 'failed';
+    const terminalError =
+      terminalState === 'stopped'
+        ? null
+        : (options.errorCode ?? 'PROVIDER_SESSION_RUNTIME_FAILED');
+    const summarySettled =
+      cleanup.summaryRunId === null ||
+      this.settleRunSafely(cleanup.summaryRunId, terminalState, terminalError);
+    const kickoffSettled =
+      cleanup.kickoffRunId === null ||
+      this.settleRunSafely(cleanup.kickoffRunId, terminalState, terminalError);
+    if (!summarySettled || !kickoffSettled) {
+      return false;
     }
 
     const released = this.tryReleaseRolloverToken(
@@ -1103,19 +1109,26 @@ export class BotRolloverCoordinator {
     runId: string,
     state: 'completed' | 'failed' | 'stopped' | 'interrupted',
     error?: string | null,
-  ): void {
+  ): boolean {
     try {
-      this.deps.runRepository.settleRun({
+      const settled = this.deps.runRepository.settleRun({
         runId,
         state,
         error: error ?? null,
       });
+      return (
+        settled.run.state !== 'queued' &&
+        settled.run.state !== 'starting' &&
+        settled.run.state !== 'running'
+      );
     } catch (err: unknown) {
+      // degradation-audit: reported — logged; false keeps cleanup pending when settlement fails
       logInternalBotFailure(
         this.deps.logger,
         'Failed to settle rollover run',
         err,
       );
+      return false;
     }
   }
 

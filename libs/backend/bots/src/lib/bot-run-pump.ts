@@ -51,7 +51,16 @@ export class BotRunPump {
   private readonly dispatchingRunIds = new Set<string>();
   private readonly steeringRunIds = new Set<string>();
   private readonly stoppingRunIds = new Set<string>();
-  private readonly stoppingConversations = new Set<string>();
+  private readonly stoppingConversationCounts = new Map<string, number>();
+  private readonly inFlightPreparations = new Map<
+    string,
+    {
+      readonly runId: string;
+      readonly controller: AbortController;
+      settledStopped: boolean;
+      stoppedRunIdClaimed: boolean;
+    }
+  >();
   private readonly rerunNeeded = new Set<string>();
   private readonly expectedRetirements = new Set<string>();
   private readonly retiredSessions = new Set<string>();
@@ -66,6 +75,14 @@ export class BotRunPump {
    * semantics for an uncertain outcome).
    */
   private readonly pendingSteerRejections = new Set<string>();
+  /**
+   * Run IDs whose pre-launch cancellation was confirmed (host start/send did
+   * not launch or deliver) while the `stopped` settlement write threw. Kept
+   * pending by run ID (mapped to conversation ID) until settlement succeeds,
+   * and retried under the conversation lock before attempting interruption on
+   * Stop, dispatch, or status.
+   */
+  private readonly pendingCancelledPreparations = new Map<string, string>();
   private disposed = false;
 
   constructor(private readonly deps: BotRunPumpDependencies) {}
@@ -92,6 +109,38 @@ export class BotRunPump {
 
   isPendingSteerRejection(runId: string): boolean {
     return this.pendingSteerRejections.has(runId);
+  }
+
+  hasPendingCancelledPreparation(conversationId: string): boolean {
+    for (const convId of this.pendingCancelledPreparations.values()) {
+      if (convId === conversationId) return true;
+    }
+    return false;
+  }
+
+  async resolvePendingCancelledPreparations(
+    target: BotPumpTarget,
+  ): Promise<void> {
+    if (this.disposed) {
+      throw new BotDomainError(
+        'PERSISTENCE_UNAVAILABLE',
+        'Bot conversation service has been disposed.',
+      );
+    }
+    if (!this.hasPendingCancelledPreparation(target.conversationId)) {
+      return;
+    }
+    await this.withConversationLock(target.conversationId, async () => {
+      for (const [runId, convId] of [...this.pendingCancelledPreparations]) {
+        if (convId !== target.conversationId) continue;
+        if (this.tryCommitCancelledPreparation(runId) === 'failed') {
+          throw new BotDomainError(
+            'PERSISTENCE_UNAVAILABLE',
+            'Bot storage is unavailable while settling cancelled preparation.',
+          );
+        }
+      }
+    });
   }
 
   async resolvePendingSteerRejection(
@@ -168,6 +217,7 @@ export class BotRunPump {
     }
     this.rememberTarget(input.target);
     return this.withConversationLock(input.target.conversationId, async () => {
+      this.flushPendingCancelledPreparations(input.target.conversationId);
       // Exact clientMessageId deduplication inside serialization BEFORE reserving/interrupting.
       const existing = this.deps.runRepository.findRunByClientMessageId(
         input.target.conversationId,
@@ -273,7 +323,25 @@ export class BotRunPump {
         }
       }
       if (!interrupted) {
-        const latest = this.findConversationOrThrow(input.target);
+        let latest: BotConversationSnapshot;
+        try {
+          latest = this.findConversationOrThrow(input.target);
+        } catch (readError: unknown) {
+          // degradation-audit: reported — logged; rejects unconfirmed steer reservation before propagating read failure
+          logInternalBotFailure(
+            this.deps.logger,
+            'Failed to re-read conversation after unconfirmed interrupt',
+            readError,
+          );
+          const committed = this.rejectFailedSteerReservation(reserved.run.id);
+          if (!committed) {
+            throw new BotDomainError(
+              'PERSISTENCE_UNAVAILABLE',
+              'Failed to interrupt the active turn and could not persist rejection.',
+            );
+          }
+          mapRunRepoError(readError);
+        }
         if (latest.activeRun?.id === activeRun.id) {
           const committed = this.rejectFailedSteerReservation(reserved.run.id);
           if (!committed) {
@@ -321,7 +389,16 @@ export class BotRunPump {
     readonly cancelled: StoredBotRun[];
   }> {
     this.rememberTarget(target);
-    this.stoppingConversations.add(target.conversationId);
+    this.stoppingConversationCounts.set(
+      target.conversationId,
+      (this.stoppingConversationCounts.get(target.conversationId) ?? 0) + 1,
+    );
+    const abortedPrep =
+      this.inFlightPreparations.get(target.conversationId) ?? null;
+    if (abortedPrep !== null) {
+      this.stoppingRunIds.add(abortedPrep.runId);
+      abortedPrep.controller.abort();
+    }
     try {
       return await this.withConversationLock(
         target.conversationId,
@@ -329,11 +406,47 @@ export class BotRunPump {
           const snapshot = this.findConversationOrThrow(target);
           const activeRun = snapshot.activeRun;
           if (activeRun === null) {
+            this.clearPendingCancelledPreparationsForConversation(
+              target.conversationId,
+            );
             const cancelled = this.deps.runRepository.cancelQueued(
               target.conversationId,
             );
             this.clearPendingRejections(cancelled);
-            return { stoppedRunId: null, cancelled };
+            let stoppedRunId: string | null = null;
+            if (
+              abortedPrep !== null &&
+              abortedPrep.settledStopped &&
+              !abortedPrep.stoppedRunIdClaimed
+            ) {
+              abortedPrep.stoppedRunIdClaimed = true;
+              stoppedRunId = abortedPrep.runId;
+            }
+            return { stoppedRunId, cancelled };
+          }
+          if (this.pendingCancelledPreparations.has(activeRun.id)) {
+            const outcome = this.tryCommitCancelledPreparation(activeRun.id);
+            if (outcome === 'failed') {
+              throw new BotDomainError(
+                'PERSISTENCE_UNAVAILABLE',
+                'Bot storage is unavailable while stopping the active run.',
+              );
+            }
+            if (abortedPrep !== null && abortedPrep.runId === activeRun.id) {
+              abortedPrep.settledStopped = outcome === 'stopped';
+              abortedPrep.stoppedRunIdClaimed = true;
+            }
+            this.clearPendingCancelledPreparationsForConversation(
+              target.conversationId,
+            );
+            const cancelled = this.deps.runRepository.cancelQueued(
+              target.conversationId,
+            );
+            this.clearPendingRejections(cancelled);
+            return {
+              stoppedRunId: outcome === 'stopped' ? activeRun.id : null,
+              cancelled,
+            };
           }
 
           // Check host ownership BEFORE mutating the queue or settling the run.
@@ -375,16 +488,36 @@ export class BotRunPump {
         },
       );
     } finally {
-      this.stoppingConversations.delete(target.conversationId);
+      const remaining =
+        (this.stoppingConversationCounts.get(target.conversationId) ?? 1) - 1;
+      if (remaining <= 0) {
+        this.stoppingConversationCounts.delete(target.conversationId);
+        if (abortedPrep !== null) {
+          this.stoppingRunIds.delete(abortedPrep.runId);
+        }
+      } else {
+        this.stoppingConversationCounts.set(target.conversationId, remaining);
+      }
     }
   }
 
   dispose(): void {
     this.disposed = true;
+    for (const prep of this.inFlightPreparations.values()) {
+      prep.controller.abort();
+    }
+    this.inFlightPreparations.clear();
+    this.stoppingConversationCounts.clear();
+    this.stoppingRunIds.clear();
     this.rerunNeeded.clear();
     this.expectedRetirements.clear();
     this.retiredSessions.clear();
     this.pendingSteerRejections.clear();
+    this.pendingCancelledPreparations.clear();
+  }
+
+  private isStoppingConversation(conversationId: string): boolean {
+    return (this.stoppingConversationCounts.get(conversationId) ?? 0) > 0;
   }
 
   private async dispatchLocked(
@@ -393,9 +526,10 @@ export class BotRunPump {
   ): Promise<void> {
     while (!this.disposed) {
       this.rerunNeeded.delete(target.conversationId);
-      if (this.stoppingConversations.has(target.conversationId)) return;
+      if (this.isStoppingConversation(target.conversationId)) return;
 
       this.flushPendingSteerRejections();
+      this.flushPendingCancelledPreparations(target.conversationId);
 
       const snapshot = this.findConversationOrThrow(target);
       if (snapshot.activeRun !== null) return;
@@ -433,7 +567,7 @@ export class BotRunPump {
         return;
       }
 
-      if (this.stoppingConversations.has(target.conversationId)) return;
+      if (this.isStoppingConversation(target.conversationId)) return;
 
       let retiredForRevision = false;
       const revisionChanged =
@@ -453,7 +587,7 @@ export class BotRunPump {
           snapshot.activeLink.sessionId,
         );
         retiredForRevision = true;
-        if (this.stoppingConversations.has(target.conversationId)) return;
+        if (this.isStoppingConversation(target.conversationId)) return;
       }
 
       let claimResult = this.claimNextRun(
@@ -485,7 +619,7 @@ export class BotRunPump {
           );
           return;
         }
-        if (this.stoppingConversations.has(target.conversationId)) return;
+        if (this.isStoppingConversation(target.conversationId)) return;
         if (
           !retiredForRevision &&
           snapshot.activeLink?.sessionId !== null &&
@@ -498,7 +632,7 @@ export class BotRunPump {
             snapshot.activeLink.tabId,
             snapshot.activeLink.sessionId,
           );
-          if (this.stoppingConversations.has(target.conversationId)) return;
+          if (this.isStoppingConversation(target.conversationId)) return;
         }
         claimResult = this.claimNextRun(
           target,
@@ -549,34 +683,57 @@ export class BotRunPump {
         handoffSummary: claimed.link.handoffSummary,
       });
 
+      const prepAbort = new AbortController();
+      const prepEntry = {
+        runId: claimed.run.id,
+        controller: prepAbort,
+        settledStopped: false,
+        stoppedRunIdClaimed: false,
+      };
+      this.inFlightPreparations.set(target.conversationId, prepEntry);
+      if (this.isStoppingConversation(target.conversationId)) {
+        prepAbort.abort();
+      }
       this.dispatchingRunIds.add(claimed.run.id);
       let failed = false;
       try {
         const revision = claimed.run.revision ?? resolved.bot.revision;
         if (claimed.link.sessionId === null) {
-          const outcome = await safeStartBotSession(
-            this.deps.sessionHost,
-            {
-              botId: resolved.bot.id,
-              botName: resolved.bot.name,
-              botRevision: revision,
-              conversationId: target.conversationId,
-              linkId: claimed.link.id,
-              tabId: claimed.link.tabId,
-              workspaceRoot: resolved.workspaceRoot,
-              runId: claimed.run.id,
-              prompt: claimed.run.prompt,
-              systemPrompt,
-              config: resolved.config,
-            },
-            this.deps.logger,
-          );
+          const outcome = prepAbort.signal.aborted
+            ? {
+                started: false as const,
+                code: 'SESSION_ENDED' as const,
+                reason: 'Bot session start was cancelled.',
+                confirmedNotDelivered: true,
+              }
+            : await safeStartBotSession(
+                this.deps.sessionHost,
+                {
+                  botId: resolved.bot.id,
+                  botName: resolved.bot.name,
+                  botRevision: revision,
+                  conversationId: target.conversationId,
+                  linkId: claimed.link.id,
+                  tabId: claimed.link.tabId,
+                  workspaceRoot: resolved.workspaceRoot,
+                  runId: claimed.run.id,
+                  prompt: claimed.run.prompt,
+                  systemPrompt,
+                  config: resolved.config,
+                  signal: prepAbort.signal,
+                },
+                this.deps.logger,
+              );
           if (!outcome.started) {
-            this.deps.runRepository.settleRun({
-              runId: claimed.run.id,
-              state: 'failed',
-              error: outcome.code,
-            });
+            this.settleFailedOrCancelledDispatch(
+              target.conversationId,
+              claimed.run.id,
+              null,
+              prepEntry,
+              prepAbort.signal.aborted,
+              outcome.confirmedNotDelivered === true,
+              outcome.code,
+            );
             failed = true;
           } else {
             if (outcome.sessionId) {
@@ -588,40 +745,57 @@ export class BotRunPump {
             this.markRunningIfStillStarting(claimed.link.id, claimed.run.id);
           }
         } else {
-          const outcome = await safeSendBotTurn(
-            this.deps.sessionHost,
-            {
-              botId: resolved.bot.id,
-              botName: resolved.bot.name,
-              botRevision: revision,
-              conversationId: target.conversationId,
-              linkId: claimed.link.id,
-              tabId: claimed.link.tabId,
-              sessionId: claimed.link.sessionId,
-              workspaceRoot: resolved.workspaceRoot,
-              runId: claimed.run.id,
-              prompt: claimed.run.prompt,
-              systemPrompt,
-              config: resolved.config,
-            },
-            this.deps.logger,
-          );
+          const outcome = prepAbort.signal.aborted
+            ? {
+                sent: false as const,
+                code: 'SESSION_ENDED' as const,
+                reason: 'Bot session continuation was cancelled.',
+                confirmedNotDelivered: true,
+              }
+            : await safeSendBotTurn(
+                this.deps.sessionHost,
+                {
+                  botId: resolved.bot.id,
+                  botName: resolved.bot.name,
+                  botRevision: revision,
+                  conversationId: target.conversationId,
+                  linkId: claimed.link.id,
+                  tabId: claimed.link.tabId,
+                  sessionId: claimed.link.sessionId,
+                  workspaceRoot: resolved.workspaceRoot,
+                  runId: claimed.run.id,
+                  prompt: claimed.run.prompt,
+                  systemPrompt,
+                  config: resolved.config,
+                  signal: prepAbort.signal,
+                },
+                this.deps.logger,
+              );
           if (!outcome.sent) {
-            this.deps.runRepository.settleRun({
-              runId: claimed.run.id,
-              state: 'failed',
-              error: outcome.code,
-            });
+            this.settleFailedOrCancelledDispatch(
+              target.conversationId,
+              claimed.run.id,
+              claimed.link.sessionId,
+              prepEntry,
+              prepAbort.signal.aborted,
+              outcome.confirmedNotDelivered === true,
+              outcome.code,
+            );
             failed = true;
           } else {
             this.markRunningIfStillStarting(claimed.link.id, claimed.run.id);
           }
         }
       } finally {
+        if (
+          this.inFlightPreparations.get(target.conversationId) === prepEntry
+        ) {
+          this.inFlightPreparations.delete(target.conversationId);
+        }
         this.dispatchingRunIds.delete(claimed.run.id);
       }
 
-      if (failed) return;
+      if (failed || this.isStoppingConversation(target.conversationId)) return;
       if (!this.rerunNeeded.has(target.conversationId)) return;
     }
   }
@@ -837,6 +1011,91 @@ export class BotRunPump {
         'Failed to record dispatch refusal on queued head run',
         error,
       );
+    }
+  }
+
+  private settleFailedOrCancelledDispatch(
+    conversationId: string,
+    runId: string,
+    sessionId: string | null,
+    prep: { settledStopped: boolean },
+    aborted: boolean,
+    confirmedNotDelivered: boolean,
+    errorCode: string,
+  ): void {
+    if (aborted && confirmedNotDelivered) {
+      this.pendingCancelledPreparations.set(runId, conversationId);
+      if (this.tryCommitCancelledPreparation(runId) === 'stopped') {
+        prep.settledStopped = true;
+      }
+      return;
+    }
+    if (
+      aborted &&
+      !confirmedNotDelivered &&
+      sessionId !== null &&
+      this.isStoppingConversation(conversationId)
+    ) {
+      // Delivery is uncertain on an existing session while Stop holds the waiter:
+      // leave the row `starting` so `stop()` interrupts the session and settles
+      // `stopped` without clearing `started_at`.
+      return;
+    }
+    this.deps.runRepository.settleRun({
+      runId,
+      state: aborted ? 'stopped' : 'failed',
+      error: aborted ? null : errorCode,
+    });
+    if (aborted) {
+      prep.settledStopped = true;
+    }
+  }
+
+  private tryCommitCancelledPreparation(
+    runId: string,
+  ): 'stopped' | 'already-terminal' | 'failed' {
+    try {
+      const settled = this.deps.runRepository.settleRun({
+        runId,
+        state: 'stopped',
+        error: null,
+        clearStartedAt: true,
+      });
+      this.pendingCancelledPreparations.delete(runId);
+      return settled.run.state === 'stopped' ? 'stopped' : 'already-terminal';
+    } catch (error: unknown) {
+      // degradation-audit: reported — logged; runId stays in pendingCancelledPreparations until settlement succeeds
+      if (
+        error instanceof BotRunRepositoryError &&
+        (error.code === 'conflict' || error.code === 'not-found')
+      ) {
+        this.pendingCancelledPreparations.delete(runId);
+        return 'already-terminal';
+      }
+      logInternalBotFailure(
+        this.deps.logger,
+        'Failed to settle cancelled bot preparation as stopped',
+        error,
+      );
+      return 'failed';
+    }
+  }
+
+  private flushPendingCancelledPreparations(conversationId: string): void {
+    for (const [runId, convId] of [...this.pendingCancelledPreparations]) {
+      if (convId === conversationId) {
+        this.tryCommitCancelledPreparation(runId);
+      }
+    }
+  }
+
+  private clearPendingCancelledPreparationsForConversation(
+    conversationId: string,
+  ): void {
+    for (const [runId, convId] of [...this.pendingCancelledPreparations]) {
+      if (convId === conversationId) {
+        this.pendingCancelledPreparations.delete(runId);
+      }
     }
   }
 
