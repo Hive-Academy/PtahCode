@@ -124,14 +124,18 @@ function setup(
     ),
     listRuns: jest.fn(
       ({
+        linkId,
         cursor,
         limit = 100,
       }: {
         conversationId: string;
+        linkId?: string;
         cursor?: string;
         limit?: number;
       }) => {
-        const desc = [...runs].sort((a, b) => b.sequence - a.sequence);
+        const desc = [...runs]
+          .filter((r) => linkId === undefined || r.linkId === linkId)
+          .sort((a, b) => b.sequence - a.sequence);
         const filtered =
           cursor === undefined
             ? desc
@@ -147,6 +151,12 @@ function setup(
               : null,
         };
       },
+    ),
+    findRun: jest.fn(
+      (conversationId: string, runId: string) =>
+        runs.find(
+          (r) => r.conversationId === conversationId && r.id === runId,
+        ) ?? null,
     ),
   };
   const readForResume = jest.fn(async (sessionId: string) => ({
@@ -599,6 +609,7 @@ describe('BotTranscriptReader', () => {
       limit: 2,
     });
     expect(page1.nextCursor).toBe('2');
+    expect(page1.incomplete).toBe(true);
     expect(page1.entries.map((e) => `${e.runId}:${e.role}:${e.text}`)).toEqual([
       `${RUN_2}:user:Two`,
       `${RUN_2}:assistant:Reply 2`,
@@ -617,6 +628,7 @@ describe('BotTranscriptReader', () => {
       ],
       nextCursor: null,
     });
+    expect(byRun.incomplete).toBeUndefined();
 
     // Foreign linkId never exposes other sessions
     const foreign = await reader.readTranscript({
@@ -635,5 +647,547 @@ describe('BotTranscriptReader', () => {
       code: 'BOT_NOT_FOUND',
     } satisfies Partial<BotDomainError>);
     expect(readForResume).not.toHaveBeenCalled();
+  });
+
+  it('aligns steered turns 1, 3, 2 by startedAt without omitting or swapping replies and keeps sequence paging', async () => {
+    const link1 = makeLink({ id: LINK_1, sessionId: 'sdk-session-1' });
+    const run1 = makeRun({
+      id: RUN_1,
+      sequence: 1,
+      prompt: 'First',
+      startedAt: 1000,
+    });
+    // Run 2 was queued before Run 3, but Run 3 steered ahead and started earlier.
+    const run2 = makeRun({
+      id: RUN_2,
+      sequence: 2,
+      prompt: 'Second',
+      startedAt: 3000,
+    });
+    const run3 = makeRun({
+      id: RUN_3,
+      sequence: 3,
+      prompt: 'Steer',
+      steersRunId: RUN_1,
+      startedAt: 2000,
+    });
+
+    // Claude history starts omit clientMessageId; turns are recorded in execution order 1, 3, 2.
+    const events: FlatStreamEventUnion[] = [
+      {
+        eventType: 'message_start',
+        id: 'e1',
+        messageId: 'u1',
+        role: 'user',
+        timestamp: 1000,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e2',
+        messageId: 'u1',
+        blockIndex: 0,
+        delta: 'First',
+        timestamp: 1001,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e3',
+        messageId: 'a1',
+        role: 'assistant',
+        timestamp: 1002,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e4',
+        messageId: 'a1',
+        blockIndex: 0,
+        delta: 'Reply 1',
+        timestamp: 1003,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e5',
+        messageId: 'u3',
+        role: 'user',
+        timestamp: 2000,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e6',
+        messageId: 'u3',
+        blockIndex: 0,
+        delta: 'Steer',
+        timestamp: 2001,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e7',
+        messageId: 'a3',
+        role: 'assistant',
+        timestamp: 2002,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e8',
+        messageId: 'a3',
+        blockIndex: 0,
+        delta: 'Reply 3',
+        timestamp: 2003,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e9',
+        messageId: 'u2',
+        role: 'user',
+        timestamp: 3000,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e10',
+        messageId: 'u2',
+        blockIndex: 0,
+        delta: 'Second',
+        timestamp: 3001,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e11',
+        messageId: 'a2',
+        role: 'assistant',
+        timestamp: 3002,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e12',
+        messageId: 'a2',
+        blockIndex: 0,
+        delta: 'Reply 2',
+        timestamp: 3003,
+      },
+    ];
+
+    const { reader } = setup({
+      runs: [run1, run2, run3],
+      links: [link1],
+      eventsBySession: { 'sdk-session-1': events },
+    });
+
+    const full = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+    });
+    expect(full.entries.map((e) => `${e.runId}:${e.role}:${e.text}`)).toEqual([
+      `${RUN_1}:user:First`,
+      `${RUN_1}:assistant:Reply 1`,
+      `${RUN_2}:user:Second`,
+      `${RUN_2}:assistant:Reply 2`,
+      `${RUN_3}:user:Steer`,
+      `${RUN_3}:assistant:Reply 3`,
+    ]);
+
+    // Paging stays in sequence order
+    const page1 = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+      limit: 2,
+    });
+    expect(page1.nextCursor).toBe('2');
+    expect(page1.entries.map((e) => `${e.runId}:${e.role}:${e.text}`)).toEqual([
+      `${RUN_2}:user:Second`,
+      `${RUN_2}:assistant:Reply 2`,
+      `${RUN_3}:user:Steer`,
+      `${RUN_3}:assistant:Reply 3`,
+    ]);
+
+    const page2 = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+      cursor: page1.nextCursor ?? undefined,
+      limit: 2,
+    });
+    expect(page2.nextCursor).toBeNull();
+    expect(page2.entries.map((e) => `${e.runId}:${e.role}:${e.text}`)).toEqual([
+      `${RUN_1}:user:First`,
+      `${RUN_1}:assistant:Reply 1`,
+    ]);
+  });
+
+  it('reaches older runs beyond 2000 runs via cursor, runId, and linkId filters', async () => {
+    const link1 = makeLink({
+      id: LINK_1,
+      ordinal: 1,
+      sessionId: 'sdk-session-1',
+      state: 'superseded',
+    });
+    const link2 = makeLink({
+      id: LINK_2,
+      ordinal: 2,
+      sessionId: 'sdk-session-2',
+      state: 'active',
+      predecessorId: LINK_1,
+    });
+
+    const runs: StoredBotRun[] = [];
+    const events1: FlatStreamEventUnion[] = [];
+    for (let seq = 1; seq <= 2005; seq++) {
+      const isOldLink = seq <= 3;
+      const runId =
+        seq === 1
+          ? RUN_1
+          : `01955b3c-8f8a-7f2a-9a3b-${String(seq).padStart(12, '0')}`;
+      const prompt = `Prompt ${seq}`;
+      runs.push(
+        makeRun({
+          id: runId,
+          sequence: seq,
+          linkId: isOldLink ? LINK_1 : LINK_2,
+          sessionId: isOldLink ? 'sdk-session-1' : 'sdk-session-2',
+          prompt,
+          startedAt: seq * 10,
+          endedAt: seq * 10 + 5,
+        }),
+      );
+      if (isOldLink) {
+        events1.push(
+          {
+            eventType: 'message_start',
+            id: `eu-${seq}`,
+            messageId: `u-${seq}`,
+            role: 'user',
+            timestamp: seq * 10,
+          },
+          {
+            eventType: 'text_delta',
+            id: `eu-d-${seq}`,
+            messageId: `u-${seq}`,
+            blockIndex: 0,
+            delta: prompt,
+            timestamp: seq * 10 + 1,
+          },
+          {
+            eventType: 'message_start',
+            id: `ea-${seq}`,
+            messageId: `a-${seq}`,
+            role: 'assistant',
+            timestamp: seq * 10 + 2,
+          },
+          {
+            eventType: 'text_delta',
+            id: `ea-d-${seq}`,
+            messageId: `a-${seq}`,
+            blockIndex: 0,
+            delta: `Reply ${seq}`,
+            timestamp: seq * 10 + 3,
+          },
+        );
+      }
+    }
+
+    const { reader } = setup({
+      runs,
+      links: [link1, link2],
+      eventsBySession: {
+        'sdk-session-1': events1,
+        'sdk-session-2': [],
+      },
+    });
+
+    const byCursor = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+      cursor: '2',
+      limit: 10,
+    });
+    expect(byCursor).toEqual({
+      entries: [
+        { runId: RUN_1, role: 'user', text: 'Prompt 1', timestamp: 10 },
+        { runId: RUN_1, role: 'assistant', text: 'Reply 1', timestamp: 12 },
+      ],
+      nextCursor: null,
+    });
+
+    const byRunId = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+      runId: RUN_1,
+    });
+    expect(byRunId).toEqual({
+      entries: [
+        { runId: RUN_1, role: 'user', text: 'Prompt 1', timestamp: 10 },
+        { runId: RUN_1, role: 'assistant', text: 'Reply 1', timestamp: 12 },
+      ],
+      nextCursor: null,
+    });
+
+    const byLinkId = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+      linkId: LINK_1,
+      limit: 2,
+    });
+    expect(byLinkId.nextCursor).toBe('2');
+    expect(
+      byLinkId.entries.map((e) => `${e.runId}:${e.role}:${e.text}`),
+    ).toEqual([
+      '01955b3c-8f8a-7f2a-9a3b-000000000002:user:Prompt 2',
+      '01955b3c-8f8a-7f2a-9a3b-000000000002:assistant:Reply 2',
+      '01955b3c-8f8a-7f2a-9a3b-000000000003:user:Prompt 3',
+      '01955b3c-8f8a-7f2a-9a3b-000000000003:assistant:Reply 3',
+    ]);
+  });
+
+  it('keeps exact clientMessageId priority and avoids swapping repeated-prompt replies for turns 1, 3, 2', async () => {
+    const link1 = makeLink({ id: LINK_1, sessionId: 'sdk-session-1' });
+    const run1 = makeRun({
+      id: RUN_1,
+      sequence: 1,
+      prompt: 'Same',
+      startedAt: 1000,
+    });
+    const run2 = makeRun({
+      id: RUN_2,
+      sequence: 2,
+      prompt: 'Same',
+      startedAt: 3000,
+    });
+    const run3 = makeRun({
+      id: RUN_3,
+      sequence: 3,
+      prompt: 'Same',
+      steersRunId: RUN_1,
+      startedAt: 2000,
+    });
+
+    const events: FlatStreamEventUnion[] = [
+      {
+        eventType: 'message_start',
+        id: 'e1',
+        messageId: 'u1',
+        role: 'user',
+        clientMessageId: RUN_1,
+        timestamp: 1000,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e2',
+        messageId: 'u1',
+        blockIndex: 0,
+        delta: 'Same',
+        timestamp: 1001,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e3',
+        messageId: 'a1',
+        role: 'assistant',
+        timestamp: 1002,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e4',
+        messageId: 'a1',
+        blockIndex: 0,
+        delta: 'Reply 1',
+        timestamp: 1003,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e5',
+        messageId: 'u3',
+        role: 'user',
+        timestamp: 2000,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e6',
+        messageId: 'u3',
+        blockIndex: 0,
+        delta: 'Same',
+        timestamp: 2001,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e7',
+        messageId: 'a3',
+        role: 'assistant',
+        timestamp: 2002,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e8',
+        messageId: 'a3',
+        blockIndex: 0,
+        delta: 'Reply 3',
+        timestamp: 2003,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e9',
+        messageId: 'u2',
+        role: 'user',
+        timestamp: 3000,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e10',
+        messageId: 'u2',
+        blockIndex: 0,
+        delta: 'Same',
+        timestamp: 3001,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e11',
+        messageId: 'a2',
+        role: 'assistant',
+        timestamp: 3002,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e12',
+        messageId: 'a2',
+        blockIndex: 0,
+        delta: 'Reply 2',
+        timestamp: 3003,
+      },
+    ];
+
+    const { reader } = setup({
+      runs: [run1, run2, run3],
+      links: [link1],
+      eventsBySession: { 'sdk-session-1': events },
+    });
+
+    const result = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+    });
+    expect(result.entries.map((e) => `${e.runId}:${e.role}:${e.text}`)).toEqual(
+      [
+        `${RUN_1}:user:Same`,
+        `${RUN_1}:assistant:Reply 1`,
+        `${RUN_2}:user:Same`,
+        `${RUN_2}:assistant:Reply 2`,
+        `${RUN_3}:user:Same`,
+        `${RUN_3}:assistant:Reply 3`,
+      ],
+    );
+  });
+
+  it('Major 5: excludes undelivered stopped runs (startedAt null) from fallback matching while keeping interrupted turns that reached history', async () => {
+    const link1 = makeLink({ id: LINK_1, sessionId: 'sdk-session-1' });
+    const undeliveredStop = makeRun({
+      id: RUN_1,
+      sequence: 1,
+      linkId: LINK_1,
+      sessionId: 'sdk-session-1',
+      state: 'stopped',
+      prompt: 'Retry me',
+      startedAt: null,
+      endedAt: 1005,
+    });
+    const interruptedDelivered = makeRun({
+      id: RUN_2,
+      sequence: 2,
+      linkId: LINK_1,
+      sessionId: 'sdk-session-1',
+      state: 'interrupted',
+      prompt: 'Interrupted turn',
+      startedAt: 2000,
+      endedAt: 2005,
+    });
+    const retriedSuccess = makeRun({
+      id: RUN_3,
+      sequence: 3,
+      linkId: LINK_1,
+      sessionId: 'sdk-session-1',
+      state: 'completed',
+      prompt: 'Retry me',
+      startedAt: 3000,
+      endedAt: 3010,
+    });
+
+    // History has no clientMessageId replay markers; only the interrupted turn and the retry's sole answer exist.
+    const events: FlatStreamEventUnion[] = [
+      {
+        eventType: 'message_start',
+        id: 'e1',
+        messageId: 'u-int',
+        role: 'user',
+        timestamp: 2000,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e2',
+        messageId: 'u-int',
+        blockIndex: 0,
+        delta: 'Interrupted turn',
+        timestamp: 2001,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e3',
+        messageId: 'a-int',
+        role: 'assistant',
+        timestamp: 2002,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e4',
+        messageId: 'a-int',
+        blockIndex: 0,
+        delta: 'Partial before interrupt',
+        timestamp: 2003,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e5',
+        messageId: 'u-retry',
+        role: 'user',
+        timestamp: 3000,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e6',
+        messageId: 'u-retry',
+        blockIndex: 0,
+        delta: 'Retry me',
+        timestamp: 3001,
+      },
+      {
+        eventType: 'message_start',
+        id: 'e7',
+        messageId: 'a-retry',
+        role: 'assistant',
+        timestamp: 3002,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'e8',
+        messageId: 'a-retry',
+        blockIndex: 0,
+        delta: 'Sole answer',
+        timestamp: 3003,
+      },
+    ];
+
+    const { reader } = setup({
+      runs: [undeliveredStop, interruptedDelivered, retriedSuccess],
+      links: [link1],
+      eventsBySession: { 'sdk-session-1': events },
+    });
+
+    const result = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+    });
+    expect(result.entries.map((e) => `${e.runId}:${e.role}:${e.text}`)).toEqual(
+      [
+        `${RUN_2}:user:Interrupted turn`,
+        `${RUN_2}:assistant:Partial before interrupt`,
+        `${RUN_3}:user:Retry me`,
+        `${RUN_3}:assistant:Sole answer`,
+      ],
+    );
   });
 });

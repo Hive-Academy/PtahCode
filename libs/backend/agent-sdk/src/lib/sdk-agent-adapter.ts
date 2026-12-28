@@ -1542,7 +1542,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
       continuationRedelivery?: boolean;
     },
   ): Promise<
-    AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
+    AsyncIterable<FlatStreamEventUnion> & {
+      readonly toolProfileApplied?: true;
+      readonly createdSessionToken?: string;
+    }
   > {
     if (!this.initialized) {
       throw this.notInitializedError();
@@ -1759,6 +1762,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         ),
       }),
       toolProfileApplied ? { toolProfileApplied: true as const } : {},
+      botAdmission.isBot ? { createdSessionToken: sessionToken } : {},
     );
   }
 
@@ -2030,7 +2034,11 @@ export class SdkAgentAdapter implements IAgentAdapter {
       continuationRedelivery?: boolean;
     },
   ): Promise<
-    AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
+    AsyncIterable<FlatStreamEventUnion> & {
+      readonly toolProfileApplied?: true;
+      readonly createdSessionToken?: string;
+      readonly reusedExistingStream?: true;
+    }
   > {
     const started: LeaseHolder = {};
     try {
@@ -2064,7 +2072,11 @@ export class SdkAgentAdapter implements IAgentAdapter {
     },
     started: LeaseHolder = {},
   ): Promise<
-    AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
+    AsyncIterable<FlatStreamEventUnion> & {
+      readonly toolProfileApplied?: true;
+      readonly createdSessionToken?: string;
+      readonly reusedExistingStream?: true;
+    }
   > {
     if (!this.initialized) {
       throw this.notInitializedError();
@@ -2072,7 +2084,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
     const existingSession = this.sessionLifecycle.find(sessionId as string);
     if (existingSession && existingSession.query) {
-      this.admitBotSession({
+      const existingBotAdmission = this.admitBotSession({
         configBotId: blankToUndefined(config?.botId),
         hasExplicitBotId: config?.botId !== undefined,
         runtime: config?.runtime,
@@ -2093,41 +2105,51 @@ export class SdkAgentAdapter implements IAgentAdapter {
       // Same query, same run: the record's token and frozen accounting. The
       // owner already holds this run, so nothing is reseeded; with no owner
       // (released), the stream publishes nothing rather than recreating one.
-      return this.streamTransformer.transform({
-        sdkQuery: existingSession.query,
-        sessionId,
-        initialModel: existingSession.currentModel,
-        runToken: existingSession.token,
-        usageCostSource: existingSession.usageCostSource,
-        accountingAuthEnv: existingSession.accountingAuthEnv,
-        capacityRoute: existingSession.capacityRoute,
-        statsGeneration:
-          this.statsOwner.leaseOf(sessionId as string)?.generation ?? null,
-        onSessionIdResolved: this.callbacks.getSessionIdResolved(),
-        onResultStats: this.wrapResultStatsForActivity(
+      return Object.assign(
+        this.streamTransformer.transform({
+          sdkQuery: existingSession.query,
           sessionId,
-          existingSession.token,
-          this.callbacks.getResultStats(),
-        ),
-        onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
-        onTurnEnd: this.releaseTurnOnResult(sessionId, existingSession.token),
-        turnIdentity: {
-          takeAtResult: (result) =>
-            this.sessionLifecycle.takeResultClientMessageId(sessionId, result),
-          wasLastResultInterruptedLate: () =>
-            this.sessionLifecycle.wasLastResultInterruptedLate(sessionId),
-          takeInterruptRetirement: () =>
-            this.sessionLifecycle.takeInterruptRetirement(sessionId),
-          takeDisplacedRetirement: () =>
-            this.sessionLifecycle.takeDisplacedRetirement(sessionId),
-          subscribeRetirement: (wake) =>
-            this.sessionLifecycle.subscribeRetirement(sessionId, wake),
-        },
-        ...this.budgetStreamCallbacks(sessionId, existingSession.token),
-        tabId: config?.tabId,
-        // The run's compaction tap, as the stream that started it passes it.
-        ...this.streamTaps.get(existingSession.query),
-      });
+          initialModel: existingSession.currentModel,
+          runToken: existingSession.token,
+          usageCostSource: existingSession.usageCostSource,
+          accountingAuthEnv: existingSession.accountingAuthEnv,
+          capacityRoute: existingSession.capacityRoute,
+          statsGeneration:
+            this.statsOwner.leaseOf(sessionId as string)?.generation ?? null,
+          onSessionIdResolved: this.callbacks.getSessionIdResolved(),
+          onResultStats: this.wrapResultStatsForActivity(
+            sessionId,
+            existingSession.token,
+            this.callbacks.getResultStats(),
+          ),
+          onLiveStats: this.wrapLiveStatsForBudget(
+            this.callbacks.getLiveStats(),
+          ),
+          onTurnEnd: this.releaseTurnOnResult(sessionId, existingSession.token),
+          turnIdentity: {
+            takeAtResult: (result) =>
+              this.sessionLifecycle.takeResultClientMessageId(
+                sessionId,
+                result,
+              ),
+            wasLastResultInterruptedLate: () =>
+              this.sessionLifecycle.wasLastResultInterruptedLate(sessionId),
+            takeInterruptRetirement: () =>
+              this.sessionLifecycle.takeInterruptRetirement(sessionId),
+            takeDisplacedRetirement: () =>
+              this.sessionLifecycle.takeDisplacedRetirement(sessionId),
+            subscribeRetirement: (wake) =>
+              this.sessionLifecycle.subscribeRetirement(sessionId, wake),
+          },
+          ...this.budgetStreamCallbacks(sessionId, existingSession.token),
+          tabId: config?.tabId,
+          // The run's compaction tap, as the stream that started it passes it.
+          ...this.streamTaps.get(existingSession.query),
+        }),
+        existingBotAdmission.isBot
+          ? { reusedExistingStream: true as const }
+          : {},
+      );
     }
 
     const mcpServerRunning = config?.mcpServerRunning ?? true;
@@ -2235,8 +2257,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
         sessionId,
         config?.pluginConfigAncestorRoots,
       );
+    const { checkBeforeDispatch, ...configWithoutCheck } = config ?? {};
     const sessionConfigWithProfileModel = {
-      ...config,
+      ...configWithoutCheck,
       ...(botAdmission.botId ? { botId: botAdmission.botId } : {}),
       pluginConfigAncestorRoots,
       ...(providerProfile ? { model: providerProfile.model } : {}),
@@ -2290,6 +2313,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       capacityRoute,
       toolProfileApplied,
     } = await this.sessionLifecycle.executeQuery({
+      ...(checkBeforeDispatch && { checkBeforeDispatch }),
       phase,
       skills: config?.skills,
       sessionId,
@@ -2430,6 +2454,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         ),
       }),
       toolProfileApplied ? { toolProfileApplied: true as const } : {},
+      botAdmission.isBot ? { createdSessionToken: sessionToken } : {},
     );
   }
 

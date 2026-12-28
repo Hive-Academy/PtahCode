@@ -147,12 +147,24 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
   }
 
   async start(input: BotHostStartInput): Promise<BotHostStartResult> {
+    if (input.signal?.aborted) {
+      return {
+        started: false,
+        code: 'SESSION_ENDED',
+        reason: safePublicHostReason(
+          'SESSION_ENDED',
+          'Bot session start was cancelled.',
+        ),
+        confirmedNotDelivered: true,
+      };
+    }
     const parsedEffort = parseClaudeEffort(input.config.effort);
     if (!parsedEffort.ok) {
       return {
         started: false,
         code: parsedEffort.code,
         reason: parsedEffort.reason,
+        confirmedNotDelivered: true,
       };
     }
 
@@ -171,6 +183,9 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
         name: input.botName,
         clientMessageId: input.runId,
         permissionLevel: input.config.policy.initialLevel,
+        ...(input.signal
+          ? { isCancelled: () => input.signal?.aborted === true }
+          : {}),
       });
     } catch (error: unknown) {
       const code = mapHostErrorToCode(error);
@@ -202,6 +217,9 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
         started: false,
         code,
         reason: safePublicHostReason(code, 'Failed to start bot session.'),
+        ...(result.confirmedNotDelivered === true
+          ? { confirmedNotDelivered: true }
+          : {}),
       };
     }
     const resolvedSessionId = this.deps.sessionLifecycle?.find(
@@ -214,12 +232,24 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
   }
 
   async send(input: BotHostSendInput): Promise<BotHostSendResult> {
+    if (input.signal?.aborted) {
+      return {
+        sent: false,
+        code: 'SESSION_ENDED',
+        reason: safePublicHostReason(
+          'SESSION_ENDED',
+          'Bot session continuation was cancelled.',
+        ),
+        confirmedNotDelivered: true,
+      };
+    }
     const parsedEffort = parseClaudeEffort(input.config.effort);
     if (!parsedEffort.ok) {
       return {
         sent: false,
         code: parsedEffort.code,
         reason: parsedEffort.reason,
+        confirmedNotDelivered: true,
       };
     }
 
@@ -238,6 +268,9 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
           : {}),
         clientMessageId: input.runId,
         permissionLevel: input.config.policy.initialLevel,
+        ...(input.signal
+          ? { isCancelled: () => input.signal?.aborted === true }
+          : {}),
       });
     } catch (error: unknown) {
       const code = mapHostErrorToCode(error);
@@ -266,6 +299,9 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
         sent: false,
         code,
         reason: safePublicHostReason(code, 'Failed to send bot message.'),
+        ...(result.confirmedNotDelivered === true
+          ? { confirmedNotDelivered: true }
+          : {}),
       };
     }
     return { sent: true };

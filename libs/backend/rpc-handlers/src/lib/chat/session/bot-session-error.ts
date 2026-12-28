@@ -16,6 +16,11 @@ export interface BotSessionLaunchFailure {
   readonly success: false;
   readonly error: string;
   readonly errorCode?: RpcUserErrorCode;
+  /**
+   * True only when the host explicitly confirmed no SDK query was started and
+   * no prompt was delivered (never set on unexpected exceptions).
+   */
+  readonly confirmedNotDelivered?: boolean;
 }
 
 /** Extracts a structured {@link RpcUserErrorCode} from bot launch/resume errors. */

@@ -303,6 +303,13 @@ export interface ChildLaunchRoute {
 
 type ChildCheck = (route?: ChildLaunchRoute) => void;
 
+class BotPreDispatchCancelledError extends RpcUserError {
+  constructor(message: string) {
+    super(message, 'SESSION_ENDED');
+    this.name = 'BotPreDispatchCancelledError';
+  }
+}
+
 /** Input of {@link ChatSessionService.startBotSession} (Bots phase 2b). */
 export interface BotSessionStartParams extends MainSessionAccountSelection {
   readonly botId: string;
@@ -315,6 +322,7 @@ export interface BotSessionStartParams extends MainSessionAccountSelection {
   readonly name?: string;
   readonly clientMessageId?: string;
   readonly permissionLevel?: PermissionLevel;
+  readonly isCancelled?: () => boolean;
 }
 
 /** Input of {@link ChatSessionService.continueBotSession} (Bots phase 2b). */
@@ -340,6 +348,7 @@ export type BotSessionLaunchResult =
 interface SdkSessionLaunch {
   readonly userTypedSlash?: true;
   readonly botId?: string;
+  readonly isCancelled?: () => boolean;
   readonly checkBeforeDispatch?: ChildCheck;
   readonly spaceSnapshotAtDispatch?: () => void;
   readonly piConsent?: { model: string; stamp: string };
@@ -581,8 +590,11 @@ export class ChatSessionService {
     return (this.userIntentMap ??= new Map());
   }
 
-  // Bot sessions whose live query was resumed with `noTools: true` (rollover summary).
+  // Bot sessions whose live query was resumed with `noTools: true` (rollover summary),
+  // plus the owning session token (or null when the adapter lacks token APIs).
   private readonly summaryOnlyBotSessions = new Set<string>();
+  private readonly summaryOnlyBotTokens: Record<string, string | null> =
+    Object.create(null);
 
   // Starts are keyed by tab until the SDK resolves its session UUID.
   private sessionRoles?: Map<string, ChatSessionRole | 'unsupported'>;
@@ -1167,6 +1179,7 @@ export class ChatSessionService {
           this.userLanePins?.clear(sessionId);
         this.pendingLineage.delete(sessionId);
         this.summaryOnlyBotSessions?.delete(sessionId);
+        delete this.summaryOnlyBotTokens?.[sessionId];
         // Before ID resolution SessionControl emits the tab ID as sessionId.
         const tabId =
           this.handoffLifecycle?.find(sessionId as SessionId)?.tabId ??
@@ -2487,6 +2500,7 @@ export class ChatSessionService {
         success: false,
         errorCode: 'UNAUTHORIZED_WORKSPACE',
         error: 'Access denied: workspace path is not an open folder.',
+        confirmedNotDelivered: true,
       };
     }
     const unsafeStart = this.rejectIfUnsafeWorkspace(
@@ -2498,9 +2512,18 @@ export class ChatSessionService {
         success: false,
         errorCode: 'UNAUTHORIZED_WORKSPACE',
         error: unsafeStart.error,
+        confirmedNotDelivered: true,
       };
     }
     try {
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session start was cancelled.',
+          confirmedNotDelivered: true,
+        };
+      }
       const preparationProviderId =
         this.activeProvider?.resolveActiveAuthForPath(workspacePath).providerId;
       if (
@@ -2511,12 +2534,21 @@ export class ChatSessionService {
           success: false,
           errorCode: 'BOT_RUNTIME_UNSUPPORTED',
           error: `Bot sessions require the claude-sdk runtime, but workspace provider '${preparationProviderId}' uses '${providerRuntimeFor(preparationProviderId)}'.`,
+          confirmedNotDelivered: true,
         };
       }
       const accountSelection = await this.gateAccount({
         workspacePath,
         accountSelection: params.accountSelection,
       });
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session start was cancelled.',
+          confirmedNotDelivered: true,
+        };
+      }
       let mcpServerRunning = this.sdkContext.isMcpServerRunning();
       if (mcpServerRunning) {
         const registration =
@@ -2529,11 +2561,20 @@ export class ChatSessionService {
           );
         }
       }
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session start was cancelled.',
+          confirmedNotDelivered: true,
+        };
+      }
       await this.launchSdkSession({
         logLabel: 'bots:start',
         expectedRuntime: 'claude-sdk',
         preparationProviderId,
         botId: params.botId,
+        ...(params.isCancelled ? { isCancelled: params.isCancelled } : {}),
         tabId: params.tabId,
         workspaceId: workspacePath,
         projectPath: workspacePath,
@@ -2557,12 +2598,15 @@ export class ChatSessionService {
       });
       return { success: true };
     } catch (error: unknown) {
-      return mapBotSessionError({
+      const failure = mapBotSessionError({
         error,
         accountFailure: mainSessionAccountFailure(error),
         nativeFailure: this.nativeFailure(error),
         logger: this.logger,
       });
+      return error instanceof BotPreDispatchCancelledError
+        ? { ...failure, confirmedNotDelivered: true }
+        : failure;
     }
   }
 
@@ -2583,6 +2627,7 @@ export class ChatSessionService {
         success: false,
         errorCode: 'UNAUTHORIZED_WORKSPACE',
         error: 'Access denied: workspace path is not an open folder.',
+        confirmedNotDelivered: true,
       };
     }
     const unsafeStart = this.rejectIfUnsafeWorkspace(
@@ -2594,6 +2639,7 @@ export class ChatSessionService {
         success: false,
         errorCode: 'UNAUTHORIZED_WORKSPACE',
         error: unsafeStart.error,
+        confirmedNotDelivered: true,
       };
     }
     let driveAttempt: string | undefined;
@@ -2607,9 +2653,18 @@ export class ChatSessionService {
           success: false,
           errorCode: 'BOT_POLICY_UNAVAILABLE',
           error: 'Bot session memory provenance does not match this bot.',
+          confirmedNotDelivered: true,
         };
       }
       driveAttempt = await this.driverLock.beginDrive(sessionId, tabId);
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session continuation was cancelled.',
+          confirmedNotDelivered: true,
+        };
+      }
       const preparationProviderId =
         this.activeProvider?.resolveActiveAuthForPath(workspacePath).providerId;
       if (
@@ -2620,6 +2675,7 @@ export class ChatSessionService {
           success: false,
           errorCode: 'BOT_RUNTIME_UNSUPPORTED',
           error: `Bot sessions require the claude-sdk runtime, but workspace provider '${preparationProviderId}' uses '${providerRuntimeFor(preparationProviderId)}'.`,
+          confirmedNotDelivered: true,
         };
       }
       await this.gateAccount({
@@ -2631,6 +2687,7 @@ export class ChatSessionService {
           success: false,
           errorCode: 'SESSION_ENDED',
           error: 'Bot session continuation was cancelled.',
+          confirmedNotDelivered: true,
         };
       }
       let mcpRegisteredForSubagents = true;
@@ -2644,6 +2701,7 @@ export class ChatSessionService {
           success: false,
           errorCode: 'SESSION_ENDED',
           error: 'Bot session continuation was cancelled.',
+          confirmedNotDelivered: true,
         };
       }
       let live = this.hasLiveSessionStream(sessionId, tabId);
@@ -2652,10 +2710,40 @@ export class ChatSessionService {
         !params.noTools &&
         this.summaryOnlyBotSessions.has(sessionId)
       ) {
-        await this.sdkAdapter.interruptSession(sessionId, 'config-reinit');
-        this.summaryOnlyBotSessions.delete(sessionId);
-        live = false;
+        const summaryOnlyToken = this.summaryOnlyBotTokens[sessionId] ?? null;
+        const currentToken =
+          typeof this.sdkAdapter.getSessionToken === 'function'
+            ? this.sdkAdapter.getSessionToken(sessionId)
+            : null;
+        if (
+          summaryOnlyToken === null ||
+          currentToken === null ||
+          summaryOnlyToken === currentToken
+        ) {
+          await this.sdkAdapter.interruptSession(sessionId, 'config-reinit');
+          if (
+            !this.summaryOnlyBotSessions.has(sessionId) ||
+            (this.summaryOnlyBotTokens[sessionId] ?? null) === summaryOnlyToken
+          ) {
+            this.summaryOnlyBotSessions.delete(sessionId);
+            delete this.summaryOnlyBotTokens[sessionId];
+          }
+          live = false;
+        } else {
+          this.summaryOnlyBotSessions.delete(sessionId);
+          delete this.summaryOnlyBotTokens[sessionId];
+        }
+        if (params.isCancelled?.()) {
+          return {
+            success: false,
+            errorCode: 'SESSION_ENDED',
+            error: 'Bot session continuation was cancelled.',
+            confirmedNotDelivered: true,
+          };
+        }
       }
+      let createdNewRecord = false;
+      let resumedSessionToken: string | null = null;
       if (!live) {
         const resumeResult = await this.autoResumeIfInactive(
           sessionId,
@@ -2677,9 +2765,7 @@ export class ChatSessionService {
           mcpRegisteredForSubagents,
           {
             deliversFollowUp: false,
-            ...(params.isCancelled
-              ? { parentDeliveryCancelled: params.isCancelled }
-              : {}),
+            ...(params.isCancelled ? { botCancelled: params.isCancelled } : {}),
           },
         );
         if ('error' in resumeResult) {
@@ -2694,13 +2780,32 @@ export class ChatSessionService {
                 ? 'Bot session continuation was cancelled.'
                 : 'Failed to resume bot session.'),
             ...(errorCode ? { errorCode } : {}),
+            confirmedNotDelivered: true,
           };
         }
-        if (resumeResult.justResumed) {
-          if (params.noTools) {
-            this.summaryOnlyBotSessions.add(sessionId);
-          } else {
-            this.summaryOnlyBotSessions.delete(sessionId);
+        createdNewRecord =
+          resumeResult.justResumed &&
+          resumeResult.reusedExistingStream !== true;
+        resumedSessionToken = createdNewRecord
+          ? (resumeResult.resumedSessionToken ?? null)
+          : null;
+        if (createdNewRecord && !params.isCancelled?.()) {
+          const currentToken =
+            typeof this.sdkAdapter.getSessionToken === 'function'
+              ? this.sdkAdapter.getSessionToken(sessionId)
+              : null;
+          const tokenMatchesCurrent =
+            resumedSessionToken === null ||
+            currentToken === null ||
+            currentToken === resumedSessionToken;
+          if (tokenMatchesCurrent) {
+            if (params.noTools) {
+              this.summaryOnlyBotSessions.add(sessionId);
+              this.summaryOnlyBotTokens[sessionId] = resumedSessionToken;
+            } else {
+              this.summaryOnlyBotSessions.delete(sessionId);
+              delete this.summaryOnlyBotTokens[sessionId];
+            }
           }
         }
       } else {
@@ -2736,31 +2841,104 @@ export class ChatSessionService {
         }
       }
       if (params.isCancelled?.()) {
+        if (createdNewRecord) {
+          if (
+            this.summaryOnlyBotSessions.has(sessionId) &&
+            (this.summaryOnlyBotTokens[sessionId] ?? null) ===
+              resumedSessionToken
+          ) {
+            this.summaryOnlyBotSessions.delete(sessionId);
+            delete this.summaryOnlyBotTokens[sessionId];
+          }
+          await this.teardownCancelledBotResume(sessionId, resumedSessionToken);
+        }
         return {
           success: false,
           errorCode: 'SESSION_ENDED',
           error: 'Bot session continuation was cancelled.',
+          confirmedNotDelivered: true,
         };
       }
-      await this.sdkAdapter.sendMessageToSession(sessionId, params.prompt, {
-        ...(this.sdkAdapter.activateSessionTab ? { tabId } : {}),
-        ...(params.clientMessageId
-          ? { clientMessageId: params.clientMessageId }
-          : {}),
-        admission: 'require-idle',
-      });
+      try {
+        await this.sdkAdapter.sendMessageToSession(sessionId, params.prompt, {
+          ...(this.sdkAdapter.activateSessionTab ? { tabId } : {}),
+          ...(params.clientMessageId
+            ? { clientMessageId: params.clientMessageId }
+            : {}),
+          ...(params.isCancelled
+            ? {
+                checkBeforeDispatch: () => {
+                  if (params.isCancelled?.()) {
+                    throw new BotPreDispatchCancelledError(
+                      'Bot session continuation was cancelled.',
+                    );
+                  }
+                },
+              }
+            : {}),
+          admission: 'require-idle',
+        });
+      } catch (sendError: unknown) {
+        if (
+          createdNewRecord &&
+          (params.isCancelled?.() ||
+            sendError instanceof BotPreDispatchCancelledError)
+        ) {
+          if (
+            this.summaryOnlyBotSessions.has(sessionId) &&
+            (this.summaryOnlyBotTokens[sessionId] ?? null) ===
+              resumedSessionToken
+          ) {
+            this.summaryOnlyBotSessions.delete(sessionId);
+            delete this.summaryOnlyBotTokens[sessionId];
+          }
+          await this.teardownCancelledBotResume(sessionId, resumedSessionToken);
+        }
+        throw sendError;
+      }
       return { success: true };
     } catch (error: unknown) {
       await this.driverLock.abandonDrive(sessionId, driveAttempt);
-      return mapBotSessionError({
+      const failure = mapBotSessionError({
         error,
         accountFailure: mainSessionAccountFailure(error),
         nativeFailure: this.nativeFailure(error),
         logger: this.logger,
       });
+      return error instanceof BotPreDispatchCancelledError ||
+        error instanceof SessionAdmissionRefusedError
+        ? { ...failure, confirmedNotDelivered: true }
+        : failure;
     } finally {
       await this.driverLock.settleDrive(sessionId, driveAttempt);
     }
+  }
+
+  private async teardownCancelledBotResume(
+    sessionId: SessionId,
+    resumedSessionToken: string | null,
+  ): Promise<void> {
+    const hasTokenApi =
+      typeof this.sdkAdapter.getSessionToken === 'function' &&
+      typeof this.sdkAdapter.endSessionIfTokenMatches === 'function';
+    if (hasTokenApi) {
+      if (resumedSessionToken !== null) {
+        await this.sdkAdapter.endSessionIfTokenMatches(
+          sessionId,
+          resumedSessionToken,
+          'parent-stop',
+        );
+      }
+      return;
+    }
+    if (
+      resumedSessionToken !== null &&
+      typeof this.sdkAdapter.getSessionToken === 'function' &&
+      this.sdkAdapter.getSessionToken(sessionId) !== resumedSessionToken
+    ) {
+      return;
+    }
+    await this.sdkAdapter.interruptSession(sessionId, 'parent-stop');
   }
 
   /**
@@ -3031,10 +3209,17 @@ export class ChatSessionService {
       const startConfig: AgentSessionStartConfig = {
         ...config,
         ...(consent && { [PI_CHILD_SAVED_ONLY]: true }),
-        ...((checkBeforeDispatch || input.spaceSnapshotAtDispatch) && {
+        ...((checkBeforeDispatch ||
+          input.spaceSnapshotAtDispatch ||
+          input.isCancelled) && {
           checkBeforeDispatch: (
             payload?: Parameters<typeof checkNative>[0],
           ) => {
+            if (input.isCancelled?.()) {
+              throw new BotPreDispatchCancelledError(
+                'Bot session start was cancelled.',
+              );
+            }
             checkBeforeDispatch?.(payload);
             input.spaceSnapshotAtDispatch?.();
           },
@@ -3091,6 +3276,11 @@ export class ChatSessionService {
         pluginConfigAncestorRoots: undefined,
       };
       const startChecked = (launch: AgentSessionStartConfig) => {
+        if (input.isCancelled?.()) {
+          throw new BotPreDispatchCancelledError(
+            'Bot session start was cancelled.',
+          );
+        }
         if (checkBeforeDispatch) checkPrepared();
         if (input.botId) {
           if (!this.botSessionAssociation) {
@@ -3154,6 +3344,30 @@ export class ChatSessionService {
         } catch {
           this.logger.warn(
             '[RPC] Model substitution notice failed; continuing session stream',
+          );
+        }
+      }
+      if (input.botId !== undefined || input.isCancelled !== undefined) {
+        const createdSessionToken =
+          (stream as typeof stream & { readonly createdSessionToken?: string })
+            .createdSessionToken ?? null;
+        const cancelledBeforeAttach = input.isCancelled?.() === true;
+        const ownershipLost =
+          input.botId !== undefined &&
+          createdSessionToken !== null &&
+          typeof this.sdkAdapter.getSessionToken === 'function' &&
+          this.sdkAdapter.getSessionToken(tabId as SessionId) !==
+            createdSessionToken;
+        if (cancelledBeforeAttach || ownershipLost) {
+          await this.teardownCancelledBotResume(
+            tabId as SessionId,
+            createdSessionToken,
+          );
+          throw new RpcUserError(
+            cancelledBeforeAttach
+              ? 'Bot session start was cancelled.'
+              : 'Bot session start was replaced before stream attachment.',
+            'SESSION_ENDED',
           );
         }
       }
@@ -4433,6 +4647,7 @@ export class ChatSessionService {
         this.recoveryRoles?.delete(id);
         this.appliedRoles.delete(id);
         this.summaryOnlyBotSessions.delete(id);
+        delete this.summaryOnlyBotTokens[id];
       }
       this.followUpQueue?.clearTabBinding(params.tabId, params.sessionId);
       for (const run of this.continuationRecoveryTabs.get(params.tabId) ?? []) {
@@ -5288,12 +5503,18 @@ export class ChatSessionService {
     options: {
       deliversFollowUp: boolean;
       parentDeliveryCancelled?: () => boolean;
+      botCancelled?: () => boolean;
       beforeNativeDispatch?: () => void;
       spaceSnapshotAtDispatch?: () => void;
       onNativeAccepted?: () => void;
     } = { deliversFollowUp: false },
   ): Promise<
-    | { justResumed: boolean; promptDelivered?: boolean }
+    | {
+        justResumed: boolean;
+        promptDelivered?: boolean;
+        resumedSessionToken?: string | null;
+        reusedExistingStream?: boolean;
+      }
     | { error: ChatContinueResult }
   > {
     const pi = params.preparationProviderId === 'ptah-pi';
@@ -5556,6 +5777,17 @@ export class ChatSessionService {
           ? {
               model: execution.model,
               providerProfile: execution.providerProfile,
+              ...(params.botId !== undefined && options.botCancelled
+                ? {
+                    checkBeforeDispatch: () => {
+                      if (options.botCancelled?.()) {
+                        throw new BotPreDispatchCancelledError(
+                          'Bot session continuation was cancelled.',
+                        );
+                      }
+                    },
+                  }
+                : {}),
               ...(mainChat && enhancedPromptsContent?.trim()
                 ? { preset: 'enhanced' as const }
                 : {}),
@@ -5603,8 +5835,13 @@ export class ChatSessionService {
       if (nativeId) this.followUpQueue?.commitAdmission(sessionId, nativeId);
       let nativeSucceeded = false;
       let stream: Awaited<ReturnType<IAgentAdapter['resumeSession']>>;
+      let resumedSessionToken: string | null = null;
+      let reusedExistingStream = false;
       const wasActive = this.sdkAdapter.isSessionActive(sessionId);
-      if (options.parentDeliveryCancelled?.()) {
+      if (
+        options.parentDeliveryCancelled?.() ||
+        (params.botId !== undefined && options.botCancelled?.())
+      ) {
         return {
           error: {
             success: false,
@@ -5623,6 +5860,16 @@ export class ChatSessionService {
             ? { ...resumeConfig, pluginConfigAncestorRoots: undefined }
             : resumeConfig,
         );
+        if (params.botId !== undefined) {
+          const streamMeta = stream as typeof stream & {
+            readonly createdSessionToken?: string;
+            readonly reusedExistingStream?: true;
+          };
+          reusedExistingStream = streamMeta.reusedExistingStream === true;
+          resumedSessionToken = reusedExistingStream
+            ? null
+            : (streamMeta.createdSessionToken ?? null);
+        }
         if (execution.runtime !== 'claude-sdk') options.onNativeAccepted?.();
         this.recordQueryRole(
           sessionId,
@@ -5667,6 +5914,39 @@ export class ChatSessionService {
           );
         }
       }
+      // Check cancellation and record ownership strictly for bot resumes
+      // before attaching the stream to the broadcaster, so a cancelled or
+      // replaced bot resume cannot hijack the session's stream maps or end a
+      // replacement query on exit. Ordinary parent-delivery recovery relies
+      // on the pre-launch check above and the cross-session intent check in
+      // `activateOfflineParent` so opening the parent's own history does not
+      // tear down its recovered query.
+      if (params.botId !== undefined) {
+        const cancelledBeforeAttach = options.botCancelled?.() === true;
+        const ownershipLost =
+          !reusedExistingStream &&
+          resumedSessionToken !== null &&
+          typeof this.sdkAdapter.getSessionToken === 'function' &&
+          this.sdkAdapter.getSessionToken(sessionId) !== resumedSessionToken;
+        if (cancelledBeforeAttach || ownershipLost) {
+          if (!reusedExistingStream) {
+            await this.teardownCancelledBotResume(
+              sessionId,
+              resumedSessionToken,
+            );
+          }
+          return {
+            error: {
+              success: false,
+              sessionId,
+              cancelled: true,
+              ...(!filesDelivered
+                ? { attachmentsNeverAdmitted: true as const }
+                : {}),
+            },
+          };
+        }
+      }
       // Not awaited: the renderer's chat:continue timeout is shorter than a
       // turn. A turn that ends before the reply is answered `settled` below.
       this.streamBroadcaster.streamEventsToWebview(
@@ -5679,7 +5959,12 @@ export class ChatSessionService {
         await this.upgradeLegacyLineage(sessionId, lineage.roots);
       this.logger.info(`[RPC] Session ${sessionId} resumed successfully`);
       // A native resume starts the follow-up turn even for an empty prompt.
-      return { justResumed: true, promptDelivered: filesDelivered };
+      return {
+        justResumed: true,
+        promptDelivered: filesDelivered,
+        ...(resumedSessionToken !== null ? { resumedSessionToken } : {}),
+        ...(reusedExistingStream ? { reusedExistingStream: true } : {}),
+      };
     } catch (resumeError) {
       const neverAdmitted = !filesDelivered
         ? { attachmentsNeverAdmitted: true as const }

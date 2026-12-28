@@ -31,16 +31,24 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
   ContextEnrichmentService: class ContextEnrichmentServiceStub {},
 }));
 
-import { SessionAdmissionRefusedError } from '@ptah-extension/agent-sdk';
+import {
+  SessionAdmissionRefusedError,
+  SessionTurnStateRegistry,
+} from '@ptah-extension/agent-sdk';
 import type { IBotSessionAssociation } from '@ptah-extension/memory-contracts';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import type {
   AgentSessionResumeConfig,
+  AgentSessionStartConfig,
+  AIMessageOptions,
+  FlatStreamEventUnion,
+  IAgentAdapter,
   SessionId,
 } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { createFakeDriverLockCoordinator } from '../../../test-utils/fake-driver-lock-coordinator';
 import { createMockModelSettings } from '../../../test-utils/mock-settings';
+import { ChatStreamBroadcaster } from '../streaming/chat-stream-broadcaster.service';
 import { ChatSessionService } from './chat-session.service';
 import { SessionMcpStatusRegistry } from './session-mcp-status.registry';
 
@@ -63,6 +71,7 @@ function makeHarness(
     associationGet?: IBotSessionAssociation['get'];
     liveStream?: boolean;
     sessionActive?: boolean;
+    streamBroadcaster?: ChatStreamBroadcaster;
   } = {},
 ) {
   const logger = createMockLogger();
@@ -75,18 +84,24 @@ function makeHarness(
       }) => void)
     | undefined;
 
-  const startChatSession = jest.fn(async () => {
+  const startChatSession = jest.fn<
+    Promise<AsyncGenerator<FlatStreamEventUnion, void, unknown>>,
+    [AgentSessionStartConfig]
+  >(async () => {
     callOrder.push('startChatSession');
     return emptyStream();
   });
   const resumeSession = jest.fn<
-    Promise<AsyncGenerator<never, void, unknown>>,
+    Promise<AsyncGenerator<FlatStreamEventUnion, void, unknown>>,
     [SessionId, AgentSessionResumeConfig | undefined]
   >(async () => {
     callOrder.push('resumeSession');
     return emptyStream();
   });
-  const sendMessageToSession = jest.fn(async () => {
+  const sendMessageToSession = jest.fn<
+    Promise<void>,
+    [SessionId, string, AIMessageOptions | undefined]
+  >(async () => {
     callOrder.push('sendMessageToSession');
   });
   const setSessionPermissionLevel = jest.fn().mockResolvedValue(undefined);
@@ -212,10 +227,10 @@ function makeHarness(
       resolveEnhancedPromptsContent: jest.fn().mockResolvedValue(undefined),
     } as never,
     { hasSession: jest.fn().mockReturnValue(false) } as never,
-    {
+    (options.streamBroadcaster ?? {
       streamEventsToWebview: jest.fn(),
       isStreaming: jest.fn().mockReturnValue(options.liveStream ?? false),
-    } as never,
+    }) as never,
     {} as never,
     {} as never,
     createMockModelSettings() as never,
@@ -723,5 +738,498 @@ describe('ChatSessionService — bot start & continue', () => {
       'resumeSession',
       'sendMessageToSession',
     ]);
+  });
+
+  it('CR-5076076230: aborts startBotSession before registerRoot and startChatSession when isCancelled fires during preparation', async () => {
+    const h = makeHarness();
+    let cancelled = false;
+    (
+      h.service as unknown as {
+        sdkContext: { resolveEnhancedPromptsContent: jest.Mock };
+      }
+    ).sdkContext.resolveEnhancedPromptsContent.mockImplementationOnce(
+      async () => {
+        cancelled = true;
+        return '';
+      },
+    );
+
+    const res = await h.service.startBotSession({
+      botId: 'bot-1',
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Hello',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      isCancelled: () => cancelled,
+    });
+
+    expect(res).toMatchObject({
+      success: false,
+      errorCode: 'SESSION_ENDED',
+    });
+    expect(h.association.registerRoot).not.toHaveBeenCalled();
+    expect(h.startChatSession).not.toHaveBeenCalled();
+  });
+
+  it('CR-5076076251: tears down a newly resumed query by createdSessionToken, awaits teardown, ignores swaps before resolve, and skips reused streams', async () => {
+    // 1. Inactive session resumed with noTools=true, cancelled immediately after resumeSession:
+    //    awaits endSessionIfTokenMatches with the resumed token (staying pending until teardown resolves),
+    //    clears summaryOnlyBotSessions, skips send.
+    const h = makeHarness({ liveStream: false, sessionActive: false });
+    const adapterWithToken = h.adapter as unknown as {
+      getSessionToken: jest.Mock;
+      endSessionIfTokenMatches: jest.Mock;
+    };
+    let currentToken: string | null = null;
+    let resolveTeardown!: (value: boolean) => void;
+    let teardownPending = false;
+    adapterWithToken.getSessionToken = jest.fn(() => currentToken);
+    adapterWithToken.endSessionIfTokenMatches = jest.fn(
+      (_id: SessionId, token: string) => {
+        teardownPending = true;
+        return new Promise<boolean>((resolve) => {
+          resolveTeardown = (ok) => {
+            teardownPending = false;
+            resolve(ok && token === currentToken);
+          };
+        });
+      },
+    );
+
+    let cancelled = false;
+    h.resumeSession.mockImplementationOnce(async () => {
+      h.callOrder.push('resumeSession');
+      currentToken = 'tok-resumed-1';
+      cancelled = true;
+      return Object.assign(emptyStream(), {
+        createdSessionToken: 'tok-resumed-1',
+      });
+    });
+
+    let settled = false;
+    const res1Promise = h.service
+      .continueBotSession({
+        botId: 'bot-1',
+        sessionId: SESSION_ID,
+        tabId: TAB_ID,
+        workspacePath: WORKSPACE,
+        prompt: 'Summarize',
+        systemPrompt: 'sys',
+        model: 'claude-sonnet-4-5',
+        noTools: true,
+        isCancelled: () => cancelled,
+      })
+      .then((res) => {
+        settled = true;
+        return res;
+      });
+
+    for (let i = 0; i < 20 && !teardownPending; i++) {
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    expect(teardownPending).toBe(true);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    resolveTeardown(true);
+    const res1 = await res1Promise;
+    expect(res1).toMatchObject({
+      success: false,
+      errorCode: 'SESSION_ENDED',
+    });
+    expect(h.sendMessageToSession).not.toHaveBeenCalled();
+    expect(adapterWithToken.endSessionIfTokenMatches).toHaveBeenCalledWith(
+      SESSION_ID,
+      'tok-resumed-1',
+      'parent-stop',
+    );
+    expect(
+      (
+        h.service as unknown as {
+          summaryOnlyBotSessions: Set<string>;
+        }
+      ).summaryOnlyBotSessions.has(SESSION_ID),
+    ).toBe(false);
+
+    // 2. If a replacement query registers BEFORE resumeSession resolves (and sets its own summary marker),
+    //    the cancelled resume receives its own createdSessionToken ('tok-resumed-2'), fails conditional teardown,
+    //    and preserves both the replacement query and the replacement summary marker.
+    const hSwap = makeHarness({ liveStream: false, sessionActive: false });
+    const swapAdapter = hSwap.adapter as unknown as {
+      getSessionToken: jest.Mock;
+      endSessionIfTokenMatches: jest.Mock;
+    };
+    let activeToken = 'tok-resumed-2';
+    let swapCancelled = false;
+    swapAdapter.getSessionToken = jest.fn(() => activeToken);
+    swapAdapter.endSessionIfTokenMatches = jest.fn(
+      async (_id: SessionId, token: string) => token === activeToken,
+    );
+    const swapSummarySet = hSwap.service as unknown as {
+      summaryOnlyBotSessions: Set<string>;
+      summaryOnlyBotTokens: Record<string, string | null>;
+    };
+    hSwap.resumeSession.mockImplementationOnce(async () => {
+      // Simulate stop retiring tok-resumed-2 and a newer summary resume registering tok-replacement
+      // BEFORE this resumeSession call resolves.
+      activeToken = 'tok-replacement';
+      swapSummarySet.summaryOnlyBotSessions.add(SESSION_ID);
+      swapSummarySet.summaryOnlyBotTokens[SESSION_ID] = 'tok-replacement';
+      swapCancelled = true;
+      return Object.assign(emptyStream(), {
+        createdSessionToken: 'tok-resumed-2',
+      });
+    });
+    const res2 = await hSwap.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Resume then replaced before resolve',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      noTools: true,
+      isCancelled: () => swapCancelled,
+    });
+    expect(res2).toMatchObject({ success: false, errorCode: 'SESSION_ENDED' });
+    expect(swapAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
+      SESSION_ID,
+      'tok-resumed-2',
+      'parent-stop',
+    );
+    await expect(
+      swapAdapter.endSessionIfTokenMatches.mock.results[0].value,
+    ).resolves.toBe(false);
+    expect(swapSummarySet.summaryOnlyBotSessions.has(SESSION_ID)).toBe(true);
+    expect(swapSummarySet.summaryOnlyBotTokens[SESSION_ID]).toBe(
+      'tok-replacement',
+    );
+    expect(hSwap.adapter.interruptSession).not.toHaveBeenCalled();
+
+    // 3. Reused existing stream returned from resumeSession: cancellation leaves the existing stream and summary marker alone.
+    const hReused = makeHarness({ liveStream: false, sessionActive: false });
+    const reusedAdapter = hReused.adapter as unknown as {
+      getSessionToken: jest.Mock;
+      endSessionIfTokenMatches: jest.Mock;
+    };
+    reusedAdapter.getSessionToken = jest.fn(() => 'tok-existing');
+    reusedAdapter.endSessionIfTokenMatches = jest.fn(async () => true);
+    const reusedSummaryState = hReused.service as unknown as {
+      summaryOnlyBotSessions: Set<string>;
+      summaryOnlyBotTokens: Record<string, string | null>;
+    };
+    reusedSummaryState.summaryOnlyBotSessions.add(SESSION_ID);
+    reusedSummaryState.summaryOnlyBotTokens[SESSION_ID] = 'tok-existing';
+    let reusedCancelled = false;
+    hReused.resumeSession.mockImplementationOnce(async () => {
+      reusedCancelled = true;
+      return Object.assign(emptyStream(), {
+        reusedExistingStream: true as const,
+      });
+    });
+    const resReused = await hReused.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Cancelled reuse',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      noTools: true,
+      isCancelled: () => reusedCancelled,
+    });
+    expect(resReused).toMatchObject({
+      success: false,
+      errorCode: 'SESSION_ENDED',
+    });
+    expect(reusedAdapter.endSessionIfTokenMatches).not.toHaveBeenCalled();
+    expect(hReused.adapter.interruptSession).not.toHaveBeenCalled();
+    expect(reusedSummaryState.summaryOnlyBotSessions.has(SESSION_ID)).toBe(
+      true,
+    );
+    expect(reusedSummaryState.summaryOnlyBotTokens[SESSION_ID]).toBe(
+      'tok-existing',
+    );
+
+    // 4. Pre-existing live stream: cancellation before send leaves the live stream alone.
+    const hLive = makeHarness({ liveStream: true, sessionActive: true });
+    const liveAdapter = hLive.adapter as unknown as {
+      getSessionToken: jest.Mock;
+      endSessionIfTokenMatches: jest.Mock;
+    };
+    liveAdapter.getSessionToken = jest.fn(() => 'tok-preexisting');
+    liveAdapter.endSessionIfTokenMatches = jest.fn(async () => true);
+    let liveCancelled = false;
+    (hLive.adapter.setSessionModel as jest.Mock).mockImplementationOnce(
+      async () => {
+        liveCancelled = true;
+      },
+    );
+    const res3 = await hLive.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Ordinary turn',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      isCancelled: () => liveCancelled,
+    });
+    expect(res3).toMatchObject({ success: false, errorCode: 'SESSION_ENDED' });
+    expect(liveAdapter.endSessionIfTokenMatches).not.toHaveBeenCalled();
+    expect(hLive.adapter.interruptSession).not.toHaveBeenCalled();
+    expect(hLive.sendMessageToSession).not.toHaveBeenCalled();
+  });
+
+  it('Major 1: cancelled resume swapped for replacement before return never attaches to real broadcaster and never ends replacement when A exits', async () => {
+    const logger = createMockLogger();
+    let activeToken: string | null = null;
+    const endCalls: Array<{ id: SessionId; token: string; cause: string }> = [];
+    const turnState = new SessionTurnStateRegistry();
+
+    const h = makeHarness({ liveStream: false, sessionActive: false });
+    const adapterWithTokens = h.adapter as unknown as {
+      getSessionToken: jest.Mock;
+      endSessionIfTokenMatches: jest.Mock;
+      isSessionActive: jest.Mock;
+    };
+    adapterWithTokens.getSessionToken = jest.fn(() => activeToken);
+    adapterWithTokens.endSessionIfTokenMatches = jest.fn(
+      async (id: SessionId, token: string, cause: string) => {
+        endCalls.push({ id, token, cause });
+        if (token !== activeToken) return false;
+        activeToken = null;
+        return true;
+      },
+    );
+    adapterWithTokens.isSessionActive.mockImplementation(
+      () => activeToken !== null,
+    );
+
+    type BroadcasterArgs = ConstructorParameters<typeof ChatStreamBroadcaster>;
+    const realBroadcaster = new ChatStreamBroadcaster(
+      logger as unknown as BroadcasterArgs[0],
+      {
+        broadcastMessage: jest.fn(async () => undefined),
+        sendMessage: jest.fn(async () => undefined),
+      },
+      h.adapter as unknown as IAgentAdapter,
+      {} as BroadcasterArgs[3],
+      { captureException: jest.fn() } as unknown as BroadcasterArgs[4],
+      {} as BroadcasterArgs[5],
+      {
+        hasSession: () => false,
+        deleteSession: jest.fn(),
+        handleAbort: jest.fn(async () => ({ success: true })),
+      } as unknown as BroadcasterArgs[6],
+      turnState,
+    );
+    const hReal = makeHarness({
+      streamBroadcaster: realBroadcaster,
+    });
+    // Share the same adapter token behavior on hReal.
+    const realAdapter = hReal.adapter as unknown as {
+      getSessionToken: jest.Mock;
+      endSessionIfTokenMatches: jest.Mock;
+      isSessionActive: jest.Mock;
+    };
+    realAdapter.getSessionToken = adapterWithTokens.getSessionToken;
+    realAdapter.endSessionIfTokenMatches =
+      adapterWithTokens.endSessionIfTokenMatches;
+    realAdapter.isSessionActive.mockImplementation(() => activeToken !== null);
+    // Point realBroadcaster's sdkAdapter to realAdapter methods too (same refs).
+
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    // eslint-disable-next-line require-yield
+    async function* streamA(): AsyncGenerator<FlatStreamEventUnion> {
+      await gateA;
+    }
+
+    let releaseB!: () => void;
+    const gateB = new Promise<void>((resolve) => {
+      releaseB = resolve;
+    });
+    // eslint-disable-next-line require-yield
+    async function* streamB(): AsyncGenerator<FlatStreamEventUnion> {
+      await gateB;
+    }
+
+    let loopB: Promise<void> | undefined;
+    let cancelledA = false;
+    hReal.resumeSession.mockImplementationOnce(async () => {
+      // A creates tok-A, then Stop retires A and replacement B (tok-B) attaches to the real broadcaster
+      // BEFORE A's resumeSession returns.
+      activeToken = 'tok-A';
+      activeToken = 'tok-B';
+      cancelledA = true;
+      loopB = realBroadcaster.streamEventsToWebview(
+        SESSION_ID,
+        Object.assign(streamB(), { createdSessionToken: 'tok-B' }),
+        TAB_ID,
+      );
+      await new Promise((r) => setImmediate(r));
+      return Object.assign(streamA(), { createdSessionToken: 'tok-A' });
+    });
+
+    const resA = await hReal.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Resume A',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      isCancelled: () => cancelledA,
+    });
+
+    expect(resA).toMatchObject({
+      success: false,
+      errorCode: 'SESSION_ENDED',
+      confirmedNotDelivered: true,
+    });
+    expect(hReal.sendMessageToSession).not.toHaveBeenCalled();
+    expect(realBroadcaster.isStreaming(SESSION_ID)).toBe(true);
+    expect(activeToken).toBe('tok-B');
+
+    // Now A's aborted stream exits AFTER the swap.
+    releaseA();
+    await new Promise((r) => setImmediate(r));
+    expect(activeToken).toBe('tok-B');
+    expect(realBroadcaster.isStreaming(SESSION_ID)).toBe(true);
+    expect(endCalls.some((c) => c.token === 'tok-B')).toBe(false);
+
+    releaseB();
+    await loopB;
+    expect(activeToken).toBeNull();
+  });
+
+  it('Major 3: Stop during SDK preparation after adapter entry prevents delivery and cleans up newly resumed record', async () => {
+    // 1. startBotSession: Stop flips inside startChatSession preparation before checkBeforeDispatch runs.
+    const hStart = makeHarness();
+    let startCancelled = false;
+    const startLaunchSpy = jest.fn();
+    let startCheckThrew = false;
+    hStart.startChatSession.mockImplementationOnce(async (config) => {
+      startCancelled = true;
+      try {
+        (
+          config as { checkBeforeDispatch?: () => void }
+        ).checkBeforeDispatch?.();
+      } catch (err) {
+        startCheckThrew = true;
+        throw err;
+      }
+      startLaunchSpy();
+      return emptyStream();
+    });
+    const startRes = await hStart.service.startBotSession({
+      botId: 'bot-1',
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Start prompt',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      isCancelled: () => startCancelled,
+    });
+    expect(startCheckThrew).toBe(true);
+    expect(startLaunchSpy).not.toHaveBeenCalled();
+    expect(startRes).toMatchObject({
+      success: false,
+      errorCode: 'SESSION_ENDED',
+      confirmedNotDelivered: true,
+    });
+
+    // 2. continueBotSession (resume path): Stop flips inside resumeSession preparation before checkBeforeDispatch runs.
+    const hResume = makeHarness({ liveStream: false, sessionActive: false });
+    let resumeCancelled = false;
+    const resumeLaunchSpy = jest.fn();
+    let resumeCheckThrew = false;
+    hResume.resumeSession.mockImplementationOnce(async (_id, config) => {
+      resumeCancelled = true;
+      try {
+        config?.checkBeforeDispatch?.();
+      } catch (err) {
+        resumeCheckThrew = true;
+        throw err;
+      }
+      resumeLaunchSpy();
+      return emptyStream();
+    });
+    const resumeRes = await hResume.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Resume prompt',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      isCancelled: () => resumeCancelled,
+    });
+    expect(resumeCheckThrew).toBe(true);
+    expect(resumeLaunchSpy).not.toHaveBeenCalled();
+    expect(resumeRes).toMatchObject({
+      success: false,
+      errorCode: 'SESSION_ENDED',
+      confirmedNotDelivered: true,
+    });
+    expect(hResume.sendMessageToSession).not.toHaveBeenCalled();
+
+    // 3. continueBotSession (send path after fresh resume): Stop flips during message preparation before checkBeforeDispatch;
+    //    refuses delivery and tears down the newly resumed record token-matched.
+    const hSend = makeHarness({ liveStream: false, sessionActive: false });
+    const sendAdapter = hSend.adapter as unknown as {
+      getSessionToken: jest.Mock;
+      endSessionIfTokenMatches: jest.Mock;
+    };
+    sendAdapter.getSessionToken = jest.fn(() => 'tok-fresh-resume');
+    sendAdapter.endSessionIfTokenMatches = jest.fn(async () => true);
+    hSend.resumeSession.mockResolvedValueOnce(
+      Object.assign(emptyStream(), {
+        createdSessionToken: 'tok-fresh-resume',
+      }),
+    );
+    let sendCancelled = false;
+    const sendDispatchSpy = jest.fn();
+    let sendCheckThrew = false;
+    hSend.sendMessageToSession.mockImplementationOnce(
+      async (_id, _prompt, options) => {
+        sendCancelled = true;
+        try {
+          (
+            options as { checkBeforeDispatch?: () => void } | undefined
+          )?.checkBeforeDispatch?.();
+        } catch (err) {
+          sendCheckThrew = true;
+          throw err;
+        }
+        sendDispatchSpy();
+      },
+    );
+    const sendRes = await hSend.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Send prompt',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      isCancelled: () => sendCancelled,
+    });
+    expect(sendCheckThrew).toBe(true);
+    expect(sendDispatchSpy).not.toHaveBeenCalled();
+    expect(sendRes).toMatchObject({
+      success: false,
+      errorCode: 'SESSION_ENDED',
+      confirmedNotDelivered: true,
+    });
+    expect(sendAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
+      SESSION_ID,
+      'tok-fresh-resume',
+      'parent-stop',
+    );
   });
 });

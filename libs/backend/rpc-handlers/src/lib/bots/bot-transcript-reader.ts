@@ -40,7 +40,7 @@ export interface BotTranscriptReaderDependencies {
   readonly botRepository: Pick<BotRepository, 'get'> | null;
   readonly runRepository: Pick<
     BotRunRepository,
-    'findConversation' | 'listRuns'
+    'findConversation' | 'listRuns' | 'findRun'
   > | null;
   readonly historyRead: Pick<ChatHistoryReadService, 'readForResume'> | null;
   readonly logger: Pick<Logger, 'warn'>;
@@ -48,7 +48,8 @@ export interface BotTranscriptReaderDependencies {
 
 const DEFAULT_TRANSCRIPT_RUNS_LIMIT = 25;
 const MAX_TRANSCRIPT_ENTRIES = 200;
-const MAX_SCAN_PAGES = 20;
+// Scans up to 1,000 pages of 100 runs (100,000 runs) per link; older runs past this cap are omitted from alignment.
+const MAX_LINK_SCAN_PAGES = 1000;
 const CURSOR_REGEX = /^[0-9]+$/;
 
 interface ParsedMessage {
@@ -292,26 +293,87 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
       return { entries: [], nextCursor: null };
     }
 
-    const { allRunsDesc, links } = this.loadConversationRunsAndLinks(
-      this.deps.runRepository,
-      snapshot.conversation.id,
-    );
+    const conversationId = snapshot.conversation.id;
+    let targetRunsDesc: StoredBotRun[];
+    let nextCursor: string | null = null;
+    let links: StoredBotSessionLink[] = [];
+
+    if (params.runId !== undefined) {
+      const match = this.deps.runRepository.findRun(
+        conversationId,
+        params.runId,
+      );
+      if (
+        !match ||
+        (params.linkId !== undefined && match.linkId !== params.linkId)
+      ) {
+        return { entries: [], nextCursor: null };
+      }
+      targetRunsDesc = [match];
+    } else {
+      const limit = Math.min(
+        params.limit ?? DEFAULT_TRANSCRIPT_RUNS_LIMIT,
+        BOT_TRANSCRIPT_MAX_LIMIT,
+      );
+      const targetPage = this.deps.runRepository.listRuns({
+        conversationId,
+        linkId: params.linkId,
+        cursor: params.cursor,
+        limit,
+      });
+      links = targetPage.links;
+      if (
+        params.linkId !== undefined &&
+        !links.some((link) => link.id === params.linkId)
+      ) {
+        return { entries: [], nextCursor: null };
+      }
+      targetRunsDesc = targetPage.runs;
+      nextCursor = targetPage.nextCursor;
+      if (targetRunsDesc.length === 0) {
+        return { entries: [], nextCursor: null };
+      }
+    }
+
+    const neededLinkIds = new Set<string>();
+    for (const run of targetRunsDesc) {
+      if (run.startedAt !== null && run.linkId !== null) {
+        neededLinkIds.add(run.linkId);
+      }
+    }
+
+    const alignmentRuns: StoredBotRun[] = [];
+    const loadedTargetLinkAlready =
+      params.runId === undefined &&
+      params.linkId !== undefined &&
+      params.cursor === undefined &&
+      nextCursor === null;
+
+    if (loadedTargetLinkAlready) {
+      alignmentRuns.push(...targetRunsDesc);
+    } else {
+      for (const linkId of neededLinkIds) {
+        const linkPage = this.loadLinkRuns(
+          this.deps.runRepository,
+          conversationId,
+          linkId,
+        );
+        if (links.length === 0) {
+          links = linkPage.links;
+        }
+        alignmentRuns.push(...linkPage.runsDesc);
+      }
+    }
+
+    for (const run of targetRunsDesc) {
+      if (run.startedAt !== null && run.linkId === null) {
+        alignmentRuns.push(run);
+      }
+    }
+
     const linkById = new Map<string, StoredBotSessionLink>(
       links.map((link) => [link.id, link]),
     );
-
-    if (params.linkId !== undefined && !linkById.has(params.linkId)) {
-      return { entries: [], nextCursor: null };
-    }
-
-    const { targetRunsDesc, nextCursor } = this.selectTargetRuns(
-      allRunsDesc,
-      params,
-    );
-    if (targetRunsDesc.length === 0) {
-      return { entries: [], nextCursor: null };
-    }
-
     const resolveSessionId = (run: StoredBotRun): string | null =>
       run.sessionId ??
       (run.linkId ? (linkById.get(run.linkId)?.sessionId ?? null) : null);
@@ -323,7 +385,7 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
       if (sessionId) neededSessions.add(sessionId);
     }
 
-    const turnsBySession = await this.readTurnsBySession(
+    const { turnsBySession, incomplete } = await this.readTurnsBySession(
       params.botId,
       neededSessions,
     );
@@ -332,9 +394,14 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
     for (const sessionId of neededSessions) {
       const turns = turnsBySession.get(sessionId);
       if (!turns || turns.length === 0) continue;
-      const sessionRunsAsc = allRunsDesc
-        .filter((run) => resolveSessionId(run) === sessionId)
-        .reverse();
+      // Align started runs in execution order (startedAt, sequence tie-breaker)
+      // because steering can run a higher-sequence run ahead of queued runs.
+      const sessionRunsAsc = alignmentRuns
+        .filter(
+          (run): run is StoredBotRun & { startedAt: number } =>
+            run.startedAt !== null && resolveSessionId(run) === sessionId,
+        )
+        .sort((a, b) => a.startedAt - b.startedAt || a.sequence - b.sequence);
       for (const [runId, turn] of alignSessionRunsToTurns(
         sessionRunsAsc,
         turns,
@@ -373,7 +440,11 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
         ? entries.slice(-MAX_TRANSCRIPT_ENTRIES)
         : entries;
 
-    return { entries: bounded, nextCursor };
+    return {
+      entries: bounded,
+      nextCursor,
+      ...(incomplete ? { incomplete: true } : {}),
+    };
   }
 
   private assertBotExists(
@@ -413,81 +484,57 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
     }
   }
 
-  private loadConversationRunsAndLinks(
+  private loadLinkRuns(
     runRepository: Pick<BotRunRepository, 'listRuns'>,
     conversationId: string,
+    linkId: string,
   ): {
-    allRunsDesc: StoredBotRun[];
+    runsDesc: StoredBotRun[];
     links: StoredBotSessionLink[];
   } {
-    const allRunsDesc: StoredBotRun[] = [];
+    const runsDesc: StoredBotRun[] = [];
     let links: StoredBotSessionLink[] = [];
     let cursor: string | undefined;
+    const seenCursors = new Set<string>();
 
-    for (let pageIndex = 0; pageIndex < MAX_SCAN_PAGES; pageIndex++) {
+    // Documented limit: bounded to MAX_LINK_SCAN_PAGES * BOT_RUNS_MAX_LIMIT (100,000 runs per link);
+    // runs older than the newest 100,000 on a single link are omitted from alignment.
+    for (let pageIndex = 0; pageIndex < MAX_LINK_SCAN_PAGES; pageIndex++) {
       const page = runRepository.listRuns({
         conversationId,
+        linkId,
         cursor,
         limit: BOT_RUNS_MAX_LIMIT,
       });
       if (pageIndex === 0) {
         links = page.links;
       }
-      allRunsDesc.push(...page.runs);
-      if (!page.nextCursor || page.runs.length === 0) break;
+      runsDesc.push(...page.runs);
+      if (
+        !page.nextCursor ||
+        page.runs.length === 0 ||
+        seenCursors.has(page.nextCursor)
+      ) {
+        break;
+      }
+      seenCursors.add(page.nextCursor);
       cursor = page.nextCursor;
     }
 
-    return { allRunsDesc, links };
-  }
-
-  private selectTargetRuns(
-    allRunsDesc: readonly StoredBotRun[],
-    params: BotsTranscriptParams,
-  ): {
-    targetRunsDesc: StoredBotRun[];
-    nextCursor: string | null;
-  } {
-    if (params.runId !== undefined) {
-      const match = allRunsDesc.find(
-        (run) =>
-          run.id === params.runId &&
-          (params.linkId === undefined || run.linkId === params.linkId),
-      );
-      return {
-        targetRunsDesc: match ? [match] : [],
-        nextCursor: null,
-      };
-    }
-
-    const cursorSeq =
-      params.cursor !== undefined ? Number(params.cursor) : undefined;
-    const filtered = allRunsDesc.filter(
-      (run) =>
-        (params.linkId === undefined || run.linkId === params.linkId) &&
-        (cursorSeq === undefined || run.sequence < cursorSeq),
-    );
-    const limit = Math.min(
-      params.limit ?? DEFAULT_TRANSCRIPT_RUNS_LIMIT,
-      BOT_TRANSCRIPT_MAX_LIMIT,
-    );
-    const hasMore = filtered.length > limit;
-    const targetRunsDesc = filtered.slice(0, limit);
-    const nextCursor =
-      hasMore && targetRunsDesc.length > 0
-        ? String(targetRunsDesc[targetRunsDesc.length - 1].sequence)
-        : null;
-
-    return { targetRunsDesc, nextCursor };
+    return { runsDesc, links };
   }
 
   private async readTurnsBySession(
     botId: string,
     sessionIds: ReadonlySet<string>,
-  ): Promise<Map<string, SessionTurn[]>> {
+  ): Promise<{
+    readonly turnsBySession: Map<string, SessionTurn[]>;
+    readonly incomplete: boolean;
+  }> {
     const turnsBySession = new Map<string, SessionTurn[]>();
+    let incomplete = false;
     if (!this.deps.historyRead || sessionIds.size === 0) {
-      return turnsBySession;
+      return { turnsBySession, incomplete };
     }
 
     for (const sessionId of sessionIds) {
@@ -498,6 +545,8 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
         );
         turnsBySession.set(sessionId, extractSessionTurns(history.events));
       } catch (error: unknown) {
+        // degradation-audit: reported — logged and marked incomplete so callers can retry while preserving other sessions
+        incomplete = true;
         this.deps.logger.warn(
           '[BotTranscriptReader] Failed to read linked session history',
           {
@@ -509,6 +558,6 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
       }
     }
 
-    return turnsBySession;
+    return { turnsBySession, incomplete };
   }
 }

@@ -576,6 +576,7 @@ describe('BotSessionHostAdapter', () => {
       started: false,
       code: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
       reason: 'Unsupported effort level for claude-sdk.',
+      confirmedNotDelivered: true,
     });
 
     const badSendEffort = await h.adapter.send({
@@ -611,6 +612,7 @@ describe('BotSessionHostAdapter', () => {
       sent: false,
       code: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
       reason: 'Unsupported effort level for claude-sdk.',
+      confirmedNotDelivered: true,
     });
 
     const badSummaryEffort = await h.adapter.summarize({
@@ -947,5 +949,167 @@ describe('BotSessionHostAdapter', () => {
       pid: process.pid,
       startedAt: expect.any(Number),
     });
+  });
+
+  it('CR-5076076230: propagates AbortSignal to startBotSession and continueBotSession and short-circuits when already aborted', async () => {
+    const h = createHarness();
+    const aborted = new AbortController();
+    aborted.abort();
+
+    const baseConfig = {
+      schemaVersion: 1 as const,
+      runtime: 'claude-sdk' as const,
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      skills: [],
+      memoryScope: { kind: 'private' as const },
+      policy: {
+        mode: 'ask' as const,
+        initialLevel: 'ask' as const,
+        allow: [],
+        deny: [],
+        hostDeny: [],
+      },
+    };
+
+    const preAbortedStart = await h.adapter.start({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      workspaceRoot: '/ws',
+      runId: 'run-1',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: baseConfig,
+      signal: aborted.signal,
+    });
+    expect(preAbortedStart).toEqual({
+      started: false,
+      code: 'SESSION_ENDED',
+      reason: 'Bot session ended.',
+      confirmedNotDelivered: true,
+    });
+    expect(h.deps.chatSession.startBotSession).not.toHaveBeenCalled();
+
+    const preAbortedSend = await h.adapter.send({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-2',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: baseConfig,
+      signal: aborted.signal,
+    });
+    expect(preAbortedSend).toEqual({
+      sent: false,
+      code: 'SESSION_ENDED',
+      reason: 'Bot session ended.',
+      confirmedNotDelivered: true,
+    });
+    expect(h.deps.chatSession.continueBotSession).not.toHaveBeenCalled();
+
+    const liveController = new AbortController();
+    let capturedStartCancelled: (() => boolean) | undefined;
+    (h.deps.chatSession.startBotSession as jest.Mock).mockImplementationOnce(
+      async (params: { isCancelled?: () => boolean }) => {
+        capturedStartCancelled = params.isCancelled;
+        return { success: true };
+      },
+    );
+    await h.adapter.start({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      workspaceRoot: '/ws',
+      runId: 'run-3',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: baseConfig,
+      signal: liveController.signal,
+    });
+    expect(capturedStartCancelled?.()).toBe(false);
+
+    let capturedSendCancelled: (() => boolean) | undefined;
+    (h.deps.chatSession.continueBotSession as jest.Mock).mockImplementationOnce(
+      async (params: { isCancelled?: () => boolean }) => {
+        capturedSendCancelled = params.isCancelled;
+        return { success: true };
+      },
+    );
+    await h.adapter.send({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-4',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: baseConfig,
+      signal: liveController.signal,
+    });
+    expect(capturedSendCancelled?.()).toBe(false);
+    liveController.abort();
+    expect(capturedStartCancelled?.()).toBe(true);
+    expect(capturedSendCancelled?.()).toBe(true);
+
+    // Minor 1: exception paths never return confirmedNotDelivered: true.
+    (h.deps.chatSession.startBotSession as jest.Mock).mockRejectedValueOnce(
+      new Error('IPC lost after launch'),
+    );
+    const threwStart = await h.adapter.start({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      workspaceRoot: '/ws',
+      runId: 'run-5',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: baseConfig,
+    });
+    expect(threwStart.started).toBe(false);
+    if (!threwStart.started) {
+      expect(threwStart.confirmedNotDelivered).not.toBe(true);
+    }
+
+    (h.deps.chatSession.continueBotSession as jest.Mock).mockRejectedValueOnce(
+      new Error('IPC lost after send'),
+    );
+    const threwSend = await h.adapter.send({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-6',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: baseConfig,
+    });
+    expect(threwSend.sent).toBe(false);
+    if (!threwSend.sent) {
+      expect(threwSend.confirmedNotDelivered).not.toBe(true);
+    }
   });
 });

@@ -91,6 +91,10 @@ function makeAdapterHarness(
     storedMetadata?: SessionMetadata | null;
     createMetadataError?: Error;
     interruptResult?: boolean;
+    accountingAuthEnv?: AuthEnv;
+    ownerResolver?: {
+      ownerForSession: jest.Mock;
+    };
   } = {},
 ) {
   const logger = createMockLogger();
@@ -150,7 +154,14 @@ function makeAdapterHarness(
     ((tabId: string | undefined, realSessionId: string) => void) | undefined;
 
   const sessionLifecycle = {
-    executeQuery: jest.fn(async (): Promise<ExecuteQueryResult> => ({
+    executeQuery: jest.fn<
+      Promise<ExecuteQueryResult>,
+      [
+        Parameters<SessionLifecycleManager['executeQuery']>[0] & {
+          checkBeforeDispatch?: () => void;
+        },
+      ]
+    >(async (): Promise<ExecuteQueryResult> => ({
       sdkQuery: createFakeAsyncGenerator<SDKMessage>(
         [],
       ) as unknown as ExecuteQueryResult['sdkQuery'],
@@ -167,7 +178,7 @@ function makeAdapterHarness(
       beforeLiveStatsDispose: jest.fn(),
       sessionToken: 'tok-1',
       usageCostSource: 'reported',
-      accountingAuthEnv: {} as AuthEnv,
+      accountingAuthEnv: options.accountingAuthEnv ?? ({} as AuthEnv),
       capacityRoute: { kind: 'native', providerId: 'anthropic' },
     })),
     find: jest.fn(() =>
@@ -250,7 +261,7 @@ function makeAdapterHarness(
     { active: jest.fn().mockReturnValue(null) },
     null,
     new AgentNoticeCallbackRegistry(logger as unknown as Logger),
-    null,
+    (options.ownerResolver ?? null) as never,
     null,
     undefined,
     options.botRunPolicies,
@@ -474,6 +485,187 @@ describe('SdkAgentAdapter — bot sessions & runtime enforcement', () => {
     );
     expect(h.sessionLifecycle.endSession).not.toHaveBeenCalled();
     expect(h.adapter.isSessionActive(REAL_SESSION_ID)).toBe(true);
+  });
+
+  it('Major 2 / Minor 4: resumeSession returns createdSessionToken from executeQuery even if record swaps during billing await, and flags reusedExistingStream', async () => {
+    // 1. New resume creates tok-1 via executeQuery; during runBillingMetadata's ownerForSession await,
+    //    another record swaps in AFTER query creation and BEFORE resumeSession returns.
+    const eventsOrder: string[] = [];
+    let activeRecord:
+      | { tabId: string; realSessionId: string; token: string; query?: object }
+      | undefined;
+    const ownerForSession = jest.fn(async () => {
+      eventsOrder.push('billing-owner-start');
+      // Query creation already happened before billing metadata runs.
+      expect(hCreate.sessionLifecycle.executeQuery).toHaveBeenCalledTimes(1);
+      expect(activeRecord?.token).toBe('tok-1');
+      // Swap active record during billing metadata await.
+      activeRecord = {
+        tabId: TAB_ID,
+        realSessionId: REAL_SESSION_ID,
+        token: 'tok-replacement',
+      };
+      eventsOrder.push('billing-owner-swapped');
+      return { key: 'owner-1', identityKind: 'api-key' as const };
+    });
+    const hCreate = makeAdapterHarness({
+      botRunPolicies: activeProvider(),
+      accountingAuthEnv: { ANTHROPIC_API_KEY: 'sk-ant-test' } as AuthEnv,
+      ownerResolver: { ownerForSession },
+      storedMetadata: {
+        sessionId: REAL_SESSION_ID,
+        name: 'Bot Session',
+        workspaceId: WORKSPACE,
+        createdAt: 1,
+        lastActiveAt: 1,
+        totalCost: 0,
+        totalTokens: { input: 0, output: 0 },
+        botId: BOT_ID,
+      },
+    });
+    const defaultExecute =
+      hCreate.sessionLifecycle.executeQuery.getMockImplementation();
+    if (!defaultExecute) throw new Error('Expected default executeQuery mock');
+    hCreate.sessionLifecycle.executeQuery.mockImplementationOnce(
+      async (cfg) => {
+        const res = await defaultExecute(cfg);
+        activeRecord = {
+          tabId: TAB_ID,
+          realSessionId: REAL_SESSION_ID,
+          token: res.sessionToken,
+        };
+        eventsOrder.push('query-created');
+        return res;
+      },
+    );
+    hCreate.sessionLifecycle.find.mockImplementation(
+      () => activeRecord as never,
+    );
+    hCreate.sessionLifecycle.getSessionToken.mockImplementation(
+      () => activeRecord?.token ?? null,
+    );
+
+    const createdStream = await hCreate.adapter.resumeSession(REAL_SESSION_ID, {
+      projectPath: WORKSPACE,
+      model: 'claude-sonnet-4',
+    });
+    eventsOrder.push('resume-returned');
+    expect(eventsOrder).toEqual([
+      'query-created',
+      'billing-owner-start',
+      'billing-owner-swapped',
+      'resume-returned',
+    ]);
+    expect(ownerForSession).toHaveBeenCalledWith(REAL_SESSION_ID);
+    expect(hCreate.adapter.getSessionToken(REAL_SESSION_ID)).toBe(
+      'tok-replacement',
+    );
+    expect(createdStream.createdSessionToken).toBe('tok-1');
+    expect(createdStream.reusedExistingStream).toBeUndefined();
+
+    // 2. Active session with query returns reusedExistingStream: true and no createdSessionToken.
+    const hReuse = makeAdapterHarness({
+      botRunPolicies: activeProvider(),
+    });
+    hReuse.sessionLifecycle.find.mockReturnValue({
+      tabId: TAB_ID,
+      realSessionId: REAL_SESSION_ID,
+      token: 'tok-existing',
+      query: {},
+      currentModel: 'claude-sonnet-4',
+      usageCostSource: 'reported',
+      accountingAuthEnv: {},
+      capacityRoute: { kind: 'native', providerId: 'anthropic' },
+    } as never);
+
+    const reusedStream = await hReuse.adapter.resumeSession(REAL_SESSION_ID, {
+      projectPath: WORKSPACE,
+      model: 'claude-sonnet-4',
+    });
+    expect(reusedStream.reusedExistingStream).toBe(true);
+    expect(reusedStream.createdSessionToken).toBeUndefined();
+    expect(hReuse.sessionLifecycle.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it('Major 3: resumeSession forwards checkBeforeDispatch to executeQuery and omits it when absent', async () => {
+    const hWith = makeAdapterHarness({
+      botRunPolicies: activeProvider(),
+    });
+    const checkBeforeDispatch = jest.fn();
+    await hWith.adapter.resumeSession(REAL_SESSION_ID, {
+      projectPath: WORKSPACE,
+      model: 'claude-sonnet-4',
+      botId: BOT_ID,
+      checkBeforeDispatch,
+    });
+    const callWith = hWith.sessionLifecycle.executeQuery.mock.calls[0]?.[0];
+    expect(callWith?.checkBeforeDispatch).toBe(checkBeforeDispatch);
+    expect(callWith?.sessionConfig).not.toHaveProperty('checkBeforeDispatch');
+
+    const hWithout = makeAdapterHarness({
+      botRunPolicies: activeProvider(),
+    });
+    await hWithout.adapter.resumeSession(REAL_SESSION_ID, {
+      projectPath: WORKSPACE,
+      model: 'claude-sonnet-4',
+    });
+    const callWithout =
+      hWithout.sessionLifecycle.executeQuery.mock.calls[0]?.[0];
+    expect(callWithout).not.toHaveProperty('checkBeforeDispatch');
+  });
+
+  it('Minor 1: ordinary startChatSession and resumeSession omit ownership metadata while explicit bot calls emit it', async () => {
+    const hOrdinary = makeAdapterHarness({
+      botRunPolicies: { lookup: jest.fn(() => ({ kind: 'none' })) },
+    });
+    const ordinaryStart = await hOrdinary.adapter.startChatSession({
+      tabId: TAB_ID,
+      projectPath: WORKSPACE,
+      model: 'claude-sonnet-4',
+    });
+    expect(ordinaryStart.createdSessionToken).toBeUndefined();
+
+    const ordinaryResume = await hOrdinary.adapter.resumeSession(
+      REAL_SESSION_ID,
+      {
+        projectPath: WORKSPACE,
+        model: 'claude-sonnet-4',
+      },
+    );
+    expect(ordinaryResume.createdSessionToken).toBeUndefined();
+    expect(ordinaryResume.reusedExistingStream).toBeUndefined();
+
+    const hOrdinaryReuse = makeAdapterHarness({
+      botRunPolicies: { lookup: jest.fn(() => ({ kind: 'none' })) },
+    });
+    hOrdinaryReuse.sessionLifecycle.find.mockReturnValue({
+      tabId: TAB_ID,
+      realSessionId: REAL_SESSION_ID,
+      token: 'tok-existing-ordinary',
+      query: {},
+      currentModel: 'claude-sonnet-4',
+      usageCostSource: 'reported',
+      accountingAuthEnv: {},
+      capacityRoute: { kind: 'native', providerId: 'anthropic' },
+    } as never);
+    const ordinaryReused = await hOrdinaryReuse.adapter.resumeSession(
+      REAL_SESSION_ID,
+      {
+        projectPath: WORKSPACE,
+        model: 'claude-sonnet-4',
+      },
+    );
+    expect(ordinaryReused.reusedExistingStream).toBeUndefined();
+    expect(ordinaryReused.createdSessionToken).toBeUndefined();
+
+    const hBot = makeAdapterHarness({ botRunPolicies: activeProvider() });
+    const botStart = await hBot.adapter.startChatSession({
+      tabId: TAB_ID,
+      projectPath: WORKSPACE,
+      model: 'claude-sonnet-4',
+      botId: BOT_ID,
+    });
+    expect(botStart.createdSessionToken).toBe('tok-1');
   });
 
   it('resolves SdkAgentAdapter, SdkQueryOptionsBuilder, and SdkPermissionHandler via registerSdkServices without bots bound', () => {

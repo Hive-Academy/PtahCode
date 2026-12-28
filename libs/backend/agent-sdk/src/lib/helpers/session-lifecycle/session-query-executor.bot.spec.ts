@@ -143,6 +143,8 @@ function makeHarness(
     registry,
     buildSpy,
     resolveBotInitialLevelSpy,
+    queryFn,
+    queryRunner,
     getCapturedLevel: () => capturedLevelResolver?.(),
   };
 }
@@ -235,5 +237,65 @@ describe('SessionQueryExecutor — bot resume permission level', () => {
       expect.objectContaining({ permissionMode: 'acceptEdits' }),
     );
     expect(h.getCapturedLevel()).toBe('auto-edit');
+  });
+
+  it('Major 3: aborts query invocation and cleans up the registered record when checkBeforeDispatch rejects after preparation awaits', async () => {
+    const h = makeHarness({
+      globalPermissionLevel: 'ask',
+      botInitialLevel: 'ask',
+    });
+    (h.queryRunner.invokeWithLoadedQuery as jest.Mock).mockImplementationOnce(
+      (
+        fn: (args: { prompt: unknown; options: unknown }) => unknown,
+        prompt: unknown,
+        options: unknown,
+      ) => ({
+        sdkQuery: fn({ prompt, options }),
+      }),
+    );
+
+    let releasePrep!: () => void;
+    const prepGate = new Promise<void>((resolve) => {
+      releasePrep = resolve;
+    });
+    h.resolveBotInitialLevelSpy.mockImplementationOnce(async () => {
+      // Record is already pre-registered in the registry while preparation awaits.
+      expect(h.registry.find('tab-bot-cancel')).toBeDefined();
+      await prepGate;
+      return 'ask';
+    });
+
+    let cancelled = false;
+    const execPromise = h.executor.executeQuery({
+      sessionId: 'tab-bot-cancel' as SessionId,
+      sessionConfig: {
+        model: 'claude-sonnet-4',
+        projectPath: '/tmp/bot-ws',
+        botId: 'bot-1',
+      },
+      initialPrompt: { content: 'Hello bot', files: [], images: [] },
+      checkBeforeDispatch: () => {
+        if (cancelled) {
+          throw new Error('Bot session start was cancelled.');
+        }
+      },
+    });
+
+    for (
+      let i = 0;
+      i < 20 && !h.resolveBotInitialLevelSpy.mock.calls.length;
+      i++
+    ) {
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    expect(h.registry.find('tab-bot-cancel')).toBeDefined();
+    cancelled = true;
+    releasePrep();
+
+    await expect(execPromise).rejects.toThrow(
+      'Bot session start was cancelled.',
+    );
+    expect(h.queryFn).not.toHaveBeenCalled();
+    expect(h.registry.find('tab-bot-cancel')).toBeUndefined();
   });
 });
