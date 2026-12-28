@@ -112,7 +112,10 @@ import { CHAT_TOKENS } from '../chat/tokens';
 import { TurnChangeSetStore } from '../chat/change-set/turn-change-set.store';
 import { resolveResumeWorkingDirectory } from '../chat/session/resume-working-directory';
 import { removeCarryOverCopy } from '../chat/session/chat-carry-over-file';
-import { resolveSessionFolder, storedSessionFolder } from '../chat/session/session-folder';
+import {
+  resolveSessionFolder,
+  storedSessionFolder,
+} from '../chat/session/session-folder';
 import type { ChatSessionService } from '../chat/session/chat-session.service';
 import { mainSessionAccountFailure } from '../chat/session/chat-slash-command-router.service';
 import type { SessionMcpStatusRegistry } from '../chat/session/session-mcp-status.registry';
@@ -151,6 +154,10 @@ import {
   type SessionTranscriptRef,
 } from './session-message-count';
 import { readSessionStatsRangeFromLedger } from './session-stats-ledger-reader';
+import {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  type BotSessionOwnershipGuard,
+} from '../bots/bot-session-ownership.guard';
 
 /**
  * Abort budget for one `session:stats-batch` page — well inside the renderer's
@@ -425,6 +432,11 @@ export class SessionRpcHandlers {
     private readonly submissions?: UserLaneSubmissionRecorder,
     @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
     private readonly delegateFirst?: Pick<DelegateFirstService, 'inherit'>,
+    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, { isOptional: true })
+    private readonly botOwnershipGuard: Pick<
+      BotSessionOwnershipGuard,
+      'assertNotBotOwned'
+    > | null = null,
   ) {
     this.messageCounter = new SessionMessageCounter(jsonlReader, logger);
   }
@@ -1117,6 +1129,7 @@ export class SessionRpcHandlers {
     >('session:delete', async (params: { sessionId: SessionId }) => {
       try {
         const sessionId = this.validateSessionId(params.sessionId);
+        await this.botOwnershipGuard?.assertNotBotOwned({ sessionId });
         const metadata = await this.authorizeSessionAccess(sessionId);
 
         this.logger.info('RPC: session:delete called', { sessionId });
@@ -1206,7 +1219,8 @@ export class SessionRpcHandlers {
   ): Promise<void> {
     try {
       const folder = storedSessionFolder(metadata);
-      if (!path.isAbsolute(folder)) throw new Error('The session folder is not absolute');
+      if (!path.isAbsolute(folder))
+        throw new Error('The session folder is not absolute');
       await removeCarryOverCopy(folder, SessionId.from(sessionId));
     } catch (error: unknown) {
       // degradation-audit: reported - the delete is done; the redacted copy may stay in the folder.
@@ -2100,6 +2114,7 @@ export class SessionRpcHandlers {
     >('session:forkSession', async (params: SessionForkParams) => {
       try {
         const sessionId = this.validateSessionId(params.sessionId);
+        await this.botOwnershipGuard?.assertNotBotOwned({ sessionId });
         const stored = await this.authorizeSessionAccess(sessionId);
         const pi = piBranchActions(
           stored,
@@ -2205,6 +2220,7 @@ export class SessionRpcHandlers {
         }
         const { sessionRole, systemPrompt } = activation.data;
         const sessionId = this.validateSessionId(params.sessionId);
+        await this.botOwnershipGuard?.assertNotBotOwned({ sessionId });
         const stored = await this.authorizeSessionAccess(sessionId);
         const pi = piBranchActions(
           stored,

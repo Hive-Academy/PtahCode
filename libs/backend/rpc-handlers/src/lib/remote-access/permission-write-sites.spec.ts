@@ -983,6 +983,44 @@ const reviewed: Record<string, Review> = {
   // agent:setConfig guard evaluation that covers this method's other writes.
   'handlers/agent-rpc.handlers.ts › AgentRpcHandlers.applySetConfig › write:dynamic':
     { count: 1, owner: 'agent:setConfig' },
+  // Bots phase 2b: all calls below write an in-memory Map keyed by message,
+  // session, tab, or conversation id (assistant text buffer, last emitted
+  // terminal revision, pending revision retirements, active rollover summaries).
+  // None stores a permission key; the bot permission level comes from the policy.
+  'bots/bot-session-host-helpers.ts › extractLastAssistantText › set:dynamic': {
+    count: 1,
+    nonRpcCaller: 'extractLastAssistantText',
+  },
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.emitTerminalTurnState › set:dynamic':
+    { count: 1, nonRpcCaller: 'BotSessionHostAdapter.emitTerminalTurnState' },
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.incrementActiveRolloverSummary › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotSessionHostAdapter.incrementActiveRolloverSummary',
+    },
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.decrementActiveRolloverSummary › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotSessionHostAdapter.decrementActiveRolloverSummary',
+    },
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.recordPendingRetirement › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotSessionHostAdapter.recordPendingRetirement',
+    },
+  // Cancel handlers for a rollover summary, keyed by session id. In-memory only.
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.registerSummaryCancel › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotSessionHostAdapter.registerSummaryCancel',
+    },
+  // continueBotSession is called only by the bot session host (no RPC). It applies
+  // the permission level that the bot run policy computed for the live query.
+  'chat/session/chat-session.service.ts › ChatSessionService.continueBotSession › setSessionPermissionLevel':
+    {
+      count: 1,
+      nonRpcCaller: 'ChatSessionService.continueBotSession',
+    },
 };
 
 function checkStoredKeys(keys: Iterable<string>) {

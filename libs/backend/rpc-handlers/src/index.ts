@@ -282,8 +282,17 @@ export {
 
 export { registerBotAdapters } from './lib/bots/register-bot-adapters';
 export {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BOT_SESSION_OWNED_MESSAGE,
+  BotSessionOwnershipGuard,
+  type BotOwnershipCheckIds,
+} from './lib/bots/bot-session-ownership.guard';
+export {
   BotsRpcHandlers,
   type BotApplicationResolver,
+  type BotConversationResolver,
+  type BotConversationRpcSource,
+  type BotsRpcHandlerOptions,
 } from './lib/handlers/bots-rpc.handlers';
 
 export * from './lib/remote-access';

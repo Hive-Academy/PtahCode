@@ -1,12 +1,55 @@
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
-import { BOTS_TOKENS } from '@ptah-extension/bots';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
-import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
+import {
+  SDK_TOKENS,
+  type SessionEndCallbackRegistry,
+  type SessionHistoryRouter,
+  type SessionIdResolvedCallbackRegistry,
+  type SessionLifecycleManager,
+  type SessionMetadataStore,
+  type SessionTurnStateRegistry,
+} from '@ptah-extension/agent-sdk';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  type ActiveProviderResolver,
+  type WorkspaceProviderProfileResolver,
+} from '@ptah-extension/auth-providers';
+import { BOTS_TOKENS, type BotCatalogPort } from '@ptah-extension/bots';
+import {
+  HARNESS_SYNC_TOKENS,
+  type IHarnessSourceResolver,
+} from '@ptah-extension/harness-sync';
+import {
+  MEMORY_CONTRACT_TOKENS,
+  type IBotSessionAssociation,
+} from '@ptah-extension/memory-contracts';
+import {
+  PERSISTENCE_TOKENS,
+  type BotLivenessReader,
+  type BotRepository,
+  type BotRunRepository,
+} from '@ptah-extension/persistence-sqlite';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import { TOKENS } from '@ptah-extension/vscode-core';
+import {
+  SETTINGS_TOKENS,
+  type ModelSettings,
+} from '@ptah-extension/settings-core';
+import type { IAgentAdapter } from '@ptah-extension/shared';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import type { ChatSessionService } from '../chat/session/chat-session.service';
+import type { ChatStreamBroadcaster } from '../chat/streaming/chat-stream-broadcaster.service';
+import { CHAT_TOKENS } from '../chat/tokens';
+import { BotCatalogAdapter } from './bot-catalog-adapter';
+import {
+  BotSessionHostAdapter,
+  type BotHostContextUsageReader,
+} from './bot-session-host.adapter';
+import {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BotSessionOwnershipGuard,
+} from './bot-session-ownership.guard';
 import { BotSourceReader } from './bot-source-reader';
 import { BotWorkspaceAuthorizer } from './bot-workspace-authorizer';
-import { BotCatalogAdapter } from './bot-catalog-adapter';
+import { SqliteBotRunPolicyProvider } from './sqlite-bot-run-policy.provider';
 
 /** Registration is lazy; neither host needs persistence or catalogs at startup. */
 export function registerBotAdapters(container: DependencyContainer): void {
@@ -36,6 +79,132 @@ export function registerBotAdapters(container: DependencyContainer): void {
           sources: c.resolve(HARNESS_SYNC_TOKENS.SOURCE_RESOLVER),
           config: c.resolve(TOKENS.CONFIG_MANAGER),
           logger: c.resolve(TOKENS.LOGGER),
+        }),
+    ),
+  });
+  container.register(SDK_TOKENS.BOT_RUN_POLICY_PROVIDER, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new SqliteBotRunPolicyProvider(
+          c.isRegistered(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY, true)
+            ? c.resolve<BotRunRepository>(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY)
+            : null,
+          c.isRegistered(PERSISTENCE_TOKENS.BOT_REPOSITORY, true)
+            ? c.resolve<BotRepository & Partial<BotLivenessReader>>(
+                PERSISTENCE_TOKENS.BOT_REPOSITORY,
+              )
+            : null,
+        ),
+    ),
+  });
+  container.register(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new BotSessionOwnershipGuard(
+          c.isRegistered(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY, true)
+            ? c.resolve<BotRunRepository>(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY)
+            : null,
+          c.isRegistered(MEMORY_CONTRACT_TOKENS.BOT_SESSION_ASSOCIATION, true)
+            ? c.resolve<IBotSessionAssociation>(
+                MEMORY_CONTRACT_TOKENS.BOT_SESSION_ASSOCIATION,
+              )
+            : null,
+          c.isRegistered(SDK_TOKENS.SDK_SESSION_METADATA_STORE, true)
+            ? c.resolve<SessionMetadataStore>(
+                SDK_TOKENS.SDK_SESSION_METADATA_STORE,
+              )
+            : null,
+        ),
+    ),
+  });
+  container.register(BOTS_TOKENS.SESSION_HOST, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new BotSessionHostAdapter({
+          logger: c.resolve<Logger>(TOKENS.LOGGER),
+          chatSession: c.resolve<ChatSessionService>(CHAT_TOKENS.SESSION),
+          sdkAdapter: c.resolve<IAgentAdapter>(TOKENS.AGENT_ADAPTER),
+          activeProvider: c.isRegistered(
+            AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER,
+            true,
+          )
+            ? c.resolve<ActiveProviderResolver>(
+                AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER,
+              )
+            : undefined,
+          workspaceProviderProfileResolver:
+            c.resolve<WorkspaceProviderProfileResolver>(
+              AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER,
+            ),
+          modelSettings: c.resolve<ModelSettings>(
+            SETTINGS_TOKENS.MODEL_SETTINGS,
+          ),
+          catalog: c.isRegistered(BOTS_TOKENS.CATALOG, true)
+            ? c.resolve<BotCatalogPort>(BOTS_TOKENS.CATALOG)
+            : undefined,
+          harnessSources: c.isRegistered(
+            HARNESS_SYNC_TOKENS.SOURCE_RESOLVER,
+            true,
+          )
+            ? c.resolve<IHarnessSourceResolver>(
+                HARNESS_SYNC_TOKENS.SOURCE_RESOLVER,
+              )
+            : undefined,
+          streamBroadcaster: c.isRegistered(
+            CHAT_TOKENS.STREAM_BROADCASTER,
+            true,
+          )
+            ? c.resolve<ChatStreamBroadcaster>(CHAT_TOKENS.STREAM_BROADCASTER)
+            : undefined,
+          sessionIdResolvedEvents: c.isRegistered(
+            SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
+            true,
+          )
+            ? c.resolve<SessionIdResolvedCallbackRegistry>(
+                SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
+              )
+            : undefined,
+          sessionEndEvents: c.isRegistered(
+            SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY,
+            true,
+          )
+            ? c.resolve<SessionEndCallbackRegistry>(
+                SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY,
+              )
+            : undefined,
+          turnStateRegistry: c.isRegistered(
+            SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+            true,
+          )
+            ? c.resolve<SessionTurnStateRegistry>(
+                SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+              )
+            : undefined,
+          sessionLifecycle: c.isRegistered(
+            SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+            true,
+          )
+            ? c.resolve<SessionLifecycleManager>(
+                SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+              )
+            : undefined,
+          contextUsagePort: c.isRegistered(
+            SDK_TOKENS.SDK_CONTEXT_USAGE_PORT,
+            true,
+          )
+            ? c.resolve<BotHostContextUsageReader>(
+                SDK_TOKENS.SDK_CONTEXT_USAGE_PORT,
+              )
+            : undefined,
+          historyRouter: c.isRegistered(SDK_TOKENS.SESSION_HISTORY_ROUTER, true)
+            ? c.resolve<SessionHistoryRouter>(SDK_TOKENS.SESSION_HISTORY_ROUTER)
+            : undefined,
+          runRepository: c.isRegistered(
+            PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY,
+            true,
+          )
+            ? c.resolve<BotRunRepository>(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY)
+            : undefined,
         }),
     ),
   });

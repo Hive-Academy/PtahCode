@@ -2,15 +2,54 @@ import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
   BotDomainError,
   type BotApplicationService,
+  type BotConversationService,
+  type BotExecutionAvailabilityPredicate,
+  type BotWorkspaceAuthorizationPort,
 } from '@ptah-extension/bots';
-import { BotsRpcSchemas, type RpcMethodName } from '@ptah-extension/shared';
+import {
+  BotsConversationRpcSchemas,
+  BotsRpcSchemas,
+  type BotRunSource,
+  type RpcMethodName,
+} from '@ptah-extension/shared';
 import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
+import { BotWorkspaceAuthorizer } from '../bots/bot-workspace-authorizer';
 
 /** Supplied by each composition root; resolution must remain request-time. */
 export type BotApplicationResolver = () => BotApplicationService;
 
+/** Supplied by each composition root; resolution must remain request-time. */
+export type BotConversationResolver = () => BotConversationService;
+
+/** Host composition source attached to RPC-initiated bot turns. */
+export type BotConversationRpcSource = Extract<BotRunSource, 'ui' | 'cli'>;
+
+export interface BotsRpcHandlerOptions {
+  readonly resolveConversation?: BotConversationResolver;
+  readonly source?: BotConversationRpcSource;
+  readonly workspaceAuthorization?: BotWorkspaceAuthorizationPort;
+  readonly executionAvailable?: BotExecutionAvailabilityPredicate;
+}
+
+type BotsCrudMethod = keyof typeof BotsRpcSchemas;
+type BotsConversationMethod = keyof typeof BotsConversationRpcSchemas;
+
+function isConversationMethod(
+  method: BotsCrudMethod | BotsConversationMethod,
+): method is BotsConversationMethod {
+  return Object.hasOwn(BotsConversationRpcSchemas, method);
+}
+
 export class BotsRpcHandlers {
   private registered = false;
+  private readonly resolveConversation?: BotConversationResolver;
+  private readonly source: BotConversationRpcSource;
+  private readonly workspaceAuthorization: BotWorkspaceAuthorizationPort;
+  private readonly executionAvailable?: BotExecutionAvailabilityPredicate;
+
+  private static readonly EXECUTION_METHODS: ReadonlySet<BotsConversationMethod> =
+    new Set(['bots:start', 'bots:message', 'bots:rollover']);
+
   static readonly METHODS = [
     'bots:list',
     'bots:get',
@@ -23,6 +62,12 @@ export class BotsRpcHandlers {
     'bots:preview-import',
     'bots:upload-avatar',
     'bots:get-avatar',
+    'bots:start',
+    'bots:message',
+    'bots:stop',
+    'bots:status',
+    'bots:rollover',
+    'bots:runs',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -35,7 +80,14 @@ export class BotsRpcHandlers {
     private readonly resolveApplication: BotApplicationResolver,
     private readonly workspace: Pick<IWorkspaceProvider, 'getWorkspaceFolders'>,
     private readonly logger: Pick<Logger, 'error'>,
-  ) {}
+    options: BotsRpcHandlerOptions = {},
+  ) {
+    this.resolveConversation = options.resolveConversation;
+    this.source = options.source ?? 'ui';
+    this.workspaceAuthorization =
+      options.workspaceAuthorization ?? new BotWorkspaceAuthorizer(workspace);
+    this.executionAvailable = options.executionAvailable;
+  }
 
   register(): void {
     if (this.registered) return;
@@ -51,6 +103,9 @@ export class BotsRpcHandlers {
     method: (typeof BotsRpcHandlers.METHODS)[number],
     raw: unknown,
   ): Promise<unknown> {
+    if (isConversationMethod(method)) {
+      return this.callConversation(method, raw);
+    }
     const parsed = BotsRpcSchemas[method].params.safeParse(raw);
     if (!parsed.success) {
       throw new RpcUserError('Invalid bot parameters.', 'INVALID_PARAMS');
@@ -106,20 +161,122 @@ export class BotsRpcHandlers {
       }
       return BotsRpcSchemas[method].result.parse(result);
     } catch (error: unknown) {
-      if (error instanceof BotDomainError) {
-        // Only fixed messages cross RPC: domain details may contain host paths.
-        const message =
-          error.code === 'PERSISTENCE_UNAVAILABLE'
-            ? 'Bot storage is unavailable.'
-            : 'Bot request was refused.';
-        throw new RpcUserError(message, error.code);
-      }
-      this.logger.error(
-        'Bot RPC request failed',
-        error instanceof Error ? error : { error },
-      );
-      // RpcHandler reports generic internal failures without exposing the original details.
-      throw new Error('Bot request failed.', { cause: error });
+      this.rethrowMappedError(error);
     }
+  }
+
+  private async callConversation(
+    method: BotsConversationMethod,
+    raw: unknown,
+  ): Promise<unknown> {
+    const parsed = BotsConversationRpcSchemas[method].params.safeParse(raw);
+    if (!parsed.success) {
+      throw new RpcUserError('Invalid bot parameters.', 'INVALID_PARAMS');
+    }
+    let conversation: BotConversationService;
+    try {
+      if (!this.resolveConversation) {
+        throw new Error('Bot conversation service is unavailable.');
+      }
+      conversation = this.resolveConversation();
+    } catch {
+      // DI errors can contain host paths and token names. Never expose them.
+      throw new RpcUserError(
+        'Bot storage is unavailable.',
+        'PERSISTENCE_UNAVAILABLE',
+      );
+    }
+    try {
+      const workspaceRoot = await this.authorizeWorkspace(
+        parsed.data.workspaceRoot,
+      );
+      if (BotsRpcHandlers.EXECUTION_METHODS.has(method)) {
+        this.assertExecutionAvailable();
+      }
+      const authorizedParams = { ...parsed.data, workspaceRoot };
+      let result: unknown;
+      switch (method) {
+        case 'bots:start':
+          result = await conversation.start(authorizedParams);
+          break;
+        case 'bots:message':
+          result = await conversation.message(authorizedParams, this.source);
+          break;
+        case 'bots:stop':
+          result = await conversation.stop(authorizedParams);
+          break;
+        case 'bots:status':
+          result = await conversation.status(authorizedParams);
+          break;
+        case 'bots:rollover':
+          result = await conversation.rollover(authorizedParams);
+          break;
+        case 'bots:runs':
+          result = await conversation.runs(authorizedParams);
+          break;
+      }
+      return BotsConversationRpcSchemas[method].result.parse(result);
+    } catch (error: unknown) {
+      this.rethrowMappedError(error);
+    }
+  }
+
+  private assertExecutionAvailable(): void {
+    if (!this.checkExecutionAvailable()) {
+      throw new BotDomainError(
+        'PROVIDER_SESSION_UNAVAILABLE',
+        'Bot execution is unavailable.',
+      );
+    }
+  }
+
+  private checkExecutionAvailable(): boolean {
+    if (this.executionAvailable) {
+      return this.executionAvailable();
+    }
+    let app: BotApplicationService;
+    try {
+      app = this.resolveApplication();
+    } catch {
+      // DI errors can contain host paths and token names. Never expose them.
+      throw new BotDomainError(
+        'PERSISTENCE_UNAVAILABLE',
+        'Bot storage is unavailable.',
+      );
+    }
+    return typeof app.isExecutionAvailable === 'function'
+      ? app.isExecutionAvailable()
+      : true;
+  }
+
+  private async authorizeWorkspace(workspaceRoot: string): Promise<string> {
+    try {
+      return await this.workspaceAuthorization.authorize(workspaceRoot);
+    } catch (error: unknown) {
+      if (error instanceof BotDomainError) throw error;
+      throw new BotDomainError(
+        'UNAUTHORIZED_WORKSPACE',
+        'Workspace is not authorized.',
+      );
+    }
+  }
+
+  private rethrowMappedError(error: unknown): never {
+    if (error instanceof BotDomainError) {
+      // Only fixed messages cross RPC: domain details may contain host paths.
+      const message =
+        error.code === 'PERSISTENCE_UNAVAILABLE'
+          ? 'Bot storage is unavailable.'
+          : error.code === 'PROVIDER_SESSION_UNAVAILABLE'
+            ? 'Bot execution is unavailable.'
+            : 'Bot request was refused.';
+      throw new RpcUserError(message, error.code);
+    }
+    this.logger.error(
+      'Bot RPC request failed',
+      error instanceof Error ? error : { error },
+    );
+    // RpcHandler reports generic internal failures without exposing the original details.
+    throw new Error('Bot request failed.', { cause: error });
   }
 }

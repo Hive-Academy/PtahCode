@@ -111,6 +111,10 @@ import type { ChatCarryOverService } from '../chat/session/chat-carry-over.servi
 import type { ChatFollowUpQueueService } from '../chat/follow-up/chat-follow-up-queue.service';
 import { hasStopIntent } from '../chat/session/chat-stop-intent';
 import {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  type BotSessionOwnershipGuard,
+} from '../bots/bot-session-ownership.guard';
+import {
   ChatStartParamsSchema,
   ChatContinueParamsSchema,
   ChatResumeParamsSchema,
@@ -140,7 +144,9 @@ function isFailedRpcResult(
 }
 
 function isWorkspacePath(value: unknown): value is string {
-  return typeof value === 'string' && !value.includes('\0') && isAbsolute(value);
+  return (
+    typeof value === 'string' && !value.includes('\0') && isAbsolute(value)
+  );
 }
 
 /**
@@ -193,7 +199,10 @@ export class ChatRpcHandlers {
     @inject(SDK_TOKENS.SDK_PERMISSION_HANDLER)
     private readonly permissionHandler: SdkPermissionHandler,
     @inject(CHAT_TOKENS.CARRY_OVER)
-    private readonly carryOver: Pick<ChatCarryOverService, 'check' | 'carryOver'>,
+    private readonly carryOver: Pick<
+      ChatCarryOverService,
+      'check' | 'carryOver'
+    >,
     /**
      * Optional: a host that never registers the spawner has no child sessions,
      * so `chat:agent-sessions` answers an empty list there (TASK_2026_584).
@@ -209,12 +218,26 @@ export class ChatRpcHandlers {
     @inject(CHAT_TOKENS.FOLLOW_UP_QUEUE, { isOptional: true })
     private readonly followUpQueue: Pick<
       ChatFollowUpQueueService,
-      'list' | 'receipt' | 'receiptErrorCode' | 'isCommitted' | 'abandonPending' | 'withdraw' | 'steer'
+      | 'list'
+      | 'receipt'
+      | 'receiptErrorCode'
+      | 'isCommitted'
+      | 'abandonPending'
+      | 'withdraw'
+      | 'steer'
     > | null = null,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
-    private readonly workspace?: Pick<IWorkspaceProvider, 'getWorkspaceFolders' | 'getWorkspaceRoot'>,
+    private readonly workspace?: Pick<
+      IWorkspaceProvider,
+      'getWorkspaceFolders' | 'getWorkspaceRoot'
+    >,
     @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
     private readonly webviewManager?: Pick<WebviewManager, 'broadcastMessage'>,
+    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, { isOptional: true })
+    private readonly botOwnershipGuard?: Pick<
+      BotSessionOwnershipGuard,
+      'assertNotBotOwned'
+    > | null,
   ) {}
 
   /**
@@ -272,7 +295,9 @@ export class ChatRpcHandlers {
             this.logger.debug(`RPC: ${method} cancelled`);
           } else {
             const code =
-              typeof result.errorCode === 'string' ? ` (${result.errorCode})` : '';
+              typeof result.errorCode === 'string'
+                ? ` (${result.errorCode})`
+                : '';
             this.logger.debug(`RPC: ${method} failed${code}`);
           }
         } else {
@@ -345,18 +370,25 @@ export class ChatRpcHandlers {
     this.wire<ChatStartParams, ChatStartResult>(
       'chat:start',
       'registerChatStart',
-      (params) => {
+      async (params) => {
         ChatStartParamsSchema.parse(params);
         this.assertSpaceTurn(params);
+        await this.botOwnershipGuard?.assertNotBotOwned({
+          tabId: params.tabId,
+        });
         return this.session.startSession(params);
       },
     );
     this.wire<ChatContinueParams, ChatContinueResult>(
       'chat:continue',
       'registerChatContinue',
-      (params) => {
+      async (params) => {
         ChatContinueParamsSchema.parse(params);
         this.assertSpaceTurn(params);
+        await this.botOwnershipGuard?.assertNotBotOwned({
+          sessionId: params.sessionId,
+          tabId: params.tabId,
+        });
         return this.session.continueSession(params);
       },
     );
@@ -375,8 +407,12 @@ export class ChatRpcHandlers {
     this.wire<ChatResumeParams, ChatResumeResult>(
       'chat:resume',
       'registerChatResume',
-      (params) => {
+      async (params) => {
         ChatResumeParamsSchema.parse(params);
+        await this.botOwnershipGuard?.assertNotBotOwned({
+          sessionId: params.sessionId,
+          tabId: params.tabId,
+        });
         // Contention backstop: when a session is attached to a messaging
         // binding the gateway bridge is the SOLE legitimate driver of its
         // JSONL, so a stale webview tab must not resume it concurrently. The
@@ -420,8 +456,12 @@ export class ChatRpcHandlers {
     this.wire<ChatAbortParams, ChatAbortResult>(
       'chat:abort',
       'registerChatAbort',
-      (params) => {
+      async (params) => {
         ChatAbortParamsSchema.parse(params);
+        await this.botOwnershipGuard?.assertNotBotOwned({
+          sessionId: params.sessionId,
+          tabId: params.tabId,
+        });
         return this.session.abortSession(params);
       },
     );
@@ -471,7 +511,9 @@ export class ChatRpcHandlers {
         // not an object is a malformed request, never an unfiltered read.
         if (
           params !== undefined &&
-          (typeof params !== 'object' || params === null || Array.isArray(params))
+          (typeof params !== 'object' ||
+            params === null ||
+            Array.isArray(params))
         ) {
           throw new RpcUserError('params must be an object', 'INVALID_PARAMS');
         }
@@ -480,7 +522,11 @@ export class ChatRpcHandlers {
           throw new RpcUserError('Invalid workspaceRoot', 'INVALID_PARAMS');
         }
         if (!this.sessionSpawner) return { sessions: [] };
-        if (workspaceRoot && this.workspace && !this.isOpenWorkspacePath(workspaceRoot)) {
+        if (
+          workspaceRoot &&
+          this.workspace &&
+          !this.isOpenWorkspacePath(workspaceRoot)
+        ) {
           return { sessions: [] };
         }
         const startup: SessionChildStartupSnapshot | undefined =
@@ -497,44 +543,76 @@ export class ChatRpcHandlers {
       'chat:cancel-queued-start',
       'registerCancelQueuedStart',
       async (params) => {
-        if (!params || typeof params !== 'object' || Array.isArray(params) ||
-            !isWorkspacePath(params.workspaceRoot) || typeof params.childSessionId !== 'string' ||
-            !SessionId.safeParse(params.childSessionId)) {
-          throw new RpcUserError('Invalid queued start cancellation request', 'INVALID_PARAMS');
+        if (
+          !params ||
+          typeof params !== 'object' ||
+          Array.isArray(params) ||
+          !isWorkspacePath(params.workspaceRoot) ||
+          typeof params.childSessionId !== 'string' ||
+          !SessionId.safeParse(params.childSessionId)
+        ) {
+          throw new RpcUserError(
+            'Invalid queued start cancellation request',
+            'INVALID_PARAMS',
+          );
         }
         const activeRoot = this.workspace?.getWorkspaceRoot();
         const { workspaceRoot, childSessionId } = params;
-        if (!activeRoot || !this.isOpenWorkspacePath(workspaceRoot) ||
-            !isPathWithinRoots(workspaceRoot, [activeRoot]) ||
-            !isPathWithinRoots(activeRoot, [workspaceRoot])) {
+        if (
+          !activeRoot ||
+          !this.isOpenWorkspacePath(workspaceRoot) ||
+          !isPathWithinRoots(workspaceRoot, [activeRoot]) ||
+          !isPathWithinRoots(activeRoot, [workspaceRoot])
+        ) {
           return { kind: 'unavailable' };
         }
-        return this.sessionSpawner?.cancelQueuedStart?.(workspaceRoot, childSessionId)
-          ?? { kind: 'unavailable' };
+        return (
+          this.sessionSpawner?.cancelQueuedStart?.(
+            workspaceRoot,
+            childSessionId,
+          ) ?? { kind: 'unavailable' }
+        );
       },
     );
     this.wire<ChatDismissFailedStartParams, ChatDismissFailedStartResult>(
       'chat:dismiss-failed-start',
       'registerDismissFailedStart',
       async (params) => {
-        if (!params || typeof params !== 'object' || Array.isArray(params) ||
-            !isWorkspacePath(params.workspaceRoot) || typeof params.childSessionId !== 'string' ||
-            !SessionId.safeParse(params.childSessionId)) {
-          throw new RpcUserError('Invalid failed start dismissal request', 'INVALID_PARAMS');
+        if (
+          !params ||
+          typeof params !== 'object' ||
+          Array.isArray(params) ||
+          !isWorkspacePath(params.workspaceRoot) ||
+          typeof params.childSessionId !== 'string' ||
+          !SessionId.safeParse(params.childSessionId)
+        ) {
+          throw new RpcUserError(
+            'Invalid failed start dismissal request',
+            'INVALID_PARAMS',
+          );
         }
         const activeRoot = this.workspace?.getWorkspaceRoot();
         const { workspaceRoot, childSessionId } = params;
-        if (!activeRoot || !this.isOpenWorkspacePath(workspaceRoot) ||
-            !isPathWithinRoots(workspaceRoot, [activeRoot]) ||
-            !isPathWithinRoots(activeRoot, [workspaceRoot])) {
+        if (
+          !activeRoot ||
+          !this.isOpenWorkspacePath(workspaceRoot) ||
+          !isPathWithinRoots(workspaceRoot, [activeRoot]) ||
+          !isPathWithinRoots(activeRoot, [workspaceRoot])
+        ) {
           return { kind: 'unavailable' };
         }
-        return this.sessionSpawner?.dismissFailedStart?.(workspaceRoot, childSessionId)
-          ?? { kind: 'unavailable' };
+        return (
+          this.sessionSpawner?.dismissFailedStart?.(
+            workspaceRoot,
+            childSessionId,
+          ) ?? { kind: 'unavailable' }
+        );
       },
     );
     this.unsubscribeStartup ??= this.webviewManager
-      ? this.sessionSpawner?.onStartupChanged?.((update) => this.publishStartupUpdate(update))
+      ? this.sessionSpawner?.onStartupChanged?.((update) =>
+          this.publishStartupUpdate(update),
+        )
       : undefined;
     this.wire<
       { sessionId?: string },
@@ -556,20 +634,33 @@ export class ChatRpcHandlers {
     this.wire<ChatCarryOverCheckParams, ChatCarryOverCheckResult>(
       'chat:carry-over-check',
       'registerChatCarryOverCheck',
-      (params) => {
+      async (params) => {
         if (!ChatCarryOverCheckParamsSchema.safeParse(params).success) {
-          throw new RpcUserError('Invalid carry-over request', 'INVALID_PARAMS');
+          throw new RpcUserError(
+            'Invalid carry-over request',
+            'INVALID_PARAMS',
+          );
         }
+        await this.botOwnershipGuard?.assertNotBotOwned({
+          sessionId: params.sessionId,
+        });
         return this.carryOver.check(params);
       },
     );
     this.wire<ChatCarryOverParams, ChatCarryOverResult>(
       'chat:carry-over',
       'registerChatCarryOver',
-      (params) => {
+      async (params) => {
         if (!ChatCarryOverParamsSchema.safeParse(params).success) {
-          throw new RpcUserError('Invalid carry-over request', 'INVALID_PARAMS');
+          throw new RpcUserError(
+            'Invalid carry-over request',
+            'INVALID_PARAMS',
+          );
         }
+        await this.botOwnershipGuard?.assertNotBotOwned({
+          sessionId: params.sessionId,
+          tabId: params.tabId,
+        });
         return this.carryOver.carryOver(params);
       },
     );
@@ -606,15 +697,23 @@ export class ChatRpcHandlers {
   }
 
   private isOpenWorkspacePath(workspaceRoot: string): boolean {
-    return isPathWithinRoots(workspaceRoot, this.workspace?.getWorkspaceFolders() ?? []);
+    return isPathWithinRoots(
+      workspaceRoot,
+      this.workspace?.getWorkspaceFolders() ?? [],
+    );
   }
 
   private publishStartupUpdate(update: SessionChildStartupUpdate): void {
-    const workspaceRoot = update.kind === 'changed' ? update.row.workspaceRoot : update.workspaceRoot;
+    const workspaceRoot =
+      update.kind === 'changed'
+        ? update.row.workspaceRoot
+        : update.workspaceRoot;
     if (!this.isOpenWorkspacePath(workspaceRoot)) return;
     void this.webviewManager
       ?.broadcastMessage(MESSAGE_TYPES.AGENT_SESSION_STARTUP_CHANGED, update)
-      .catch((error: unknown) => this.logger.warn('Failed to deliver session startup update', { error }));
+      .catch((error: unknown) =>
+        this.logger.warn('Failed to deliver session startup update', { error }),
+      );
   }
 
   /**
@@ -628,15 +727,54 @@ export class ChatRpcHandlers {
       'registerChatQueuedList',
       async (params) => {
         ChatQueuedListParamsSchema.parse(params);
+        await this.botOwnershipGuard?.assertNotBotOwned({
+          sessionId: params.sessionId,
+          tabId: params.tabId,
+        });
         if (!this.followUpQueue) return { items: [] };
-          if (params.abandonPending && params.clientMessageId) {
-            this.followUpQueue.abandonPending(params.sessionId, params.tabId, params.clientMessageId);
-          }
+        if (params.abandonPending && params.clientMessageId) {
+          this.followUpQueue.abandonPending(
+            params.sessionId,
+            params.tabId,
+            params.clientMessageId,
+          );
+        }
         return {
-          items: params.clientMessageId ? [] : this.followUpQueue.list(params.sessionId, params.tabId),
-          ...(params.clientMessageId ? { receipt: this.followUpQueue.receipt(params.sessionId, params.tabId, params.clientMessageId) } : {}),
-          ...(params.clientMessageId ? { receiptErrorCode: this.followUpQueue.receiptErrorCode(params.sessionId, params.tabId, params.clientMessageId) } : {}),
-          ...(params.clientMessageId ? { receiptCommitted: this.followUpQueue.receipt(params.sessionId, params.tabId, params.clientMessageId) === 'pending' && this.followUpQueue.isCommitted(params.sessionId, params.clientMessageId) } : {}),
+          items: params.clientMessageId
+            ? []
+            : this.followUpQueue.list(params.sessionId, params.tabId),
+          ...(params.clientMessageId
+            ? {
+                receipt: this.followUpQueue.receipt(
+                  params.sessionId,
+                  params.tabId,
+                  params.clientMessageId,
+                ),
+              }
+            : {}),
+          ...(params.clientMessageId
+            ? {
+                receiptErrorCode: this.followUpQueue.receiptErrorCode(
+                  params.sessionId,
+                  params.tabId,
+                  params.clientMessageId,
+                ),
+              }
+            : {}),
+          ...(params.clientMessageId
+            ? {
+                receiptCommitted:
+                  this.followUpQueue.receipt(
+                    params.sessionId,
+                    params.tabId,
+                    params.clientMessageId,
+                  ) === 'pending' &&
+                  this.followUpQueue.isCommitted(
+                    params.sessionId,
+                    params.clientMessageId,
+                  ),
+              }
+            : {}),
         };
       },
     );
@@ -645,6 +783,10 @@ export class ChatRpcHandlers {
       'registerChatQueuedWithdraw',
       async (params) => {
         ChatQueuedItemParamsSchema.parse(params);
+        await this.botOwnershipGuard?.assertNotBotOwned({
+          sessionId: params.sessionId,
+          tabId: params.tabId,
+        });
         if (!this.followUpQueue) return { withdrawn: false };
         return {
           withdrawn: await this.followUpQueue.withdraw(
@@ -660,6 +802,10 @@ export class ChatRpcHandlers {
       'registerChatQueuedSteer',
       async (params) => {
         ChatQueuedItemParamsSchema.parse(params);
+        await this.botOwnershipGuard?.assertNotBotOwned({
+          sessionId: params.sessionId,
+          tabId: params.tabId,
+        });
         if (!this.followUpQueue) return { ok: false, code: 'UNSUPPORTED' };
         return this.followUpQueue.steer(
           params.sessionId,

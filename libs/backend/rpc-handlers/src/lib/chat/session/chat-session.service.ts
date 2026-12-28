@@ -99,6 +99,10 @@ import {
   type IFileSystemProvider,
   type LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
+import {
+  MEMORY_CONTRACT_TOKENS,
+  type IBotSessionAssociation,
+} from '@ptah-extension/memory-contracts';
 import { readHandoffWorkStatus } from '../../handlers/session-handoff-rpc.handlers';
 import type { ChatSessionDriverLock } from './session-driver-lock-coordinator.interface';
 import type {
@@ -121,6 +125,7 @@ import type {
   ChatResumeParams,
   ChatResumeResult,
   CliSessionReference,
+  EffortLevel,
   McpHttpServerOverride,
   PermissionLevel,
   QueuedFollowUpSnapshot,
@@ -137,6 +142,7 @@ import {
   resolveNativeSessionProvider,
   hasConsistentPiSessionPair,
   selectHistoryPage,
+  providerRuntimeFor,
 } from '@ptah-extension/shared';
 
 import type { ProviderAccountPortRefusal } from '@ptah-extension/auth-providers-tokens';
@@ -175,6 +181,11 @@ import {
   type OutputStyleSessionActivationService,
 } from '@ptah-extension/output-styles';
 import { applyLiveTurnSettings } from './live-turn-settings';
+import {
+  extractBotErrorCode,
+  mapBotSessionError,
+  type BotSessionLaunchFailure,
+} from './bot-session-error';
 import { piRequestedModel } from '../provider-session-host/provider-session-open-request';
 import type {
   SessionMcpStatusRecord,
@@ -200,6 +211,8 @@ import type {
  */
 interface AutoResumePreflight extends MainSessionAccountSelection {
   preparationProviderId?: string;
+  botId?: string;
+  permissionLevel?: PermissionLevel;
   clientMessageId?: ChatContinueParams['clientMessageId'];
   systemPrompt?: ChatContinueParams['systemPrompt'];
   sessionId: SessionId;
@@ -290,9 +303,43 @@ export interface ChildLaunchRoute {
 
 type ChildCheck = (route?: ChildLaunchRoute) => void;
 
+/** Input of {@link ChatSessionService.startBotSession} (Bots phase 2b). */
+export interface BotSessionStartParams extends MainSessionAccountSelection {
+  readonly botId: string;
+  readonly tabId: string;
+  readonly workspacePath: string;
+  readonly prompt: string;
+  readonly systemPrompt: string;
+  readonly model: string;
+  readonly effort?: EffortLevel;
+  readonly name?: string;
+  readonly clientMessageId?: string;
+  readonly permissionLevel?: PermissionLevel;
+}
+
+/** Input of {@link ChatSessionService.continueBotSession} (Bots phase 2b). */
+export interface BotSessionContinueParams extends MainSessionAccountSelection {
+  readonly botId: string;
+  readonly sessionId: SessionId;
+  readonly tabId: string;
+  readonly workspacePath: string;
+  readonly prompt: string;
+  readonly systemPrompt: string;
+  readonly model: string;
+  readonly effort?: EffortLevel;
+  readonly clientMessageId?: string;
+  readonly permissionLevel?: PermissionLevel;
+  readonly noTools?: boolean;
+  readonly isCancelled?: () => boolean;
+}
+
+export type BotSessionLaunchResult =
+  { readonly success: true } | BotSessionLaunchFailure;
+
 /** What {@link ChatSessionService.launchSdkSession} needs from its callers. */
 interface SdkSessionLaunch {
   readonly userTypedSlash?: true;
+  readonly botId?: string;
   readonly checkBeforeDispatch?: ChildCheck;
   readonly spaceSnapshotAtDispatch?: () => void;
   readonly piConsent?: { model: string; stamp: string };
@@ -533,6 +580,9 @@ export class ChatSessionService {
   private get userIntents(): Map<string, Set<UserIntent>> {
     return (this.userIntentMap ??= new Map());
   }
+
+  // Bot sessions whose live query was resumed with `noTools: true` (rollover summary).
+  private readonly summaryOnlyBotSessions = new Set<string>();
 
   // Starts are keyed by tab until the SDK resolves its session UUID.
   private sessionRoles?: Map<string, ChatSessionRole | 'unsupported'>;
@@ -827,6 +877,10 @@ export class ChatSessionService {
     >,
     @inject(PLATFORM_TOKENS.SPACE_STATE_SERVICE, { isOptional: true })
     private readonly spaceState?: SpaceStateService,
+    @inject(MEMORY_CONTRACT_TOKENS.BOT_SESSION_ASSOCIATION, {
+      isOptional: true,
+    })
+    private readonly botSessionAssociation?: IBotSessionAssociation,
   ) {
     this.subscribeToMcpStatus();
     this.subscribeToSessionEnd();
@@ -835,6 +889,20 @@ export class ChatSessionService {
         if (!tabId) return;
         this.userLanePins?.bind(tabId, realSessionId);
         this.spaceState?.bindAlias(realSessionId, tabId);
+        if (this.botSessionAssociation?.get(tabId)) {
+          try {
+            this.botSessionAssociation.rekey(tabId, realSessionId);
+          } catch (error: unknown) {
+            this.logger.warn(
+              '[ChatSessionService] Failed to rekey bot session association',
+              {
+                tabId,
+                realSessionId,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            );
+          }
+        }
         for (const source of [tabId, previousSessionId]) {
           if (!source || source === realSessionId) continue;
           const role = this.appliedRoles.get(source);
@@ -1098,6 +1166,7 @@ export class ChatSessionService {
         if (cause === 'tab-close' || cause === 'workspace-close')
           this.userLanePins?.clear(sessionId);
         this.pendingLineage.delete(sessionId);
+        this.summaryOnlyBotSessions?.delete(sessionId);
         // Before ID resolution SessionControl emits the tab ID as sessionId.
         const tabId =
           this.handoffLifecycle?.find(sessionId as SessionId)?.tabId ??
@@ -2402,6 +2471,299 @@ export class ChatSessionService {
   }
 
   /**
+   * Launch a top-level bot session through {@link launchSdkSession}, enforcing
+   * `claude-sdk`, registering memory provenance before `startChatSession`, and
+   * mapping policy/runtime/memory ownership failures to structured bot RPC errors.
+   */
+  async startBotSession(
+    params: BotSessionStartParams,
+  ): Promise<BotSessionLaunchResult> {
+    const { workspacePath } = params;
+    if (
+      !workspacePath ||
+      !isAuthorizedWorkspace(workspacePath, this.workspaceProvider)
+    ) {
+      return {
+        success: false,
+        errorCode: 'UNAUTHORIZED_WORKSPACE',
+        error: 'Access denied: workspace path is not an open folder.',
+      };
+    }
+    const unsafeStart = this.rejectIfUnsafeWorkspace(
+      workspacePath,
+      'bots:start',
+    );
+    if (unsafeStart) {
+      return {
+        success: false,
+        errorCode: 'UNAUTHORIZED_WORKSPACE',
+        error: unsafeStart.error,
+      };
+    }
+    try {
+      const preparationProviderId =
+        this.activeProvider?.resolveActiveAuthForPath(workspacePath).providerId;
+      if (
+        preparationProviderId &&
+        providerRuntimeFor(preparationProviderId) !== 'claude-sdk'
+      ) {
+        return {
+          success: false,
+          errorCode: 'BOT_RUNTIME_UNSUPPORTED',
+          error: `Bot sessions require the claude-sdk runtime, but workspace provider '${preparationProviderId}' uses '${providerRuntimeFor(preparationProviderId)}'.`,
+        };
+      }
+      const accountSelection = await this.gateAccount({
+        workspacePath,
+        accountSelection: params.accountSelection,
+      });
+      let mcpServerRunning = this.sdkContext.isMcpServerRunning();
+      if (mcpServerRunning) {
+        const registration =
+          await this.codeExecutionMcp.ensureRegisteredForSubagents();
+        if (!registration.registered) {
+          mcpServerRunning = false;
+          this.logger.warn(
+            '[ptah.main] bots:start - Ptah MCP server not ready, starting session without MCP',
+            { reason: registration.reason },
+          );
+        }
+      }
+      await this.launchSdkSession({
+        logLabel: 'bots:start',
+        expectedRuntime: 'claude-sdk',
+        preparationProviderId,
+        botId: params.botId,
+        tabId: params.tabId,
+        workspaceId: workspacePath,
+        projectPath: workspacePath,
+        prompt: params.prompt,
+        ...(params.clientMessageId
+          ? { clientMessageId: params.clientMessageId }
+          : {}),
+        ...(params.name ? { name: params.name } : {}),
+        options: {
+          model: params.model,
+          ...(params.effort ? { effort: params.effort } : {}),
+          systemPrompt: params.systemPrompt,
+        },
+        mcpServerRunning,
+        mcpServersOverride: undefined,
+        ...(params.permissionLevel
+          ? { permissionLevel: params.permissionLevel }
+          : {}),
+        surfaceMode: undefined,
+        accountSelection,
+      });
+      return { success: true };
+    } catch (error: unknown) {
+      return mapBotSessionError({
+        error,
+        accountFailure: mainSessionAccountFailure(error),
+        nativeFailure: this.nativeFailure(error),
+        logger: this.logger,
+      });
+    }
+  }
+
+  /**
+   * Continue or resume a top-level bot session through {@link autoResumeIfInactive}
+   * and `sendMessageToSession`, enforcing `claude-sdk`, `botId` provenance, and
+   * structured bot error mapping.
+   */
+  async continueBotSession(
+    params: BotSessionContinueParams,
+  ): Promise<BotSessionLaunchResult> {
+    const { workspacePath, sessionId, tabId } = params;
+    if (
+      !workspacePath ||
+      !isAuthorizedWorkspace(workspacePath, this.workspaceProvider)
+    ) {
+      return {
+        success: false,
+        errorCode: 'UNAUTHORIZED_WORKSPACE',
+        error: 'Access denied: workspace path is not an open folder.',
+      };
+    }
+    const unsafeStart = this.rejectIfUnsafeWorkspace(
+      workspacePath,
+      'bots:message',
+    );
+    if (unsafeStart) {
+      return {
+        success: false,
+        errorCode: 'UNAUTHORIZED_WORKSPACE',
+        error: unsafeStart.error,
+      };
+    }
+    let driveAttempt: string | undefined;
+    try {
+      const provenance = this.botSessionAssociation?.get(sessionId);
+      if (
+        provenance &&
+        (provenance.state !== 'active' || provenance.botId !== params.botId)
+      ) {
+        return {
+          success: false,
+          errorCode: 'BOT_POLICY_UNAVAILABLE',
+          error: 'Bot session memory provenance does not match this bot.',
+        };
+      }
+      driveAttempt = await this.driverLock.beginDrive(sessionId, tabId);
+      const preparationProviderId =
+        this.activeProvider?.resolveActiveAuthForPath(workspacePath).providerId;
+      if (
+        preparationProviderId &&
+        providerRuntimeFor(preparationProviderId) !== 'claude-sdk'
+      ) {
+        return {
+          success: false,
+          errorCode: 'BOT_RUNTIME_UNSUPPORTED',
+          error: `Bot sessions require the claude-sdk runtime, but workspace provider '${preparationProviderId}' uses '${providerRuntimeFor(preparationProviderId)}'.`,
+        };
+      }
+      await this.gateAccount({
+        sessionId,
+        accountSelection: params.accountSelection,
+      });
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session continuation was cancelled.',
+        };
+      }
+      let mcpRegisteredForSubagents = true;
+      if (this.sdkContext.isMcpServerRunning()) {
+        const registration =
+          await this.codeExecutionMcp.ensureRegisteredForSubagents();
+        mcpRegisteredForSubagents = registration.registered;
+      }
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session continuation was cancelled.',
+        };
+      }
+      let live = this.hasLiveSessionStream(sessionId, tabId);
+      if (
+        live &&
+        !params.noTools &&
+        this.summaryOnlyBotSessions.has(sessionId)
+      ) {
+        await this.sdkAdapter.interruptSession(sessionId, 'config-reinit');
+        this.summaryOnlyBotSessions.delete(sessionId);
+        live = false;
+      }
+      if (!live) {
+        const resumeResult = await this.autoResumeIfInactive(
+          sessionId,
+          tabId,
+          params.prompt,
+          {
+            sessionId,
+            tabId,
+            workspacePath,
+            preparationProviderId,
+            botId: params.botId,
+            systemPrompt: params.systemPrompt,
+            model: params.model,
+            effort: params.effort,
+            permissionLevel: params.permissionLevel,
+            clientMessageId: params.clientMessageId,
+            accountSelection: params.accountSelection,
+          },
+          mcpRegisteredForSubagents,
+          {
+            deliversFollowUp: false,
+            ...(params.isCancelled
+              ? { parentDeliveryCancelled: params.isCancelled }
+              : {}),
+          },
+        );
+        if ('error' in resumeResult) {
+          const errorCode =
+            resumeResult.error.errorCode ??
+            (resumeResult.error.cancelled ? 'SESSION_ENDED' : undefined);
+          return {
+            success: false,
+            error:
+              resumeResult.error.error ??
+              (resumeResult.error.cancelled
+                ? 'Bot session continuation was cancelled.'
+                : 'Failed to resume bot session.'),
+            ...(errorCode ? { errorCode } : {}),
+          };
+        }
+        if (resumeResult.justResumed) {
+          if (params.noTools) {
+            this.summaryOnlyBotSessions.add(sessionId);
+          } else {
+            this.summaryOnlyBotSessions.delete(sessionId);
+          }
+        }
+      } else {
+        await applyLiveTurnSettings(this.sdkAdapter, this.logger, sessionId, {
+          model: params.model,
+          effort: params.effort,
+        });
+        if (
+          params.permissionLevel &&
+          typeof this.sdkAdapter.setSessionPermissionLevel === 'function'
+        ) {
+          try {
+            await this.sdkAdapter.setSessionPermissionLevel(
+              sessionId,
+              params.permissionLevel,
+            );
+          } catch (permError: unknown) {
+            if (params.noTools) {
+              throw permError;
+            }
+            this.logger.warn(
+              '[RPC] continueBotSession - could not apply permission level to live bot session',
+              {
+                sessionId,
+                permissionLevel: params.permissionLevel,
+                error:
+                  permError instanceof Error
+                    ? permError.message
+                    : String(permError),
+              },
+            );
+          }
+        }
+      }
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session continuation was cancelled.',
+        };
+      }
+      await this.sdkAdapter.sendMessageToSession(sessionId, params.prompt, {
+        ...(this.sdkAdapter.activateSessionTab ? { tabId } : {}),
+        ...(params.clientMessageId
+          ? { clientMessageId: params.clientMessageId }
+          : {}),
+        admission: 'require-idle',
+      });
+      return { success: true };
+    } catch (error: unknown) {
+      await this.driverLock.abandonDrive(sessionId, driveAttempt);
+      return mapBotSessionError({
+        error,
+        accountFailure: mainSessionAccountFailure(error),
+        nativeFailure: this.nativeFailure(error),
+        logger: this.logger,
+      });
+    } finally {
+      await this.driverLock.settleDrive(sessionId, driveAttempt);
+    }
+  }
+
+  /**
    * The path checks every agent-started session passes before any launch
    * work: the root (prompts, provider profile and output style resolve for
    * it) and the cwd must be inside an open folder, and the cwd must be safe.
@@ -2548,6 +2910,7 @@ export class ChatSessionService {
             ...(input.ptahUiFence !== undefined
               ? { ptahUiFence: input.ptahUiFence }
               : {}),
+            ...(input.botId ? { botId: input.botId } : {}),
           };
           // Resolves the runtime, model and isolated per-workspace provider
           // profile; a provider mismatch throws AuthRequiredError, which each
@@ -2558,6 +2921,12 @@ export class ChatSessionService {
             currentModel,
             modelIsStored,
           );
+          if (input.botId && execution.runtime !== 'claude-sdk') {
+            throw new RpcUserError(
+              `Bot sessions require the claude-sdk runtime, but workspace resolved '${execution.runtime}'.`,
+              'BOT_RUNTIME_UNSUPPORTED',
+            );
+          }
           if (
             input.expectedRuntime &&
             input.expectedRuntime !== execution.runtime
@@ -2723,6 +3092,19 @@ export class ChatSessionService {
       };
       const startChecked = (launch: AgentSessionStartConfig) => {
         if (checkBeforeDispatch) checkPrepared();
+        if (input.botId) {
+          if (!this.botSessionAssociation) {
+            throw new RpcUserError(
+              'Bot session memory association is unavailable.',
+              'BOT_POLICY_UNAVAILABLE',
+            );
+          }
+          this.botSessionAssociation.registerRoot({
+            sessionId: tabId,
+            botId: input.botId,
+            workspaceRoot: workspaceId,
+          });
+        }
         return this.sdkAdapter.startChatSession(launch);
       };
       const dispatch = () => {
@@ -4050,6 +4432,7 @@ export class ChatSessionService {
           continue;
         this.recoveryRoles?.delete(id);
         this.appliedRoles.delete(id);
+        this.summaryOnlyBotSessions.delete(id);
       }
       this.followUpQueue?.clearTabBinding(params.tabId, params.sessionId);
       for (const run of this.continuationRecoveryTabs.get(params.tabId) ?? []) {
@@ -5138,6 +5521,12 @@ export class ChatSessionService {
         workspacePath,
         true,
       );
+      if (params.botId && execution.runtime !== 'claude-sdk') {
+        throw new RpcUserError(
+          `Bot sessions require the claude-sdk runtime, but workspace resolved '${execution.runtime}'.`,
+          'BOT_RUNTIME_UNSUPPORTED',
+        );
+      }
       if (
         options.parentDeliveryCancelled &&
         execution.runtime !== 'claude-sdk'
@@ -5152,11 +5541,16 @@ export class ChatSessionService {
         };
       }
       const mainChat =
+        !params.botId &&
         !knownSessionChild &&
         !params.surfaceMode &&
         params.mcpToolProfile !== 'apps';
       const resumeConfig: AgentSessionResumeConfig = {
         ...config,
+        ...(params.botId ? { botId: params.botId } : {}),
+        ...(params.permissionLevel
+          ? { permissionLevel: params.permissionLevel }
+          : {}),
         ...(knownSessionChild ? { knownSessionChild: true } : {}),
         ...(execution.runtime === 'claude-sdk'
           ? {
@@ -5306,6 +5700,9 @@ export class ChatSessionService {
         resumeError instanceof Error
           ? resumeError.message
           : String(resumeError);
+      const botErrorCode = params.botId
+        ? extractBotErrorCode(resumeError)
+        : undefined;
       this.logger.warn('[RPC] chat:continue - resumeSession failed', {
         sessionId,
         error: message,
@@ -5316,6 +5713,7 @@ export class ChatSessionService {
           sessionId: sessionId as SessionId,
           error: message,
           ...this.authErrorFields(resumeError),
+          ...(botErrorCode ? { errorCode: botErrorCode } : {}),
           ...neverAdmitted,
         },
       };
