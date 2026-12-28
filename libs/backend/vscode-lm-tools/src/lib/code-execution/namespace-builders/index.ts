@@ -53,6 +53,12 @@ export {
   validateBrowserUrl,
 } from './browser-namespace.builder';
 export {
+  buildDesktopNamespace,
+  type IDesktopCapabilities,
+  type DesktopNamespace,
+  type DesktopNamespaceDependencies,
+} from './desktop-namespace.builder';
+export {
   canonicalPathInsideRoot,
   evaluateFileUrl,
   fileUrlFailsClosedLexically,

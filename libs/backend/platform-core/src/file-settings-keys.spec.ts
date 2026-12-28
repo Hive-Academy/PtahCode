@@ -31,10 +31,18 @@ describe('isFileBasedSettingKey', () => {
     expect(FILE_BASED_SETTINGS_KEYS.has('compaction.threshold')).toBe(true);
   });
   it('routes the Codex sandbox choice to file settings with the networked default', () => {
-    expect(isFileBasedSettingKey('agentOrchestration.codexSandboxMode')).toBe(true);
-    expect(isFileBasedSettingKey('agentOrchestration.cliLaneDefaults')).toBe(true);
-    expect(FILE_BASED_SETTINGS_DEFAULTS['agentOrchestration.cliLaneDefaults']).toEqual({});
-    expect(FILE_BASED_SETTINGS_DEFAULTS['agentOrchestration.codexSandboxMode']).toBe('danger-full-access');
+    expect(isFileBasedSettingKey('agentOrchestration.codexSandboxMode')).toBe(
+      true,
+    );
+    expect(isFileBasedSettingKey('agentOrchestration.cliLaneDefaults')).toBe(
+      true,
+    );
+    expect(
+      FILE_BASED_SETTINGS_DEFAULTS['agentOrchestration.cliLaneDefaults'],
+    ).toEqual({});
+    expect(
+      FILE_BASED_SETTINGS_DEFAULTS['agentOrchestration.codexSandboxMode'],
+    ).toBe('danger-full-access');
   });
   describe('static SET membership', () => {
     it('returns true for every key in FILE_BASED_SETTINGS_KEYS', () => {
@@ -267,7 +275,8 @@ describe('isFileBasedSettingKey', () => {
     } as const;
 
     it.each(['AutoCompactTokens', 'ToolOutputTokenLimit'])(
-      'does not allow the removed Codex %s key', (suffix) => {
+      'does not allow the removed Codex %s key',
+      (suffix) => {
         const key = `agentOrchestration.codex${suffix}`;
         expect(isFileBasedSettingKey(key)).toBe(false);
         expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(false);
@@ -288,7 +297,6 @@ describe('isFileBasedSettingKey', () => {
         expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(expected);
       },
     );
-
   });
 
   describe('compaction keys (TASK_2026_597 Wave D)', () => {
@@ -371,7 +379,9 @@ describe('isFileBasedSettingKey', () => {
 
     it('defaults the effort to a value the setting accepts', () => {
       expect(CLAUDE_REASONING_EFFORT_VALUES).toContain(
-        FILE_BASED_SETTINGS_DEFAULTS['agentOrchestration.claudeReasoningEffort'],
+        FILE_BASED_SETTINGS_DEFAULTS[
+          'agentOrchestration.claudeReasoningEffort'
+        ],
       );
     });
 
@@ -446,11 +456,14 @@ describe('isFileBasedSettingKey', () => {
       'agentOrchestration.delegateFirst.childSessions': false,
       'cron.defaultModel': '',
     };
-    it.each(Object.entries(expected))('registers %s with its default', (key, value) => {
-      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
-      expect(isFileBasedSettingKey(key)).toBe(true);
-      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(value);
-    });
+    it.each(Object.entries(expected))(
+      'registers %s with its default',
+      (key, value) => {
+        expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+        expect(isFileBasedSettingKey(key)).toBe(true);
+        expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(value);
+      },
+    );
   });
 
   describe('host routing setting', () => {
@@ -970,16 +983,23 @@ describe('isFileBasedSettingKey', () => {
     );
 
     it('derives every default from the shared table, key for key', () => {
-      expect(ADVANCED_SETTINGS
-        .filter((setting) => setting.default !== null)
-        .map((setting) => setting.key).sort()).toEqual(
-        Object.keys(advancedDefaults).sort(),
-      );
+      expect(
+        ADVANCED_SETTINGS.filter((setting) => setting.default !== null)
+          .map((setting) => setting.key)
+          .sort(),
+      ).toEqual(Object.keys(advancedDefaults).sort());
       for (const setting of ADVANCED_SETTINGS) {
         expect(FILE_BASED_SETTINGS_KEYS.has(setting.key)).toBe(true);
-        expect(FILE_BASED_SETTINGS_DEFAULTS[setting.key]).toBe(setting.default ?? undefined);
+        expect(FILE_BASED_SETTINGS_DEFAULTS[setting.key]).toBe(
+          setting.default ?? undefined,
+        );
         if (setting.default === null) {
-          expect(Object.prototype.hasOwnProperty.call(FILE_BASED_SETTINGS_DEFAULTS, setting.key)).toBe(false);
+          expect(
+            Object.prototype.hasOwnProperty.call(
+              FILE_BASED_SETTINGS_DEFAULTS,
+              setting.key,
+            ),
+          ).toBe(false);
         }
       }
     });
@@ -1018,6 +1038,37 @@ describe('isFileBasedSettingKey', () => {
         );
         expect(reopened.get('notifications.hostEnabled')).toBe(false);
         expect(reopened.get('notifications.failureHostEnabled')).toBe(true);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('desktopControl.enabled setting', () => {
+    const key = 'desktopControl.enabled';
+
+    it('is file-based and defaults to false', () => {
+      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+      expect(isFileBasedSettingKey(key)).toBe(true);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(false);
+    });
+
+    it('persists an enabled value across store restart', async () => {
+      const dir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'ptah-desktop-control-key-'),
+      );
+      try {
+        const store = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+          dir,
+        );
+        expect(store.get(key)).toBe(false);
+        await store.set(key, true);
+        const reopened = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+          dir,
+        );
+        expect(reopened.get(key)).toBe(true);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }

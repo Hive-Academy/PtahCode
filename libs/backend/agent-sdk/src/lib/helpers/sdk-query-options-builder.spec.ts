@@ -273,8 +273,13 @@ import type {
   EffectiveCapabilitySet,
   McpHttpServerOverride,
   McpToolProfile,
+  PermissionLevel,
   PhaseDispatchV1,
 } from '@ptah-extension/shared';
+import {
+  DESKTOP_SUBAGENT_DENY_MESSAGE,
+  DESKTOP_SUBAGENT_HOOK_MATCHER,
+} from '../permission/desktop-subagent-gate';
 
 // ---------------------------------------------------------------------------
 // Test harness — minimal builder instance with all collaborators stubbed.
@@ -3473,6 +3478,8 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
     settings?: Record<string, unknown>;
     capabilityPolicy?: EffectiveCapabilitySet;
     authEnv?: AuthEnv;
+    permissionLevelResolver?: () => PermissionLevel;
+    unattendedPolicies?: UnattendedSessionPolicyRegistry;
     /** `true` for the shared fixture route, or a route/launch pair. */
     named?:
       | boolean
@@ -3617,6 +3624,8 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
     toolProfileApplied?: true;
     settings: Record<string, unknown>;
     credentialBinding: McpCallerBinding;
+    issuedBindings: readonly McpCallerBinding[];
+    rebuild: () => Promise<void>;
     resolveSessionFields: jest.Mock;
     warn: jest.Mock;
   }> {
@@ -3702,8 +3711,13 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
       },
       undefined, // mcpGateway
       { resolveSessionFields },
+      undefined, // ambientEnvSeed
+      undefined, // authEnvProvider
+      undefined, // knowledgePromptInjector
+      undefined, // knowledgeDecisions
+      input.unattendedPolicies,
     );
-    const cfg = await builder.build({
+    const buildInput = (): QueryOptionsInput => ({
       phase: input.phase,
       ...(styleResources
         ? { enhancedPromptsContent: 'GUIDANCE', accountResources }
@@ -3714,6 +3728,9 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
       abortController: input.abortController ?? new AbortController(),
       ...(input.resumeSessionId
         ? { resumeSessionId: input.resumeSessionId as never }
+        : {}),
+      ...(input.permissionLevelResolver
+        ? { permissionLevelResolver: input.permissionLevelResolver }
         : {}),
       sessionConfig: {
         model: 'claude-sonnet-4-5',
@@ -3736,12 +3753,17 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
             }
         : {}),
     });
+    const cfg = await builder.build(buildInput());
     return {
       options: cfg.options,
       ...(cfg.toolProfileApplied
         ? { toolProfileApplied: cfg.toolProfileApplied }
         : {}),
       credentialBinding: issuedBindings[0],
+      issuedBindings,
+      rebuild: async () => {
+        await builder.build(buildInput());
+      },
       resolveSessionFields,
       warn,
       settings: JSON.parse(cfg.options.settings as string) as Record<
@@ -3983,6 +4005,111 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
     expect(built.credentialBinding).toMatchObject({
       sessionId: 'gw-42',
       browserApproval: false,
+    });
+  });
+
+  describe('desktop control P1 guardrails (TASK_2026_2506)', () => {
+    function assertNoDesktopControlFlag(binding: McpCallerBinding): void {
+      expect(binding.desktopControl).toBeUndefined();
+      expect('desktopControl' in binding).toBe(false);
+    }
+
+    it('never sets desktopControl on a main tab, even when desktopControl.enabled is true', async () => {
+      const defaultTab = await buildWith();
+      const optedInTab = await buildWith({
+        settings: { 'desktopControl.enabled': true },
+      });
+      assertNoDesktopControlFlag(defaultTab.credentialBinding);
+      assertNoDesktopControlFlag(optedInTab.credentialBinding);
+    });
+
+    it('never sets desktopControl on a messaging gateway tab', async () => {
+      const gatewayTab = await buildWith({
+        tabId: 'gw-42',
+        settings: { 'desktopControl.enabled': true },
+      });
+      assertNoDesktopControlFlag(gatewayTab.credentialBinding);
+    });
+
+    it.each(['ask', 'auto-edit', 'plan'] as const)(
+      'never sets desktopControl on a limited child (%s)',
+      async (level) => {
+        const unattendedPolicies = new UnattendedSessionPolicyRegistry();
+        unattendedPolicies.register('tab-fixture', {
+          bashAllowlist: [],
+          writableRoot: '/tmp/child',
+          denyWindowMs: 0,
+          ownerLabel: 'owner',
+          childLabel: 'child',
+          parentRoutingId: 'parent-tab',
+        });
+        const built = await buildWith({
+          unattendedPolicies,
+          permissionLevelResolver: () => level,
+          settings: { 'desktopControl.enabled': true },
+        });
+        assertNoDesktopControlFlag(built.credentialBinding);
+      },
+    );
+
+    it('never sets desktopControl on a yolo child with no policy', async () => {
+      const built = await buildWith({
+        unattendedPolicies: new UnattendedSessionPolicyRegistry(),
+        permissionLevelResolver: () => 'yolo',
+        settings: { 'desktopControl.enabled': true },
+      });
+      assertNoDesktopControlFlag(built.credentialBinding);
+    });
+
+    it('never sets desktopControl after a permission level change on the same tab', async () => {
+      let level: PermissionLevel = 'ask';
+      const built = await buildWith({
+        unattendedPolicies: new UnattendedSessionPolicyRegistry(),
+        permissionLevelResolver: () => level,
+        settings: { 'desktopControl.enabled': true },
+      });
+      level = 'yolo';
+      await built.rebuild();
+      expect(built.issuedBindings).toHaveLength(2);
+      for (const binding of built.issuedBindings) {
+        assertNoDesktopControlFlag(binding);
+      }
+    });
+
+    it('installs the desktop subagent PreToolUse gate, denies subagents, and lets missing agent_id pass', async () => {
+      const built = await buildWith();
+      const matchers = built.options.hooks?.PreToolUse ?? [];
+      const desktopIndex = matchers.findIndex(
+        (m) => m.matcher === DESKTOP_SUBAGENT_HOOK_MATCHER,
+      );
+      const cronIndex = matchers.findIndex(
+        (m) => m.matcher === 'mcp__ptah__ptah_cron_.*',
+      );
+      expect(desktopIndex).toBeGreaterThanOrEqual(0);
+      expect(desktopIndex).toBeLessThan(cronIndex);
+
+      const hook = matchers[desktopIndex].hooks[0];
+      const signal = new AbortController().signal;
+      const base = {
+        hook_event_name: 'PreToolUse' as const,
+        session_id: 'tab-fixture',
+        transcript_path: '',
+        cwd: PROJECT,
+        tool_name: 'mcp__ptah__ptah_desktop_click',
+        tool_input: { button: 'left' },
+        tool_use_id: 'tu-desktop-1',
+      };
+      await expect(
+        hook({ ...base, agent_id: 'subagent-1' }, 'tu-desktop-1', { signal }),
+      ).resolves.toEqual({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason: DESKTOP_SUBAGENT_DENY_MESSAGE,
+        },
+      });
+      // Defense in depth only: a missing agent_id passes the hook.
+      await expect(hook(base, 'tu-desktop-1', { signal })).resolves.toEqual({});
     });
   });
 

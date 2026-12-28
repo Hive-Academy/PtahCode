@@ -64,6 +64,8 @@
         "gateway-chat-bridge",
         "voice-contracts",
         "voice-providers",
+        "desktop-control-contracts",
+        "desktop-control",
         "cron-scheduler",
         "task-specs",
         "session-organization",
