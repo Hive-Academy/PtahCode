@@ -1,9 +1,10 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
+  afterNextRender,
   computed,
   inject,
-  signal,
 } from '@angular/core';
 import { LucideAngularModule, MessageSquare } from 'lucide-angular';
 import type {
@@ -15,6 +16,7 @@ import { PeerSessionFacade } from '@ptah-extension/core';
 import { ChatStore } from '../../../services/chat.store';
 import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
 import { PeerSessionSendDialogComponent } from './peer-session-send-dialog.component';
+import { PeerSessionSendState } from './peer-session-send-state';
 
 /**
  * PeerSessionSendComponent — smart orchestrator molecule providing the
@@ -34,6 +36,11 @@ import { PeerSessionSendDialogComponent } from './peer-session-send-dialog.compo
   selector: 'ptah-peer-session-send',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '(focusin)': 'onFocusIn()',
+    '(focusout)': 'onFocusOut($event)',
+    '(document:pointerdown)': 'onDocumentPointerDown($event)',
+  },
   imports: [LucideAngularModule, PeerSessionSendDialogComponent],
   template: `
     <!-- Composer status-line pill -->
@@ -90,11 +97,21 @@ export class PeerSessionSendComponent {
 
   readonly MessageSquareIcon = MessageSquare;
 
-  private readonly _isOpen = signal(false);
-  private readonly _selectedSessionId = signal<string | null>(null);
-  private readonly _message = signal('');
-  private readonly _lastResult = signal<PeerSessionSendResult | null>(null);
-  private readonly _sendError = signal<string | null>(null);
+  /**
+   * One owner for the draft: the host's provided state when it has one, so a
+   * host that moves this component keeps the dialog and its message.
+   */
+  private readonly state =
+    inject(PeerSessionSendState, { optional: true }) ??
+    new PeerSessionSendState();
+
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+
+  private readonly _isOpen = this.state.isOpen;
+  private readonly _selectedSessionId = this.state.selectedSessionId;
+  private readonly _message = this.state.message;
+  private readonly _lastResult = this.state.lastResult;
+  private readonly _sendError = this.state.sendError;
 
   readonly isOpen = this._isOpen.asReadonly();
   readonly selectedSessionId = this._selectedSessionId.asReadonly();
@@ -154,6 +171,45 @@ export class PeerSessionSendComponent {
       : 'Message another peer session';
   });
 
+  constructor() {
+    // A host move creates this control on state that an earlier control left
+    // open. If focus was inside that dialog, take it back once the whole view
+    // (including the old control's removal) has rendered.
+    if (this.state.isOpen() && this.state.focusInDialog) {
+      afterNextRender(() => {
+        const field =
+          this.host.nativeElement.querySelector<HTMLTextAreaElement>(
+            '[data-testid="peer-session-message-input"]',
+          );
+        if (field && !field.disabled) {
+          field.focus();
+          field.setSelectionRange(field.value.length, field.value.length);
+        }
+      });
+    }
+  }
+
+  /** Follows focus in and out of the dialog; see PeerSessionSendState. */
+  protected onFocusIn(): void {
+    this.state.focusInDialog = this.state.isOpen();
+  }
+
+  protected onFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget as Node | null;
+    // A null target is a removal or a window blur: keep the flag. A target
+    // outside this control is the user moving on: clear it.
+    if (next && !this.host.nativeElement.contains(next)) {
+      this.state.focusInDialog = false;
+    }
+  }
+
+  /** A click outside the control ends the typing position too. */
+  protected onDocumentPointerDown(event: PointerEvent): void {
+    if (!this.host.nativeElement.contains(event.target as Node | null)) {
+      this.state.focusInDialog = false;
+    }
+  }
+
   open(): void {
     this._isOpen.set(true);
     this._sendError.set(null);
@@ -163,6 +219,7 @@ export class PeerSessionSendComponent {
 
   close(): void {
     this._isOpen.set(false);
+    this.state.focusInDialog = false;
   }
 
   /**

@@ -50,6 +50,7 @@ import {
   ElectronPowerMonitor,
 } from '../services/platform';
 import { registerBrowserProfileHost } from './browser-profile-composition';
+import { registerDesktopControl } from './desktop-control-composition';
 import { ElectronIDECapabilities } from '../services/electron-ide-capabilities';
 import { ElectronWebviewManagerAdapter } from '../ipc/webview-manager-adapter';
 import { CRON_TOKENS } from '@ptah-extension/cron-scheduler';
@@ -226,6 +227,7 @@ export function registerPhase3Storage(
       error instanceof Error ? error : new Error(String(error)),
     );
   }
+  registerDesktopControl(container, logger);
 
   // IDE capabilities backed by the Tree-sitter symbol index. Registering this
   // unlocks the ptah_lsp_references / ptah_lsp_definitions / ptah_get_dirty_files

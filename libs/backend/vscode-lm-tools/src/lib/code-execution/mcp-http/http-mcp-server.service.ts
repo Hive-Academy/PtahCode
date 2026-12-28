@@ -92,7 +92,7 @@ import {
 } from './http-server.handler';
 import { sweepRetiredPtahMcpEntries } from './retired-ptah-mcp-slots';
 import { McpNotificationHub } from './mcp-notification-hub';
-import { buildToolDefinitions } from '../mcp-core/effective-tool-list';
+import { hostToolNames } from '../mcp-core/gateway-tool-bridge';
 import { McpCallerTokenRegistry } from './mcp-caller-token-registry';
 import {
   parseExternalCallerAccess,
@@ -378,6 +378,12 @@ export class CodeExecutionMCP
           'agentOrchestration.disabledMcpNamespaces',
           [],
         ) ?? [],
+      desktopControlEnabled:
+        this.workspaceProvider.getConfiguration<boolean>(
+          'ptah',
+          'desktopControl.enabled',
+          false,
+        ) === true,
       resolveOutcomeReport: () =>
         typeof this.apiBuilder.outcomeReportDependencies === 'function'
           ? this.apiBuilder.outcomeReportDependencies()
@@ -415,11 +421,7 @@ export class CodeExecutionMCP
 
     // Every name Ptah serves itself, so `isGatewayTool` treats only the rest
     // as third-party. The same superset the dispatcher's collision filter uses.
-    this.gateway?.registerHostToolNames(
-      buildToolDefinitions({ hasIDECapabilities: true }).map(
-        (tool) => tool.name,
-      ),
-    );
+    this.gateway?.registerHostToolNames([...hostToolNames()]);
 
     const result = await startHttpServer({
       port: configuredPort,

@@ -59,6 +59,7 @@ import {
   type IMcpGateway,
 } from '@ptah-extension/platform-core';
 import { createCronApprovalGate } from '../permission/cron-approval-gate';
+import { createDesktopSubagentGate } from '../permission/desktop-subagent-gate';
 import {
   appendToSystemPrompt,
   readLimitedChildInstructions,
@@ -2214,11 +2215,13 @@ export class SdkQueryOptionsBuilder {
               ),
           })
         : undefined;
+    const desktopSubagentGate = createDesktopSubagentGate();
     hooks.PreToolUse = [
       ...(botRunPolicyGate ? [botRunPolicyGate.hookMatcher] : []),
       ...(commandCenter ? [{ hooks: [commandCenter.gate] }] : []),
       { matcher: 'SendMessage', hooks: [budgetMessageGate] },
       { hooks: [pausedToolGate] },
+      desktopSubagentGate.hookMatcher,
       ...(gatewayGate ? [gatewayGate.hookMatcher] : []),
       cronApprovalGate.hookMatcher,
       ...(knowledgeGate ? [knowledgeGate.hookMatcher] : []),

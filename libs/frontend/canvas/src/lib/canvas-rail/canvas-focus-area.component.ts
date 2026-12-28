@@ -44,17 +44,43 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
       class="group/pane relative flex h-full min-h-0 flex-col bg-base-100"
     >
       @if (focusedTabId(); as id) {
+        <!-- Compact only. Alone it is a 44 px row; with one pane it floats over the
+             end of the lane tabs row so the header stays one row. In a split the
+             pane controls own that corner, so the row stays. -->
         <div
-          class="hidden shrink-0 justify-end border-b border-surface-border px-2 compact:flex"
+          [class]="
+            splitDisplayed()
+              ? 'hidden shrink-0 justify-end border-b border-surface-border px-2 compact:flex'
+              : 'absolute right-1 top-1 z-20 hidden compact:flex'
+          "
         >
           <button
             #detailsTrigger
             type="button"
             data-details-trigger
-            class="min-h-11 min-w-11 rounded px-3 text-sm text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-sm text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            [class.px-3]="splitDisplayed()"
+            [attr.title]="splitDisplayed() ? null : 'Session details'"
             (click)="toggleDetailsRequested.emit(detailsTrigger)"
           >
-            Session details
+            @if (splitDisplayed()) {
+              Session details
+            } @else {
+              <svg
+                class="h-4 w-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <path d="M15 3v18" />
+              </svg>
+              <span class="sr-only">Session details</span>
+            }
           </button>
         </div>
         @if (splitDisplayed()) {
@@ -74,7 +100,11 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
         }
         <!-- In split, pr-10 keeps the chips clear of the floating pane controls (right-2, 28px). -->
         <ptah-canvas-lane-tabs
-          class="block"
+          [class]="
+            splitDisplayed()
+              ? 'block'
+              : 'block compact:[&>[role=tablist]]:pr-12'
+          "
           [class.pr-10]="splitDisplayed() && !voice()"
           [class.pr-20]="splitDisplayed() && voice()"
           [class.compact:pr-14]="splitDisplayed() && !voice()"
