@@ -22,6 +22,7 @@ import {
   AutopilotStateService,
   ClaudeRpcService,
   CommandDiscoveryFacade,
+  LayoutBreakpointService,
   SURFACE_ACTIVE,
   VSCodeService,
 } from '@ptah-extension/core';
@@ -834,6 +835,84 @@ describe('ChatInputComponent live voice', () => {
       );
       await settle();
       expect(field().value).toBe('typed');
+    });
+  });
+
+  describe('compact viewport layout', () => {
+    const stripChips = () =>
+      byId('composer-top-strip')?.querySelector('ptah-mcp-status-chip') ?? null;
+    const statusLine = () => query('.ptah-composer-status-line');
+
+    it('keeps the status line under the card on a wide viewport', async () => {
+      configure();
+      await create();
+      expect(statusLine()).not.toBeNull();
+      expect(stripChips()).toBeNull();
+    });
+
+    it('moves MCP and peer send into the top strip and drops the status row', async () => {
+      configure();
+      TestBed.overrideProvider(LayoutBreakpointService, {
+        useValue: { isCompact: signal(true) },
+      });
+      await create();
+      expect(statusLine()).toBeNull();
+      expect(stripChips()).not.toBeNull();
+      expect(
+        byId('composer-top-strip')?.querySelector('ptah-peer-session-send'),
+      ).not.toBeNull();
+      expect(
+        byId('composer-top-strip')?.querySelector(
+          '[data-testid="chat-live-voice-toggle"]',
+        ),
+      ).not.toBeNull();
+    });
+
+    it('keeps the compact strip out of the fold fade and one row for the toolbar', async () => {
+      configure();
+      TestBed.overrideProvider(LayoutBreakpointService, {
+        useValue: { isCompact: signal(true) },
+      });
+      await create();
+      const strip = byId('composer-top-strip');
+      // The peer dialog is inline, so no faded ancestor may hold it.
+      expect(strip?.classList.contains('ptah-fold-fade')).toBe(false);
+      expect(
+        byId('chat-live-voice-toggle')?.classList.contains('ptah-fold-fade'),
+      ).toBe(true);
+      // The workspace hint is hidden by the compact variant; the top bar names it.
+      expect(
+        byId('composer-workspace-hint')?.classList.contains('compact:hidden'),
+      ).toBe(true);
+      expect(
+        query('.ptah-composer-toolbar')?.classList.contains(
+          'compact:min-[360px]:!flex-nowrap',
+        ),
+      ).toBe(true);
+    });
+
+    it('keeps MCP and peer send reachable in the folded bar, not in the inert card strip', async () => {
+      configure();
+      TestBed.overrideProvider(LayoutBreakpointService, {
+        useValue: { isCompact: signal(true) },
+      });
+      await create();
+      expect(stripChips()).not.toBeNull();
+      await toggle();
+      session().loop.cancelDraft();
+      tabs.tabs.set([
+        { id: 'a', status: 'streaming' },
+        { id: 'b', status: 'loaded' },
+      ]);
+      await settle();
+      expect(byId('chat-composer-full')?.hasAttribute('inert')).toBe(true);
+      const bar = byId('composer-compact-bar');
+      expect(bar?.querySelector('ptah-mcp-status-chip')).not.toBeNull();
+      expect(bar?.querySelector('ptah-peer-session-send')).not.toBeNull();
+      expect(stripChips()).toBeNull();
+      expect(
+        byId('composer-top-strip')?.querySelector('ptah-peer-session-send'),
+      ).toBeNull();
     });
   });
 });

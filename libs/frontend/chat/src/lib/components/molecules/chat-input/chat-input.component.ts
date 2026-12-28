@@ -47,6 +47,7 @@ import {
   SESSION_VISIBLE,
 } from '../../../tokens/session-context.token';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
+import { PeerSessionSendState } from '../peer-session-send/peer-session-send-state';
 import { ComposerActivityDirective } from '../../../directives/composer-activity.directive';
 import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directive';
 import {
@@ -58,6 +59,7 @@ import {
   AutopilotStateService,
   CommandDiscoveryFacade,
   AppStateManager,
+  LayoutBreakpointService,
   SURFACE_ACTIVE,
   VSCodeService,
 } from '@ptah-extension/core';
@@ -174,6 +176,10 @@ function folderName(root: string): string {
     ComposerCompactStore,
     ComposerAttachmentsService,
     ComposerInputController,
+    // One owner for the peer dialog draft: the peer-send control is rendered
+    // in the status line, the card strip or the folded bar, and each move
+    // creates a new control that reads this same state.
+    PeerSessionSendState,
   ],
   template: `
     <div
@@ -271,15 +277,26 @@ function folderName(root: string): string {
               }
 
               <!-- Top strip: workspace and branch hints (no tab stops, design D8),
-             then the session's live voice toggle. -->
-              @if (workspaceName() || branchName() || voice.available) {
+             then the session's live voice toggle. In the compact layout the top
+             bar already names the workspace, so the hints hide and the strip
+             carries the MCP and peer-send controls and the auth label (one row,
+             not a second status row under the card). The strip itself does not
+             fade there: the peer dialog is inline, and a faded ancestor would
+             hide it. Only the voice toggle fades. -->
+              @if (
+                workspaceName() ||
+                branchName() ||
+                voice.available ||
+                layoutCompact()
+              ) {
                 <div
-                  class="ptah-fold-fade h-[38px] compact:min-h-11 flex items-center gap-3.5 px-3 min-w-0 border-b border-surface-border text-xs text-base-content-muted"
+                  class="h-[38px] compact:min-h-11 flex items-center gap-3.5 px-3 min-w-0 border-b border-surface-border text-xs text-base-content-muted"
                   data-testid="composer-top-strip"
+                  [class.ptah-fold-fade]="!layoutCompact()"
                 >
                   @if (workspaceName(); as name) {
                     <span
-                      class="inline-flex items-center gap-1.5 min-w-0 flex-shrink"
+                      class="inline-flex items-center gap-1.5 min-w-0 flex-shrink compact:hidden"
                       [title]="workspaceRoot() ?? name"
                       data-testid="composer-workspace-hint"
                     >
@@ -295,7 +312,7 @@ function folderName(root: string): string {
                   }
                   @if (branchName(); as branch) {
                     <span
-                      class="inline-flex items-center gap-1.5 min-w-0 flex-shrink"
+                      class="inline-flex items-center gap-1.5 min-w-0 flex-shrink compact:hidden"
                       [title]="'Branch ' + branch"
                       data-testid="composer-branch-hint"
                     >
@@ -309,12 +326,31 @@ function folderName(root: string): string {
                       }}</span>
                     </span>
                   }
+                  @if (layoutCompact() && !isCompact()) {
+                    <div class="flex items-center gap-0.5 min-w-0">
+                      <ptah-mcp-status-chip
+                        [sessionId]="tabSessionId()"
+                        [tabId]="mcpTabId()"
+                      />
+                      <ptah-peer-session-send />
+                    </div>
+                    @if (authMethodLabel(); as authLabel) {
+                      <span
+                        class="ml-auto min-w-0 truncate text-xs text-base-content-muted"
+                        [title]="'Authenticated via ' + authLabel"
+                        data-testid="composer-auth-label"
+                        >{{ authLabel }}</span
+                      >
+                    }
+                  }
                   @if (voice.available) {
                     <button
                       type="button"
                       ptahIconButton
                       size="xs"
-                      class="ml-auto flex-shrink-0 compact:!min-h-11 compact:!min-w-11"
+                      class="flex-shrink-0 compact:!min-h-11 compact:!min-w-11"
+                      [class.ml-auto]="!(layoutCompact() && authMethodLabel())"
+                      [class.ptah-fold-fade]="layoutCompact()"
                       [class.text-base-content-muted]="!voiceMode()"
                       [style.color]="
                         voiceMode() ? 'var(--ptah-state-you)' : null
@@ -432,7 +468,7 @@ function folderName(root: string): string {
               <!-- In-card toolbar (design-spec §6.3 order): + -> approval chip ->
              spacer -> model / effort group -> stop / send -->
               <div
-                class="ptah-composer-toolbar flex items-center gap-1 px-2 pr-2.5 pb-2 min-w-0 compact:flex-wrap"
+                class="ptah-composer-toolbar flex items-center gap-1 px-2 pr-2.5 pb-2 min-w-0 compact:min-[360px]:!flex-nowrap"
               >
                 <div
                   class="ptah-composer-toolbar-start flex items-center gap-1 min-w-0 flex-1"
@@ -519,31 +555,34 @@ function folderName(root: string): string {
               </div>
             </form>
 
-            <!-- Status line under the card: MCP, peer send, auth (unchanged) -->
-            <div
-              class="ptah-composer-status-line chat-composer-column flex items-center gap-2 px-1 mt-1.5 min-w-0 w-full mx-auto"
-              data-glass-surface="plate"
-            >
-              <div class="flex items-center gap-0.5 min-w-0">
-                <!-- MCP status (host is display: contents; renders nothing when the
+            <!-- Status line under the card: MCP, peer send, auth. The compact
+                 layout moves all three into the card's top strip. -->
+            @if (!layoutCompact()) {
+              <div
+                class="ptah-composer-status-line chat-composer-column flex items-center gap-2 px-1 mt-1.5 min-w-0 w-full mx-auto"
+                data-glass-surface="plate"
+              >
+                <div class="flex items-center gap-0.5 min-w-0">
+                  <!-- MCP status (host is display: contents; renders nothing when the
                session reports no servers) -->
-                <ptah-mcp-status-chip
-                  [sessionId]="tabSessionId()"
-                  [tabId]="mcpTabId()"
-                />
+                  <ptah-mcp-status-chip
+                    [sessionId]="tabSessionId()"
+                    [tabId]="mcpTabId()"
+                  />
 
-                <!-- Peer session send affordance (TASK_2026_402 §11) -->
-                <ptah-peer-session-send />
+                  <!-- Peer session send affordance (TASK_2026_402 §11) -->
+                  <ptah-peer-session-send />
+                </div>
+
+                @if (authMethodLabel()) {
+                  <span
+                    class="ml-auto min-w-0 truncate text-xs text-base-content-muted"
+                    [title]="'Authenticated via ' + authMethodLabel()"
+                    >{{ authMethodLabel() }}</span
+                  >
+                }
               </div>
-
-              @if (authMethodLabel()) {
-                <span
-                  class="ml-auto min-w-0 truncate text-xs text-base-content-muted"
-                  [title]="'Authenticated via ' + authMethodLabel()"
-                  >{{ authMethodLabel() }}</span
-                >
-              }
-            </div>
+            }
           </div>
         </div>
 
@@ -591,6 +630,23 @@ function folderName(root: string): string {
                     aria-hidden="true"
                   />
                 </button>
+              }
+              <!-- Folded on a phone: the card, and the MCP and peer-send
+                   controls in its top strip, are inert. The bar carries the
+                   same two controls, so they stay reachable (one row, no
+                   status row). The peer draft lives in PeerSessionSendState. -->
+              @if (layoutCompact() && isCompact()) {
+                <div
+                  compactAction
+                  class="flex flex-shrink-0 items-center gap-0.5"
+                  data-testid="composer-compact-status-controls"
+                >
+                  <ptah-mcp-status-chip
+                    [sessionId]="tabSessionId()"
+                    [tabId]="mcpTabId()"
+                  />
+                  <ptah-peer-session-send />
+                </div>
               }
             </ptah-composer-compact-bar>
           </div>
@@ -1161,6 +1217,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
 
   /** The composer is folded into its one-row bar. */
   readonly isCompact = this.compactStore.compact;
+
+  /**
+   * The compact viewport layout (phone width). Not the streaming fold above:
+   * it moves the MCP and peer-send controls into the card's top strip.
+   */
+  protected readonly layoutCompact = inject(LayoutBreakpointService).isCompact;
 
   protected readonly compactStatusLabel = computed(() =>
     this.resolvedIsCompacting() ? 'Optimizing context…' : 'Ptah is working…',
