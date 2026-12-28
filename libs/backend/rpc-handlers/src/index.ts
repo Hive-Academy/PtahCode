@@ -282,6 +282,10 @@ export {
 
 export { registerBotAdapters } from './lib/bots/register-bot-adapters';
 export {
+  BOT_TRANSCRIPT_READER_TOKEN,
+  type BotTranscriptReaderPort,
+} from './lib/bots/bot-transcript-reader';
+export {
   BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
   BOT_SESSION_OWNED_MESSAGE,
   BotSessionOwnershipGuard,

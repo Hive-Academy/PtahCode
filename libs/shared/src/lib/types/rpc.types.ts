@@ -4015,6 +4015,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'bots:status': true,
   'bots:rollover': true,
   'bots:runs': true,
+  'bots:transcript': true,
 
   'artifacts:list': true,
   'artifacts:openLink': true,

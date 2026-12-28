@@ -8,6 +8,8 @@ import {
 
 export const BOT_PROMPT_MAX_LENGTH = 100_000;
 export const BOT_RUNS_MAX_LIMIT = 100;
+export const BOT_TRANSCRIPT_MAX_LIMIT = 100;
+export const BOT_TRANSCRIPT_TEXT_MAX_LENGTH = 50_000;
 
 const UuidSchema = z.uuid();
 const TimestampSchema = z
@@ -167,6 +169,25 @@ export const BotsRunsResultSchema = z.strictObject({
   links: z.array(BotSessionLinkSchema),
   nextCursor: TextSchema.nullable(),
 });
+export const BotTranscriptRoleSchema = z.enum(['user', 'assistant']);
+export const BotTranscriptEntrySchema = z.strictObject({
+  runId: UuidSchema,
+  role: BotTranscriptRoleSchema,
+  text: z.string().max(BOT_TRANSCRIPT_TEXT_MAX_LENGTH),
+  timestamp: TimestampSchema,
+  truncated: z.boolean().optional(),
+});
+export const BotsTranscriptParamsSchema = z.strictObject({
+  ...ConversationScopeParams,
+  runId: UuidSchema.optional(),
+  linkId: UuidSchema.optional(),
+  cursor: TextSchema.optional(),
+  limit: z.number().int().positive().max(BOT_TRANSCRIPT_MAX_LIMIT).optional(),
+});
+export const BotsTranscriptResultSchema = z.strictObject({
+  entries: z.array(BotTranscriptEntrySchema),
+  nextCursor: TextSchema.nullable(),
+});
 
 /** DTO catalogue for bot conversation RPC methods (wired in B6). */
 export const BotsConversationRpcSchemas = {
@@ -193,5 +214,9 @@ export const BotsConversationRpcSchemas = {
   'bots:runs': {
     params: BotsRunsParamsSchema,
     result: BotsRunsResultSchema,
+  },
+  'bots:transcript': {
+    params: BotsTranscriptParamsSchema,
+    result: BotsTranscriptResultSchema,
   },
 } as const;

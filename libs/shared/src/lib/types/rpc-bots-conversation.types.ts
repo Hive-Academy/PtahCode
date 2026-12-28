@@ -50,6 +50,18 @@ export type BotsRolloverResult = z.output<
 >;
 export type BotsRunsParams = z.output<typeof schemas.BotsRunsParamsSchema>;
 export type BotsRunsResult = z.output<typeof schemas.BotsRunsResultSchema>;
+export type BotTranscriptRole = z.output<
+  typeof schemas.BotTranscriptRoleSchema
+>;
+export type BotTranscriptEntry = z.output<
+  typeof schemas.BotTranscriptEntrySchema
+>;
+export type BotsTranscriptParams = z.output<
+  typeof schemas.BotsTranscriptParamsSchema
+>;
+export type BotsTranscriptResult = z.output<
+  typeof schemas.BotsTranscriptResultSchema
+>;
 
 /** Wire inputs and validated results for bot conversation RPC methods. */
 export type BotsConversationRpcMethods = {

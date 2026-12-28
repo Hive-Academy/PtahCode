@@ -233,7 +233,7 @@ describe('CLI bots composition', () => {
       }
       expect(() => handler.register()).not.toThrow();
       expect([...methods.keys()]).toEqual([...BotsRpcHandlers.METHODS]);
-      expect(methods.size).toBe(17);
+      expect(methods.size).toBe(18);
       const list = methods.get('bots:list');
       if (!list) throw new Error('bots:list was not registered');
       await expect(

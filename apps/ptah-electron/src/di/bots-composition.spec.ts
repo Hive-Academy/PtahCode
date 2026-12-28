@@ -22,6 +22,7 @@ import {
 } from '@ptah-extension/persistence-sqlite';
 import {
   BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BOT_TRANSCRIPT_READER_TOKEN,
   BotsRpcHandlers,
   CHAT_TOKENS,
   registerHarnessServices,
@@ -156,7 +157,7 @@ describe('Electron bots composition (B10)', () => {
     expect(methods.size).toBe(0);
     c.resolve(BotsRpcHandlers).register();
     expect([...methods.keys()]).toEqual([...BotsRpcHandlers.METHODS]);
-    expect(methods.size).toBe(17);
+    expect(methods.size).toBe(18);
   });
 
   it('resolves all B05 collaborators and every bot service through production factories', () => {
@@ -210,7 +211,7 @@ describe('Electron bots composition (B10)', () => {
     open.mockRestore();
   });
 
-  it('serves exactly seventeen bot methods without resolving application, conversation, or persistence at startup', () => {
+  it('serves exactly eighteen bot methods without resolving application, conversation, or persistence at startup', () => {
     const { c, methods, hostLogger } = setup();
     const resolve = jest.spyOn(c, 'resolve');
     const register = jest.spyOn(c, 'register');
@@ -224,12 +225,13 @@ describe('Electron bots composition (B10)', () => {
       SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
       BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
       BOTS_TOKENS.SESSION_HOST,
+      BOT_TRANSCRIPT_READER_TOKEN,
       BOTS_TOKENS.APPLICATION,
       BOTS_TOKENS.CONVERSATION,
       BotsRpcHandlers,
     ]);
     expect([...methods.keys()]).toEqual([...BotsRpcHandlers.METHODS]);
-    expect(methods.size).toBe(17);
+    expect(methods.size).toBe(18);
     for (const token of [
       BOTS_TOKENS.APPLICATION,
       BOTS_TOKENS.CONVERSATION,
@@ -250,7 +252,7 @@ describe('Electron bots composition (B10)', () => {
     registerBotsComposition(c, hostLogger);
     expect(methods.size).toBe(0);
     c.resolve(BotsRpcHandlers).register();
-    expect(methods.size).toBe(17);
+    expect(methods.size).toBe(18);
     await expect(
       method(methods, 'bots:list')({ workspaceRoot: 'D:/work' }),
     ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });

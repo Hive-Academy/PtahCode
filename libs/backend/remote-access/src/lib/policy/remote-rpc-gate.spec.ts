@@ -179,6 +179,7 @@ it.each([
   'bots:status',
   'bots:rollover',
   'bots:runs',
+  'bots:transcript',
   'config:clearScopeOverride',
   'db:reset',
   'file:saveContent',
@@ -269,8 +270,8 @@ it('classifies every catalog method once and preserves the expected totals', () 
     allowed: 383,
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
-    // Plus six host-only bot conversation methods (Bots phase 2b).
-    HOST_ONLY: 217,
+    // Plus seven host-only bot conversation methods (Bots phase 2b).
+    HOST_ONLY: 218,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });

@@ -153,7 +153,7 @@ describe('bots shared host compatibility', () => {
       expect(
         Object.keys(BotsRpcSchemas).length +
           Object.keys(BotsConversationRpcSchemas).length,
-      ).toBe(17);
+      ).toBe(18);
       const sessionHost: BotSessionHostPort = {
         resolve: async () => ({
           ok: true,

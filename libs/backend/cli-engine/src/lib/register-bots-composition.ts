@@ -7,7 +7,9 @@ import {
   type BotWorkspaceAuthorizationPort,
 } from '@ptah-extension/bots';
 import {
+  BOT_TRANSCRIPT_READER_TOKEN,
   BotsRpcHandlers,
+  type BotTranscriptReaderPort,
   registerBotAdapters,
   registerHarnessServices,
 } from '@ptah-extension/rpc-handlers';
@@ -44,6 +46,8 @@ export function registerBotsComposition(
             {
               resolveConversation: () =>
                 c.resolve<BotConversationService>(BOTS_TOKENS.CONVERSATION),
+              resolveTranscript: () =>
+                c.resolve<BotTranscriptReaderPort>(BOT_TRANSCRIPT_READER_TOKEN),
               source: 'cli',
               workspaceAuthorization: c.resolve<BotWorkspaceAuthorizationPort>(
                 BOTS_TOKENS.WORKSPACE_AUTHORIZATION,

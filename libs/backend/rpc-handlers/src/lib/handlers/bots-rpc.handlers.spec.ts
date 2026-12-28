@@ -492,10 +492,10 @@ describe('BotsRpcHandlers', () => {
       call('bots:restore', { id: ID, expectedRevision: 3 }),
     ).resolves.toMatchObject({ record: { enabled: false, archivedAt: null } });
   });
-  it('registers all seventeen methods once without resolving storage or conversation', () => {
+  it('registers all eighteen methods once without resolving storage or conversation', () => {
     const { methods, resolve } = setup();
     expect([...methods.keys()]).toEqual(BotsRpcHandlers.METHODS);
-    expect(BotsRpcHandlers.METHODS).toHaveLength(17);
+    expect(BotsRpcHandlers.METHODS).toHaveLength(18);
     expect(
       Object.keys({ ...BotsRpcSchemas, ...BotsConversationRpcSchemas }),
     ).toEqual(BotsRpcHandlers.METHODS);
@@ -798,9 +798,31 @@ describe('BotsRpcHandlers', () => {
           nextCursor: null,
         })),
       };
+      const transcriptReader = {
+        readTranscript: jest.fn(async () => ({
+          entries: [
+            {
+              runId: RUN_ID,
+              role: 'user' as const,
+              text: 'Hello',
+              timestamp: 1000,
+            },
+            {
+              runId: RUN_ID,
+              role: 'assistant' as const,
+              text: 'Hi there!',
+              timestamp: 1001,
+            },
+          ],
+          nextCursor: null,
+        })),
+      };
       const resolveConversation = jest.fn(
         options.resolveConversation ??
           (() => service as unknown as BotConversationService),
+      );
+      const resolveTranscript = jest.fn(
+        options.resolveTranscript ?? (() => transcriptReader),
       );
       const resolveApplication = jest.fn(
         () =>
@@ -822,6 +844,7 @@ describe('BotsRpcHandlers', () => {
         {
           ...options,
           resolveConversation,
+          resolveTranscript,
         },
       );
       handler.register();
@@ -832,7 +855,9 @@ describe('BotsRpcHandlers', () => {
       };
       return {
         service,
+        transcriptReader,
         resolveConversation,
+        resolveTranscript,
         resolveApplication,
         logger,
         call,
@@ -990,6 +1015,14 @@ describe('BotsRpcHandlers', () => {
         ],
         ['bots:runs', { botId: ID, workspaceRoot: WORKSPACE_ROOT, limit: 101 }],
         ['bots:status', { botId: ID, workspaceRoot: WORKSPACE_ROOT, extra: 1 }],
+        [
+          'bots:transcript',
+          { botId: ID, workspaceRoot: WORKSPACE_ROOT, runId: 'not-a-uuid' },
+        ],
+        [
+          'bots:transcript',
+          { botId: ID, workspaceRoot: WORKSPACE_ROOT, limit: 101 },
+        ],
       ] as const) {
         await expect(call(method, params)).rejects.toMatchObject({
           errorCode: 'INVALID_PARAMS',
@@ -1441,6 +1474,65 @@ describe('BotsRpcHandlers', () => {
           .dispose();
         raw.close();
       }
+    });
+
+    it('routes bots:transcript lazily, authorizes workspace, and stays available when execution is disabled', async () => {
+      const { transcriptReader, resolveTranscript, resolveConversation, call } =
+        setupConversation({
+          executionAvailable: () => false,
+        });
+      expect(resolveTranscript).not.toHaveBeenCalled();
+
+      await expect(
+        call('bots:transcript', {
+          botId: ID,
+          workspaceRoot: WORKSPACE_ROOT,
+          runId: RUN_ID,
+          limit: 10,
+        }),
+      ).resolves.toMatchObject({
+        entries: [
+          { runId: RUN_ID, role: 'user', text: 'Hello', timestamp: 1000 },
+          {
+            runId: RUN_ID,
+            role: 'assistant',
+            text: 'Hi there!',
+            timestamp: 1001,
+          },
+        ],
+        nextCursor: null,
+      });
+      expect(resolveTranscript).toHaveBeenCalledTimes(1);
+      expect(resolveConversation).not.toHaveBeenCalled();
+      expect(transcriptReader.readTranscript).toHaveBeenCalledWith({
+        botId: ID,
+        workspaceRoot: WORKSPACE_ROOT,
+        runId: RUN_ID,
+        limit: 10,
+      });
+
+      const missingHandlerMethods = new Map<
+        string,
+        (params: unknown) => Promise<unknown>
+      >();
+      new BotsRpcHandlers(
+        {
+          registerMethod: (name, cb) => {
+            missingHandlerMethods.set(name, cb);
+          },
+        },
+        () => ({}) as BotApplicationService,
+        { getWorkspaceFolders: () => [WORKSPACE_ROOT] },
+        { error: jest.fn() },
+      ).register();
+      const missingTranscript = missingHandlerMethods.get('bots:transcript');
+      if (!missingTranscript) throw new Error('Missing bots:transcript');
+      await expect(
+        missingTranscript({ botId: ID, workspaceRoot: WORKSPACE_ROOT }),
+      ).rejects.toMatchObject({
+        errorCode: 'PERSISTENCE_UNAVAILABLE',
+        message: 'Bot storage is unavailable.',
+      });
     });
   });
 });

@@ -2,12 +2,15 @@ import { z } from 'zod';
 import {
   BOT_PROMPT_MAX_LENGTH,
   BOT_RUNS_MAX_LIMIT,
+  BOT_TRANSCRIPT_MAX_LIMIT,
+  BOT_TRANSCRIPT_TEXT_MAX_LENGTH,
   BotConversationSchema,
   BotResolvedConfigSchema,
   BotRunPolicySnapshotSchema,
   BotRunSchema,
   BotRunStateSchema,
   BotSessionLinkSchema,
+  BotTranscriptEntrySchema,
   BotsConversationRpcSchemas,
   BotsMessageParamsSchema,
   BotsRolloverResultSchema,
@@ -16,6 +19,8 @@ import {
   BotsStartParamsSchema,
   BotsStatusResultSchema,
   BotsStopResultSchema,
+  BotsTranscriptParamsSchema,
+  BotsTranscriptResultSchema,
 } from './rpc-bots-conversation.schemas';
 
 const botId = 'b4a8bb4a-67e9-4b59-a943-4f5873c40d16';
@@ -92,7 +97,7 @@ const conversation = {
 };
 
 describe('bot conversation contracts', () => {
-  it('defines all six conversation RPC DTOs as strict ZodObjects', () => {
+  it('defines all seven conversation RPC DTOs as strict ZodObjects', () => {
     expect(Object.keys(BotsConversationRpcSchemas)).toEqual([
       'bots:start',
       'bots:message',
@@ -100,6 +105,7 @@ describe('bot conversation contracts', () => {
       'bots:status',
       'bots:rollover',
       'bots:runs',
+      'bots:transcript',
     ]);
     for (const entry of Object.values(BotsConversationRpcSchemas)) {
       expect(entry.params).toBeInstanceOf(z.ZodObject);
@@ -295,5 +301,75 @@ describe('bot conversation contracts', () => {
         reason: 'Context is still within threshold',
       }).outcome,
     ).toBe('kept');
+  });
+
+  it('validates bots:transcript params, bounded entry text, and strict result envelopes', () => {
+    expect(BotsTranscriptParamsSchema.parse({ botId, workspaceRoot })).toEqual({
+      botId,
+      workspaceRoot,
+    });
+    expect(
+      BotsTranscriptParamsSchema.parse({
+        botId,
+        workspaceRoot,
+        runId,
+        linkId,
+        cursor: '25',
+        limit: BOT_TRANSCRIPT_MAX_LIMIT,
+      }),
+    ).toEqual({
+      botId,
+      workspaceRoot,
+      runId,
+      linkId,
+      cursor: '25',
+      limit: BOT_TRANSCRIPT_MAX_LIMIT,
+    });
+    for (const limit of [0, -1, 1.5, BOT_TRANSCRIPT_MAX_LIMIT + 1]) {
+      expect(
+        BotsTranscriptParamsSchema.safeParse({ botId, workspaceRoot, limit })
+          .success,
+      ).toBe(false);
+    }
+    expect(
+      BotsTranscriptParamsSchema.safeParse({
+        botId,
+        workspaceRoot,
+        runId: 'not-a-uuid',
+      }).success,
+    ).toBe(false);
+
+    const validEntry = {
+      runId,
+      role: 'assistant' as const,
+      text: 'x'.repeat(BOT_TRANSCRIPT_TEXT_MAX_LENGTH),
+      timestamp: 1_700_000_000_000,
+      truncated: true,
+    };
+    expect(BotTranscriptEntrySchema.parse(validEntry).role).toBe('assistant');
+    expect(
+      BotTranscriptEntrySchema.safeParse({
+        ...validEntry,
+        text: 'x'.repeat(BOT_TRANSCRIPT_TEXT_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      BotTranscriptEntrySchema.safeParse({
+        ...validEntry,
+        role: 'tool',
+      }).success,
+    ).toBe(false);
+    expect(
+      BotTranscriptEntrySchema.safeParse({
+        ...validEntry,
+        timestamp: 1_700_000_000_000.5,
+      }).success,
+    ).toBe(false);
+    expect(
+      BotsTranscriptResultSchema.parse({
+        entries: [validEntry],
+        nextCursor: null,
+      }).entries,
+    ).toHaveLength(1);
   });
 });

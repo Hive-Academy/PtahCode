@@ -170,6 +170,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'bots:status': HOST_ONLY,
   'bots:rollover': HOST_ONLY,
   'bots:runs': HOST_ONLY,
+  'bots:transcript': HOST_ONLY,
   'ptahCli:delete': HOST_ONLY,
   'harness:initialize': HOST_ONLY,
   'harness:load-presets': HOST_ONLY,

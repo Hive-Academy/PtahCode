@@ -14,6 +14,7 @@ import {
 } from '@ptah-extension/shared';
 import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import { BotWorkspaceAuthorizer } from '../bots/bot-workspace-authorizer';
+import type { BotTranscriptReaderPort } from '../bots/bot-transcript-reader';
 
 /** Supplied by each composition root; resolution must remain request-time. */
 export type BotApplicationResolver = () => BotApplicationService;
@@ -21,11 +22,15 @@ export type BotApplicationResolver = () => BotApplicationService;
 /** Supplied by each composition root; resolution must remain request-time. */
 export type BotConversationResolver = () => BotConversationService;
 
+/** Supplied by each composition root; resolution must remain request-time. */
+export type BotTranscriptReaderResolver = () => BotTranscriptReaderPort;
+
 /** Host composition source attached to RPC-initiated bot turns. */
 export type BotConversationRpcSource = Extract<BotRunSource, 'ui' | 'cli'>;
 
 export interface BotsRpcHandlerOptions {
   readonly resolveConversation?: BotConversationResolver;
+  readonly resolveTranscript?: BotTranscriptReaderResolver;
   readonly source?: BotConversationRpcSource;
   readonly workspaceAuthorization?: BotWorkspaceAuthorizationPort;
   readonly executionAvailable?: BotExecutionAvailabilityPredicate;
@@ -43,6 +48,7 @@ function isConversationMethod(
 export class BotsRpcHandlers {
   private registered = false;
   private readonly resolveConversation?: BotConversationResolver;
+  private readonly resolveTranscript?: BotTranscriptReaderResolver;
   private readonly source: BotConversationRpcSource;
   private readonly workspaceAuthorization: BotWorkspaceAuthorizationPort;
   private readonly executionAvailable?: BotExecutionAvailabilityPredicate;
@@ -68,6 +74,7 @@ export class BotsRpcHandlers {
     'bots:status',
     'bots:rollover',
     'bots:runs',
+    'bots:transcript',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -83,6 +90,7 @@ export class BotsRpcHandlers {
     options: BotsRpcHandlerOptions = {},
   ) {
     this.resolveConversation = options.resolveConversation;
+    this.resolveTranscript = options.resolveTranscript;
     this.source = options.source ?? 'ui';
     this.workspaceAuthorization =
       options.workspaceAuthorization ?? new BotWorkspaceAuthorizer(workspace);
@@ -103,6 +111,9 @@ export class BotsRpcHandlers {
     method: (typeof BotsRpcHandlers.METHODS)[number],
     raw: unknown,
   ): Promise<unknown> {
+    if (method === 'bots:transcript') {
+      return this.callTranscript(raw);
+    }
     if (isConversationMethod(method)) {
       return this.callConversation(method, raw);
     }
@@ -166,7 +177,7 @@ export class BotsRpcHandlers {
   }
 
   private async callConversation(
-    method: BotsConversationMethod,
+    method: Exclude<BotsConversationMethod, 'bots:transcript'>,
     raw: unknown,
   ): Promise<unknown> {
     const parsed = BotsConversationRpcSchemas[method].params.safeParse(raw);
@@ -216,6 +227,39 @@ export class BotsRpcHandlers {
           break;
       }
       return BotsConversationRpcSchemas[method].result.parse(result);
+    } catch (error: unknown) {
+      this.rethrowMappedError(error);
+    }
+  }
+
+  private async callTranscript(raw: unknown): Promise<unknown> {
+    const parsed =
+      BotsConversationRpcSchemas['bots:transcript'].params.safeParse(raw);
+    if (!parsed.success) {
+      throw new RpcUserError('Invalid bot parameters.', 'INVALID_PARAMS');
+    }
+    let reader: BotTranscriptReaderPort;
+    try {
+      if (!this.resolveTranscript) {
+        throw new Error('Bot transcript reader is unavailable.');
+      }
+      reader = this.resolveTranscript();
+    } catch {
+      // DI errors can contain host paths and token names. Never expose them.
+      throw new RpcUserError(
+        'Bot storage is unavailable.',
+        'PERSISTENCE_UNAVAILABLE',
+      );
+    }
+    try {
+      const workspaceRoot = await this.authorizeWorkspace(
+        parsed.data.workspaceRoot,
+      );
+      const result = await reader.readTranscript({
+        ...parsed.data,
+        workspaceRoot,
+      });
+      return BotsConversationRpcSchemas['bots:transcript'].result.parse(result);
     } catch (error: unknown) {
       this.rethrowMappedError(error);
     }
