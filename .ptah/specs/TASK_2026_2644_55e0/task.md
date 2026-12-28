@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2644_55e0
-status: backlog
+status: in_review
 type: RESEARCH
 title: Audit task status and sync open tasks with GitHub issues
 depends_on: []
