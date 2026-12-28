@@ -458,16 +458,19 @@
  },
  "TASK_2026_2475_6884": {
   "folder": "TASK_2026_2475_6884",
-  "verdict": "unsure",
+  "verdict": "needed-but-rewrite",
   "confidence": "high",
-  "goal": "Verify Electron credential persistence, removal, re-entry and provider behavior.",
-  "correctedScope": "With authorized test accounts, finish removal and re-entry and outstanding provider coverage. Recheck the fixes and unresolved layout and test identifier findings on the current build.",
+  "goal": "Document manual pass or fail results for every provider connection in an isolated Electron development profile.",
+  "correctedScope": "Refresh the matrix on current main with user-entered credentials for named Claude, a second Codex account and Antigravity CLI. Verify Codex API use preserves subscription access. With user approval, record removal, refusal, re-entry, restart and redaction results.",
   "evidence": [
-   ".ptah/specs/TASK_2026_2475_6884/credential-test-report.md:6",
+   ".ptah/specs/TASK_2026_2475_6884/credential-test-report.md:6-7",
+   ".ptah/specs/TASK_2026_2475_6884/credential-test-report.md:386-394",
+   "commit 5c9f97f511",
+   "libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-api-key-block.component.ts:20",
    "PR #1825",
    "PR #1827"
   ],
-  "why": "The report covers six steps for available connections. Three credentials and removal and re-entry remain pending, and two findings have subsequent fixes. | coordinator: point-in-time manual test; leftovers need user credentials",
+  "why": "The report lacks removal, re-entry and three sign-ins. The later Codex API transport invalidates its sign-out assumption. Fixing two findings did not finish the manual matrix.",
   "replacedBy": "",
   "mergeInto": "",
   "ageGroup": "new",
@@ -1537,15 +1540,17 @@
  },
  "TASK_2026_407": {
   "folder": "TASK_2026_407",
-  "verdict": "unsure",
-  "confidence": "low",
-  "goal": "Determine whether Electron chat still duplicates a workflow announcement and locate its source.",
+  "verdict": "still-needed",
+  "confidence": "medium",
+  "goal": "Determine whether Electron repeats part of a workflow announcement and trace the first duplication if reproducible.",
   "correctedScope": "",
   "evidence": [
-   "libs/frontend/chat-streaming/src/lib/streaming-handler.service.ts:459",
-   "libs/frontend/chat-streaming/src/lib/streaming-handler.service.ts:588"
+   ".ptah/specs/TASK_2026_407/context.md:44",
+   "libs/frontend/chat-streaming/src/lib/accumulator-core.service.ts:314-339",
+   "libs/frontend/chat-streaming/src/lib/accumulator-core.service.spec.ts:1075",
+   "commit 9b5d3a0d88"
   ],
-  "why": "Both event paths pass a deduplication service, but static inspection cannot establish whether the reported sequence reproduces.",
+  "why": "Complete snapshots replace text for a matching message and block, while live deltas append. That coverage cannot resolve the shorter second copy without IDs or a current reproduction. The task already asks for this investigation.",
   "replacedBy": "",
   "mergeInto": "",
   "ageGroup": "old",
@@ -1559,7 +1564,7 @@
     "unsure"
    ]
   ],
-  "how": "agree"
+  "how": "tiebreak"
  },
  "TASK_2026_415": {
   "folder": "TASK_2026_415",
@@ -1781,17 +1786,19 @@
  },
  "TASK_2026_450_8383": {
   "folder": "TASK_2026_450_8383",
-  "verdict": "unsure",
+  "verdict": "still-needed",
   "confidence": "medium",
-  "goal": "Confirm reliable workspace-watch recovery after repeated host kills exhaust the restart budget on CI.",
+  "goal": "Confirm sustained CI recovery after repeated watch-host kills exceed the restart budget and diagnose any remaining flake.",
   "correctedScope": "",
   "evidence": [
-   "PR #543",
-   "libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.stress.harness.ts:746",
-   "libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.stress.harness.ts:776",
-   "libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.stress.spec.ts:146"
+   "commit c0670a9e80",
+   "commit aacf995917",
+   "commit 7a225c06ff",
+   "libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.stress.harness.ts:830-843",
+   "libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.stress.spec.ts:146",
+   ".ptah/specs/TASK_2026_450_8383/context.md:7"
   ],
-  "why": "The harness retries delivery with a derived deadline and load margin. No post-fix CI run history was available to establish stability under contention.",
+  "why": "AC-7 still waits for recovery acknowledgement and repeatedly probes delivery. The task already accounts for those fixes. No scenario-level CI stability record was found to satisfy its remaining verification step.",
   "replacedBy": "",
   "mergeInto": "",
   "ageGroup": "old",
@@ -1805,7 +1812,7 @@
     "unsure"
    ]
   ],
-  "how": "agree"
+  "how": "tiebreak"
  },
  "TASK_2026_454_b401": {
   "folder": "TASK_2026_454_b401",
@@ -3590,16 +3597,19 @@
  },
  "TASK_2026_704_8918": {
   "folder": "TASK_2026_704_8918",
-  "verdict": "unsure",
-  "confidence": "low",
-  "goal": "Identify and fix the chat view collection tracking warning if it still occurs.",
-  "correctedScope": "",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Identify and resolve the recurring Angular NG0956 warning in the Electron chat inspector if still reproducible.",
+  "correctedScope": "Start with the inspector task-section spec and capture the warning stack. Compare with the current Electron inspector, fix any confirmed unstable tracking key and add regression coverage. Document clean attempts if the warning is gone.",
   "evidence": [
-   "PR #777",
-   "libs/frontend/chat-ui/src/lib/molecules/session/inspector-stats/inspector-session-stats.component.ts:69",
-   "libs/frontend/command-center/src/lib/components/command-live-panel.component.spec.ts:231"
+   ".ptah/specs/TASK_2026_2451_91e5/fix-round-report.md:29",
+   ".ptah/specs/TASK_2026_2492_b6ba/lane-report-v2-dials.md:45",
+   "libs/frontend/chat/src/lib/components/organisms/session-inspector/inspector-task-section.component.ts:580",
+   "libs/frontend/chat/src/lib/components/organisms/session-inspector/inspector-task-section.component.ts:789",
+   "commit c699d36c9e",
+   "PR #777"
   ],
-  "why": "The reported layout was removed and inspector metrics track by ID. The Command Center regression covers a different view and no runtime evidence identifies the original emitter.",
+  "why": "Two subsequent reports recorded NG0956 in the isolated inspector task-section suite. The live-panel fix covers separate loops. The old layout is gone and the reports provide a more specific lead without proving the original emitter.",
   "replacedBy": "",
   "mergeInto": "",
   "ageGroup": "old",
@@ -3613,7 +3623,7 @@
     "unsure"
    ]
   ],
-  "how": "agree"
+  "how": "tiebreak"
  },
  "TASK_2026_715_6cba": {
   "folder": "TASK_2026_715_6cba",

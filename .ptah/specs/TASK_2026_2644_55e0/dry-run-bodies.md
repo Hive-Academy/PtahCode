@@ -255,7 +255,24 @@ Evidence: commit 9ecfe8ddb; libs/backend/agent-generation/src/lib/services/conte
 Ptah task: TASK_2026_246
 
 
-## 16. Fix automatic handoff edge cases left open on PR #1831
+## 16. Run heavy credential test on Ptah Dev Electron instance
+Labels: enhancement, ptah-task
+
+## Summary
+Complete the provider connection checks on a current Electron development build, including independent Codex API and subscription use.
+
+## What is left
+Refresh the matrix on current main with user-entered credentials for named Claude, a second Codex account and Antigravity CLI. Verify Codex API use preserves subscription access. With user approval, record removal, refusal, re-entry, restart and redaction results.
+
+## Status
+Checked against the main branch on 2026-12-28: partly done. Open pull request: #1861. 
+Evidence: .ptah/specs/TASK_2026_2475_6884/credential-test-report.md:1-12; PR #1825; PR #1827.
+
+---
+Ptah task: TASK_2026_2475_6884
+
+
+## 17. Fix automatic handoff edge cases left open on PR #1831
 Labels: bug, ptah-task
 
 ## Summary
@@ -272,7 +289,7 @@ Evidence: libs/frontend/chat/src/lib/services/chat-store/follow-up-queue.service
 Ptah task: TASK_2026_2490_307f
 
 
-## 17. Fix the plan-limit dials disclosure accessibility defects
+## 18. Fix the plan-limit dials disclosure accessibility defects
 Labels: bug, ptah-task
 
 ## Summary
@@ -289,7 +306,7 @@ Evidence: libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/inspector-
 Ptah task: TASK_2026_2539_59dd
 
 
-## 18. Build a gated training-data pipeline from local agent history
+## 19. Build a gated training-data pipeline from local agent history
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -306,7 +323,7 @@ Evidence: PR #1951; scripts/export-learning-set.ts:135; scripts/learning-set/bui
 Ptah task: TASK_2026_2544_9f40
 
 
-## 19. Cap child session reports in code and finish stale-signal follow-ups
+## 20. Cap child session reports in code and finish stale-signal follow-ups
 Labels: bug, ptah-task
 
 ## Summary
@@ -323,7 +340,7 @@ Evidence: libs/backend/cli-agent-runtime/src/lib/session-children/session-spawne
 Ptah task: TASK_2026_2545_2224
 
 
-## 20. Show usage and cost for API-key providers in Analytics and the stats sidebar
+## 21. Show usage and cost for API-key providers in Analytics and the stats sidebar
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -342,7 +359,7 @@ Related: #1977
 Ptah task: TASK_2026_2552_43f9
 
 
-## 21. Wire spawn-time skill list into lane-completion F3 (skills_delivered)
+## 22. Wire spawn-time skill list into lane-completion F3 (skills_delivered)
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -359,7 +376,7 @@ Evidence: libs/shared/src/lib/types/lane-outcome.types.ts:237; libs/backend/lane
 Ptah task: TASK_2026_2568_0f6e
 
 
-## 22. Follow up on PR A review-deferred precision and race-condition gaps
+## 23. Follow up on PR A review-deferred precision and race-condition gaps
 Labels: bug, ptah-task
 
 ## Summary
@@ -376,7 +393,7 @@ Evidence: no turnStartedAt in libs/backend/lane-outcomes/src (git grep); libs/ba
 Ptah task: TASK_2026_2571_19f7
 
 
-## 23. Add delegate-first mode for child sessions and chats
+## 24. Add delegate-first mode for child sessions and chats
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -393,7 +410,7 @@ Evidence: PR #2008; libs/backend/agent-sdk/src/lib/delegate-first/delegate-first
 Ptah task: TASK_2026_2604_e0c2
 
 
-## 24. Regenerate registry.md from the task-index watcher, not only from an RPC
+## 25. Regenerate registry.md from the task-index watcher, not only from an RPC
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -410,7 +427,7 @@ Evidence: libs/backend/task-specs/src/lib/task-index.service.ts:190; libs/backen
 Ptah task: TASK_2026_269
 
 
-## 25. Merge the two subprocess probes into one spawnAndCapture utility in platform-core
+## 26. Merge the two subprocess probes into one spawnAndCapture utility in platform-core
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -427,7 +444,7 @@ Evidence: libs/backend/workspace-intelligence/src/project-analysis/toolchain-pro
 Ptah task: TASK_2026_274
 
 
-## 26. Extract an injectable store from external-marketplaces.component.ts
+## 27. Extract an injectable store from external-marketplaces.component.ts
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -444,7 +461,7 @@ Evidence: libs/frontend/marketplace/src/lib/external-marketplaces.component.ts:5
 Ptah task: TASK_2026_275
 
 
-## 27. Close the remaining harness preflight gaps and split harness-rpc.handlers.ts
+## 28. Close the remaining harness preflight gaps and split harness-rpc.handlers.ts
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -461,7 +478,7 @@ Evidence: libs/backend/agent-sdk/src/lib/sdk-agent-adapter.ts:1816; libs/backend
 Ptah task: TASK_2026_281
 
 
-## 28. Show whether a tracked CLI agent can accept another turn in ptah_agent_status
+## 29. Show whether a tracked CLI agent can accept another turn in ptah_agent_status
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -478,7 +495,7 @@ Evidence: libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/mcp-respo
 Ptah task: TASK_2026_292
 
 
-## 29. Enrich the markdown renderer: bare file references and fenced-diff upgrades
+## 30. Enrich the markdown renderer: bare file references and fenced-diff upgrades
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -495,7 +512,7 @@ Evidence: libs/frontend/markdown/src/lib/marked-extensions.ts; libs/frontend/mar
 Ptah task: TASK_2026_300
 
 
-## 30. Make DI phase registration importable under Jest
+## 31. Make DI phase registration importable under Jest
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -512,7 +529,7 @@ Evidence: apps/ptah-electron/src/di/phase-2-diagnostics-override.spec.ts:206; li
 Ptah task: TASK_2026_302
 
 
-## 31. Stop CodeExecutionMCP on Electron shutdown and serialize its start and stop
+## 32. Stop CodeExecutionMCP on Electron shutdown and serialize its start and stop
 Labels: bug, ptah-task
 
 ## Summary
@@ -529,7 +546,7 @@ Evidence: apps/ptah-electron/src/activation/shutdown.ts:886; libs/backend/vscode
 Ptah task: TASK_2026_338
 
 
-## 32. Register MCP for subagents on the two resume paths that only assume it
+## 33. Register MCP for subagents on the two resume paths that only assume it
 Labels: bug, ptah-task
 
 ## Summary
@@ -546,7 +563,7 @@ Evidence: libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts
 Ptah task: TASK_2026_339
 
 
-## 33. Repair the remaining CP1252-mojibake em dashes in 8 .ts files and add a guard
+## 34. Repair the remaining CP1252-mojibake em dashes in 8 .ts files and add a guard
 Labels: bug, ptah-task
 
 ## Summary
@@ -563,7 +580,7 @@ Evidence: libs/backend/rpc-handlers/src/lib/handlers/tasks-rpc.schema.ts:44; lib
 Ptah task: TASK_2026_355
 
 
-## 34. Build a Ptah-owned resumable fleet runner with SQLite run state and a content-hash stage cache
+## 35. Build a Ptah-owned resumable fleet runner with SQLite run state and a content-hash stage cache
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -580,7 +597,7 @@ Evidence: No run or stage tables, migration or runner service found by git grep 
 Ptah task: TASK_2026_358
 
 
-## 35. Render the SDK fallback content block as a per-message model-switch chip
+## 36. Render the SDK fallback content block as a per-message model-switch chip
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -597,7 +614,7 @@ Evidence: git grep for FallbackBlock, isFallbackBlock and model_fallback finds n
 Ptah task: TASK_2026_369
 
 
-## 36. Finish the git review surface: create-PR and merge actions for a task worktree
+## 37. Finish the git review surface: create-PR and merge actions for a task worktree
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -614,7 +631,7 @@ Evidence: PR #477; PR #630; libs/frontend/git-ui/src/lib/task/task-pr-panel.comp
 Ptah task: TASK_2026_386
 
 
-## 37. Add private chat sessions on their own provider through an isolated session runtime
+## 38. Add private chat sessions on their own provider through an isolated session runtime
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -631,7 +648,24 @@ Evidence: git grep for SessionExecutionConfig, executionConfig and PrivateRuntim
 Ptah task: TASK_2026_388
 
 
-## 38. Single-flight the boot readiness pull and make the harness target reads async
+## 39. Investigate duplicated assistant responses in chat UI
+Labels: bug, ptah-task
+
+## Summary
+Check for partial repetition of a workflow announcement in live and resumed Electron chat. Correlate message IDs and rendered output before recommending any fix.
+
+## What is left
+Investigation never ran. The streaming path was rebuilt since the report and no reproduction exists; per the task, cancel as obsolete if it does not reproduce on current main.
+
+## Status
+Checked against the main branch on 2026-12-28: open. 
+Evidence: libs/frontend/chat-streaming/src/lib/streaming-handler.service.ts:95 (EventDeduplicationService exists); 63 commits to libs/frontend/chat-streaming since 2026-11-07.
+
+---
+Ptah task: TASK_2026_407
+
+
+## 40. Single-flight the boot readiness pull and make the harness target reads async
 Labels: bug, ptah-task
 
 ## Summary
@@ -648,7 +682,7 @@ Evidence: libs/frontend/core/src/lib/services/boot-status.service.ts:270-275 (pu
 Ptah task: TASK_2026_415
 
 
-## 39. Native uuid stamping picks the oldest unstamped user bubble
+## 41. Native uuid stamping picks the oldest unstamped user bubble
 Labels: bug, ptah-task
 
 ## Summary
@@ -665,7 +699,7 @@ Evidence: libs/frontend/chat-state/src/lib/tab-manager.service.ts:2600-2620 (fal
 Ptah task: TASK_2026_422_dee6
 
 
-## 40. Cursor adapter waits for the SDK stream to end before completing
+## 42. Cursor adapter waits for the SDK stream to end before completing
 Labels: bug, ptah-task
 
 ## Summary
@@ -682,7 +716,7 @@ Evidence: libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cursor-
 Ptah task: TASK_2026_424_b6bf
 
 
-## 41. No regression guard for rewind while a prompt boundary is live
+## 43. No regression guard for rewind while a prompt boundary is live
 Labels: bug, ptah-task
 
 ## Summary
@@ -699,7 +733,7 @@ Evidence: libs/frontend/chat-streaming/src/lib/message-finalization.service.spec
 Ptah task: TASK_2026_425_b4f3
 
 
-## 42. Give the remaining daisyUI modal dialogs one shared focus trap
+## 44. Give the remaining daisyUI modal dialogs one shared focus trap
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -716,7 +750,7 @@ Evidence: libs/frontend/chat/src/lib/update-dialog/update-dialog.component.ts:49
 Ptah task: TASK_2026_428_8f87
 
 
-## 43. Make spawned-agent lifecycle reporting honest about not-found and stuck agents
+## 45. Make spawned-agent lifecycle reporting honest about not-found and stuck agents
 Labels: bug, ptah-task
 
 ## Summary
@@ -733,7 +767,7 @@ Evidence: PR #555; libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-proce
 Ptah task: TASK_2026_429_ba4e
 
 
-## 44. Share Ptah's core system prompt with every CLI lane and add a harness instructions facet
+## 46. Share Ptah's core system prompt with every CLI lane and add a harness instructions facet
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -750,7 +784,24 @@ Evidence: PR #803; libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapter
 Ptah task: TASK_2026_436_7729
 
 
-## 45. Stabilize three load-sensitive specs that fail only under parallel runs
+## 47. Stabilize the workspace-watch host AC-7 stress scenario on CI
+Labels: bug, ptah-task
+
+## Summary
+Review recent AC-7 runs under concurrent CI load. Close if stable, or investigate recovery timing and delivery if the timeout recurs.
+
+## What is left
+Not started.
+
+## Status
+Checked against the main branch on 2026-12-28: open. 
+Evidence: libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.stress.spec.ts; commits c0670a9e80 and aacf995917 (re-probe, derived timeout, 15 s load margin).
+
+---
+Ptah task: TASK_2026_450_8383
+
+
+## 48. Stabilize three load-sensitive specs that fail only under parallel runs
 Labels: bug, ptah-task
 
 ## Summary
@@ -767,7 +818,7 @@ Evidence: libs/backend/rpc-handlers/src/lib/skills-sh/skills-sh-source-root.serv
 Ptah task: TASK_2026_456_b421
 
 
-## 46. Stop createChild from resetting createdAt, cost and tokens on an existing record
+## 49. Stop createChild from resetting createdAt, cost and tokens on an existing record
 Labels: bug, ptah-task
 
 ## Summary
@@ -784,7 +835,7 @@ Evidence: libs/backend/agent-sdk/src/lib/session-metadata-store.ts:3906-3930 (cr
 Ptah task: TASK_2026_460_0398
 
 
-## 47. Finish per-tile perf sampling and re-measure AC 2 on the current perf harness
+## 50. Finish per-tile perf sampling and re-measure AC 2 on the current perf harness
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -801,7 +852,7 @@ Evidence: PR #524; apps/ptah-electron-e2e/src/support/perf-page-capture.ts:377; 
 Ptah task: TASK_2026_468_a0e4
 
 
-## 48. Stop the session-stats path from billing cached tokens at zero
+## 51. Stop the session-stats path from billing cached tokens at zero
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -818,7 +869,7 @@ Evidence: libs/shared/src/lib/utils/pricing.utils.ts:404-408 (cache rates defaul
 Ptah task: TASK_2026_476_a1c9
 
 
-## 49. Prove the docs and landing deployments after the dependency migration
+## 52. Prove the docs and landing deployments after the dependency migration
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -835,7 +886,7 @@ Evidence: PR #1660; commit df046e2497; commit 5dddec2ee5; PR #473; commit cac691
 Ptah task: TASK_2026_501_3e9b
 
 
-## 50. Smoke test the Electron installer on macOS and Linux
+## 53. Smoke test the Electron installer on macOS and Linux
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -852,7 +903,7 @@ Evidence: .github/workflows/publish-electron.yml:493 and :569 only run verify-pa
 Ptah task: TASK_2026_503_8f60
 
 
-## 51. Replace uuid with crypto.randomUUID, then take uuid 14
+## 54. Replace uuid with crypto.randomUUID, then take uuid 14
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -869,7 +920,7 @@ Evidence: package.json:152 still has "uuid": "^11.1.0"; git grep "from 'uuid'" f
 Ptah task: TASK_2026_504_b25e
 
 
-## 52. Tailwind 4 and daisyUI 5
+## 55. Tailwind 4 and daisyUI 5
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -886,7 +937,7 @@ Evidence: package.json:199 daisyui ^4.12.24 and :220 tailwindcss ^3.4.18; apps/p
 Ptah task: TASK_2026_506_4a8f
 
 
-## 53. cross-env 7 -> 10
+## 56. cross-env 7 -> 10
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -903,7 +954,7 @@ Evidence: package.json:198 still has "cross-env": "^7.0.3"; used by package.json
 Ptah task: TASK_2026_508_e5b1
 
 
-## 54. Reconcile session stats with message footers and pin the four fields
+## 57. Reconcile session stats with message footers and pin the four fields
 Labels: bug, ptah-task
 
 ## Summary
@@ -920,7 +971,7 @@ Evidence: PR #587; PR #1473; libs/frontend/chat-ui/src/lib/molecules/session/ses
 Ptah task: TASK_2026_513_a7c2
 
 
-## 55. The MCP OAuth Electron e2e spec reads the real user profile and fails on a developer machine
+## 58. The MCP OAuth Electron e2e spec reads the real user profile and fails on a developer machine
 Labels: bug, ptah-task
 
 ## Summary
@@ -937,7 +988,7 @@ Evidence: apps/ptah-electron-e2e/src/support/electron-launcher.ts:115-118 sets o
 Ptah task: TASK_2026_522_c6b1
 
 
-## 56. Four backend libraries inherit strict false, so a Zod-inferred type from the libs/shared barrel cannot compile in them
+## 59. Four backend libraries inherit strict false, so a Zod-inferred type from the libs/shared barrel cannot compile in them
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -954,7 +1005,7 @@ Evidence: tsconfig.base.json:349; libs/backend/auth-providers-tokens/tsconfig.js
 Ptah task: TASK_2026_528_5d1e
 
 
-## 57. Filled badge-success and badge-info fail WCAG AA in the anubis theme, and anubis-light was never audited
+## 60. Filled badge-success and badge-info fail WCAG AA in the anubis theme, and anubis-light was never audited
 Labels: bug, ptah-task
 
 ## Summary
@@ -971,7 +1022,7 @@ Evidence: apps/ptah-extension-webview/tailwind.config.js:227-231 anubis info #3b
 Ptah task: TASK_2026_529_b482
 
 
-## 58. Route host dashboard surface updates into coding sessions and release them on close
+## 61. Route host dashboard surface updates into coding sessions and release them on close
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -988,7 +1039,7 @@ Evidence: PR #649 (ptah-ui blocks in the Electron coding chat; display panel ren
 Ptah task: TASK_2026_539_67f5
 
 
-## 59. Speed up and stabilize the Electron e2e suite
+## 62. Speed up and stabilize the Electron e2e suite
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1005,7 +1056,7 @@ Evidence: apps/ptah-electron-e2e/playwright.config.ts:22-23 workers 1, fullyPara
 Ptah task: TASK_2026_550_9a28
 
 
-## 60. Stop orphaned rival-CLI probes from holding the Electron app open on quit
+## 63. Stop orphaned rival-CLI probes from holding the Electron app open on quit
 Labels: bug, ptah-task
 
 ## Summary
@@ -1022,7 +1073,7 @@ Evidence: apps/ptah-electron/src/activation/wire-runtime.ts:646; libs/backend/cl
 Ptah task: TASK_2026_557_9dbc
 
 
-## 61. Close the remaining TASK_2026_559 Track B tool and workspace follow-ups
+## 64. Close the remaining TASK_2026_559 Track B tool and workspace follow-ups
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1039,7 +1090,7 @@ Evidence: libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-http/http-serv
 Ptah task: TASK_2026_561_9e57
 
 
-## 62. Trim injected prompt text and add the lane brief and resume gate (tokaudit)
+## 65. Trim injected prompt text and add the lane brief and resume gate (tokaudit)
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1056,7 +1107,7 @@ Evidence: commit 384266a777 (2026-10-04) feat(cli-agent-runtime): gate lane resu
 Ptah task: TASK_2026_562_4b1d
 
 
-## 63. Live-session QA evidence for the Electron Apps page
+## 66. Live-session QA evidence for the Electron Apps page
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1073,7 +1124,7 @@ Evidence: .ptah/specs/TASK_2026_585_3704/context.md:30; libs/frontend/mcp-apps-p
 Ptah task: TASK_2026_585_3704
 
 
-## 64. Confirm before an active-provider key change or login ends running chat sessions
+## 67. Confirm before an active-provider key change or login ends running chat sessions
 Labels: bug, ptah-task
 
 ## Summary
@@ -1090,7 +1141,7 @@ Evidence: PR #720; libs/backend/agent-sdk/src/lib/sdk-agent-adapter.ts:553; libs
 Ptah task: TASK_2026_598_e8df
 
 
-## 65. Handle an unreadable key in the provider setup wizard and drop stale check verdicts
+## 68. Handle an unreadable key in the provider setup wizard and drop stale check verdicts
 Labels: bug, ptah-task
 
 ## Summary
@@ -1107,7 +1158,7 @@ Evidence: libs/frontend/chat/src/lib/settings/providers/providers-settings.compo
 Ptah task: TASK_2026_602_0427
 
 
-## 66. Stop a failed settings write from landing later with the next save
+## 69. Stop a failed settings write from landing later with the next save
 Labels: bug, ptah-task
 
 ## Summary
@@ -1124,7 +1175,7 @@ Evidence: libs/backend/platform-core/src/file-settings-manager.ts:260; libs/back
 Ptah task: TASK_2026_603_b573
 
 
-## 67. Bring the oversized settings files under 700 lines and drop spec codes from comments
+## 70. Bring the oversized settings files under 700 lines and drop spec codes from comments
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1141,7 +1192,7 @@ Evidence: apps/ptah-extension-webview/src/styles.css:701; libs/frontend/webview-
 Ptah task: TASK_2026_604_e720
 
 
-## 68. Type-check the chat, core and ui spec files in CI
+## 71. Type-check the chat, core and ui spec files in CI
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1158,7 +1209,7 @@ Evidence: git grep typecheck-spec -- libs/frontend: no match; libs/frontend/chat
 Ptah task: TASK_2026_605_3772
 
 
-## 69. Fix the active workspace name contrast in the Electron sidebar
+## 72. Fix the active workspace name contrast in the Electron sidebar
 Labels: bug, ptah-task
 
 ## Summary
@@ -1175,7 +1226,7 @@ Evidence: libs/frontend/chat/src/lib/components/organisms/workspace-sidebar.comp
 Ptah task: TASK_2026_607_7158
 
 
-## 70. Align Settings with the app-wide focus, disabled and table-header styles
+## 73. Align Settings with the app-wide focus, disabled and table-header styles
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1192,7 +1243,7 @@ Evidence: apps/ptah-extension-webview/src/styles.css:533; apps/ptah-extension-we
 Ptah task: TASK_2026_608_a141
 
 
-## 71. Ship the token-saving orchestration rules to all users with settings controls
+## 74. Ship the token-saving orchestration rules to all users with settings controls
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1209,7 +1260,7 @@ Evidence: plugins/ptah-core/skills/orchestration/references/fleet.md:40; libs/sh
 Ptah task: TASK_2026_613_8f34
 
 
-## 72. Make the linked-worktree re-listing test in git-watcher.real-git.spec.ts robust to slow CI
+## 75. Make the linked-worktree re-listing test in git-watcher.real-git.spec.ts robust to slow CI
 Labels: bug, ptah-task
 
 ## Summary
@@ -1226,7 +1277,7 @@ Evidence: apps/ptah-electron/src/services/git-watcher.real-git.spec.ts:45; apps/
 Ptah task: TASK_2026_618_c8f4
 
 
-## 73. Display panel follow-ups from TASK_2026_623
+## 76. Display panel follow-ups from TASK_2026_623
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1243,7 +1294,7 @@ Evidence: PR #704; PR #943; libs/frontend/declarative-dashboard/src/lib/componen
 Ptah task: TASK_2026_630_2250
 
 
-## 74. Finish the TASK_2026_614 token-burn stages: S3 rest, S1b and S2, QA session, F + G follow-ups
+## 77. Finish the TASK_2026_614 token-burn stages: S3 rest, S1b and S2, QA session, F + G follow-ups
 Labels: bug, ptah-task
 
 ## Summary
@@ -1260,7 +1311,7 @@ Evidence: libs/backend/agent-sdk/src/lib/helpers/compaction/idle/idle-compaction
 Ptah task: TASK_2026_634_daec
 
 
-## 75. Record M-final renderer and main-process memory on the canvas Rail board
+## 78. Record M-final renderer and main-process memory on the canvas Rail board
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1277,7 +1328,7 @@ Evidence: PR #717; PR #730; libs/frontend/canvas/src/lib/canvas-rail/canvas-rail
 Ptah task: TASK_2026_645_6aaa
 
 
-## 76. Run each workspace analysis phase as a visible chat session
+## 79. Run each workspace analysis phase as a visible chat session
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1294,7 +1345,7 @@ Evidence: PR #732; libs/backend/agent-generation/src/lib/services/wizard/analysi
 Ptah task: TASK_2026_651_2fb8
 
 
-## 77. Skill value metric (Gate 0): compute Use and Lift for authored skills
+## 80. Skill value metric (Gate 0): compute Use and Lift for authored skills
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1311,7 +1362,7 @@ Evidence: libs/backend/lane-outcomes/src/lib/lane-outcome-reader.service.ts:200;
 Ptah task: TASK_2026_661_6b5f
 
 
-## 78. Lane data quality: deliverable vs role-file conflicts and OpenCode quota errors
+## 81. Lane data quality: deliverable vs role-file conflicts and OpenCode quota errors
 Labels: bug, ptah-task
 
 ## Summary
@@ -1328,7 +1379,7 @@ Evidence: libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manage
 Ptah task: TASK_2026_663_50d4
 
 
-## 79. Return an acknowledgement when a child session fails to start
+## 82. Return an acknowledgement when a child session fails to start
 Labels: bug, ptah-task
 
 ## Summary
@@ -1345,7 +1396,7 @@ Evidence: PR #724; libs/backend/rpc-handlers/src/lib/chat/session/child-chat-ses
 Ptah task: TASK_2026_667_af48
 
 
-## 80. Prune per-session autopilot write counters
+## 83. Prune per-session autopilot write counters
 Labels: bug, ptah-task
 
 ## Summary
@@ -1362,7 +1413,7 @@ Evidence: libs/frontend/core/src/lib/services/autopilot-state.service.ts:101; li
 Ptah task: TASK_2026_669_fc71
 
 
-## 81. Remove dead settings keys
+## 84. Remove dead settings keys
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1379,7 +1430,7 @@ Evidence: libs/backend/platform-core/src/file-settings-keys.ts:115; libs/backend
 Ptah task: TASK_2026_671_d4dc
 
 
-## 82. Serialize handoff pointer collection per session
+## 85. Serialize handoff pointer collection per session
 Labels: bug, ptah-task
 
 ## Summary
@@ -1396,7 +1447,24 @@ Evidence: libs/backend/agent-sdk/src/lib/helpers/compaction/subagent-handoff-ind
 Ptah task: TASK_2026_673_467a
 
 
-## 83. Close the lane and skill scoring loop with user signals
+## 86. Find and fix the NG0956 track-by-identity warning in the chat view
+Labels: bug, ptah-task
+
+## Summary
+Investigate the NG0956 warnings recorded in the inspector task-section suite and check whether they also occur in current Electron chat.
+
+## What is left
+Start with the inspector task-section spec and capture the warning stack. Compare with the current Electron inspector, fix any confirmed unstable tracking key and add regression coverage. Document clean attempts if the warning is gone.
+
+## Status
+Checked against the main branch on 2026-12-28: open. 
+Evidence: .ptah/specs/TASK_2026_704_8918/context.md:26; libs/frontend/chat-ui/src/lib/molecules/session/inspector-stats/inspector-session-stats.component.ts:69; libs/frontend/command-center/src/lib/components/command-live-panel.component.spec.ts:231.
+
+---
+Ptah task: TASK_2026_704_8918
+
+
+## 87. Close the lane and skill scoring loop with user signals
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1413,7 +1481,7 @@ Evidence: PR #1957; PR #1967; libs/backend/skill-synthesis/src/lib/skill-task-gr
 Ptah task: TASK_2026_720_6f98
 
 
-## 84. Build ptah-review automated PR review pipeline
+## 88. Build ptah-review automated PR review pipeline
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1430,7 +1498,7 @@ Evidence: PR #924; PR #935; PR #946; libs/backend/review-core/src/lib/stages/dis
 Ptah task: TASK_2026_873_f748
 
 
-## 85. Finish Codex App Server leftovers (named roles, file rewind, live parity check)
+## 89. Finish Codex App Server leftovers (named roles, file rewind, live parity check)
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1447,7 +1515,7 @@ Evidence: libs/backend/codex-runtime/src/lib/codex-protocol-schemas.ts:596; libs
 Ptah task: TASK_2026_887_65e5
 
 
-## 86. Add steer and interrupt to the opencode lane via opencode serve
+## 90. Add steer and interrupt to the opencode lane via opencode serve
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1464,7 +1532,7 @@ Evidence: PR #658; libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapter
 Ptah task: TASK_2026_888_36b0
 
 
-## 87. Ask cloud decision models about eight phases per call
+## 91. Ask cloud decision models about eight phases per call
 Labels: enhancement, ptah-task
 
 ## Summary
@@ -1480,7 +1548,7 @@ Checked against the main branch on 2026-12-28: open.
 Ptah task: TASK_2026_2556_718a
 
 
-## 88. Epic: Cut agent token burn: handoff timing, model-aware effort, cost-aware lane routing
+## 92. Epic: Cut agent token burn: handoff timing, model-aware effort, cost-aware lane routing
 Labels: enhancement, ptah-task, epic
 
 ## Summary
@@ -1497,7 +1565,7 @@ Program: three phases (A handoff economics, B model-aware effort, C cost/headroo
 Ptah task: TASK_2026_2484_b68b
 
 
-## 89. Epic: Memory reliability: no lost observations, no crashes, no main-thread hangs
+## 93. Epic: Memory reliability: no lost observations, no crashes, no main-thread hangs
 Labels: enhancement, ptah-task, epic
 
 ## Summary
@@ -1518,7 +1586,7 @@ Epic. Curator failures that lose observations, the sqlite-vec close crash, synch
 Ptah task: TASK_2026_635_5ea5
 
 
-## 90. Epic: Memory quality, measured: better recall and a cleaner corpus
+## 94. Epic: Memory quality, measured: better recall and a cleaner corpus
 Labels: enhancement, ptah-task, epic
 
 ## Summary
@@ -1536,7 +1604,7 @@ Epic. Rerank that actually reorders, the scored memory and skills bench, merge p
 Ptah task: TASK_2026_636_0add
 
 
-## 91. Thoth UI epic: Overview tab, quarantine list and restore, retention fault notice, locale
+## 95. Thoth UI epic: Overview tab, quarantine list and restore, retention fault notice, locale
 Labels: enhancement, ptah-task, epic
 
 ## Summary
@@ -1554,7 +1622,7 @@ Epic for the Electron Thoth memory UI (tabs memory, skills, cron, gateway). Chil
 Ptah task: TASK_2026_637_e30b
 
 
-## 92. Epic: Memory code health: hygiene, boundary decision and file-size limits
+## 96. Epic: Memory code health: hygiene, boundary decision and file-size limits
 Labels: enhancement, ptah-task, epic
 
 ## Summary
@@ -1570,7 +1638,7 @@ Epic. Dead code and hidden spec type errors in memory-curator, quarantine test g
 Ptah task: TASK_2026_638_7a8e
 
 
-## 93. Epic: Skills distribution to CLIs (harness-sync) and capability controls
+## 97. Epic: Skills distribution to CLIs (harness-sync) and capability controls
 Labels: enhancement, ptah-task, epic
 
 ## Summary

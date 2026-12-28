@@ -151,6 +151,16 @@
    "body": "## Summary\nRefactor the remaining agent-generation services behind their existing interfaces.\n\n## What is left\nRemove mirror work from this library plan. Prioritize shared stream conversion, smaller generation and wizard services, and filesystem abstraction for remaining direct reads.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: commit 9ecfe8ddb; libs/backend/agent-generation/src/lib/services/content-generation.service.ts:1032; libs/backend/agent-generation/src/lib/services/wizard/multi-phase-analysis.service.ts:1618; commit 2a70b716d8.\n\n---\nPtah task: TASK_2026_246\n"
   },
   {
+   "marker": "TASK_2026_2475_6884",
+   "kind": "task",
+   "title": "Run heavy credential test on Ptah Dev Electron instance",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nComplete the provider connection checks on a current Electron development build, including independent Codex API and subscription use.\n\n## What is left\nRefresh the matrix on current main with user-entered credentials for named Claude, a second Codex account and Antigravity CLI. Verify Codex API use preserves subscription access. With user approval, record removal, refusal, re-entry, restart and redaction results.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. Open pull request: #1861. \nEvidence: .ptah/specs/TASK_2026_2475_6884/credential-test-report.md:1-12; PR #1825; PR #1827.\n\n---\nPtah task: TASK_2026_2475_6884\n"
+  },
+  {
    "marker": "TASK_2026_2490_307f",
    "kind": "task",
    "title": "Fix automatic handoff edge cases left open on PR #1831",
@@ -371,6 +381,16 @@
    "body": "## Summary\nComplete isolated provider sessions using the existing runtime routing and persisted provider identity.\n\n## What is left\nMap current runtime and restore behavior against the isolation requirements. Complete missing profile leases, explicit selection, tab identity and reset isolation, and verify restart behavior.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: git grep for SessionExecutionConfig, executionConfig and PrivateRuntime finds no code at HEAD; PR #465 only filed the plan documents.\n\n---\nPtah task: TASK_2026_388\n"
   },
   {
+   "marker": "TASK_2026_407",
+   "kind": "task",
+   "title": "Investigate duplicated assistant responses in chat UI",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nCheck for partial repetition of a workflow announcement in live and resumed Electron chat. Correlate message IDs and rendered output before recommending any fix.\n\n## What is left\nInvestigation never ran. The streaming path was rebuilt since the report and no reproduction exists; per the task, cancel as obsolete if it does not reproduce on current main.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/frontend/chat-streaming/src/lib/streaming-handler.service.ts:95 (EventDeduplicationService exists); 63 commits to libs/frontend/chat-streaming since 2026-11-07.\n\n---\nPtah task: TASK_2026_407\n"
+  },
+  {
    "marker": "TASK_2026_415",
    "kind": "task",
    "title": "Single-flight the boot readiness pull and make the harness target reads async",
@@ -439,6 +459,16 @@
     "ptah-task"
    ],
    "body": "## Summary\nDeliver common instructions through each supported CLI and preserve user content when managing instruction sections.\n\n## What is left\nDeliver a CLI-neutral core prompt alongside existing instructions, expose the delivery channel, add reversible managed instruction blocks and verify preservation, mappings and live CLI behavior. Finish the prompt documentation cleanup.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #803; libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.utils.ts:783; libs/backend/harness-sync/src/lib/manifest/harness-manifest.builder.ts:154.\n\n---\nPtah task: TASK_2026_436_7729\n"
+  },
+  {
+   "marker": "TASK_2026_450_8383",
+   "kind": "task",
+   "title": "Stabilize the workspace-watch host AC-7 stress scenario on CI",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nReview recent AC-7 runs under concurrent CI load. Close if stable, or investigate recovery timing and delivery if the timeout recurs.\n\n## What is left\nNot started.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.stress.spec.ts; commits c0670a9e80 and aacf995917 (re-probe, derived timeout, 15 s load margin).\n\n---\nPtah task: TASK_2026_450_8383\n"
   },
   {
    "marker": "TASK_2026_456_b421",
@@ -819,6 +849,16 @@
     "ptah-task"
    ],
    "body": "## Summary\nSerialize handoff collection per session or reserve separate windows before reads. Cover concurrent calls with a gated read.\n\n## What is left\nSerialize collection per cursor or reserve disjoint windows before waiting for reads. Add a gated concurrent-read regression spec.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/agent-sdk/src/lib/helpers/compaction/subagent-handoff-index.ts:287; libs/backend/agent-sdk/src/lib/helpers/compaction/subagent-handoff-index.ts:304; libs/backend/agent-sdk/src/lib/helpers/compaction/subagent-handoff-index.ts:315.\n\n---\nPtah task: TASK_2026_673_467a\n"
+  },
+  {
+   "marker": "TASK_2026_704_8918",
+   "kind": "task",
+   "title": "Find and fix the NG0956 track-by-identity warning in the chat view",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nInvestigate the NG0956 warnings recorded in the inspector task-section suite and check whether they also occur in current Electron chat.\n\n## What is left\nStart with the inspector task-section spec and capture the warning stack. Compare with the current Electron inspector, fix any confirmed unstable tracking key and add regression coverage. Document clean attempts if the warning is gone.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: .ptah/specs/TASK_2026_704_8918/context.md:26; libs/frontend/chat-ui/src/lib/molecules/session/inspector-stats/inspector-session-stats.component.ts:69; libs/frontend/command-center/src/lib/components/command-live-panel.component.spec.ts:231.\n\n---\nPtah task: TASK_2026_704_8918\n"
   },
   {
    "marker": "TASK_2026_720_6f98",

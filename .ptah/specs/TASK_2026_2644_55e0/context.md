@@ -42,7 +42,7 @@ TASK_2026_2642_0d0c (PR #2084), TASK_2026_2643_ff4c (PR #2083 and follow-up), TA
 - Dashboard data: `.ptah/tmp/audit/dashboard-data.json` (git-ignored), built by `.ptah/tmp/scripts/dashboard.py`.
 
 ## Update 4: relevance review and apply (2026-12-29)
-- Relevance review of the open tasks: `relevance-review.md` and `relevance-review.json`. No task was found obsolete or replaced; 3 are done, 4 are unsure and stay open without an issue.
-- GitHub apply (script `.ptah/tmp/scripts/apply_gh.py`, log `.ptah/tmp/audit/apply-log.json`, both git-ignored): 2 labels (`ptah-task`, `epic`), 93 issues created (87 tasks, 6 epics), 9 existing issues linked (13 task markers), #1645 and #1774 closed. Read back: every issue matches the plan.
+- Relevance review of the open tasks: `relevance-review.md` and `relevance-review.json`. No task was found obsolete or replaced; 3 are done. Four tasks first had an unsure result and got a third check: all four stay open.
+- GitHub apply (script `.ptah/tmp/scripts/apply_gh.py`, log `.ptah/tmp/audit/apply-log.json`, both git-ignored): 2 labels (`ptah-task`, `epic`), 97 issues created (91 tasks, 6 epics), 9 existing issues linked (13 task markers), #1645 and #1774 closed. Read back: every issue matches the plan.
 - The 171 carrier corrections are in this pull request. The pull request does not change the 32 stale pull requests.
 - Epic issues list only the child tasks that are public.
