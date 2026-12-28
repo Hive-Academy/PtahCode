@@ -17,12 +17,20 @@ const MAX_SNAP_TOLERANCE = 0.25;
 const RECT_EDGE_EPSILON_MULTIPLIER = 32;
 const MAX_RECT_EDGE_TOLERANCE = 1e-6;
 
+/** The end-edge allowance never exceeds this share of one physical pixel. */
+const MAX_PIXEL_FRACTION_TOLERANCE = 0.25;
+
 function rectEndEdgeTolerance(
   outerOrigin: number,
   outerSize: number,
   innerOrigin: number,
   innerSize: number,
+  scaleFactor: number | undefined,
 ): number {
+  const pixelCap =
+    scaleFactor !== undefined && Number.isFinite(scaleFactor) && scaleFactor > 0
+      ? MAX_PIXEL_FRACTION_TOLERANCE / scaleFactor
+      : MAX_RECT_EDGE_TOLERANCE;
   const magnitude = Math.max(
     1,
     Math.abs(outerOrigin),
@@ -32,6 +40,7 @@ function rectEndEdgeTolerance(
   );
   return Math.min(
     MAX_RECT_EDGE_TOLERANCE,
+    pixelCap,
     RECT_EDGE_EPSILON_MULTIPLIER * Number.EPSILON * magnitude,
   );
 }
@@ -91,9 +100,14 @@ export function monitorAt<T extends { readonly bounds: LogicalRect }>(
 
 /**
  * Returns `true` when `inner` is non-empty and lies completely inside `outer`
- * under half-open bounds.
+ * under half-open bounds. The end edges allow a small floating-point error that
+ * stays below a quarter of one physical pixel when `scaleFactor` is given.
  */
-export function isRectInside(outer: LogicalRect, inner: LogicalRect): boolean {
+export function isRectInside(
+  outer: LogicalRect,
+  inner: LogicalRect,
+  scaleFactor?: number,
+): boolean {
   if (
     !Number.isFinite(outer.x) ||
     !Number.isFinite(outer.y) ||
@@ -127,12 +141,19 @@ export function isRectInside(outer: LogicalRect, inner: LogicalRect): boolean {
 
   const relEndX = relStartX + inner.width;
   const relEndY = relStartY + inner.height;
-  const tolX = rectEndEdgeTolerance(outer.x, outer.width, inner.x, inner.width);
+  const tolX = rectEndEdgeTolerance(
+    outer.x,
+    outer.width,
+    inner.x,
+    inner.width,
+    scaleFactor,
+  );
   const tolY = rectEndEdgeTolerance(
     outer.y,
     outer.height,
     inner.y,
     inner.height,
+    scaleFactor,
   );
 
   return relEndX <= outer.width + tolX && relEndY <= outer.height + tolY;

@@ -398,7 +398,13 @@ export class DesktopControlService implements DesktopControlPort {
     if (!resolved) {
       return fail('monitor-not-found', 'captureRegion');
     }
-    if (!isRectInside(resolved.monitor.bounds, region)) {
+    if (
+      !isRectInside(
+        resolved.monitor.bounds,
+        region,
+        resolved.monitor.scaleFactor,
+      )
+    ) {
       return fail('out-of-bounds', 'captureRegion');
     }
 

@@ -90,6 +90,28 @@ describe('coordinates', () => {
   describe('isRectInside', () => {
     const outer: LogicalRect = { x: -100, y: -50, width: 200, height: 100 };
 
+    it('never lets the end-edge allowance reach one full physical pixel at an extreme scale', () => {
+      const scale = 2 ** 20;
+      const extremeOuter: LogicalRect = {
+        x: -(2 ** 27),
+        y: 0,
+        width: 1920 / scale,
+        height: 10,
+      };
+      // Starts on pixel 1919 and spans two pixels, so it ends at pixel 1921.
+      const overhang: LogicalRect = {
+        x: extremeOuter.x + 1919 / scale,
+        y: 0,
+        width: 2 / scale,
+        height: 5,
+      };
+      expect(isRectInside(extremeOuter, overhang, scale)).toBe(false);
+      // The last pixel alone stays inside.
+      expect(
+        isRectInside(extremeOuter, { ...overhang, width: 1 / scale }, scale),
+      ).toBe(true);
+    });
+
     it('accepts full monitor rect and interior rects including exact right/bottom boundary', () => {
       expect(isRectInside(outer, outer)).toBe(true);
       expect(
