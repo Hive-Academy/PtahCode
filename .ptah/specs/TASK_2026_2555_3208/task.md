@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2555_3208
-status: in_review
+status: done
 type: BUGFIX
 title: Record the true decision fallback cause and call latency
 depends_on: []

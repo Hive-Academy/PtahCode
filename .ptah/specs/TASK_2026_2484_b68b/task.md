@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2484_b68b
-status: in_progress
+status: done
 type: BUGFIX
 title: "Cut agent token burn: handoff timing, model-aware effort, cost-aware lane routing"
 depends_on: []

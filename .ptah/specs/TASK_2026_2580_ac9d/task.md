@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2580_ac9d
-status: in_review
+status: done
 type: BUGFIX
 title: Shrink plan limit text and fix overlays at top-left
 depends_on: []

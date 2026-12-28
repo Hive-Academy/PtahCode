@@ -1,0 +1,3788 @@
+{
+ "TASK_1530_1531": {
+  "folder": "TASK_1530_1531",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Run scheduled jobs as persisted interactive sessions that can be opened from run history.",
+  "correctedScope": "Reuse the existing provider and budget fields. Add a headless interactive session lifecycle with persistence and cleanup, then verify that run history opens the recorded session.",
+  "evidence": [
+   "PR #1565",
+   "PR #1567",
+   "libs/backend/cron-scheduler/src/lib/job-runner.ts:557",
+   "libs/backend/cron-scheduler/src/lib/job-runner.ts:662",
+   "libs/backend/cron-scheduler/src/lib/job-runner.ts:696"
+  ],
+  "why": "Missing-route handling, provider selection and turn limits shipped. Dispatch still uses the one-shot runner and records a streamed ID without creating an interactive session.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_1010_ab69": {
+  "folder": "TASK_2026_1010_ab69",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Migrate duplicated timers and relative-time and duration helpers to shared services.",
+  "correctedScope": "Use shared relative-time formatting for recent sessions while preserving calendar labels, invalid dates and future timestamps.",
+  "evidence": [
+   "PR #1149",
+   "PR #1150",
+   "PR #1161",
+   ".ptah/specs/TASK_2026_1010_ab69/batch-plan.md:33",
+   "libs/frontend/chat/src/lib/services/session-display-utils.service.ts:37"
+  ],
+  "why": "Several adoption batches merged, but the listed session formatter still computes elapsed labels locally.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_155": {
+  "folder": "TASK_2026_155",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Persist one Electron chat goal per session and evaluate completion at each turn stop.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/agent-sdk/src/lib/helpers/stop-hook-handler.ts:37",
+   "libs/backend/vscode-core/src/messaging/rpc-handler.ts:54",
+   "apps/ptah-electron-e2e/src/specs/tasks/tasks-list-visual.spec.ts:220"
+  ],
+  "why": "The Stop hook exists but lacks goal evaluation. The /goal reference is fixture text and no corresponding RPC or command surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2299_p11": {
+  "folder": "TASK_2026_2299_p11",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Make OpenCode a main-chat provider and lane on the provider-session path.",
+  "correctedScope": "Title says ACP, but the program decision D5 uses the native 'opencode serve' HTTP+SSE transport with a new opencode-runtime lib, not ACP. Copilot and Kimi are now admitted profiles, so follow that composition pattern. Still blocked on recording the OpenCode server API against an installed CLI.",
+  "evidence": [
+   "apps/ptah-electron/src/di/provider-session-composition.ts:131",
+   "libs/shared/src/lib/types/provider-session-profile.types.ts:12",
+   "ls libs/backend: no opencode-runtime lib",
+   ".ptah/specs/TASK_2026_2288_acp1/decisions.md D5"
+  ],
+  "why": "OpenCode is not an admitted profile at HEAD and no opencode-runtime lib exists; the transport named in the task text is wrong.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_2300_p12": {
+  "folder": "TASK_2026_2300_p12",
+  "verdict": "needed-but-rewrite",
+  "confidence": "low",
+  "goal": "Consolidate provider-session providers into one consistent behaviour and UI and retire duplicated CLI integration points, after Grok and OpenCode land.",
+  "correctedScope": "Scope now covers five admitted or planned profiles (antigravity, copilot, kimi, plus grok and opencode), not three. Still blocked on the Grok (P10) and OpenCode (P11) tasks. Any removal of an old path needs user approval.",
+  "evidence": [
+   "apps/ptah-electron/src/di/provider-session-composition.ts:131",
+   "apps/ptah-electron/src/di/provider-session-composition.ts:142-160"
+  ],
+  "why": "The dependencies are still open, and Copilot and Kimi joined the provider-session path after the task was written.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_2305_p10": {
+  "folder": "TASK_2026_2305_p10",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Enable Grok main chat over ACP with provider controls, harness integration and resumable usage accounting.",
+  "correctedScope": "",
+  "evidence": [
+   "apps/ptah-electron/src/di/provider-session-composition.ts:131",
+   "libs/backend/acp-runtime/src/lib/profiles/grok-acp-profile.ts:174",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/grok-cli.adapter.ts:143",
+   "libs/shared/src/lib/types/provider-session-profile.types.ts:11"
+  ],
+  "why": "The Grok vendor profile and lane exist, but Electron does not admit Grok as a chat provider. The task already targets the chat-specific work.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2307_glmcode": {
+  "folder": "TASK_2026_2307_glmcode",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Replace the Z.AI API-key integration with GLM coding-plan access, live models and subscription pricing.",
+  "correctedScope": "Verify supported GLM plan endpoints and authentication first. Specify credential storage and the transport required by GLM, including any local proxy, independently of the retired Kimi proxy. Replace the Z.AI entry with live coding-plan models and flat pricing.",
+  "evidence": [
+   "libs/shared/src/lib/providers/provider-registry.ts:237",
+   "libs/shared/src/lib/providers/provider-registry.ts:246",
+   "libs/shared/src/lib/providers/entries/provider-session-provider-entries.ts:71",
+   "libs/shared/src/lib/providers/entries/provider-session-provider-entries.ts:84",
+   "PR #1551"
+  ],
+  "why": "Z.AI still uses API keys and the general model endpoint. The proposed Kimi proxy reference has been retired in favor of a CLI provider session.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_2308_provswitch": {
+  "folder": "TASK_2026_2308_provswitch",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Keep existing sessions on provider-compatible models after a main-agent switch.",
+  "correctedScope": "Cover missing session models and mismatched overrides. Validate against the session provider or omit the change while preserving explicit provider transfers.",
+  "evidence": [
+   "libs/frontend/chat-state/src/lib/tab-session-settings.ts:42",
+   "libs/frontend/chat/src/lib/services/message-sender.service.ts:678",
+   "libs/backend/agent-sdk/src/lib/provider-session/provider-session-session-controls.ts:631"
+  ],
+  "why": "Recorded session models already win over global selection. The fallback uses the loaded list and live controls check setter support without checking model membership.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_2332_5b4f": {
+  "folder": "TASK_2026_2332_5b4f",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Reduce native-tool fallback in chat and CLI lanes and measure the resulting change in Ptah tool use.",
+  "correctedScope": "Regenerate role tooling blocks from the current renderer and check parity. Reuse the share report and lane summaries, identify any missing metrics and record paired before/after probes with build IDs, fallback counts and error rates.",
+  "evidence": [
+   "PR #1522",
+   "PR #1523",
+   "scripts/agent-usage/tool-call-share.ts:10",
+   ".ptah/specs/TASK_2026_2334_ff7f/context.md:37",
+   "libs/shared/src/lib/tool-guidance/tool-guidance.render.ts:180",
+   ".claude/agents/backend-developer.md:21",
+   ".ptah/specs/TASK_2026_2332_5b4f/measure/after-run.md:3"
+  ],
+  "why": "The inspection tool, aliases and usage reporting shipped. The separate reporting task excluded role regeneration, committed roles still lack ptah_inspect guidance and the after-run record says the probes were not run.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2386_774c": {
+  "folder": "TASK_2026_2386_774c",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Use harvested task findings in searchable memory and review verdicts in lane scores with independent retry state.",
+  "correctedScope": "Use an available migration version for bounded per-feed retries. Persist ownership with memory writes and apply versioned review evidence idempotently. Reproduce Gate 0.1 timeouts against current route preparation before changing the deadline.",
+  "evidence": [
+   "PR #1626",
+   "libs/backend/skill-synthesis/src/lib/spec-harvester.service.ts:14",
+   "libs/backend/lane-routing/src/lib/matrix/capability-matrix.store.ts:314",
+   "libs/backend/persistence-sqlite/src/lib/migrations/index.ts:578"
+  ],
+  "why": "Harvest writes grades but lacks the two feeds. Migration 0084 now belongs to bots and route preparation already reads outcomes concurrently.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2387_2ffa": {
+  "folder": "TASK_2026_2387_2ffa",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Close out uniquely associated sessionless tasks, backfill merges and expose harvest and scorecard results.",
+  "correctedScope": "Resolve unique PRs and count ambiguous or missing links without closing those tasks. Add resumable backfill, separate declared CLI skills from observed use and extend existing summaries for partial and rejected runs and executor breakdowns.",
+  "evidence": [
+   "PR #1626",
+   "libs/backend/task-end-hook/src/lib/close-out/task-close-out.service.ts:105",
+   "libs/frontend/skill-synthesis-ui/src/lib/components/skill-specs-control.component.ts:125"
+  ],
+  "why": "The UI already summarizes runs and unchanged harvests. Close-out consumes existing merge links and no unique association workflow or executor breakdown surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_2437_f18f": {
+  "folder": "TASK_2026_2437_f18f",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Limit retirement deferrals to the affected chain and give them a distinct reason.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/task-specs/src/lib/hygiene/task-hygiene-batch.service.ts:653",
+   "libs/backend/task-specs/src/lib/hygiene/task-hygiene-batch.service.ts:661",
+   "libs/backend/task-specs/src/lib/hygiene/task-hygiene-batch.service.ts:662"
+  ],
+  "why": "One unresolved predecessor drains the entire applied list and labels every row changed-since-preview.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2440_1cb2": {
+  "folder": "TASK_2026_2440_1cb2",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Defer only hygiene retirements dependent on a failed predecessor and distinguish their skip reason.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/task-specs/src/lib/hygiene/task-hygiene-batch.service.ts:661",
+   "libs/backend/task-specs/src/lib/hygiene/task-hygiene-batch.service.spec.ts:1479"
+  ],
+  "why": "The failure branch removes every applied row and reuses changed-since-preview for successors.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2447_d531": {
+  "folder": "TASK_2026_2447_d531",
+  "verdict": "already-done",
+  "confidence": "medium",
+  "goal": "Run an Electron dark and light visual review of worktree badges, Codex sign-in labels and the Claude-account route note.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #1770",
+   ".ptah/specs/TASK_2026_2447_d531/visual-review.md:19"
+  ],
+  "why": "The review was delivered and merged in PR #1770 with verdict PASS WITH MINOR FINDINGS. The unreached surfaces (Codex key state, named Claude account note, detached badge) need real credentials or a special state and are covered by component tests of PRs #1763 and #1764. Findings D1-D3 were recorded as follow-ups, not part of this task. | coordinator: review delivered in PR 1770; leftovers need credentials",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "already-done"
+   ]
+  ],
+  "how": "tiebreak"
+ },
+ "TASK_2026_2456_c97d": {
+  "folder": "TASK_2026_2456_c97d",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Show running in both Command Center headers while owned agents or lanes are working.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/frontend/command-center/src/lib/components/command-center-turn-status.ts:15",
+   "libs/frontend/command-center/src/lib/components/command-center-page.component.html:8",
+   "libs/frontend/command-center/src/lib/components/command-center-page.component.html:149"
+  ],
+  "why": "Both headers use shownSessionStatus, which checks the marked tab alone and can report idle while owned work runs.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2458_c54c": {
+  "folder": "TASK_2026_2458_c54c",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Provide paired browser access to Electron over Tailscale with manageable device access.",
+  "correctedScope": "Review remaining device visibility, revocation, lifetime and port settings under the single-client policy. Reconcile the proposed standalone tab with the existing Advanced section.",
+  "evidence": [
+   "PR #1918",
+   "PR #1830",
+   "libs/frontend/chat/src/lib/settings/advanced-settings.component.ts:96"
+  ],
+  "why": "The integrated browser feature shipped with minimal single-client P4 and an Advanced section. The original multi-device settings plan assumes a different policy.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_246": {
+  "folder": "TASK_2026_246",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Split large agent-generation services while preserving public interfaces.",
+  "correctedScope": "Remove mirror work from this library plan. Prioritize shared stream conversion, smaller generation and wizard services, and filesystem abstraction for remaining direct reads.",
+  "evidence": [
+   "libs/backend/user-layer-composition/src/lib/user-layer/user-layer-mirror.service.ts:377",
+   "libs/backend/agent-generation/src/lib/services/content-generation.service.ts:1032",
+   "libs/backend/agent-generation/src/lib/services/wizard/multi-phase-analysis.service.ts:1618"
+  ],
+  "why": "The mirror moved to user-layer-composition. Both stream converters remain in the original large services.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2475_6884": {
+  "folder": "TASK_2026_2475_6884",
+  "verdict": "unsure",
+  "confidence": "high",
+  "goal": "Verify Electron credential persistence, removal, re-entry and provider behavior.",
+  "correctedScope": "With authorized test accounts, finish removal and re-entry and outstanding provider coverage. Recheck the fixes and unresolved layout and test identifier findings on the current build.",
+  "evidence": [
+   ".ptah/specs/TASK_2026_2475_6884/credential-test-report.md:6",
+   "PR #1825",
+   "PR #1827"
+  ],
+  "why": "The report covers six steps for available connections. Three credentials and removal and re-entry remain pending, and two findings have subsequent fixes. | coordinator: point-in-time manual test; leftovers need user credentials",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "obsolete"
+   ]
+  ],
+  "how": "tiebreak"
+ },
+ "TASK_2026_2484_b68b": {
+  "folder": "TASK_2026_2484_b68b",
+  "verdict": "already-done",
+  "confidence": "medium",
+  "goal": "Cut agent token burn through earlier session handoff, model-aware effort floors and cost or headroom-aware lane routing.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #1831",
+   "PR #1834",
+   "PR #1885",
+   "PR #1899",
+   "PR #1900",
+   "PR #1920",
+   "PR #1993"
+  ],
+  "why": "All phases listed in context.md (A, A2, B, C, D) are merged. Only a re-measurement after an installed build runs remains, and the session-start context floor moved to TASK_2026_2516_6255. A dollar-cost score term was deliberately deferred to TASK_2026_2501_7d45. | coordinator: all phases merged; only measurement left",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "already-done"
+   ]
+  ],
+  "how": "tiebreak"
+ },
+ "TASK_2026_2486_35d5": {
+  "folder": "TASK_2026_2486_35d5",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Recognize Antigravity MCP calls and verify shared Ptah tool access and instructions across CLI lanes.",
+  "correctedScope": "Probe Grok, local Ptah CLI and Kimi when available. Compare current lane guidance with the shared policy and address or document differences.",
+  "evidence": [
+   "PR #1832",
+   "libs/shared/src/lib/tool-guidance/tool-call-classify.ts:497",
+   "libs/backend/acp-runtime/src/lib/profiles/antigravity-acp-profile.ts:218",
+   ".ptah/specs/TASK_2026_2486_35d5/parity-matrix.md:11-13"
+  ],
+  "why": "Both recognizers handle the wrapper. The matrix records three successful lanes and three untested lanes, with differences in guidance delivery.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2490_307f": {
+  "folder": "TASK_2026_2490_307f",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Keep automatic handoff advisories consistent across ownership changes, lost replies, reloads and stops.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/frontend/chat/src/lib/services/chat-store/follow-up-queue.service.ts:1080",
+   "libs/frontend/chat/src/lib/services/chat-store/follow-up-queue.service.ts:728",
+   "libs/frontend/chat/src/lib/services/chat-store/follow-up-queue.service.ts:696",
+   "libs/frontend/chat/src/lib/services/chat-store/follow-up-queue.service.ts:828",
+   "libs/frontend/chat/src/lib/services/chat-store/follow-up-queue.service.ts:612"
+  ],
+  "why": "Existing entries adopt only an explicit owner, queued checks ignore missing states, loading budgets fail eligibility and a late reply exits when the entry was removed.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2501_7d45": {
+  "folder": "TASK_2026_2501_7d45",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Improve ranking with reliable costs, cold-lane exploration, fresh limits and usable Ollama review outcomes.",
+  "correctedScope": "Measure cost coverage by lane and decide when cost can affect ranking. Recheck review output and usage on the current Ollama path before diagnosing failures.",
+  "evidence": [
+   "PR #1920",
+   "PR #1993",
+   "PR #1991",
+   "libs/backend/lane-routing/src/lib/pipeline/phase-plan.ts:421",
+   "libs/backend/lane-routing/src/lib/routing-constants.ts:208",
+   "libs/backend/lane-routing/src/lib/matrix/choice-evidence.ts:46",
+   "libs/backend/lane-routing/src/lib/ranking/score.ts:658"
+  ],
+  "why": "Challenger selection is active and slow reads can finish. Cost aggregation does not establish score coverage, and direct Ollama routing changed the reproduction path.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2505_6fb7": {
+  "folder": "TASK_2026_2505_6fb7",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Enable consented single-agent desktop capture and input in Electron on Ubuntu GNOME Wayland.",
+  "correctedScope": "Mark P1 complete and coordinate P2 through P4 through the existing phase tasks. Implement consent, exclusive ownership, stop and takeover, then integrate the Wayland portals and validate the Ubuntu test matrix.",
+  "evidence": [
+   "PR #2082",
+   "apps/ptah-electron/src/services/electron-desktop-control.ts:39",
+   "apps/ptah-electron/src/services/electron-desktop-control.ts:55"
+  ],
+  "why": "P1 merged, but Electron still selects NullDesktopBackend on every platform. The epic tracks distinct remaining phases.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_2507_79f0": {
+  "folder": "TASK_2026_2507_79f0",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Give users per-session consent, exclusive agent ownership and immediate takeover of desktop control.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #2082",
+   "apps/ptah-electron/src/services/electron-desktop-control.ts:66",
+   "libs/backend/desktop-control/src/lib/desktop-control.service.ts:67"
+  ],
+  "why": "P1 exposes a consent-required result and a backend adapter. Neither manages grants, exclusive leases, revocation or renderer controls.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2508_0b10": {
+  "folder": "TASK_2026_2508_0b10",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Implement GNOME Wayland capture and input through the desktop portals and PipeWire.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #2082",
+   "apps/ptah-electron/src/services/electron-desktop-control.ts:41"
+  ],
+  "why": "The backend selector still reserves Linux for P3 and no portal implementation surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2509_52b9": {
+  "folder": "TASK_2026_2509_52b9",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Verify Ubuntu desktop controls across mixed scales, monitor layouts, cancellation and unfocused windows.",
+  "correctedScope": "Reuse P1 coordinate and focus checks, extending coverage to the host and portal. After consent and Wayland support land, document and run mixed-scale, left/below-origin, cancellation and unfocused-window cases with host and GNOME versions.",
+  "evidence": [
+   "PR #2082",
+   "libs/backend/desktop-control/src/lib/coordinates.spec.ts:66",
+   "libs/backend/desktop-control/src/lib/contract-source.spec.ts:185",
+   ".ptah/specs/TASK_2026_2508_0b10/task.md:3"
+  ],
+  "why": "P1 already tests scaled monitor coordinates and guards library focus calls. The portal backend and documented Ubuntu scenario results remain outstanding.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_2539_59dd": {
+  "folder": "TASK_2026_2539_59dd",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Make plan-limit disclosures accessible to keyboard and assistive technology users.",
+  "correctedScope": "Close open details on Escape and restore focus. Associate each interactive gauge with its panel or use a single disclosure, and cover keyboard behavior and persistent targets.",
+  "evidence": [
+   "libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/inspector-limits-dials.component.ts:57",
+   "libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/inspector-limits-dials.component.ts:91",
+   "libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/inspector-limits-dials.component.ts:112",
+   "libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/inspector-limits-dials.component.ts:140"
+  ],
+  "why": "The primary disclosure now references a persistent hidden panel. Gauge buttons still lack controls links and the component lacks Escape handling.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2544_9f40": {
+  "folder": "TASK_2026_2544_9f40",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Prepare approved history for intern training with executable data checks and a random sample review across vendors.",
+  "correctedScope": "Use the existing routing exporter and approved run and pull records. Verify scrub, leakage and split checks, define tool-contract checks for any approved tool data, and document a random sample audit by reviewers from multiple vendors. Defer restricted history until approved.",
+  "evidence": [
+   "PR #1951",
+   "scripts/learning-set/source-schema.ts:58",
+   "scripts/learning-set/source-schema.ts:99",
+   "scripts/export-learning-set.ts:135",
+   ".ptah/specs/TASK_2026_2544_9f40/learning-set-contract.md:144"
+  ],
+  "why": "The shipped exporter consumes structured routing outcomes. The current contract blocks Claude-authored text and full exports, and no documented cross-vendor sample review was found.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2545_2224": {
+  "folder": "TASK_2026_2545_2224",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Bound child reports and make busy stops and delayed child signals reliable.",
+  "correctedScope": "Build on #1956. Bound and deduplicate busy stops, distinguish stopping in send and status, enforce an optional report cap and handle unresolved lane stops. Recheck remaining delivery, adapter, noise and restart gaps without repeating completed handoff fixes.",
+  "evidence": [
+   "PR #1956",
+   "libs/backend/cli-agent-runtime/src/lib/session-children/session-spawner.service.ts:2360",
+   "libs/backend/cli-agent-runtime/src/lib/session-children/session-spawner.service.ts:2766",
+   "libs/backend/cli-agent-runtime/src/lib/session-children/session-spawner.service.ts:524",
+   ".ptah/specs/TASK_2026_2548_f636/task.md:15"
+  ],
+  "why": "The stale-signal changes merged through #1956 after #1942 closed. Send still groups stopping with terminal states and no maxReports option surfaced. The duplicate was cancelled.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_2552_43f9": {
+  "folder": "TASK_2026_2552_43f9",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Attribute API-key spend and tokens across providers in Analytics and chat statistics.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.ts:89",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.ts:1162",
+   "PR #1717"
+  ],
+  "why": "Existing spend support is selective. Provider session capture still propagates credential ownership only for Gemini API.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2556_718a": {
+  "folder": "TASK_2026_2556_718a",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Evaluate eight phases per cloud decision call while keeping local calls capped at two.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #1949",
+   "libs/backend/lane-routing/src/lib/routing-constants.ts:68",
+   "libs/backend/lane-routing/src/lib/pipeline/model-refine.ts:206"
+  ],
+  "why": "Call timing landed, but the system-one slice still uses the common cap of two. No latency evidence establishing eight surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2560_2e6c": {
+  "folder": "TASK_2026_2560_2e6c",
+  "verdict": "already-done",
+  "confidence": "medium",
+  "goal": "Make review verdict capture work by aligning the phase files, reviewer briefs and parser, and make refusals countable.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #1950",
+   "commit f053afbc2f",
+   "plugins/ptah-core/skills/orchestration/phases/review.md:35-41 and visual-review.md:25-31 (Reviewed-Run and Verdict APPROVED|REVISE|REJECTED)",
+   "libs/backend/lane-outcomes/src/lib/lane-outcome-recorder.service.ts:674-677 (countReviewRefusal before warn)",
+   "libs/backend/lane-outcomes/src/lib/review-verdict.parser.spec.ts"
+  ],
+  "why": "All scoped code and doc changes are merged. Only the live proof (a real review lane with stored final_review and no refusal) is not evidenced; that is a verification step, not a code gap. | coordinator: code merged; only live proof missing",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "already-done"
+   ]
+  ],
+  "how": "tiebreak"
+ },
+ "TASK_2026_2568_0f6e": {
+  "folder": "TASK_2026_2568_0f6e",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Record spawn-time skill names and delivery mode in lane completion outcomes.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #1958",
+   "libs/backend/lane-outcomes/src/lib/lane-outcome.schema.ts:184",
+   "libs/backend/lane-outcomes/src/lib/lane-outcome.schema.ts:205",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/lane-completion-outcome.ts:177"
+  ],
+  "why": "The schema accepts nullable delivery facts. The completion payload still omits them.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2570_9969": {
+  "folder": "TASK_2026_2570_9969",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Commit backlog memory drafts and their source observation claims atomically.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #1965",
+   "libs/backend/memory-curator/src/lib/triggers/memory-trigger.service.ts:1625",
+   "libs/backend/memory-curator/src/lib/triggers/memory-trigger.service.ts:1721",
+   "libs/backend/memory-curator/src/lib/triggers/memory-trigger.service.ts:2293"
+  ],
+  "why": "Recovery delegates to the curate pass, which awaits curation before separately marking observations processed. A competing pass or restart can replay those rows.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_2571_19f7": {
+  "folder": "TASK_2026_2571_19f7",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Improve lane outcome timing, overlap attribution and close-out reliability after PR #1958.",
+  "correctedScope": "Reuse per-turn runtime timing for rework and verify cold-resume phase attribution. Separate cleanup from enrichment and cover drain admission, late facts and forced stops. Test clock boundaries, timestamp selection and remaining index and path cases after PR #1990.",
+  "evidence": [
+   "PR #1990",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts:4471",
+   "libs/backend/lane-outcomes/src/lib/lane-outcome-recorder.service.ts:225",
+   "libs/backend/lane-outcomes/src/lib/lane-outcome-recorder.service.ts:269",
+   "libs/backend/task-end-hook/src/lib/close-out/task-close-out.service.ts:228"
+  ],
+  "why": "The runtime tracks continuation start times and change capture has since changed. The recorder still reads wall time and close-out drains a snapshot of pending work.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_2589_2d61": {
+  "folder": "TASK_2026_2589_2d61",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Start and control remote worker sessions in ordinary chat tabs.",
+  "correctedScope": "Build on the merged protocol and runtime. Wire the worker and controller, add machine and workspace selection, and support live chat controls, approvals and questions with older-worker fallbacks.",
+  "evidence": [
+   "PR #2003",
+   "libs/backend/worker-host/src/lib/commands/serve.ts:339",
+   "libs/worker-protocol/src/lib/chat-frames.ts:224"
+  ],
+  "why": "The first foundation PR landed. Worker composition remains conditional and normal chat lacks the remote flow.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_2604_e0c2": {
+  "folder": "TASK_2026_2604_e0c2",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Route larger edits through lanes by default for children and optionally for chats.",
+  "correctedScope": "Extend the existing gate with child default-on migration, chat opt-in, a per-chat Hands-on override and direct versus delegated work metrics.",
+  "evidence": [
+   "PR #2008",
+   "libs/backend/agent-sdk/src/lib/delegate-first/delegate-first.service.ts:548"
+  ],
+  "why": "A default-off gate shipped for child records. No corresponding frontend mode controls surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "new",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "X",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_266": {
+  "folder": "TASK_2026_266",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Explore memory relationships through a graph and an interactive two-dimensional embedding projection.",
+  "correctedScope": "Reuse memory:graph and assess concept and file grouping. Add a scoped 2-D layout RPC and interactive view with cosine neighbours, respecting the active embedding space and dimensions.",
+  "evidence": [
+   "PR #1435",
+   "PR #1903",
+   "libs/shared/src/lib/types/rpc.types.ts:2731",
+   "libs/shared/src/lib/types/rpc/rpc-memory.types.ts:206"
+  ],
+  "why": "The graph already supports semantic, subject and session edges. No separate vector layout or scatter view surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_269": {
+  "folder": "TASK_2026_269",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Refresh registry.md automatically when the task index flushes carrier changes.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/task-specs/src/lib/task-index.service.ts:1249",
+   "libs/backend/rpc-handlers/src/lib/handlers/tasks-rpc.handlers.ts:1661"
+  ],
+  "why": "The watcher excludes generated files and the explicit RPC remains the generator caller.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_274": {
+  "folder": "TASK_2026_274",
+  "verdict": "needed-but-rewrite",
+  "confidence": "low",
+  "goal": "Replace the duplicated subprocess capture logic in toolchain-probe and cli-agent-runtime with one shared spawnAndCapture utility.",
+  "correctedScope": "Both probes still exist and no spawnAndCapture exists. spawnCli has since gained a worker-thread spawner, Windows job policy and orphan cleanup, so share only the version-probe capture with timeout, or decide that the two probes should stay separate.",
+  "evidence": [
+   "libs/backend/workspace-intelligence/src/project-analysis/toolchain-probe.ts:8",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.utils.ts:333",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.utils.ts:592"
+  ],
+  "why": "The duplication remains, but spawnCli is no longer a plain cross-spawn wrapper, and toolchain-probe documents why it avoids a platform-core port, so the original plan no longer fits.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_275": {
+  "folder": "TASK_2026_275",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Move external marketplace state and RPC coordination into an injectable store.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/frontend/marketplace/src/lib/external-marketplaces.component.ts:554",
+   "libs/frontend/marketplace/src/lib/external-marketplaces.component.ts:667",
+   "libs/frontend/marketplace/src/lib/external-marketplaces.component.ts:864",
+   "libs/frontend/marketplace/src/lib/external-marketplaces.component.ts:924"
+  ],
+  "why": "The component still owns loading, browsing, installation and consent state transitions.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_276": {
+  "folder": "TASK_2026_276",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Ship the Python workspace initializer and architect skills and register their plugin.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/shared/src/lib/constants/stack-profiles.ts:187",
+   "libs/shared/src/lib/constants/stack-profiles.ts:193",
+   "libs/backend/rpc-handlers/src/lib/harness/harness-constants.spec.ts:468"
+  ],
+  "why": "The profile names both skills but requires no plugin, and the plugin tree has no matching content.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_279": {
+  "folder": "TASK_2026_279",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Recover ownership of Ptah skill and command copies without replacing user content.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/harness-sync/src/lib/targets/claude-target.ts:605",
+   "libs/backend/harness-sync/src/lib/targets/workspace-target.ts:578"
+  ],
+  "why": "Unowned divergent Claude copies stay foreign and workspace signature recovery covers agents only.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_281": {
+  "folder": "TASK_2026_281",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Close the resume and rootless-cron harness preflight gaps, pin marketplace add/remove propagation with a spec, and split the oversized harness RPC handler.",
+  "correctedScope": "Same four items with refreshed numbers: harness-rpc.handlers.ts is now about 1,650 lines (ceiling 700); job-runner still uses job.workspaceRoot ?? process.cwd() with no harness preflight; the resume path needs a spec or an unsupported note, since the preflight runs from the query executor; marketplace add/remove propagation still needs a pinning spec.",
+  "evidence": [
+   "libs/backend/cron-scheduler/src/lib/job-runner.ts:661",
+   "libs/backend/rpc-handlers/src/lib/handlers/harness-rpc.handlers.ts (1651 lines at HEAD)",
+   "libs/backend/agent-sdk/src/lib/helpers/session-lifecycle/session-query-executor.service.ts:2443"
+  ],
+  "why": "The code gaps are unchanged, but the handler size and line numbers in the task are stale, and the harness preflight now lives in HarnessPolicySync called from the session query executor, so item 1 should be re-checked against that path.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_284": {
+  "folder": "TASK_2026_284",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Support verified Pi project artifacts and settle OpenCode skill and command distribution.",
+  "correctedScope": "Probe Pi project discovery, document supported facets and register the target with detection and sync coverage after provenance work. Retain shared OpenCode skills and verify whether project commands are discoverable.",
+  "evidence": [
+   "libs/backend/harness-sync/src/lib/targets/rival-targets.ts:43",
+   "libs/backend/harness-sync/src/lib/targets/rival-targets.ts:50",
+   "libs/backend/harness-sync/src/lib/di/register.ts:122"
+  ],
+  "why": "OpenCode already discovers shared skills. Command discovery remains unverified and Pi lacks a registered target.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_292": {
+  "folder": "TASK_2026_292",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Show whether a tracked agent can take another turn and give accurate follow-up guidance.",
+  "correctedScope": "Derive guidance from live state and adapter capabilities. Distinguish immediate delivery, queueing, waiting and finished sessions, and suggest resume only when supported and recoverable.",
+  "evidence": [
+   "libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/mcp-response-formatter.ts:1962",
+   "libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/mcp-response-formatter.ts:1977",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-message-router.service.ts:289",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-message-router.service.ts:631"
+  ],
+  "why": "Status lists state and session ID without continuation capability. Busy messages can queue and adapters report continuation and resume separately, so blanket wait or resume advice is stale.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_300": {
+  "folder": "TASK_2026_300",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Recognize bare file references and style fenced diffs in full Markdown rendering.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/frontend/markdown/src/lib/marked-extensions.ts:359",
+   "libs/frontend/markdown/src/lib/marked-extensions.ts:153",
+   "libs/frontend/markdown/src/lib/marked-extensions.ts:200"
+  ],
+  "why": "The renderer handles explicit link tokens and gives diff a language label in the generic code renderer. Neither requested upgrade appeared in the Markdown library.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_302": {
+  "folder": "TASK_2026_302",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Exercise production Electron and CLI dependency registration directly in Jest.",
+  "correctedScope": "",
+  "evidence": [
+   "apps/ptah-electron/src/di/phase-2-diagnostics-override.spec.ts:206",
+   "libs/backend/cli-engine/src/lib/container-diagnostics-override.spec.ts:223"
+  ],
+  "why": "Both specs still read the host source and match diagnostics calls by regular expression. The original import failure was not independently reproduced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_311": {
+  "folder": "TASK_2026_311",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Refund hourly curation capacity for provider exhaustion only when no work occurred.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/memory-curator/src/lib/triggers/memory-trigger.service.ts:1376",
+   "libs/backend/memory-curator/src/lib/triggers/memory-trigger.service.ts:1646",
+   "libs/backend/memory-curator/src/lib/triggers/memory-trigger.service.ts:1984",
+   "libs/backend/memory-curator/src/lib/memory-curator.service.ts:1073",
+   "libs/backend/memory-curator/src/lib/memory-curator.service.ts:732"
+  ],
+  "why": "Both triggers use the same refund helper. Queue refusal sets refundSlot, while stalled extraction follows recordStall without that signal.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_313": {
+  "folder": "TASK_2026_313",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Verify Marketplace harness health and blocked paths in Electron.",
+  "correctedScope": "",
+  "evidence": [
+   "apps/ptah-electron-e2e/src/specs/marketplace/marketplace.spec.ts:79",
+   "libs/frontend/marketplace/src/lib/harness/harness-health-badge.component.ts:33"
+  ],
+  "why": "Electron coverage lists the health RPC among startup calls without exercising the disclosure.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_338": {
+  "folder": "TASK_2026_338",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Stop CodeExecutionMCP on Electron shutdown and serialize its start and stop.",
+  "correctedScope": "Await CodeExecutionMCP.disposeAsync() in the Electron quit chain under a bounded budget (main.ts disposeMcpGateway only disposes the gateway, not the HTTP server). Drop the .mcp.json cleanup claim: the server no longer writes a config file. Serialize start() and stop() so overlapping calls cannot corrupt server and port.",
+  "evidence": [
+   "apps/ptah-electron/src/main.ts:615",
+   "apps/ptah-electron/src/activation/shutdown.ts:265",
+   "libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-http/http-mcp-server.service.ts:436",
+   "libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-http/http-mcp-server.service.ts:547",
+   "libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-http/http-mcp-server.service.ts:636"
+  ],
+  "why": "The shutdown chain still has no call to CodeExecutionMCP stop or disposeAsync, and start() is not serialized. The .mcp.json part of the text is outdated.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_339": {
+  "folder": "TASK_2026_339",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Report actual subagent MCP availability during explicit resume activation and rewind.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts:3058",
+   "libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts:4899",
+   "libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts:5005"
+  ],
+  "why": "Continue passes the registration result. The shared resume helper still defaults to success for the other two callers and uses that value in its availability flag.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_355": {
+  "folder": "TASK_2026_355",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Repair accidental CP1252 em-dash corruption and prevent recurrence.",
+  "correctedScope": "Rescan tracked TypeScript files, repair accidental sequences and preserve intentional sanitizer cases using explicit escapes. Add a repository guard for the offending byte sequence.",
+  "evidence": [
+   "libs/backend/rpc-handlers/src/lib/handlers/tasks-rpc.schema.ts:44",
+   "libs/backend/auth-providers/src/lib/translation/translation-proxy-base.spec.ts:2",
+   "libs/backend/vscode-core/src/logging/console-text.spec.ts:15"
+  ],
+  "why": "The library search alone found ten affected TypeScript files, exceeding the eight-file inventory. Existing sanitizer coverage is narrow.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_358": {
+  "folder": "TASK_2026_358",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Provide durable multi-stage fleet execution with content-keyed reuse across restarts.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/cron-scheduler/src/lib/job-runner.ts:290",
+   "libs/backend/skill-synthesis/src/lib/lanes/lane-runner.service.ts:339",
+   "libs/backend/lane-outcomes/src/lib/first-ci-result.collector.ts:134"
+  ],
+  "why": "Existing runners handle jobs and lanes. Workflow run references collect CI results and no equivalent persistent stage cache surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_369": {
+  "folder": "TASK_2026_369",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Show a mid-turn SDK model fallback on the affected assistant message.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/agent-sdk/src/lib/message-transform/assistant-message.transformer.ts:91",
+   "libs/backend/agent-sdk/src/lib/message-transform/assistant-message.transformer.ts:363"
+  ],
+  "why": "The transformer still skips or warns on unsupported blocks. No fallback block handling, corresponding stream event or chat indicator surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_386": {
+  "folder": "TASK_2026_386",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Add create-PR and merge actions for a task worktree branch to finish the git review surface.",
+  "correctedScope": "Only add create-PR and merge actions on top of the existing git:prStatus panel (no git RPC creates a PR or merges today). The rest of the surface (dock, review canvas, spot editor, conflict banner, task worktree view) is on main, so drop the broad re-verification and keep only gaps that a short acceptance walk finds.",
+  "evidence": [
+   "libs/frontend/git-ui/src/lib/task/task-pr-panel.component.ts:197",
+   "libs/shared/src/lib/types/rpc/host-source-registry.baseline.ts:141",
+   "PR #516"
+  ],
+  "why": "The registry lists git:prStatus but no PR-create or merge RPC, and the PR panel is status-only.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_388": {
+  "folder": "TASK_2026_388",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Allow independent provider selection with isolated session lifetimes and durable restore.",
+  "correctedScope": "Map current runtime and restore behavior against the isolation requirements. Complete missing profile leases, explicit selection, tab identity and reset isolation, and verify restart behavior.",
+  "evidence": [
+   "libs/backend/agent-sdk/src/lib/di/register.ts:1290",
+   "libs/backend/agent-sdk/src/lib/di/register.ts:1467",
+   "libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts:1483"
+  ],
+  "why": "The plan assumes a single global adapter. Routing and stored provider execution now exist, but these alone do not establish profile isolation across resets.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_407": {
+  "folder": "TASK_2026_407",
+  "verdict": "unsure",
+  "confidence": "low",
+  "goal": "Determine whether Electron chat still duplicates a workflow announcement and locate its source.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/frontend/chat-streaming/src/lib/streaming-handler.service.ts:459",
+   "libs/frontend/chat-streaming/src/lib/streaming-handler.service.ts:588"
+  ],
+  "why": "Both event paths pass a deduplication service, but static inspection cannot establish whether the reported sequence reproduces.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "unsure"
+   ],
+   [
+    "B",
+    "unsure"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_415": {
+  "folder": "TASK_2026_415",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Avoid overlapping readiness requests and blocking harness file reads during startup.",
+  "correctedScope": "Keep the existing readiness guard. Convert remaining blocking filesystem work in both targets to asynchronous operations and verify startup behavior.",
+  "evidence": [
+   "libs/frontend/core/src/lib/services/boot-status.service.ts:274",
+   "libs/backend/harness-sync/src/lib/targets/claude-target.ts:708",
+   "libs/backend/harness-sync/src/lib/targets/workspace-target.ts:502",
+   "libs/backend/harness-sync/src/lib/targets/workspace-target.ts:997"
+  ],
+  "why": "The readiness guard already exists. Both targets still perform synchronous reads.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_422_dee6": {
+  "folder": "TASK_2026_422_dee6",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Attach a native transcript UUID to the successful prompt after a failed send even when its echo lacks a client ID.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/frontend/chat-streaming/src/lib/streaming-handler.service.ts:192",
+   "libs/frontend/chat-state/src/lib/tab-manager.service.ts:2610",
+   "libs/frontend/chat-streaming/src/lib/message-finalization.service.spec.ts:842"
+  ],
+  "why": "The fallback excludes queued prompts but takes the first eligible bubble. Finalization covers reply ordering when stamping goes wrong and leaves the incorrect UUID association intact.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_424_b6bf": {
+  "folder": "TASK_2026_424_b6bf",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Measure Cursor completion after terminal status and handle an open stream if it delays completion.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cursor-cli.adapter.ts:517",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cursor-cli.adapter.ts:539",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cursor-cli.adapter.ts:799"
+  ],
+  "why": "Terminal status emits information or an error and leaves the iterator running. The adapter awaits settlement after iteration. Source alone cannot establish real stream timing.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_425_b4f3": {
+  "folder": "TASK_2026_425_b4f3",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Guard against misplaced streamed output when rewind or fork changes a live prompt boundary.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/frontend/chat-streaming/src/lib/accumulator-core.service.ts:695",
+   "libs/frontend/chat-streaming/src/lib/message-finalization.service.spec.ts:691"
+  ],
+  "why": "Boundary recording and finalization fixtures remain, but no regression case combining a live boundary with rewind or fork surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_428_8f87": {
+  "folder": "TASK_2026_428_8f87",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Keep keyboard focus inside open dialogs and restore it on close.",
+  "correctedScope": "Recheck class-driven dialogs including update and bulk rebase, adopt a shared modal or focus trap where missing, and cover Tab wrapping and focus return.",
+  "evidence": [
+   "libs/frontend/skill-synthesis-ui/src/lib/components/clones/bulk-rebase-confirm.component.ts:134",
+   "libs/frontend/chat/src/lib/update-dialog/update-dialog.component.ts:25",
+   "libs/frontend/marketplace/src/lib/harness/harness-repair-dialog.component.ts:129"
+  ],
+  "why": "The task incorrectly lists bulk rebase and update as trapped. Both still use class-driven dialogs.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_429_ba4e": {
+  "folder": "TASK_2026_429_ba4e",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Make spawned-agent lifecycle reporting honest about missing records and stuck agents.",
+  "correctedScope": "Retention and restore are done, and inactivity now raises a lane-inactive ask and pause notice. Remaining: reword the Agent-not-found message so it states only that this host holds no record, drops the guessed causes and the spawn-a-new-agent advice, and state in agent status when an adapter cannot detect completion.",
+  "evidence": [
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts:3110-3130 (not-found text still names causes and advises spawning a new agent)",
+   "commit f15148517c (ask then pause for inactive lanes, parent notice)",
+   "libs/shared/src/lib/types/agent-action.types.ts:32 (lane-inactive notice)",
+   "PR #555"
+  ],
+  "why": "Defects 1 and 3 are mostly addressed by later work; the not-found wording and per-adapter completion-detection disclosure remain.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_436_7729": {
+  "folder": "TASK_2026_436_7729",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Share a CLI-neutral core prompt across lanes and manage instruction sections through harness sync.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.utils.ts:783",
+   "libs/shared/src/lib/types/harness-sync.types.ts:33",
+   "libs/shared/src/lib/types/harness-sync.types.ts:36"
+  ],
+  "why": "Role and lane policy delivery exist, but the CLI runtime lacks the shared core prompt and the harness facet union excludes instructions.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_447_035a": {
+  "folder": "TASK_2026_447_035a",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Repair or remove the legacy contentless memory concept index so deletions leave no stale entries.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/persistence-sqlite/src/lib/migrations/0017_memory_schema_v2.ts:36",
+   "libs/backend/persistence-sqlite/src/lib/migrations/0017_memory_schema_v2.ts:43",
+   "libs/backend/memory-curator/src/lib/memory.store.ts:723",
+   "libs/backend/memory-curator/src/lib/memory.store.ts:1612"
+  ],
+  "why": "Only the original migration defines the table and deletion trigger. The store still inserts entries and its rebuild uses a plain delete that assumes stored content.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_450_8383": {
+  "folder": "TASK_2026_450_8383",
+  "verdict": "unsure",
+  "confidence": "medium",
+  "goal": "Confirm reliable workspace-watch recovery after repeated host kills exhaust the restart budget on CI.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #543",
+   "libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.stress.harness.ts:746",
+   "libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.stress.harness.ts:776",
+   "libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.stress.spec.ts:146"
+  ],
+  "why": "The harness retries delivery with a derived deadline and load margin. No post-fix CI run history was available to establish stability under contention.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "unsure"
+   ],
+   [
+    "B",
+    "unsure"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_454_b401": {
+  "folder": "TASK_2026_454_b401",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Settle the memory-curator to agent-sdk dependency direction and make the code and the cycle comment agree.",
+  "correctedScope": "Three memory-curator files import @ptah-extension/agent-sdk while queue-slot-timeout.ts claims agent-sdk depends on memory-curator. A grep of agent-sdk/src finds no import of memory-curator, so the cycle premise looks false. Decide the allowed direction under the memory-contracts boundary, then correct the comment or move the imports behind a contract.",
+  "evidence": [
+   "libs/backend/memory-curator/src/lib/curator-llm/queue-slot-timeout.ts:14-16",
+   "libs/backend/memory-curator/src/lib/curator-llm/curator-pass-admission.ts:65",
+   "libs/backend/memory-curator/src/lib/triggers/memory-trigger.service.ts:39",
+   "libs/backend/memory-curator/src/lib/knowledge-agents/knowledge-agent.service.ts:26"
+  ],
+  "why": "Contradiction still present at HEAD; the comment's premise needs re-checking.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_455_9f2c": {
+  "folder": "TASK_2026_455_9f2c",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Measure retention batch latency on Electron\u2019s shipped better-sqlite3 binding to validate the 100-row default.",
+  "correctedScope": "Use an isolated database copy and capture every batch at the lifecycle call sites, separating eviction from deletion. Report p95 against 100 ms, delete and eviction maxima against 120 ms, adaptive halving and the recommended batch size.",
+  "evidence": [
+   "libs/backend/memory-curator/src/lib/retention/memory-retention-config.ts:75",
+   "libs/backend/memory-curator/src/lib/retention/memory-lifecycle.service.ts:231",
+   "libs/backend/memory-curator/src/lib/retention/memory-lifecycle.service.ts:259",
+   "libs/backend/memory-curator/src/lib/retention/retention-run-budget.ts:165"
+  ],
+  "why": "The budget logs halving events only and counts eviction as delete. Those logs cannot provide separate distributions or p95 values.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_456_b421": {
+  "folder": "TASK_2026_456_b421",
+  "verdict": "still-needed",
+  "confidence": "low",
+  "goal": "Remove the timing sensitivity of three specs that time out only when several projects run in parallel.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/rpc-handlers/src/lib/skills-sh/skills-sh-source-root.service.spec.ts:170",
+   "libs/backend/platform-core/src/file-settings-manager.bench.spec.ts:71",
+   "libs/backend/memory-curator/src/lib/triggers/boot-scan-runner.spec.ts:284"
+  ],
+  "why": "Specs still carry the raised 30 s timeouts and no root-cause fix is visible; whether they still flake was not re-measured.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "unsure"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_457_e48b": {
+  "folder": "TASK_2026_457_e48b",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Show each available lifecycle preview count even when another count is missing.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/memory-curator/src/lib/retention/memory-storage-health.ts:142",
+   "libs/frontend/memory-curator-ui/src/lib/components/diagnostics/storage-health-panel.component.ts:425"
+  ],
+  "why": "The backend requires all three counts and the panel has a single missing-preview state.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_458_39c2": {
+  "folder": "TASK_2026_458_39c2",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Keep the worker host running with degraded memory support if curator registration fails early.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/cli-engine/src/lib/thoth/register-thoth-libraries.ts:217",
+   "libs/backend/cli-engine/src/lib/rpc/cli-host-profile.ts:27",
+   "libs/backend/rpc-handlers/src/lib/host-profile/manifest.ts:499",
+   "libs/backend/rpc-handlers/src/lib/handlers/mem-rpc.handlers.ts:49",
+   "libs/backend/rpc-handlers/src/lib/host-profile/register-rpc-surface.ts:187"
+  ],
+  "why": "The profile always enables memory. Contract fallbacks omit search and store, while library handlers resolve outside the registration guard.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_460_0398": {
+  "folder": "TASK_2026_460_0398",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Preserve creation time and cumulative usage when a session becomes a child in either creation order.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/agent-sdk/src/lib/session-metadata-store.ts:3917",
+   "libs/backend/agent-sdk/src/lib/session-metadata-store.ts:3958",
+   "libs/backend/rpc-handlers/src/lib/chat/streaming/chat-stream-broadcaster.service.ts:545"
+  ],
+  "why": "markChildSession preserves existing metadata, but the broadcaster still invokes createChild, which initializes timestamps and usage afresh.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_468_a0e4": {
+  "folder": "TASK_2026_468_a0e4",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Measure each tile at its own replay point and repeat the performance budget measurements.",
+  "correctedScope": "",
+  "evidence": [
+   "apps/ptah-electron-e2e/src/support/perf-page-capture.ts:377",
+   "apps/ptah-electron-e2e/src/specs/chat/tile-open-longtask-budget.perf.spec.ts:249"
+  ],
+  "why": "Marker times are tracked separately but only the first successful scan captures the replay DOM count. The spec consumes that shared sample.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_476_a1c9": {
+  "folder": "TASK_2026_476_a1c9",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Decide and test how session costs handle missing rates for cache tokens actually used.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/shared/src/lib/utils/pricing.utils.ts:404",
+   "libs/backend/agent-sdk/src/lib/helpers/live-session-stats-publisher.ts:560",
+   "libs/backend/agent-sdk/src/lib/session-stats/session-stats-owner.service.ts:272"
+  ],
+  "why": "Both live pricing and unreported usage deltas accept a partial rate card, and the calculator defaults missing cache rates to zero without an explicit policy.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_495_2d9f": {
+  "folder": "TASK_2026_495_2d9f",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Persist pinned dashboards, refresh them on schedule without a model and deliver linked text summaries.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/shared/src/mcp-apps-contracts/dashboard-catalog.ts:78",
+   "libs/frontend/declarative-dashboard/src/lib/trust-boundary.spec.ts:355"
+  ],
+  "why": "The catalog reserves the actions and the trust boundary still treats pin and refresh as inert. No scheduled dashboard storage or delivery handler surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_501_3e9b": {
+  "folder": "TASK_2026_501_3e9b",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Verify the docs and landing deployments after the dependency migration.",
+  "correctedScope": "Check the deployed revisions and build logs for both sites. Use the sync workflow for any stale target and verify the served pages.",
+  "evidence": [
+   "PR #1660",
+   "PR #473",
+   ".github/workflows/sync-release-branch.yml:271",
+   ".do/docs-app.yaml:55",
+   ".do/app.yaml:51"
+  ],
+  "why": "A later landing release invalidates the blanket claim that neither branch moved. The digest shows no comparable docs release and cannot establish live deployment results.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_503_8f60": {
+  "folder": "TASK_2026_503_8f60",
+  "verdict": "still-needed",
+  "confidence": "medium",
+  "goal": "Verify packaged Electron installs and workspace functionality on macOS and Linux.",
+  "correctedScope": "",
+  "evidence": [
+   "package.json:200",
+   ".github/workflows/publish-electron.yml:493",
+   ".github/workflows/publish-electron.yml:569"
+  ],
+  "why": "Packaging checks load native modules. No record of the requested clean-machine launches was found.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_504_b25e": {
+  "folder": "TASK_2026_504_b25e",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Replace direct uuid usage with native generation while preserving ID validation.",
+  "correctedScope": "Check native generation in development and packaged Electron. Migrate current imports including session handoff, replace SDK validation with equivalent behavior and remove the dependency.",
+  "evidence": [
+   "package.json:152",
+   "libs/backend/agent-sdk/src/lib/sdk-permission-handler.ts:1",
+   "libs/frontend/chat/src/lib/services/session-handoff-prompts.ts:1",
+   "libs/frontend/chat-state/src/lib/identity/ids.ts:22"
+  ],
+  "why": "Seven imports remain but the list changed and the SDK uses validate as well as v4. The package still specifies 11.x.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_506_4a8f": {
+  "folder": "TASK_2026_506_4a8f",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Upgrade the renderer and landing page to Tailwind 4 and daisyUI 5.",
+  "correctedScope": "",
+  "evidence": [
+   "package.json:199",
+   "package.json:220",
+   "apps/ptah-extension-webview/tailwind.config.js:185"
+  ],
+  "why": "Dependencies remain on daisyUI 4 and Tailwind 3 with JavaScript theme definitions.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_508_e5b1": {
+  "folder": "TASK_2026_508_e5b1",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Upgrade cross-env independently to ^10.1.0 and verify Windows environment propagation.",
+  "correctedScope": "Review Node compatibility and argument parsing, then update the dependency and lockfile. Check landing, lane-health and usage:tool-call-share for correct Windows variable propagation.",
+  "evidence": [
+   "package.json:198",
+   "package.json:9",
+   "package.json:34",
+   "package.json:58"
+  ],
+  "why": "The manifest still specifies ^7.0.3. Three scripts use cross-env and the task assumes only landing does.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_513_a7c2": {
+  "folder": "TASK_2026_513_a7c2",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Confirm session model, tokens, cost and time agree with per-message footers and pin all four with specs for a plain session and a session with a different-vendor lane.",
+  "correctedScope": "Lane labelling is done and tokens and cost are pinned with a lane present. Remaining: pin model and time for the lane case, and add a check or UI label for header vs footer differences (time sums message durations, footer shows one).",
+  "evidence": [
+   "PR #587 (backend session snapshot authoritative)",
+   "PR #1473",
+   "libs/frontend/chat-ui/src/lib/molecules/session/session-stats-summary.component.spec.ts:899-923 pins tokens and cost with a lane, :344 pins duration without a lane",
+   "no spec found comparing header with message footer"
+  ],
+  "why": "Partly done; the header-vs-footer reconciliation and two of four field pins are missing.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_517_b90a": {
+  "folder": "TASK_2026_517_b90a",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Alert users to stalled or never-completed retention without requiring them to open Memory.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/memory-curator/src/lib/retention/memory-retention.service.ts:729",
+   "libs/frontend/memory-curator-ui/src/lib/components/diagnostics/storage-health-panel.component.ts:329",
+   "PR #554"
+  ],
+  "why": "The service deduplicates log warnings and the diagnostics panel displays the verdict. Neither alerts users outside the panel.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_522_c6b1": {
+  "folder": "TASK_2026_522_c6b1",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Give Electron end-to-end launches a clean home for OAuth and other profile-backed state.",
+  "correctedScope": "",
+  "evidence": [
+   "apps/ptah-electron-e2e/src/support/electron-launcher.ts:118",
+   "apps/ptah-electron-e2e/src/specs/rpc-new-features.spec.ts:162",
+   ".ptah/specs/TASK_2026_558_f761/task.md:11"
+  ],
+  "why": "The launcher isolates the database and Electron user data but inherits home. The OAuth test assumes an empty list and 558 covers the related Gemini case.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_528_5d1e": {
+  "folder": "TASK_2026_528_5d1e",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Enable strict TypeScript in four backend libraries to support shared Zod inference.",
+  "correctedScope": "",
+  "evidence": [
+   "tsconfig.base.json:349",
+   "libs/backend/auth-providers-tokens/tsconfig.json:2",
+   "libs/backend/memory-contracts/tsconfig.json:2",
+   "libs/backend/settings-core/tsconfig.json:2",
+   "libs/backend/voice-contracts/tsconfig.json:2"
+  ],
+  "why": "All four configuration chains still inherit strict false without local overrides.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_529_b482": {
+  "folder": "TASK_2026_529_b482",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Meet WCAG AA for filled success and info badges in both Anubis themes.",
+  "correctedScope": "",
+  "evidence": [
+   "apps/ptah-extension-webview/tailwind.config.js:227",
+   "apps/ptah-extension-webview/tailwind.config.js:230",
+   "apps/ptah-extension-webview/tailwind.config.js:302",
+   "apps/ptah-extension-webview/src/app/status-badge-contrast.spec.ts:355"
+  ],
+  "why": "The dark theme retains both reported color pairs. The solid text assertion uses a separate override.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_539_67f5": {
+  "folder": "TASK_2026_539_67f5",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Show host dashboard surface updates (SURFACE_UPDATED) inside coding chat sessions and add a surface:release RPC that frees host surface state when a session closes.",
+  "correctedScope": "Re-plan against the display panel and detachable display window that merged in PR #858: decide how host dashboard SURFACE_UPDATED routing ids are claimed by a coding-chat tab and released on tab close. Then add the surface:release RPC (shared params, registry, strict schema, handler, SurfaceStateService operation, tests on each host).",
+  "evidence": [
+   "libs/backend/rpc-handlers/src/lib/handlers/surface-rpc.handlers.ts:106-112 lists read, change, select, action and operation only; git grep surface:release finds nothing",
+   "libs/frontend/chat-routing/src/lib/surface-update-inbox.service.ts:61 claim() is only called by libs/frontend/mcp-apps-page/src/lib/services/apps-conversation-claims.ts",
+   "libs/frontend/chat-ui/src/lib/organisms/display-panel/display-panel.component.ts renders ptah-ui surfaces from chat content; PR #858 (detachable artifact display) merged 2026-10-30"
+  ],
+  "why": "The host-side release path and chat-tab claims are still missing, but the chat display panel and artifact window changed the UI side since the task was written.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_550_9a28": {
+  "folder": "TASK_2026_550_9a28",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Cut Electron e2e suite time by sharing one app per Playwright worker with per-test reset, and find the cause of intermittent start-up hangs.",
+  "correctedScope": "Problem 1 (worker-scoped electronApp with per-test reset, an explicit opt-out list, flake and mock audits, before and after timing) stays as written. For Problem 2 (start-up hang), first re-measure: PR #597 removed the CLI probe stall from boot, so only reopen it if the hang still reproduces.",
+  "evidence": [
+   "apps/ptah-electron-e2e/playwright.config.ts:22-23 workers 1 and fullyParallel false",
+   "apps/ptah-electron-e2e/src/support/fixtures.ts:61 electronApp is still test scoped and boots per test",
+   "PR #597 (fix(electron): stop CLI probing from blocking e2e start-up) addressed one start-up stall"
+  ],
+  "why": "Per-test boot is unchanged at HEAD; the start-up hang part may be partly fixed by #597 and the e2e suite grew a lot since, so timing and the opt-out list must be redone.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_557_9dbc": {
+  "folder": "TASK_2026_557_9dbc",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Stop pending and running rival CLI probes when Electron quits.",
+  "correctedScope": "",
+  "evidence": [
+   "apps/ptah-electron/src/activation/wire-runtime.ts:646",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-detection.service.ts:427",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.utils.ts:635",
+   "PR #624"
+  ],
+  "why": "Startup registration runs in the background. Detection still invokes adapters without a quit signal and version probes rely on individual timers.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_561_9e57": {
+  "folder": "TASK_2026_561_9e57",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Close the open Track B follow-ups from the tool-output reducer and workspace tooling work: reducer known issues, enrich_file, dependency graph, symbol index, MCP transport, release checks and workspace_analyze.",
+  "correctedScope": "Drop Track A and B2 (delivered). Split the remaining Track B list by area into separate tasks: reducer known issues, MCP transport and dispatcher (guarded decode, locator budgets, dispatcher split), symbol index column and migration, workspace_analyze monorepo fixes, release and smoke checks. Re-check each item against HEAD before filing.",
+  "evidence": [
+   "libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-http/http-server.handler.ts:374,399,434,454,463 decodeURIComponent without try/catch",
+   "libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/protocol-dispatcher.ts is 5472 lines",
+   "git grep symbol_name_lower in libs finds nothing; libs/backend/workspace-intelligence/src/index.ts does not export ProjectDiscovery and has no @nestjs/core rule",
+   "Track A was delivered by PRs #634 and #647 (context.md triage 2026-10-30)"
+  ],
+  "why": "Several spot-checked items are still open, but the task is a large umbrella with many untested items and stale line numbers, so it should be re-scoped and split.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_562_4b1d": {
+  "folder": "TASK_2026_562_4b1d",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Reduce repeated prompt text, inline small batch briefs and gate lane resumes by context size and idle time.",
+  "correctedScope": "Measure residual listing, project guidance and lane preamble duplication. Confirm the indexed batch format before updating templates and inlining 8\u201312k character briefs at spawn. Preserve the current resume gate.",
+  "evidence": [
+   "PR #642",
+   "PR #1534",
+   "PR #1917",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts:1785",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/lane-resume-gate.ts:49",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/lane-resume-gate.ts:52",
+   ".ptah/specs/TASK_2026_562_4b1d/task.md:30"
+  ],
+  "why": "Spawn evaluates a gate with a deliberate 150k context threshold and ten-minute idle limit. First-request trimming shipped, but no indexed batch brief delivery surfaced in spawn or orchestration.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_566_9a50": {
+  "folder": "TASK_2026_566_9a50",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Decide whether to search tier two when tier one returns no merge candidates.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/memory-curator/src/lib/curator-llm/merge-candidate-collector.ts:206",
+   ".ptah/specs/TASK_2026_566_9a50/task.md:5"
+  ],
+  "why": "The collector still returns immediately for an empty first tier. I found no superseding decision or production cost comparison.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_567_90d4": {
+  "folder": "TASK_2026_567_90d4",
+  "verdict": "still-needed",
+  "confidence": "medium",
+  "goal": "Preserve durable lessons in task-heavy transcripts and measure the change on a larger sample.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/agent-sdk/src/lib/curator-llm-adapter/extract-prompt.ts:65",
+   "libs/backend/agent-sdk/src/lib/curator-llm-adapter/extract-prompt.ts:75",
+   "PR #601",
+   "PR #1963"
+  ],
+  "why": "The exclusion list still relies on a brief exception for lessons. Backlog recovery addresses session coverage and supplies no larger recall measurement.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_568_3933": {
+  "folder": "TASK_2026_568_3933",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Identify transient event, task and worktree records without quarantining durable lessons.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/persistence-sqlite/src/lib/migrations/0049_memory_sediment_quarantine.ts:38",
+   "libs/backend/rpc-handlers/src/lib/handlers/memory-rpc.handlers.ts:1037",
+   "PR #601"
+  ],
+  "why": "The migration filters commitlint facts only. Restore support exists but no reviewed content classifier surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_572_07c4": {
+  "folder": "TASK_2026_572_07c4",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Let users list and restore quarantined memories in the Electron memory UI.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/frontend/memory-curator-ui/src/lib/components/diagnostics/storage-health-panel.component.ts:246",
+   "libs/backend/rpc-handlers/src/lib/handlers/memory-rpc.handlers.ts:1037",
+   "PR #1435"
+  ],
+  "why": "The panel displays a count and the restore handler exists, but no frontend callers of either quarantine RPC surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_573_e2bf": {
+  "folder": "TASK_2026_573_e2bf",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Exercise quarantine through node:sqlite in CI and verify pinned state survives a rejected unpin and restore.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/memory-curator/src/lib/retention/retention-sqlite.test-support.ts:56",
+   "libs/backend/memory-curator/src/lib/quarantine.round-trip.spec.ts:213",
+   "libs/backend/memory-curator/src/lib/quarantine.round-trip.spec.ts:338"
+  ],
+  "why": "The opener prefers the native binding and the spec accepts either. It attempts to pin a row, leaving unpin of an already pinned row uncovered.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_577_cbfb": {
+  "folder": "TASK_2026_577_cbfb",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Consolidate existing near-duplicate memories through a scheduled job with reversible quarantine.",
+  "correctedScope": "Restrict clustering, writes and transactional reverts to one workspace and ownership partition. Add idle and power gating, merge records, restore by merge reason and dry runs. Verify registration, manual restores, sample quality and recall.",
+  "evidence": [
+   "PR #1649",
+   "libs/backend/memory-curator/src/lib/memory.store.ts:1512",
+   "libs/backend/memory-curator/src/lib/memory-ownership.isolation.spec.ts:495",
+   "libs/backend/rpc-handlers/src/lib/handlers/memory-rpc.schema.ts:175",
+   "libs/backend/thoth-runtime/src/lib/start-thoth-cron.ts:167"
+  ],
+  "why": "The plan groups by workspace, which now contains distinct ownership partitions. Retention does not merge duplicates and the restore schema still accepts only rule reasons.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_579_f2e2": {
+  "folder": "TASK_2026_579_f2e2",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Keep curation moving when a provider is rate-limited or unreachable.",
+  "correctedScope": "Extend background target resolution with ordered, deduplicated quota and reachability fallback. Detect rate limits early, guard replay after mutations, and verify diagnostics and quota accounting across window retries.",
+  "evidence": [
+   "libs/backend/agent-sdk/src/lib/curator-llm-adapter/sdk-internal-query.curator-llm.ts:193",
+   "libs/backend/memory-curator/src/lib/curator-llm/curator-window-runner.ts:251",
+   "PR #1658",
+   "PR #1982"
+  ],
+  "why": "The shared background dispatch retries authentication failures only, and a stalled window ends the loop.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_581_2af1": {
+  "folder": "TASK_2026_581_2af1",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Show live agent output in Apps and reuse the main chat composer.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/frontend/mcp-apps-page/src/lib/components/apps-page.component.ts:285",
+   "libs/frontend/mcp-apps-page/src/lib/components/apps-transcript.component.ts:133",
+   "libs/frontend/mcp-apps-page/src/lib/components/apps-page-conversation.spec.ts:545"
+  ],
+  "why": "The composer is still a textarea. The conversation test supplies a prepared tree, leaving live updates from real stream events unconfirmed.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_585_3704": {
+  "folder": "TASK_2026_585_3704",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Document three authenticated Apps page interactions in Electron.",
+  "correctedScope": "",
+  "evidence": [
+   ".ptah/specs/TASK_2026_585_3704/context.md:30",
+   "libs/frontend/mcp-apps-page/src/lib/apps-system-prompt.ts:24"
+  ],
+  "why": "The prompt instructs the agent to fetch selection state. The task folder has no live report confirming the call, permission behavior or transcript rendering.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_587_bffd": {
+  "folder": "TASK_2026_587_bffd",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Make Thoth open on a health, attention and recent outcomes overview.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/frontend/thoth-shell/src/lib/components/thoth-shell.component.ts:51",
+   "libs/frontend/thoth-shell/src/lib/thoth.routes.ts:43",
+   "libs/shared/src/lib/types/rpc.types.ts:2203",
+   "libs/backend/lane-outcomes/src/lib/lane-outcome-reader.service.ts:38"
+  ],
+  "why": "The four tabs omit Overview. Existing agent signals are per slug and do not supply the recent outcomes feed.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_598_e8df": {
+  "folder": "TASK_2026_598_e8df",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Prevent provider changes from silently ending unrelated chat sessions.",
+  "correctedScope": "Trace current login, key and scope writes. Target affected sessions at idle or confirm the affected count before a broad reset. Cover each path and document Electron behavior.",
+  "evidence": [
+   "libs/backend/rpc-handlers/src/lib/handlers/auth/interactive-login-methods.ts:243",
+   "libs/backend/agent-sdk/src/lib/sdk-agent-adapter.ts:1118",
+   "libs/backend/agent-sdk/src/lib/sdk-agent-adapter.ts:1303",
+   "libs/backend/agent-sdk/src/lib/sdk-agent-adapter.ts:1321"
+  ],
+  "why": "Codex login still resets all live sessions, but retirement waits for a turn boundary and some changes already target one provider.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_602_0427": {
+  "folder": "TASK_2026_602_0427",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Distinguish unreadable credentials in setup and suppress superseded check results.",
+  "correctedScope": "Preserve native revision and rejection handling. Guard the shared completion path and carry unreadable state into the wizard, with regression coverage for both.",
+  "evidence": [
+   "libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts:1104",
+   "libs/backend/rpc-handlers/src/lib/handlers/connection-check.ts:183",
+   "libs/backend/rpc-handlers/src/lib/handlers/connection-check.ts:192",
+   "libs/backend/rpc-handlers/src/lib/handlers/connection-check.ts:199"
+  ],
+  "why": "The wizard still tests only hasKey. Native Gemini and Codex checks now guard stale tickets, while the common completion path still returns the probe record unconditionally.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_603_b573": {
+  "folder": "TASK_2026_603_b573",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Prevent failed settings writes from leaking into later saves and silence harmless cleanup races.",
+  "correctedScope": "Ignore ENOENT during stale file removal while preserving other warnings. Cover both cases and confirm regression coverage for two failures followed by an unrelated save.",
+  "evidence": [
+   "libs/backend/platform-core/src/file-settings-manager.ts:260",
+   "libs/backend/platform-core/src/file-settings-manager.ts:275",
+   "libs/backend/platform-core/src/file-settings-manager.ts:898"
+  ],
+  "why": "Writes and rollback use committed values now. Stale file removal still warns on every error.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_604_e720": {
+  "folder": "TASK_2026_604_e720",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Bring oversized Settings-related files under the 700-line soft cap and replace internal spec codes in comments with plain behaviour text.",
+  "correctedScope": "Refresh the file list: raw line counts at HEAD are styles.css 4477, reachability table 1818, providers-settings-state.service 1444, file-settings-manager 1118, provider-model-picker 967, cli-orchestration-matrix 988 and elevenlabs-panel 704. The lint rule counts only code lines (blank lines and comments skipped), so re-measure against that and split the real offenders behind unchanged exports. Replace spec codes such as A10, D15, P8 and M8 in Settings comments. No behaviour or pixel change.",
+  "evidence": [
+   "apps/ptah-extension-webview/src/styles.css",
+   "libs/frontend/webview-e2e-harness/src/lib/scenarios/settings/settings-reachability.table.ts",
+   "libs/frontend/core/src/lib/services/providers-settings-state.service.ts",
+   "libs/backend/platform-core/src/file-settings-manager.ts",
+   "libs/frontend/ui/src/lib/native/provider-model-picker/provider-model-picker.component.ts",
+   "eslint.config.mjs:535"
+  ],
+  "why": "The goal is still valid because many files stay over the cap and spec codes remain in comments. The counts in the task are stale and the cap is a lint warning that skips comments and blanks.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_605_3772": {
+  "folder": "TASK_2026_605_3772",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Make frontend chat, core and UI spec type errors fail local verification and CI.",
+  "correctedScope": "Define spec targets for all three libraries, resolve spec errors and connect local verification. Confirm the existing affected CI step catches a deliberate spec error, measure overhead and list other uncovered frontend libraries.",
+  "evidence": [
+   "libs/frontend/chat/project.json:23",
+   "libs/frontend/core/project.json:17",
+   "libs/frontend/ui/project.json:39",
+   ".github/workflows/ci.yml:268"
+  ],
+  "why": "CI already requests typecheck-spec for affected projects, but these projects only check library configs.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_607_7158": {
+  "folder": "TASK_2026_607_7158",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Make the active workspace name readable while keeping the icon accented.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/frontend/chat/src/lib/components/organisms/workspace-sidebar.component.ts:112",
+   "libs/frontend/chat/src/lib/components/organisms/workspace-sidebar.component.ts:132",
+   "libs/frontend/chat/src/lib/components/organisms/workspace-sidebar.component.ts:136"
+  ],
+  "why": "The name still inherits the active row primary color and the icon has its own accent.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_608_a141": {
+  "folder": "TASK_2026_608_a141",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Align Settings focus, disabled controls and table headings with global styling.",
+  "correctedScope": "",
+  "evidence": [
+   "apps/ptah-extension-webview/src/styles.css:533",
+   "apps/ptah-extension-webview/src/styles.css:537",
+   "apps/ptah-extension-webview/src/styles.css:567",
+   "apps/ptah-extension-webview/src/styles.css:1171"
+  ],
+  "why": "Headings already have a global rule, as the task anticipates checking. Settings still overrides disabled buttons and focus rings.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_613_8f34": {
+  "folder": "TASK_2026_613_8f34",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Ship orchestration cost controls for agent handoffs, batches, role models and turns.",
+  "correctedScope": "Use active lane configuration and shipped skills for role defaults and turn limits. Reuse the handoff threshold, align batch controls and clean-batch guidance, and resolve the backup trigger.",
+  "evidence": [
+   "PR #1333",
+   "plugins/ptah-core/skills/orchestration/references/fleet.md:40",
+   "libs/shared/src/lib/types/advanced-settings.types.ts:185"
+  ],
+  "why": "The generator was removed. Batch guidance and a handoff setting exist, but shipped skills lack the requested role and turn guidance.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_618_c8f4": {
+  "folder": "TASK_2026_618_c8f4",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Make the linked-worktree watcher check reliable under slow CI.",
+  "correctedScope": "",
+  "evidence": [
+   "apps/ptah-electron/src/services/git-watcher.real-git.spec.ts:45",
+   "apps/ptah-electron/src/services/git-watcher.real-git.spec.ts:339",
+   "apps/ptah-electron/src/services/git-watcher.real-git.spec.ts:344"
+  ],
+  "why": "The re-list assertion still polls the mock call count every 25 ms with a three-second deadline.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_619_af7f": {
+  "folder": "TASK_2026_619_af7f",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Use native comparisons to fix underperforming code intelligence and memory tools and choose eager tools.",
+  "correctedScope": "Rebaseline the corrected symbols probe and existing grep, ranking, references and dependency tools. Use the scored memory run for recall and scope, then document fixes and eager tool choices from measured deltas.",
+  "evidence": [
+   "PR #672",
+   "PR #1924",
+   "tools/mcp-bench/src/gate/gate.ts:4",
+   "libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/antigravity-tool-compaction.ts:24"
+  ],
+  "why": "The symbols probe changed and ptah_grep is already exposed. Earlier gap assumptions need fresh scores.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_622_2d05": {
+  "folder": "TASK_2026_622_2d05",
+  "verdict": "still-needed",
+  "confidence": "medium",
+  "goal": "Investigate and resolve Windows SQLite shutdown crashes after vector writes and assess Electron impact and database integrity.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/persistence-sqlite/src/lib/sqlite-connection.service.ts:627",
+   "libs/backend/persistence-sqlite/src/lib/sqlite-connection.service.ts:640",
+   "tools/mcp-bench/src/transport/bench-host-boot.ts:33",
+   "PR #1006"
+  ],
+  "why": "The benchmark still documents and classifies the crash. The connection still checkpoints before close and the packaging fix addressed extension loading. Current Windows recurrence is unverified.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_624_d671": {
+  "folder": "TASK_2026_624_d671",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Produce the first scored memory benchmark with verifiable per-call recordings and replay.",
+  "correctedScope": "",
+  "evidence": [
+   "tools/mcp-bench/src/memory-skills/recorder/provider-provenance.ts:241",
+   "PR #686",
+   "PR #1924"
+  ],
+  "why": "The gate compares aggregate counts. No record-missing mode surfaced, and the symbol probe fix covers a different suite.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_630_2250": {
+  "folder": "TASK_2026_630_2250",
+  "verdict": "still-needed",
+  "confidence": "medium",
+  "goal": "Complete the deferred display panel behavior, dock extraction, metadata and acceptance coverage.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #943",
+   "libs/frontend/chat-ui/src/lib/atoms/file-path-link.component.ts:41",
+   "libs/frontend/chat/src/lib/components/templates/chat-view.component.ts:1533"
+  ],
+  "why": "The shared link still truncates and ChatView registers the dock directly. The task already accounts for unified display and conditional items.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_634_daec": {
+  "folder": "TASK_2026_634_daec",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Finish the remaining token reduction, compaction, lane capture, QA and budget review work.",
+  "correctedScope": "Remove completed live idle handling from Stage A, reconcile configuration migration with existing budgets and ensure single prompt delivery. Assess capture on the active Codex adapter, recheck budget follow-ups and retain approval-gated QA. ",
+  "evidence": [
+   "libs/backend/auth-providers/src/lib/translation/responses-request-translator.ts:138",
+   "libs/backend/auth-providers/src/lib/translation/responses-request-translator.ts:153",
+   "libs/backend/agent-sdk/src/lib/helpers/compaction/idle/idle-compaction.service.ts:133",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-app-server-lane.adapter.ts:246"
+  ],
+  "why": "Live idle settings are observed and Codex uses an app-server adapter. The translator still sends both prompt forms and the proposed config RPC names are absent.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_635_5ea5": {
+  "folder": "TASK_2026_635_5ea5",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Prevent lost memory observations, host crashes and Electron main-thread stalls.",
+  "correctedScope": "Recheck the nine children against current background dispatch, queue slices, backlog recovery and SQLite changes. Retain reproducible loss, quota, close, registration, index and latency issues with separate checks.",
+  "evidence": [
+   "libs/backend/agent-sdk/src/lib/curator-llm-adapter/sdk-internal-query.curator-llm.ts:193",
+   "libs/backend/memory-curator/src/lib/curator-llm/curator-window-runner.ts:251",
+   "libs/backend/agent-sdk/src/lib/curator-llm-adapter/extract-prompt.ts:65",
+   "PR #1887",
+   "PR #1963",
+   "PR #1982"
+  ],
+  "why": "The nine-child baseline predates backlog recovery, WAL changes and queue slicing. Provider stalls and extraction quality remain separate concerns.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_636_0add": {
+  "folder": "TASK_2026_636_0add",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Improve measured memory recall and reduce duplicates and transient records.",
+  "correctedScope": "Recheck end-to-end reranking with current models before assuming an ordering defect. Track provenance and scored replay, merge policy, reversible consolidation, reviewed classification and benchmark-guided tool fixes.",
+  "evidence": [
+   "libs/backend/memory-curator/src/lib/embedder/embedder-worker.ts:318",
+   "tools/mcp-bench/src/memory-skills/recorder/provider-provenance.ts:241",
+   "libs/backend/persistence-sqlite/src/lib/migrations/0049_memory_sediment_quarantine.ts:38",
+   "PR #1901",
+   "PR #1903"
+  ],
+  "why": "The worker now sorts model logits and supports a changed model stack. Aggregate provenance and limited quarantine still leave quality work open.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_637_e30b": {
+  "folder": "TASK_2026_637_e30b",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Coordinate the Thoth overview, quarantine recovery, retention feedback, locale and memory exploration work.",
+  "correctedScope": "Use existing lane outcomes for Overview and track only remaining graph grouping and vector exploration work. Retain scoped quarantine restore, active retention alerts, partial previews and locale coverage including the inspector.",
+  "evidence": [
+   "libs/frontend/thoth-shell/src/lib/components/thoth-shell.component.ts:51",
+   "libs/frontend/memory-curator-ui/src/lib/components/diagnostics/storage-health-panel.component.ts:246",
+   "libs/frontend/memory-curator-ui/src/lib/components/graph/memory-inspector.component.ts:52",
+   "PR #1435",
+   "libs/shared/src/lib/types/rpc.types.ts:2203"
+  ],
+  "why": "The graph shipped and the Overview child uses existing outcome records. The epic still describes a ledger and a wholly pending explorer.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_638_7a8e": {
+  "folder": "TASK_2026_638_7a8e",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Coordinate memory code cleanup, quarantine coverage, import boundaries and file splitting.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/memory-curator/src/lib/curator-llm/resolve-prompt.ts:2",
+   "libs/frontend/memory-curator-ui/project.json:17",
+   "libs/backend/memory-curator/src/lib/retention/retention-sqlite.test-support.ts:56",
+   "libs/backend/memory-curator/src/lib/curator-llm/queue-slot-timeout.ts:14",
+   "eslint.config.mjs:537",
+   "libs/backend/memory-curator/src/lib/triggers/memory-trigger.service.ts:246"
+  ],
+  "why": "All four workstreams retain concrete gaps. File sizes have grown but the same modules and line limit apply.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_640_11a5": {
+  "folder": "TASK_2026_640_11a5",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Coordinate CLI harness distribution, capability enforcement, coverage and provider scope decisions.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/harness-sync/src/lib/targets/workspace-target.ts:578",
+   "libs/backend/harness-sync/src/lib/targets/rival-targets.ts:17",
+   "apps/ptah-electron-e2e/src/specs/marketplace/marketplace.spec.ts:79"
+  ],
+  "why": "Distinct child deliverables remain open, including provenance recovery, Pi support and disclosure coverage.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_641_bf2b": {
+  "folder": "TASK_2026_641_bf2b",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Make Electron memory date and number formatting independent of the machine locale.",
+  "correctedScope": "Cover the graph inspector alongside the corpus list, tab and timeline. Resolve event-feed time formatting explicitly and check date and number formatting with a non-US locale.",
+  "evidence": [
+   "libs/frontend/memory-curator-ui/src/lib/components/corpus-list.component.ts:310",
+   "libs/frontend/memory-curator-ui/src/lib/components/diagnostics/event-feed.component.ts:188",
+   "libs/frontend/memory-curator-ui/src/lib/components/graph/memory-inspector.component.ts:52",
+   "PR #1435"
+  ],
+  "why": "The graph inspector adds a bare date call beyond the original formatter list. The event feed still passes an empty locale list.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_642_fb22": {
+  "folder": "TASK_2026_642_fb22",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Remove the unused resolve prompt, gate UI spec types and resolve outstanding review findings.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/memory-curator/src/lib/curator-llm/resolve-prompt.ts:2",
+   "libs/backend/agent-sdk/src/lib/curator-llm-adapter/sdk-internal-query.curator-llm.ts:38",
+   "libs/frontend/memory-curator-ui/project.json:17",
+   "libs/frontend/memory-curator-ui/tsconfig.spec.json:9"
+  ],
+  "why": "The SDK imports its own prompt and the UI target checks only the library configuration. The historical spec error count requires rechecking.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_643_5210": {
+  "folder": "TASK_2026_643_5210",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Split the three oversized memory files (memory.store.ts, memory-curator.service.ts, memory-trigger.service.ts) under the facade rule, keeping public names, tokens and signatures.",
+  "correctedScope": "Refresh the line counts (store 1670, service 1415, trigger 2650 at HEAD, raw lines). Keep the facade rule and the ordering after TASK_2026_454. Consider one PR per file and sequencing the trigger service first since it is the largest.",
+  "evidence": [
+   "libs/backend/memory-curator/src/lib/memory.store.ts (1670 lines at HEAD)",
+   "libs/backend/memory-curator/src/lib/memory-curator.service.ts (1415 lines at HEAD)",
+   "libs/backend/memory-curator/src/lib/triggers/memory-trigger.service.ts (2650 lines at HEAD)",
+   "eslint.config.mjs:535 (max-lines 700, warn, blanks and comments skipped)"
+  ],
+  "why": "Goal is still valid and the files have grown well past the sizes in the task text (1041/1049/1539 on 2026-10-12). Dependency on TASK_2026_454 is still open.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_645_6aaa": {
+  "folder": "TASK_2026_645_6aaa",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Measure Rail renderer and Electron main-process memory under sustained streaming against M0.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #730",
+   "libs/frontend/canvas/src/lib/canvas-rail/canvas-rail-board.component.ts:474",
+   ".ptah/specs/TASK_2026_645_6aaa/task.md:43"
+  ],
+  "why": "Rail shipped, but no measurement report or equivalent benchmark surfaced.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_651_2fb8": {
+  "folder": "TASK_2026_651_2fb8",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Give each workspace analysis phase a visible workflow-tagged chat session that survives across turns.",
+  "correctedScope": "Keep SetupRunStore responsible for analysis runs. Bind each phase to a workflow-tagged chat tab using the stored session ID and preserve background execution, cancellation and resume.",
+  "evidence": [
+   "PR #732",
+   "PR #1533",
+   "libs/frontend/onboarding/src/lib/analyze/analyze-workspace.page.ts:1193",
+   "libs/frontend/setup-wizard/src/lib/services/setup-wizard-state.service.ts:487",
+   "libs/frontend/chat-routing/src/lib/stream-router.service.ts:621"
+  ],
+  "why": "SetupRunStore now starts and tracks background analysis. Phase streams still use non-interactive surfaces despite persisted session IDs.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_661_6b5f": {
+  "folder": "TASK_2026_661_6b5f",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Measure authored-skill Use and Lift by run kind over 30 days and decide whether to revisit skill learning.",
+  "correctedScope": "Identify a reliable source for both exposed and unexposed runs by kind. Exclude unknown attribution and document any coverage blocker. Once 30 days are available, compute Use and Lift and record the go/no-go decision.",
+  "evidence": [
+   "libs/backend/lane-outcomes/src/lib/lane-outcome-reader.service.ts:152",
+   "libs/backend/lane-outcomes/src/lib/lane-outcome-recorder.service.ts:120",
+   "libs/backend/lane-outcomes/src/lib/subagent-join.ts:9",
+   "libs/shared/src/lib/types/lane-outcome.types.ts:87",
+   "libs/backend/skill-synthesis/src/lib/outcome-seam/skill-telemetry-seam.adapter.ts:108",
+   "libs/backend/skill-synthesis/src/lib/skill-scorecard.service.ts:3"
+  ],
+  "why": "The reader joins only subagents. The recorder generates subagent-prefixed IDs that the adapter explicitly returns as unknown. Scorecard grade rates do not establish comparative Lift or a decision.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "obsolete"
+   ]
+  ],
+  "how": "tiebreak"
+ },
+ "TASK_2026_663_50d4": {
+  "folder": "TASK_2026_663_50d4",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Make declared deliverables win over a role's default output file, and make OpenCode quota errors reach lane outcomes as a usage-limit failure.",
+  "correctedScope": "Role-vs-deliverable conflict handling still does not exist (no role-conflict code in libs); re-scope it to the roles that remain after the implementation and verification roles were retired. Keep the OpenCode check: confirm that an error event without a message does not end up as 'Unknown error' and that quota text reaches lane-limit-classifier.",
+  "evidence": [
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/opencode-cli.adapter.ts:242",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-limit-classifier.ts:198",
+   "commit b3544ce886",
+   "PR #954"
+  ],
+  "why": "Standalone MCP and the usage-limit classifier exist, but the deliverable/role conflict has no handling and describeOpencodeError still falls back to 'Unknown error'. Role set changed in November, so the role part needs re-scoping.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_667_af48": {
+  "folder": "TASK_2026_667_af48",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Ensure an announced child or handoff tab settles even if the renderer misses the failed-start notification.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/rpc-handlers/src/lib/chat/session/child-chat-session-host.adapter.ts:268",
+   "libs/backend/rpc-handlers/src/lib/chat/session/child-chat-session-host.adapter.ts:344",
+   "libs/backend/rpc-handlers/src/lib/chat/session/child-chat-session-host.adapter.ts:416",
+   "libs/frontend/chat/src/lib/services/chat-store/chat-lifecycle.service.ts:277",
+   "libs/frontend/chat/src/lib/services/agent-session-adoption.service.ts:414"
+  ],
+  "why": "The host awaits a broadcast and returns failure to the agent. Tab settlement depends on receipt. Startup snapshots update the startup list without confirming the announced tab was reset. The task already separates the completed handoff cleanup.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "obsolete"
+   ]
+  ],
+  "how": "tiebreak"
+ },
+ "TASK_2026_669_fc71": {
+  "folder": "TASK_2026_669_fc71",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Prune per-session autopilot write counters without weakening stale-read protection.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/frontend/core/src/lib/services/autopilot-state.service.ts:101",
+   "libs/frontend/core/src/lib/services/autopilot-state.service.ts:190",
+   "libs/frontend/core/src/lib/services/autopilot-state.service.ts:285",
+   "libs/frontend/core/src/lib/services/autopilot-state.service.ts:332"
+  ],
+  "why": "Clearing a level removes the level entry only. The write counter keeps growing and pending refreshes depend on its value.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_671_d4dc": {
+  "folder": "TASK_2026_671_d4dc",
+  "verdict": "still-needed",
+  "confidence": "medium",
+  "goal": "Retire five unused settings after confirming their consumers and obtaining approval.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/platform-core/src/file-settings-keys.ts:115",
+   "libs/backend/platform-core/src/file-settings-keys.ts:228",
+   "libs/backend/platform-core/src/file-settings-keys.ts:231",
+   "libs/backend/platform-core/src/file-settings-keys.ts:285",
+   "libs/backend/messaging-gateway/src/lib/gateway-settings-access.ts:16"
+  ],
+  "why": "All five declarations remain. References include mappings and export plumbing that need review before removal.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_673_467a": {
+  "folder": "TASK_2026_673_467a",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Prevent concurrent prompts for one session from collecting overlapping windows of pending handoff records.",
+  "correctedScope": "",
+  "evidence": [
+   "libs/backend/agent-sdk/src/lib/helpers/compaction/subagent-handoff-index.ts:191",
+   "libs/backend/agent-sdk/src/lib/helpers/compaction/subagent-handoff-index.ts:287",
+   "libs/backend/agent-sdk/src/lib/helpers/compaction/subagent-handoff-index.ts:304",
+   "libs/backend/agent-sdk/src/lib/helpers/compaction/subagent-handoff-index.ts:315"
+  ],
+  "why": "pointerFor calls collect directly. The cursor is read before awaiting a visit and advanced afterward, without a reservation or per-key lock.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "still-needed"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_704_8918": {
+  "folder": "TASK_2026_704_8918",
+  "verdict": "unsure",
+  "confidence": "low",
+  "goal": "Identify and fix the chat view collection tracking warning if it still occurs.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #777",
+   "libs/frontend/chat-ui/src/lib/molecules/session/inspector-stats/inspector-session-stats.component.ts:69",
+   "libs/frontend/command-center/src/lib/components/command-live-panel.component.spec.ts:231"
+  ],
+  "why": "The reported layout was removed and inspector metrics track by ID. The Command Center regression covers a different view and no runtime evidence identifies the original emitter.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "unsure"
+   ],
+   [
+    "B",
+    "unsure"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_715_6cba": {
+  "folder": "TASK_2026_715_6cba",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Let Electron users manage named Codex accounts with separate homes and choose them for App Server chats and lanes.",
+  "correctedScope": "Reuse the account services delivered for #1733 to expose named Codex accounts in Electron. Verify chat and lane selection and resume against the intended account home.",
+  "evidence": [
+   "PR #1769",
+   "libs/backend/auth-providers/src/lib/accounts/provider-account.store.ts:50",
+   "libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-adapter.ts:910",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-app-server-lane.adapter.ts:598",
+   "libs/frontend/chat/src/lib/settings/providers/accounts/accounts-tab.component.ts:52"
+  ],
+  "why": "TASK_2026_2444_0645 delivered Codex provider storage and App Server home resolution under #1733. The Electron Accounts tab still fixes the provider to Claude.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "merge-into"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "tiebreak"
+ },
+ "TASK_2026_720_6f98": {
+  "folder": "TASK_2026_720_6f98",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Use run feedback and review outcomes to improve lane ranking and skill scoring.",
+  "correctedScope": "Connect reports, escalations, corrections, overrides and answer choices to scoring. Verify CLI skill credit separately from agent credit, preserve review scores and recheck legacy data before approved removals.",
+  "evidence": [
+   "PR #1957",
+   "libs/backend/skill-synthesis/src/lib/skill-task-grade.store.ts:461",
+   "libs/backend/skill-synthesis/src/lib/spec-extractor.ts:183",
+   "libs/backend/skill-synthesis/src/lib/spec-extractor.ts:527"
+  ],
+  "why": "CLI agent attribution and distinct revise handling already exist. Neither proves skill-level attribution or feedback-based scoring.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_873_f748": {
+  "folder": "TASK_2026_873_f748",
+  "verdict": "needed-but-rewrite",
+  "confidence": "medium",
+  "goal": "Automate verified pull request reviews and learn scoped rules from validated human disputes.",
+  "correctedScope": "Complete AC-12.1 through AC-12.5. Distinguish disputes from resolutions, present the finding and reply, validate scoped rules, record suppression reasons and support revocation. Require trusted maintainer approval for critical security findings.",
+  "evidence": [
+   "PR #924",
+   "libs/backend/review-core/src/lib/publication/review-publication.service.ts:78",
+   "libs/backend/review-core/src/lib/publication/finding-recheck.service.ts:23",
+   ".ptah/specs/TASK_2026_873_f748/task-description.md:205"
+  ],
+  "why": "Publication is implemented. The recheck service treats disputed findings as uncertain, and I found no corresponding rule validation, suppression and revocation workflow.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "needed-but-rewrite"
+   ]
+  ],
+  "how": "agree"
+ },
+ "TASK_2026_887_65e5": {
+  "folder": "TASK_2026_887_65e5",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Verify Codex named roles, add turn-level file rewind and validate Electron parity.",
+  "correctedScope": "Check whether App Server loads exported project roles and document any gap before adding mappings. Implement private turn snapshots and rewind without touching the user index, with an explicit non-Git result. Verify subagents, history, resume, revert, rewind and approvals in both themes after approval for paid turns.",
+  "evidence": [
+   "libs/backend/harness-sync/src/lib/targets/transformers/codex-agent-transformer.ts:2",
+   "libs/backend/codex-runtime/src/lib/codex-protocol-schemas.ts:596",
+   "libs/backend/agent-sdk/src/lib/helpers/session-fork.service.ts:271",
+   ".ptah/specs/TASK_2026_887_65e5/task.md:18"
+  ],
+  "why": "The referenced batch file is gone. Harness sync already exports project roles, but the nullable role field does not establish App Server configuration support. File rewind still calls the SDK query.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_888_36b0": {
+  "folder": "TASK_2026_888_36b0",
+  "verdict": "needed-but-rewrite",
+  "confidence": "high",
+  "goal": "Support steering and interrupting an active OpenCode lane.",
+  "correctedScope": "Recover or refresh the opencode serve plan and obtain decisions on server lifetime, authentication, event streaming, completion, MCP configuration and supported versions. Then implement and verify both active-turn controls.",
+  "evidence": [
+   "PR #658",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/opencode-cli.adapter.ts:419",
+   "libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/opencode-cli.adapter.ts:427",
+   ".ptah/specs/TASK_2026_888_36b0/task.md:19"
+  ],
+  "why": "The one-shot adapter supports queued continuation only. The required parent design plan is absent at HEAD.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "needed-but-rewrite"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "merge-open"
+ },
+ "TASK_2026_MARKETPLACE_CLI_IMPORT": {
+  "folder": "TASK_2026_MARKETPLACE_CLI_IMPORT",
+  "verdict": "still-needed",
+  "confidence": "high",
+  "goal": "Let Marketplace users discover and selectively import CLI MCP servers into Ptah without editing native configurations.",
+  "correctedScope": "",
+  "evidence": [
+   "PR #1504",
+   "PR #1897",
+   "libs/frontend/marketplace/src/lib/data/marketplace-inventory.store.ts:54",
+   "libs/frontend/marketplace/src/lib/data/marketplace-inventory.store.ts:727",
+   "libs/frontend/marketplace/src/lib/data/marketplace-inventory.store.ts:824"
+  ],
+  "why": "The task tracks #1503 directly. HEAD lists installed servers and promotes managed installs to global scope. CLI discovery and selective import remain in open PR #1897.",
+  "replacedBy": "",
+  "mergeInto": "",
+  "ageGroup": "old",
+  "votes": [
+   [
+    "A",
+    "merge-into"
+   ],
+   [
+    "B",
+    "still-needed"
+   ]
+  ],
+  "how": "tiebreak"
+ }
+}

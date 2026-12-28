@@ -1,0 +1,1199 @@
+[
+ {
+  "folder": "TASK_2026_1160_button_finish",
+  "carrier": "in_progress",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Adopt ptahButton and ptahIconButton"
+ },
+ {
+  "folder": "TASK_2026_2332_5b4f",
+  "carrier": "done",
+  "proposed": "in_progress",
+  "trueStatus": "partly-done",
+  "title": "Raise Ptah MCP tool adoption in chat agents and CLI lanes"
+ },
+ {
+  "folder": "TASK_2026_2437_229f",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "One provider id per connection (flatten anthropic)"
+ },
+ {
+  "folder": "TASK_2026_2438_653b",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Log the Claude route and settle the 1M beta (#1731)"
+ },
+ {
+  "folder": "TASK_2026_2439_397a",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Electron visual check of task worktree badges and Start reason"
+ },
+ {
+  "folder": "TASK_2026_2439_c68f",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Show the active Codex sign-in mode on its card (#1730)"
+ },
+ {
+  "folder": "TASK_2026_2443_4054",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Separate Gemini API and Codex API connection cards"
+ },
+ {
+  "folder": "TASK_2026_2444_0645",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Multiple Codex accounts via one CODEX_HOME each"
+ },
+ {
+  "folder": "TASK_2026_2445_a719",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Stop Claude CLI lane permission prompts under yolo"
+ },
+ {
+  "folder": "TASK_2026_2446_de7e",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Start close-out for merged tasks created by child sessions"
+ },
+ {
+  "folder": "TASK_2026_2447_d531",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Electron visual review of #1750, #1730, #1731"
+ },
+ {
+  "folder": "TASK_2026_2448_a59a",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Stop sessions claiming a worktree from read-only Bash commands"
+ },
+ {
+  "folder": "TASK_2026_2449_e79d",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Redesign the session rail into a two-level parent/child tree"
+ },
+ {
+  "folder": "TASK_2026_2450_40d7",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Add closeTabs option to ptah_session_clear_finished"
+ },
+ {
+  "folder": "TASK_2026_2451_91e5",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Restyle plan-limit items and TASK section as transparent block-shadow cards"
+ },
+ {
+  "folder": "TASK_2026_2452_d902",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Enforce orchestrator-only role for Command Center main agent (P3)"
+ },
+ {
+  "folder": "TASK_2026_2453_5d2b",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Command Center voice spoken layer"
+ },
+ {
+  "folder": "TASK_2026_2454_c4c3",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Command Center canvas: fix unknown status and blocking node card"
+ },
+ {
+  "folder": "TASK_2026_2455_1a76",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Flag Command Center sessions and filter the Command Center list"
+ },
+ {
+  "folder": "TASK_2026_2455_7c1d",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Keep Command Center voice alive across navigation"
+ },
+ {
+  "folder": "TASK_2026_2456_0f92",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Command Center canvas: atmospheric sub-agent nodes, layout and labels"
+ },
+ {
+  "folder": "TASK_2026_2457_2654",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Show a header notice when Hands-on is refused during background work"
+ },
+ {
+  "folder": "TASK_2026_2459_fd52",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix Gemini/Codex API cards visual-review findings (PR #1791 follow-up)"
+ },
+ {
+  "folder": "TASK_2026_2460_0bf2",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Redesign provider plan-limit cards for visual elegance"
+ },
+ {
+  "folder": "TASK_2026_2461_5bca",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix Command Center session list filter; add close and attachments"
+ },
+ {
+  "folder": "TASK_2026_2462_5686",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Restore Ollama, Grok and second-account plan limits"
+ },
+ {
+  "folder": "TASK_2026_2463_2138",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix dark-theme alert contrast and Preview badge glyph"
+ },
+ {
+  "folder": "TASK_2026_2464_8bf0",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Redesign Settings Providers list with grouped vendor cards"
+ },
+ {
+  "folder": "TASK_2026_2465_16d7",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix false positive in home-path privacy guard (case-insensitive /Users/ match)"
+ },
+ {
+  "folder": "TASK_2026_2466_f5f4",
+  "carrier": "in_progress",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Remote access P2: host-only capability registry"
+ },
+ {
+  "folder": "TASK_2026_2467_97e9",
+  "carrier": "in_progress",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Remote-access program P2 Phase C: upload endpoint, attachment fallback, retention"
+ },
+ {
+  "folder": "TASK_2026_2468_8d81",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix POST /api/pair 400 after a successful code match"
+ },
+ {
+  "folder": "TASK_2026_2469_028c",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Close out a merged task from caller PR evidence"
+ },
+ {
+  "folder": "TASK_2026_2470_1774",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "De-flake the mcp-bench host-launcher guard-mode spec"
+ },
+ {
+  "folder": "TASK_2026_2470_ae80",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Harden Command Center role and redact picker log paths"
+ },
+ {
+  "folder": "TASK_2026_2471_bf3a",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Voice fence spoken block and dock End Voice control"
+ },
+ {
+  "folder": "TASK_2026_2472_1849",
+  "carrier": "in_progress",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix plan-limit reset rounding and dark meter-track contrast"
+ },
+ {
+  "folder": "TASK_2026_2473_b7c0",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Classify deterministic PR lookup errors and retry worktrees"
+ },
+ {
+  "folder": "TASK_2026_2476_4bd0",
+  "carrier": "in_progress",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix instance model picker to use instance key slot"
+ },
+ {
+  "folder": "TASK_2026_2477_33e5",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Tool-use summary is misleading when a model's tool-use support is unknown"
+ },
+ {
+  "folder": "TASK_2026_2478_3042",
+  "carrier": "backlog",
+  "proposed": "cancelled",
+  "trueStatus": "obsolete",
+  "title": "Give Codex (API) its own account home, independent of the ChatGPT home"
+ },
+ {
+  "folder": "TASK_2026_2479_bef6",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Give Codex (API) its own account home, independent of the ChatGPT home"
+ },
+ {
+  "folder": "TASK_2026_2480_cfbd",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Give a provider mismatch its own error code and banner"
+ },
+ {
+  "folder": "TASK_2026_2482_d8c6",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Plan-limit card redesign: ring gauge (Analytics) + worst-window detail (rail)"
+ },
+ {
+  "folder": "TASK_2026_2483_2391",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Remote access P4: single-client safety minimal scope"
+ },
+ {
+  "folder": "TASK_2026_2484_b68b",
+  "carrier": "in_progress",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Cut agent token burn: handoff timing, model-aware effort, cost-aware lane routing"
+ },
+ {
+  "folder": "TASK_2026_2485_8cda",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Phase A: hand off at the handoff stage, deliver to busy sessions"
+ },
+ {
+  "folder": "TASK_2026_2487_01f9",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Cut Electron memory, fix WAL growth, update models, add bring-your-own embeddings"
+ },
+ {
+  "folder": "TASK_2026_2488_404a",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Stop console errors from deleted worktrees and stale sessions"
+ },
+ {
+  "folder": "TASK_2026_2489_25d5",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Count session budget during a turn and send the handoff notice in-turn"
+ },
+ {
+  "folder": "TASK_2026_2490_307f",
+  "carrier": "backlog",
+  "proposed": "in_progress",
+  "trueStatus": "open",
+  "title": "Fix automatic handoff edge cases left open on PR #1831"
+ },
+ {
+  "folder": "TASK_2026_2491_756b",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Stop robotic status narration in Command Center voice"
+ },
+ {
+  "folder": "TASK_2026_2492_b6ba",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Design compact chat stats sidebar prototypes"
+ },
+ {
+  "folder": "TASK_2026_2493_a8a0",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix Command Center orchestrator pane double scrollbar"
+ },
+ {
+  "folder": "TASK_2026_2494_c03c",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Harden OpenAI proxy tool-call streaming and Ptah CLI lane liveness"
+ },
+ {
+  "folder": "TASK_2026_2495_dd2f",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Build Stage A tool-call pilot dataset for intern LoRA training"
+ },
+ {
+  "folder": "TASK_2026_2496_6e9f",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Design local model roles: voice refiner and intern learning loop"
+ },
+ {
+  "folder": "TASK_2026_2499_234f",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Make lane effort depend on the model tier"
+ },
+ {
+  "folder": "TASK_2026_2500_a379",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Add cost and headroom to lane ranking"
+ },
+ {
+  "folder": "TASK_2026_2502_7278",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Stop inotify watch exhaustion from per-root spec watchers"
+ },
+ {
+  "folder": "TASK_2026_2503_4792",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Phase D: delegate edits and add per-turn call ceiling"
+ },
+ {
+  "folder": "TASK_2026_2504_5c0f",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix embedding-model follow-ups: folder-path-reuse consent, re-embed UI text, retirement preflight"
+ },
+ {
+  "folder": "TASK_2026_2511_662c",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Refresh mcp-bench gate baseline and fix MCP config log message"
+ },
+ {
+  "folder": "TASK_2026_2512_e30c",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Task carrier hardening"
+ },
+ {
+  "folder": "TASK_2026_2513_69a0",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "PR gate, guidance and pre-commit for task.md"
+ },
+ {
+  "folder": "TASK_2026_2514_1997",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "BUGFIX: ptah_search_files hides .ptah/specs even when asked"
+ },
+ {
+  "folder": "TASK_2026_2515_68a4",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "BUGFIX: Symbols bench probe gets compact text and unsettled index"
+ },
+ {
+  "folder": "TASK_2026_2516_6255",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Audit the context at session start (53k) and propose reductions"
+ },
+ {
+  "folder": "TASK_2026_2517_aee2",
+  "carrier": "in_progress",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Make lane routing a model-aware second brain across all CLIs"
+ },
+ {
+  "folder": "TASK_2026_2518_516f",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix remote access confirmed-device slot race"
+ },
+ {
+  "folder": "TASK_2026_2519_67d3",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Record first-call context size locally and apply safe cuts"
+ },
+ {
+  "folder": "TASK_2026_2520_0266",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix the stale settings-field-info design-preview scenario"
+ },
+ {
+  "folder": "TASK_2026_2521_467a",
+  "carrier": "in_progress",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Router PR2: scoring and exploration (challenger slot, learning cap)"
+ },
+ {
+  "folder": "TASK_2026_2522_1e32",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Router PR4: adoption (enforce agent pins, prompt, real-phase roster)"
+ },
+ {
+  "folder": "TASK_2026_2523_d983",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Backfill invalid task carriers"
+ },
+ {
+  "folder": "TASK_2026_2524_f5ce",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix deferred-findings backlog (close-out, picker summary, plan-limit cards)"
+ },
+ {
+  "folder": "TASK_2026_2525_6e8d",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Make TaskWriterService the only publisher of task folders"
+ },
+ {
+  "folder": "TASK_2026_2526_e366",
+  "carrier": "in_review",
+  "proposed": "cancelled",
+  "trueStatus": "obsolete",
+  "title": "Auto-clear terminal child sessions after result delivery (opt-in)"
+ },
+ {
+  "folder": "TASK_2026_2527_e8fa",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Gemini Decision as first-class decision-model endpoint"
+ },
+ {
+  "folder": "TASK_2026_2528_9e14",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Use Gemini Decision confidence, noul and task type in routing"
+ },
+ {
+  "folder": "TASK_2026_2529_f5c5",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Close child sessions at task close-out (P6)"
+ },
+ {
+  "folder": "TASK_2026_2530_1ca5",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Distribute review lenses across lanes with room when some lanes fail or are at limit"
+ },
+ {
+  "folder": "TASK_2026_2531_ca19",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Start a PR review when a collaborator mentions @PtahCode in a PR comment"
+ },
+ {
+  "folder": "TASK_2026_2532_d5b3",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Return a Task Doctor repair proposal when close-out refuses a carrier"
+ },
+ {
+  "folder": "TASK_2026_2533_90cd",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Router PR3: base-knowledge layer, user sources, settings UI"
+ },
+ {
+  "folder": "TASK_2026_2534_06e7",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Stop lane-default spawns of below-floor configured models"
+ },
+ {
+  "folder": "TASK_2026_2537_175d",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Add a segmented plan-limit bar option to the chat stats sidebar"
+ },
+ {
+  "folder": "TASK_2026_2542_267b",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Stop stale and duplicate child session completion signals"
+ },
+ {
+  "folder": "TASK_2026_2543_3096",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Browser Track A: persistent real-Chrome profile with controls"
+ },
+ {
+  "folder": "TASK_2026_2546_0a2b",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Make lane routing unskippable at the spawn gate"
+ },
+ {
+  "folder": "TASK_2026_2547_9da2",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Redesign the Analytics plan limits section"
+ },
+ {
+  "folder": "TASK_2026_2549_3549",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Add Pi as a built-in harness with native Ptah tools"
+ },
+ {
+  "folder": "TASK_2026_2550_f664",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Read System One confidence on its own scale"
+ },
+ {
+  "folder": "TASK_2026_2553_03d0",
+  "carrier": "in_progress",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix voice reply pile-up with reply coalescing"
+ },
+ {
+  "folder": "TASK_2026_2554_fc6c",
+  "carrier": "in_progress",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Audit the Ptah skills learning loop end to end"
+ },
+ {
+  "folder": "TASK_2026_2555_3208",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Record the true decision fallback cause and call latency"
+ },
+ {
+  "folder": "TASK_2026_2557_72d3",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix PtahCode Review never reaching a final state on some PRs"
+ },
+ {
+  "folder": "TASK_2026_2558_56bc",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Run the built-in Pi chat on Windows and macOS"
+ },
+ {
+  "folder": "TASK_2026_2559_0595",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Record real lane-run results for the decision model (PR A: candidates, CI, review, rework)"
+ },
+ {
+  "folder": "TASK_2026_2560_2e6c",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix review verdict capture: contract mismatch causes 605 refused reviews"
+ },
+ {
+  "folder": "TASK_2026_2561_30db",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix memory extraction coverage (R2: B, E, D, A, diagnostics)"
+ },
+ {
+  "folder": "TASK_2026_2562_507f",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Show the full reset and sources of each account row"
+ },
+ {
+  "folder": "TASK_2026_2563_a2c6",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Adapt background CPU and memory use to the user machine"
+ },
+ {
+  "folder": "TASK_2026_2564_a2da",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Bind a one-time browser approval to the exact page"
+ },
+ {
+  "folder": "TASK_2026_2565_7d85",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Live voice for normal chat sessions"
+ },
+ {
+  "folder": "TASK_2026_2566_3b93",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Stop saving output checkpoints for lanes without a parent session"
+ },
+ {
+  "folder": "TASK_2026_2569_75d6",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Stop a failed review scan or fingerprint from losing or hiding grades"
+ },
+ {
+  "folder": "TASK_2026_2574_a69d",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Give the provider-hang guard one grace window before it stops a turn"
+ },
+ {
+  "folder": "TASK_2026_2575_b9c6",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Separate output-limit from timeout in review command runner"
+ },
+ {
+  "folder": "TASK_2026_2576_66a5",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Make New Project flow act as a SaaS architect"
+ },
+ {
+  "folder": "TASK_2026_2577_b7a3",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Design knowledge ingestion for prepared agent memory"
+ },
+ {
+  "folder": "TASK_2026_2578_bb3c",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix hands-free voice sending before the user finishes thinking"
+ },
+ {
+  "folder": "TASK_2026_2579_5540",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix memory injector score floor above real RRF ceiling"
+ },
+ {
+  "folder": "TASK_2026_2580_ac9d",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Shrink plan limit text and fix overlays at top-left"
+ },
+ {
+  "folder": "TASK_2026_2581_3947",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Design the visual New Project flow prototype"
+ },
+ {
+  "folder": "TASK_2026_2582_3190",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Record per-session outcomes in close-out memory step"
+ },
+ {
+  "folder": "TASK_2026_2583_b132",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix Antigravity lane transcript order, duplicates and MCP labels"
+ },
+ {
+  "folder": "TASK_2026_2584_b848",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Stop curator queue saturation and wait timeouts"
+ },
+ {
+  "folder": "TASK_2026_2585_216e",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix knowledge boot guard and follow-ups"
+ },
+ {
+  "folder": "TASK_2026_2586_1029",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Prepare release v2.1.5 readiness (PR 1969)"
+ },
+ {
+  "folder": "TASK_2026_2587_bc0d",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Use explicit options for host Git calls"
+ },
+ {
+  "folder": "TASK_2026_2588_c6e9",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Recognize the sudo-rs password message in tunnel key setup"
+ },
+ {
+  "folder": "TASK_2026_2590_8bf5",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Tighten the execution context of execute_code"
+ },
+ {
+  "folder": "TASK_2026_2591_b3e4",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Child session follows parent permission level"
+ },
+ {
+  "folder": "TASK_2026_2592_f8f6",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix flaky lane-completion-outcome git evidence (paths: null)"
+ },
+ {
+  "folder": "TASK_2026_2593_c4d5",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Reduce memory use of local Jest runs"
+ },
+ {
+  "folder": "TASK_2026_2594_6a40",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Confirm room for fresh Antigravity limit readings"
+ },
+ {
+  "folder": "TASK_2026_2595_ab03",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Let slow limit reads finish and give routing 5 seconds"
+ },
+ {
+  "folder": "TASK_2026_2596_5000",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Revamp onboarding with project step, GitHub and one-click install"
+ },
+ {
+  "folder": "TASK_2026_2597_4f2c",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Reduce idle GPU use in Command Center"
+ },
+ {
+  "folder": "TASK_2026_2598_29ec",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix five held review findings from PRs 1976 and 1979"
+ },
+ {
+  "folder": "TASK_2026_2599_5b30",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Keep values intact across the execute_code process boundary"
+ },
+ {
+  "folder": "TASK_2026_2600_81af",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Harden execute_code process startup"
+ },
+ {
+  "folder": "TASK_2026_2601_a5bd",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Bundle a dedicated runtime for script execution"
+ },
+ {
+  "folder": "TASK_2026_2602_49a8",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Harden Command Center scene timing and add missing tests"
+ },
+ {
+  "folder": "TASK_2026_2603_340f",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Show the Tailscale permission step after a failed serve add"
+ },
+ {
+  "folder": "TASK_2026_2605_b921",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Make canvas running-session cap a user setting"
+ },
+ {
+  "folder": "TASK_2026_2606_022c",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix null front matter values stored as the string \"null\""
+ },
+ {
+  "folder": "TASK_2026_2607_eb1e",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Wire the bundled script runtime for the Linux worker and CLI hosts"
+ },
+ {
+  "folder": "TASK_2026_2608_f264",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Stop the startup-hardening spec from timing out on slow CI runners"
+ },
+ {
+  "folder": "TASK_2026_2609_d128",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Keep GitHub setup operations visible after window close"
+ },
+ {
+  "folder": "TASK_2026_2610_8bd4",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Write the v2.1.5 final docs and dry-run plan"
+ },
+ {
+  "folder": "TASK_2026_2611_6f4f",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Make the workspace context spec wait by elapsed time"
+ },
+ {
+  "folder": "TASK_2026_2612_adb9",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix v2.1.5 findings: secret redaction, knowledge commit, decision dialog"
+ },
+ {
+  "folder": "TASK_2026_2613_281d",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix four v2.1.5 follow-up defects"
+ },
+ {
+  "folder": "TASK_2026_2614_6faa",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Apply host rules to subresource requests"
+ },
+ {
+  "folder": "TASK_2026_2615_d18f",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix slow scroll of the review canvas (issue 1787)"
+ },
+ {
+  "folder": "TASK_2026_2616_4283",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Spaces: run a connected server's dashboard as an MCP App (milestone 1)"
+ },
+ {
+  "folder": "TASK_2026_2622_4f8a",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix Antigravity main chat: sessions, usage, stalls, long turns, commands"
+ },
+ {
+  "folder": "TASK_2026_2623_bd7a",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Redact compound credential names such as secretKey and dbPass"
+ },
+ {
+  "folder": "TASK_2026_2624_67c8",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Reduce the Linux package size and correct its metadata and update link"
+ },
+ {
+  "folder": "TASK_2026_2625_b8e3",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Install missing tools and build the app in the nightly workflows"
+ },
+ {
+  "folder": "TASK_2026_2626_dc2b",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Switch provider inside a chat and carry its context for every main-chat provider"
+ },
+ {
+  "folder": "TASK_2026_2632_c069",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Speed up CI: fix Nx cache persistence, seed cache from main, purge skip/fixme tests"
+ },
+ {
+  "folder": "TASK_2026_2633_5877",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Start a Codex lane after Codex updates itself"
+ },
+ {
+  "folder": "TASK_2026_2634_da4f",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Close carry-over review gaps in the tab guard and the prompt cut"
+ },
+ {
+  "folder": "TASK_2026_2635_cc5b",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Ask before Pi changes npm, Git hook and agent settings files"
+ },
+ {
+  "folder": "TASK_2026_2636_ccb4",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Accept only YAML frontmatter in workspace files"
+ },
+ {
+  "folder": "TASK_2026_2637_65b1",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Make CI tests independent of runner speed"
+ },
+ {
+  "folder": "TASK_2026_2638_334c",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix Antigravity pool workspace-root compare before v2.1.5"
+ },
+ {
+  "folder": "TASK_2026_2640_25f2",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Give persistence-sqlite tests a 30 s time limit"
+ },
+ {
+  "folder": "TASK_2026_2641_44d7",
+  "carrier": "in_review",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix the entitlements path of the signed macOS build"
+ },
+ {
+  "folder": "TASK_2026_479_4e71",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Orphaned stdio MCP server process trees leak on every failed connect"
+ },
+ {
+  "folder": "TASK_2026_481_7b0f",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Move synchronous SQLite reads off the Electron main thread"
+ },
+ {
+  "folder": "TASK_2026_565_e8e4",
+  "carrier": "backlog",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Fix inert cross-encoder rerank in the embedder worker"
+ },
+ {
+  "folder": "TASK_2026_635_5ea5",
+  "carrier": "backlog",
+  "proposed": "in_progress",
+  "trueStatus": "open-epic",
+  "title": "Memory reliability: no lost observations, no crashes, no main-thread hangs"
+ },
+ {
+  "folder": "TASK_2026_636_0add",
+  "carrier": "backlog",
+  "proposed": "in_progress",
+  "trueStatus": "open-epic",
+  "title": "Memory quality, measured: better recall and a cleaner corpus"
+ },
+ {
+  "folder": "TASK_2026_637_e30b",
+  "carrier": "backlog",
+  "proposed": "in_progress",
+  "trueStatus": "open-epic",
+  "title": "Thoth UI epic: Overview tab, quarantine list and restore, retention fault notice, locale"
+ },
+ {
+  "folder": "TASK_2026_638_7a8e",
+  "carrier": "backlog",
+  "proposed": "in_progress",
+  "trueStatus": "open-epic",
+  "title": "Memory code health: hygiene, boundary decision and file-size limits"
+ },
+ {
+  "folder": "TASK_2026_640_11a5",
+  "carrier": "backlog",
+  "proposed": "in_progress",
+  "trueStatus": "open-epic",
+  "title": "Skills distribution to CLIs (harness-sync) and capability controls"
+ },
+ {
+  "folder": "TASK_2026_858_f7b9",
+  "carrier": "in_progress",
+  "proposed": "done",
+  "trueStatus": "done",
+  "title": "Remote workers and a mobile-first Ptah PWA"
+ }
+]

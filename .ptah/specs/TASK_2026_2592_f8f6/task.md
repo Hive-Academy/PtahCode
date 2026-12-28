@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2592_f8f6
-status: in_review
+status: done
 type: BUGFIX
 title: 'Fix flaky lane-completion-outcome git evidence (paths: null)'
 depends_on: []

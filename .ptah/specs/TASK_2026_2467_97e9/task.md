@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2467_97e9
-status: in_progress
+status: done
 type: FEATURE
 title: >-
   Remote-access program P2 Phase C: upload endpoint, attachment fallback,
