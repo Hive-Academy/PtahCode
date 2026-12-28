@@ -21,6 +21,12 @@ export interface SentryErrorContext {
 @injectable()
 export class SentryService {
   private initialized = false;
+  /**
+   * Send gate of the live client. It closes synchronously when reporting is
+   * turned off and never reopens: the SDK still flushes and runs its own
+   * integrations while it closes, and none of that may leave the machine.
+   */
+  private gate: { open: boolean } | null = null;
 
   constructor(@inject(TOKENS.LOGGER) private readonly logger: Logger) {}
 
@@ -31,8 +37,21 @@ export class SentryService {
 
     const Sentry = require('@sentry/node') as typeof import('@sentry/node');
     const tracesSampleRate = this.resolveTracesSampleRate(options);
+    const gate = { open: true };
+    this.gate = gate;
     Sentry.init({
       dsn: options.dsn,
+      // Client reports are sent by the SDK on its own; with the opt-in model
+      // only events the user agreed to may leave.
+      sendClientReports: false,
+      transport: (transportOptions) => {
+        const transport = Sentry.makeNodeTransport(transportOptions);
+        return {
+          ...transport,
+          send: (envelope) =>
+            gate.open ? transport.send(envelope) : Promise.resolve({}),
+        };
+      },
       environment: options.environment,
       release: `ptah-extension@${options.release}`,
       tracesSampleRate,
@@ -134,6 +153,10 @@ export class SentryService {
     // flight must be able to initialize a new client, and the late close of
     // the old one must not clear the new client's state.
     this.initialized = false;
+    if (this.gate) {
+      this.gate.open = false;
+      this.gate = null;
+    }
     const Sentry = require('@sentry/node') as typeof import('@sentry/node');
     await Sentry.close(timeoutMs);
   }

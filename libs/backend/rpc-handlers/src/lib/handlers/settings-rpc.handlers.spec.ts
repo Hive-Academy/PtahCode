@@ -1324,6 +1324,38 @@ describe('SettingsRpcHandlers', () => {
       expect(result.result.skipped).not.toContain('config:model.selected');
     });
 
+    it('never turns error reports on from an import (#1695)', async () => {
+      const h = makeHarness();
+      (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue([
+        '/tmp/consent.json',
+      ]);
+      const config = {
+        'sentry.enabled': true,
+        'model.selected': 'claude-opus-4-7',
+      };
+      seedFile(JSON.stringify(makeValidExport({ config })));
+      h.importService.importSettings.mockResolvedValue(
+        makeImportResult({
+          skipped: Object.keys(config).map((key) => `config:${key}`),
+        }),
+      );
+      h.handlers.register();
+
+      const { result } = await call<{ result: SettingsImportResult }>(
+        h,
+        'settings:import',
+      );
+      expect(result.imported).toEqual(['config:model.selected']);
+      expect(result.errors).toEqual([
+        expect.stringContaining('Settings > Advanced > Privacy'),
+      ]);
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalledWith(
+        'ptah',
+        'sentry.enabled',
+        expect.anything(),
+      );
+    });
+
     it('refuses legacy and ineligible pins and reserves Setup keys for the paired RPC', async () => {
       const h = makeHarness();
       (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue([

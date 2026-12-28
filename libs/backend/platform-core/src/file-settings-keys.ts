@@ -95,6 +95,13 @@ const ADVANCED_SETTINGS_DEFAULTS: Record<string, unknown> = Object.fromEntries(
 );
 
 /**
+ * The consent setting for error reporting (#1695). Only the user's own
+ * action in Settings > Advanced > Privacy may turn it on: a settings import
+ * must never carry it.
+ */
+export const ERROR_REPORTING_SETTING_KEY = 'sentry.enabled';
+
+/**
  * Settings keys that route to file-based storage (~/.ptah/settings.json).
  *
  * Used by VscodeWorkspaceProvider and ElectronWorkspaceProvider for routing:
@@ -226,7 +233,7 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'canvas.maxRunningSessions',
   // Error reporting is opt-in (#1695): the Electron main process initializes
   // Sentry only when this is true. Default false comes from ADVANCED_SETTINGS.
-  'sentry.enabled',
+  ERROR_REPORTING_SETTING_KEY,
   'editorLauncher.lastTarget',
   'memory.embeddingModel',
   'memory.curatorModel',

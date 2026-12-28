@@ -161,6 +161,11 @@ describe('SentryService noise filter (beforeSend logic)', () => {
 });
 
 const sentryInitMock = jest.fn();
+const transportSendMock = jest.fn(async (_envelope: unknown) => ({}));
+const makeNodeTransportMock = jest.fn((_options: unknown) => ({
+  send: transportSendMock,
+  flush: async () => true,
+}));
 const sentryCloseMock = jest.fn(async (_timeout?: number) => true);
 const sentryStartSpanMock = jest.fn(
   (_opts: unknown, fn: (...args: unknown[]) => unknown) => fn(),
@@ -170,6 +175,7 @@ jest.mock(
   '@sentry/node',
   () => ({
     init: (...args: unknown[]) => sentryInitMock(...args),
+    makeNodeTransport: (options: unknown) => makeNodeTransportMock(options),
     close: (timeout?: number) => sentryCloseMock(timeout),
     startSpan: (opts: unknown, fn: (...args: unknown[]) => unknown) =>
       sentryStartSpanMock(opts, fn),
@@ -335,6 +341,70 @@ describe('SentryService — opt-in lifecycle (#1695)', () => {
     svc.initialize({ ...baseOptions, environment: 'production' });
     expect(sentryInitMock).toHaveBeenCalledTimes(2);
     expect(svc.isInitialized()).toBe(true);
+  });
+
+  type TestTransport = {
+    send: (envelope: unknown) => PromiseLike<unknown>;
+  };
+  const transportOf = (callIndex: number): TestTransport => {
+    const options = sentryInitMock.mock.calls[callIndex][0] as {
+      transport: (opts: unknown) => TestTransport;
+    };
+    return options.transport({});
+  };
+
+  it('turns off client reports, which the SDK would send on its own', () => {
+    const svc = new SentryService(makeServiceLogger());
+    svc.initialize({ ...baseOptions, environment: 'production' });
+    expect(sentryInitMock.mock.calls[0][0]).toMatchObject({
+      sendClientReports: false,
+    });
+  });
+
+  it('sends through the SDK transport while reporting is on', async () => {
+    const svc = new SentryService(makeServiceLogger());
+    svc.initialize({ ...baseOptions, environment: 'production' });
+    await transportOf(0).send('event-1');
+    expect(transportSendMock).toHaveBeenCalledWith('event-1');
+  });
+
+  it('drops every envelope from the moment shutdown starts, even if the flush is held or fails', async () => {
+    const svc = new SentryService(makeServiceLogger());
+    svc.initialize({ ...baseOptions, environment: 'production' });
+    const transport = transportOf(0);
+    sentryCloseMock.mockImplementationOnce(async () => {
+      throw new Error('flush failed');
+    });
+    await expect(svc.shutdown()).rejects.toThrow('flush failed');
+    await transport.send('late-event');
+    expect(transportSendMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the old client closed and the new client open after a re-enable during the close', async () => {
+    const svc = new SentryService(makeServiceLogger());
+    svc.initialize({ ...baseOptions, environment: 'production' });
+    const oldTransport = transportOf(0);
+    let settleClose: () => void = () => undefined;
+    sentryCloseMock.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          settleClose = () => resolve(true);
+        }),
+    );
+    const closing = svc.shutdown();
+    svc.initialize({ ...baseOptions, environment: 'production' });
+    const newTransport = transportOf(1);
+    settleClose();
+    await closing;
+    expect(svc.isInitialized()).toBe(true);
+    await oldTransport.send('old-client-event');
+    expect(transportSendMock).not.toHaveBeenCalled();
+    await newTransport.send('new-client-event');
+    expect(transportSendMock).toHaveBeenCalledTimes(1);
+    expect(transportSendMock).toHaveBeenCalledWith('new-client-event');
+    await svc.shutdown();
+    await newTransport.send('after-second-opt-out');
+    expect(transportSendMock).toHaveBeenCalledTimes(1);
   });
 
   it('does not call the SDK close when it was never initialized', async () => {

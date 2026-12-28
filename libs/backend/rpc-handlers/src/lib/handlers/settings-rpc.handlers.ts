@@ -58,6 +58,7 @@ import {
 } from './settings-rpc.schema';
 import {
   PLATFORM_TOKENS,
+  ERROR_REPORTING_SETTING_KEY,
   isBrowserPolicySettingKey,
   isFileBasedSettingKey,
 } from '@ptah-extension/platform-core';
@@ -611,6 +612,12 @@ export class SettingsRpcHandlers {
                 if (SETUP_PAIR_KEYS.has(key)) {
                   importResult.errors.push(
                     `config:${key}: Save the Setup provider and model together from their settings row.`,
+                  );
+                  continue;
+                }
+                if (key === ERROR_REPORTING_SETTING_KEY) {
+                  importResult.errors.push(
+                    `config:${key}: Turn error reports on in Settings > Advanced > Privacy.`,
                   );
                   continue;
                 }
