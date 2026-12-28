@@ -23,11 +23,13 @@ import {
   ClaudeRpcService,
   CommandDiscoveryFacade,
   LayoutBreakpointService,
+  PeerSessionFacade,
   SURFACE_ACTIVE,
   VSCodeService,
 } from '@ptah-extension/core';
 import {
   CommandCenterSendLockService,
+  SessionMcpStatusRegistry,
   TabManagerService,
   VoiceOwnerService,
 } from '@ptah-extension/chat-state';
@@ -46,6 +48,9 @@ import { ChatStore } from '../../../services/chat.store';
 import { SESSION_FOLDER_UNAVAILABLE_CODE } from '../../../services/message-sender.service';
 import { ComposerAttachmentsService } from '../../../services/composer-attachments.service';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
+import { McpStatusChipComponent } from '../mcp-status-chip.component';
+import { PeerSessionSendComponent } from '../peer-session-send/peer-session-send.component';
+import { PeerSessionSendState } from '../peer-session-send/peer-session-send-state';
 import { ComposerRestoreService } from '../../../services/composer-restore.service';
 import { ComposerInputController } from '../../../services/composer-input.controller';
 import { FilePickerService } from '../../../services/file-picker.service';
@@ -75,7 +80,19 @@ describe('ChatInputComponent live voice', () => {
     isCompactingForTab: () => false,
   };
 
-  function configure(): void {
+  /** Peer facade for the specs that render the real peer-send control. */
+  const peerFacade = {
+    sessions: signal([]),
+    isSending: signal(false),
+    refreshSessions: jest.fn().mockResolvedValue(undefined),
+    send: jest.fn(),
+  };
+
+  /**
+   * `realPeer` renders the real PeerSessionSendComponent and keeps the
+   * component's own provider list (the production PeerSessionSendState).
+   */
+  function configure(options: { realPeer?: boolean } = {}): void {
     TestBed.configureTestingModule({
       imports: [ChatInputComponent],
       providers: [
@@ -120,10 +137,14 @@ describe('ChatInputComponent live voice', () => {
           },
         },
         { provide: AppStateManager, useValue: appState },
+        { provide: PeerSessionFacade, useValue: peerFacade },
       ],
     }).overrideComponent(ChatInputComponent, {
       set: {
         imports: [
+          ...(options.realPeer
+            ? [PeerSessionSendComponent, McpStatusChipComponent]
+            : []),
           ComposerActivityDirective,
           ComposerTypeToExpandDirective,
           PtahIconButtonDirective,
@@ -131,11 +152,16 @@ describe('ChatInputComponent live voice', () => {
           ComposerCompactBarComponent,
           VoiceOrbComponent,
         ],
-        providers: [
-          ComposerCompactStore,
-          ComposerAttachmentsService,
-          ComposerInputController,
-        ],
+        ...(options.realPeer
+          ? {}
+          : {
+              providers: [
+                ComposerCompactStore,
+                PeerSessionSendState,
+                ComposerAttachmentsService,
+                ComposerInputController,
+              ],
+            }),
         schemas: [CUSTOM_ELEMENTS_SCHEMA],
       },
     });
@@ -913,6 +939,96 @@ describe('ChatInputComponent live voice', () => {
       expect(
         byId('composer-top-strip')?.querySelector('ptah-peer-session-send'),
       ).toBeNull();
+    });
+
+    describe('open peer dialog with the real control', () => {
+      const layoutCompact = signal(true);
+      const dialogs = () =>
+        (fixture.nativeElement as HTMLElement).querySelectorAll(
+          '[data-testid="peer-session-send-dialog"]',
+        );
+      const messageField = () =>
+        byId<HTMLTextAreaElement>('peer-session-message-input');
+
+      async function foldAndOpenPeerDialog(): Promise<void> {
+        layoutCompact.set(true);
+        configure({ realPeer: true });
+        TestBed.overrideProvider(LayoutBreakpointService, {
+          useValue: { isCompact: layoutCompact },
+        });
+        TestBed.inject(SessionMcpStatusRegistry).record('a', {
+          servers: [
+            { name: 'one', status: 'connected' },
+            { name: 'two', status: 'failed' },
+          ],
+          notices: [],
+        });
+        await create();
+        tabs.tabs.set([
+          { id: 'a', status: 'streaming' },
+          { id: 'b', status: 'loaded' },
+        ]);
+        await settle();
+        expect(byId('chat-composer-full')?.hasAttribute('inert')).toBe(true);
+        // Both real controls are in the folded bar.
+        expect(
+          byId('composer-compact-bar')?.querySelector(
+            'ptah-mcp-status-chip button',
+          )?.textContent,
+        ).toContain('1/2');
+        const trigger = byId(
+          'composer-compact-bar',
+        )?.querySelector<HTMLElement>(
+          '[data-testid="peer-session-send-trigger"]',
+        );
+        expect(trigger).toBeTruthy();
+        trigger?.click();
+        await settle();
+      }
+
+      /** One dialog, in the named place, holding the draft, focus and no inert. */
+      function expectUsableDialogIn(place: HTMLElement | null): void {
+        expect(place).toBeTruthy();
+        expect(dialogs().length).toBe(1);
+        expect(
+          place?.querySelector('[data-testid="peer-session-send-dialog"]'),
+        ).toBeTruthy();
+        expect(messageField()?.value).toBe('a draft for the peer');
+        expect(document.activeElement).toBe(messageField());
+        expect(byId('chat-composer-full')?.hasAttribute('inert')).toBe(false);
+      }
+
+      it('unfolds the composer under the dialog and keeps one usable dialog across the 640 px crossing', async () => {
+        await foldAndOpenPeerDialog();
+        // The open dialog is an overlay: the composer unfolds, so the dialog
+        // is not inert.
+        expect(byId('chat-composer-full')?.hasAttribute('inert')).toBe(false);
+        expect(dialogs().length).toBe(1);
+
+        // The user is typing in the dialog.
+        messageField()!.focus();
+        messageField()!.value = 'a draft for the peer';
+        messageField()!.dispatchEvent(new Event('input'));
+        await settle();
+        expect(document.activeElement).toBe(messageField());
+
+        layoutCompact.set(false);
+        await settle();
+        expectUsableDialogIn(query('.ptah-composer-status-line'));
+
+        layoutCompact.set(true);
+        await settle();
+        expectUsableDialogIn(byId('composer-top-strip'));
+      });
+
+      it('folds the composer again once the dialog closes', async () => {
+        await foldAndOpenPeerDialog();
+        expect(byId('chat-composer-full')?.hasAttribute('inert')).toBe(false);
+        byId('peer-session-cancel-btn')?.click();
+        await settle();
+        expect(dialogs().length).toBe(0);
+        expect(byId('chat-composer-full')?.hasAttribute('inert')).toBe(true);
+      });
     });
   });
 });

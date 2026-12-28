@@ -2,10 +2,11 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
-  afterNextRender,
+  afterEveryRender,
   computed,
   inject,
 } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
 import { LucideAngularModule, MessageSquare } from 'lucide-angular';
 import type {
   PeerSessionRow,
@@ -32,6 +33,9 @@ import { PeerSessionSendState } from './peer-session-send-state';
  *   `PeerSessionFacade.refreshSessions()` excluding the current session.
  * - Host surface: chat orchestrator scoped to active tab / SESSION_CONTEXT.
  */
+/** How many renders the focus restore waits for an inert host to open. */
+const RESTORE_ATTEMPTS = 6;
+
 @Component({
   selector: 'ptah-peer-session-send',
   standalone: true,
@@ -106,6 +110,7 @@ export class PeerSessionSendComponent {
     new PeerSessionSendState();
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly document = inject(DOCUMENT);
 
   private readonly _isOpen = this.state.isOpen;
   private readonly _selectedSessionId = this.state.selectedSessionId;
@@ -173,20 +178,40 @@ export class PeerSessionSendComponent {
 
   constructor() {
     // A host move creates this control on state that an earlier control left
-    // open. If focus was inside that dialog, take it back once the whole view
-    // (including the old control's removal) has rendered.
+    // open. If focus was inside that dialog, take it back once the view has
+    // rendered. The host can still be inert for a render or two (a composer
+    // that is unfolding), so the restore retries a few times. Before each try
+    // it checks who owns focus: if the user already moved to another element
+    // (a resize or a fold never steals focus), it stops and forgets.
     if (this.state.isOpen() && this.state.focusInDialog) {
-      afterNextRender(() => {
-        const field =
-          this.host.nativeElement.querySelector<HTMLTextAreaElement>(
-            '[data-testid="peer-session-message-input"]',
-          );
-        if (field && !field.disabled) {
-          field.focus();
-          field.setSelectionRange(field.value.length, field.value.length);
-        }
+      let attempts = 0;
+      const ref = afterEveryRender(() => {
+        attempts += 1;
+        const done = this.tryRestoreFocus() || attempts >= RESTORE_ATTEMPTS;
+        if (done) ref.destroy();
       });
     }
+  }
+
+  /** True when the restore is finished (focused, or no longer wanted). */
+  private tryRestoreFocus(): boolean {
+    if (!this.state.isOpen() || !this.state.focusInDialog) return true;
+    const active = this.document.activeElement;
+    if (active && active !== this.document.body) {
+      // Focus is already inside the dialog (keep it), or the user moved on.
+      if (!this.host.nativeElement.contains(active)) {
+        this.state.focusInDialog = false;
+      }
+      return true;
+    }
+    const field = this.host.nativeElement.querySelector<HTMLTextAreaElement>(
+      '[data-testid="peer-session-message-input"]',
+    );
+    if (!field || field.disabled) return false;
+    field.focus();
+    if (this.document.activeElement !== field) return false;
+    field.setSelectionRange(field.value.length, field.value.length);
+    return true;
   }
 
   /** Follows focus in and out of the dialog; see PeerSessionSendState. */

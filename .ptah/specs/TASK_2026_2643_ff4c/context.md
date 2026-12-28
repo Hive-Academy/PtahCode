@@ -32,6 +32,20 @@ Settings, Tasks, Marketplace, Reviews, Thoth, Dashboard. See the PR body for the
 - `test (shard 2/4)` (`ptah-electron:test`) died once with no output on head `952ad5e445` and passed on the
   next head. Not investigated further. Watch for a repeat.
 
+## Follow-up branch `fix/mobile-chat-followup` (review of e55ea00d66..57c9a60cc1)
+Fixes the four findings of the independent review of PR #2083:
+1. Major: an open peer dialog counts as a composer overlay (`overlayOpen`), so the composer unfolds
+   and stays unfolded while the dialog is open. The dialog is never inert across the 640 px crossing.
+2. Minor: the focus restore checks `document.activeElement` before each try (retry up to 6 renders)
+   and never takes focus from another element.
+3. Minor: at 320 px with playback, MCP "10/12" and peer send, Stop ended at 337 px (card edge 308 px).
+   Below 400 px the folded bar shows the MCP chip as dot and count (the word "MCP" stays for screen
+   readers). Measured now: Stop right edge 306 px, row scrollWidth = clientWidth = 295 px, in both
+   themes (`mobile-chat-layout.shot.ts`, test "keeps Stop whole"). The playback button is a copy of a
+   real icon button in that test, because the harness cannot start a live voice reply.
+4. Minor: the spec renders the real `PeerSessionSendComponent` with the production provider list
+   (`chat-input.live-voice.spec.ts`). It fails when the provider or the overlay rule is removed.
+
 ## Merge gate
 `git-real-git (macos-latest)` must pass on the exact merge head. It was cancelled twice on
 `57c9a60cc1` ("job was not acquired by Runner", macOS capacity).

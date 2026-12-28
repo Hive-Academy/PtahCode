@@ -358,6 +358,44 @@ describe('PeerSessionSendComponent', () => {
       outside.remove();
     });
 
+    it('does not take focus when the user moves to another element before the restore runs', () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        imports: [PeerSessionSendComponent],
+        providers: [
+          { provide: PeerSessionFacade, useValue: mockFacade },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: ChatStore, useValue: mockChatStore },
+          PeerSessionSendState,
+        ],
+      });
+      const outside = document.body.appendChild(
+        document.createElement('input'),
+      );
+      const first = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(first.nativeElement);
+      first.detectChanges();
+      first.componentInstance.open();
+      first.detectChanges();
+      (
+        first.nativeElement.querySelector(
+          '[data-testid="peer-session-message-input"]',
+        ) as HTMLTextAreaElement
+      ).focus();
+      first.destroy();
+
+      // The new control exists, but has not rendered yet. A resize moves the
+      // user to another element in that gap: the restore must not take focus.
+      const second = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(second.nativeElement);
+      outside.focus();
+      second.detectChanges();
+      TestBed.tick();
+      expect(document.activeElement).toBe(outside);
+      second.nativeElement.remove();
+      outside.remove();
+    });
+
     it('starts closed and empty for a host that provides no state', () => {
       expect(component.isOpen()).toBe(false);
       expect(component.message()).toBe('');

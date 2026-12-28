@@ -3,6 +3,7 @@
  *
  * Captures the Orchestra Canvas with one session, in Electron, at a narrow
  * viewport (390 x 844) and a wide viewport (1440 x 900), dark and light.
+ * A second test folds the composer at 320 and 390 px and measures Stop.
  * The narrow shots show the one-row header, the compact composer and the
  * status line. The audit sweep takes a 390 px shot of the other routed
  * surfaces. RPC is mocked as in `plan-limits-rail.shot.ts`.
@@ -28,6 +29,7 @@ const PREFIX = process.env['PTAH_SHOT_PREFIX'] ?? 'after';
 const png = { type: 'png', scale: 'css', animations: 'disabled' } as const;
 const NARROW = { width: 390, height: 844 } as const;
 const SMALL = { width: 360, height: 740 } as const;
+const TINY = { width: 320, height: 640 } as const;
 const WIDE = { width: 1440, height: 900 } as const;
 const AUDIT_VIEWS: readonly ElectronView[] = [
   'dashboard',
@@ -152,6 +154,11 @@ test('captures the compact chat layout at narrow and wide widths', async ({
       ...png,
       path: join(OUT, `${PREFIX}-chat-small-${theme}.png`),
     });
+    await resize(TINY);
+    await page.screenshot({
+      ...png,
+      path: join(OUT, `${PREFIX}-chat-tiny-${theme}.png`),
+    });
     await resize(NARROW);
     metrics[`narrow-${theme}`] = await page.evaluate(() => {
       const box = (selector: string) => {
@@ -186,5 +193,211 @@ test('captures the compact chat layout at narrow and wide widths', async ({
         `mobile-chat-layout audit ${view} skipped: ${(error as Error).message.split('\n')[0]}`,
       );
     }
+  }
+});
+
+interface FoldedBarMetrics {
+  viewport: number;
+  card: { left: number; right: number };
+  row: { clientWidth: number; scrollWidth: number };
+  expand: { width: number };
+  stop: { left: number; right: number; width: number; visible: boolean };
+  controls: Record<string, { left: number; right: number }>;
+}
+
+/**
+ * Stop must never be clipped by the folded bar at 320 px, with MCP, peer send
+ * and a voice playback button in the row. MCP, peer send and Stop are real. The
+ * playback button needs a live voice reply, which this harness cannot start, so
+ * the test adds a copy of a real icon button (same classes, same compact rules)
+ * to the row at the spot where the template projects it. The metrics log marks it.
+ */
+test('keeps Stop whole in the folded bar at 320 and 390 px', async ({
+  ui,
+  mainWindow: page,
+}) => {
+  test.setTimeout(240_000);
+  mkdirSync(OUT, { recursive: true });
+  const cdp = await page.context().newCDPSession(page);
+  const resize = async (size: {
+    width: number;
+    height: number;
+  }): Promise<void> => {
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      ...size,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await expect
+      .poll(() => page.evaluate(() => window.innerWidth))
+      .toBe(size.width);
+    await settled(page);
+  };
+
+  await ui.mockRpc({
+    'workspace:getInfo': {
+      folders: ['C:\\demo-workspace'],
+      root: 'C:\\demo-workspace',
+      activeFolder: 'C:\\demo-workspace',
+      name: 'demo-workspace',
+    },
+  });
+  await ui.prepare();
+  await resize(WIDE);
+  await ui.goto('canvas');
+  await page.locator('[data-testid="canvas-hero-new-session"]').click();
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  const board = page.locator('ptah-canvas-rail-board:visible').first();
+  await expect(board.locator('[data-rail-card]')).toHaveCount(1);
+  const tabId = await board
+    .locator('[data-rail-card]')
+    .first()
+    .getAttribute('data-tab-id');
+  if (!tabId) throw new Error('Rail card has no data-tab-id');
+
+  // 9999 servers connected and two that need action: the label (9999/10001) is wider than the row
+  // can hold, so the chip must clip it and keep Stop whole.
+  const servers = [
+    ...Array.from({ length: 9999 }, (_, i) => ({
+      name: `server-${i}`,
+      status: 'connected',
+    })),
+    { name: 'broken-a', status: 'failed' },
+    { name: 'broken-b', status: 'needs-auth' },
+  ];
+  await ui.pushEvent({
+    type: 'session:mcpStatus',
+    payload: { sessionId: tabId, servers, notices: [] },
+  });
+  // Streaming folds the composer into the one-row bar.
+  await board.evaluate((host, id: string) => {
+    const { ng } = window as unknown as {
+      ng?: {
+        getComponent(element: Element): {
+          tabs: { setStatus(tabId: string, status: string): void };
+        };
+      };
+    };
+    if (!ng)
+      throw new Error('Use copy-renderer-dev for Angular component access');
+    ng.getComponent(host).tabs.setStatus(id, 'streaming');
+  }, tabId);
+
+  const metrics: Record<string, FoldedBarMetrics> = {};
+  for (const theme of ['light', 'dark'] as const) {
+    await resize(WIDE);
+    await setTheme(page, theme);
+    for (const size of [TINY, NARROW]) {
+      await resize(size);
+      const sheet = page.locator('[data-compact-sheet]');
+      if ((await sheet.count()) > 0) {
+        await sheet
+          .getByRole('button', { name: /close|collapse/i })
+          .first()
+          .click();
+        await expect(sheet).toHaveCount(0);
+      }
+      const bar = page
+        .locator('[data-testid="composer-compact-bar"]:visible')
+        .first();
+      await expect(bar).toBeVisible();
+      await expect(bar.locator('[data-testid="chat-stop-btn"]')).toBeVisible();
+      await expect(bar.locator('ptah-mcp-status-chip button')).toBeVisible();
+      // The label is the one under test: the chip must show the wide count.
+      await expect(bar.locator('ptah-mcp-status-chip button')).toContainText(
+        '9999/10001',
+      );
+      await expect(
+        bar.locator('[data-testid="peer-session-send-trigger"]'),
+      ).toBeVisible();
+      // Synthetic playback button: a copy of a real icon button, placed first among the actions.
+      await bar.evaluate((card) => {
+        card
+          .querySelectorAll('[data-testid="chat-voice-compact-pause"]')
+          .forEach((n) => n.remove());
+        const source = document.querySelector<HTMLElement>(
+          '[data-testid="chat-live-voice-toggle"]',
+        );
+        const controls = card.querySelector(
+          '[data-testid="composer-compact-status-controls"]',
+        );
+        if (!source || !controls) throw new Error('missing source or controls');
+        const copy = source.cloneNode(true) as HTMLElement;
+        copy.setAttribute('data-testid', 'chat-voice-compact-pause');
+        copy.removeAttribute('id');
+        copy.classList.add('flex-shrink-0');
+        controls.before(copy);
+      });
+      await settled(page);
+      const key = `${size.width}-${theme}`;
+      metrics[key] = await bar.evaluate((card): FoldedBarMetrics => {
+        const rect = (el: Element | null) => {
+          const r = el?.getBoundingClientRect();
+          if (!r) throw new Error('element missing');
+          return r;
+        };
+        const row = card.querySelector('.ptah-compact-row') as HTMLElement;
+        const stop = rect(card.querySelector('[data-testid="chat-stop-btn"]'));
+        const cardRect = rect(card);
+        const at = (r: DOMRect) => ({
+          left: Math.round(r.left),
+          right: Math.round(r.right),
+        });
+        const hit = document.elementFromPoint(
+          stop.left + stop.width / 2,
+          stop.top + stop.height / 2,
+        );
+        return {
+          viewport: window.innerWidth,
+          card: at(cardRect),
+          row: { clientWidth: row.clientWidth, scrollWidth: row.scrollWidth },
+          expand: {
+            width: Math.round(
+              rect(
+                card.querySelector('[data-testid="composer-compact-expand"]'),
+              ).width,
+            ),
+          },
+          stop: {
+            ...at(stop),
+            width: Math.round(stop.width),
+            // The point at Stop's centre belongs to Stop: nothing covers or clips it.
+            visible: !!hit?.closest('[data-testid="chat-stop-btn"]'),
+          },
+          controls: {
+            playback: at(
+              rect(
+                card.querySelector('[data-testid="chat-voice-compact-pause"]'),
+              ),
+            ),
+            mcp: at(rect(card.querySelector('ptah-mcp-status-chip button'))),
+            peer: at(
+              rect(
+                card.querySelector('[data-testid="peer-session-send-trigger"]'),
+              ),
+            ),
+          },
+        };
+      });
+      await page.screenshot({
+        ...png,
+        path: join(OUT, `${PREFIX}-folded-${size.width}-${theme}.png`),
+      });
+    }
+  }
+  console.log(`mobile-chat-layout ${PREFIX} folded ${JSON.stringify(metrics)}`);
+  for (const [key, m] of Object.entries(metrics)) {
+    expect(m.stop.visible, `${key}: Stop is hit-testable`).toBe(true);
+    expect(m.stop.right, `${key}: Stop inside the card`).toBeLessThanOrEqual(
+      m.card.right,
+    );
+    expect(
+      m.stop.right,
+      `${key}: Stop inside the viewport`,
+    ).toBeLessThanOrEqual(m.viewport);
+    expect(
+      m.row.scrollWidth,
+      `${key}: row does not overflow`,
+    ).toBeLessThanOrEqual(m.row.clientWidth);
   }
 });
