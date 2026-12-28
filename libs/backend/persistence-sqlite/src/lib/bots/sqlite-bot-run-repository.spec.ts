@@ -384,7 +384,7 @@ describe('SqliteBotRunRepository', () => {
       }),
     ).toEqual({ status: 'lost-claim', reason: 'active-work' });
 
-    // Enqueue a steering run while r1 is running, then settle r1 as steered
+    // Enqueue a steering run while r1 is running, then confirm steer atomically
     const r3Steer = expectEnqueued(
       store.runRepo.enqueue({
         conversationId: conv.id,
@@ -395,8 +395,15 @@ describe('SqliteBotRunRepository', () => {
         steersRunId: r1.id,
       }),
     ).run;
+    expect(r3Steer.steerPending).toBe(true);
 
-    store.runRepo.settleRun({ runId: r1.id, state: 'steered' });
+    const confirmed = store.runRepo.confirmSteer({
+      targetRunId: r1.id,
+      steerRunId: r3Steer.id,
+    });
+    expect(confirmed.settled).toBe(true);
+    expect(confirmed.targetRun.state).toBe('steered');
+    expect(confirmed.steerRun.steerPending).toBe(false);
 
     // Double-claim of already settled r1 refuses with conflict
     expect(() =>
@@ -947,8 +954,6 @@ describe('SqliteBotRunRepository', () => {
     ).toThrow('active-work');
     expect(store.botRepo.get(bot.id, workspace)?.definition?.id).toBe(bot.id);
 
-    store.runRepo.settleRun({ runId: r1.id, state: 'steered' });
-
     // Create a steered run + successor link chain to verify FK-safe purge
     const r2 = expectEnqueued(
       store.runRepo.enqueue({
@@ -959,6 +964,7 @@ describe('SqliteBotRunRepository', () => {
         steersRunId: r1.id,
       }),
     ).run;
+    store.runRepo.confirmSteer({ targetRunId: r1.id, steerRunId: r2.id });
     store.runRepo.claimNext({
       conversationId: conv.id,
       expectedRevision: 1,
@@ -2001,11 +2007,12 @@ describe('SqliteBotRunRepository', () => {
       }),
     ).toEqual({ status: 'lost-claim', reason: 'active-work' });
 
-    // Recovery settles r1 as interrupted -> reservedSteer still wins over ordinary.
+    // Recovery settles r1 as interrupted with releasePendingSteers -> reservedSteer still wins over ordinary.
     store.runRepo.settleRun({
       runId: r1.id,
       state: 'interrupted',
       error: 'HOST_RESTARTED',
+      releasePendingSteers: true,
     });
     const claimedAfterReconcile = expectClaimed(
       store.runRepo.claimNext({
@@ -2062,6 +2069,7 @@ describe('SqliteBotRunRepository', () => {
       runId: claimedOrdinary.run.id,
       state: 'completed',
     });
+    store.runRepo.releaseSteerPending(staleSteer.id);
 
     const afterCompletedSnap = assertDefined(
       store.runRepo.findConversation(bot.id, '/workspace'),
@@ -2227,5 +2235,295 @@ describe('SqliteBotRunRepository', () => {
     });
     expect(link2Page.runs.map((r) => r.id)).toEqual([r3.id]);
     expect(link2Page.nextCursor).toBeNull();
+  });
+
+  it('excludes steer_pending = 1 rows from both claimNext and explicit-id claim until released', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+
+    const r1 = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'active run',
+      }),
+    ).run;
+    const claimed1 = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 100,
+        hostStartedAt: 1000,
+        initialTabId: 'tab-pending-gate',
+      }),
+    );
+
+    const pendingSteer = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'pending steer',
+        steersRunId: r1.id,
+      }),
+    ).run;
+    expect(pendingSteer.steerPending).toBe(true);
+
+    // Ordinary settle does NOT release steer_pending (peer must not claim locally rejected steers).
+    store.runRepo.settleRun({ runId: r1.id, state: 'failed', error: 'ERR' });
+
+    // 1. Default claimNext skips steer_pending = 1 when it is the only queued row.
+    expect(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 200,
+        hostStartedAt: 2000,
+        linkId: claimed1.link.id,
+      }),
+    ).toEqual({ status: 'empty' });
+
+    // 2. Explicit-id claim refuses steer_pending = 1 with conflict.
+    expect(() =>
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 200,
+        hostStartedAt: 2000,
+        linkId: claimed1.link.id,
+        expectedRunId: pendingSteer.id,
+      }),
+    ).toThrow('conflict');
+
+    // 3. With an ordinary queued row present, default claimNext skips pendingSteer and claims ordinary.
+    const ordinary = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'ordinary after pending steer',
+      }),
+    ).run;
+    expect(ordinary.steerPending).toBe(false);
+
+    const claimedOrdinary = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 200,
+        hostStartedAt: 2000,
+        linkId: claimed1.link.id,
+      }),
+    );
+    expect(claimedOrdinary.run.id).toBe(ordinary.id);
+    store.runRepo.settleRun({ runId: ordinary.id, state: 'completed' });
+
+    // 4. listPendingSteerRuns surfaces the held row + its target until released.
+    const pendingEntries = store.runRepo.listPendingSteerRuns();
+    expect(pendingEntries).toHaveLength(1);
+    expect(pendingEntries[0]?.steerRun.id).toBe(pendingSteer.id);
+    expect(pendingEntries[0]?.targetRun?.id).toBe(r1.id);
+
+    // 5. Releasing steer_pending makes the row claimable by both paths.
+    const released = store.runRepo.releaseSteerPending(pendingSteer.id);
+    expect(released.steerPending).toBe(false);
+    expect(store.runRepo.listPendingSteerRuns()).toHaveLength(0);
+
+    const claimedAfterRelease = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 200,
+        hostStartedAt: 2000,
+        linkId: claimed1.link.id,
+        expectedRunId: pendingSteer.id,
+      }),
+    );
+    expect(claimedAfterRelease.run.id).toBe(pendingSteer.id);
+    expect(claimedAfterRelease.run.steerPending).toBe(false);
+  });
+
+  it('confirmSteer atomically settles active target as steered and clears steer_pending, and is idempotent if target already terminal', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+
+    const r1 = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'first',
+      }),
+    ).run;
+    const claimed1 = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 100,
+        hostStartedAt: 1000,
+        initialTabId: 'tab-confirm-steer',
+      }),
+    );
+    const s1 = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'steer 1',
+        steersRunId: r1.id,
+      }),
+    ).run;
+
+    const res1 = store.runRepo.confirmSteer({
+      targetRunId: r1.id,
+      steerRunId: s1.id,
+    });
+    expect(res1.settled).toBe(true);
+    expect(res1.targetRun.state).toBe('steered');
+    expect(res1.steerRun.steerPending).toBe(false);
+
+    // Idempotent repeat does not fail or alter states.
+    const res1Again = store.runRepo.confirmSteer({
+      targetRunId: r1.id,
+      steerRunId: s1.id,
+    });
+    expect(res1Again.settled).toBe(false);
+    expect(res1Again.targetRun.state).toBe('steered');
+    expect(res1Again.steerRun.steerPending).toBe(false);
+
+    // When target already ended completed/stopped, confirmSteer preserves target state while still releasing steer_pending.
+    const claimedS1 = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 100,
+        hostStartedAt: 1000,
+        linkId: claimed1.link.id,
+      }),
+    );
+    const s2 = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'steer 2',
+        steersRunId: claimedS1.run.id,
+      }),
+    ).run;
+    store.runRepo.settleRun({ runId: claimedS1.run.id, state: 'stopped' });
+
+    const res2 = store.runRepo.confirmSteer({
+      targetRunId: claimedS1.run.id,
+      steerRunId: s2.id,
+    });
+    expect(res2.settled).toBe(false);
+    expect(res2.targetRun.state).toBe('stopped');
+    expect(res2.steerRun.steerPending).toBe(false);
+  });
+
+  it('refuses explicit expectedRunId claim with conflict when a higher-priority eligible steer exists', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+
+    const r1 = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'active run',
+      }),
+    ).run;
+    const claimed1 = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 100,
+        hostStartedAt: 1000,
+        initialTabId: 'tab-priority-check',
+      }),
+    );
+
+    const older = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'older queued work',
+      }),
+    ).run;
+
+    const steer = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'steering run',
+        steersRunId: r1.id,
+      }),
+    ).run;
+
+    store.runRepo.confirmSteer({
+      targetRunId: r1.id,
+      steerRunId: steer.id,
+    });
+
+    expect(() =>
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 200,
+        hostStartedAt: 2000,
+        linkId: claimed1.link.id,
+        expectedRunId: older.id,
+      }),
+    ).toThrow('conflict');
+
+    const claimed = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 200,
+        hostStartedAt: 2000,
+        linkId: claimed1.link.id,
+      }),
+    );
+    expect(claimed.run.id).toBe(steer.id);
   });
 });

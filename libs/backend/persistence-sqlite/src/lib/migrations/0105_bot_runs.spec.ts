@@ -163,6 +163,7 @@ function seedRun(
     prompt: 'hello',
     client_message_id: MSG_1,
     steers_run_id: null,
+    steer_pending: 0,
     resolved_config_json: null,
     host_pid: null,
     host_started_at: null,
@@ -371,6 +372,11 @@ describe('migration 0105_bot_runs', () => {
       // trigger !== 'manual' or blank bot_name rejected
       expect(() => seedRun(db, { trigger: 'cron' })).toThrow();
       expect(() => seedRun(db, { bot_name: '   ' })).toThrow();
+
+      // steer_pending must be 0 or 1 and non-null
+      expect(() => seedRun(db, { steer_pending: 2 })).toThrow();
+      expect(() => seedRun(db, { steer_pending: -1 })).toThrow();
+      expect(() => seedRun(db, { steer_pending: null })).toThrow();
 
       // Non-queued/non-cancelled run without revision or config rejected (except failed queued run with error_code & null started_at)
       expect(() =>

@@ -49,9 +49,14 @@ export class BotRunPump {
   private readonly locks = new Map<string, Promise<void>>();
   private readonly targets = new Map<string, BotPumpTarget>();
   private readonly dispatchingRunIds = new Set<string>();
-  private readonly steeringRunIds = new Set<string>();
+  /**
+   * Active steering target run ID mapped to the exact queued steer reservation
+   * run ID currently interrupting it.
+   */
+  private readonly steeringReservations = new Map<string, string>();
   private readonly stoppingRunIds = new Set<string>();
   private readonly stoppingConversationCounts = new Map<string, number>();
+  private readonly stopGenerations = new Map<string, number>();
   private readonly inFlightPreparations = new Map<
     string,
     {
@@ -66,15 +71,28 @@ export class BotRunPump {
   private readonly retiredSessions = new Set<string>();
   /**
    * Run IDs whose steer-rejection write (`failQueuedRun`) threw and has not
-   * yet committed. Kept ineligible for dispatch and retried immediately (up to
-   * {@link MAX_STEER_REJECTION_ATTEMPTS} total attempts) and at the start of
-   * every `dispatchLocked`/claim attempt for the lifetime of this process. If
-   * a failure write never commits before a process restart, the row remains
-   * `queued` on disk and is indistinguishable from a crash-after-reservation,
-   * so startup `reconcile` + pump will dispatch it (documented at-least-once
-   * semantics for an uncertain outcome).
+   * yet committed. Kept ineligible for local dispatch and retried immediately
+   * (up to {@link MAX_STEER_REJECTION_ATTEMPTS} total attempts) and at the
+   * start of every `dispatchLocked`/claim attempt on this host. Because every
+   * steering reservation is inserted with persisted `steer_pending = 1`, live
+   * peers with an empty in-memory set are also blocked from claiming the row
+   * while the target run's owner process remains alive. Only after the target
+   * owner dies does `reconcile` clear `steer_pending` (documented at-least-once
+   * limit for an uncertain outcome, scoped to target-owner death rather than
+   * local process restart).
    */
   private readonly pendingSteerRejections = new Set<string>();
+  /**
+   * Steer run IDs whose interrupt already succeeded while `confirmSteer` threw
+   * and has not yet committed. Mapped to `{ conversationId, targetRunId }` so
+   * `dispatchLocked`, same-ID retry, and service entry points can idempotently
+   * retry `confirmSteer` under the conversation lock without repeating the
+   * interrupt.
+   */
+  private readonly pendingSteerConfirmations = new Map<
+    string,
+    { readonly conversationId: string; readonly targetRunId: string }
+  >();
   /**
    * Run IDs whose pre-launch cancellation was confirmed (host start/send did
    * not launch or deliver) while the `stopped` settlement write threw. Kept
@@ -100,7 +118,11 @@ export class BotRunPump {
   }
 
   isSteering(runId: string): boolean {
-    return this.steeringRunIds.has(runId);
+    return this.steeringReservations.has(runId);
+  }
+
+  getSteeringReservation(targetRunId: string): string | undefined {
+    return this.steeringReservations.get(targetRunId);
   }
 
   isStopping(runId: string): boolean {
@@ -109,6 +131,47 @@ export class BotRunPump {
 
   isPendingSteerRejection(runId: string): boolean {
     return this.pendingSteerRejections.has(runId);
+  }
+
+  hasPendingSteerConfirmation(conversationId: string): boolean {
+    for (const entry of this.pendingSteerConfirmations.values()) {
+      if (entry.conversationId === conversationId) return true;
+    }
+    return false;
+  }
+
+  rememberPendingSteerConfirmation(
+    conversationId: string,
+    targetRunId: string,
+    steerRunId: string,
+  ): void {
+    this.pendingSteerConfirmations.set(steerRunId, {
+      conversationId,
+      targetRunId,
+    });
+  }
+
+  async resolvePendingSteerConfirmations(target: BotPumpTarget): Promise<void> {
+    if (this.disposed) {
+      throw new BotDomainError(
+        'PERSISTENCE_UNAVAILABLE',
+        'Bot conversation service has been disposed.',
+      );
+    }
+    if (!this.hasPendingSteerConfirmation(target.conversationId)) {
+      return;
+    }
+    await this.withConversationLock(target.conversationId, async () => {
+      for (const [steerRunId, entry] of [...this.pendingSteerConfirmations]) {
+        if (entry.conversationId !== target.conversationId) continue;
+        if (!this.tryCommitPendingSteerConfirmation(steerRunId)) {
+          throw new BotDomainError(
+            'PERSISTENCE_UNAVAILABLE',
+            'Bot storage is unavailable while confirming the steer.',
+          );
+        }
+      }
+    });
   }
 
   hasPendingCancelledPreparation(conversationId: string): boolean {
@@ -208,6 +271,7 @@ export class BotRunPump {
     readonly clientMessageId: string;
     readonly source: BotRunSource;
     readonly prompt: string;
+    readonly expectedStopGeneration?: number;
   }): Promise<StoredBotRun> {
     if (this.disposed) {
       throw new BotDomainError(
@@ -238,7 +302,37 @@ export class BotRunPump {
             ) ?? existing
           );
         }
-        if (existing.state === 'queued') {
+        if (this.pendingSteerConfirmations.has(existing.id)) {
+          if (!this.tryCommitPendingSteerConfirmation(existing.id)) {
+            throw new BotDomainError(
+              'PERSISTENCE_UNAVAILABLE',
+              'Bot storage is unavailable while confirming the steer.',
+            );
+          }
+        }
+        let current =
+          this.deps.runRepository.findRunByClientMessageId(
+            input.target.conversationId,
+            input.clientMessageId,
+          ) ?? existing;
+        if (current.state === 'queued') {
+          if (current.steerPending && current.steersRunId !== null) {
+            const targetRun = this.deps.runRepository.findRun(
+              input.target.conversationId,
+              current.steersRunId,
+            );
+            if (this.canSelfHealPendingSteer(current, targetRun)) {
+              this.releaseSteerPendingSafely(current.id);
+              current =
+                this.deps.runRepository.findRunByClientMessageId(
+                  input.target.conversationId,
+                  input.clientMessageId,
+                ) ?? current;
+            }
+          }
+          if (current.steerPending) {
+            return current;
+          }
           const snapshot = this.findConversationOrThrow(input.target);
           if (
             snapshot.activeRun === null &&
@@ -249,13 +343,25 @@ export class BotRunPump {
               this.deps.runRepository.findRunByClientMessageId(
                 input.target.conversationId,
                 input.clientMessageId,
-              ) ?? existing
+              ) ?? current
             );
           }
         }
-        return existing;
+        return current;
       }
 
+      if (
+        input.expectedStopGeneration !== undefined &&
+        this.stopGeneration(input.target.conversationId) !==
+          input.expectedStopGeneration
+      ) {
+        throw new BotDomainError(
+          'SESSION_ENDED',
+          'Stopped by the user before the message started.',
+        );
+      }
+
+      this.flushPendingSteerConfirmations(input.target.conversationId);
       const snapshot = this.findConversationOrThrow(input.target);
       if (snapshot.conversation.rolloverToken !== null) {
         throw new BotDomainError(
@@ -313,13 +419,13 @@ export class BotRunPump {
         return reserved.run;
       }
 
-      this.steeringRunIds.add(activeRun.id);
+      this.steeringReservations.set(activeRun.id, reserved.run.id);
       let interrupted = false;
       try {
         interrupted = await this.safeInterruptTurn(sessionId);
       } finally {
         if (!interrupted) {
-          this.steeringRunIds.delete(activeRun.id);
+          this.steeringReservations.delete(activeRun.id);
         }
       }
       if (!interrupted) {
@@ -355,7 +461,23 @@ export class BotRunPump {
             'Failed to interrupt the active turn.',
           );
         }
-        // Active run settled concurrently during interrupt; dispatch reservation.
+        // Active run settled concurrently during interrupt; dispatch reservation
+        // unless this host already marked it for rejection.
+        if (this.pendingSteerRejections.has(reserved.run.id)) {
+          if (!this.tryCommitPendingSteerRejection(reserved.run.id)) {
+            throw new BotDomainError(
+              'PERSISTENCE_UNAVAILABLE',
+              'Failed to interrupt the active turn and could not persist rejection.',
+            );
+          }
+          return (
+            this.deps.runRepository.findRunByClientMessageId(
+              input.target.conversationId,
+              input.clientMessageId,
+            ) ?? reserved.run
+          );
+        }
+        this.releaseSteerPendingSafely(reserved.run.id);
         await this.dispatchLocked(input.target, true);
         return (
           this.deps.runRepository.findRunByClientMessageId(
@@ -366,12 +488,33 @@ export class BotRunPump {
       }
 
       try {
-        this.deps.runRepository.settleRun({
-          runId: activeRun.id,
-          state: 'steered',
-        });
+        if (this.isStoppingConversation(input.target.conversationId)) {
+          this.deps.runRepository.settleRun({
+            runId: activeRun.id,
+            state: 'stopped',
+          });
+        } else {
+          try {
+            this.deps.runRepository.confirmSteer({
+              targetRunId: activeRun.id,
+              steerRunId: reserved.run.id,
+            });
+            this.pendingSteerConfirmations.delete(reserved.run.id);
+          } catch (error: unknown) {
+            if (!(
+              error instanceof BotRunRepositoryError &&
+              (error.code === 'conflict' || error.code === 'not-found')
+            )) {
+              this.pendingSteerConfirmations.set(reserved.run.id, {
+                conversationId: input.target.conversationId,
+                targetRunId: activeRun.id,
+              });
+            }
+            mapRunRepoError(error);
+          }
+        }
       } finally {
-        this.steeringRunIds.delete(activeRun.id);
+        this.steeringReservations.delete(activeRun.id);
       }
 
       await this.dispatchLocked(input.target, true);
@@ -389,6 +532,10 @@ export class BotRunPump {
     readonly cancelled: StoredBotRun[];
   }> {
     this.rememberTarget(target);
+    this.stopGenerations.set(
+      target.conversationId,
+      this.stopGeneration(target.conversationId) + 1,
+    );
     this.stoppingConversationCounts.set(
       target.conversationId,
       (this.stoppingConversationCounts.get(target.conversationId) ?? 0) + 1,
@@ -412,7 +559,7 @@ export class BotRunPump {
             const cancelled = this.deps.runRepository.cancelQueued(
               target.conversationId,
             );
-            this.clearPendingRejections(cancelled);
+            this.clearPendingSteerState(cancelled, target.conversationId);
             let stoppedRunId: string | null = null;
             if (
               abortedPrep !== null &&
@@ -442,7 +589,7 @@ export class BotRunPump {
             const cancelled = this.deps.runRepository.cancelQueued(
               target.conversationId,
             );
-            this.clearPendingRejections(cancelled);
+            this.clearPendingSteerState(cancelled, target.conversationId);
             return {
               stoppedRunId: outcome === 'stopped' ? activeRun.id : null,
               cancelled,
@@ -477,7 +624,7 @@ export class BotRunPump {
             const cancelled = this.deps.runRepository.cancelQueued(
               target.conversationId,
             );
-            this.clearPendingRejections(cancelled);
+            this.clearPendingSteerState(cancelled, target.conversationId);
             return {
               stoppedRunId: activeRun.id,
               cancelled,
@@ -507,16 +654,23 @@ export class BotRunPump {
       prep.controller.abort();
     }
     this.inFlightPreparations.clear();
+    this.steeringReservations.clear();
     this.stoppingConversationCounts.clear();
+    this.stopGenerations.clear();
     this.stoppingRunIds.clear();
     this.rerunNeeded.clear();
     this.expectedRetirements.clear();
     this.retiredSessions.clear();
     this.pendingSteerRejections.clear();
+    this.pendingSteerConfirmations.clear();
     this.pendingCancelledPreparations.clear();
   }
 
-  private isStoppingConversation(conversationId: string): boolean {
+  stopGeneration(conversationId: string): number {
+    return this.stopGenerations.get(conversationId) ?? 0;
+  }
+
+  isStoppingConversation(conversationId: string): boolean {
     return (this.stoppingConversationCounts.get(conversationId) ?? 0) > 0;
   }
 
@@ -529,13 +683,16 @@ export class BotRunPump {
       if (this.isStoppingConversation(target.conversationId)) return;
 
       this.flushPendingSteerRejections();
+      this.flushPendingSteerConfirmations(target.conversationId);
       this.flushPendingCancelledPreparations(target.conversationId);
+      this.selfHealPendingSteers(target.conversationId);
 
       const snapshot = this.findConversationOrThrow(target);
       if (snapshot.activeRun !== null) return;
       if (snapshot.conversation.rolloverToken !== null) return;
       const eligibleQueued = snapshot.queued.filter(
-        (run) => !this.pendingSteerRejections.has(run.id),
+        (run) =>
+          run.steerPending !== true && !this.pendingSteerRejections.has(run.id),
       );
       if (eligibleQueued.length === 0) return;
 
@@ -543,8 +700,19 @@ export class BotRunPump {
         ? this.deps.runRepository.activeOrLatestRun(snapshot.activeLink.id)
         : null;
       const headRunId = eligibleQueued[0].id;
-      const expectedRunId =
-        snapshot.queued[0]?.id !== headRunId ? headRunId : undefined;
+      const headIndex = snapshot.queued.findIndex(
+        (run) => run.id === headRunId,
+      );
+      const hasNonPendingLocalRejectionAhead = snapshot.queued
+        .slice(0, headIndex)
+        .some(
+          (run) =>
+            run.steerPending !== true &&
+            this.pendingSteerRejections.has(run.id),
+        );
+      const expectedRunId = hasNonPendingLocalRejectionAhead
+        ? headRunId
+        : undefined;
 
       let resolved: ResolvedBotExecution;
       try {
@@ -663,7 +831,9 @@ export class BotRunPump {
         }
         const currentHeadId =
           this.findConversationOrThrow(target).queued.find(
-            (run) => !this.pendingSteerRejections.has(run.id),
+            (run) =>
+              run.steerPending !== true &&
+              !this.pendingSteerRejections.has(run.id),
           )?.id ?? headRunId;
         this.failQueuedHeadSafely(currentHeadId, 'BOT_DISABLED');
         if (propagateConfigError) {
@@ -957,6 +1127,14 @@ export class BotRunPump {
     }
   }
 
+  private releaseSteerPendingSafely(runId: string): void {
+    try {
+      this.deps.runRepository.releaseSteerPending(runId);
+    } catch (error: unknown) {
+      mapRunRepoError(error);
+    }
+  }
+
   private rejectFailedSteerReservation(runId: string): boolean {
     this.pendingSteerRejections.add(runId);
     for (let attempt = 0; attempt < MAX_STEER_REJECTION_ATTEMPTS; attempt++) {
@@ -996,9 +1174,99 @@ export class BotRunPump {
     }
   }
 
-  private clearPendingRejections(runs: readonly StoredBotRun[]): void {
+  private clearPendingSteerState(
+    runs: readonly StoredBotRun[],
+    conversationId: string,
+  ): void {
     for (const run of runs) {
       this.pendingSteerRejections.delete(run.id);
+      this.pendingSteerConfirmations.delete(run.id);
+    }
+    for (const [steerRunId, entry] of [...this.pendingSteerConfirmations]) {
+      if (entry.conversationId === conversationId) {
+        this.pendingSteerConfirmations.delete(steerRunId);
+      }
+    }
+  }
+
+  private tryCommitPendingSteerConfirmation(steerRunId: string): boolean {
+    const entry = this.pendingSteerConfirmations.get(steerRunId);
+    if (!entry) return true;
+    try {
+      this.deps.runRepository.confirmSteer({
+        targetRunId: entry.targetRunId,
+        steerRunId,
+      });
+      this.pendingSteerConfirmations.delete(steerRunId);
+      return true;
+    } catch (error: unknown) {
+      // degradation-audit: reported — conflict/not-found clears stale entry; transient failure stays queued for retry
+      if (
+        error instanceof BotRunRepositoryError &&
+        (error.code === 'conflict' || error.code === 'not-found')
+      ) {
+        this.pendingSteerConfirmations.delete(steerRunId);
+        return true;
+      }
+      logInternalBotFailure(
+        this.deps.logger,
+        'Failed to confirm pending steer',
+        error,
+      );
+      return false;
+    }
+  }
+
+  private flushPendingSteerConfirmations(conversationId: string): void {
+    for (const [steerRunId, entry] of [...this.pendingSteerConfirmations]) {
+      if (entry.conversationId !== conversationId) continue;
+      this.tryCommitPendingSteerConfirmation(steerRunId);
+    }
+  }
+
+  private isSteerReservationInFlight(steerRunId: string): boolean {
+    for (const reservationId of this.steeringReservations.values()) {
+      if (reservationId === steerRunId) return true;
+    }
+    return false;
+  }
+
+  private canSelfHealPendingSteer(
+    steerRun: StoredBotRun,
+    targetRun: StoredBotRun | null,
+  ): boolean {
+    if (steerRun.state !== 'queued' || steerRun.steerPending !== true) {
+      return false;
+    }
+    if (this.pendingSteerRejections.has(steerRun.id)) {
+      return false;
+    }
+    if (this.isSteerReservationInFlight(steerRun.id)) {
+      return false;
+    }
+    if (targetRun === null) {
+      return false;
+    }
+    if (
+      targetRun.state === 'queued' ||
+      targetRun.state === 'starting' ||
+      targetRun.state === 'running'
+    ) {
+      return false;
+    }
+    const identity = this.deps.hostIdentity();
+    return (
+      targetRun.hostPid === identity.pid &&
+      targetRun.hostStartedAt === identity.startedAt
+    );
+  }
+
+  private selfHealPendingSteers(conversationId: string): void {
+    const pendingSteers = this.deps.runRepository.listPendingSteerRuns();
+    for (const { steerRun, targetRun } of pendingSteers) {
+      if (steerRun.conversationId !== conversationId) continue;
+      if (!this.canSelfHealPendingSteer(steerRun, targetRun)) continue;
+      this.releaseSteerPendingSafely(steerRun.id);
     }
   }
 

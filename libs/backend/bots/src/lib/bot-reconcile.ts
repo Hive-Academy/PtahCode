@@ -81,8 +81,44 @@ export async function runBotReconcile(
       runId: run.id,
       state: 'interrupted',
       error: 'HOST_RESTARTED',
+      releasePendingSteers: true,
     });
     if (res.settled) interruptedRuns++;
+  }
+
+  const pendingSteers = deps.runRepository.listPendingSteerRuns();
+  for (const { steerRun, targetRun } of pendingSteers) {
+    if (
+      targetRun !== null &&
+      (targetRun.state === 'starting' || targetRun.state === 'running')
+    ) {
+      continue;
+    }
+    const ownerAlive =
+      targetRun !== null
+        ? await isBotHostOwnerAlive(
+            deps.sessionHost,
+            deps.hostIdentity,
+            targetRun.hostPid,
+            targetRun.hostStartedAt,
+          )
+        : false;
+    if (ownerAlive) continue;
+    try {
+      deps.runRepository.releaseSteerPending(steerRun.id);
+    } catch (error: unknown) {
+      // degradation-audit: reported — conflict/not-found means row already transitioned; other failures logged
+      if (!(
+        error instanceof BotRunRepositoryError &&
+        (error.code === 'conflict' || error.code === 'not-found')
+      )) {
+        logInternalBotFailure(
+          deps.logger,
+          'Failed to release steer_pending for dead-owner target run',
+          error,
+        );
+      }
+    }
   }
 
   const rollovers = deps.runRepository.listActiveRollovers();

@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS bot_runs (
   prompt TEXT NOT NULL CHECK (length(prompt) <= 100000),
   client_message_id TEXT NOT NULL CHECK (length(trim(client_message_id)) > 0),
   steers_run_id TEXT NULL REFERENCES bot_runs(id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  steer_pending INTEGER NOT NULL DEFAULT 0 CHECK (steer_pending IN (0, 1)),
   resolved_config_json TEXT NULL,
   host_pid INTEGER NULL CHECK (host_pid IS NULL OR host_pid > 0),
   host_started_at INTEGER NULL CHECK (host_started_at IS NULL OR host_started_at >= 0),

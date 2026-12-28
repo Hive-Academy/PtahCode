@@ -371,6 +371,7 @@ export class BotRolloverCoordinator {
         systemPrompt: candidatePrompt,
         config: kickoffResolved.config,
         isRolloverKickoff: true,
+        signal: flight.launchAbort.signal,
       });
       void startPromise.then(
         (res) => {
@@ -743,6 +744,7 @@ export class BotRolloverCoordinator {
       message: reason,
       fallbackMessage: 'Rollover aborted.',
     });
+    flight.launchAbort.abort();
     if (
       flight.summaryStarted &&
       !flight.summarySettled &&

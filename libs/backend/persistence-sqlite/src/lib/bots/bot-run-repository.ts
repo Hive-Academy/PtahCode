@@ -62,6 +62,7 @@ export interface StoredBotRun extends BotRun {
   trigger: 'manual';
   hostPid: number | null;
   hostStartedAt: number | null;
+  steerPending?: boolean;
 }
 
 export interface BotConversationSnapshot {
@@ -159,11 +160,32 @@ export interface SettleBotRunInput {
    * confirmed non-delivery. Ignored for `running` rows and non-`stopped` states.
    */
   clearStartedAt?: boolean;
+  /**
+   * When settling a dead-owner run as `'interrupted'`, atomically releases
+   * `steer_pending` on queued steering reservations targeting this run.
+   */
+  releasePendingSteers?: boolean;
 }
 
 export interface SettleBotRunResult {
   settled: boolean;
   run: StoredBotRun;
+}
+
+export interface ConfirmBotSteerInput {
+  targetRunId: string;
+  steerRunId: string;
+}
+
+export interface ConfirmBotSteerResult {
+  settled: boolean;
+  targetRun: StoredBotRun;
+  steerRun: StoredBotRun;
+}
+
+export interface PendingSteerRunEntry {
+  steerRun: StoredBotRun;
+  targetRun: StoredBotRun | null;
 }
 
 export interface AddCandidateLinkInput {
@@ -228,6 +250,9 @@ export interface BotRunRepository {
   claimRolloverRun(input: ClaimRolloverRunInput): StoredBotRun;
   markRunning(runId: string): StoredBotRun;
   settleRun(input: SettleBotRunInput): SettleBotRunResult;
+  confirmSteer(input: ConfirmBotSteerInput): ConfirmBotSteerResult;
+  releaseSteerPending(runId: string): StoredBotRun;
+  listPendingSteerRuns(): PendingSteerRunEntry[];
   failQueuedRun(runId: string, errorCode: string): StoredBotRun;
   cancelQueued(conversationId: string): StoredBotRun[];
   bindSession(tabId: string, sdkSessionId: string): StoredBotSessionLink;

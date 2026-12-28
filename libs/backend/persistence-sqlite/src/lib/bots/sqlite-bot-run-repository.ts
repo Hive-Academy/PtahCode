@@ -31,12 +31,15 @@ import {
   type ClaimNextBotRunResult,
   type ClaimRolloverRunInput,
   type CommitRolloverResult,
+  type ConfirmBotSteerInput,
+  type ConfirmBotSteerResult,
   type EnqueueBotRunInput,
   type EnqueueBotRunResult,
   type FailRolloverResult,
   type ListBotRunsInput,
   type ListBotRunsResult,
   type OpenBotConversationInput,
+  type PendingSteerRunEntry,
   type SettleBotRunInput,
   type SettleBotRunResult,
   type StoredBotConversation,
@@ -218,6 +221,7 @@ export class SqliteBotRunRepository implements BotRunRepository {
         this.db.prepare(sql.SQL_NEXT_RUN_SEQ).get(conversationId),
       );
       const now = this.now();
+      const steerPending = steersRunId !== null ? 1 : 0;
       this.db
         .prepare(sql.SQL_INSERT_RUN)
         .run(
@@ -231,6 +235,7 @@ export class SqliteBotRunRepository implements BotRunRepository {
           prompt,
           clientMessageId,
           steersRunId,
+          steerPending,
           now,
         );
       this.touchConversation(conversationId, now);
@@ -448,8 +453,88 @@ export class SqliteBotRunRepository implements BotRunRepository {
       if (changed.changes !== 1)
         return { settled: false, run: this.loadRunById(runId) };
 
+      if (state === 'interrupted' && input.releasePendingSteers === true) {
+        this.db.prepare(sql.SQL_RELEASE_STEERS_FOR_TARGET).run(runId);
+      }
+
       this.touchConversation(existing.conversationId, now);
       return { settled: true, run: this.loadRunById(runId) };
+    });
+  }
+
+  confirmSteer(input: ConfirmBotSteerInput): ConfirmBotSteerResult {
+    const targetRunId = codecs.parseOrInvalid(
+      codecs.UuidSchema,
+      input.targetRunId,
+    );
+    const steerRunId = codecs.parseOrInvalid(
+      codecs.UuidSchema,
+      input.steerRunId,
+    );
+    if (targetRunId === steerRunId) this.fail('invalid');
+
+    return this.atomic(() => {
+      const target = this.loadRunById(targetRunId);
+      const steer = this.loadRunById(steerRunId);
+      if (target.conversationId !== steer.conversationId) this.fail('invalid');
+      if (steer.steersRunId !== null && steer.steersRunId !== target.id) {
+        this.fail('invalid');
+      }
+      if (target.state === 'queued') this.fail('conflict');
+
+      const now = this.now();
+      let settled = false;
+      if (!TERMINAL_STATES.has(target.state)) {
+        const changed = this.db
+          .prepare(sql.SQL_SETTLE_RUN)
+          .run('steered', null, now, targetRunId);
+        settled = changed.changes === 1;
+      }
+
+      const cleared = this.db
+        .prepare(sql.SQL_RELEASE_STEER_PENDING)
+        .run(steerRunId).changes;
+
+      if (settled || cleared > 0) {
+        this.touchConversation(target.conversationId, now);
+      }
+      return {
+        settled,
+        targetRun: this.loadRunById(targetRunId),
+        steerRun: this.loadRunById(steerRunId),
+      };
+    });
+  }
+
+  releaseSteerPending(runId: string): StoredBotRun {
+    const validId = codecs.parseOrInvalid(codecs.UuidSchema, runId);
+    return this.atomic(() => {
+      const existing = this.loadRunById(validId);
+      const cleared = this.db
+        .prepare(sql.SQL_RELEASE_STEER_PENDING)
+        .run(validId).changes;
+      if (cleared > 0) {
+        this.touchConversation(existing.conversationId, this.now());
+      }
+      return this.loadRunById(validId);
+    });
+  }
+
+  listPendingSteerRuns(): PendingSteerRunEntry[] {
+    return this.readAtomic(() => {
+      const rows = this.db.prepare(sql.SQL_PENDING_STEER_RUNS).all();
+      return rows.map((raw) => {
+        const steerRun = codecs.decodeRun(raw);
+        let targetRun: StoredBotRun | null = null;
+        if (steerRun.steersRunId !== null) {
+          const targetRaw = this.db
+            .prepare(sql.SQL_RUN_BY_ID)
+            .get(steerRun.steersRunId);
+          targetRun =
+            targetRaw === undefined ? null : codecs.decodeRun(targetRaw);
+        }
+        return { steerRun, targetRun };
+      });
     });
   }
 
@@ -489,6 +574,7 @@ export class SqliteBotRunRepository implements BotRunRepository {
       return queuedRows.map((raw) => ({
         ...codecs.decodeRun(raw),
         state: 'cancelled' as const,
+        steerPending: false,
         endedAt: now,
       }));
     });
@@ -940,7 +1026,14 @@ export class SqliteBotRunRepository implements BotRunRepository {
         .prepare(sql.SQL_RUN_BY_ID_AND_CONV)
         .get(expectedRunId, conversationId);
       if (raw === undefined) this.fail('not-found');
-      if (codecs.decodeRun(raw).state !== 'queued') this.fail('conflict');
+      const run = codecs.decodeRun(raw);
+      if (run.state !== 'queued' || run.steerPending) this.fail('conflict');
+      const topRaw = this.db
+        .prepare(sql.SQL_NEXT_QUEUED_RUN)
+        .get(conversationId);
+      if (topRaw !== undefined && codecs.decodeRun(topRaw).id !== run.id) {
+        this.fail('conflict');
+      }
       return raw;
     }
     return this.db.prepare(sql.SQL_NEXT_QUEUED_RUN).get(conversationId);

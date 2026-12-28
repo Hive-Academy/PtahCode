@@ -99,6 +99,7 @@ export interface ActiveRolloverFlight {
   readonly token: string;
   readonly oldSessionId: string;
   readonly oldTabId: string;
+  readonly launchAbort: AbortController;
   summaryRunId: string | null;
   kickoffRunId: string | null;
   candidateId: string | null;
@@ -144,6 +145,7 @@ export function createRolloverFlight(
     token,
     oldSessionId,
     oldTabId,
+    launchAbort: new AbortController(),
     summaryRunId: null,
     kickoffRunId: null,
     candidateId: null,

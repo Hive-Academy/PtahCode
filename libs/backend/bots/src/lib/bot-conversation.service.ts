@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import {
+  BotRunRepositoryError,
   type BotConversationSnapshot,
   type BotRepository,
   type BotRunRepository,
@@ -155,6 +156,13 @@ export class BotConversationService {
         resolved.workspaceRoot,
       );
     }
+    if (this.pump.hasPendingSteerConfirmation(snapshot.conversation.id)) {
+      await this.pump.resolvePendingSteerConfirmations(target);
+      snapshot = this.findConversationOrThrow(
+        resolved.bot.id,
+        resolved.workspaceRoot,
+      );
+    }
     if (
       snapshot.queued.length > 0 &&
       snapshot.activeRun === null &&
@@ -201,11 +209,16 @@ export class BotConversationService {
       workspaceRoot: authorizedRoot,
     };
     this.pump.rememberTarget(target);
+    const stopGeneration = this.pump.stopGeneration(snapshot.conversation.id);
     if (
       snapshot.activeRun !== null &&
       this.pump.hasPendingCancelledPreparation(snapshot.conversation.id)
     ) {
       await this.pump.resolvePendingCancelledPreparations(target);
+      snapshot = this.findConversationOrThrow(bot.id, authorizedRoot);
+    }
+    if (this.pump.hasPendingSteerConfirmation(snapshot.conversation.id)) {
+      await this.pump.resolvePendingSteerConfirmations(target);
       snapshot = this.findConversationOrThrow(bot.id, authorizedRoot);
     }
 
@@ -261,6 +274,13 @@ export class BotConversationService {
       await this.configResolver.assertSupportedSubmission(bot, authorizedRoot);
     }
 
+    if (this.pump.stopGeneration(snapshot.conversation.id) !== stopGeneration) {
+      throw new BotDomainError(
+        'SESSION_ENDED',
+        'Stopped by the user before the message started.',
+      );
+    }
+
     let run: StoredBotRun;
     if (params.mode === 'steer') {
       run = await this.pump.steer({
@@ -268,6 +288,7 @@ export class BotConversationService {
         clientMessageId: params.clientMessageId,
         source,
         prompt: params.prompt,
+        expectedStopGeneration: stopGeneration,
       });
     } else {
       let enqueued;
@@ -401,6 +422,16 @@ export class BotConversationService {
       this.pump.hasPendingCancelledPreparation(preRollover.conversation.id)
     ) {
       await this.pump.resolvePendingCancelledPreparations({
+        conversationId: preRollover.conversation.id,
+        botId: params.botId,
+        workspaceRoot: authorizedRoot,
+      });
+    }
+    if (
+      preRollover &&
+      this.pump.hasPendingSteerConfirmation(preRollover.conversation.id)
+    ) {
+      await this.pump.resolvePendingSteerConfirmations({
         conversationId: preRollover.conversation.id,
         botId: params.botId,
         workspaceRoot: authorizedRoot,
@@ -561,12 +592,16 @@ export class BotConversationService {
       if (!run || (run.state !== 'starting' && run.state !== 'running')) return;
       if (event.runId !== undefined && event.runId !== run.id) return;
 
-      const state =
-        this.pump.isSteering(run.id) && event.outcome === 'interrupted'
+      const isStopping =
+        this.pump.isStopping(run.id) ||
+        this.pump.isStoppingConversation(link.conversationId);
+      const steeringSteerRunId = this.pump.getSteeringReservation(run.id);
+      const state = isStopping
+        ? 'stopped'
+        : steeringSteerRunId !== undefined &&
+            (event.outcome === 'interrupted' || event.outcome === 'stopped')
           ? 'steered'
-          : this.pump.isStopping(run.id)
-            ? 'stopped'
-            : event.outcome;
+          : event.outcome;
       let persistedError: string | null = null;
       if (state === 'failed' || state === 'interrupted') {
         if (event.error !== undefined) {
@@ -585,17 +620,52 @@ export class BotConversationService {
               : 'SESSION_ENDED',
         });
       }
-      const settled = this.deps.runRepository.settleRun({
-        runId: run.id,
-        state,
-        error: persistedError,
-      });
-      if (!settled.settled) return;
+      let settledTarget: boolean;
+      if (
+        state === 'steered' &&
+        steeringSteerRunId !== undefined &&
+        !this.pump.isPendingSteerRejection(steeringSteerRunId)
+      ) {
+        try {
+          const confirmed = this.deps.runRepository.confirmSteer({
+            targetRunId: run.id,
+            steerRunId: steeringSteerRunId,
+          });
+          settledTarget = confirmed.settled;
+        } catch (error: unknown) {
+          // degradation-audit: reported — conflict/not-found is idempotent; transient failure is logged and tracked for pump retry
+          if (
+            error instanceof BotRunRepositoryError &&
+            (error.code === 'conflict' || error.code === 'not-found')
+          ) {
+            return;
+          }
+          logInternalBotFailure(
+            this.deps.logger,
+            'Failed to confirm steer on host turn-settled event',
+            error,
+          );
+          this.pump.rememberPendingSteerConfirmation(
+            link.conversationId,
+            run.id,
+            steeringSteerRunId,
+          );
+          return;
+        }
+      } else {
+        const settled = this.deps.runRepository.settleRun({
+          runId: run.id,
+          state,
+          error: persistedError,
+        });
+        settledTarget = settled.settled;
+      }
+      if (!settledTarget) return;
 
       if (
         event.outcome === 'completed' &&
         !this.pump.isSteering(run.id) &&
-        !this.pump.isStopping(run.id)
+        !isStopping
       ) {
         const target = this.pump.getTarget(link.conversationId);
         if (target) {
@@ -671,7 +741,8 @@ export class BotConversationService {
     if (
       this.pump.isDispatching(activeRun.id) ||
       this.pump.isSteering(activeRun.id) ||
-      this.pump.isStopping(activeRun.id)
+      this.pump.isStopping(activeRun.id) ||
+      this.pump.isStoppingConversation(snapshot.conversation.id)
     ) {
       return false;
     }

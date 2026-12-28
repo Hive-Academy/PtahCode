@@ -1258,4 +1258,116 @@ describe('BotRolloverCoordinator', () => {
       h3.cleanup();
     }
   });
+
+  it('Q2: passes flight AbortSignal to kickoff start and aborts it on cancel, timeout, or pre-aborted start without leaking token, run, or session', async () => {
+    const { bot, conv, oldLink } = setupActiveConversation(stores);
+
+    // 1. Kickoff start receives a live AbortSignal; cancel() while pending aborts it and still retires a late session.
+    let resolveCancelledStart!: (v: {
+      started: true;
+      sessionId: string;
+    }) => void;
+    let signalAbortEvents = 0;
+    const hCancel = createHarness(stores, {
+      start: (input) => {
+        input.signal?.addEventListener('abort', () => {
+          signalAbortEvents += 1;
+        });
+        return new Promise((resolve) => {
+          resolveCancelledStart = resolve;
+        });
+      },
+    });
+    try {
+      const pending = hCancel.coordinator.rollover(bot.id, ROOT);
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(hCancel.startedInputs).toHaveLength(1);
+      const startSignal = hCancel.startedInputs[0].signal;
+      expect(startSignal).toBeInstanceOf(AbortSignal);
+      expect(startSignal?.aborted).toBe(false);
+
+      await hCancel.coordinator.cancel(conv.id, 'Stopped by user.');
+      expect(startSignal?.aborted).toBe(true);
+      expect(signalAbortEvents).toBe(1);
+
+      const res = await pending;
+      expect(res.outcome).toBe('kept');
+      expect(res.conversation.activeLink?.id).toBe(oldLink.id);
+      expect(
+        stores.runRepo.findConversation(bot.id, ROOT)?.conversation
+          .rolloverToken,
+      ).toBeNull();
+
+      resolveCancelledStart({
+        started: true,
+        sessionId: 'late-cancel-cand-session',
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(hCancel.endedSessions).toContain('late-cancel-cand-session');
+    } finally {
+      hCancel.cleanup();
+    }
+
+    // 2. Flight timeout (abortFlight with timeout) while start is pending also aborts signal and retires late session.
+    let resolveTimeoutStart!: (v: { started: true; sessionId: string }) => void;
+    const hTimeout = createHarness(stores, {
+      rolloverTimeoutMs: 25,
+      start: () =>
+        new Promise((resolve) => {
+          resolveTimeoutStart = resolve;
+        }),
+    });
+    try {
+      const resTimeout = await hTimeout.coordinator.rollover(bot.id, ROOT);
+      expect(resTimeout.outcome).toBe('kept');
+      expect(resTimeout.reason).toBe('Rollover timed out.');
+      expect(hTimeout.startedInputs).toHaveLength(1);
+      expect(hTimeout.startedInputs[0].signal?.aborted).toBe(true);
+      expect(
+        stores.runRepo.findConversation(bot.id, ROOT)?.conversation
+          .rolloverToken,
+      ).toBeNull();
+
+      resolveTimeoutStart({
+        started: true,
+        sessionId: 'late-timeout-cand-session',
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(hTimeout.endedSessions).toContain('late-timeout-cand-session');
+    } finally {
+      hTimeout.cleanup();
+    }
+
+    // 3. Signal already aborted when start inspects it (returning started:false) leaves no token, unsettled run, or candidate session.
+    const hPreAborted = createHarness(stores, {
+      start: async (input) => {
+        // Trigger cancel right as start begins so input.signal.aborted is true before host launch.
+        void hPreAborted.coordinator.cancel(conv.id, 'Stopped by user.');
+        expect(input.signal?.aborted).toBe(true);
+        return {
+          started: false,
+          code: 'SESSION_ENDED',
+          reason: 'Bot session start was cancelled.',
+          confirmedNotDelivered: true,
+        };
+      },
+    });
+    try {
+      const resPre = await hPreAborted.coordinator.rollover(bot.id, ROOT);
+      expect(resPre.outcome).toBe('kept');
+      expect(resPre.conversation.activeLink?.id).toBe(oldLink.id);
+      const snap = stores.runRepo.findConversation(bot.id, ROOT);
+      expect(snap?.conversation.rolloverToken).toBeNull();
+      expect(snap?.activeRun).toBeNull();
+      expect(hPreAborted.coordinator.hasInFlight(conv.id)).toBe(false);
+      expect(hPreAborted.endedSessions).toEqual([]);
+      const kickoffRun = stores.runRepo
+        .listRuns({ conversationId: conv.id })
+        .runs.find((r) => r.id === hPreAborted.startedInputs[0].runId);
+      expect(kickoffRun?.state).toBe('stopped');
+    } finally {
+      hPreAborted.cleanup();
+    }
+  });
 });
