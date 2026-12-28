@@ -790,9 +790,9 @@ describe('StackSkillReviewComponent judged review', () => {
     fixture.detectChanges();
 
     expect(root.textContent).toContain('No skills found for this stack.');
-    expect(root.querySelector('[data-selection-count]')?.textContent?.trim()).toBe(
-      '0 selected',
-    );
+    expect(
+      root.querySelector('[data-selection-count]')?.textContent?.trim(),
+    ).toBe('0 selected');
     button(root, 'Continue without skills').click();
     expect(skip).toHaveBeenCalledTimes(1);
     expect(store.selectedIds().size).toBe(1);
@@ -807,11 +807,40 @@ describe('StackSkillReviewComponent judged review', () => {
     fixture.componentInstance.continueRequested.subscribe(requested);
     fixture.detectChanges();
 
-    button(root, 'Install 1 skill and continue').click();
+    expect(
+      root.querySelector('[data-selection-count]')?.textContent?.trim(),
+    ).toBe('0 of 2 selected');
+    button(root, 'Continue without skills').click();
 
     expect(skip).toHaveBeenCalledTimes(1);
     expect(requested).not.toHaveBeenCalled();
     expect(store.selectedIds().size).toBe(1);
+  });
+
+  it('counts only pooled skills in the rail and install button for mixed selections', () => {
+    const { fixture, root, store } = setup();
+    store.setSelectedIds(
+      new Set(['owner/repo/angular-patterns', 'owner/repo/old-skill']),
+    );
+    const skip = jest.fn();
+    const requested = jest.fn();
+    fixture.componentInstance.skip.subscribe(skip);
+    fixture.componentInstance.continueRequested.subscribe(requested);
+    fixture.detectChanges();
+
+    expect(
+      root.querySelector('[data-selection-count]')?.textContent?.trim(),
+    ).toBe('1 of 2 selected');
+    expect(root.querySelector('[data-selected-list]')?.textContent).toContain(
+      'angular-patterns',
+    );
+    expect(
+      root.querySelector('[data-selected-list]')?.textContent,
+    ).not.toContain('owner/repo/old-skill');
+    button(root, 'Install 1 skill and continue').click();
+
+    expect(requested).toHaveBeenCalledTimes(1);
+    expect(skip).not.toHaveBeenCalled();
   });
 
   it('shows the loading state, not the load-error state, during a normal first load', () => {

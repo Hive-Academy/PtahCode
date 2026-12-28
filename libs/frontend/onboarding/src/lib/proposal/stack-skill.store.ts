@@ -180,32 +180,32 @@ export class StackSkillStore {
    * retained keys restored from a saved selection that the pool may no longer
    * contain.
    */
-  private readonly poolKeyByCandidateId = computed<
-    ReadonlyMap<string, string>
-  >(() => {
-    const map = new Map<string, string>();
-    for (const rec of this.recommendations()) {
-      map.set(canonicalCandidateId(rec.skill), skillSelectionKey(rec.skill));
-    }
-    for (const skill of [
-      ...this.retainedSearchResults(),
-      ...this.searchResults(),
-    ]) {
-      map.set(canonicalCandidateId(skill), skillSelectionKey(skill));
-    }
-    for (const list of [
-      ...this.retainedItemSearchResultsByItemId().values(),
-      ...this.itemSearchResultsByItemId().values(),
-    ]) {
-      for (const skill of list) {
+  private readonly poolKeyByCandidateId = computed<ReadonlyMap<string, string>>(
+    () => {
+      const map = new Map<string, string>();
+      for (const rec of this.recommendations()) {
+        map.set(canonicalCandidateId(rec.skill), skillSelectionKey(rec.skill));
+      }
+      for (const skill of [
+        ...this.retainedSearchResults(),
+        ...this.searchResults(),
+      ]) {
         map.set(canonicalCandidateId(skill), skillSelectionKey(skill));
       }
-    }
-    for (const c of this.judge()?.candidates ?? []) {
-      map.set(canonicalCandidateId(c.candidateId), c.selectionKey);
-    }
-    return map;
-  });
+      for (const list of [
+        ...this.retainedItemSearchResultsByItemId().values(),
+        ...this.itemSearchResultsByItemId().values(),
+      ]) {
+        for (const skill of list) {
+          map.set(canonicalCandidateId(skill), skillSelectionKey(skill));
+        }
+      }
+      for (const c of this.judge()?.candidates ?? []) {
+        map.set(canonicalCandidateId(c.candidateId), c.selectionKey);
+      }
+      return map;
+    },
+  );
 
   public readonly selectionKeyByCandidateId = computed<
     ReadonlyMap<string, string>
@@ -231,6 +231,18 @@ export class StackSkillStore {
     ];
   });
 
+  /**
+   * Selected keys that are currently absent from the review pool (for example,
+   * search-only picks awaiting restoration or stale saved keys).
+   */
+  public readonly unpooledSelectionKeys = computed<readonly string[]>(() => {
+    const pool = this.poolKeyByCandidateId();
+    const keyMap = this.selectionKeyByCandidateId();
+    return [...this.selectedCandidateIds()]
+      .filter((cid) => !pool.has(cid))
+      .map((cid) => keyMap.get(cid) ?? cid);
+  });
+
   /** Consent-boundary selection keys (`source/skillId`), preserving team-builder compatibility. */
   public readonly selectedIds = computed<ReadonlySet<string>>(() => {
     const keyMap = this.selectionKeyByCandidateId();
@@ -243,7 +255,9 @@ export class StackSkillStore {
   ]);
   public readonly previewScriptCount = computed(() => {
     const previews = this.preview();
-    const ids = this.selectedIds();
+    const ids = this.judgedMode()
+      ? new Set(this.pooledSelectionKeys())
+      : this.selectedIds();
     if (
       !previews.length ||
       previews.length !== ids.size ||
@@ -636,11 +650,50 @@ export class StackSkillStore {
     this.judgeState.set(judge ? cloneSkillJudgeResult(judge) : null);
   }
 
+  /** Merge validated search-only skill entries for currently selected candidates into retained results. */
+  public mergeRetainedSearchResults(entries: readonly SkillShEntry[]): void {
+    if (!entries.length) return;
+    const selected = this.selectedCandidateIds();
+    const merged = new Map<string, SkillShEntry>();
+    for (const skill of this.retainedSearchResults()) {
+      const cid = canonicalCandidateId(skill);
+      if (selected.has(cid)) merged.set(cid, skill);
+    }
+    for (const skill of entries) {
+      const cid = canonicalCandidateId(skill);
+      if (selected.has(cid)) merged.set(cid, skill);
+    }
+    this.retainedSearchResultsState.set(
+      [...merged.values()].sort(compareSkillsByInstallsDesc),
+    );
+  }
+
+  private restoreRetainedItemSearchResults(
+    entriesByItem: ReadonlyMap<string, readonly SkillShEntry[]>,
+  ): void {
+    if (!entriesByItem.size) return;
+    const selected = this.selectedCandidateIds();
+    const next = new Map<string, readonly SkillShEntry[]>();
+    for (const [itemId, list] of entriesByItem) {
+      const deduped = [
+        ...new Map(
+          list
+            .filter((skill) => selected.has(canonicalCandidateId(skill)))
+            .map((skill) => [canonicalCandidateId(skill), skill]),
+        ).values(),
+      ].sort(compareSkillsByInstallsDesc);
+      if (deduped.length > 0) next.set(itemId, deduped);
+    }
+    if (next.size > 0) this.retainedItemSearchResultsState.set(next);
+  }
+
   public applyRecommendationResult(
     result: WizardRecommendAnalysisSkillsResult,
     options?: {
       discardDirtyDraft?: boolean;
       selection?: readonly string[];
+      retainedSearchEntries?: readonly SkillShEntry[];
+      retainedItemSearchEntries?: ReadonlyMap<string, readonly SkillShEntry[]>;
     },
   ): RecommendationApplyResult {
     const openDraft = this.openDraftState();
@@ -687,6 +740,12 @@ export class StackSkillStore {
     this.retainedSearchResultsState.set([]);
     this.customSelectionKeysState.set(new Map());
     if (options?.selection) this.setSelectedIds(new Set(options.selection));
+    if (options?.retainedSearchEntries?.length) {
+      this.mergeRetainedSearchResults(options.retainedSearchEntries);
+    }
+    if (options?.retainedItemSearchEntries?.size) {
+      this.restoreRetainedItemSearchResults(options.retainedItemSearchEntries);
+    }
     this.previewState.set([]);
     this.approvedIdsState.set(new Set());
     if (this.stageState() === 'consent') this.stageState.set('review');

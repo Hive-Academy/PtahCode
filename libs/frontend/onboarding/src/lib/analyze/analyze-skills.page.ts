@@ -22,6 +22,7 @@ import {
 } from '@ptah-extension/core';
 import {
   type SetupPairState,
+  type SkillShEntry,
   type WizardRecommendAnalysisSkillsResult,
 } from '@ptah-extension/shared';
 import { PtahAlertComponent, PtahButtonDirective } from '@ptah-extension/ui';
@@ -33,7 +34,10 @@ import {
   WizardRpcService,
 } from '@ptah-extension/setup-wizard';
 import { StackSkillStore } from '../proposal/stack-skill.store';
-import type { RecommendationApplyResult } from '../proposal/stack-coverage';
+import {
+  canonicalCandidateId,
+  type RecommendationApplyResult,
+} from '../proposal/stack-coverage';
 import { StackSkillConsentComponent } from '../proposal/stack-skill-consent.component';
 import {
   StackSkillReviewComponent,
@@ -46,9 +50,13 @@ import {
   skillPreviewRpcTimeoutMs,
 } from '../skill-consent-rpc-timeouts';
 import { AnalysisStepStore } from './analysis-step.store';
+import {
+  readCachedSkillReviewSearchEntries,
+  writeCachedSkillReviewSearchEntries,
+} from './skill-review-search-cache';
 
 type SetupRecoveryAction =
-    'choose-provider' | 'choose-model' | 'sign-in' | 'open-provider' | 'retry';
+  'choose-provider' | 'choose-model' | 'sign-in' | 'open-provider' | 'retry';
 
 export interface SetupBlockView {
   readonly message: string;
@@ -109,7 +117,10 @@ function buildSetupBlock(
     source: state.source,
     hasPriorResult,
   };
-  if (state.cause === 'not-installed' || state.cause === 'runtime-unavailable') {
+  if (
+    state.cause === 'not-installed' ||
+    state.cause === 'runtime-unavailable'
+  ) {
     return {
       ...base,
       actionLabel: 'Open provider settings',
@@ -560,8 +571,10 @@ export class AnalyzeSkillsPage implements OnInit {
     });
     effect(() => {
       const id = this.reviewRecordId();
-      if (!id || !this.summary()) return;
-      const selection = this.persistedSelectionKeys();
+      if (!id || !this.summary() || this.state.loading() || this.loadError()) {
+        return;
+      }
+      const selection = this.draftSelectionKeys();
       untracked(() => this.saveSelection(id, selection));
     });
     this.destroyRef.onDestroy(() => {
@@ -689,10 +702,7 @@ export class AnalyzeSkillsPage implements OnInit {
           error: null,
         });
       }
-      const result = this.state.applyRecommendationResult(review, {
-        selection: record.selection?.skillIds,
-      });
-      this.handleApplyRecommendationResult(result, review, false, version);
+      this.applyLoadedReview(review, record.id, { rerun: false, version });
     } catch (error: unknown) {
       // degradation-audit: reported - applyReviewFailure shows the load error or setup block in the current view.
       if (version !== this.version || this.destroyRef.destroyed) return;
@@ -766,23 +776,23 @@ export class AnalyzeSkillsPage implements OnInit {
   private releaseReview(): void {
     const id = this.reviewRecordId();
     if (!id) return;
-    if (this.summary()) this.saveSelection(id, this.persistedSelectionKeys());
+    if (this.summary() && !this.state.loading() && !this.loadError()) {
+      this.saveSelection(id, this.draftSelectionKeys());
+    }
     this.setupRuns.release(id);
     this.reviewRecordId.set(null);
   }
 
   /**
-   * The selection to persist downstream. The review can only act on keys that
-   * still exist in the current pool, and a load error shows no selection at
-   * all, so hidden retained keys are never written.
+   * Draft selection persisted during edits and navigation away. Keeps
+   * unresolved search picks in the draft until explicitly continued or resolved.
    */
-  private persistedSelectionKeys(): readonly string[] {
-    if (this.loadError()) return [];
-    if (this.state.loading()) return this.state.selectedSelectionKeys();
-    return this.state.pooledSelectionKeys();
+  private draftSelectionKeys(): readonly string[] {
+    return this.state.selectedSelectionKeys();
   }
 
   private saveSelection(id: string, selection: readonly string[]): void {
+    this.syncSearchEntryCache(id, selection);
     const saved = this.setupRuns.get(id)?.selection?.skillIds;
     if (
       saved?.length === selection.length &&
@@ -790,6 +800,152 @@ export class AnalyzeSkillsPage implements OnInit {
     )
       return;
     this.setupRuns.setSelection(id, selection);
+  }
+
+  private syncSearchEntryCache(
+    recordId: string,
+    selection: readonly string[],
+  ): void {
+    const selectedCids = new Set(selection.map(canonicalCandidateId));
+    const reviewPoolCids = new Set<string>([
+      ...this.state.recommendations().map((r) => canonicalCandidateId(r.skill)),
+      ...(this.state
+        .judge()
+        ?.candidates.map((c) => canonicalCandidateId(c.candidateId)) ?? []),
+    ]);
+    const itemEntries = new Map<string, SkillShEntry[]>();
+    const itemCids = new Set<string>();
+    const addItemEntries = (
+      source: ReadonlyMap<string, readonly SkillShEntry[]>,
+    ): void => {
+      for (const [itemId, list] of source) {
+        const bucket = itemEntries.get(itemId) ?? [];
+        const seen = new Set(bucket.map(canonicalCandidateId));
+        for (const skill of list) {
+          const cid = canonicalCandidateId(skill);
+          if (!selectedCids.has(cid) || seen.has(cid)) continue;
+          seen.add(cid);
+          itemCids.add(cid);
+          bucket.push(skill);
+        }
+        if (bucket.length > 0) itemEntries.set(itemId, bucket);
+      }
+    };
+    addItemEntries(this.state.retainedItemSearchResultsByItemId());
+    addItemEntries(this.state.itemSearchResultsByItemId());
+
+    const globalMap = new Map<string, SkillShEntry>();
+    for (const skill of [
+      ...this.state.retainedSearchResults(),
+      ...this.state.searchResults(),
+    ]) {
+      const cid = canonicalCandidateId(skill);
+      if (
+        selectedCids.has(cid) &&
+        !reviewPoolCids.has(cid) &&
+        !itemCids.has(cid)
+      ) {
+        globalMap.set(cid, skill);
+      }
+    }
+    writeCachedSkillReviewSearchEntries(
+      recordId,
+      [...globalMap.values()],
+      itemEntries,
+    );
+  }
+
+  private applyLoadedReview(
+    review: WizardRecommendAnalysisSkillsResult,
+    recordId: string,
+    options: {
+      readonly rerun: boolean;
+      readonly discardDirtyDraft?: boolean;
+      readonly version: number;
+    },
+  ): void {
+    const savedSelection = options.rerun
+      ? undefined
+      : this.setupRuns.get(recordId)?.selection?.skillIds;
+    const cached = savedSelection?.length
+      ? readCachedSkillReviewSearchEntries(recordId, savedSelection)
+      : null;
+    const applyResult = this.state.applyRecommendationResult(review, {
+      discardDirtyDraft: options.discardDirtyDraft,
+      selection: savedSelection,
+      retainedSearchEntries: cached?.global,
+      retainedItemSearchEntries: cached?.byItem,
+    });
+    this.handleApplyRecommendationResult(
+      applyResult,
+      review,
+      options.rerun,
+      options.version,
+    );
+    if (
+      applyResult.status === 'ok' &&
+      !options.rerun &&
+      this.state.unpooledSelectionKeys().length > 0
+    ) {
+      void this.resolveUnpooledSelections(recordId, options.version);
+    }
+  }
+
+  private async resolveUnpooledSelections(
+    recordId: string,
+    version: number,
+  ): Promise<void> {
+    const unresolved = this.state.unpooledSelectionKeys();
+    if (!unresolved.length) return;
+    const queries = new Map<string, Set<string>>();
+    for (const key of unresolved) {
+      const cid = canonicalCandidateId(key);
+      const parts = key.split('/').filter(Boolean);
+      const raw =
+        parts.length >= 3 ? parts.slice(2).join('/') : (parts.at(-1) ?? key);
+      const query = raw.trim().length >= 2 ? raw.trim() : key.trim();
+      if (query.length < 2) continue;
+      const bucket = queries.get(query) ?? new Set<string>();
+      bucket.add(cid);
+      queries.set(query, bucket);
+    }
+    await Promise.all(
+      [...queries.entries()].map(async ([query, targetSet]) => {
+        if (
+          version !== this.version ||
+          this.destroyRef.destroyed ||
+          this.reviewRecordId() !== recordId
+        ) {
+          return;
+        }
+        try {
+          const response = await this.rpc.call('wizard:search-skills', {
+            query,
+          });
+          if (
+            version !== this.version ||
+            this.destroyRef.destroyed ||
+            this.reviewRecordId() !== recordId
+          ) {
+            return;
+          }
+          if (!response.isSuccess() || !Array.isArray(response.data?.skills)) {
+            return;
+          }
+          const selected = this.state.selectedCandidateIds();
+          const matched = response.data.skills.filter((skill) => {
+            const cid = canonicalCandidateId(skill);
+            return targetSet.has(cid) && selected.has(cid);
+          });
+          if (matched.length > 0) {
+            this.state.mergeRetainedSearchResults(matched);
+            this.syncSearchEntryCache(recordId, this.draftSelectionKeys());
+          }
+        } catch {
+          // degradation-audit: optional-capability - unresolved search picks stay in the draft, excluded from consent until validated.
+        }
+      }),
+    );
   }
 
   private applySetupBlock(block: SetupBlockView): void {
@@ -945,13 +1101,11 @@ export class AnalyzeSkillsPage implements OnInit {
       const discardDirtyDraft = Boolean(
         confirmedDirtyDraft && this.matchesDirtyDraft(confirmedDirtyDraft),
       );
-      const applyResult = this.state.applyRecommendationResult(review, {
+      this.applyLoadedReview(review, record.id, {
+        rerun,
         discardDirtyDraft,
-        selection: rerun
-          ? undefined
-          : this.setupRuns.get(record.id)?.selection?.skillIds,
+        version,
       });
-      this.handleApplyRecommendationResult(applyResult, review, rerun, version);
     } catch {
       // degradation-audit: reported - applyLoadFailure shows a recommendation error in the current view.
       if (version === this.version && !this.destroyRef.destroyed) {
@@ -972,7 +1126,8 @@ export class AnalyzeSkillsPage implements OnInit {
     this.appState.requestSettingsTab({
       tab: 'providers',
       section: 'setup',
-      ...((block.action === 'sign-in' || block.action === 'open-provider') && block.provider
+      ...((block.action === 'sign-in' || block.action === 'open-provider') &&
+      block.provider
         ? { providerId: block.provider }
         : {}),
     });
@@ -1357,7 +1512,10 @@ export class AnalyzeSkillsPage implements OnInit {
             !isTerminalSetupRunStatus(record.status),
         );
       if (parent) {
-        this.saveSelection(parent.id, this.persistedSelectionKeys());
+        const selection = this.loadError()
+          ? []
+          : this.state.pooledSelectionKeys();
+        this.saveSelection(parent.id, selection);
         this.setupRuns.report(parent.id, {
           status: 'completed',
           step: 'selecting',

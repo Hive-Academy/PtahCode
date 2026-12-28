@@ -314,6 +314,7 @@ describe('AnalyzeSkillsPage', () => {
   }
 
   beforeEach(() => {
+    localStorage.clear();
     loaded.set({ manifest: { runId: 'run-1' } });
     root.set({ workspaceRoot: '/ws' });
     setupStateResponse = { kind: 'unset', effective: DEFAULT_PAIR };
@@ -806,6 +807,7 @@ describe('AnalyzeSkillsPage', () => {
     const fixture = TestBed.createComponent(AnalyzeSkillsPage);
     fixture.detectChanges();
     await fixture.whenStable();
+    fixture.detectChanges();
     const page = fixture.componentInstance;
     expect([...page.state.selectedIds()]).toEqual(['owner/repo/angular']);
 
@@ -815,15 +817,252 @@ describe('AnalyzeSkillsPage', () => {
     fixture.detectChanges();
     expect(page.loadError()).toBe(true);
     expect([...page.state.selectedIds()]).toEqual(['owner/repo/angular']);
-
-    await page.continueToGuidance();
     const review = runsFor('/ws').find(
       (record) => record.workflow === 'skill-review',
     );
+    expect(get(review?.id ?? '')?.selection).toEqual({
+      skillIds: ['owner/repo/angular'],
+    });
+
+    await page.continueToGuidance();
     expect(get(review?.id ?? '')?.selection).toEqual({ skillIds: [] });
 
     fixture.destroy();
     expect(get(review?.id ?? '')?.selection).toEqual({ skillIds: [] });
+  });
+
+  it('preserves a non-empty saved selection when a failed rerun is left without continuing', async () => {
+    recommendResponse = () =>
+      Promise.resolve({
+        isSuccess: () => true,
+        data: makeJudgedResultWithInstallAndBuild(),
+      });
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const page = fixture.componentInstance;
+    const review = runsFor('/ws').find(
+      (record) => record.workflow === 'skill-review',
+    );
+    expect(get(review?.id ?? '')?.selection).toEqual({
+      skillIds: ['owner/repo/angular'],
+    });
+
+    recommendResponse = () => Promise.reject(new Error('offline'));
+    page.retry();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(page.loadError()).toBe(true);
+    expect(get(review?.id ?? '')?.selection).toEqual({
+      skillIds: ['owner/repo/angular'],
+    });
+
+    fixture.destroy();
+    expect(get(review?.id ?? '')?.selection).toEqual({
+      skillIds: ['owner/repo/angular'],
+    });
+  });
+
+  it('skips autosave and release writes while a rerun is loading', async () => {
+    recommendResponse = () =>
+      Promise.resolve({
+        isSuccess: () => true,
+        data: makeJudgedResultWithInstallAndBuild(),
+      });
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const page = fixture.componentInstance;
+    const review = runsFor('/ws').find(
+      (record) => record.workflow === 'skill-review',
+    );
+    expect(get(review?.id ?? '')?.selection).toEqual({
+      skillIds: ['owner/repo/angular'],
+    });
+
+    let started = false;
+    let finishRerun!: (value: WizardRecommendAnalysisSkillsResult) => void;
+    recommendResponse = () =>
+      new Promise<WizardRecommendAnalysisSkillsResult>((resolve) => {
+        started = true;
+        finishRerun = resolve;
+      });
+    page.state.setSelectedIds(
+      new Set(['owner/repo/angular', 'owner/repo/stale']),
+    );
+    page.retry();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+
+    expect(started).toBe(true);
+    expect(page.state.loading()).toBe(true);
+    expect(get(review?.id ?? '')?.selection).toEqual({
+      skillIds: ['owner/repo/angular'],
+    });
+
+    fixture.destroy();
+    expect(get(review?.id ?? '')?.selection).toEqual({
+      skillIds: ['owner/repo/angular'],
+    });
+    finishRerun(makeJudgedResultWithInstallAndBuild());
+  });
+
+  it('preserves one recommendation and one search-only pick across leave and reopen', async () => {
+    const review = makeJudgedResultWithInstallAndBuild();
+    recommendResponse = () =>
+      Promise.resolve({ isSuccess: () => true, data: review });
+    const searchSkill: SkillShEntry = {
+      source: 'owner/repo',
+      skillId: 'eslint',
+      name: 'ESLint',
+      description: 'Lint rules',
+      installs: 200,
+      isInstalled: false,
+    };
+    const first = TestBed.createComponent(AnalyzeSkillsPage);
+    first.detectChanges();
+    await first.whenStable();
+    first.detectChanges();
+    const record = runsFor('/ws').find(
+      (entry) => entry.workflow === 'skill-review',
+    );
+    if (!record) throw new Error('Missing skill-review record');
+
+    call.mockImplementationOnce((method: string) => {
+      expect(method).toBe('wizard:search-skills');
+      return Promise.resolve({
+        isSuccess: () => true,
+        data: { skills: [searchSkill] },
+      });
+    });
+    await first.componentInstance.search('eslint');
+    first.componentInstance.toggleSelection('owner/repo/eslint');
+    first.detectChanges();
+
+    expect(get(record.id)?.selection).toEqual({
+      skillIds: ['owner/repo/angular', 'owner/repo/eslint'],
+    });
+    first.destroy();
+    expect(get(record.id)?.selection).toEqual({
+      skillIds: ['owner/repo/angular', 'owner/repo/eslint'],
+    });
+
+    getSkillReview.mockResolvedValue({
+      review,
+      reviewedAt: '2026-11-28T00:00:00.000Z',
+    });
+
+    const reopened = TestBed.createComponent(AnalyzeSkillsPage);
+    reopened.detectChanges();
+    await reopened.whenStable();
+    reopened.detectChanges();
+
+    const page2 = reopened.componentInstance;
+    expect(page2.state.selectedSelectionKeys()).toEqual([
+      'owner/repo/angular',
+      'owner/repo/eslint',
+    ]);
+    expect(page2.state.pooledSelectionKeys()).toEqual([
+      'owner/repo/angular',
+      'owner/repo/eslint',
+    ]);
+    expect(get(record.id)?.selection).toEqual({
+      skillIds: ['owner/repo/angular', 'owner/repo/eslint'],
+    });
+    expect(primaryButton(reopened.nativeElement).textContent?.trim()).toBe(
+      'Install 2 skills and continue',
+    );
+
+    call.mockImplementationOnce((method: string) => {
+      expect(method).toBe('wizard:preview-skills-for-consent');
+      return Promise.resolve({
+        isSuccess: () => true,
+        data: {
+          skills: [
+            {
+              skillName: 'owner/repo/angular',
+              contentHash: 'hash-a',
+              hasScripts: false,
+            },
+            {
+              skillName: 'owner/repo/eslint',
+              contentHash: 'hash-e',
+              hasScripts: false,
+            },
+          ],
+        },
+      });
+    });
+    primaryButton(reopened.nativeElement).click();
+    await reopened.whenStable();
+
+    expect(call).toHaveBeenCalledWith(
+      'wizard:preview-skills-for-consent',
+      { skills: ['owner/repo/angular', 'owner/repo/eslint'] },
+      { timeout: 300_000 },
+    );
+    expect(page2.state.consentOpen()).toBe(true);
+    expect(page2.state.preview().map((s) => s.skillName)).toEqual([
+      'owner/repo/angular',
+      'owner/repo/eslint',
+    ]);
+  });
+
+  it('keeps unresolved search picks in the draft and excludes them from consent until validated', async () => {
+    const { record } = seedRoutedReview();
+    setSelection(record.id, ['owner/repo/angular', 'owner/repo/remote-only']);
+    let resolveSearch!: (value: unknown) => void;
+    call.mockImplementationOnce(
+      (method: string) =>
+        new Promise((resolve) => {
+          expect(method).toBe('wizard:search-skills');
+          resolveSearch = resolve;
+        }),
+    );
+
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const page = fixture.componentInstance;
+    expect(get(record.id)?.selection).toEqual({
+      skillIds: ['owner/repo/angular', 'owner/repo/remote-only'],
+    });
+    expect(page.state.pooledSelectionKeys()).toEqual(['owner/repo/angular']);
+    expect(primaryButton(fixture.nativeElement).textContent?.trim()).toBe(
+      'Install 1 skill and continue',
+    );
+
+    resolveSearch({
+      isSuccess: () => true,
+      data: {
+        skills: [
+          {
+            source: 'owner/repo',
+            skillId: 'remote-only',
+            name: 'Remote Only',
+            description: 'Validated from registry',
+            installs: 50,
+            isInstalled: false,
+          },
+        ],
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(page.state.pooledSelectionKeys()).toEqual([
+      'owner/repo/angular',
+      'owner/repo/remote-only',
+    ]);
+    expect(primaryButton(fixture.nativeElement).textContent?.trim()).toBe(
+      'Install 2 skills and continue',
+    );
   });
 
   it('persists no retained selection when the pool is empty', async () => {
@@ -879,6 +1118,16 @@ describe('AnalyzeSkillsPage', () => {
       { skills: ['owner/repo/angular'] },
       { timeout: 165_000 },
     );
+    expect(page.state.stage()).toBe('consent');
+    expect(page.state.consentOpen()).toBe(true);
+    expect(page.state.preview()).toEqual([
+      {
+        skillName: 'owner/repo/angular',
+        contentHash: 'hash',
+        hasScripts: false,
+      },
+    ]);
+    expect(page.state.error()).toBeNull();
   });
 
   it('reviews selected skills, installs with consent, and continues to guidance', async () => {
@@ -2046,13 +2295,13 @@ describe('AnalyzeSkillsPage', () => {
       'not-installed',
       'kimi-cli',
       'This provider’s command-line app is not installed. Install it and try again.',
-        'Open provider settings',
+      'Open provider settings',
     ],
     [
       'runtime-unavailable',
       'antigravity-cli',
       'This provider could not start. Try again.',
-        'Open provider settings',
+      'Open provider settings',
     ],
     [
       'cooling-down',
@@ -2091,12 +2340,16 @@ describe('AnalyzeSkillsPage', () => {
         element.querySelector('[data-testid="setup-model-blocked"]')
           ?.textContent,
       ).toContain(message);
-      const recovery = element.querySelector<HTMLButtonElement>('[data-testid="setup-model-recovery-action"]');
+      const recovery = element.querySelector<HTMLButtonElement>(
+        '[data-testid="setup-model-recovery-action"]',
+      );
       expect(recovery?.textContent?.trim()).toBe(action);
       if (action === 'Open provider settings') {
         recovery?.click();
         expect(requestSettingsTab).toHaveBeenCalledWith({
-          tab: 'providers', section: 'setup', providerId: provider,
+          tab: 'providers',
+          section: 'setup',
+          providerId: provider,
         });
       }
       fixture.destroy();
