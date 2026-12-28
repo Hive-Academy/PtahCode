@@ -196,22 +196,21 @@ test('captures the compact chat layout at narrow and wide widths', async ({
   }
 });
 
+interface Box {
+  left: number;
+  right: number;
+  width: number;
+  height: number;
+}
+
 interface FoldedBarMetrics {
   viewport: number;
   card: { left: number; right: number };
   row: { clientWidth: number; scrollWidth: number };
-  expand: { width: number };
-  stop: {
-    left: number;
-    right: number;
-    width: number;
-    height: number;
-    visible: boolean;
-  };
-  controls: Record<
-    string,
-    { left: number; right: number; width: number; height: number }
-  >;
+  expand: Box;
+  divider: Box;
+  stop: Box & { visible: boolean };
+  controls: Record<string, Box>;
 }
 
 /**
@@ -348,13 +347,12 @@ test('keeps Stop whole in the folded bar at 320 and 390 px', async ({
         const row = card.querySelector('.ptah-compact-row') as HTMLElement;
         const stop = rect(card.querySelector('[data-testid="chat-stop-btn"]'));
         const cardRect = rect(card);
-        // Two decimals: whole-pixel rounding can hide a sub-pixel overlap.
-        const px = (n: number) => Math.round(n * 100) / 100;
-        const at = (r: DOMRect) => ({
-          left: px(r.left),
-          right: px(r.right),
-          width: px(r.width),
-          height: px(r.height),
+        // Raw values: rounding can hide a sub-pixel overlap or a 43.99 px target.
+        const at = (r: DOMRect): Box => ({
+          left: r.left,
+          right: r.right,
+          width: r.width,
+          height: r.height,
         });
         const hit = document.elementFromPoint(
           stop.left + stop.width / 2,
@@ -364,13 +362,16 @@ test('keeps Stop whole in the folded bar at 320 and 390 px', async ({
           viewport: window.innerWidth,
           card: at(cardRect),
           row: { clientWidth: row.clientWidth, scrollWidth: row.scrollWidth },
-          expand: {
-            width: Math.round(
-              rect(
-                card.querySelector('[data-testid="composer-compact-expand"]'),
-              ).width,
+          expand: at(
+            rect(card.querySelector('[data-testid="composer-compact-expand"]')),
+          ),
+          divider: at(
+            rect(
+              card.querySelector(
+                '[data-testid="composer-compact-stop-divider"]',
+              ),
             ),
-          },
+          ),
           stop: {
             ...at(stop),
             // The point at Stop's centre belongs to Stop: nothing covers or clips it.
@@ -420,9 +421,18 @@ test('keeps Stop whole in the folded bar at 320 and 390 px', async ({
       m.controls['peer'].right,
       `${key}: Peer ends before Stop`,
     ).toBeLessThanOrEqual(m.stop.left);
+    expect(
+      m.controls['peer'].right,
+      `${key}: Peer ends before the divider`,
+    ).toBeLessThanOrEqual(m.divider.left);
+    expect(
+      m.divider.right,
+      `${key}: divider ends before Stop`,
+    ).toBeLessThanOrEqual(m.stop.left);
     // Touch targets: every folded button keeps at least 44 px in both axes.
     for (const [name, c] of Object.entries({
       ...m.controls,
+      expand: m.expand,
       stop: m.stop,
     })) {
       expect(c.width, `${key}: ${name} width`).toBeGreaterThanOrEqual(44);
