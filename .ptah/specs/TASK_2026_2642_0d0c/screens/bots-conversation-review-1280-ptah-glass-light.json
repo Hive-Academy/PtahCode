@@ -1,0 +1,33 @@
+{
+  "evidence": [
+    {
+      "image": "bots-conversation-bots-page-with-talk-button-1280-ptah-glass-light.png",
+      "overflow": false
+    },
+    {
+      "image": "bots-conversation-panel-empty-1280-ptah-glass-light.png",
+      "overflow": false
+    },
+    {
+      "image": "bots-conversation-panel-working-1280-ptah-glass-light.png",
+      "overflow": false
+    },
+    {
+      "image": "bots-conversation-panel-queued-1280-ptah-glass-light.png",
+      "overflow": false
+    },
+    {
+      "image": "bots-conversation-panel-error-refusal-1280-ptah-glass-light.png",
+      "overflow": false
+    },
+    {
+      "image": "bots-conversation-panel-rollover-banner-1280-ptah-glass-light.png",
+      "overflow": false
+    },
+    {
+      "image": "bots-conversation-panel-disabled-1280-ptah-glass-light.png",
+      "overflow": false
+    }
+  ],
+  "softErrors": []
+}
