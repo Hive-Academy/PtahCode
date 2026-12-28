@@ -31,7 +31,7 @@ async function shot(page: Page, name: string, theme: Theme, glass = true, parkPo
   // The review drawer covers the right edge: park on the backdrop so no drawer scrollbar gets a hover state.
   const park = name === 'review-settings-before' ? { x: 300, y: 990 } : { x: 1590, y: 990 };
   await settle(page, theme, glass, parkPointer ? park : null);
-  const target = name === 'ready-workspace' ? page.getByTestId('workspace-header')
+  const target = name === 'ready-workspace' ? page.locator('ptah-setup-strip')
     : name.startsWith('chat-rail-') ? page.locator('ptah-canvas-rail aside > header')
     : name === 'review-settings-before' ? page.getByRole('dialog', { name: 'Review settings' })
     : page;
@@ -40,7 +40,7 @@ async function shot(page: Page, name: string, theme: Theme, glass = true, parkPo
   });
 }
 
-test('onboarding analysis ready and workspace header', async ({ ui, page }) => {
+test('onboarding analysis ready and setup strip', async ({ ui, page }) => {
   await ui.goto('onboarding');
   const home = page.locator('ptah-onboarding-home');
   await expect(home).toBeVisible();
@@ -52,7 +52,7 @@ test('onboarding analysis ready and workspace header', async ({ ui, page }) => {
   }
   await ui.goto('onboarding');
   await page.getByTestId('onboarding-review-ready').click();
-  await expect(page.getByTestId('workspace-header')).toBeVisible();
+  await expect(page.getByTestId('ready-connection-step')).toBeVisible();
   for (const theme of ['dark', 'light'] as const) await shot(page, 'ready-workspace', theme);
 });
 

@@ -1,0 +1,193 @@
+<article
+  class="grid gap-2 rounded-xl border border-base-content/10 bg-base-200 p-4"
+>
+  <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+    <h3 class="np-item-title m-0 min-w-0 flex-1 basis-56 text-balance">
+      <button
+        type="button"
+        class="flex w-full items-center gap-2 rounded py-1 text-left font-semibold"
+        [attr.aria-expanded]="expanded()"
+        [attr.aria-controls]="bodyId()"
+        (click)="toggled.emit()"
+      >
+        <span
+          aria-hidden="true"
+          class="inline-block transition-transform motion-reduce:transition-none"
+          [class.rotate-90]="expanded()"
+          >▸</span
+        >
+        {{ decision().title }}
+      </button>
+    </h3>
+    @if (costly(); as label) {
+      <span
+        ptahBadge
+        tone="warn"
+        class="chip-contrast gap-1"
+        data-testid="costly-marker"
+      >
+        <lucide-angular [img]="CircleDollarSign" class="size-3.5" aria-hidden="true" />
+        {{ label }}
+      </span>
+    }
+    @if (showStanding()) {
+      <ptah-status [status]="standing().status" [label]="standing().label" />
+    }
+    @if (costly() !== null && !view().needsConfirmation) {
+      <button
+        ptahButton
+        type="button"
+        size="sm"
+        [variant]="first() ? 'primary' : 'secondary'"
+        [attr.aria-label]="
+          (view().pendingOptionId ? 'Change answer: ' : 'Decide now: ') +
+          decision().title
+        "
+        (click)="decide($event)"
+      >
+        {{ view().pendingOptionId ? 'Change answer' : 'Decide now' }}
+      </button>
+    }
+    <button
+      ptahButton
+      type="button"
+      size="sm"
+      variant="secondary"
+      [attr.aria-label]="'Compare options for: ' + decision().title"
+      (click)="compare.emit(decision().id)"
+    >
+      Compare options
+    </button>
+  </div>
+
+  <p class="np-body np-measure m-0 [overflow-wrap:anywhere]">
+    {{ lede() }}
+  </p>
+  @if (holdsStep(); as hold) {
+    <p
+      class="np-meta m-0 inline-flex items-center gap-1.5 font-semibold"
+      data-testid="holds-up"
+    >
+      <lucide-angular
+        [img]="Flag"
+        class="size-3.5 shrink-0"
+        aria-hidden="true"
+      />
+      {{ hold }}. Ptah waits for your answer before the next stage.
+    </p>
+  }
+
+  <div [id]="bodyId()" [hidden]="!expanded()">
+    <div class="grid gap-3 pt-1">
+      @if (sourceLabel(); as source) {
+        <p class="np-meta m-0 text-base-content-muted">{{ source }}</p>
+      }
+      @if (pendingLabel(); as picked) {
+        <p class="np-body m-0"><strong>Your answer:</strong> {{ picked }}</p>
+      }
+
+      @if (view().needsConfirmation) {
+        <div class="grid gap-2">
+          <p class="np-body m-0">
+            Ptah recorded <strong>{{ recordedLabel() }}</strong
+            >. You have not said this choice yourself.
+          </p>
+          <div>
+            <button
+              ptahButton
+              type="button"
+              size="sm"
+              variant="primary"
+              [attr.aria-label]="'Yes, this is my choice: ' + decision().title"
+              (click)="confirm.emit(decision().answer ?? '')"
+            >
+              Yes, this is my choice
+            </button>
+          </div>
+        </div>
+      } @else {
+        @if (costly() === null) {
+          <ptah-decision-options
+            [decision]="decision()"
+            [name]="'decision-options-' + decision().id"
+            [selectedId]="view().pendingOptionId"
+            [selectionReset]="selectionReset()"
+            [legend]="'Options for ' + decision().title"
+            (picked)="choose.emit($event)"
+          />
+        }
+        @if (choiceChanged()) {
+          <p
+            class="np-meta m-0 text-base-content-muted"
+            role="status"
+            data-testid="choice-changed"
+          >
+            The choice changed on the page. Check the new text and choose again.
+          </p>
+        }
+
+        @switch (view().standing) {
+          @case ('in-composer') {
+            <p class="np-body m-0">
+              In your chat box. Press Send there to give it to Ptah.
+            </p>
+          }
+          @case ('sent-seen') {
+            <p class="np-body m-0">Sent. Waiting for Ptah to record it.</p>
+          }
+        }
+
+        <div class="flex flex-wrap items-center gap-2">
+          @if (view().standing === 'open') {
+            <button
+              ptahButton
+              type="button"
+              size="sm"
+              [attr.aria-label]="'Decide later: ' + decision().title"
+              (click)="later.emit()"
+            >
+              Decide later
+            </button>
+          }
+          @if (view().entry; as entry) {
+            @if (entry.phase === 'in-composer') {
+              <button
+                ptahButton
+                type="button"
+                size="sm"
+                [attr.aria-label]="
+                  'Put back in your chat box: ' + decision().title
+                "
+                (click)="putBack.emit(entry.id)"
+              >
+                Put back
+              </button>
+            }
+            @if (entry.phase !== 'sent-seen') {
+              <button
+                ptahButton
+                type="button"
+                size="sm"
+                variant="ghost"
+                [attr.aria-label]="'Clear my answer to: ' + decision().title"
+                (click)="clear.emit(entry.id)"
+              >
+                Clear my answer
+              </button>
+            }
+          }
+          @if (view().standing === 'open' || view().standing === 'deferred') {
+            <span class="np-meta text-base-content-muted"
+              >Later keeps this open. It never counts as a yes.</span
+            >
+          }
+          @if (view().blocksCreate) {
+            <span class="np-meta text-base-content-muted"
+              >Blocks: Create project.</span
+            >
+          }
+        </div>
+      }
+    </div>
+  </div>
+</article>

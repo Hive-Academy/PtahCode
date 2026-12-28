@@ -265,6 +265,7 @@ describe('SqliteConnectionService', () => {
 
     await service.openAndMigrate();
 
+    expect(fake.pragmas).toContain('journal_size_limit = 67108864');
     expect(fake.pragmas).toContain('busy_timeout = 5000');
   });
 
@@ -500,6 +501,31 @@ describe('SqliteConnectionService', () => {
     expect(service.unavailable?.reason).toBe('migration_failed');
     expect(service.unavailable?.detail).toMatch(/newer than this build/i);
     expect(() => service.db).toThrow(/Persistence is offline/);
+  });
+
+  it('never advises deleting the data when the DB schema is newer than this build', async () => {
+    // jest.setup-home.cjs replaces os.homedir() with a temporary folder, so
+    // nothing under the real home folder is touched.
+    const home = os.homedir();
+    const fake = new FakeSqliteDatabase();
+    fake.insertMigrationRow(9999, Date.now());
+    const dbPath = path.join(home, '.ptah', 'state', 'ptah.sqlite');
+    const service = new SqliteConnectionService(dbPath, createMockLogger());
+    service.configure({ factory: () => fake, vecPathResolver: null });
+
+    await expect(service.openAndMigrate()).rejects.toThrow(
+      /Refusing to downgrade/,
+    );
+
+    const detail = service.unavailable?.detail ?? '';
+    // The database is intact: the advice is to update or to restore a backup.
+    expect(detail).toMatch(/Update Ptah/);
+    expect(detail).toContain('ptah.pre-migration-*.sqlite');
+    expect(detail).toContain(`~${path.sep}.ptah${path.sep}state`);
+    expect(detail).toMatch(/Do not delete/);
+    expect(detail).not.toMatch(/\bremove\b|start fresh/i);
+    // The location is shown with `~`, not the home folder of the user.
+    expect(detail).not.toContain(home);
   });
 
   // --- handleFatalWriteError ---

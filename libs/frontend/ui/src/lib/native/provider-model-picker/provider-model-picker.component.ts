@@ -716,9 +716,15 @@ export class ProviderModelPickerComponent implements OnDestroy {
     const models = this._models();
     if (models.length === 0) return null;
     const capable = models.filter((m) => m.supportsToolUse).length;
+    const unknown = models.filter(
+      (m) => !m.supportsToolUse && m.toolUseUnknown === true,
+    ).length;
     const noun = models.length === 1 ? 'model' : 'models';
+    const count = `${models.length} ${noun}`;
+    if (unknown === models.length) return `${count} · tool use unknown`;
     const verb = capable === 1 ? 'supports' : 'support';
-    return `${models.length} ${noun} · ${capable} ${verb} tool use`;
+    const summary = `${count} · ${capable} ${verb} tool use`;
+    return unknown ? `${summary} · ${unknown} unknown` : summary;
   });
 
   /** A completed, successful provider catalogue may genuinely contain no models. */

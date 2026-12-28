@@ -1,0 +1,30 @@
+load 63.21
+{"worker":"before.mjs","cpus":28,"texts":320,"threadsByNice":{"0":38},"seconds":91.4,"textsPerSec":3.5,"cpuSeconds":895.4,"avgCores":9.8,"searchIdleMs":107,"searchBusyMs":7622,"searchBusyMaxMs":10832,"searches":10,"peakRssMiB":1367}
+load 73.57
+{"worker":"after.mjs","cpus":28,"texts":320,"threadsByNice":{"0":14,"10":8},"seconds":119.1,"textsPerSec":2.7,"cpuSeconds":151,"avgCores":1.3,"searchIdleMs":46,"searchBusyMs":10292,"searchBusyMaxMs":16279,"searches":10,"peakRssMiB":1366}
+load 63.29
+{"worker":"before.mjs","cpus":28,"texts":320,"threadsByNice":{"0":39},"seconds":77,"textsPerSec":4.2,"cpuSeconds":820.4,"avgCores":10.7,"searchIdleMs":45,"searchBusyMs":7033,"searchBusyMaxMs":7576,"searches":10,"peakRssMiB":1363}
+load 62.94
+{"worker":"after.mjs","cpus":28,"texts":320,"threadsByNice":{"0":14,"10":8},"seconds":79,"textsPerSec":4.1,"cpuSeconds":182.6,"avgCores":2.3,"searchIdleMs":27,"searchBusyMs":7570,"searchBusyMaxMs":10263,"searches":10,"peakRssMiB":1380}
+load 38.24
+{"worker":"before.mjs","cpus":28,"texts":320,"threadsByNice":{"0":39},"seconds":28.3,"textsPerSec":11.3,"cpuSeconds":560.8,"avgCores":19.8,"searchIdleMs":7,"searchBusyMs":1841,"searchBusyMaxMs":2252,"searches":10,"peakRssMiB":1370}
+load 32.91
+{"worker":"after.mjs","cpus":28,"texts":320,"threadsByNice":{"0":15,"10":8},"seconds":34.3,"textsPerSec":9.3,"cpuSeconds":126.4,"avgCores":3.7,"searchIdleMs":7,"searchBusyMs":2399,"searchBusyMaxMs":2741,"searches":10,"peakRssMiB":1387}
+load 22.49
+{"worker":"before.mjs","cpus":28,"texts":320,"threadsByNice":{"0":39},"seconds":45.4,"textsPerSec":7,"cpuSeconds":701.2,"avgCores":15.4,"searchIdleMs":9,"searchBusyMs":3140,"searchBusyMaxMs":5932,"searches":10,"peakRssMiB":1367}
+load 33.30
+{"worker":"after.mjs","cpus":28,"texts":320,"threadsByNice":{"0":15,"10":8},"seconds":46.2,"textsPerSec":6.9,"cpuSeconds":167.1,"avgCores":3.6,"searchIdleMs":11,"searchBusyMs":3671,"searchBusyMaxMs":4223,"searches":10,"peakRssMiB":1372}
+load 22.66
+{"worker":"single.mjs","cpus":28,"texts":320,"threadsByNice":{"0":15,"10":8},"seconds":25.2,"textsPerSec":12.7,"cpuSeconds":83.7,"avgCores":3.3,"searchIdleMs":12,"searchBusyMs":128,"searchBusyMaxMs":227,"searches":22,"peakRssMiB":532}
+load 19.53
+{"worker":"before.mjs","cpus":28,"texts":320,"threadsByNice":{"0":39},"seconds":29.9,"textsPerSec":10.7,"cpuSeconds":585,"avgCores":19.5,"searchIdleMs":7,"searchBusyMs":2020,"searchBusyMaxMs":2345,"searches":10,"peakRssMiB":1389}
+load 24.49
+{"worker":"after.mjs","cpus":28,"texts":320,"threadsByNice":{"0":15,"10":8},"seconds":36.7,"textsPerSec":8.7,"cpuSeconds":134,"avgCores":3.7,"searchIdleMs":10,"searchBusyMs":2577,"searchBusyMaxMs":3229,"searches":10,"peakRssMiB":1388}
+load 18.04
+{"worker":"single.mjs","cpus":28,"texts":320,"threadsByNice":{"0":15,"10":8},"seconds":20.8,"textsPerSec":15.4,"cpuSeconds":70.7,"avgCores":3.4,"searchIdleMs":8,"searchBusyMs":91,"searchBusyMaxMs":172,"searches":19,"peakRssMiB":534}
+load 15.19
+{"worker":"before.mjs","cpus":28,"texts":320,"threadsByNice":{"0":39},"seconds":30.3,"textsPerSec":10.6,"cpuSeconds":588.9,"avgCores":19.4,"searchIdleMs":7,"searchBusyMs":1998,"searchBusyMaxMs":3041,"searches":10,"peakRssMiB":1368}
+load 22.72
+{"worker":"after.mjs","cpus":28,"texts":320,"threadsByNice":{"0":14,"10":8},"seconds":52.5,"textsPerSec":6.1,"cpuSeconds":187,"avgCores":3.6,"searchIdleMs":12,"searchBusyMs":4361,"searchBusyMaxMs":5914,"searches":10,"peakRssMiB":1362}
+load 18.61
+{"worker":"single.mjs","cpus":28,"texts":320,"threadsByNice":{"0":15,"10":8},"seconds":32.9,"textsPerSec":9.7,"cpuSeconds":106.2,"avgCores":3.2,"searchIdleMs":10,"searchBusyMs":147,"searchBusyMaxMs":366,"searches":28,"peakRssMiB":534}

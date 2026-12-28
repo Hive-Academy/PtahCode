@@ -2,17 +2,21 @@ import {
   DECISION_MODEL_INVALID_BASE_URL,
   DECISION_MODEL_INVALID_MODEL,
   DECISION_MODEL_KEY_NEEDS_HTTPS,
+  GEMINI_DECISION_MODEL,
   type DecisionModelStatusDto,
 } from '@ptah-extension/shared';
+import { rpcSuccess } from '@ptah-extension/core/testing';
 import {
   DECISION_KIND_OPTIONS,
   buildDecisionRow,
   decisionDraftForKind,
   decisionDraftFrom,
   decisionModelInput,
+  decisionModelLabel,
   decisionModelPlaceholder,
   endpointFieldError,
   inlineHintOf,
+  parseDecisionModelRowStatus,
   parseDecisionModelStatus,
   routingBadgeOf,
   ROUTING_BADGE_LABELS,
@@ -20,6 +24,13 @@ import {
   sameDecisionSelection,
   type DecisionModelDraft,
 } from './decision-model-row.view';
+import {
+  IDLE_SUGGESTIONS,
+  decisionModelHelp,
+  hasDecisionSuggestions,
+  isDecisionCatalogKind,
+  loadDecisionSuggestions,
+} from './decision-model-suggestions';
 
 /** The inline hints: the host's fixed save errors without the "Could not save" lead (P4 visual 3). */
 const URL_HINT =
@@ -92,6 +103,7 @@ describe('decision-model-row.view: the Decision model row (TASK_2026_646 Req 1)'
       { value: 'unset', label: 'Unset' },
       { value: 'ollama', label: 'Ollama decision model' },
       { value: 'ollama-cloud', label: 'Ollama Cloud' },
+      { value: 'gemini-decision', label: 'Gemini Decision' },
       { value: 'jev', label: 'TypeSafe Jev' },
       { value: 'custom', label: 'Custom endpoint (/v1/systemone)' },
       { value: 'structured', label: 'Structured-output model' },
@@ -566,6 +578,7 @@ describe('decision-model-row.view: Ollama Cloud and custom endpoint kinds (TASK_
         'unset',
         'ollama',
         'ollama-cloud',
+        'gemini-decision',
         'jev',
         'structured',
       ] as const) {
@@ -644,6 +657,159 @@ describe('decision-model-row.view: Ollama Cloud and custom endpoint kinds (TASK_
       expect(endpointFieldError(draft({ model: '  ' }), false)).toEqual({
         field: 'model',
         message: MODEL_HINT,
+      });
+    });
+  });
+
+  describe('Gemini Decision (TASK_2026_2527_e8fa)', () => {
+    const GEMINI = {
+      kind: 'gemini-decision',
+      model: GEMINI_DECISION_MODEL,
+    } as const;
+
+    it('exposes label, fixed model hint, served-by, remote disclosure and missing-key setup target', () => {
+      expect(decisionModelLabel('gemini-decision')).toBe(
+        'Gemini Decision model',
+      );
+      expect(decisionModelPlaceholder('gemini-decision')).toBe(
+        GEMINI_DECISION_MODEL,
+      );
+
+      const readyRow = buildDecisionRow(
+        status({
+          selection: GEMINI,
+          locality: 'remote',
+          reportsConfidence: true,
+          state: 'ready',
+        }),
+      );
+      expect(readyRow.cellLabel).toBe(
+        `Google Gemini API · ${GEMINI_DECISION_MODEL}`,
+      );
+      expect(readyRow.stateMessage).toBe(
+        'Google Gemini API is ready to answer routing questions.',
+      );
+      expect(readyRow.localityMessage).toBe(
+        'The request text and lane data leave this machine and are sent to Google Gemini API.',
+      );
+      expect(readyRow.confidenceMessage).toBeNull();
+      expect(readyRow.setupProviderId).toBeNull();
+      expect(readyRow.attention).toBe(false);
+
+      const missingKeyRow = buildDecisionRow(
+        status({
+          selection: GEMINI,
+          locality: 'remote',
+          reportsConfidence: true,
+          state: 'no-credential',
+        }),
+      );
+      expect(missingKeyRow.stateMessage).toBe(
+        'No Gemini API key is stored. Set up Google Gemini API to use Gemini Decision.',
+      );
+      expect(missingKeyRow.setupProviderId).toBe('gemini-api');
+      expect(missingKeyRow.setupProviderName).toBe('Google Gemini API');
+      expect(missingKeyRow.attention).toBe(true);
+    });
+
+    it('defaults drafts to the fixed model, produces fixed input, and compares selections', () => {
+      expect(decisionDraftForKind('gemini-decision', null)).toEqual({
+        kind: 'gemini-decision',
+        model: GEMINI_DECISION_MODEL,
+        providerId: '',
+        baseUrl: '',
+      });
+      expect(decisionDraftFrom(GEMINI)).toEqual({
+        kind: 'gemini-decision',
+        model: GEMINI_DECISION_MODEL,
+        providerId: '',
+        baseUrl: '',
+      });
+      expect(
+        decisionModelInput(draft({ kind: 'gemini-decision', model: '' })),
+      ).toEqual(GEMINI);
+      expect(sameDecisionSelection(GEMINI, GEMINI)).toBe(true);
+      expect(sameDecisionSelection(GEMINI, CLOUD)).toBe(false);
+      expect(sameDecisionSelection(GEMINI, null)).toBe(false);
+    });
+
+    it('parses only the fixed Gemini Decision model in both status parsers', () => {
+      const valid = status({
+        selection: GEMINI,
+        locality: 'remote',
+        reportsConfidence: true,
+        state: 'ready',
+        routingStatus: {
+          kind: 'configured',
+          target: 'provider',
+          backoffRemainingMs: null,
+        },
+      });
+      expect(parseDecisionModelStatus(valid)).toEqual(valid);
+      expect(parseDecisionModelRowStatus(valid)).toEqual({
+        selection: GEMINI,
+        locality: 'remote',
+        reportsConfidence: true,
+        state: 'ready',
+        detail: null,
+      });
+      expect(
+        parseDecisionModelStatus({
+          ...valid,
+          selection: { kind: 'gemini-decision', model: 'other-model' },
+        }),
+      ).toBeNull();
+      expect(
+        parseDecisionModelRowStatus({
+          ...valid,
+          selection: { kind: 'gemini-decision', model: '' },
+        }),
+      ).toBeNull();
+    });
+
+    it('maps the Gemini Decision catalog source and avoids Ollama Cloud help text', async () => {
+      expect(isDecisionCatalogKind('gemini-decision')).toBe(true);
+      expect(hasDecisionSuggestions('gemini-decision', '')).toBe(true);
+      const help = decisionModelHelp(
+        { kind: 'gemini-decision', providerId: '' },
+        { status: 'ready', ids: [GEMINI_DECISION_MODEL], filter: 'applied' },
+      );
+      expect(help).toContain(GEMINI_DECISION_MODEL);
+      expect(help).toContain('Google Gemini API');
+      expect(help).not.toContain('Ollama Cloud');
+      expect(
+        decisionModelHelp(
+          { kind: 'gemini-decision', providerId: '' },
+          IDLE_SUGGESTIONS,
+        ),
+      ).not.toContain('Ollama Cloud');
+
+      const rpc = {
+        call: jest.fn(async () =>
+          rpcSuccess({
+            models: [GEMINI_DECISION_MODEL],
+            filter: 'applied' as const,
+            undetermined: 0,
+          }),
+        ),
+      };
+      const loader = { listModels: jest.fn() };
+      const loaded = await loadDecisionSuggestions(
+        'gemini-decision',
+        '',
+        rpc,
+        loader,
+      );
+      expect(rpc.call).toHaveBeenCalledWith(
+        'agent:listDecisionModels',
+        { source: 'gemini-decision' },
+        { timeout: 5000 },
+      );
+      expect(loader.listModels).not.toHaveBeenCalled();
+      expect(loaded).toEqual({
+        status: 'ready',
+        ids: [GEMINI_DECISION_MODEL],
+        filter: 'applied',
       });
     });
   });

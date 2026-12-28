@@ -8,6 +8,9 @@ import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
 
 interface TabStub {
   id: string;
+  providerId?: string;
+  claudeSessionId?: string;
+  sessionStats?: { sessionId: string; piSetEffort: boolean };
   overrideEffort?: unknown;
   agentOrigin?: { effort?: string };
 }
@@ -50,6 +53,34 @@ describe('EffortSelectorComponent per-session effort', () => {
     tabs.set([]);
     activeTabId.set(null);
     mockEffortState.currentEffort.set('medium');
+  });
+
+  it('only offers Pi effort for a matching capable session and leaves other tabs unchanged', () => {
+    const tab = {
+      id: 'tile',
+      providerId: 'ptah-pi',
+      claudeSessionId: 'current',
+    };
+    const component = createComponent(signal('tile'));
+    tabs.set([tab]);
+    expect(component.effortAvailable()).toBe(false);
+    tabs.set([
+      { ...tab, sessionStats: { sessionId: 'current', piSetEffort: false } },
+    ]);
+    component.selectEffort({ value: 'high' });
+    expect(mockTabManager.setOverrideEffort).not.toHaveBeenCalled();
+    expect(mockEffortState.setEffort).not.toHaveBeenCalled();
+    tabs.set([
+      { ...tab, sessionStats: { sessionId: 'other', piSetEffort: true } },
+    ]);
+    expect(component.effortAvailable()).toBe(false);
+    tabs.set([
+      { ...tab, sessionStats: { sessionId: 'current', piSetEffort: true } },
+    ]);
+    expect(component.effortAvailable()).toBe(true);
+    tabs.set([{ id: 'tile' }]);
+    expect(component.effortAvailable()).toBe(true);
+    expect(component.effectiveEffort()).toBe('medium');
   });
 
   describe('main panel (SESSION_CONTEXT absent)', () => {

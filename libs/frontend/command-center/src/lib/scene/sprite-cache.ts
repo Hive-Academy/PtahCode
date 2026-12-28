@@ -177,11 +177,15 @@ export class SpriteCache {
   }
   private useTheme(theme: SpriteRequest['theme']): void {
     if (this.theme === theme) return;
+    this.dispose();
+    this.theme = theme;
+  }
+
+  public dispose(): void {
     releaseUnused(this.sprites);
     releaseUnused(this.halos);
     releaseUnused(this.voiceHalos);
     this.nodeKeys.clear();
-    this.theme = theme;
   }
 
   public prune(liveNodeIds: ReadonlySet<string>): void {

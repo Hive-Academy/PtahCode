@@ -1,4 +1,5 @@
-import type { Logger } from '@ptah-extension/vscode-core';
+import 'reflect-metadata';
+import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import type { SessionId } from '@ptah-extension/shared';
 import {
   applyLiveTurnSettings,
@@ -55,6 +56,26 @@ describe('applyLiveTurnSettings', () => {
     ).resolves.toBeUndefined();
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(adapter.setSessionEffort).toHaveBeenCalledWith(SESSION, 'low');
+  });
+
+  it('skips the unsupported inherited effort warning while reporting model refusals', async () => {
+    const adapter = makeAdapter();
+    const unsupported = new RpcUserError(
+      'Unsupported setting',
+      'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+    );
+    adapter.setSessionEffort.mockRejectedValue(unsupported);
+    adapter.setSessionModel.mockRejectedValue(unsupported);
+    const logger = makeLogger();
+    await applyLiveTurnSettings(adapter, logger, SESSION, {
+      model: 'fixture',
+      effort: 'low',
+    });
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('model'),
+      expect.anything(),
+    );
   });
 
   it('logs a warning when the effort fails and the model call still ran', async () => {

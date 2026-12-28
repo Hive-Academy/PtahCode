@@ -450,6 +450,7 @@ export class SubagentLaneComposerComponent {
     const result = await this.sender.send(
       { sessionId },
       subagentFollowUpPrompt(this.record(), text),
+      { authoredText: text },
     );
     return result.sent ? null : (result.error ?? FOLLOW_UP_FAILED);
   }

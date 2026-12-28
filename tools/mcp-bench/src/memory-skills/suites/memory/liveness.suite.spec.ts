@@ -157,6 +157,15 @@ class InMemoryObservations {
   backfillSessionId(): number {
     return 0;
   }
+  /**
+   * This suite drives the transcript-based boot scan, not the backlog
+   * recovery pass {@link MemoryTriggerService.runBootScan} also runs at the
+   * end of every boot (TASK_2026_2561, finding B); returning no candidates
+   * keeps that pass a no-op here, matching this suite's own scope.
+   */
+  listDeferredSessions() {
+    return [];
+  }
 }
 
 /** The boot-scan watermark table, as the product's own budget spec fakes it. */

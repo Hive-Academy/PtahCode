@@ -91,7 +91,10 @@ function certifiedLaunch(
     ...overrides,
   };
 }
-import { PtahCliStreamLoop } from '../ptah-cli/helpers/ptah-cli-stream-loop.service';
+import {
+  DEFAULT_STALL_TIMEOUT_MS,
+  PtahCliStreamLoop,
+} from '../ptah-cli/helpers/ptah-cli-stream-loop.service';
 import { createPromptMailbox } from '../ptah-cli/helpers/ptah-cli-prompt-mailbox';
 
 jest.mock('../ptah-cli/helpers/ptah-cli-stream-loop.service');
@@ -362,6 +365,35 @@ function runnerFixture(
 }
 
 describe('Claude native lane lifecycle', () => {
+  it('refuses a follow-up promptly after the stall guard ends a local/custom lane', async () => {
+    const f = runnerFixture(undefined, undefined, undefined, {
+      providerId: 'lm-studio',
+    });
+    expect(f.config.stallTimeoutMs).toBe(DEFAULT_STALL_TIMEOUT_MS);
+    expect(f.config.isStallGuardActive?.()).toBe(true);
+    expect(f.handle.supportsContinuation?.()).toBe(true);
+
+    // The stall guard ends the run with exit code 1.
+    f.finish(1);
+    await expect(f.handle.done).resolves.toBe(1);
+    const push = jest.spyOn(f.context.mailbox, 'push');
+
+    expect(f.handle.supportsContinuation?.()).toBe(false);
+    await expect(f.handle.continue?.('next')).rejects.toThrow(
+      'The Claude lane has ended.',
+    );
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('leaves continuation unchanged for a lane without the stall guard', async () => {
+    const f = runnerFixture();
+    expect(f.config.stallTimeoutMs).toBeUndefined();
+    f.finish(1);
+    await expect(f.handle.done).resolves.toBe(1);
+
+    expect(f.handle.supportsContinuation?.()).toBe(true);
+  });
+
   it('forwards effective options and seeded mailbox with continuation only and Ptah MCP', async () => {
     const f = runnerFixture();
     expect(f.context.queryFn).toHaveBeenCalledWith({

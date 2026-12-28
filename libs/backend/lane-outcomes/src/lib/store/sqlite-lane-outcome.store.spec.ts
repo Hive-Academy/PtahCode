@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MIGRATIONS, SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 import { FILE_BASED_SETTINGS_DEFAULTS, PtahFileSettingsManager } from '@ptah-extension/platform-core';
-import { MAX_OUTCOME_EFFORT_LENGTH } from '@ptah-extension/shared';
+import { MACHINE_CAPABILITIES, MAX_OUTCOME_EFFORT_LENGTH } from '@ptah-extension/shared';
 import { LaneOutcomeRowSchema } from '../lane-outcome.schema';
 import {
   hostDeliverablesReportId,
@@ -77,6 +77,9 @@ function fixture(file = ':memory:', migrate = false) {
       held_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
     );
   `);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('lane_outcome_records') WHERE name = 'host_version'").get()) {
+    applyMigration(db, 103);
+  }
   const connection = Object.create(
     SqliteConnectionService.prototype,
   ) as SqliteConnectionService;
@@ -109,6 +112,50 @@ function freezeDate(nowMs: number): void {
 }
 
 describe('SqliteLaneOutcomeStore', () => {
+  it('round-trips run and PR facts, protects CI and defaults legacy fields to null', async () => {
+    const { store, db } = fixture(':memory:', true);
+    try {
+      const facts = {
+        hostVersion: '1.2.3',
+        decisionSnapshot: {
+          decidedAt: 100, chosenIndex: 0,
+          candidates: [{
+            lane: 'lane', model: 'model', effort: 'high', contextTokens: 8000,
+            machineCapabilities: [MACHINE_CAPABILITIES[0]], limitState: 'available',
+            usedPct: 25, hoursToReset: 1.5, billing: 'plan', score: 0.8,
+          }],
+        },
+        phaseKindOrigin: 'agent', machineCapabilities: [MACHINE_CAPABILITIES[0]],
+        machineCapabilitiesOrigin: 'host', plannedTokens: 400, plannedTokensOrigin: 'agent',
+        userVerifiedPin: false, overlapped: true, baseCommit: 'a'.repeat(40), headSha: 'b'.repeat(40),
+        skillsDelivered: [], skillDelivery: 'inline', prKey: 'owner/repo#1',
+        firstCiCommit: 'c'.repeat(40), firstCiResult: 'fail', firstCiStartedAt: 101,
+        firstCiCompletedAt: 102, firstCiContradictedAt: 103, unclaimedShare: 0.2,
+        filesChanged: 3, linesChanged: 40, rework: true,
+      } as const;
+      await store.insertIfAbsent({ ...outcomeRow('facts'), ...facts });
+      await store.update('facts', { finalReview: 'approved', firstCiResult: 'pass', firstCiCommit: null });
+      await store.insertIfAbsent(outcomeRow('legacy'));
+      expect(await store.get('facts')).toMatchObject({ ...facts, finalReview: 'approved' });
+      expect(await store.get('legacy')).toMatchObject(
+        Object.fromEntries(Object.keys(facts).map((key) => [key, null])),
+      );
+      expect(db.prepare("SELECT * FROM lane_outcome_records WHERE run_id = 'facts'").get()).toMatchObject({
+        user_verified_pin: 0, overlapped: 1, rework: 1, skills_delivered_json: '[]',
+        decision_snapshot_json: expect.stringContaining('"chosen_index":0'),
+      });
+      db.exec("UPDATE lane_outcome_records SET decision_snapshot_json = '{' WHERE run_id = 'facts'");
+      expect(await store.get('facts')).toMatchObject({ ...facts, decisionSnapshot: null });
+      db.exec(`UPDATE lane_outcome_records SET machine_capabilities_json = '{}',
+        skills_delivered_json = '[', rework = 2 WHERE run_id = 'facts'`);
+      expect(await store.get('facts')).toMatchObject({
+        ...facts, decisionSnapshot: null, machineCapabilities: null, skillsDelivered: null, rework: null,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   const nullCalibration = {
     calibrationTaskType: null,
     calibrationProposalConfidence: null,
@@ -199,6 +246,28 @@ describe('SqliteLaneOutcomeStore', () => {
       expect(await store.get('limited')).toMatchObject(limit);
       await store.insertIfAbsent(outcomeRow('unlimited'));
       expect(await store.get('unlimited')).toMatchObject({ limitWindowKind: null, limitResetAt: null });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('round-trips infrastructure with the verdict and limit window kind', async () => {
+    const { db, store } = fixture(':memory:', true);
+    try {
+      const row = {
+        ...outcomeRow('infrastructure'),
+        executorKind: 'cli',
+        verdict: 'no-deliverable',
+        failureClass: 'infrastructure',
+        limitWindowKind: 'weekly_model',
+      } as const;
+      await store.insertIfAbsent(row);
+      expect(await store.get(row.runId)).toMatchObject({
+        failureClass: row.failureClass,
+        verdict: row.verdict,
+        limitWindowKind: row.limitWindowKind,
+        endedAt: row.endedAt,
+      });
     } finally {
       db.close();
     }
@@ -302,6 +371,7 @@ describe('SqliteLaneOutcomeStore', () => {
       applyMigration(db, 79);
       applyMigration(db, 85);
       applyMigration(db, 89);
+      applyMigration(db, 103);
 
       const connection = Object.create(
         SqliteConnectionService.prototype,

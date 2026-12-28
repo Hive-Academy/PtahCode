@@ -3,10 +3,14 @@
  * order, the TOML quoting of values and user server names, both variants,
  * numeric validation and the version warnings (TASK_2026_597, component 1).
  *
- * The user-server form (`mcp_servers={...}` before `mcp_servers.ptah.*`) is
- * load-bearing: codex-cli 0.155.1 splits an override KEY on every dot without
- * quoting, and a later `mcp_servers={...}` replaces earlier ptah overrides.
- * See the builder's header.
+ * The user-server form (`mcp_servers={...}`) is load-bearing: codex-cli 0.155.1
+ * splits an override KEY on every dot without quoting. See the builder's
+ * header.
+ *
+ * This builder emits NO `mcp_servers.ptah.*` key. `buildCodexLaneProfileSettings`
+ * (`codex-lane-profile.ts`) owns the Ptah server entry and attaches it only with
+ * a lane credential; the token-free URL this builder used to emit had no
+ * production caller and is refused at the gate now (TASK_2026_2498).
  */
 
 import {
@@ -57,22 +61,24 @@ describe('buildCodexLaneConfig', () => {
       'approval_policy="never"',
       'model_reasoning_effort="medium"',
       'mcp_servers={"github"={enabled=false},"my server"={enabled=false}}',
-      'mcp_servers.ptah.url="http://localhost:51820/agent/agent-1/workspace/D%3A%5Cprojects%5Capp"',
-      'mcp_servers.ptah.tool_timeout_sec=960',
       'developer_instructions="You are the backend developer.\\nBe \\"precise\\"."',
     ]);
     expect(warnings).toEqual([]);
   });
 
-  it('uses the token-bound workspace root in the Ptah URL when supplied', () => {
-    const mcpWorkspaceRoot = 'D:/x/y';
-    const { entries } = buildCodexLaneConfig(
-      input({ workingDirectory: 'D:\\x\\y', mcpWorkspaceRoot }),
-    );
-
-    expect(entries).toContain(
-      `mcp_servers.ptah.url="http://localhost:51820/agent/agent-1/workspace/${encodeURIComponent(mcpWorkspaceRoot)}"`,
-    );
+  it('emits no ptah server key, whatever the port and the bound root', () => {
+    for (const given of [
+      input(),
+      input({ workingDirectory: 'D:\\x\\y', mcpWorkspaceRoot: 'D:/x/y' }),
+      input({ mcpPort: 70000 }),
+      input({ mcpPort: 0 }),
+      input({ mcpPort: undefined }),
+    ]) {
+      const { entries, warnings } = buildCodexLaneConfig(given);
+      expect(entries.some((entry) => entry.includes('.ptah.'))).toBe(false);
+      expect(entries.join('\n')).not.toContain('localhost');
+      expect(warnings).toEqual([]);
+    }
   });
 
   it('never emits the dead defer flag, enabled_tools or agents.max_depth', () => {
@@ -97,16 +103,6 @@ describe('buildCodexLaneConfig', () => {
     }
   });
 
-  it('omits every mcp_servers.ptah key without a port, and for port 0', () => {
-    for (const mcpPort of [undefined, 0]) {
-      const { entries, warnings } = buildCodexLaneConfig(input({ mcpPort }));
-      expect(entries.some((e) => e.startsWith('mcp_servers.ptah.'))).toBe(
-        false,
-      );
-      expect(warnings).toEqual([]);
-    }
-  });
-
   it('keeps the prefix keys unconditional, port or not', () => {
     const { entries } = buildCodexLaneConfig(input({ mcpPort: undefined }));
     expect(entries.slice(0, 4)).toEqual([
@@ -117,27 +113,14 @@ describe('buildCodexLaneConfig', () => {
     ]);
   });
 
-  it('rejects an invalid port with a warning instead of a bad URL', () => {
-    const { entries, warnings } = buildCodexLaneConfig(
-      input({ mcpPort: 70000 }),
-    );
-    expect(entries.some((e) => e.startsWith('mcp_servers.ptah.'))).toBe(false);
-    expect(warnings).toEqual([expect.stringContaining('70000')]);
-  });
-
   describe('user MCP servers', () => {
-    it('emits one inline table before the ptah keys, names quoted, sorted and distinct', () => {
+    it('emits one inline table, names quoted, sorted and distinct', () => {
       const { entries } = buildCodexLaneConfig(
         input({ userMcpServerNames: ['zeta', 'a.b', 'zeta', '', 'quo"te'] }),
       );
-      const servers = entries.indexOf(
+      expect(entries).toContain(
         'mcp_servers={"a.b"={enabled=false},"quo\\"te"={enabled=false},"zeta"={enabled=false}}',
       );
-      const ptahUrl = entries.findIndex((e) =>
-        e.startsWith('mcp_servers.ptah.url='),
-      );
-      expect(servers).toBeGreaterThan(-1);
-      expect(ptahUrl).toBe(servers + 1);
     });
 
     it('never disables ptah itself', () => {
@@ -564,9 +547,6 @@ describe('emitted values parse as TOML and round-trip', () => {
         github: { enabled: false },
         'my server': { enabled: false },
       },
-      'mcp_servers.ptah.url':
-        'http://localhost:51820/agent/agent-1/workspace/D%3A%5Cprojects%5Capp',
-      'mcp_servers.ptah.tool_timeout_sec': 960,
       developer_instructions: 'You are the backend developer.\nBe "precise".',
     });
   });

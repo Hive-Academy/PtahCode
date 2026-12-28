@@ -1,12 +1,21 @@
-import { rerankFused, type Reranker } from './memory-rerank';
+import { rerankFused } from './memory-rerank';
+import type { IReranker as Reranker } from '@ptah-extension/persistence-sqlite';
 import { HostCallSkippedError } from './search-worker-host-embedder';
 import type { CuratorLogger } from './sqlite-reader-deps.types';
 
 function makeLogger(): jest.Mocked<CuratorLogger> {
-  return { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  return {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  };
 }
 
-const fused = [1, 2, 3, 4, 5].map((rowid) => ({ row: { rowid, text: `text ${rowid}` }, score: 1 / rowid }));
+const fused = [1, 2, 3, 4, 5].map((rowid) => ({
+  row: { rowid, text: `text ${rowid}` },
+  score: 1 / rowid,
+}));
 
 function reranker(rerank: Reranker['rerank']): Reranker {
   return { rerank };
@@ -17,17 +26,68 @@ describe('rerankFused', () => {
 
   it('reorders the fused rows by the reranker', async () => {
     const result = await rerankFused(
-      reranker(async () => [{ id: '5', score: 0.9 }, { id: '1', score: 0.1 }]),
-      'q', fused, 5, undefined, makeLogger(),
+      reranker(async () =>
+        [5, 1, 2, 3, 4].map((id) => ({ id: String(id), score: 1 })),
+      ),
+      'q',
+      fused,
+      5,
+      undefined,
+      makeLogger(),
     );
     expect(result.outcome).toBe('reranked');
-    expect(result.fused.map((e) => e.row.rowid)).toEqual([5, 1]);
+    expect(result.fused.map((e) => e.row.rowid)).toEqual([5, 1, 2, 3, 4]);
   });
+  it.each([
+    [1, 2],
+    [20, 24],
+    [30, 24],
+  ])(
+    'caps pairs at limit %i and retains the untouched tail',
+    async (limit, count) => {
+      const rows = Array.from({ length: 60 }, (_, rowid) => ({
+        row: { rowid, text: 'x'.repeat(600) },
+      }));
+      const result = await rerankFused(
+        reranker(async (_, input, k) => {
+          expect(input).toHaveLength(count);
+          expect(k).toBe(Math.min(limit, count));
+          expect(input[0].text).toHaveLength(512);
+          return [...input]
+            .reverse()
+            .slice(0, k)
+            .map(({ id }) => ({ id, score: 1 }));
+        }),
+        'q',
+        rows,
+        limit,
+        undefined,
+        makeLogger(),
+      );
+      expect(result.outcome).toBe('reranked');
+      expect(result.fused).toEqual(
+        [...rows.slice(0, count).reverse(), ...rows.slice(count)].slice(
+          0,
+          limit,
+        ),
+      );
+    },
+  );
 
   it('skips with too little time left: RRF order, partial, no rerank call', async () => {
-    const rerank = jest.fn<ReturnType<Reranker['rerank']>, Parameters<Reranker['rerank']>>(async () => []);
+    const rerank = jest.fn<
+      ReturnType<Reranker['rerank']>,
+      Parameters<Reranker['rerank']>
+    >(async () => []);
     const logger = makeLogger();
-    const result = await rerankFused(reranker(rerank), 'q', fused, 5, performance.now() + 900, logger);
+    const result = await rerankFused(
+      reranker(rerank),
+      'q',
+      fused,
+      5,
+      performance.now() + 1000,
+      logger,
+    );
     expect(result).toEqual({ fused, outcome: 'partial' });
     expect(rerank).not.toHaveBeenCalled();
     expect(logger.warn).not.toHaveBeenCalled();
@@ -39,11 +99,17 @@ describe('rerankFused', () => {
       reranker(async () => {
         throw new HostCallSkippedError('host reranker busy');
       }),
-      'q', fused, 5, performance.now() + 4_000, logger,
+      'q',
+      fused,
+      5,
+      performance.now() + 4_000,
+      logger,
     );
     expect(result).toEqual({ fused, outcome: 'partial' });
     expect(logger.warn).not.toHaveBeenCalled();
-    expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('reranker busy'));
+    expect(logger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('reranker busy'),
+    );
   });
 
   it('bounds the rerank by the deadline and reports a cut pass as partial', async () => {
@@ -51,12 +117,17 @@ describe('rerankFused', () => {
     const logger = makeLogger();
     const pending = rerankFused(
       reranker(() => new Promise(() => undefined)),
-      'q', fused, 5, performance.now() + 2_000, logger,
+      'q',
+      fused,
+      5,
+      performance.now() + 2_000,
+      logger,
     );
     jest.advanceTimersByTime(1_800);
     await expect(pending).resolves.toEqual({ fused, outcome: 'partial' });
     expect(logger.warn).not.toHaveBeenCalled();
-    expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('missed deadline'));
+    expect(logger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('missed deadline'),
+    );
   });
 });
-

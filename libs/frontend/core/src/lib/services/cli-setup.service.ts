@@ -2,6 +2,8 @@ import {
   DestroyRef,
   Injectable,
   computed,
+  effect,
+  untracked,
   inject,
   signal,
   type Signal,
@@ -16,11 +18,13 @@ import {
   type CliSetupProviderId,
   type CliSignInOpenResult,
 } from '@ptah-extension/shared';
+import { AppStateManager } from './app-state.service';
 import { ClaudeRpcService } from './claude-rpc.service';
 import type { MessageHandler } from './message-router.types';
 import { VSCodeService } from './vscode.service';
 
 const RPC_TIMEOUT_MS = 15_000;
+const PROBE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 /** How often a sign-in watch re-checks. */
 export const CLI_SIGN_IN_POLL_MS = 5_000;
 /** How long a sign-in watch keeps re-checking. */
@@ -107,6 +111,19 @@ export class CliSetupService implements MessageHandler {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly vscode = inject(VSCodeService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly appState = inject(AppStateManager);
+  private readonly localConnection = computed(() =>
+    Boolean(
+      this.vscode.isElectron &&
+      !this.vscode.isRemoteClient &&
+      this.vscode.isConnected?.() &&
+      this.appState.isConnected?.(),
+    ),
+  );
+  private readonly capabilityConfirmed = signal(false);
+  private connectionGeneration = 0;
+  private probeTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly snapshotGenerations = new Map<CliSetupProviderId, number>();
   private readonly states = signal<Partial<Record<CliSetupProviderId, CliInstallState>>>({});
   private readonly watchStatuses = signal<
     Partial<Record<CliSetupProviderId, CliSignInWatchStatus>>
@@ -118,15 +135,23 @@ export class CliSetupService implements MessageHandler {
   private disposed = false;
 
   constructor() {
+    effect(() => {
+      const connected = this.localConnection();
+      const generation = ++this.connectionGeneration;
+      this.capabilityConfirmed.set(false);
+      this.clearProbeTimer();
+      if (connected) untracked(() => void this.probe(generation));
+    });
     this.destroyRef.onDestroy(() => {
       this.disposed = true;
+      this.clearProbeTimer();
       for (const id of [...this.watches.keys()]) this.stopWatch(id);
     });
   }
 
   /** Whether this host can install and open sign-in terminals (Electron only). */
   get available(): boolean {
-    return this.vscode.isElectron;
+    return this.localConnection() && this.capabilityConfirmed();
   }
 
   /** The newest install snapshot for `id`, or null before any run. */
@@ -150,7 +175,7 @@ export class CliSetupService implements MessageHandler {
   }
 
   handleMessage(message: { type: string; payload?: unknown }): void {
-    if (!this.available || this.disposed || message.type !== MESSAGE_TYPES.CLI_INSTALL_PROGRESS) {
+    if (!this.localConnection() || this.disposed || message.type !== MESSAGE_TYPES.CLI_INSTALL_PROGRESS) {
       return;
     }
     const state = parseCliInstallState(message.payload);
@@ -196,19 +221,80 @@ export class CliSetupService implements MessageHandler {
   }
 
   /** Re-reads the host's snapshot, e.g. after the view mounts mid-install. */
-  async refreshState(id: CliSetupProviderId): Promise<void> {
-    if (!this.available || this.disposed) return;
+  async refreshState(id: CliSetupProviderId): Promise<boolean> {
+    if (!this.localConnection() || this.disposed) return false;
+    const generation = this.connectionGeneration;
     try {
       const result = await this.rpc.call(
         'agent:getCliInstallState',
         { providerId: id },
         { timeout: RPC_TIMEOUT_MS },
       );
-      if (!result.isSuccess()) return;
-      const state = parseCliInstallState(result.data.state);
-      if (state) this.accept(state);
+      if (!result.isSuccess() || !this.localConnection() || this.disposed ||
+          generation !== this.connectionGeneration) return false;
+      const snapshot = result.data.state;
+      const state = parseCliInstallState(snapshot);
+      if (snapshot !== null && state?.providerId !== id) return false;
+      // One valid reply proves the host capability until the connection changes.
+      const firstProof = !untracked(this.capabilityConfirmed);
+      this.capabilityConfirmed.set(true);
+      this.clearProbeTimer();
+      if (state) {
+        this.accept(state);
+      } else if (
+        this.states()[id]?.status === 'running' &&
+        (this.snapshotGenerations.get(id) ?? 0) < generation
+      ) {
+        // Clear a pre-disconnect running snapshot when the reconnected host reports none.
+        this.states.update((all) => {
+          const next = { ...all };
+          delete next[id];
+          return next;
+        });
+        this.snapshotGenerations.delete(id);
+      }
+      if (firstProof) this.refreshRunningProviders(generation, id);
+      return true;
     } catch {
-      // A later push stays authoritative.
+      // degradation-audit: reported - false tells the caller that the state is not
+      // confirmed. A later refresh or reconnect can prove the capability again.
+      return false;
+    }
+  }
+
+  private clearProbeTimer(): void {
+    if (this.probeTimer === null) return;
+    clearTimeout(this.probeTimer);
+    this.probeTimer = null;
+  }
+
+  private async probe(generation: number, attempt = 0): Promise<void> {
+    if (this.disposed || !this.localConnection() || generation !== this.connectionGeneration) return;
+    const confirmed = await this.refreshState('claude-cli');
+    if (this.disposed || !this.localConnection() || generation !== this.connectionGeneration) return;
+    if (confirmed || this.capabilityConfirmed()) return;
+    const delay = PROBE_RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) return;
+    this.clearProbeTimer();
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = null;
+      void this.probe(generation, attempt + 1);
+    }, delay);
+  }
+
+  private refreshRunningProviders(
+    generation: number,
+    excludeId?: CliSetupProviderId,
+  ): void {
+    const currentStates = untracked(this.states);
+    for (const id of Object.keys(currentStates) as CliSetupProviderId[]) {
+      if (
+        id !== excludeId &&
+        currentStates[id]?.status === 'running' &&
+        (this.snapshotGenerations.get(id) ?? 0) < generation
+      ) {
+        void this.refreshState(id);
+      }
     }
   }
 
@@ -285,6 +371,7 @@ export class CliSetupService implements MessageHandler {
         return;
       }
     }
+    this.snapshotGenerations.set(next.providerId, this.connectionGeneration);
     this.states.update((all) => ({ ...all, [next.providerId]: next }));
   }
 }

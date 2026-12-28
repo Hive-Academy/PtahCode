@@ -1,0 +1,43 @@
+<ptah-section-frame
+  heading="Journeys"
+  description="The steps a person takes, one after the other. Press a step to see the part it uses on the map."
+  [startOpen]="startOpen()"
+>
+  @if (journeys().length === 0) {
+    <p class="empty np-body" data-testid="journeys-empty">
+      No journeys yet. Ptah adds them when it knows who does what.
+    </p>
+  } @else {
+    @for (journey of journeys(); track journey.id) {
+      <section class="journey" [attr.aria-labelledby]="'journey-' + journey.id">
+        <h3 class="journey-title" [id]="'journey-' + journey.id">{{ journey.label }}</h3>
+        <ol class="path">
+          @for (step of journey.steps; track step.number) {
+            <li class="step" [style.--pc]="step.part ? 'var(--proj-' + step.part.color + ')' : null">
+              @if (step.part; as part) {
+                <button
+                  type="button"
+                  class="step-button"
+                  [attr.data-step-part]="part.id"
+                  [attr.aria-label]="'Step ' + step.number + ': ' + step.label + '. Shows ' + part.name + ' on the map.'"
+                  (click)="partRequested.emit(part.id)"
+                >
+                  <span class="dot" aria-hidden="true">{{ part.glyph }}</span>
+                  <span class="step-no" aria-hidden="true">Step {{ step.number }}</span>
+                  <span class="step-label" aria-hidden="true">{{ step.label }}</span>
+                  <span class="step-part" aria-hidden="true">{{ part.name }}</span>
+                </button>
+              } @else {
+                <div class="step-button step-plain">
+                  <span class="dot dot-plain" aria-hidden="true">{{ step.number }}</span>
+                  <span class="step-no">Step {{ step.number }}</span>
+                  <span class="step-label">{{ step.label }}</span>
+                </div>
+              }
+            </li>
+          }
+        </ol>
+      </section>
+    }
+  }
+</ptah-section-frame>

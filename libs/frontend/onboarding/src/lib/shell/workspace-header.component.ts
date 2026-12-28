@@ -9,12 +9,13 @@ import {
   PtahButtonDirective,
   PtahSurfaceDirective,
 } from '@ptah-extension/ui';
+import { RouterLink } from '@angular/router';
 import { OnboardingWorkspaceStore } from './onboarding-workspace.store';
 
 @Component({
   selector: 'ptah-workspace-header',
   standalone: true,
-  imports: [SetupFieldDirective, PtahButtonDirective, PtahSurfaceDirective],
+  imports: [RouterLink, SetupFieldDirective, PtahButtonDirective, PtahSurfaceDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section
@@ -24,10 +25,12 @@ import { OnboardingWorkspaceStore } from './onboarding-workspace.store';
       aria-label="Workspace folder"
       data-testid="workspace-header"
     >
-      <p class="font-medium">
-        Current folder:
-        {{ store.active()?.name ?? store.activePath() ?? 'No folder open' }}
-      </p>
+      @if (!compact() || !canSwitch() || !store.isElectron) {
+        <p class="font-medium">
+          Current folder:
+          {{ store.active()?.name ?? store.activePath() ?? 'No folder open' }}
+        </p>
+      }
       @if (store.isElectron) {
         @if (canSwitch()) {
           <div class="mt-2 flex flex-wrap items-center gap-2">
@@ -77,7 +80,13 @@ import { OnboardingWorkspaceStore } from './onboarding-workspace.store';
           }
         } @else {
           <p class="mt-1 text-base-content-muted">
-            Return to Home to switch folder.
+            @if (store.hasProjectStep) {
+              <a class="link" routerLink="/onboarding/ready/project"
+                >Change folder</a
+              >
+            } @else {
+              Return to Home to switch folder.
+            }
           </p>
         }
       }
@@ -85,6 +94,8 @@ import { OnboardingWorkspaceStore } from './onboarding-workspace.store';
   `,
 })
 export class WorkspaceHeaderComponent {
+  /** Shows the folder name once: the switch list names it, so the label is dropped. */
+  readonly compact = input(false);
   readonly canSwitch = input(false);
   protected readonly store = inject(OnboardingWorkspaceStore);
   protected switchTo(event: Event): void {

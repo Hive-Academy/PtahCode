@@ -781,7 +781,9 @@ describe('TasksViewComponent', () => {
 
       await openDrawer(board({}, { excludedCount: 5, excluded: malformed }));
 
-      const rows = overlay().querySelectorAll('[data-testid="tasks-excluded-row"]');
+      const rows = overlay().querySelectorAll(
+        '[data-testid="tasks-excluded-row"]',
+      );
       expect(rows).toHaveLength(1);
       expect(rows[0].textContent).toContain('TASK_2026_155');
     });
@@ -1347,6 +1349,15 @@ describe('TasksViewComponent', () => {
       await fixture.whenStable();
 
       expect(store.selectedTaskId()).toBe('TASK_2026_203');
+      const host = fixture.nativeElement as HTMLElement;
+      host
+        .querySelector<HTMLElement>('[data-testid="task-detail-back"]')
+        ?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(
+        host.querySelector('[data-task-id="TASK_2026_203"]'),
+      );
     });
 
     it('registers no run action anywhere in the catalogue (BR-8)', async () => {
@@ -1759,7 +1770,7 @@ describe('TasksViewComponent', () => {
      * would discard the twelve-click artefact in preference to the one-click
      * one.
      */
-    it('clears the selection with Escape BEFORE it closes the detail panel', async () => {
+    it('closes detail with Escape before clearing the hidden board selection', async () => {
       const fixture = await render(populated);
       const store = TestBed.inject(TasksStore);
 
@@ -1775,12 +1786,13 @@ describe('TasksViewComponent', () => {
       key(fixture, card(fixture, 'TASK_2026_200'), 'Escape');
       await fixture.whenStable();
       fixture.detectChanges();
-      expect(store.selectionCount()).toBe(0);
-      expect(store.selectedTaskId()).toBe('TASK_2026_200');
+      expect(store.selectionCount()).toBe(1);
+      expect(store.selectedTaskId()).toBeNull();
+      expect(document.activeElement).toBe(card(fixture, 'TASK_2026_200'));
 
       key(fixture, card(fixture, 'TASK_2026_200'), 'Escape');
       await fixture.whenStable();
-      expect(store.selectedTaskId()).toBeNull();
+      expect(store.selectionCount()).toBe(0);
     });
 
     // -----------------------------------------------------------------------
@@ -1822,19 +1834,27 @@ describe('TasksViewComponent', () => {
       const timers = jest.spyOn(window, 'setInterval');
       try {
         const { fixture, host } = await openDetail();
-        const tick = timers.mock.calls.find(([, delay]) => delay === 60_000)?.[0];
+        const tick = timers.mock.calls.find(
+          ([, delay]) => delay === 60_000,
+        )?.[0];
         expect(typeof tick).toBe('function');
         timers.mockClear();
         rpcCall.mockClear();
         (tick as () => void)();
         expect(rpcCall).not.toHaveBeenCalledWith('tasks:board', {});
-        host.querySelector<HTMLElement>('[data-testid="task-detail-back"]')?.click();
+        host
+          .querySelector<HTMLElement>('[data-testid="task-detail-back"]')
+          ?.click();
         fixture.detectChanges();
         await fixture.whenStable();
-        expect(rpcCall.mock.calls.filter(([method]) => method === 'tasks:board')).toHaveLength(1);
+        expect(
+          rpcCall.mock.calls.filter(([method]) => method === 'tasks:board'),
+        ).toHaveLength(1);
         // A quick round-trip through detail may have hit the host cache.
         // Keep the already-armed scan deadline in that case.
-        expect(timers.mock.calls.filter(([, delay]) => delay === 60_000)).toHaveLength(0);
+        expect(
+          timers.mock.calls.filter(([, delay]) => delay === 60_000),
+        ).toHaveLength(0);
       } finally {
         timers.mockRestore();
       }
@@ -1856,6 +1876,47 @@ describe('TasksViewComponent', () => {
           .querySelector('[data-testid="task-view-bar"]')
           ?.classList.contains('hidden'),
       ).toBe(false);
+    });
+
+    it('returns focus to the row that opened detail', async () => {
+      const { fixture, host } = await openDetail();
+      const openingCard = card(fixture, 'TASK_2026_200');
+      host
+        .querySelector<HTMLElement>('[data-testid="task-detail-back"]')
+        ?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(openingCard);
+    });
+
+    it('returns focus to the row of a task that the store opened directly', async () => {
+      const fixture = await render(populated);
+      const store = TestBed.inject(TasksStore);
+      const host = fixture.nativeElement as HTMLElement;
+      // A dialog opens a task through the store, not through the board.
+      void store.openTask('TASK_2026_200');
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const openingCard = card(fixture, 'TASK_2026_200');
+      host
+        .querySelector<HTMLElement>('[data-testid="task-detail-back"]')
+        ?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(openingCard);
+    });
+
+    it('finds the current row when the opening row was recreated after a status move', async () => {
+      const { fixture, host } = await openDetail();
+      const oldCard = card(fixture, 'TASK_2026_200');
+      const movedCard = oldCard.cloneNode(true) as HTMLElement;
+      oldCard.replaceWith(movedCard);
+      host
+        .querySelector<HTMLElement>('[data-testid="task-detail-back"]')
+        ?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(movedCard);
     });
 
     it('Escape on the detail page goes back, but not from a text field', async () => {
@@ -1951,7 +2012,12 @@ describe('TasksViewComponent', () => {
         ) as HTMLElement
       ).click();
       fixture.detectChanges();
-      await TestBed.inject(TasksStore).openTask('TASK_2026_200');
+      const row = (
+        fixture.nativeElement as HTMLElement
+      ).querySelector<HTMLElement>(
+        '[data-task-id="TASK_2026_200"]',
+      ) as HTMLElement;
+      row.click();
       fixture.detectChanges();
       const host = fixture.nativeElement as HTMLElement;
 
@@ -1961,6 +2027,12 @@ describe('TasksViewComponent', () => {
           .querySelector('ptah-task-list')
           ?.parentElement?.parentElement?.classList.contains('hidden'),
       ).toBe(true);
+      host
+        .querySelector<HTMLElement>('[data-testid="task-detail-back"]')
+        ?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(row);
       // The mode is persisted per machine; leave Kanban for the next test.
       TestBed.inject(TaskViewModeService).setMode('kanban');
     });

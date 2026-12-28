@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  afterEveryRender,
   computed,
   inject,
   input,
@@ -36,6 +37,12 @@ import {
   type TaskRestoreReceipt,
 } from '../../services/tasks-store.service';
 import { TaskSessionLinksService } from '../../services/task-session-links.service';
+import {
+  closeDisconnectedTaskActionMenu,
+  closeOwnedTaskActionMenu,
+  isTaskActionMenuOpen,
+  toggleTaskActionMenu,
+} from './task-action-menu';
 import type {
   TaskAgentTarget,
   TaskStartRequest,
@@ -349,13 +356,14 @@ const HTTP_URL = /^https?:\/\//i;
                 <lucide-angular [img]="AlertTriangleIcon" class="w-3 h-3" />
               </span>
             }
-            <div class="dropdown dropdown-end">
+            <div class="task-action-menu relative">
               <button
                 type="button"
                 [attr.tabindex]="rovingTabIndex()"
                 ptahIconButton
                 label="Change status"
-                (click)="$event.stopPropagation()"
+                [attr.aria-expanded]="menuOpen('status')"
+                (click)="toggleMenu('status', $event)"
               >
                 <lucide-angular
                   [img]="MoreVerticalIcon"
@@ -365,7 +373,8 @@ const HTTP_URL = /^https?:\/\//i;
               </button>
               <ul
                 [attr.tabindex]="rovingTabIndex()"
-                class="dropdown-content menu menu-xs z-20 w-44 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
+                [style.display]="menuOpen('status') ? 'flex' : 'none'"
+                class="menu menu-xs absolute right-0 top-full z-20 w-44 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)] compact:max-h-[50dvh] compact:overflow-y-auto compact:flex-nowrap compact:[&_button]:min-h-11"
               >
                 @for (option of statusOptions(); track option) {
                   <li>
@@ -387,9 +396,7 @@ const HTTP_URL = /^https?:\/\//i;
                   ></li>
                   <li
                     [class.disabled]="isSibling()"
-                    [title]="
-                      isSibling() ? siblingRestoreDisabledReason : null
-                    "
+                    [title]="isSibling() ? siblingRestoreDisabledReason : null"
                   >
                     <button
                       type="button"
@@ -828,7 +835,7 @@ const HTTP_URL = /^https?:\/\//i;
                 <lucide-angular [img]="PlayIcon" class="w-3 h-3" />
                 Start
               </button>
-              <div class="dropdown dropdown-end">
+              <div class="task-action-menu relative">
                 <button
                   type="button"
                   ptahButton
@@ -848,14 +855,16 @@ const HTTP_URL = /^https?:\/\//i;
                       ? siblingStartDisabledReason
                       : 'Assign to agent…'
                   "
-                  (click)="$event.stopPropagation()"
+                  [attr.aria-expanded]="menuOpen('agent')"
+                  (click)="toggleMenu('agent', $event)"
                 >
                   <lucide-angular [img]="UserIcon" class="w-3 h-3" />
                 </button>
                 @if (!isSibling()) {
                   <ul
                     [attr.tabindex]="rovingTabIndex()"
-                    class="dropdown-content menu menu-xs z-30 mt-1 w-64 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
+                    [style.display]="menuOpen('agent') ? 'flex' : 'none'"
+                    class="menu menu-xs absolute right-0 top-full z-30 mt-1 w-64 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)] compact:max-h-[50dvh] compact:overflow-y-auto compact:flex-nowrap compact:[&_button]:min-h-11"
                     aria-label="Available task agents"
                   >
                     @if (orchestratorAgents().length > 0) {
@@ -1028,12 +1037,22 @@ export class TaskCardComponent {
   public readonly isolate = signal(false);
   /** True while a restore RPC triggered from this card is in flight. */
   protected readonly restoring = signal(false);
+  protected menuOpen(kind: string): boolean {
+    return isTaskActionMenuOpen(this, kind);
+  }
+
+  protected toggleMenu(kind: string, event: MouseEvent): void {
+    toggleTaskActionMenu(this, kind, event);
+  }
 
   private readonly sessionLinks = inject(TaskSessionLinksService);
   private readonly store = tryInjectTasksStore();
 
   public constructor() {
-    inject(DestroyRef).onDestroy(this.sessionLinks.retain());
+    const destroyRef = inject(DestroyRef);
+    destroyRef.onDestroy(this.sessionLinks.retain());
+    destroyRef.onDestroy(() => closeOwnedTaskActionMenu(this));
+    afterEveryRender(() => closeDisconnectedTaskActionMenu(this));
   }
 
   /** This task's linked sessions, primary first and then newest. */
@@ -1278,9 +1297,7 @@ export class TaskCardComponent {
   });
 
   /** True when the task carries the reserved `archived` label (0e.7). */
-  protected readonly isArchived = computed(
-    () => this.task().archived === true,
-  );
+  protected readonly isArchived = computed(() => this.task().archived === true);
 
   /**
    * "Replaced by <id>" crumb (0e.7; design-spec §3.3). Navigable when the
@@ -1329,14 +1346,13 @@ export class TaskCardComponent {
   protected readonly siblingRestoreReasonId = `ptah-task-card-restore-reason-${nextRestoreReasonId++}`;
   protected readonly pendingRestoreReasonId = `ptah-task-card-restore-pending-${nextRestoreReasonId++}`;
   /** Outstanding committed-but-unmerged restore receipt for this open-root archived card. */
-  protected readonly pendingRestoreReceipt = computed<TaskRestoreReceipt | null>(
-    () => {
+  protected readonly pendingRestoreReceipt =
+    computed<TaskRestoreReceipt | null>(() => {
       if (this.isSibling() || !this.isArchived() || this.store === null) {
         return null;
       }
       return this.store.restoreReceipt?.(this.task().id) ?? null;
-    },
-  );
+    });
   protected readonly restoreButtonTitle = computed<string | null>(() => {
     if (this.isSibling()) return this.siblingRestoreDisabledReason;
     const receipt = this.pendingRestoreReceipt();
@@ -1502,11 +1518,13 @@ export class TaskCardComponent {
   }
 
   protected onStatusPick(status: TaskStatus): void {
+    closeOwnedTaskActionMenu(this);
     if (status === this.task().status) return;
     this.statusChange.emit({ taskId: this.task().id, status });
   }
 
   protected onRestore(): void {
+    closeOwnedTaskActionMenu(this);
     if (!this.isArchived() || this.isSibling() || this.restoring()) return;
     const id = this.task().id;
     this.restoreTask.emit(id);
@@ -1519,6 +1537,7 @@ export class TaskCardComponent {
   }
 
   protected onStart(targetAgent?: TaskAgentTarget): void {
+    closeOwnedTaskActionMenu(this);
     if (this.isSibling()) return;
     this.startTask.emit({
       taskId: this.task().id,

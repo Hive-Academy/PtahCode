@@ -12,8 +12,6 @@ description: >-
   copilot_internal token exchange, the first-party client ID and hosts.json /
   apps.json reads and writes.
 estimate: L
-relates_to:
-  - TASK_2026_2337_6d89
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->
