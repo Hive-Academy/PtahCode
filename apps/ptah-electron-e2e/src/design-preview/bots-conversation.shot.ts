@@ -26,6 +26,7 @@ const OUT = resolve(
   process.env['PTAH_SHOT_DIR'] ?? '.ptah/specs/TASK_2026_2642_0d0c/screens',
 );
 const WIDTH = 1280;
+const NARROW_WIDTH = 800;
 const PRIMARY = 'Release notes writer';
 const SECONDARY = 'Dependency watcher';
 
@@ -72,6 +73,7 @@ for (const appearance of ['ptah-glass', 'ptah-glass-light']) {
         exact: true,
       });
 
+    let shotWidth = WIDTH;
     const capture = async (state: string) => {
       await expect(surface).toBeVisible();
       await page.evaluate(async () => {
@@ -83,7 +85,7 @@ for (const appearance of ['ptah-glass', 'ptah-glass-light']) {
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth > window.innerWidth,
       );
-      const image = `bots-conversation-${state}-${WIDTH}-${appearance}.png`;
+      const image = `bots-conversation-${state}-${shotWidth}-${appearance}.png`;
       evidence.push({ image, overflow });
       writeEvidence();
       expect.soft(overflow, `${state}: no horizontal overflow`).toBe(false);
@@ -230,6 +232,40 @@ for (const appearance of ['ptah-glass', 'ptah-glass-light']) {
       await expect(panel.getByTestId('bot-stop-btn')).toBeEnabled();
       await expect(panel.getByTestId('bot-send-btn')).toBeDisabled();
       await capture('panel-disabled-active-stop');
+
+      // Narrow layout (below 960 px): the roster and the detail view are
+      // separate. A disabled bot with active work keeps Talk and Stop after
+      // Back and selecting the same row.
+      shotWidth = NARROW_WIDTH;
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: NARROW_WIDTH,
+        height: 1100,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await expect
+        .poll(() => page.evaluate(() => window.innerWidth))
+        .toBe(NARROW_WIDTH);
+      await surface
+        .getByRole('button', { name: 'Back to bots', exact: true })
+        .click();
+      await row(PRIMARY).click();
+      await expect(surface.getByTestId('editor-talk-to-bot')).toBeVisible();
+      await capture('narrow-back-same-row-talk');
+      await surface.getByTestId('editor-talk-to-bot').click();
+      await expect(panel.getByTestId('bot-active-run')).toBeVisible();
+      await expect(panel.getByTestId('bot-stop-btn')).toBeEnabled();
+      await capture('narrow-back-same-row-stop');
+      shotWidth = WIDTH;
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: WIDTH,
+        height: 1100,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await expect
+        .poll(() => page.evaluate(() => window.innerWidth))
+        .toBe(WIDTH);
       await panel.getByTestId('bot-edit-btn').click();
       await enabledSwitch.check();
       await expect(enabledSwitch).toBeChecked();

@@ -230,3 +230,22 @@ existing chat patterns". The mandatory Electron visual check (both themes) appli
   and adds `panel-disabled-active-stop`.
 - Visual check (Electron, both themes): disabled bot with an active run shows the notice, an enabled
   Stop and a disabled Steer and Send.
+
+## Parent review of 2396b81141 (Stop reachability)
+
+- Fixed in `libs/frontend/bots-ui`, with a failing test first for each:
+  1. `canStop` compares the store target (`convStore.botId()`, `convStore.workspaceRoot()`) with the
+     panel bot and root, not `conv.workspaceRoot`: the repository returns the creation spelling of
+     the folder on Windows. Test: conversation `D:\Proj\x`, panel `d:\proj\x`.
+  2. `back()` keeps the conversation while it has active work (like `openEditorFromTalk`). Test:
+     disabled bot with a run, Talk, Back, select the same row, Talk and Stop are reachable.
+  3. A held conversation outside the Talk view is dropped when its work ends and the store is not
+     busy (page effect), so its polling ends. Test: work ends in the editor view.
+- Shared helper `conversationHasActiveWork` (store helpers), used by the page.
+- Tried and removed: a read-only `attach` (status without `bots:start`) so that Talk and Stop stay
+  reachable for a disabled bot after another bot was selected. `review-logic-19.md` found five races
+  (a stale attach clears a newer one; Stop during attach; enable during attach; cleanup during send;
+  Back before status). A race-free version needs its own store design, so the edge stays a follow-up:
+  after selecting another bot the work continues; the user enables the bot and presses Stop.
+- Visual check (Electron, 800 px, both themes): `narrow-back-same-row-talk` and
+  `narrow-back-same-row-stop` (Talk after Back and the same row, then an enabled Stop).
