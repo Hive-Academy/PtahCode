@@ -46,6 +46,8 @@ describe('Bots page Talk to bot integration', () => {
   const runs = jest.fn();
   const transcript = jest.fn();
   const message = jest.fn();
+  const stop = jest.fn();
+  const setEnabled = jest.fn();
   const call = jest.fn();
   const folders = signal([{ path: '/work', name: 'Work' }]);
 
@@ -130,7 +132,8 @@ describe('Bots page Talk to bot integration', () => {
             runs,
             transcript,
             message,
-            stop: jest.fn(),
+            stop,
+            setEnabled,
             rollover: jest.fn(),
           },
         },
@@ -351,5 +354,162 @@ describe('Bots page Talk to bot integration', () => {
       '22222222-2222-4222-8222-222222222222',
     );
     expect(uuidSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps Talk reachable from editor and Stop enabled after disabling a bot with an active conversation, and hides Talk when idle', async () => {
+    const activeRun = {
+      id: '00000000-0000-4000-8000-000000000181',
+      sequence: 1,
+      kind: 'message' as const,
+      source: 'ui' as const,
+      state: 'running' as const,
+      prompt: 'Long running task',
+      botName: record.name,
+      revision: record.revision,
+      config: null,
+      steersRunId: null,
+      sessionId: 'sdk-1',
+      error: null,
+      queuedAt: 1000,
+      startedAt: 1001,
+      endedAt: null,
+    };
+    const workingConv = {
+      id: '00000000-0000-4000-8000-000000000010',
+      botId: record.id,
+      botName: record.name,
+      workspaceRoot: '/work',
+      phase: 'working' as const,
+      currentRevision: record.revision,
+      activeRun,
+      queued: [],
+      activeLink: null,
+      rolloverPrompt: null,
+      lastRolloverFailure: null,
+    };
+    const idleConv = {
+      ...workingConv,
+      phase: 'idle' as const,
+      activeRun: null,
+    };
+
+    fixture = TestBed.createComponent(BotsPageComponent);
+    root = fixture.nativeElement;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // Open Talk and start an active run.
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="row-talk-to-bot"]')
+      ?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(start).toHaveBeenCalledTimes(1);
+
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea');
+    if (!textarea) throw new Error('Missing textarea');
+    textarea.value = 'Long running task';
+    textarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    message.mockResolvedValueOnce(
+      new RpcResult(true, { run: activeRun, conversation: workingConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult(true, { conversation: workingConv }),
+    );
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]')
+      ?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // Switch to editor while active run is still running, then disable the bot.
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="bot-edit-btn"]')
+      ?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(root.querySelector('ptah-bot-editor')).not.toBeNull();
+
+    setEnabled.mockResolvedValueOnce(
+      new RpcResult(true, {
+        record: { ...record, revision: 2, enabled: false },
+        diagnostics: [],
+      }),
+    );
+    const toggle = root.querySelector<HTMLInputElement>('[role="switch"]');
+    if (!toggle) throw new Error('Missing Enabled switch');
+    toggle.checked = false;
+    toggle.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // Talk stays reachable in editor because the active conversation is still open.
+    const editorTalkBtn = root.querySelector<HTMLButtonElement>(
+      '[data-testid="editor-talk-to-bot"]',
+    );
+    expect(editorTalkBtn).not.toBeNull();
+
+    // Selecting the same bot in the roster keeps its active conversation.
+    root.querySelector<HTMLButtonElement>('button.bot-row')?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(
+      root.querySelector('[data-testid="editor-talk-to-bot"]'),
+    ).not.toBeNull();
+
+    // Clicking Talk returns to the conversation panel without calling bots:start on the disabled bot.
+    editorTalkBtn?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(root.querySelector('ptah-bot-conversation-panel')).not.toBeNull();
+    expect(
+      root.querySelector('[data-testid="bot-conversation-disabled"]')
+        ?.textContent,
+    ).toContain('disabled');
+    expect(
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]')
+        ?.disabled,
+    ).toBe(true);
+    expect(
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-steer-btn"]')
+        ?.disabled,
+    ).toBe(true);
+
+    const stopBtn = root.querySelector<HTMLButtonElement>(
+      '[data-testid="bot-stop-btn"]',
+    );
+    expect(stopBtn?.disabled).toBe(false);
+
+    // Stopping succeeds and disables Stop once idle.
+    stop.mockResolvedValueOnce(
+      new RpcResult(true, {
+        stoppedRunId: activeRun.id,
+        cancelled: [],
+        conversation: idleConv,
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult(true, { conversation: idleConv }),
+    );
+    stopBtn?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-stop-btn"]')
+        ?.disabled,
+    ).toBe(true);
+
+    // Returning to editor once idle hides Talk for the disabled bot.
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="bot-edit-btn"]')
+      ?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="editor-talk-to-bot"]')).toBeNull();
   });
 });

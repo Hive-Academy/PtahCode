@@ -37,6 +37,7 @@ import {
   mergeTranscriptEntriesWithFreshness,
   recordFailedTranscriptPage,
   resolveConversationPollMode,
+  resolveNextTranscriptPage,
   shouldRetainClientMessageId,
   type BotRolloverNotice,
   type CompletedTranscriptBound,
@@ -751,36 +752,58 @@ export class BotConversationStore {
     const workspaceRoot = this._workspaceRoot();
     if (!botId || !workspaceRoot) return;
     const requestSeq = ++this.transcriptSequence;
-    const result: RpcResult<BotsTranscriptResult> = await safeRpcCall(() =>
-      this.client.transcript({
-        botId,
-        workspaceRoot,
-        cursor: bound.cursor,
-        limit: bound.limit,
-      }),
-    );
-    if (openToken !== this.openSequence) {
-      return;
-    }
-    if (!result.isSuccess()) {
-      recordFailedTranscriptPage(
-        this.failedTranscriptPages,
-        bound,
-        this.pollTickCount,
-        requestSeq,
-        this.completedTranscriptBounds,
+    let cursor = bound.cursor;
+    let limit = bound.limit;
+    let prevCursorNum = Number(bound.cursor);
+    let anyIncomplete = false;
+    let failed = false;
+
+    for (let page = 1; page <= bound.limit; page++) {
+      const result: RpcResult<BotsTranscriptResult> = await safeRpcCall(() =>
+        this.client.transcript({
+          botId,
+          workspaceRoot,
+          cursor,
+          limit,
+        }),
       );
-      return;
+      if (openToken !== this.openSequence) {
+        return;
+      }
+      if (!result.isSuccess()) {
+        failed = true;
+        break;
+      }
+      this._transcriptByRunId.update((current) =>
+        mergeTranscriptEntriesWithFreshness(
+          current,
+          this.transcriptRunFreshness,
+          result.data.entries,
+          requestSeq,
+        ),
+      );
+      if (result.data.incomplete === true) {
+        anyIncomplete = true;
+      }
+      const next = resolveNextTranscriptPage(
+        bound,
+        prevCursorNum,
+        result.data.nextCursor,
+        page,
+      );
+      if (next.action === 'done') {
+        break;
+      }
+      if (next.action === 'fail') {
+        failed = true;
+        break;
+      }
+      cursor = next.cursor;
+      limit = next.limit;
+      prevCursorNum = next.cursorNum;
     }
-    this._transcriptByRunId.update((current) =>
-      mergeTranscriptEntriesWithFreshness(
-        current,
-        this.transcriptRunFreshness,
-        result.data.entries,
-        requestSeq,
-      ),
-    );
-    if (result.data.incomplete === true) {
+
+    if (failed || anyIncomplete) {
       recordFailedTranscriptPage(
         this.failedTranscriptPages,
         bound,

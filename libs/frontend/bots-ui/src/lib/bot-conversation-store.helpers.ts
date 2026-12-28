@@ -263,6 +263,53 @@ export function computeTranscriptPageBound(
   };
 }
 
+export type NextTranscriptPageDecision =
+  | { readonly action: 'done' }
+  | { readonly action: 'fail' }
+  | {
+      readonly action: 'fetch';
+      readonly cursor: string;
+      readonly cursorNum: number;
+      readonly limit: number;
+    };
+
+/**
+ * Evaluates whether a transcript bound still has uncovered older runs to fetch,
+ * enforcing strictly decreasing integer cursors and one page per run at most.
+ */
+export function resolveNextTranscriptPage(
+  bound: TranscriptPageBound,
+  prevCursorNum: number,
+  nextCursor: string | null,
+  pagesFetched: number,
+): NextTranscriptPageDecision {
+  if (nextCursor === null) {
+    return { action: 'done' };
+  }
+  const trimmed = nextCursor.trim();
+  const nextCursorNum = Number(trimmed);
+  if (trimmed.length === 0 || !Number.isInteger(nextCursorNum)) {
+    return { action: 'fail' };
+  }
+  if (nextCursorNum <= bound.minSeq) {
+    return { action: 'done' };
+  }
+  if (!Number.isFinite(prevCursorNum) || nextCursorNum >= prevCursorNum) {
+    return { action: 'fail' };
+  }
+  // Each page of a consistent reader consumes at least one run of the bound,
+  // so a bound of N runs needs at most N pages. More means a faulty reader.
+  if (pagesFetched >= bound.limit) {
+    return { action: 'fail' };
+  }
+  return {
+    action: 'fetch',
+    cursor: nextCursor,
+    cursorNum: nextCursorNum,
+    limit: nextCursorNum - bound.minSeq,
+  };
+}
+
 export function mergeRunsNewestFirst(
   existing: readonly BotRun[],
   incoming: readonly BotRun[],

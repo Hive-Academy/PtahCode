@@ -3068,4 +3068,464 @@ describe('BotConversationStore', () => {
       message: botErrorMessage('BOT_POLICY_UNAVAILABLE'),
     });
   });
+
+  describe('fetchTranscriptBound cursor pagination', () => {
+    function makeContiguousRunsDesc(count: number, startSeq = 1): BotRun[] {
+      const list: BotRun[] = [];
+      for (let seq = startSeq + count - 1; seq >= startSeq; seq--) {
+        list.push(
+          makeRun({
+            id: `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`,
+            sequence: seq,
+            state: 'completed',
+          }),
+        );
+      }
+      return list;
+    }
+
+    it('follows in-bound nextCursor until all 25 runs are merged and clears the bound', async () => {
+      const pageRuns = makeContiguousRunsDesc(25, 1);
+      runs.mockResolvedValue(
+        new RpcResult<BotsRunsResult>(true, {
+          runs: pageRuns,
+          links: [makeLink()],
+          nextCursor: null,
+        }),
+      );
+
+      const firstPageEntries = pageRuns.slice(0, 20).map((run) => ({
+        runId: run.id,
+        role: 'assistant' as const,
+        text: `Reply ${run.sequence}`,
+        timestamp: 1000 + run.sequence,
+      }));
+      const secondPageEntries = pageRuns.slice(20).map((run) => ({
+        runId: run.id,
+        role: 'assistant' as const,
+        text: `Reply ${run.sequence}`,
+        timestamp: 1000 + run.sequence,
+      }));
+
+      transcript
+        .mockResolvedValueOnce(
+          new RpcResult<BotsTranscriptResult>(true, {
+            entries: firstPageEntries,
+            nextCursor: '6',
+          }),
+        )
+        .mockResolvedValueOnce(
+          new RpcResult<BotsTranscriptResult>(true, {
+            entries: secondPageEntries,
+            nextCursor: null,
+          }),
+        );
+
+      await store.open(BOT_ID, WORKSPACE);
+
+      expect(transcript).toHaveBeenCalledTimes(2);
+      expect(transcript).toHaveBeenNthCalledWith(1, {
+        botId: BOT_ID,
+        workspaceRoot: WORKSPACE,
+        cursor: '26',
+        limit: 25,
+      });
+      expect(transcript).toHaveBeenNthCalledWith(2, {
+        botId: BOT_ID,
+        workspaceRoot: WORKSPACE,
+        cursor: '6',
+        limit: 5,
+      });
+      for (const run of pageRuns) {
+        expect(store.assistantReplyByRunId().get(run.id)).toBe(
+          `Reply ${run.sequence}`,
+        );
+      }
+
+      // Bound is cleared, so idle polling does not retry transcript.
+      transcript.mockClear();
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(transcript).not.toHaveBeenCalled();
+    });
+
+    it('records the bound as failed and retries later when a follow-up sub-page fails', async () => {
+      const pageRuns = makeContiguousRunsDesc(25, 1);
+      runs.mockResolvedValue(
+        new RpcResult<BotsRunsResult>(true, {
+          runs: pageRuns,
+          links: [makeLink()],
+          nextCursor: null,
+        }),
+      );
+
+      const firstPageEntries = pageRuns.slice(0, 20).map((run) => ({
+        runId: run.id,
+        role: 'assistant' as const,
+        text: `Reply ${run.sequence}`,
+        timestamp: 1000 + run.sequence,
+      }));
+      const secondPageEntries = pageRuns.slice(20).map((run) => ({
+        runId: run.id,
+        role: 'assistant' as const,
+        text: `Reply ${run.sequence}`,
+        timestamp: 1000 + run.sequence,
+      }));
+
+      transcript
+        .mockResolvedValueOnce(
+          new RpcResult<BotsTranscriptResult>(true, {
+            entries: firstPageEntries,
+            nextCursor: '6',
+          }),
+        )
+        .mockResolvedValueOnce(
+          new RpcResult<BotsTranscriptResult>(
+            false,
+            undefined,
+            'Sub-page failed',
+          ),
+        );
+
+      await store.open(BOT_ID, WORKSPACE);
+
+      expect(transcript).toHaveBeenCalledTimes(2);
+      expect(store.assistantReplyByRunId().get(pageRuns[0].id)).toBe(
+        'Reply 25',
+      );
+      expect(
+        store.assistantReplyByRunId().get(pageRuns[24].id),
+      ).toBeUndefined();
+
+      // Poll 1 (5s): retries the failed bound and recovers both sub-pages.
+      transcript.mockClear();
+      transcript
+        .mockResolvedValueOnce(
+          new RpcResult<BotsTranscriptResult>(true, {
+            entries: firstPageEntries,
+            nextCursor: '6',
+          }),
+        )
+        .mockResolvedValueOnce(
+          new RpcResult<BotsTranscriptResult>(true, {
+            entries: secondPageEntries,
+            nextCursor: null,
+          }),
+        );
+
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(transcript).toHaveBeenCalledTimes(2);
+      expect(transcript).toHaveBeenNthCalledWith(1, {
+        botId: BOT_ID,
+        workspaceRoot: WORKSPACE,
+        cursor: '26',
+        limit: 25,
+      });
+      expect(transcript).toHaveBeenNthCalledWith(2, {
+        botId: BOT_ID,
+        workspaceRoot: WORKSPACE,
+        cursor: '6',
+        limit: 5,
+      });
+      expect(store.assistantReplyByRunId().get(pageRuns[24].id)).toBe(
+        'Reply 1',
+      );
+
+      // Poll 2 (10s): cleared after full recovery, no more retries.
+      transcript.mockClear();
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(transcript).not.toHaveBeenCalled();
+    });
+
+    it('stops and treats bound as failed when nextCursor does not strictly decrease', async () => {
+      const pageRuns = makeContiguousRunsDesc(25, 1);
+      runs.mockResolvedValue(
+        new RpcResult<BotsRunsResult>(true, {
+          runs: pageRuns,
+          links: [makeLink()],
+          nextCursor: null,
+        }),
+      );
+
+      transcript
+        .mockResolvedValueOnce(
+          new RpcResult<BotsTranscriptResult>(true, {
+            entries: [
+              {
+                runId: pageRuns[0].id,
+                role: 'assistant',
+                text: 'Reply 25',
+                timestamp: 1025,
+              },
+            ],
+            nextCursor: '6',
+          }),
+        )
+        .mockResolvedValue(
+          new RpcResult<BotsTranscriptResult>(true, {
+            entries: [],
+            nextCursor: '6',
+          }),
+        );
+
+      await store.open(BOT_ID, WORKSPACE);
+
+      // Stops immediately after the non-decreasing cursor on page 2.
+      expect(transcript).toHaveBeenCalledTimes(2);
+
+      // Bound was recorded as failed, so Poll 1 retries it.
+      transcript.mockClear();
+      transcript.mockResolvedValueOnce(
+        new RpcResult<BotsTranscriptResult>(true, {
+          entries: pageRuns.map((run) => ({
+            runId: run.id,
+            role: 'assistant',
+            text: `Reply ${run.sequence}`,
+            timestamp: 1000 + run.sequence,
+          })),
+          nextCursor: null,
+        }),
+      );
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(transcript).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops after a single call when nextCursor is null or at/below bound minSeq', async () => {
+      const pageRuns = makeContiguousRunsDesc(3, 10); // seq 12, 11, 10 -> minSeq 10
+      runs.mockResolvedValue(
+        new RpcResult<BotsRunsResult>(true, {
+          runs: pageRuns,
+          links: [makeLink()],
+          nextCursor: '10',
+        }),
+      );
+
+      transcript.mockResolvedValueOnce(
+        new RpcResult<BotsTranscriptResult>(true, {
+          entries: pageRuns.map((run) => ({
+            runId: run.id,
+            role: 'assistant',
+            text: `Reply ${run.sequence}`,
+            timestamp: 1000 + run.sequence,
+          })),
+          nextCursor: '10',
+        }),
+      );
+
+      await store.open(BOT_ID, WORKSPACE);
+      expect(transcript).toHaveBeenCalledTimes(1);
+      expect(transcript).toHaveBeenCalledWith({
+        botId: BOT_ID,
+        workspaceRoot: WORKSPACE,
+        cursor: '13',
+        limit: 3,
+      });
+
+      // Also verify strictly below minSeq (e.g. '9') and null trigger one call only and clear the bound.
+      transcript.mockClear();
+      transcript.mockResolvedValueOnce(
+        new RpcResult<BotsTranscriptResult>(true, {
+          entries: pageRuns.map((run) => ({
+            runId: run.id,
+            role: 'assistant',
+            text: `Refreshed ${run.sequence}`,
+            timestamp: 2000 + run.sequence,
+          })),
+          nextCursor: '9',
+        }),
+      );
+
+      await store.refresh();
+      expect(transcript).toHaveBeenCalledTimes(1);
+      expect(store.assistantReplyByRunId().get(pageRuns[2].id)).toBe(
+        'Refreshed 10',
+      );
+
+      transcript.mockClear();
+      transcript.mockResolvedValueOnce(
+        new RpcResult<BotsTranscriptResult>(true, {
+          entries: pageRuns.map((run) => ({
+            runId: run.id,
+            role: 'assistant',
+            text: `Null cursor ${run.sequence}`,
+            timestamp: 3000 + run.sequence,
+          })),
+          nextCursor: null,
+        }),
+      );
+
+      await store.refresh();
+      expect(transcript).toHaveBeenCalledTimes(1);
+      expect(store.assistantReplyByRunId().get(pageRuns[2].id)).toBe(
+        'Null cursor 10',
+      );
+
+      transcript.mockClear();
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(transcript).not.toHaveBeenCalled();
+    });
+
+    it('continues fetching older runs on an incomplete first page with in-bound nextCursor and records the bound failed', async () => {
+      const pageRuns = makeContiguousRunsDesc(25, 1);
+      runs.mockResolvedValue(
+        new RpcResult<BotsRunsResult>(true, {
+          runs: pageRuns,
+          links: [makeLink()],
+          nextCursor: null,
+        }),
+      );
+
+      const olderEntries = pageRuns.slice(1).map((run) => ({
+        runId: run.id,
+        role: 'assistant' as const,
+        text: `Reply ${run.sequence}`,
+        timestamp: 1000 + run.sequence,
+      }));
+
+      transcript
+        .mockResolvedValueOnce(
+          new RpcResult<BotsTranscriptResult>(true, {
+            entries: [
+              {
+                runId: pageRuns[0].id,
+                role: 'assistant',
+                text: 'Truncated reply 25',
+                timestamp: 1025,
+              },
+            ],
+            nextCursor: '25',
+            incomplete: true,
+          }),
+        )
+        .mockResolvedValueOnce(
+          new RpcResult<BotsTranscriptResult>(true, {
+            entries: olderEntries,
+            nextCursor: null,
+          }),
+        );
+
+      await store.open(BOT_ID, WORKSPACE);
+
+      expect(transcript).toHaveBeenCalledTimes(2);
+      expect(transcript).toHaveBeenNthCalledWith(1, {
+        botId: BOT_ID,
+        workspaceRoot: WORKSPACE,
+        cursor: '26',
+        limit: 25,
+      });
+      expect(transcript).toHaveBeenNthCalledWith(2, {
+        botId: BOT_ID,
+        workspaceRoot: WORKSPACE,
+        cursor: '25',
+        limit: 24,
+      });
+      expect(store.assistantReplyByRunId().get(pageRuns[0].id)).toBe(
+        'Truncated reply 25',
+      );
+      expect(store.assistantReplyByRunId().get(pageRuns[24].id)).toBe(
+        'Reply 1',
+      );
+
+      // Bound was recorded failed despite page 2 succeeding, so Poll 1 retries it.
+      transcript.mockClear();
+      transcript.mockResolvedValueOnce(
+        new RpcResult<BotsTranscriptResult>(true, {
+          entries: pageRuns.map((run) => ({
+            runId: run.id,
+            role: 'assistant',
+            text: `Complete ${run.sequence}`,
+            timestamp: 2000 + run.sequence,
+          })),
+          nextCursor: null,
+        }),
+      );
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(transcript).toHaveBeenCalledTimes(1);
+      expect(store.assistantReplyByRunId().get(pageRuns[0].id)).toBe(
+        'Complete 25',
+      );
+    });
+
+    it('loads every run of a bound when each page holds one run (11 runs of 101 entries)', async () => {
+      const pageRuns = makeContiguousRunsDesc(11, 1);
+      runs.mockResolvedValue(
+        new RpcResult<BotsRunsResult>(true, {
+          runs: pageRuns,
+          links: [makeLink()],
+          nextCursor: null,
+        }),
+      );
+      // The reader keeps one whole run per page: page k holds run 12-k and
+      // continues at the sequence of the run that it kept.
+      transcript.mockImplementation(
+        async ({ cursor }: { cursor?: string | null }) => {
+          const upper = Number(cursor) - 1;
+          const run = pageRuns.find(
+            (candidate) => candidate.sequence === upper,
+          );
+          if (!run) throw new Error(`unexpected cursor ${String(cursor)}`);
+          return new RpcResult<BotsTranscriptResult>(true, {
+            entries: [
+              {
+                runId: run.id,
+                role: 'assistant',
+                text: `Reply ${run.sequence}`,
+                timestamp: 1000 + run.sequence,
+              },
+            ],
+            nextCursor: String(run.sequence),
+          });
+        },
+      );
+
+      await store.open(BOT_ID, WORKSPACE);
+
+      expect(transcript).toHaveBeenCalledTimes(11);
+      for (const run of pageRuns) {
+        expect(store.assistantReplyByRunId().get(run.id)).toBe(
+          `Reply ${run.sequence}`,
+        );
+      }
+
+      // The bound is complete: no retry follows.
+      transcript.mockClear();
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(transcript).not.toHaveBeenCalled();
+    });
+
+    it('stops when a faulty reader keeps returning in-bound cursors beyond one page per run', async () => {
+      const pageRuns = makeContiguousRunsDesc(3, 1);
+      runs.mockResolvedValue(
+        new RpcResult<BotsRunsResult>(true, {
+          runs: pageRuns,
+          links: [makeLink()],
+          nextCursor: null,
+        }),
+      );
+      // Cursors 3, 2 are in bound, then the reader repeats 2: the strict
+      // decrease guard fails the bound after at most three calls.
+      transcript
+        .mockResolvedValueOnce(
+          new RpcResult<BotsTranscriptResult>(true, {
+            entries: [],
+            nextCursor: '3',
+          }),
+        )
+        .mockResolvedValueOnce(
+          new RpcResult<BotsTranscriptResult>(true, {
+            entries: [],
+            nextCursor: '2',
+          }),
+        )
+        .mockResolvedValue(
+          new RpcResult<BotsTranscriptResult>(true, {
+            entries: [],
+            nextCursor: '2',
+          }),
+        );
+
+      await store.open(BOT_ID, WORKSPACE);
+
+      expect(transcript).toHaveBeenCalledTimes(3);
+    });
+  });
 });

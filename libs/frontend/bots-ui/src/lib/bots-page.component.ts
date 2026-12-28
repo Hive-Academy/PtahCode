@@ -572,14 +572,36 @@ export class BotsPageComponent {
       this.navigating.set(false);
     }
   }
+  private conversationHasActiveWork(): boolean {
+    const conv = this.conversationStore.conversation();
+    return (
+      conv !== null &&
+      (this.conversationStore.rollingOver() ||
+        conv.phase === 'working' ||
+        conv.phase === 'rolling-over' ||
+        conv.activeRun !== null ||
+        conv.queued.length > 0)
+    );
+  }
   protected openEditorFromTalk(): void {
-    this.conversationStore.clear();
+    if (!this.conversationHasActiveWork()) {
+      this.conversationStore.clear();
+    }
     this.detailMode.set('edit');
   }
   protected async selectBot(id: string): Promise<void> {
     if (this.busy()) return;
     this.workspaceNotice.set('');
-    this.conversationStore.clear();
+    // Selecting the bot that is already open must not drop its active work:
+    // the editor offers Talk (and so Stop) for a disabled bot only while the
+    // store holds that conversation.
+    const keepActive =
+      id === this.store.selected()?.id &&
+      this.conversationStore.botId() === id &&
+      this.conversationHasActiveWork();
+    if (!keepActive) {
+      this.conversationStore.clear();
+    }
     this.detailMode.set('edit');
     if (id === this.store.selected()?.id) {
       this.detailOpen.set(true);

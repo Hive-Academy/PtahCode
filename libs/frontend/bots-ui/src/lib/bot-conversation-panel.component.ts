@@ -180,12 +180,23 @@ export class BotConversationPanelComponent {
       this.draft().trim().length > 0,
   );
 
+  /** Cancellation stays available when execution is supported for a bot and workspace, even if disabled. */
+  protected readonly canCancel = computed(() => {
+    const bot = this.bot();
+    const root = this.workspaceRoot().trim();
+    return this.executionAvailable() && bot !== null && root.length > 0;
+  });
+
   protected readonly canStop = computed(() => {
-    if (this.disabledReason() !== null || this.convStore.stopping()) {
+    if (!this.canCancel() || this.convStore.stopping()) {
       return false;
     }
+    const bot = this.bot();
+    const root = this.workspaceRoot().trim();
     const conv = this.convStore.conversation();
-    if (!conv) return false;
+    if (!conv || !bot || conv.botId !== bot.id || conv.workspaceRoot !== root) {
+      return false;
+    }
     return (
       this.convStore.rollingOver() ||
       conv.phase === 'working' ||
@@ -273,7 +284,10 @@ export class BotConversationPanelComponent {
         if (disabled !== null || !bot || !root) {
           if (
             this.convStore.botId() !== null &&
-            (!bot || this.convStore.botId() !== bot.id || !root)
+            (!bot ||
+              this.convStore.botId() !== bot.id ||
+              this.convStore.workspaceRoot() !== root ||
+              !root)
           ) {
             this.convStore.clear();
           }

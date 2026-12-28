@@ -1478,4 +1478,128 @@ describe('BotConversationPanelComponent', () => {
       uuidSpy.mockRestore();
     }
   });
+
+  it('keeps Stop enabled while Send, Steer, and Rollover stay disabled with reason when bot is disabled during active run or queued work', async () => {
+    const activeRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000171',
+      sequence: 1,
+      state: 'running',
+      prompt: 'Active work',
+      endedAt: null,
+    });
+    const queuedRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000172',
+      sequence: 2,
+      state: 'queued',
+      prompt: 'Queued follow-up',
+      startedAt: null,
+      endedAt: null,
+    });
+    const workingConv = makeConversation({
+      phase: 'working',
+      activeRun,
+      queued: [queuedRun],
+    });
+    const idleConv = makeConversation({
+      phase: 'idle',
+      activeRun: null,
+      queued: [],
+    });
+
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+
+    const { fixture, root } = await setup();
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea');
+    if (!textarea) throw new Error('Missing textarea');
+    const stopBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-stop-btn"]');
+    const sendBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]');
+    const steerBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-steer-btn"]');
+    const rolloverBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-rollover-btn"]');
+
+    textarea.value = 'New follow-up';
+    textarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(stopBtn()?.disabled).toBe(false);
+    expect(sendBtn()?.disabled).toBe(false);
+    expect(steerBtn()?.disabled).toBe(false);
+
+    // Disable the bot while the run remains active.
+    fixture.componentRef.setInput('bot', { ...baseBot, enabled: false });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(
+      root.querySelector('[data-testid="bot-conversation-disabled"]')
+        ?.textContent,
+    ).toContain('disabled');
+    expect(textarea.disabled).toBe(true);
+    expect(sendBtn()?.disabled).toBe(true);
+    expect(steerBtn()?.disabled).toBe(true);
+    expect(rolloverBtn()?.disabled).toBe(true);
+    expect(stopBtn()?.disabled).toBe(false);
+
+    stop.mockResolvedValueOnce(
+      new RpcResult<BotsStopResult>(true, {
+        stoppedRunId: activeRun.id,
+        cancelled: [queuedRun],
+        conversation: idleConv,
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+
+    stopBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(stop).toHaveBeenCalledWith({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+    });
+    expect(stopBtn()?.disabled).toBe(true);
+  });
+
+  it('keeps Stop disabled when bot is disabled with no active run or queued work', async () => {
+    const { root: noConvRoot } = await setup({
+      bot: { ...baseBot, enabled: false },
+    });
+    expect(
+      noConvRoot.querySelector<HTMLButtonElement>(
+        '[data-testid="bot-stop-btn"]',
+      )?.disabled,
+    ).toBe(true);
+
+    const idleConv = makeConversation({
+      phase: 'idle',
+      activeRun: null,
+      queued: [],
+    });
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: idleConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+    const { fixture, root } = await setup();
+    fixture.componentRef.setInput('bot', { ...baseBot, enabled: false });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-stop-btn"]')
+        ?.disabled,
+    ).toBe(true);
+  });
 });

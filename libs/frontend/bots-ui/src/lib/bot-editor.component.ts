@@ -21,6 +21,7 @@ import {
   PtahIconButtonDirective,
   PtahToggleDirective,
 } from '@ptah-extension/ui';
+import { BotConversationStore } from './bot-conversation.store';
 import { BotsStore } from './bots.store';
 import { BotIdentityRuntimeSectionComponent } from './bot-identity-runtime-section.component';
 import { BotSkillsToolsSectionComponent } from './bot-skills-tools-section.component';
@@ -99,7 +100,7 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
         >
         @if (!isNew()) {
           <span class="text-xs font-mono">Revision {{ draft.revision }}</span>
-          @if (store.canTalk() && !archived() && draft.enabled) {
+          @if (canTalk()) {
             <button
               type="button"
               ptahButton
@@ -320,6 +321,7 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
 })
 export class BotEditorComponent {
   protected readonly store = inject(BotsStore);
+  protected readonly convStore = inject(BotConversationStore);
   private readonly injector = inject(Injector);
   public readonly installedSkills = input<readonly InstalledSkill[]>([]);
   public readonly knownToolIds = input<readonly string[]>([]);
@@ -358,6 +360,28 @@ export class BotEditorComponent {
   protected readonly archived = computed(
     () => this.store.selected()?.archivedAt != null,
   );
+  protected readonly hasActiveConversation = computed(() => {
+    const selected = this.store.selected();
+    const conv = this.convStore.conversation();
+    if (!selected || !conv || conv.botId !== selected.id) return false;
+    return (
+      this.convStore.rollingOver() ||
+      conv.phase === 'working' ||
+      conv.phase === 'rolling-over' ||
+      conv.activeRun !== null ||
+      conv.queued.length > 0
+    );
+  });
+  protected readonly canTalk = computed(() => {
+    const draft = this.store.draft();
+    return (
+      this.store.canTalk() &&
+      !this.isNew() &&
+      !this.archived() &&
+      draft !== null &&
+      (draft.enabled || this.hasActiveConversation())
+    );
+  });
   protected readonly ordinaryBlocked = computed(
     () => this.store.readonly() || this.store.blockedReason() !== null,
   );
