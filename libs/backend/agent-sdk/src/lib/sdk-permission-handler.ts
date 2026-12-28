@@ -90,6 +90,12 @@ import {
   UNROUTABLE_PERMISSION_TIMEOUT_MS,
   type PermissionDecisionOrigin,
 } from './system-abort-permission-message';
+import {
+  botPolicyInitialLevel,
+  type BotRunPolicyLookupIds,
+  type BotRunPolicyProvider,
+} from './permission/bot-run-policy.provider';
+import { decideBotToolCall } from './permission/bot-run-policy-gate';
 
 /** Tools of Ptah's own MCP server, allowed for unattended sessions (R1). */
 const PTAH_MCP_TOOL_PREFIX = 'mcp__ptah__';
@@ -396,6 +402,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     planApprovals?: PlanApprovedCallbackRegistry,
     @inject(PERMISSION_ID_REFERENCE, { isOptional: true })
     private readonly referenceId?: (id: string) => string,
+    @inject(SDK_TOKENS.BOT_RUN_POLICY_PROVIDER, { isOptional: true })
+    private readonly botRunPolicies?: BotRunPolicyProvider,
   ) {
     this.ruleStore = new PermissionRuleStore(this.logger);
 
@@ -772,6 +780,12 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
      * non-UUID tab cannot pass `tabId` and must not feed `unattendedPolicies`.
      */
     pageQuestionHint?: string,
+    /**
+     * Whether the caller explicitly opened this session as a bot session.
+     * Absent checks the provider by session identity; `false` marks an
+     * ordinary session so a policy store fault warns instead of blocking chat.
+     */
+    isBotSession?: boolean,
   ): CanUseTool {
     let prompted = false;
     const resolveSessionId = (): SessionId | undefined => {
@@ -855,6 +869,51 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         );
         return { behavior: 'deny', message: pausedDenial, interrupt: false };
       }
+
+      // Bot run policy gate: runs before cron, unattended, safe-tool, yolo,
+      // auto-edit, background-agent, and stored-rule paths, and never reads
+      // UnattendedSessionPolicyRegistry.
+      const botLookupIds: BotRunPolicyLookupIds = {
+        routingId: routingHint ?? (tabId as string | undefined),
+        sessionId: sessionIdResolver?.() ?? (sessionId as string | undefined),
+      };
+      const botDecision = decideBotToolCall({
+        provider: this.botRunPolicies,
+        ids: botLookupIds,
+        toolName,
+        seam: 'can-use-tool',
+        isBotSession,
+        onError: (error, tool) =>
+          this.logger.warn(
+            `[SdkPermissionHandler] Bot policy check failed for ${tool}`,
+            { error: error instanceof Error ? error.message : String(error) },
+          ),
+      });
+      if (botDecision.outcome === 'deny') {
+        this.logger.debug(
+          `[SdkPermissionHandler] Denied tool by bot policy: ${toolName}`,
+          { toolName, toolUseID: options.toolUseID, agentId: options.agentID },
+        );
+        return {
+          behavior: 'deny' as const,
+          message: botDecision.reason,
+          interrupt: false,
+        };
+      }
+      if (botDecision.outcome === 'allow') {
+        this.logger.debug(
+          `[SdkPermissionHandler] Allowed tool by bot policy: ${toolName}`,
+          { toolName, toolUseID: options.toolUseID, botId: botDecision.botId },
+        );
+        return {
+          behavior: 'allow' as const,
+          updatedInput: input,
+        };
+      }
+      const activeBotPolicy = botDecision.isBotSession
+        ? botDecision.policy
+        : undefined;
+
       this.logger.debug(
         `[SdkPermissionHandler] canUseTool invoked: ${toolName}`,
         {
@@ -875,6 +934,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       // its parent routing id and which would allow writes. Interactive
       // sessions pass no cliAgentResolver and keep their plan handling.
       if (
+        !activeBotPolicy &&
         cliAgentResolver &&
         (levelResolver ? levelResolver() : this._permissionLevel) === 'plan'
       ) {
@@ -886,6 +946,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       // without a prompt in every mode. Only lanes (a cliAgentResolver), only
       // the host's own tools: a gateway tool with the same prefix never.
       if (
+        !activeBotPolicy &&
         cliAgentResolver &&
         isLaneOwnPtahTool(toolName) &&
         !this.isGatewayTool(toolName)
@@ -900,10 +961,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       // the next call. The policy table decides and returns; the
       // background-agent and "Always Allow" paths below never apply. A YOLO
       // level set by the user is the one exception: it already approves
-      // every call, so the policy must not prompt on top of it.
-      const unattendedPolicy = this.unattendedPolicies?.get(
-        routingHint ?? (tabId as string | undefined),
-      );
+      // every call, so the policy must not prompt on top of it. Bot sessions
+      // never read the child-policy registry.
+      const unattendedPolicy = activeBotPolicy
+        ? undefined
+        : this.unattendedPolicies?.get(
+            routingHint ?? (tabId as string | undefined),
+          );
 
       // Cron write tools (issue #1400): a scheduled job runs a prompt later
       // with nobody watching, so a human approves each change. This runs
@@ -1011,10 +1075,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
 
       // Per-session level (interactive) or global default (CLI agents). Read
       // live so a mid-session toggle takes effect, but scoped to THIS session
-      // so it never reflects another workspace's level.
+      // so it never reflects another workspace's level. Bot sessions fall back
+      // to their policy initial level, never the global permission level.
       const effectiveLevel = levelResolver
         ? levelResolver()
-        : this._permissionLevel;
+        : activeBotPolicy
+          ? botPolicyInitialLevel(activeBotPolicy)
+          : this._permissionLevel;
 
       if (effectiveLevel === 'yolo') {
         this.logger.debug(
@@ -1038,7 +1105,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         }
       }
 
-      if (options.agentID) {
+      if (!activeBotPolicy && options.agentID) {
         const bgToolCallId = this.subagentRegistry.getToolCallIdByAgentId(
           options.agentID,
         );
@@ -1092,7 +1159,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         return await requestUserPermission(toolName, input, options);
       }
 
-      if (SUBAGENT_TOOLS.includes(toolName)) {
+      if (!activeBotPolicy && SUBAGENT_TOOLS.includes(toolName)) {
         this.logger.debug(
           `[SdkPermissionHandler] Auto-approved subagent tool: ${toolName}`,
         );

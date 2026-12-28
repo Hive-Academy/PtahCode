@@ -54,6 +54,7 @@ import {
   blankToUndefined,
   isDirectAnthropic,
   isSubscriptionCoveredProvider,
+  providerRuntimeFor,
 } from '@ptah-extension/shared';
 import type { SdkRuntimeStateService } from './helpers/sdk-runtime-state.service';
 import type { SdkAdapterEvents } from './helpers/sdk-adapter-events.service';
@@ -82,6 +83,12 @@ import {
 import { AuthRequiredError, SdkError } from './errors';
 import { assertNotProviderSession } from './errors/auth-required.error';
 import { getActiveProviderId } from './helpers';
+import { BotPolicyUnavailableError } from './helpers/sdk-query-options-builder';
+import {
+  botPolicyInitialLevel,
+  type BotRunPolicyLookup,
+  type BotRunPolicyProvider,
+} from './permission/bot-run-policy.provider';
 import type { SessionEndCause } from './helpers/session-end-callback-registry';
 import {
   isRootBusy,
@@ -94,7 +101,9 @@ import { hasParentToolUse } from './helpers/live-session-stats-publisher';
 import {
   SessionMetadataStore,
   isSessionPluginConfigAncestorRoots,
+  nativeExecutionOf,
   readSessionPluginConfigAncestorRoots,
+  sessionBotId,
 } from './session-metadata-store';
 import type { SessionMetadata } from './session-metadata-store';
 import type { SessionHistoryReaderService } from './session-history-reader.service';
@@ -137,6 +146,18 @@ import {
   ClaudeCliDetector,
   ClaudeInstallation,
 } from './detector/claude-cli-detector';
+
+export class BotRuntimeUnsupportedError extends SdkError {
+  readonly code = 'BOT_RUNTIME_UNSUPPORTED' as const;
+
+  constructor(
+    message = 'Bot sessions require the claude-sdk runtime.',
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'BotRuntimeUnsupportedError';
+  }
+}
 
 export type {
   SessionIdResolvedCallback,
@@ -442,6 +463,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       isOptional: true,
     })
     private readonly unattendedPolicies?: UnattendedSessionPolicyRegistry,
+    @inject(SDK_TOKENS.BOT_RUN_POLICY_PROVIDER, { isOptional: true })
+    private readonly botRunPolicies?: BotRunPolicyProvider,
   ) {
     this.callbacks = new SdkAdapterCallbackRegistry();
     if (budgetWebview) {
@@ -1334,8 +1357,169 @@ export class SdkAgentAdapter implements IAgentAdapter {
     });
   }
 
+  private assertBotClaudeSdkRuntime(input: {
+    readonly runtime?: string;
+    readonly providerProfile?: ProviderProfile;
+    readonly storedMetadata?: SessionMetadata | null;
+    readonly projectPath?: string;
+  }): void {
+    if (input.runtime !== undefined && input.runtime !== 'claude-sdk') {
+      throw new BotRuntimeUnsupportedError(
+        `Bot session runtime '${input.runtime}' is unsupported; only 'claude-sdk' is supported.`,
+      );
+    }
+    if (
+      input.providerProfile?.providerId &&
+      providerRuntimeFor(input.providerProfile.providerId) !== 'claude-sdk'
+    ) {
+      throw new BotRuntimeUnsupportedError(
+        `Bot session provider '${input.providerProfile.providerId}' uses runtime '${providerRuntimeFor(input.providerProfile.providerId)}'; only 'claude-sdk' is supported.`,
+      );
+    }
+    const nativeExecution = input.storedMetadata
+      ? nativeExecutionOf(input.storedMetadata)
+      : undefined;
+    if (nativeExecution) {
+      throw new BotRuntimeUnsupportedError(
+        `Bot session stored runtime '${nativeExecution.runtime}' is unsupported; only 'claude-sdk' is supported.`,
+      );
+    }
+    if (!input.providerProfile && input.projectPath) {
+      const activeAuth = this.authManager.resolveActiveAuthForPath(
+        input.projectPath,
+      );
+      const activeProviderId = blankToUndefined(activeAuth?.providerId);
+      if (
+        activeProviderId &&
+        providerRuntimeFor(activeProviderId) !== 'claude-sdk'
+      ) {
+        throw new BotRuntimeUnsupportedError(
+          `Bot session active provider '${activeProviderId}' uses runtime '${providerRuntimeFor(activeProviderId)}'; only 'claude-sdk' is supported.`,
+        );
+      }
+    }
+  }
+
+  private admitBotSession(input: {
+    readonly configBotId?: string;
+    readonly hasExplicitBotId: boolean;
+    readonly storedMetadata?: SessionMetadata | null;
+    readonly runtime?: string;
+    readonly providerProfile?: ProviderProfile;
+    readonly projectPath?: string;
+    readonly routingId?: string;
+    readonly sessionId?: string;
+  }): {
+    readonly isBot: boolean;
+    readonly botId?: string;
+    readonly policyInitialLevel?: 'ask' | 'yolo';
+  } {
+    if (input.hasExplicitBotId && !input.configBotId) {
+      throw new BotPolicyUnavailableError('Invalid botId in sessionConfig');
+    }
+    const storedBotId = sessionBotId(input.storedMetadata);
+    if (input.configBotId && storedBotId && input.configBotId !== storedBotId) {
+      throw new BotPolicyUnavailableError(
+        'Session botId disagrees with stored botId marker',
+      );
+    }
+    const resolvedBotId = input.configBotId ?? storedBotId;
+    if (resolvedBotId) {
+      this.assertBotClaudeSdkRuntime(input);
+    }
+
+    if (!this.botRunPolicies) {
+      if (resolvedBotId) {
+        throw new BotPolicyUnavailableError(
+          'Bot run policy provider is unavailable for bot session',
+        );
+      }
+      return { isBot: false };
+    }
+
+    let lookup: BotRunPolicyLookup;
+    try {
+      lookup = this.botRunPolicies.lookup({
+        routingId: input.routingId,
+        sessionId: input.sessionId,
+      });
+    } catch (error: unknown) {
+      lookup = {
+        kind: 'unavailable',
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if (
+      !lookup ||
+      typeof lookup !== 'object' ||
+      typeof lookup.kind !== 'string'
+    ) {
+      lookup = {
+        kind: 'unavailable',
+        reason: 'Bot run policy provider returned an invalid lookup result',
+      };
+    }
+
+    switch (lookup.kind) {
+      case 'active': {
+        this.assertBotClaudeSdkRuntime(input);
+        if (resolvedBotId && lookup.botId !== resolvedBotId) {
+          throw new BotPolicyUnavailableError(
+            'Active bot run policy botId does not match session botId',
+          );
+        }
+        return {
+          isBot: true,
+          botId: lookup.botId,
+          policyInitialLevel: botPolicyInitialLevel(lookup.policy),
+        };
+      }
+      case 'refused': {
+        throw new BotPolicyUnavailableError(
+          lookup.reason?.trim()
+            ? `Bot run policy refused: ${lookup.reason}`
+            : 'Bot run policy refused',
+        );
+      }
+      case 'none': {
+        if (resolvedBotId) {
+          throw new BotPolicyUnavailableError(
+            'Bot run policy is missing for bot session',
+          );
+        }
+        return { isBot: false };
+      }
+      case 'unavailable': {
+        if (resolvedBotId) {
+          throw new BotPolicyUnavailableError(
+            lookup.reason?.trim()
+              ? `Bot run policy unavailable: ${lookup.reason}`
+              : 'Bot run policy store is unavailable',
+          );
+        }
+        this.logger.warn(
+          '[SdkAgentAdapter] Bot run policy store unavailable; continuing ordinary session',
+          { reason: lookup.reason },
+        );
+        return { isBot: false };
+      }
+      default: {
+        if (resolvedBotId) {
+          throw new BotPolicyUnavailableError(
+            'Bot run policy lookup returned an unknown status',
+          );
+        }
+        this.logger.warn(
+          '[SdkAgentAdapter] Unknown bot run policy lookup status; continuing ordinary session',
+        );
+        return { isBot: false };
+      }
+    }
+  }
+
   async startChatSession(
     config: AISessionConfig & {
+      runtime?: 'claude-sdk' | 'codex-app-server' | 'provider-session';
       phase?: PhaseDispatchV1;
       skills?: readonly PhaseSkillV1[];
       accountSelection?: ProviderAccountSelection;
@@ -1382,6 +1566,17 @@ export class SdkAgentAdapter implements IAgentAdapter {
       providerProfile,
     } = config;
     const trackingId = tabId as SessionId;
+    const configBotId = blankToUndefined(config.botId);
+    const botAdmission = this.admitBotSession({
+      configBotId,
+      hasExplicitBotId: config.botId !== undefined,
+      runtime: config.runtime,
+      providerProfile,
+      projectPath: config.projectPath,
+      routingId: tabId,
+      sessionId: tabId,
+    });
+    const effectiveBotId = botAdmission.botId ?? configBotId;
     this.assertSharedAuthReady(providerProfile, config.accountSelection);
     const currentCliJsPath = this.runtimeState.getCliJsPath();
     const effectiveCliJsPath = providerProfile?.cliJsPath ?? currentCliJsPath;
@@ -1407,6 +1602,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     } = config;
     const sessionConfigWithProfileModel: typeof config = {
       ...configWithoutSessionTitle,
+      ...(effectiveBotId ? { botId: effectiveBotId } : {}),
       ...(providerProfile ? { model: providerProfile.model } : {}),
       ...(providerProfile?.reasoningEffort
         ? { effort: providerProfile.reasoningEffort }
@@ -1511,6 +1707,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       config.pluginConfigAncestorRoots,
       config.phase,
       config.questionCards,
+      effectiveBotId,
     );
 
     if (config.prompt) {
@@ -1816,6 +2013,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
   async resumeSession(
     sessionId: SessionId,
     config?: AISessionConfig & {
+      runtime?: 'claude-sdk' | 'codex-app-server' | 'provider-session';
       phase?: PhaseDispatchV1;
       skills?: readonly PhaseSkillV1[];
       accountSelection?: ProviderAccountSelection;
@@ -1848,6 +2046,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
   private async resumeSessionStarting(
     sessionId: SessionId,
     config?: AISessionConfig & {
+      runtime?: 'claude-sdk' | 'codex-app-server' | 'provider-session';
       phase?: PhaseDispatchV1;
       skills?: readonly PhaseSkillV1[];
       accountSelection?: ProviderAccountSelection;
@@ -1873,6 +2072,15 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
     const existingSession = this.sessionLifecycle.find(sessionId as string);
     if (existingSession && existingSession.query) {
+      this.admitBotSession({
+        configBotId: blankToUndefined(config?.botId),
+        hasExplicitBotId: config?.botId !== undefined,
+        runtime: config?.runtime,
+        providerProfile: config?.providerProfile,
+        projectPath: config?.projectPath,
+        routingId: config?.tabId ?? (sessionId as string),
+        sessionId: sessionId as string,
+      });
       // The live owner keeps its lease; this call never admits a second one.
       await this.assertLiveAccountSelection(
         sessionId,
@@ -1924,6 +2132,16 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
     const mcpServerRunning = config?.mcpServerRunning ?? true;
     const storedMetadata = await this.metadataStore.get(sessionId);
+    const botAdmission = this.admitBotSession({
+      configBotId: blankToUndefined(config?.botId),
+      hasExplicitBotId: config?.botId !== undefined,
+      storedMetadata,
+      runtime: config?.runtime,
+      providerProfile: config?.providerProfile,
+      projectPath: config?.projectPath,
+      routingId: config?.tabId ?? (sessionId as string),
+      sessionId: sessionId as string,
+    });
     const storedPhase = storedMetadata?.phase;
     const restoredPhase =
       storedPhase === undefined
@@ -2019,6 +2237,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       );
     const sessionConfigWithProfileModel = {
       ...config,
+      ...(botAdmission.botId ? { botId: botAdmission.botId } : {}),
       pluginConfigAncestorRoots,
       ...(providerProfile ? { model: providerProfile.model } : {}),
       ...(providerProfile?.reasoningEffort
@@ -2048,7 +2267,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
       routingId,
       config?.permissionLevel,
     );
-    const permissionLevel = restoredPlan.level ?? config?.permissionLevel;
+    const permissionLevel =
+      restoredPlan.level ??
+      config?.permissionLevel ??
+      (botAdmission.isBot ? botAdmission.policyInitialLevel : undefined);
     started.lease = this.installRestoredLease(
       routingId,
       sessionId as string,
@@ -2292,6 +2514,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     pluginConfigAncestorRoots?: readonly string[],
     phase?: PhaseDispatchV1,
     questionCards?: ChatQuestionCards,
+    botId?: string,
   ): (tabId: string | undefined, realSessionId: string) => void {
     return async (
       _tabIdFromCallback: string | undefined,
@@ -2351,6 +2574,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       // flag. It is written with the record, not in a second write.
       const pageQuestions =
         questionCards === 'page' ? questionCards : undefined;
+      const normalizedBotId = blankToUndefined(botId);
       try {
         await this.metadataStore.create(
           ...metadataArgs,
@@ -2358,13 +2582,14 @@ export class SdkAgentAdapter implements IAgentAdapter {
           phase,
           childLimit,
           pageQuestions,
+          ...(normalizedBotId ? [normalizedBotId] : []),
         );
       } catch (error: unknown) {
-        if (!childLimit || !tabId) throw error;
-        // Fail closed: a limited child with no saved limit would read as an
-        // unlimited session after a restart, so it stops here.
+        if ((!childLimit && !normalizedBotId) || !tabId) throw error;
+        // Fail closed: a limited child or bot session with no saved marker
+        // could lose its limits or identity on resume, so stop it here.
         this.logger.error(
-          '[SdkAgentAdapter] Could not save the limit of a limited child; stopping it',
+          '[SdkAgentAdapter] Could not save the limit or botId marker for session; stopping it',
           error instanceof Error ? error : new Error(String(error)),
         );
         this.endSession(tabId as SessionId, 'internal-abort');

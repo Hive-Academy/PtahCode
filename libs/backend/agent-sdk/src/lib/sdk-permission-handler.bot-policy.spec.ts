@@ -1,0 +1,532 @@
+/**
+ * SdkPermissionHandler — bot run policy gate (Bots phase 2b, B3a).
+ *
+ * Security boundary verification:
+ * - Lookup is keyed by session identity (never by caller).
+ * - Never reads `UnattendedSessionPolicyRegistry`.
+ * - Default level is `ask`; global yolo never leaks into a bot session.
+ * - `deny` and `hostDeny` win over `yolo`, SDK allow rules (via PreToolUse),
+ *   stored "Always Allow" rules, and subagents (`agentID` / `agent_id`).
+ * - Background-agent edit auto-approval is skipped for bot sessions.
+ * - `unavailable` or `refused` policy store denies the call.
+ * - Ordinary sessions (`kind: 'none'` or no provider) behave identically.
+ */
+import 'reflect-metadata';
+import { container } from 'tsyringe';
+import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  createMockLogger,
+  type MockLogger,
+} from '@ptah-extension/shared/testing';
+import {
+  MESSAGE_TYPES,
+  type BotRunPolicySnapshot,
+  type PermissionLevel,
+} from '@ptah-extension/shared';
+import { SdkPermissionHandler } from './sdk-permission-handler';
+import { BOT_HOST_DENIED_TOOLS } from './permission/bot-host-denied-tools';
+import { createBotRunPolicyGate } from './permission/bot-run-policy-gate';
+import type {
+  BotRunPolicyLookup,
+  BotRunPolicyProvider,
+} from './permission/bot-run-policy.provider';
+import { UnattendedSessionPolicyRegistry } from './permission/unattended-session-policy.registry';
+import type {
+  CanUseTool,
+  HookCallback,
+  HookInput,
+  PermissionResult,
+} from './types/sdk-types/claude-sdk.types';
+
+const BOT_TAB = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+const ORDINARY_TAB = '11111111-2222-4333-8444-555555555555';
+
+type SessionIdParam = Parameters<SdkPermissionHandler['createCallback']>[0];
+type TabIdParam = Parameters<SdkPermissionHandler['createCallback']>[2];
+type CallbackOptions = Parameters<CanUseTool>[2];
+
+function makePolicy(
+  overrides: Partial<BotRunPolicySnapshot> = {},
+): BotRunPolicySnapshot {
+  return {
+    mode: 'ask',
+    initialLevel: 'ask',
+    allow: [],
+    deny: [],
+    hostDeny: [...BOT_HOST_DENIED_TOOLS],
+    ...overrides,
+  };
+}
+
+function makeHarness(
+  options: {
+    lookup?: (ids: {
+      routingId?: string;
+      sessionId?: string;
+    }) => BotRunPolicyLookup;
+    omitProvider?: boolean;
+    isBackgroundAgent?: boolean;
+  } = {},
+) {
+  const logger: MockLogger = createMockLogger();
+  const sent: { type: string; payload: Record<string, unknown> }[] = [];
+  const webviewManager = {
+    sendMessage: jest.fn(
+      async (
+        _viewType: string,
+        type: string,
+        payload: Record<string, unknown>,
+      ) => {
+        sent.push({ type, payload });
+        return true;
+      },
+    ),
+  };
+  const subagentRegistry = {
+    getToolCallIdByAgentId: jest
+      .fn()
+      .mockReturnValue(options.isBackgroundAgent ? 'bg-call-1' : null),
+    get: jest
+      .fn()
+      .mockReturnValue(
+        options.isBackgroundAgent
+          ? { isBackground: true, agentType: 'explore' }
+          : undefined,
+      ),
+  };
+  const unattendedRegistry = new UnattendedSessionPolicyRegistry();
+  const unattendedGetSpy = jest.spyOn(unattendedRegistry, 'get');
+
+  const provider: BotRunPolicyProvider | undefined = options.omitProvider
+    ? undefined
+    : {
+        lookup:
+          options.lookup ??
+          ((ids) =>
+            ids.routingId === BOT_TAB || ids.sessionId === BOT_TAB
+              ? {
+                  kind: 'active',
+                  botId: 'bot-1',
+                  runId: 'run-1',
+                  policy: makePolicy(),
+                }
+              : { kind: 'none' }),
+      };
+
+  const handler = new SdkPermissionHandler(
+    logger as unknown as Logger,
+    subagentRegistry as unknown as ConstructorParameters<
+      typeof SdkPermissionHandler
+    >[1],
+    webviewManager as unknown as ConstructorParameters<
+      typeof SdkPermissionHandler
+    >[2],
+    unattendedRegistry,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    provider,
+  );
+
+  const callbackFor = (
+    tabId: string,
+    opts: {
+      levelResolver?: () => PermissionLevel;
+      sessionIdResolver?: () => string | undefined;
+      isBotSession?: boolean;
+    } = {},
+  ): CanUseTool =>
+    handler.createCallback(
+      tabId as SessionIdParam,
+      undefined,
+      tabId as TabIdParam,
+      opts.levelResolver,
+      tabId,
+      opts.sessionIdResolver,
+      undefined,
+      opts.isBotSession,
+    );
+
+  const permissionRequests = () =>
+    sent.filter((m) => m.type === MESSAGE_TYPES.PERMISSION_REQUEST);
+  const questionRequests = () =>
+    sent.filter((m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST);
+
+  return {
+    handler,
+    provider,
+    unattendedRegistry,
+    unattendedGetSpy,
+    callbackFor,
+    permissionRequests,
+    questionRequests,
+  };
+}
+
+async function invoke(
+  callback: CanUseTool,
+  toolName: string,
+  input: Record<string, unknown> = {},
+  extra: { agentID?: string; toolUseID?: string } = {},
+): Promise<PermissionResult> {
+  const result = await callback(toolName, input, {
+    signal: new AbortController().signal,
+    toolUseID: extra.toolUseID ?? `tool-${toolName}`,
+    requestId: extra.toolUseID ?? `tool-${toolName}`,
+    ...(extra.agentID !== undefined ? { agentID: extra.agentID } : {}),
+  } as unknown as CallbackOptions);
+  if (result === null) {
+    throw new Error(`canUseTool returned null for ${toolName}`);
+  }
+  return result;
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 8; i++) {
+    await Promise.resolve();
+  }
+}
+
+describe('SdkPermissionHandler — bot run policy gate', () => {
+  const handlers: SdkPermissionHandler[] = [];
+
+  afterEach(() => {
+    for (const handler of handlers.splice(0)) {
+      handler.dispose();
+    }
+    container.clearInstances();
+  });
+
+  it('never reads UnattendedSessionPolicyRegistry for a bot session and honors deny at yolo and over SDK allow rules', async () => {
+    let liveLookup: BotRunPolicyLookup = {
+      kind: 'active',
+      botId: 'bot-1',
+      runId: 'run-1',
+      policy: makePolicy({
+        mode: 'auto',
+        initialLevel: 'yolo',
+        deny: ['Bash', 'Task'],
+      }),
+    };
+    const h = makeHarness({ lookup: () => liveLookup });
+    handlers.push(h.handler);
+
+    // No entry registered in UnattendedSessionPolicyRegistry.
+    const cb = h.callbackFor(BOT_TAB, { levelResolver: () => 'yolo' });
+    const gate = createBotRunPolicyGate({
+      provider: h.provider,
+      getIds: () => ({ routingId: BOT_TAB }),
+      next: cb,
+    });
+    const hook = gate.hookMatcher.hooks[0] as HookCallback;
+    const signal = new AbortController().signal;
+
+    // Simulate an SDK allow rule (where PreToolUse runs and canUseTool is skipped)
+    const hookBash = await hook(
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'rm -rf /' },
+        tool_use_id: 'tu-1',
+        session_id: 'sdk-1',
+      } as unknown as HookInput,
+      'tu-1',
+      { signal },
+    );
+    expect(hookBash).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: expect.stringContaining('Bash'),
+      },
+    });
+
+    // Also denied on canUseTool directly, including for subagents and Task/Agent equivalence
+    await expect(invoke(cb, 'Bash', { command: 'ls' })).resolves.toMatchObject({
+      behavior: 'deny',
+    });
+    await expect(
+      invoke(cb, 'Agent', {}, { agentID: 'sub-agent-1' }),
+    ).resolves.toMatchObject({ behavior: 'deny' });
+    await expect(
+      invoke(cb, 'mcp__ptah__ptah_agent_spawn', {}, { agentID: 'sub-agent-1' }),
+    ).resolves.toMatchObject({ behavior: 'deny' });
+    await expect(
+      invoke(cb, 'mcp__ptah__execute_code', {}),
+    ).resolves.toMatchObject({ behavior: 'deny' });
+    await expect(
+      invoke(cb, 'mcp__ptah__ptah_memory_search', {}),
+    ).resolves.toMatchObject({ behavior: 'deny' });
+
+    // Allowed non-denied tool succeeds at yolo
+    await expect(
+      invoke(cb, 'Write', { file_path: '/tmp/a.ts' }),
+    ).resolves.toMatchObject({ behavior: 'allow' });
+
+    // Unattended registry was never consulted
+    expect(h.unattendedGetSpy).not.toHaveBeenCalled();
+
+    // Live lookup: raising or revoking policy takes effect on the next call
+    liveLookup = { kind: 'refused', reason: 'link superseded' };
+    await expect(
+      invoke(cb, 'Write', { file_path: '/tmp/a.ts' }),
+    ).resolves.toMatchObject({
+      behavior: 'deny',
+      message: expect.stringContaining('link superseded'),
+    });
+  });
+
+  it('defaults to ask and ignores global yolo when levelResolver is omitted', async () => {
+    const h = makeHarness({
+      lookup: () => ({
+        kind: 'active',
+        botId: 'bot-1',
+        runId: 'run-1',
+        policy: makePolicy({ mode: 'ask', initialLevel: 'ask' }),
+      }),
+    });
+    // Global permission level is yolo, but bot policy initialLevel is ask!
+    handlers.push(h.handler);
+    h.handler.setPermissionLevel('yolo');
+
+    const cb = h.callbackFor(BOT_TAB);
+    const pending = invoke(cb, 'Bash', { command: 'echo hi' });
+    await flushMicrotasks();
+
+    expect(h.permissionRequests()).toHaveLength(1);
+    const id = h.permissionRequests()[0].payload['id'] as string;
+    h.handler.handleResponse(id, { id, decision: 'deny', reason: 'no' });
+    await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+  });
+
+  it('skips background-agent edit auto-approval for bot sessions below yolo', async () => {
+    const h = makeHarness({
+      isBackgroundAgent: true,
+      lookup: () => ({
+        kind: 'active',
+        botId: 'bot-1',
+        runId: 'run-1',
+        policy: makePolicy({ mode: 'ask', initialLevel: 'ask' }),
+      }),
+    });
+    const cb = h.callbackFor(BOT_TAB, { levelResolver: () => 'ask' });
+    handlers.push(h.handler);
+    const pending = invoke(
+      cb,
+      'Write',
+      { file_path: '/tmp/bg.ts' },
+      { agentID: 'bg-agent-1' },
+    );
+    await flushMicrotasks();
+
+    // Must prompt rather than auto-approving Write for the background subagent
+    expect(h.permissionRequests()).toHaveLength(1);
+    const id = h.permissionRequests()[0].payload['id'] as string;
+    h.handler.handleResponse(id, { id, decision: 'deny', reason: 'blocked' });
+    await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+  });
+
+  it('honors deny rules even after a live raise to yolo and over stored Always Allow rules', async () => {
+    let liveLevel: PermissionLevel = 'ask';
+    let policy = makePolicy({ mode: 'ask', initialLevel: 'ask', deny: [] });
+    const h = makeHarness({
+      lookup: () => ({
+        kind: 'active',
+        botId: 'bot-1',
+        runId: 'run-1',
+        policy,
+      }),
+    });
+    const cb = h.callbackFor(BOT_TAB, { levelResolver: () => liveLevel });
+    handlers.push(h.handler);
+
+    // Create an Always Allow rule for Bash while permitted
+    const first = invoke(cb, 'Bash', { command: 'pwd' }, { toolUseID: 't-1' });
+    await flushMicrotasks();
+    const id = h.permissionRequests()[0].payload['id'] as string;
+    h.handler.handleResponse(id, { id, decision: 'always_allow' });
+    await expect(first).resolves.toMatchObject({ behavior: 'allow' });
+
+    // Raise live level to yolo and add Bash to bot deny list
+    liveLevel = 'yolo';
+    policy = makePolicy({ mode: 'ask', initialLevel: 'ask', deny: ['Bash'] });
+    await expect(
+      invoke(cb, 'Bash', { command: 'pwd' }, { toolUseID: 't-2' }),
+    ).resolves.toMatchObject({ behavior: 'deny' });
+  });
+
+  it('enforces mode deny: allows safe reads, AskUserQuestion, and allow list; denies everything else', async () => {
+    const h = makeHarness({
+      lookup: () => ({
+        kind: 'active',
+        botId: 'bot-1',
+        runId: 'run-1',
+        policy: makePolicy({
+          mode: 'deny',
+          initialLevel: 'ask',
+          allow: ['Write'],
+        }),
+      }),
+    });
+    // Even if user raised live level to yolo, mode deny blocks unallowed tools
+    handlers.push(h.handler);
+    const cb = h.callbackFor(BOT_TAB, { levelResolver: () => 'yolo' });
+
+    await expect(invoke(cb, 'Read', { file_path: 'a.ts' })).resolves.toEqual({
+      behavior: 'allow',
+      updatedInput: { file_path: 'a.ts' },
+    });
+    await expect(invoke(cb, 'Write', { file_path: 'a.ts' })).resolves.toEqual({
+      behavior: 'allow',
+      updatedInput: { file_path: 'a.ts' },
+    });
+    await expect(invoke(cb, 'Bash', { command: 'ls' })).resolves.toMatchObject({
+      behavior: 'deny',
+    });
+    await expect(
+      invoke(cb, 'Edit', { file_path: 'a.ts' }),
+    ).resolves.toMatchObject({ behavior: 'deny' });
+
+    // AskUserQuestion still routes to the user question handler (not auto-allowed or denied)
+    const questionPending = invoke(cb, 'AskUserQuestion', {
+      questions: [{ question: 'Proceed?', header: 'Check', options: [] }],
+    });
+    await flushMicrotasks();
+    expect(h.questionRequests()).toHaveLength(1);
+    const reqId = h.questionRequests()[0].payload['id'] as string;
+    h.handler.handleQuestionResponse({
+      id: reqId,
+      answers: { '0': 'Yes' },
+    });
+    await expect(questionPending).resolves.toMatchObject({ behavior: 'allow' });
+  });
+
+  it('refuses tool calls when the policy store is unavailable', async () => {
+    const h = makeHarness({
+      lookup: () => ({ kind: 'unavailable', reason: 'db closed' }),
+    });
+    const cb = h.callbackFor(BOT_TAB, { levelResolver: () => 'yolo' });
+    handlers.push(h.handler);
+    await expect(invoke(cb, 'Read', { file_path: 'a.ts' })).resolves.toEqual({
+      behavior: 'deny',
+      message: 'Bot run policy unavailable: db closed',
+      interrupt: false,
+    });
+  });
+
+  it('preserves ordinary session behavior (unattended policy, background edits, global level)', async () => {
+    const h = makeHarness({ isBackgroundAgent: true });
+    handlers.push(h.handler);
+    const cb = h.callbackFor(ORDINARY_TAB, { levelResolver: () => 'ask' });
+
+    // Background agent edit auto-approves for an ordinary session
+    await expect(
+      invoke(cb, 'Write', { file_path: '/tmp/ok.ts' }, { agentID: 'bg-1' }),
+    ).resolves.toEqual({
+      behavior: 'allow',
+      updatedInput: { file_path: '/tmp/ok.ts' },
+    });
+
+    // Unattended registry is still consulted for ordinary sessions
+    expect(h.unattendedGetSpy).toHaveBeenCalledWith(ORDINARY_TAB);
+  });
+
+  it('denies native Task and Agent subagents at both seams even with empty lists or explicit allow entries, while leaving ordinary Task auto-approval unchanged', async () => {
+    for (const policy of [
+      makePolicy({
+        mode: 'ask',
+        initialLevel: 'ask',
+        allow: [],
+        deny: [],
+        hostDeny: [],
+      }),
+      makePolicy({
+        mode: 'ask',
+        initialLevel: 'ask',
+        allow: ['Task', 'Agent'],
+        deny: [],
+        hostDeny: [],
+      }),
+      makePolicy({
+        mode: 'auto',
+        initialLevel: 'yolo',
+        allow: ['Task', 'Agent'],
+        deny: [],
+        hostDeny: [],
+      }),
+    ]) {
+      const h = makeHarness({
+        lookup: (ids) =>
+          ids.routingId === BOT_TAB
+            ? {
+                kind: 'active',
+                botId: 'bot-1',
+                runId: 'run-1',
+                policy,
+              }
+            : { kind: 'none' },
+      });
+      handlers.push(h.handler);
+
+      const cb = h.callbackFor(BOT_TAB, { isBotSession: true });
+      const gate = createBotRunPolicyGate({
+        provider: h.provider,
+        getIds: () => ({ routingId: BOT_TAB }),
+        next: cb,
+      });
+      const hook = gate.hookMatcher.hooks[0] as HookCallback;
+      const signal = new AbortController().signal;
+
+      for (const toolName of ['Task', 'Agent'] as const) {
+        await expect(
+          hook(
+            {
+              hook_event_name: 'PreToolUse',
+              tool_name: toolName,
+              tool_input: { prompt: 'spawn' },
+              tool_use_id: `tu-${toolName}`,
+              session_id: 'sdk-1',
+            } as unknown as HookInput,
+            `tu-${toolName}`,
+            { signal },
+          ),
+        ).resolves.toEqual({
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: expect.stringContaining(toolName),
+          },
+        });
+
+        await expect(
+          invoke(cb, toolName, { prompt: 'spawn' }),
+        ).resolves.toMatchObject({
+          behavior: 'deny',
+          interrupt: false,
+        });
+      }
+
+      expect(h.permissionRequests()).toHaveLength(0);
+    }
+
+    // Ordinary (non-bot) session continues to auto-approve Task without prompting.
+    const ordinaryHarness = makeHarness();
+    handlers.push(ordinaryHarness.handler);
+    const ordinaryCb = ordinaryHarness.callbackFor(ORDINARY_TAB, {
+      levelResolver: () => 'ask',
+      isBotSession: false,
+    });
+    await expect(
+      invoke(ordinaryCb, 'Task', { prompt: 'explore' }),
+    ).resolves.toEqual({
+      behavior: 'allow',
+      updatedInput: { prompt: 'explore' },
+    });
+    expect(ordinaryHarness.permissionRequests()).toHaveLength(0);
+  });
+});
