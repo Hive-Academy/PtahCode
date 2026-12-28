@@ -1129,7 +1129,14 @@ export class SessionRpcHandlers {
     >('session:delete', async (params: { sessionId: SessionId }) => {
       try {
         const sessionId = this.validateSessionId(params.sessionId);
-        await this.botOwnershipGuard?.assertNotBotOwned({ sessionId });
+        await this.botOwnershipGuard?.assertNotBotOwned(
+          { sessionId },
+          {
+            allowTombstonedBot: true,
+            isSessionActive: (id) =>
+              this.sdkAdapter.isSessionActive(id as SessionId),
+          },
+        );
         const metadata = await this.authorizeSessionAccess(sessionId);
 
         this.logger.info('RPC: session:delete called', { sessionId });

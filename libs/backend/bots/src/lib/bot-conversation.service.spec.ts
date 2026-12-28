@@ -145,7 +145,10 @@ function createFakeHost(
   options: {
     usage?: BotRolloverPrompt | null;
     turnActive?: boolean;
-    processAlive?: (pid: number, startedAt: number | null) => boolean;
+    processAlive?: (
+      pid: number,
+      startedAt: number | null,
+    ) => Promise<boolean> | boolean;
     rolloverOwnerAlive?: (conversationId: string, token: string) => boolean;
   } = {},
 ) {
@@ -1023,11 +1026,158 @@ describe('BotConversationService', () => {
           .rolloverToken,
       ).toBe('live-owner-tok');
 
-      // Explicit reconcile() after lazy reconcile is idempotent (only 1 scan total).
-      await cliService.reconcile();
+      // Subsequent lazy operation within the throttle window reuses the recent scan (still 1 scan total).
       expect(listUnsettledSpy).toHaveBeenCalledTimes(1);
+
+      // Explicit reconcile() forces a fresh scan and still preserves live foreign rollover tokens.
+      await cliService.reconcile();
+      expect(listUnsettledSpy).toHaveBeenCalledTimes(2);
+      expect(
+        stores.runRepo.findConversation(liveRolloverBot.id, ROOT)?.conversation
+          .rolloverToken,
+      ).toBe('live-owner-tok');
     } finally {
       cliService.dispose();
+    }
+  });
+
+  it('repairs a foreign owner that was alive in the first pass after it dies, and coalesces concurrent reconciles', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const foreignRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Foreign run',
+    });
+    stores.runRepo.claimNext({
+      conversationId: conv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: bot.name,
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'ask',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+        },
+      },
+      hostPid: 555_555,
+      hostStartedAt: 100,
+      initialTabId: 'tab-foreign',
+    });
+
+    let foreignAlive = true;
+    let releaseProbe: (() => void) | undefined;
+    let blockFirstProbe = true;
+    const processAlive = jest.fn(async (pid: number) => {
+      if (pid === 555_555 && blockFirstProbe) {
+        blockFirstProbe = false;
+        await new Promise<void>((resolve) => {
+          releaseProbe = resolve;
+        });
+      }
+      return pid === 555_555 && foreignAlive;
+    });
+    const { host } = createFakeHost({ processAlive });
+    const listUnsettledSpy = jest.spyOn(stores.runRepo, 'listUnsettledRuns');
+    const service = createService(stores, host, { now: stores.now });
+    try {
+      // Concurrent status + runs + reconcile coalesce onto a single in-flight scan.
+      const p1 = service.status({ botId: bot.id, workspaceRoot: ROOT });
+      const p2 = service.runs({ botId: bot.id, workspaceRoot: ROOT });
+      const p3 = service.reconcile();
+      await new Promise((r) => setTimeout(r, 5));
+      releaseProbe?.();
+      const [s1, r1, rec1] = await Promise.all([p1, p2, p3]);
+      expect(listUnsettledSpy).toHaveBeenCalledTimes(1);
+      expect(rec1.activeOtherHostRuns).toBe(1);
+      expect(s1.conversation?.activeRun?.id).toBe(foreignRun.id);
+      expect(r1.runs.find((r) => r.id === foreignRun.id)?.state).toBe(
+        'starting',
+      );
+
+      // Foreign owner crashes later. Within 5s, lazy status() is throttled; after 5s, status() repairs it.
+      foreignAlive = false;
+      const throttled = await service.status({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(listUnsettledSpy).toHaveBeenCalledTimes(1);
+      expect(throttled.conversation?.activeRun?.id).toBe(foreignRun.id);
+
+      stores.advance(5_000);
+      const afterThrottle = await service.status({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(listUnsettledSpy).toHaveBeenCalledTimes(2);
+      expect(afterThrottle.conversation?.activeRun).toBeNull();
+      expect(afterThrottle.conversation?.phase).toBe('idle');
+
+      // Message path also repairs an expired foreign run on a later pass.
+      const secondRun = enqueueOrThrow(stores.runRepo, {
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'Second foreign run',
+      });
+      stores.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: {
+          schemaVersion: 1,
+          runtime: 'claude-sdk',
+          providerId: 'claude-cli',
+          model: 'claude-sonnet-4-6',
+          skills: [],
+          memoryScope: { kind: 'private' },
+          policy: {
+            mode: 'ask',
+            initialLevel: 'ask',
+            allow: [],
+            deny: [],
+            hostDeny: [],
+          },
+        },
+        hostPid: 555_555,
+        hostStartedAt: 100,
+        initialTabId: 'tab-foreign-2',
+      });
+      foreignAlive = true;
+      await service.reconcile();
+      expect(listUnsettledSpy).toHaveBeenCalledTimes(3);
+      expect(stores.runRepo.findConversation(bot.id, ROOT)?.activeRun?.id).toBe(
+        secondRun.id,
+      );
+
+      foreignAlive = false;
+      stores.advance(5_000);
+      const msgResult = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Take over after foreign crash',
+        clientMessageId: randomUUID(),
+        mode: 'if-idle',
+      });
+      expect(listUnsettledSpy).toHaveBeenCalledTimes(4);
+      expect(msgResult.run.prompt).toBe('Take over after foreign crash');
+    } finally {
+      service.dispose();
     }
   });
 

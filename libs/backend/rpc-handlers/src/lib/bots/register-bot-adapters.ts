@@ -13,7 +13,12 @@ import {
   type ActiveProviderResolver,
   type WorkspaceProviderProfileResolver,
 } from '@ptah-extension/auth-providers';
-import { BOTS_TOKENS, type BotCatalogPort } from '@ptah-extension/bots';
+import {
+  BOTS_TOKENS,
+  type BotCatalogPort,
+  type BotTombstoneReader,
+  type BotWorkspaceAuthorizationPort,
+} from '@ptah-extension/bots';
 import {
   HARNESS_SYNC_TOKENS,
   type IHarnessSourceResolver,
@@ -35,6 +40,7 @@ import {
 } from '@ptah-extension/settings-core';
 import type { IAgentAdapter } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import type { ChatHistoryReadService } from '../chat/session/chat-history-read.service';
 import type { ChatSessionService } from '../chat/session/chat-session.service';
 import type { ChatStreamBroadcaster } from '../chat/streaming/chat-stream-broadcaster.service';
 import { CHAT_TOKENS } from '../chat/tokens';
@@ -48,6 +54,10 @@ import {
   BotSessionOwnershipGuard,
 } from './bot-session-ownership.guard';
 import { BotSourceReader } from './bot-source-reader';
+import {
+  BOT_TRANSCRIPT_READER_TOKEN,
+  BotTranscriptReader,
+} from './bot-transcript-reader';
 import { BotWorkspaceAuthorizer } from './bot-workspace-authorizer';
 import { SqliteBotRunPolicyProvider } from './sqlite-bot-run-policy.provider';
 
@@ -112,6 +122,16 @@ export function registerBotAdapters(container: DependencyContainer): void {
           c.isRegistered(SDK_TOKENS.SDK_SESSION_METADATA_STORE, true)
             ? c.resolve<SessionMetadataStore>(
                 SDK_TOKENS.SDK_SESSION_METADATA_STORE,
+              )
+            : null,
+          c.isRegistered(PERSISTENCE_TOKENS.BOT_REPOSITORY, true)
+            ? c.resolve<BotRepository & Partial<BotTombstoneReader>>(
+                PERSISTENCE_TOKENS.BOT_REPOSITORY,
+              )
+            : null,
+          c.isRegistered(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, true)
+            ? c.resolve<SessionLifecycleManager>(
+                SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
               )
             : null,
         ),
@@ -205,6 +225,29 @@ export function registerBotAdapters(container: DependencyContainer): void {
           )
             ? c.resolve<BotRunRepository>(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY)
             : undefined,
+        }),
+    ),
+  });
+  container.register(BOT_TRANSCRIPT_READER_TOKEN, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new BotTranscriptReader({
+          workspaceAuthorization: c.resolve<BotWorkspaceAuthorizationPort>(
+            BOTS_TOKENS.WORKSPACE_AUTHORIZATION,
+          ),
+          botRepository: c.isRegistered(PERSISTENCE_TOKENS.BOT_REPOSITORY, true)
+            ? c.resolve<BotRepository>(PERSISTENCE_TOKENS.BOT_REPOSITORY)
+            : null,
+          runRepository: c.isRegistered(
+            PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY,
+            true,
+          )
+            ? c.resolve<BotRunRepository>(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY)
+            : null,
+          historyRead: c.isRegistered(CHAT_TOKENS.HISTORY_READ, true)
+            ? c.resolve<ChatHistoryReadService>(CHAT_TOKENS.HISTORY_READ)
+            : null,
+          logger: c.resolve<Logger>(TOKENS.LOGGER),
         }),
     ),
   });

@@ -262,6 +262,15 @@ export interface BotHostIdentity {
 }
 
 /**
+ * Scope-free tombstone lookup for bot-owned session cleanup. Returns `true`
+ * only when a row for `id` exists and has `deleted_at` set; active, archived,
+ * and missing bots all return `false`.
+ */
+export interface BotTombstoneReader {
+  isTombstoned(id: string): boolean;
+}
+
+/**
  * Host-neutral session runtime port for bot conversations. Implemented by
  * `rpc-handlers` over `ChatSessionService` and SDK lifecycle registries.
  */

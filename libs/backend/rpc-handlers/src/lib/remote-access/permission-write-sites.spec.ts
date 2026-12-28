@@ -1014,6 +1014,20 @@ const reviewed: Record<string, Review> = {
       count: 1,
       nonRpcCaller: 'BotSessionHostAdapter.registerSummaryCancel',
     },
+  // bots:transcript reader: local Maps keyed by message, run and session ids while it
+  // folds history events into turns. Read only; none stores a permission key.
+  'bots/bot-transcript-reader.ts › extractSessionTurns › set:dynamic': {
+    count: 2,
+    nonRpcCaller: 'extractSessionTurns',
+  },
+  'bots/bot-transcript-reader.ts › alignSessionRunsToTurns › set:dynamic': {
+    count: 2,
+    nonRpcCaller: 'alignSessionRunsToTurns',
+  },
+  'bots/bot-transcript-reader.ts › BotTranscriptReader.readTranscript › set:dynamic':
+    { count: 1, nonRpcCaller: 'BotTranscriptReader.readTranscript' },
+  'bots/bot-transcript-reader.ts › BotTranscriptReader.readTurnsBySession › set:dynamic':
+    { count: 1, nonRpcCaller: 'BotTranscriptReader.readTurnsBySession' },
   // continueBotSession is called only by the bot session host (no RPC). It applies
   // the permission level that the bot run policy computed for the live query.
   'chat/session/chat-session.service.ts › ChatSessionService.continueBotSession › setSessionPermissionLevel':

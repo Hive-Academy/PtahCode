@@ -1,8 +1,11 @@
 import { inject, injectable } from 'tsyringe';
 import {
   SDK_TOKENS,
+  type SessionLifecycleManager,
+  type SessionMetadata,
   type SessionMetadataStore,
 } from '@ptah-extension/agent-sdk';
+import type { BotTombstoneReader } from '@ptah-extension/bots';
 import {
   MEMORY_CONTRACT_TOKENS,
   type IBotSessionAssociation,
@@ -10,7 +13,9 @@ import {
 import {
   PERSISTENCE_TOKENS,
   type BotRunRepository,
+  type StoredBotSessionLink,
 } from '@ptah-extension/persistence-sqlite';
+import { BotIdSchema } from '@ptah-extension/shared';
 import { RpcUserError } from '@ptah-extension/vscode-core';
 
 export const BOT_SESSION_OWNERSHIP_GUARD_TOKEN = Symbol.for(
@@ -25,16 +30,84 @@ export interface BotOwnershipCheckIds {
   readonly tabId?: string | null;
 }
 
+export interface BotOwnershipCheckOptions {
+  /**
+   * Permits `session:delete` on an inactive session whose owning bot has a
+   * verified tombstone in persistence. Archived, active, and unknown bots
+   * remain refused, as do sessions with an active run or live runtime record.
+   */
+  readonly allowTombstonedBot?: boolean;
+  /**
+   * Host liveness check for the target session ID (e.g.,
+   * `sdkAdapter.isSessionActive`). Combined with `sessionLifecycle` and
+   * persisted run states so an active session is never deleted.
+   */
+  readonly isSessionActive?: (sessionId: string) => boolean;
+}
+
+type LiveSessionRecord = ReturnType<
+  SessionLifecycleManager['findMatches']
+>[number];
+
+type CandidateEvidence = {
+  readonly id: string;
+  readonly metadata: SessionMetadata | null | undefined;
+  readonly liveRecords: LiveSessionRecord[];
+};
+
+function isSameLiveRecord(a: LiveSessionRecord, b: LiveSessionRecord): boolean {
+  return (
+    a === b || (a.tabId === b.tabId && a.realSessionId === b.realSessionId)
+  );
+}
+
+type OwnershipRunRepository = Pick<BotRunRepository, 'findLinkBySession'> &
+  Partial<
+    Pick<
+      BotRunRepository,
+      'activeOrLatestRun' | 'listRuns' | 'listUnsettledRuns'
+    >
+  >;
+
+function normalizeId(value: string | null | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function uniqueNonBlankIds(ids: BotOwnershipCheckIds): string[] {
   const result: string[] = [];
   for (const candidate of [ids.sessionId, ids.tabId]) {
-    if (typeof candidate !== 'string') continue;
-    const trimmed = candidate.trim();
-    if (trimmed.length > 0 && !result.includes(trimmed)) {
-      result.push(trimmed);
+    const normalized = normalizeId(candidate);
+    if (normalized !== undefined && !result.includes(normalized)) {
+      result.push(normalized);
     }
   }
   return result;
+}
+
+function isOrdinaryMetadata(
+  metadata: SessionMetadata | null | undefined,
+): boolean {
+  if (!metadata) return false;
+  if (metadata.botId !== undefined) return false;
+  if (metadata.sessionKind === 'bot') return false;
+  return (
+    metadata.sessionKind === 'ordinary' ||
+    metadata.codexExecution !== undefined ||
+    metadata.providerSessionExecution !== undefined ||
+    metadata.isChildSession === true
+  );
+}
+
+function hasAnyBotField(metadata: SessionMetadata | null | undefined): boolean {
+  if (!metadata) return false;
+  return metadata.botId !== undefined || metadata.sessionKind === 'bot';
+}
+
+function isLiveRecordActive(record: LiveSessionRecord): boolean {
+  if (record.retired === true) return false;
+  return record.abortController?.signal?.aborted !== true;
 }
 
 /**
@@ -44,17 +117,22 @@ function uniqueNonBlankIds(ids: BotOwnershipCheckIds): string[] {
  * `chat:resume`, `chat:abort`, `chat:queued-*`, `chat:carry-over*`,
  * `session:forkSession`, `session:rewindFiles`, `session:delete`) when the
  * target `sessionId` or `tabId` belongs to a bot conversation, raising
- * `RpcUserError('...', 'BOT_SESSION_OWNED')`. Fails closed with
- * `BOT_POLICY_UNAVAILABLE` if an ownership store errors.
+ * `RpcUserError('...', 'BOT_SESSION_OWNED')`.
+ *
+ * When a bot ownership store throws, checks all remaining sources and allows
+ * degraded operation only when the target is positively identified as an
+ * ordinary session (via trusted live session identity or persisted ordinary
+ * provenance); unknown, conflicting, or bot-marked IDs fail closed with
+ * `BOT_POLICY_UNAVAILABLE` or `BOT_SESSION_OWNED`.
+ *
+ * For `session:delete` (`allowTombstonedBot: true`), allows deletion of an
+ * inactive bot session only when its owning bot is verified tombstoned.
  */
 @injectable()
 export class BotSessionOwnershipGuard {
   constructor(
     @inject(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY, { isOptional: true })
-    private readonly runRepository: Pick<
-      BotRunRepository,
-      'findLinkBySession'
-    > | null = null,
+    private readonly runRepository: OwnershipRunRepository | null = null,
     @inject(MEMORY_CONTRACT_TOKENS.BOT_SESSION_ASSOCIATION, {
       isOptional: true,
     })
@@ -67,69 +145,351 @@ export class BotSessionOwnershipGuard {
       SessionMetadataStore,
       'get'
     > | null = null,
+    @inject(PERSISTENCE_TOKENS.BOT_REPOSITORY, { isOptional: true })
+    private readonly botRepository: Partial<BotTombstoneReader> | null = null,
+    @inject(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { isOptional: true })
+    private readonly sessionLifecycle: Partial<
+      Pick<SessionLifecycleManager, 'findMatches' | 'find'>
+    > | null = null,
   ) {}
 
-  async assertNotBotOwned(ids: BotOwnershipCheckIds): Promise<void> {
+  async assertNotBotOwned(
+    ids: BotOwnershipCheckIds,
+    options?: BotOwnershipCheckOptions,
+  ): Promise<void> {
+    const sessionId = normalizeId(ids.sessionId);
+    const tabId = normalizeId(ids.tabId);
     const candidates = uniqueNonBlankIds(ids);
     if (candidates.length === 0) return;
 
+    let hadLookupFailure = false;
+    let sawLinkMatch = false;
+    let sawBotOwnershipWithoutId = false;
+    let sawLiveBotRun = false;
+    const matchedBotIds = new Set<string>();
+    const evidence: CandidateEvidence[] = [];
+
     for (const id of candidates) {
       if (this.runRepository) {
-        let link: ReturnType<BotRunRepository['findLinkBySession']>;
-        try {
-          link = this.runRepository.findLinkBySession(id);
-        } catch {
-          throw new RpcUserError(
-            'Bot session ownership could not be verified.',
-            'BOT_POLICY_UNAVAILABLE',
-          );
-        }
-        if (link !== null) {
-          throw new RpcUserError(
-            BOT_SESSION_OWNED_MESSAGE,
-            'BOT_SESSION_OWNED',
-          );
-        }
+        const linkScan = this.scanRunLink(id, options);
+        if (linkScan.failed) hadLookupFailure = true;
+        if (linkScan.matched) sawLinkMatch = true;
+        if (linkScan.liveRun) sawLiveBotRun = true;
+        if (linkScan.botId) matchedBotIds.add(linkScan.botId);
+        else if (linkScan.matched) sawBotOwnershipWithoutId = true;
       }
 
       if (this.association) {
-        let provenance: ReturnType<IBotSessionAssociation['get']>;
         try {
-          provenance = this.association.get(id);
+          const provenance = this.association.get(id);
+          if (provenance !== null) {
+            const assocBotId = normalizeId(provenance.botId);
+            if (assocBotId) matchedBotIds.add(assocBotId);
+            else sawBotOwnershipWithoutId = true;
+          }
         } catch {
-          throw new RpcUserError(
-            'Bot session ownership could not be verified.',
-            'BOT_POLICY_UNAVAILABLE',
-          );
-        }
-        if (provenance !== null) {
-          throw new RpcUserError(
-            BOT_SESSION_OWNED_MESSAGE,
-            'BOT_SESSION_OWNED',
-          );
+          // degradation-audit: reported - collected failure; guard fails closed unless ordinary identity is proven
+          hadLookupFailure = true;
         }
       }
 
+      let metadata: SessionMetadata | null | undefined;
       if (this.metadataStore) {
-        let metadata: Awaited<ReturnType<SessionMetadataStore['get']>>;
         try {
           metadata = await this.metadataStore.get(id);
+          const metaBotId = normalizeId(metadata?.botId);
+          if (metaBotId) {
+            matchedBotIds.add(metaBotId);
+          } else if (hasAnyBotField(metadata)) {
+            sawBotOwnershipWithoutId = true;
+          }
         } catch {
-          throw new RpcUserError(
-            'Bot session ownership could not be verified.',
-            'BOT_POLICY_UNAVAILABLE',
-          );
-        }
-        if (
-          typeof metadata?.botId === 'string' &&
-          metadata.botId.trim().length > 0
-        ) {
-          throw new RpcUserError(
-            BOT_SESSION_OWNED_MESSAGE,
-            'BOT_SESSION_OWNED',
-          );
+          // degradation-audit: reported - collected failure; guard fails closed unless ordinary identity is proven
+          hadLookupFailure = true;
         }
       }
+
+      const liveRecords = this.findLiveRecords(id);
+      for (const record of liveRecords) {
+        const recordBotId = normalizeId(record.config?.botId);
+        if (recordBotId) {
+          matchedBotIds.add(recordBotId);
+          sawLiveBotRun = true;
+        } else if (record.config?.botId !== undefined) {
+          sawBotOwnershipWithoutId = true;
+          sawLiveBotRun = true;
+        }
+      }
+
+      evidence.push({ id, metadata, liveRecords });
     }
+
+    const isBotOwned =
+      sawLinkMatch || matchedBotIds.size > 0 || sawBotOwnershipWithoutId;
+
+    if (isBotOwned) {
+      if (!options?.allowTombstonedBot) {
+        throw new RpcUserError(BOT_SESSION_OWNED_MESSAGE, 'BOT_SESSION_OWNED');
+      }
+      this.assertTombstonedBotDeletable({
+        candidates,
+        hadLookupFailure,
+        sawLiveBotRun,
+        sawBotOwnershipWithoutId,
+        matchedBotIds,
+        evidence,
+        options,
+      });
+      return;
+    }
+
+    if (!hadLookupFailure) return;
+
+    if (this.isPositivelyOrdinary(sessionId, tabId, evidence)) {
+      return;
+    }
+
+    throw new RpcUserError(
+      'Bot session ownership could not be verified.',
+      'BOT_POLICY_UNAVAILABLE',
+    );
+  }
+
+  private scanRunLink(
+    id: string,
+    options?: BotOwnershipCheckOptions,
+  ): {
+    failed: boolean;
+    matched: boolean;
+    liveRun: boolean;
+    botId?: string;
+  } {
+    if (!this.runRepository) {
+      return { failed: false, matched: false, liveRun: false };
+    }
+    let link: StoredBotSessionLink | null;
+    try {
+      link = this.runRepository.findLinkBySession(id);
+    } catch {
+      // degradation-audit: reported - collected failure; guard fails closed unless ordinary identity is proven
+      return { failed: true, matched: false, liveRun: false };
+    }
+    if (link === null) {
+      return { failed: false, matched: false, liveRun: false };
+    }
+
+    let failed = false;
+    let liveRun = false;
+    let botId: string | undefined;
+
+    if (typeof this.runRepository.activeOrLatestRun === 'function') {
+      try {
+        const latest = this.runRepository.activeOrLatestRun(link.id);
+        if (latest) {
+          botId = normalizeId(latest.botId);
+          if (latest.state === 'starting' || latest.state === 'running') {
+            liveRun = true;
+          }
+        }
+      } catch {
+        // degradation-audit: reported - collected failure; tombstoned delete fails closed on lookup error
+        failed = true;
+      }
+    }
+
+    if (!botId && typeof this.runRepository.listRuns === 'function') {
+      try {
+        const page = this.runRepository.listRuns({
+          conversationId: link.conversationId,
+          limit: 1,
+        });
+        const first = page.runs[0];
+        if (first) {
+          botId = normalizeId(first.botId);
+          if (first.state === 'starting' || first.state === 'running') {
+            liveRun = true;
+          }
+        }
+      } catch {
+        // degradation-audit: reported - collected failure; tombstoned delete fails closed on lookup error
+        failed = true;
+      }
+    }
+
+    if (
+      options?.allowTombstonedBot &&
+      typeof this.runRepository.listUnsettledRuns === 'function'
+    ) {
+      try {
+        const unsettled = this.runRepository.listUnsettledRuns();
+        const activeConvRun = unsettled.find(
+          (run) =>
+            run.conversationId === link.conversationId ||
+            run.linkId === link.id,
+        );
+        if (activeConvRun) {
+          liveRun = true;
+          botId ??= normalizeId(activeConvRun.botId);
+        }
+      } catch {
+        // degradation-audit: reported - collected failure; tombstoned delete fails closed on lookup error
+        failed = true;
+      }
+    }
+
+    return { failed, matched: true, liveRun, botId };
+  }
+
+  private assertTombstonedBotDeletable(input: {
+    readonly candidates: readonly string[];
+    readonly hadLookupFailure: boolean;
+    readonly sawLiveBotRun: boolean;
+    readonly sawBotOwnershipWithoutId: boolean;
+    readonly matchedBotIds: ReadonlySet<string>;
+    readonly evidence: readonly CandidateEvidence[];
+    readonly options: BotOwnershipCheckOptions;
+  }): void {
+    if (input.hadLookupFailure) {
+      throw new RpcUserError(
+        'Bot session ownership could not be verified.',
+        'BOT_POLICY_UNAVAILABLE',
+      );
+    }
+
+    const activeInHost = input.candidates.some(
+      (id) => input.options.isSessionActive?.(id) === true,
+    );
+    const activeInLifecycle = input.evidence.some(
+      (entry) => entry.liveRecords.length > 0,
+    );
+    if (input.sawLiveBotRun || activeInHost || activeInLifecycle) {
+      throw new RpcUserError(BOT_SESSION_OWNED_MESSAGE, 'BOT_SESSION_OWNED');
+    }
+
+    if (input.sawBotOwnershipWithoutId || input.matchedBotIds.size !== 1) {
+      throw new RpcUserError(BOT_SESSION_OWNED_MESSAGE, 'BOT_SESSION_OWNED');
+    }
+
+    const [botId] = [...input.matchedBotIds];
+    if (
+      !this.botRepository ||
+      typeof this.botRepository.isTombstoned !== 'function'
+    ) {
+      throw new RpcUserError(
+        'Bot session ownership could not be verified.',
+        'BOT_POLICY_UNAVAILABLE',
+      );
+    }
+
+    if (!BotIdSchema.safeParse(botId).success) {
+      throw new RpcUserError(BOT_SESSION_OWNED_MESSAGE, 'BOT_SESSION_OWNED');
+    }
+
+    let tombstoned: boolean;
+    try {
+      tombstoned = this.botRepository.isTombstoned(botId);
+    } catch {
+      // degradation-audit: reported - tombstone lookup failure fails closed
+      throw new RpcUserError(
+        'Bot session ownership could not be verified.',
+        'BOT_POLICY_UNAVAILABLE',
+      );
+    }
+
+    if (!tombstoned) {
+      throw new RpcUserError(BOT_SESSION_OWNED_MESSAGE, 'BOT_SESSION_OWNED');
+    }
+  }
+
+  private findLiveRecords(id: string): LiveSessionRecord[] {
+    if (!this.sessionLifecycle) return [];
+    if (typeof this.sessionLifecycle.findMatches === 'function') {
+      return this.sessionLifecycle.findMatches(id).filter(isLiveRecordActive);
+    }
+    if (typeof this.sessionLifecycle.find === 'function') {
+      const record = this.sessionLifecycle.find(id);
+      return record && isLiveRecordActive(record) ? [record] : [];
+    }
+    return [];
+  }
+
+  private isPositivelyOrdinary(
+    sessionId: string | undefined,
+    tabId: string | undefined,
+    evidence: readonly CandidateEvidence[],
+  ): boolean {
+    for (const entry of evidence) {
+      if (hasAnyBotField(entry.metadata)) return false;
+    }
+
+    const sessionEntry = sessionId
+      ? evidence.find((entry) => entry.id === sessionId)
+      : undefined;
+    const tabEntry = tabId
+      ? evidence.find((entry) => entry.id === tabId)
+      : undefined;
+    const liveSession = sessionEntry?.liveRecords ?? [];
+    const liveTab = tabEntry?.liveRecords ?? [];
+
+    if (sessionId && tabId) {
+      if (
+        liveTab.some(
+          (rec) =>
+            rec.realSessionId !== null && rec.realSessionId !== sessionId,
+        )
+      ) {
+        return false;
+      }
+      if (
+        liveTab.length > 0 &&
+        liveSession.length > 0 &&
+        !liveTab.some((tabRec) =>
+          liveSession.some((sessRec) => isSameLiveRecord(tabRec, sessRec)),
+        )
+      ) {
+        return false;
+      }
+    }
+
+    if (tabId) {
+      const tabMeta = tabEntry?.metadata;
+      if (tabMeta && sessionId && tabMeta.sessionId !== sessionId) {
+        return false;
+      }
+    }
+
+    if (sessionId && tabId) {
+      if (
+        liveTab.some(
+          (rec) => rec.tabId === tabId && rec.realSessionId === sessionId,
+        )
+      ) {
+        return true;
+      }
+      const sessionMeta = sessionEntry?.metadata;
+      if (isOrdinaryMetadata(sessionMeta)) {
+        if (
+          liveTab.some(
+            (rec) => rec.realSessionId === null && tabId !== sessionId,
+          )
+        ) {
+          return false;
+        }
+        return true;
+      }
+      return false;
+    }
+
+    if (sessionId) {
+      if (liveSession.length > 0) return true;
+      return isOrdinaryMetadata(sessionEntry?.metadata);
+    }
+
+    if (tabId) {
+      if (liveTab.length > 0) return true;
+      return isOrdinaryMetadata(tabEntry?.metadata);
+    }
+
+    return false;
   }
 }

@@ -49,6 +49,7 @@ import { BotRunPump, type BotPumpTarget } from './bot-run-pump';
 import { BotDomainError } from './bot-schema-upgrades';
 
 const SLASH_COMMAND_REGEX = /^\/[a-zA-Z]/;
+const RECONCILE_THROTTLE_MS = 5_000;
 
 export interface BotConversationDependencies {
   readonly botRepository: Pick<BotRepository, 'get'>;
@@ -81,6 +82,8 @@ export class BotConversationService {
   private readonly promptTooLongByLink = new Map<string, BotRolloverPrompt>();
   private readonly unsubscribeHost: () => void;
   private reconcilePromise: Promise<BotReconcileResult> | null = null;
+  private lastReconcileAt: number | null = null;
+  private lastReconcileResult: BotReconcileResult | null = null;
   private disposed = false;
 
   constructor(private readonly deps: BotConversationDependencies) {
@@ -398,26 +401,51 @@ export class BotConversationService {
 
   async reconcile(): Promise<BotReconcileResult> {
     this.assertNotDisposed();
-    return this.ensureReconciled();
+    return this.ensureReconciled(true);
   }
 
-  private async ensureReconciled(): Promise<BotReconcileResult> {
+  private async ensureReconciled(force = false): Promise<BotReconcileResult> {
     this.assertNotDisposed();
-    if (!this.reconcilePromise) {
-      this.reconcilePromise = runBotReconcile({
-        runRepository: this.deps.runRepository,
-        sessionHost: this.deps.sessionHost,
-        hostIdentity: this.hostIdentityValue,
-        isDispatching: (runId) => this.pump.isDispatching(runId),
-        hasInFlightRollover: (conversationId) =>
-          this.rolloverCoordinator.hasInFlight(conversationId),
-        logger: this.deps.logger,
-      }).catch((error: unknown) => {
-        this.reconcilePromise = null;
-        throw error;
-      });
+    if (this.reconcilePromise) {
+      const result = await this.reconcilePromise;
+      this.assertNotDisposed();
+      return result;
     }
-    const result = await this.reconcilePromise;
+    const elapsed =
+      this.lastReconcileAt === null
+        ? Infinity
+        : this.now() - this.lastReconcileAt;
+    if (
+      !force &&
+      this.lastReconcileResult !== null &&
+      elapsed >= 0 &&
+      elapsed < RECONCILE_THROTTLE_MS
+    ) {
+      return this.lastReconcileResult;
+    }
+    const run = runBotReconcile({
+      runRepository: this.deps.runRepository,
+      sessionHost: this.deps.sessionHost,
+      hostIdentity: this.hostIdentityValue,
+      isDispatching: (runId) => this.pump.isDispatching(runId),
+      hasInFlightRollover: (conversationId) =>
+        this.rolloverCoordinator.hasInFlight(conversationId),
+      logger: this.deps.logger,
+    })
+      .then((result) => {
+        if (!this.disposed) {
+          this.lastReconcileAt = this.now();
+          this.lastReconcileResult = result;
+        }
+        return result;
+      })
+      .finally(() => {
+        if (this.reconcilePromise === run) {
+          this.reconcilePromise = null;
+        }
+      });
+    this.reconcilePromise = run;
+    const result = await run;
     this.assertNotDisposed();
     return result;
   }

@@ -15,8 +15,10 @@ import type {
   SessionTurnStateRegistry,
 } from '@ptah-extension/agent-sdk';
 import type { ParentSessionPurge } from '@ptah-extension/cli-agent-runtime';
+import type { BotTombstoneReader } from '@ptah-extension/bots';
 import type {
   BotRunRepository,
+  StoredBotRun,
   StoredBotSessionLink,
 } from '@ptah-extension/persistence-sqlite';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
@@ -39,6 +41,7 @@ import type { ChatSessionService } from '../chat/session/chat-session.service';
 import type { SessionMcpStatusRegistry } from '../chat/session/session-mcp-status.registry';
 import { SessionRpcHandlers } from './session-rpc.handlers';
 
+const BOT_ID = '99999999-aaaa-4bbb-8ccc-dddddddddddd';
 const BOT_SESSION = '66666666-7777-4888-8999-aaaaaaaaaaaa' as SessionId;
 const ORDINARY_SESSION = '77777777-8888-4999-8aaa-bbbbbbbbbbbb' as SessionId;
 const WORKSPACE = '/tmp/workspace';
@@ -60,7 +63,11 @@ function botLink(): StoredBotSessionLink {
   };
 }
 
-function buildSuite() {
+function buildSuite(options?: {
+  tombstoned?: boolean;
+  runState?: StoredBotRun['state'];
+  sessionActive?: boolean;
+}) {
   const rpc: MockRpcHandler = createMockRpcHandler();
   const sentry = createMockSentryService();
   const logger = createMockLogger();
@@ -74,6 +81,9 @@ function buildSuite() {
       lastActiveAt: 2,
       totalCost: 0,
       totalTokens: { input: 0, output: 0 },
+      ...(id === BOT_SESSION
+        ? { botId: BOT_ID, sessionKind: 'bot' as const }
+        : { sessionKind: 'ordinary' as const }),
     })),
     getForWorkspace: jest.fn().mockResolvedValue([]),
     delete: jest.fn().mockResolvedValue(undefined),
@@ -92,7 +102,7 @@ function buildSuite() {
       insertions: 0,
       deletions: 0,
     }),
-    isSessionActive: jest.fn().mockReturnValue(true),
+    isSessionActive: jest.fn().mockReturnValue(options?.sessionActive ?? true),
   } as unknown as jest.Mocked<SdkAgentAdapter>;
 
   const chatSession = {
@@ -109,12 +119,48 @@ function buildSuite() {
     finishDelete: jest.fn().mockResolvedValue(undefined),
   } as unknown as jest.Mocked<ParentSessionPurge>;
 
-  const runRepository: Pick<BotRunRepository, 'findLinkBySession'> = {
+  const runRepository: Pick<
+    BotRunRepository,
+    'findLinkBySession' | 'activeOrLatestRun'
+  > = {
     findLinkBySession: jest.fn((id: string) =>
       id === BOT_SESSION ? botLink() : null,
     ),
+    activeOrLatestRun: jest.fn(() => ({
+      id: 'run-1',
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      botId: BOT_ID,
+      revision: 1,
+      botName: 'Bot',
+      sequence: 1,
+      kind: 'message',
+      trigger: 'manual',
+      source: 'ui',
+      state: options?.runState ?? 'completed',
+      prompt: 'Hi',
+      clientMessageId: 'msg-1',
+      config: null,
+      steersRunId: null,
+      sessionId: BOT_SESSION,
+      hostPid: null,
+      hostStartedAt: null,
+      error: null,
+      queuedAt: 1,
+      startedAt: 2,
+      endedAt: 3,
+    })),
   };
-  const guard = new BotSessionOwnershipGuard(runRepository, null, null);
+  const botRepository: BotTombstoneReader = {
+    isTombstoned: jest.fn(() => options?.tombstoned ?? false),
+  };
+  const guard = new BotSessionOwnershipGuard(
+    runRepository,
+    null,
+    metadataStore,
+    botRepository,
+    null,
+  );
 
   const handlers = new SessionRpcHandlers(
     logger as unknown as Logger,
@@ -214,5 +260,63 @@ describe('SessionRpcHandlers — bot ownership guard', () => {
     ).resolves.toMatchObject({
       newSessionId: '88888888-9999-4aaa-8bbb-cccccccccccc',
     });
+  });
+
+  it('allows session:delete for an inactive session of a tombstoned bot, while keeping fork/rewind refused', async () => {
+    const h = buildSuite({
+      tombstoned: true,
+      runState: 'completed',
+      sessionActive: false,
+    });
+
+    await expect(
+      h.call('session:forkSession', { sessionId: BOT_SESSION }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+    await expect(
+      h.call('session:rewindFiles', {
+        sessionId: BOT_SESSION,
+        userMessageId: '11111111-2222-4333-8444-555555555555',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+
+    await expect(
+      h.call('session:delete', { sessionId: BOT_SESSION }),
+    ).resolves.toMatchObject({ success: true });
+    expect(h.purge.beginDelete).toHaveBeenCalledWith(BOT_SESSION);
+    expect(h.metadataStore.delete).toHaveBeenCalledWith(BOT_SESSION);
+  });
+
+  it('refuses session:delete for a tombstoned bot when the session is active or has a live run', async () => {
+    const activeSdk = buildSuite({
+      tombstoned: true,
+      runState: 'completed',
+      sessionActive: true,
+    });
+    await expect(
+      activeSdk.call('session:delete', { sessionId: BOT_SESSION }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+    expect(activeSdk.metadataStore.delete).not.toHaveBeenCalled();
+
+    const liveRun = buildSuite({
+      tombstoned: true,
+      runState: 'running',
+      sessionActive: false,
+    });
+    await expect(
+      liveRun.call('session:delete', { sessionId: BOT_SESSION }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+    expect(liveRun.metadataStore.delete).not.toHaveBeenCalled();
+  });
+
+  it('keeps session:delete refused for an archived (non-tombstoned) bot even when inactive', async () => {
+    const archived = buildSuite({
+      tombstoned: false,
+      runState: 'completed',
+      sessionActive: false,
+    });
+    await expect(
+      archived.call('session:delete', { sessionId: BOT_SESSION }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+    expect(archived.metadataStore.delete).not.toHaveBeenCalled();
   });
 });
