@@ -98,7 +98,10 @@ import {
   PTAH_MCP_SERVER_NAME,
   type ICapabilityResolver,
 } from '@ptah-extension/shared';
-import { assignGatewayAliases } from './gateway-tool-naming';
+import {
+  assignGatewayAliases,
+  isValidGatewayToolName,
+} from './gateway-tool-naming';
 import {
   buildGatewayToolList,
   type GatewayToolRoute,
@@ -111,6 +114,7 @@ import {
 } from './server-sources';
 import { STDIO_IDLE_MS, StdioServerHost } from './stdio-server-host';
 import {
+  endpointErrorResult,
   errorName,
   errorResult,
   errorText,
@@ -279,22 +283,32 @@ export class McpGateway implements IMcpGateway {
     }
     const state = route === undefined ? undefined : this.servers.get(route.key);
     if (route === undefined || state === undefined || state.closed) {
-      return errorResult(`Unknown gateway tool: ${bare}`);
+      return errorResult(
+        isValidGatewayToolName(bare)
+          ? `Unknown gateway tool: ${bare}`
+          : 'Unknown gateway tool',
+      );
     }
     const display = state.endpoint.serverName;
 
     // Policy may have changed since the list that produced the route.
     const policy = await this.deps.capabilities.resolve(root);
     if (!isMcpServerEnabled(policy, display)) {
-      return errorResult(`${display} is turned off for this workspace.`);
+      return endpointErrorResult(
+        `${display} is turned off for this workspace.`,
+        state.endpoint,
+        state.key,
+      );
     }
     if (this.inBackoff(state)) {
-      return errorResult(
+      return endpointErrorResult(
         `${display} error: ${
           state.status === 'needs-auth'
             ? `authorization required; ${NEEDS_AUTH_DETAIL}`
             : (state.detail ?? 'server unavailable')
         }`,
+        state.endpoint,
+        state.key,
       );
     }
 
@@ -306,10 +320,13 @@ export class McpGateway implements IMcpGateway {
         args,
         signal,
       );
+      // Protocol boundary: resolved upstream responses (including `isError: true`
+      // payloads) are forwarded unchanged; redaction and capping apply only to
+      // gateway-generated diagnostics.
       const normalized = normalizeCallResult(result);
       this.deps.logger?.debug('MCP gateway tools/call', {
-        server: display,
-        tool: route.upstreamName,
+        server: redactGatewayText(display, state.endpoint, state.key),
+        tool: redactGatewayText(route.upstreamName, state.endpoint, state.key),
         durationMs: this.now() - started,
         status: normalized.isError === true ? 'error' : 'ok',
       });
@@ -323,8 +340,8 @@ export class McpGateway implements IMcpGateway {
         this.markFailed(state, error);
       }
       this.deps.logger?.warn('MCP gateway tools/call failed', {
-        server: display,
-        tool: route.upstreamName,
+        server: redactGatewayText(display, state.endpoint, state.key),
+        tool: redactGatewayText(route.upstreamName, state.endpoint, state.key),
         durationMs: this.now() - started,
         status: aborted
           ? 'aborted'
@@ -332,21 +349,29 @@ export class McpGateway implements IMcpGateway {
             ? 'needs-auth'
             : 'error',
       });
+      if (state.unauthorized) {
+        return endpointErrorResult(
+          `${display} error: authorization failed; ${NEEDS_AUTH_DETAIL}`,
+          state.endpoint,
+          state.key,
+        );
+      }
       // Connector output-schema breach: keep validation, make it actionable.
       const mismatch = missingStructuredContentErrorText(error, {
         exposed: bare,
         server: display,
         upstreamTool: route.upstreamName,
+        endpoint: state.endpoint,
+        key: state.key,
       });
       if (mismatch !== undefined) {
-        return errorResult(
-          redactGatewayText(mismatch, state.endpoint, state.key),
-        );
+        return errorResult(mismatch);
       }
-      const message = state.unauthorized
-        ? `authorization failed; ${NEEDS_AUTH_DETAIL}`
-        : redactGatewayText(errorText(error), state.endpoint, state.key);
-      return errorResult(`${display} error: ${message}`);
+      return endpointErrorResult(
+        `${display} error: ${errorText(error)}`,
+        state.endpoint,
+        state.key,
+      );
     }
   }
 
@@ -476,7 +501,7 @@ export class McpGateway implements IMcpGateway {
           'MCP gateway excluded a connector disabled by workspace capability policy',
           {
             workspaceRoot: root,
-            serverName: endpoint.serverName,
+            serverName: safeServerName(endpoint, endpoint.key),
             reason: 'connector-capability-disabled',
           },
         );
@@ -543,7 +568,7 @@ export class McpGateway implements IMcpGateway {
       },
       onTransportError: (error: Error) => {
         this.deps.logger?.debug('MCP gateway upstream transport error', {
-          server: state.endpoint.serverName,
+          server: safeServerName(state.endpoint, state.key),
           error: errorName(error),
         });
       },
@@ -633,7 +658,7 @@ export class McpGateway implements IMcpGateway {
       // degradation-audit: reported - logged; the session is abandoned either
       // way and the server is no longer served.
       this.deps.logger?.debug('MCP gateway could not close an upstream', {
-        server: state.endpoint.serverName,
+        server: safeServerName(state.endpoint, state.key),
         error: errorName(error),
       });
     });
@@ -696,7 +721,7 @@ export class McpGateway implements IMcpGateway {
         this.deps.logger?.warn(
           'MCP gateway server still pending after the cold-start budget',
           {
-            server: state.endpoint.serverName,
+            server: safeServerName(state.endpoint, state.key),
             durationMs: GATEWAY_COLD_START_BUDGET_MS,
             status: 'pending',
           },
@@ -743,7 +768,7 @@ export class McpGateway implements IMcpGateway {
       state.retryAt = 0;
       state.unauthorized = false;
       this.deps.logger?.debug('MCP gateway tools/list', {
-        server: state.endpoint.serverName,
+        server: safeServerName(state.endpoint, state.key),
         durationMs: this.now() - started,
         status: 'connected',
         tools: tools.length,
@@ -763,7 +788,7 @@ export class McpGateway implements IMcpGateway {
         state.transport === 'stdio' && isSlowOrRefusedList(error);
       this.markFailed(state, error, keepProcess);
       this.deps.logger?.warn('MCP gateway tools/list failed', {
-        server: state.endpoint.serverName,
+        server: safeServerName(state.endpoint, state.key),
         durationMs: this.now() - started,
         status: state.status,
       });
@@ -791,7 +816,7 @@ export class McpGateway implements IMcpGateway {
         // degradation-audit: reported - logged; the next attempt reconnects
         // regardless.
         this.deps.logger?.debug('MCP gateway could not close an upstream', {
-          server: state.endpoint.serverName,
+          server: safeServerName(state.endpoint, state.key),
           error: errorName(closeError),
         });
       });
@@ -950,6 +975,10 @@ export class McpGateway implements IMcpGateway {
   private now(): number {
     return (this.deps.now ?? Date.now)();
   }
+}
+
+function safeServerName(endpoint: GatewayEndpoint, key: string): string {
+  return redactGatewayText(endpoint.serverName, endpoint, key);
 }
 
 function urlOf(endpoint: GatewayEndpoint): string {
