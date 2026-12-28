@@ -614,8 +614,14 @@ export class DesktopControlService implements DesktopControlPort {
     session: SessionHandle,
   ): Promise<DesktopControlError | undefined> {
     const capabilities = await this.getCapabilities();
-    if (!capabilities.operations[operation].supported) {
-      return createDesktopError('unsupported', operation);
+    const capability = capabilities.operations[operation];
+    if (!capability.supported) {
+      return createDesktopError(
+        'unsupported',
+        operation,
+        capability.category,
+        capabilities.platform,
+      );
     }
     if (!isValidSession(session)) {
       return createDesktopError('session-invalid', operation);

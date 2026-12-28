@@ -14,7 +14,9 @@ import type {
   SessionHandle,
   TypeTextParams,
 } from '@ptah-extension/desktop-control-contracts';
+import { capturePixelToLogical } from './coordinates';
 import { DesktopControlService } from './desktop-control.service';
+import { formatUnsupportedReason } from './messages';
 import { DESKTOP_OPERATIONS } from './operations';
 import { toSessionHandle } from './session-handle';
 
@@ -52,10 +54,46 @@ function makeBackendMonitor(
   };
 }
 
+type RecordedInputCall =
+  | {
+      readonly method: 'movePointer';
+      readonly session: SessionHandle;
+      readonly params: MovePointerParams;
+      readonly monitors: readonly BackendMonitor[];
+    }
+  | {
+      readonly method: 'click';
+      readonly session: SessionHandle;
+      readonly params: ClickParams;
+    }
+  | {
+      readonly method: 'scroll';
+      readonly session: SessionHandle;
+      readonly params: ScrollParams;
+    }
+  | {
+      readonly method: 'drag';
+      readonly session: SessionHandle;
+      readonly params: DragParams;
+      readonly monitors: readonly BackendMonitor[];
+    }
+  | {
+      readonly method: 'pressKeys';
+      readonly session: SessionHandle;
+      readonly params: PressKeysParams;
+    }
+  | {
+      readonly method: 'typeText';
+      readonly session: SessionHandle;
+      readonly params: TypeTextParams;
+    };
+
 function createFakeBackend(
   overrides: Partial<DesktopBackend> = {},
 ): DesktopBackend & {
   calls: Record<DesktopOperation, number>;
+  inputCalls: RecordedInputCall[];
+  monitors: readonly BackendMonitor[];
   lastCapturedNativeId?: string;
 } {
   const calls: Record<DesktopOperation, number> = {
@@ -69,6 +107,7 @@ function createFakeBackend(
     pressKeys: 0,
     typeText: 0,
   };
+  const inputCalls: RecordedInputCall[] = [];
   const monitors: readonly BackendMonitor[] = [
     makeBackendMonitor(SENTINEL, true, 0),
     makeBackendMonitor(SENTINEL_B64, false, 1000),
@@ -76,9 +115,13 @@ function createFakeBackend(
 
   const backend: DesktopBackend & {
     calls: Record<DesktopOperation, number>;
+    inputCalls: RecordedInputCall[];
+    monitors: readonly BackendMonitor[];
     lastCapturedNativeId?: string;
   } = {
     calls,
+    inputCalls,
+    monitors,
     async getCapabilities() {
       return allSupportedCapabilities();
     },
@@ -118,35 +161,67 @@ function createFakeBackend(
       };
     },
     async movePointer(
-      _session: SessionHandle,
-      _params: MovePointerParams,
-      _monitors: readonly BackendMonitor[],
+      callSession: SessionHandle,
+      params: MovePointerParams,
+      callMonitors: readonly BackendMonitor[],
     ) {
       calls.movePointer += 1;
+      inputCalls.push({
+        method: 'movePointer',
+        session: callSession,
+        params,
+        monitors: callMonitors,
+      });
       return { ok: true, value: undefined };
     },
-    async click(_session: SessionHandle, _params: ClickParams) {
+    async click(callSession: SessionHandle, params: ClickParams) {
       calls.click += 1;
+      inputCalls.push({
+        method: 'click',
+        session: callSession,
+        params,
+      });
       return { ok: true, value: undefined };
     },
-    async scroll(_session: SessionHandle, _params: ScrollParams) {
+    async scroll(callSession: SessionHandle, params: ScrollParams) {
       calls.scroll += 1;
+      inputCalls.push({
+        method: 'scroll',
+        session: callSession,
+        params,
+      });
       return { ok: true, value: undefined };
     },
     async drag(
-      _session: SessionHandle,
-      _params: DragParams,
-      _monitors: readonly BackendMonitor[],
+      callSession: SessionHandle,
+      params: DragParams,
+      callMonitors: readonly BackendMonitor[],
     ) {
       calls.drag += 1;
+      inputCalls.push({
+        method: 'drag',
+        session: callSession,
+        params,
+        monitors: callMonitors,
+      });
       return { ok: true, value: undefined };
     },
-    async pressKeys(_session: SessionHandle, _params: PressKeysParams) {
+    async pressKeys(callSession: SessionHandle, params: PressKeysParams) {
       calls.pressKeys += 1;
+      inputCalls.push({
+        method: 'pressKeys',
+        session: callSession,
+        params,
+      });
       return { ok: true, value: undefined };
     },
-    async typeText(_session: SessionHandle, _params: TypeTextParams) {
+    async typeText(callSession: SessionHandle, params: TypeTextParams) {
       calls.typeText += 1;
+      inputCalls.push({
+        method: 'typeText',
+        session: callSession,
+        params,
+      });
       return { ok: true, value: undefined };
     },
     ...overrides,
@@ -202,15 +277,44 @@ describe('DesktopControlService', () => {
         expect(regionRes.value.mimeType).toBe('image/jpeg');
       }
 
+      backend.inputCalls.length = 0;
       expect(
         await service.movePointer(session, { point: { x: 1500, y: 100 } }),
       ).toEqual({ ok: true, value: undefined });
+      expect(backend.inputCalls).toEqual([
+        {
+          method: 'movePointer',
+          session,
+          params: { point: { x: 1500, y: 100 } },
+          monitors: backend.monitors,
+        },
+      ]);
+
+      backend.inputCalls.length = 0;
       expect(
         await service.click(session, { button: 'left', clickCount: 2 }),
       ).toEqual({ ok: true, value: undefined });
+      expect(backend.inputCalls).toEqual([
+        {
+          method: 'click',
+          session,
+          params: { button: 'left', clickCount: 2 },
+        },
+      ]);
+
+      backend.inputCalls.length = 0;
       expect(
         await service.scroll(session, { deltaX: -120, deltaY: 240 }),
       ).toEqual({ ok: true, value: undefined });
+      expect(backend.inputCalls).toEqual([
+        {
+          method: 'scroll',
+          session,
+          params: { deltaX: -120, deltaY: 240 },
+        },
+      ]);
+
+      backend.inputCalls.length = 0;
       expect(
         await service.drag(session, {
           button: 'right',
@@ -220,13 +324,52 @@ describe('DesktopControlService', () => {
           ],
         }),
       ).toEqual({ ok: true, value: undefined });
+      expect(backend.inputCalls).toEqual([
+        {
+          method: 'drag',
+          session,
+          params: {
+            button: 'right',
+            path: [
+              { x: 10, y: 10 },
+              { x: 1200, y: 200 },
+            ],
+          },
+          monitors: backend.monitors,
+        },
+      ]);
+
+      backend.inputCalls.length = 0;
       expect(
         await service.pressKeys(session, { keys: ['Control', 'c'] }),
       ).toEqual({ ok: true, value: undefined });
+      expect(backend.inputCalls).toEqual([
+        {
+          method: 'pressKeys',
+          session,
+          params: { keys: ['Control', 'c'] },
+        },
+      ]);
+
+      backend.inputCalls.length = 0;
       expect(await service.typeText(session, { text: 'hello' })).toEqual({
         ok: true,
         value: undefined,
       });
+      expect(backend.inputCalls).toEqual([
+        {
+          method: 'typeText',
+          session,
+          params: { text: 'hello' },
+        },
+      ]);
+
+      expect(backend.calls.movePointer).toBe(1);
+      expect(backend.calls.click).toBe(1);
+      expect(backend.calls.scroll).toBe(1);
+      expect(backend.calls.drag).toBe(1);
+      expect(backend.calls.pressKeys).toBe(1);
+      expect(backend.calls.typeText).toBe(1);
     });
 
     it('isolates returned CaptureResult data buffer from backend mutations', async () => {
@@ -296,6 +439,9 @@ describe('DesktopControlService', () => {
       expect(captureRes.ok).toBe(false);
       if (!captureRes.ok) {
         expect(captureRes.error.code).toBe('unsupported');
+        expect(captureRes.error.message).toBe(
+          formatUnsupportedReason('prerequisite-missing', 'darwin'),
+        );
       }
       expect(backend.calls.listMonitors).toBe(0);
       expect(backend.calls.captureScreen).toBe(0);
@@ -459,6 +605,123 @@ describe('DesktopControlService', () => {
       expect(backend.calls.captureRegion).toBe(0);
       expect(backend.calls.movePointer).toBe(0);
       expect(backend.calls.drag).toBe(0);
+    });
+
+    it('accepts captureRegion for inverse-mapped final pixel on right and bottom edges at scale 1.25 and rejects one pixel further', async () => {
+      const scaledMonitor: BackendMonitor = {
+        nativeId: 'scaled-neg',
+        isPrimary: true,
+        bounds: { x: -1536, y: -864, width: 1536, height: 864 },
+        physicalSize: { width: 1920, height: 1080 },
+        scaleFactor: 1.25,
+      };
+      const capturedRegions: LogicalRect[] = [];
+      const backend = createFakeBackend({
+        async listMonitors() {
+          return { ok: true, value: [scaledMonitor] };
+        },
+        async captureRegion(_session, _monitor, region) {
+          capturedRegions.push(region);
+          return {
+            ok: true,
+            value: {
+              raster: { x: 1919, y: 1079, width: 1, height: 1 },
+              mimeType: 'image/png',
+              data: new Uint8Array([1]),
+            },
+          };
+        },
+      });
+      const service = new DesktopControlService(backend, 'linux');
+      const onePx = 1 / scaledMonitor.scaleFactor;
+      const fullCapture = {
+        monitorOrigin: {
+          x: scaledMonitor.bounds.x,
+          y: scaledMonitor.bounds.y,
+        },
+        raster: { x: 0, y: 0, width: 1920, height: 1080 },
+        scaleFactor: scaledMonitor.scaleFactor,
+      };
+
+      // Right edge final pixel (1919, 0)
+      const rightEdgeStart = capturePixelToLogical(fullCapture, {
+        x: 1919,
+        y: 0,
+      });
+      const rightAccepted = await service.captureRegion(session, {
+        monitorId: 'm0',
+        region: {
+          x: rightEdgeStart.x,
+          y: rightEdgeStart.y,
+          width: onePx,
+          height: onePx,
+        },
+      });
+      expect(rightAccepted.ok).toBe(true);
+
+      // Bottom edge final pixel (0, 1079)
+      const bottomEdgeStart = capturePixelToLogical(fullCapture, {
+        x: 0,
+        y: 1079,
+      });
+      const bottomAccepted = await service.captureRegion(session, {
+        monitorId: 'm0',
+        region: {
+          x: bottomEdgeStart.x,
+          y: bottomEdgeStart.y,
+          width: onePx,
+          height: onePx,
+        },
+      });
+      expect(bottomAccepted.ok).toBe(true);
+      expect(capturedRegions).toHaveLength(2);
+
+      // One pixel further past right edge and bottom edge -> out-of-bounds
+      const rightExcluded = capturePixelToLogical(fullCapture, {
+        x: 1920,
+        y: 0,
+      });
+      const bottomExcluded = capturePixelToLogical(fullCapture, {
+        x: 0,
+        y: 1080,
+      });
+      for (const outRegion of [
+        {
+          x: rightEdgeStart.x,
+          y: rightEdgeStart.y,
+          width: onePx * 2,
+          height: onePx,
+        },
+        {
+          x: rightExcluded.x,
+          y: rightExcluded.y,
+          width: onePx,
+          height: onePx,
+        },
+        {
+          x: bottomEdgeStart.x,
+          y: bottomEdgeStart.y,
+          width: onePx,
+          height: onePx * 2,
+        },
+        {
+          x: bottomExcluded.x,
+          y: bottomExcluded.y,
+          width: onePx,
+          height: onePx,
+        },
+      ]) {
+        const res = await service.captureRegion(session, {
+          monitorId: 'm0',
+          region: outRegion,
+        });
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.error.code).toBe('out-of-bounds');
+          expect(res.error.operation).toBe('captureRegion');
+        }
+      }
+      expect(capturedRegions).toHaveLength(2);
     });
   });
 

@@ -14,6 +14,27 @@ export interface PhysicalPoint {
 
 const SNAP_EPSILON_MULTIPLIER = 32;
 const MAX_SNAP_TOLERANCE = 0.25;
+const RECT_EDGE_EPSILON_MULTIPLIER = 32;
+const MAX_RECT_EDGE_TOLERANCE = 1e-6;
+
+function rectEndEdgeTolerance(
+  outerOrigin: number,
+  outerSize: number,
+  innerOrigin: number,
+  innerSize: number,
+): number {
+  const magnitude = Math.max(
+    1,
+    Math.abs(outerOrigin),
+    Math.abs(outerSize),
+    Math.abs(innerOrigin),
+    Math.abs(innerSize),
+  );
+  return Math.min(
+    MAX_RECT_EDGE_TOLERANCE,
+    RECT_EDGE_EPSILON_MULTIPLIER * Number.EPSILON * magnitude,
+  );
+}
 
 function normalizeZero(value: number): number {
   return value === 0 ? 0 : value;
@@ -91,12 +112,30 @@ export function isRectInside(outer: LogicalRect, inner: LogicalRect): boolean {
   if (inner.width <= 0 || inner.height <= 0) {
     return false;
   }
-  return (
-    inner.x >= outer.x &&
-    inner.y >= outer.y &&
-    inner.x + inner.width <= outer.x + outer.width &&
-    inner.y + inner.height <= outer.y + outer.height
+  if (inner.x < outer.x || inner.y < outer.y) {
+    return false;
+  }
+  if (inner.x >= outer.x + outer.width || inner.y >= outer.y + outer.height) {
+    return false;
+  }
+
+  const relStartX = inner.x - outer.x;
+  const relStartY = inner.y - outer.y;
+  if (relStartX >= outer.width || relStartY >= outer.height) {
+    return false;
+  }
+
+  const relEndX = relStartX + inner.width;
+  const relEndY = relStartY + inner.height;
+  const tolX = rectEndEdgeTolerance(outer.x, outer.width, inner.x, inner.width);
+  const tolY = rectEndEdgeTolerance(
+    outer.y,
+    outer.height,
+    inner.y,
+    inner.height,
   );
+
+  return relEndX <= outer.width + tolX && relEndY <= outer.height + tolY;
 }
 
 /**

@@ -63,11 +63,17 @@ export function getErrorMessage(code: DesktopErrorCode): string {
 export function createDesktopError(
   code: DesktopErrorCode,
   operation: DesktopOperation,
+  unsupportedCategory?: UnsupportedCategory,
+  platform?: DesktopPlatform,
 ): DesktopControlError {
+  const message =
+    code === 'unsupported' && unsupportedCategory !== undefined
+      ? formatUnsupportedReason(unsupportedCategory, platform ?? 'other')
+      : getErrorMessage(code);
   return {
     code,
     operation,
-    message: getErrorMessage(code),
+    message,
   };
 }
 

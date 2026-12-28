@@ -114,6 +114,82 @@ describe('coordinates', () => {
         false,
       );
     });
+
+    it('accepts inverse-mapped last-pixel regions at scale 1.25 and rejects overhangs or excluded-edge starts', () => {
+      const scaledOuter: LogicalRect = {
+        x: -1536,
+        y: -864,
+        width: 1536,
+        height: 864,
+      };
+      const scale = 1.25;
+      const capture: Pick<
+        CaptureResult,
+        'monitorOrigin' | 'raster' | 'scaleFactor'
+      > = {
+        monitorOrigin: { x: scaledOuter.x, y: scaledOuter.y },
+        raster: { x: 0, y: 0, width: 1920, height: 1080 },
+        scaleFactor: scale,
+      };
+      const lastCol = capturePixelToLogical(capture, { x: 1919, y: 0 });
+      const lastRow = capturePixelToLogical(capture, { x: 0, y: 1079 });
+      const onePx = 1 / scale;
+
+      expect(
+        isRectInside(scaledOuter, {
+          x: lastCol.x,
+          y: lastRow.y,
+          width: onePx,
+          height: onePx,
+        }),
+      ).toBe(true);
+
+      // Genuine overhang beyond right or bottom edge must still fail.
+      expect(
+        isRectInside(scaledOuter, {
+          x: lastCol.x,
+          y: lastRow.y,
+          width: onePx * 2,
+          height: onePx,
+        }),
+      ).toBe(false);
+      expect(
+        isRectInside(scaledOuter, {
+          x: lastCol.x,
+          y: lastRow.y,
+          width: onePx,
+          height: onePx * 2,
+        }),
+      ).toBe(false);
+      expect(
+        isRectInside(scaledOuter, {
+          x: lastCol.x,
+          y: lastRow.y,
+          width: onePx + 1e-6,
+          height: onePx,
+        }),
+      ).toBe(false);
+
+      // Starts on the excluded right/bottom edge must be rejected.
+      const excludedCol = capturePixelToLogical(capture, { x: 1920, y: 0 });
+      const excludedRow = capturePixelToLogical(capture, { x: 0, y: 1080 });
+      expect(
+        isRectInside(scaledOuter, {
+          x: excludedCol.x,
+          y: scaledOuter.y,
+          width: onePx,
+          height: onePx,
+        }),
+      ).toBe(false);
+      expect(
+        isRectInside(scaledOuter, {
+          x: scaledOuter.x,
+          y: excludedRow.y,
+          width: onePx,
+          height: onePx,
+        }),
+      ).toBe(false);
+    });
   });
 
   describe('toMonitorPhysical', () => {

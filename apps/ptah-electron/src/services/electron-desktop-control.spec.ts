@@ -13,6 +13,7 @@ import {
   DESKTOP_OPERATIONS,
   DesktopControlService,
   NullDesktopBackend,
+  formatUnsupportedReason,
   toSessionHandle,
 } from '@ptah-extension/desktop-control';
 import { createElectronDesktopControl } from './electron-desktop-control';
@@ -126,7 +127,7 @@ describe('ElectronDesktopControl', () => {
     );
   });
 
-  it('returns unsupported for every DesktopOperation under the default NullDesktopBackend', async () => {
+  it('returns unsupported with exact no-backend reason for every DesktopOperation under the default NullDesktopBackend', async () => {
     const port = createElectronDesktopControl({ platform: 'linux' });
 
     for (const op of DESKTOP_OPERATIONS) {
@@ -135,7 +136,9 @@ describe('ElectronDesktopControl', () => {
       if (!result.ok) {
         expect(result.error.code).toBe('unsupported');
         expect(result.error.operation).toBe(op);
-        expect(result.error.message.trim().length).toBeGreaterThan(0);
+        expect(result.error.message).toBe(
+          formatUnsupportedReason('no-backend', 'linux'),
+        );
       }
     }
   });
@@ -243,6 +246,64 @@ describe('ElectronDesktopControl', () => {
     const loggedText = JSON.stringify(warn.mock.calls);
     expect(loggedText).not.toContain(sentinel);
     expect(loggedText).not.toContain(sentinelB64);
+
+    shouldThrow = false;
+    const recovered = await port.click(session, {
+      button: 'left',
+      clickCount: 1,
+    });
+    expect(recovered).toEqual({ ok: true, value: undefined });
+  });
+
+  it('consumes rejections from an async logger.warn and recovers on subsequent calls', async () => {
+    const sentinel = 'SECRET42';
+    const warn = jest.fn(async () => {
+      throw new Error(`async-logger-${sentinel}`);
+    });
+
+    let shouldThrow = true;
+    const flakyBackend = createNullBackendWithOverrides({
+      getCapabilities: async () => {
+        const caps: Partial<Record<DesktopOperation, BackendCapability>> = {};
+        for (const op of DESKTOP_OPERATIONS) {
+          caps[op] = 'no-backend';
+        }
+        caps.click = true;
+        return caps as Readonly<Record<DesktopOperation, BackendCapability>>;
+      },
+      click: async (): Promise<BackendResult<void>> => {
+        if (shouldThrow) {
+          throw new Error(`backend-${sentinel}`);
+        }
+        return { ok: true, value: undefined };
+      },
+    });
+
+    const port = createElectronDesktopControl({
+      platform: 'linux',
+      logger: { warn },
+      backend: flakyBackend,
+    });
+    const session = toSessionHandle('async-logger-recovery');
+
+    const failed = await port.click(session, {
+      button: 'left',
+      clickCount: 1,
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(failed).toEqual({
+      ok: false,
+      error: {
+        code: 'backend-failure',
+        operation: 'click',
+        message: expect.any(String),
+      },
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.any(String), {
+      operation: 'click',
+    });
 
     shouldThrow = false;
     const recovered = await port.click(session, {

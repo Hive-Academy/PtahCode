@@ -157,9 +157,21 @@ import { AgentMessageControlIdentityError } from '../namespace-builders/agent-me
 import { McpCallerTokenRegistry } from '../mcp-http/mcp-caller-token-registry';
 import type {
   BackendMonitor,
+  ClickParams,
   DesktopBackend,
+  DesktopPlatform,
+  DragParams,
+  MovePointerParams,
+  PressKeysParams,
+  ScrollParams,
+  SessionHandle,
+  TypeTextParams,
 } from '@ptah-extension/desktop-control-contracts';
-import { DesktopControlService } from '@ptah-extension/desktop-control';
+import {
+  DesktopControlService,
+  formatUnsupportedReason,
+  toSessionHandle,
+} from '@ptah-extension/desktop-control';
 import { buildDesktopNamespace } from '../namespace-builders/desktop-namespace.builder';
 import { DESKTOP_TOOL_NAMES } from './desktop-tools';
 
@@ -12534,9 +12546,46 @@ describe('desktop control MCP surface (P1)', () => {
   const SENTINEL = 'SECRET42';
   const SENTINEL_B64 = Buffer.from(SENTINEL).toString('base64');
 
+  type RecordedDispatcherInputCall =
+    | {
+        readonly method: 'movePointer';
+        readonly session: SessionHandle;
+        readonly params: MovePointerParams;
+        readonly monitors: readonly BackendMonitor[];
+      }
+    | {
+        readonly method: 'click';
+        readonly session: SessionHandle;
+        readonly params: ClickParams;
+      }
+    | {
+        readonly method: 'scroll';
+        readonly session: SessionHandle;
+        readonly params: ScrollParams;
+      }
+    | {
+        readonly method: 'drag';
+        readonly session: SessionHandle;
+        readonly params: DragParams;
+        readonly monitors: readonly BackendMonitor[];
+      }
+    | {
+        readonly method: 'pressKeys';
+        readonly session: SessionHandle;
+        readonly params: PressKeysParams;
+      }
+    | {
+        readonly method: 'typeText';
+        readonly session: SessionHandle;
+        readonly params: TypeTextParams;
+      };
+
   function createFakeBackend(
     overrides: Partial<DesktopBackend> = {},
-  ): DesktopBackend {
+  ): DesktopBackend & {
+    readonly monitors: readonly BackendMonitor[];
+    readonly inputCalls: RecordedDispatcherInputCall[];
+  } {
     const monitors: BackendMonitor[] = [
       {
         nativeId: SENTINEL,
@@ -12553,7 +12602,10 @@ describe('desktop control MCP surface (P1)', () => {
         scaleFactor: 1.5,
       },
     ];
+    const inputCalls: RecordedDispatcherInputCall[] = [];
     return {
+      monitors,
+      inputCalls,
       getCapabilities: async () => ({
         listMonitors: true,
         captureScreen: true,
@@ -12582,12 +12634,40 @@ describe('desktop control MCP surface (P1)', () => {
           data: new Uint8Array([1, 2, 3]),
         },
       })),
-      movePointer: async () => ({ ok: true, value: undefined }),
-      click: async () => ({ ok: true, value: undefined }),
-      scroll: async () => ({ ok: true, value: undefined }),
-      drag: async () => ({ ok: true, value: undefined }),
-      pressKeys: async () => ({ ok: true, value: undefined }),
-      typeText: async () => ({ ok: true, value: undefined }),
+      movePointer: jest.fn(async (session, params, callMonitors) => {
+        inputCalls.push({
+          method: 'movePointer',
+          session,
+          params,
+          monitors: callMonitors,
+        });
+        return { ok: true as const, value: undefined };
+      }),
+      click: jest.fn(async (session, params) => {
+        inputCalls.push({ method: 'click', session, params });
+        return { ok: true as const, value: undefined };
+      }),
+      scroll: jest.fn(async (session, params) => {
+        inputCalls.push({ method: 'scroll', session, params });
+        return { ok: true as const, value: undefined };
+      }),
+      drag: jest.fn(async (session, params, callMonitors) => {
+        inputCalls.push({
+          method: 'drag',
+          session,
+          params,
+          monitors: callMonitors,
+        });
+        return { ok: true as const, value: undefined };
+      }),
+      pressKeys: jest.fn(async (session, params) => {
+        inputCalls.push({ method: 'pressKeys', session, params });
+        return { ok: true as const, value: undefined };
+      }),
+      typeText: jest.fn(async (session, params) => {
+        inputCalls.push({ method: 'typeText', session, params });
+        return { ok: true as const, value: undefined };
+      }),
       ...overrides,
     };
   }
@@ -12637,11 +12717,16 @@ describe('desktop control MCP surface (P1)', () => {
       expect(listedNames).toContain(name);
     }
 
+    const boundSession = toSessionHandle(
+      AUTHORIZED_DESKTOP_BINDING.sessionId ?? '',
+    );
+
     const calls: ReadonlyArray<{
       name: string;
       args: Record<string, unknown>;
       expectError: boolean;
       assertPayload: (payload: Record<string, unknown>) => void;
+      expectedInputCall?: RecordedDispatcherInputCall;
     }> = [
       {
         name: 'ptah_desktop_capabilities',
@@ -12709,18 +12794,34 @@ describe('desktop control MCP surface (P1)', () => {
         args: { x: 10, y: 20 },
         expectError: false,
         assertPayload: (p) => expect(p).toEqual({ ok: true }),
+        expectedInputCall: {
+          method: 'movePointer',
+          session: boundSession,
+          params: { point: { x: 10, y: 20 } },
+          monitors: backend.monitors,
+        },
       },
       {
         name: 'ptah_desktop_click',
         args: {},
         expectError: false,
         assertPayload: (p) => expect(p).toEqual({ ok: true }),
+        expectedInputCall: {
+          method: 'click',
+          session: boundSession,
+          params: { button: 'left', clickCount: 1 },
+        },
       },
       {
         name: 'ptah_desktop_scroll',
         args: { deltaY: 100 },
         expectError: false,
         assertPayload: (p) => expect(p).toEqual({ ok: true }),
+        expectedInputCall: {
+          method: 'scroll',
+          session: boundSession,
+          params: { deltaX: 0, deltaY: 100 },
+        },
       },
       {
         name: 'ptah_desktop_drag',
@@ -12732,22 +12833,45 @@ describe('desktop control MCP surface (P1)', () => {
         },
         expectError: false,
         assertPayload: (p) => expect(p).toEqual({ ok: true }),
+        expectedInputCall: {
+          method: 'drag',
+          session: boundSession,
+          params: {
+            button: 'left',
+            path: [
+              { x: 0, y: 0 },
+              { x: 50, y: 50 },
+            ],
+          },
+          monitors: backend.monitors,
+        },
       },
       {
         name: 'ptah_desktop_press_keys',
         args: { keys: ['Control', 'c'] },
         expectError: false,
         assertPayload: (p) => expect(p).toEqual({ ok: true }),
+        expectedInputCall: {
+          method: 'pressKeys',
+          session: boundSession,
+          params: { keys: ['Control', 'c'] },
+        },
       },
       {
         name: 'ptah_desktop_type_text',
         args: { text: `${SENTINEL}:${SENTINEL_B64}` },
         expectError: false,
         assertPayload: (p) => expect(p).toEqual({ ok: true }),
+        expectedInputCall: {
+          method: 'typeText',
+          session: boundSession,
+          params: { text: `${SENTINEL}:${SENTINEL_B64}` },
+        },
       },
     ];
 
     for (const c of calls) {
+      backend.inputCalls.length = 0;
       const req = {
         ...desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
           name: c.name,
@@ -12767,10 +12891,23 @@ describe('desktop control MCP surface (P1)', () => {
       c.assertPayload(
         JSON.parse(result.content[0].text) as Record<string, unknown>,
       );
+      if (c.expectedInputCall) {
+        expect(backend.inputCalls).toEqual([c.expectedInputCall]);
+      } else {
+        expect(backend.inputCalls).toEqual([]);
+      }
     }
 
     expect(captureScreenSpy).not.toHaveBeenCalled();
     expect(captureRegionSpy).not.toHaveBeenCalled();
+    expect(backend.captureScreen).not.toHaveBeenCalled();
+    expect(backend.captureRegion).not.toHaveBeenCalled();
+    expect(backend.movePointer).toHaveBeenCalledTimes(1);
+    expect(backend.click).toHaveBeenCalledTimes(1);
+    expect(backend.scroll).toHaveBeenCalledTimes(1);
+    expect(backend.drag).toHaveBeenCalledTimes(1);
+    expect(backend.pressKeys).toHaveBeenCalledTimes(1);
+    expect(backend.typeText).toHaveBeenCalledTimes(1);
 
     const listMonitorObserverCall = onToolResult.mock.calls.find(
       (call) => call[0] === 'desktop-ptah_desktop_list_monitors',
@@ -12916,18 +13053,42 @@ describe('desktop control MCP surface (P1)', () => {
     const capsText = (
       capsRes.result as { content: Array<{ text: string }>; isError?: boolean }
     ).content[0].text;
-    expect(JSON.parse(capsText)).toMatchObject({ ok: true });
+    const parsedCaps = JSON.parse(capsText) as {
+      ok: boolean;
+      value: { platform: DesktopPlatform };
+    };
+    expect(parsedCaps.ok).toBe(true);
+    const noBackendMessage = formatUnsupportedReason(
+      'no-backend',
+      parsedCaps.value.platform,
+    );
+    const captureNotVerifiedMessage = formatUnsupportedReason(
+      'delivery-not-verified',
+      'other',
+    );
 
-    for (const [name, args] of [
-      ['ptah_desktop_list_monitors', {}],
-      ['ptah_desktop_capture_screen', { monitorId: 'm0' }],
+    for (const [name, args, expectedOperation, expectedMessage] of [
+      ['ptah_desktop_list_monitors', {}, 'listMonitors', noBackendMessage],
+      [
+        'ptah_desktop_capture_screen',
+        { monitorId: 'm0' },
+        'captureScreen',
+        captureNotVerifiedMessage,
+      ],
       [
         'ptah_desktop_capture_region',
         { monitorId: 'm0', x: 0, y: 0, width: 10, height: 10 },
+        'captureRegion',
+        captureNotVerifiedMessage,
       ],
-      ['ptah_desktop_move_pointer', { x: 0, y: 0 }],
-      ['ptah_desktop_click', {}],
-      ['ptah_desktop_scroll', { deltaY: 1 }],
+      [
+        'ptah_desktop_move_pointer',
+        { x: 0, y: 0 },
+        'movePointer',
+        noBackendMessage,
+      ],
+      ['ptah_desktop_click', {}, 'click', noBackendMessage],
+      ['ptah_desktop_scroll', { deltaY: 1 }, 'scroll', noBackendMessage],
       [
         'ptah_desktop_drag',
         {
@@ -12936,9 +13097,16 @@ describe('desktop control MCP surface (P1)', () => {
             { x: 1, y: 1 },
           ],
         },
+        'drag',
+        noBackendMessage,
       ],
-      ['ptah_desktop_press_keys', { keys: ['a'] }],
-      ['ptah_desktop_type_text', { text: 'hi' }],
+      [
+        'ptah_desktop_press_keys',
+        { keys: ['a'] },
+        'pressKeys',
+        noBackendMessage,
+      ],
+      ['ptah_desktop_type_text', { text: 'hi' }, 'typeText', noBackendMessage],
     ] as const) {
       const res = await handleMCPRequest(
         desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
@@ -12952,9 +13120,13 @@ describe('desktop control MCP surface (P1)', () => {
         isError?: boolean;
       };
       expect(result.isError).toBe(true);
-      expect(JSON.parse(result.content[0].text)).toMatchObject({
+      expect(JSON.parse(result.content[0].text)).toEqual({
         ok: false,
-        error: { code: 'unsupported' },
+        error: {
+          code: 'unsupported',
+          operation: expectedOperation,
+          message: expectedMessage,
+        },
       });
     }
 

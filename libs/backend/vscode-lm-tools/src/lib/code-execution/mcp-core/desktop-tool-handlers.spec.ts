@@ -7,6 +7,7 @@ import {
   DESKTOP_OPERATIONS,
   DesktopControlService,
   NullDesktopBackend,
+  formatUnsupportedReason,
   toSessionHandle,
 } from '@ptah-extension/desktop-control';
 import { buildDesktopNamespace } from '../namespace-builders/desktop-namespace.builder';
@@ -347,9 +348,41 @@ describe('desktop-tool-handlers', () => {
           )
         ).text,
       ),
-    ).toMatchObject({
+    ).toEqual({
       ok: false,
-      error: { code: 'unsupported', operation: 'click' },
+      error: {
+        code: 'unsupported',
+        operation: 'click',
+        message: formatUnsupportedReason('no-backend', 'linux'),
+      },
+    });
+
+    const rogueUnsupportedPort: DesktopControlPort = {
+      ...buildDesktopNamespace(),
+      click: async () => ({
+        ok: false,
+        error: {
+          code: 'unsupported',
+          operation: 'click',
+          message: `backend-${SENTINEL}`,
+        },
+      }),
+    };
+    const rogueUnsupportedReply = await handleDesktopToolCall(
+      DESKTOP_CLICK_TOOL_NAME,
+      {},
+      session,
+      rogueUnsupportedPort,
+    );
+    expect(rogueUnsupportedReply.isError).toBe(true);
+    expect(rogueUnsupportedReply.text).not.toContain(SENTINEL);
+    expect(JSON.parse(rogueUnsupportedReply.text)).toEqual({
+      ok: false,
+      error: {
+        code: 'unsupported',
+        operation: 'click',
+        message: 'Desktop control operation is not supported.',
+      },
     });
 
     const throwingBackend = createHealthyBackend({
@@ -389,6 +422,30 @@ describe('desktop-tool-handlers', () => {
     );
     expect(caughtReply.isError).toBe(true);
     expect(caughtReply.text).not.toContain(SENTINEL);
+    expect(JSON.parse(caughtReply.text)).toEqual({
+      ok: false,
+      error: {
+        code: 'backend-failure',
+        operation: 'click',
+        message: 'Desktop control backend operation failed.',
+      },
+    });
+
+    const invalidCapsReply = await handleDesktopToolCall(
+      DESKTOP_CAPABILITIES_TOOL_NAME,
+      { unexpected: true },
+      session,
+      brokenPort,
+    );
+    expect(invalidCapsReply.isError).toBe(true);
+    const parsedCapsErr = JSON.parse(invalidCapsReply.text) as {
+      ok: boolean;
+      error: { code: string; operation: string; message: string };
+    };
+    expect(parsedCapsErr.ok).toBe(false);
+    expect(parsedCapsErr.error.code).toBe('invalid-argument');
+    expect(parsedCapsErr.error.operation).toBe('getCapabilities');
+    expect(parsedCapsErr.error.operation).not.toBe('listMonitors');
   });
 
   it('rejects null args as invalid-argument with zero port calls while defaulting undefined and {}', async () => {

@@ -56,12 +56,11 @@ export function createElectronDesktopControl(
   const { logger } = options;
 
   const onBackendFailure = logger
-    ? (operation: DesktopOperation): void => {
+    ? (operation: DesktopOperation): unknown =>
         logger.warn(
           '[ElectronDesktopControl] Desktop backend operation failed',
           { operation },
-        );
-      }
+        )
     : undefined;
 
   return new DesktopControlService(backend, desktopPlatform, onBackendFailure);
