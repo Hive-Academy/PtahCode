@@ -11,8 +11,6 @@ description: >-
   main-process policy controls (origin lists, no-widen, credential refusal,
   fail-closed audit, kill switch).
 estimate: L
-relates_to:
-  - TASK_2026_2536_70d8
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

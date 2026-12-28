@@ -12,7 +12,6 @@ description: >-
   auto-resume for stopped children.
 relates_to:
   - TASK_2026_2377_2d42
-  - TASK_2026_2540_7707
   - TASK_2026_2545_2224
 ---
 
