@@ -1385,13 +1385,6 @@
    "title": "Remote access P4: single-client safety minimal scope"
   },
   {
-   "folder": "TASK_2026_2484_b68b",
-   "carrier": "in_progress",
-   "proposed": "done",
-   "trueStatus": "done",
-   "title": "Cut agent token burn: handoff timing, model-aware effort, cost-aware lane routing"
-  },
-  {
    "folder": "TASK_2026_2485_8cda",
    "carrier": "in_review",
    "proposed": "done",
@@ -1557,7 +1550,7 @@
    "carrier": "in_review",
    "proposed": "done",
    "trueStatus": "done",
-   "title": "Fix remote access confirmed-device slot race"
+   "title": "Remote access reliability fix"
   },
   {
    "folder": "TASK_2026_2519_67d3",
@@ -2117,7 +2110,7 @@
    "carrier": "in_review",
    "proposed": "done",
    "trueStatus": "done",
-   "title": "Redact compound credential names such as secretKey and dbPass"
+   "title": "Logging fix"
   },
   {
    "folder": "TASK_2026_2624_67c8",

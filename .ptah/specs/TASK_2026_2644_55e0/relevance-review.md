@@ -19,4 +19,6 @@ Date: 2026-12-29. Code base: origin/main.
 
 Already done: TASK_2026_2447_d531, TASK_2026_2484_b68b, TASK_2026_2560_2e6c.
 
+TASK_2026_2484_b68b is done for its phases A to D only. Its epic carrier stays in progress because TASK_2026_2501_7d45 is open.
+
 The full list with evidence and the corrected scope is in `relevance-review.json`.

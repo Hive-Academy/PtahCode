@@ -26,7 +26,7 @@ The total holds the 737 carriers on main and 3 tasks that exist only in other wo
 | Existing open issues to link (add marker line to body) | 9 (covering 13 tasks) |
 | Existing open issues to close (merged work) | 2 |
 | New labels | 2 (`ptah-task`, `epic`) |
-| Carriers with a wrong status (proposal only, no write) | 172 |
+| Carriers with a wrong status (corrected in this pull request) | 170 |
 | Unknown verdicts | 0 tasks, 2 issues |
 
 ## Existing open issues: audit result
@@ -166,7 +166,7 @@ Full bodies are in `dry-run-bodies.md`. Each body ends with the line `Ptah task:
 
 ## Epics
 
-- TASK_2026_2484_b68b (Cut agent token burn: handoff timing, model-aware effort, cost-aware l): open; children done 4 of 5; one issue with checklist
+- TASK_2026_2484_b68b (Cut agent token burn: handoff timing, model-aware effort, cost-aware l): open; children done 4 of 5; one issue with checklist (its carrier stays in_progress because TASK_2026_2501_7d45 is open; the review verdict "already done" covers only its phases A to D)
 - TASK_2026_2512_e30c (Task carrier hardening): done; children done 1 of 1; no issue (all children done)
 - TASK_2026_2517_aee2 (Make lane routing a model-aware second brain across all CLIs): done; children done 4 of 4; no issue (all children done)
 - TASK_2026_2617_3e1b (Make the renderer work on phones and at narrow widths (epic)): open; children done 7 of 9; status only, live in the mobile session, no issue and no closure
@@ -185,9 +185,7 @@ Full bodies are in `dry-run-bodies.md`. Each body ends with the line `Ptah task:
 
 ## Unknown verdicts
 
-- TASK_2026_407: Investigate duplicated assistant responses in chat UI
-- TASK_2026_450_8383: Stabilize the workspace-watch host AC-7 stress scenario on CI
-- TASK_2026_704_8918: Find and fix the NG0956 track-by-identity warning in the chat view
+None. Four tasks first had an unsure result. A third check made all four firm verdicts and they stay open.
 
 ## Carriers with wrong status (proposed values, nothing is rewritten)
 
@@ -195,16 +193,16 @@ Full list with titles: `wrong-carriers.json`. Count by change:
 
 - in_review -> done: 136
 - backlog -> done: 15
-- in_progress -> done: 11
+- in_progress -> done: 10
 - backlog -> in_progress: 6
-- done -> in_progress: 2
+- done -> in_progress: 1
 - backlog -> cancelled: 1
 - in_review -> cancelled: 1
 
 ## Audit quality
 
 - Script class "auto-done" (merged PR names the task): final result done 97, partly-done 15, open 6.
-- Sample of 40 done carriers: 3 were not done on the first check; after a second check 2 are truly not done (TASK_2026_2377_2d42 and one other task).
+- Sample of 40 done carriers: 3 were not done on the first check; after a second check 1 is truly not done.
 - Cross-family sample of 46 first-pass verdicts: first verdict wrong on 8 (17 percent). Slices 01, 03, 06, 08, 09 were repeated (80 tasks). Result: 66 of 80 exact agreement, 5 class disagreements, all settled by a third lane (1 first verdict wrong, 4 repeat verdicts wrong).
 - Existing issues: 34 of 72 verdicts checked by a second family; 5 differ; 1 closure proposal dropped.
 
@@ -283,7 +281,7 @@ Proposal counts: finish 24, close 1, decide 7.
 | live | 0 | 0 | 4 |
 | in-progress | 0 | 0 | 1 |
 
-Total rows: 744 (737 carriers on main, 5 tasks only in other worktrees, 2 more live or new tasks: TASK_2026_2642_0d0c and TASK_2026_2645_4836, status only).
+Total rows: 744 (737 carriers on main, 5 tasks only in other worktrees, 2 more live or new tasks: TASK_2026_2642_0d0c and TASK_2026_2645_4836, status only). The first table counts 740 tasks, the 737 carriers on main plus 3 listed worktree-only tasks. This table counts every known task (744), so it also holds 4 more tasks that exist only in other worktrees or are live in other sessions. The two totals use different groups.
 
 ### Done carriers: how many are not finished?
 

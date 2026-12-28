@@ -491,7 +491,7 @@
   "verdict": "already-done",
   "confidence": "medium",
   "goal": "Cut agent token burn through earlier session handoff, model-aware effort floors and cost or headroom-aware lane routing.",
-  "correctedScope": "",
+  "correctedScope": "Phases A to D are merged. The epic stays open for TASK_2026_2501_7d45.",
   "evidence": [
    "PR #1831",
    "PR #1834",
