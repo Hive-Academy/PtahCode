@@ -41,6 +41,14 @@ export const REVIEW_COMMANDS = {
   openScm: 'ptah.review.openScm',
 } as const;
 
+/**
+ * A compact request that the user left behind while the git chunk loaded. It is
+ * a cancellation, not a failure, so callers must not report it to the user.
+ */
+export class StaleReviewRequestError extends Error {
+  override readonly name = 'StaleReviewRequestError';
+}
+
 export interface CompactGitOpenOptions {
   readonly opener?: HTMLElement | null;
   readonly returnToDetailsTrigger?: boolean;
@@ -113,7 +121,8 @@ export class CompactGitBridge {
  *   Control shows the working-tree comparison.
  *
  * Every method rejects with a user-facing `Error` on failure, so the card's
- * container can show it inline. `@ptah-extension/git-ui` is imported
+ * container can show it inline, and with {@link StaleReviewRequestError} when
+ * the user left a pending compact request behind. `@ptah-extension/git-ui` is imported
  * dynamically for the same reason the file-link router does it: the dock
  * must stay out of the eager chat chunk.
  */
@@ -132,6 +141,7 @@ export class ChangeSetActionsService {
   async review(
     changeSet: TurnChangeSet,
     opener?: HTMLElement | null,
+    isCurrent?: () => boolean,
   ): Promise<void> {
     if (this.vscode.isElectron) {
       await this.openInDock(
@@ -146,7 +156,7 @@ export class ChangeSetActionsService {
             ),
             ownerSessionId: changeSet.sessionId,
           }),
-        opener ? { opener } : undefined,
+        { opener, isCurrent },
       );
       return;
     }
@@ -167,6 +177,7 @@ export class ChangeSetActionsService {
     changeSet: TurnChangeSet,
     path: string,
     opener?: HTMLElement | null,
+    isCurrent?: () => boolean,
   ): Promise<void> {
     const file = changeSet.files.find((entry) => entry.path === path);
     if (!file) throw new Error(`${path} is not part of this change set.`);
@@ -178,7 +189,7 @@ export class ChangeSetActionsService {
           navigation.openFile(file.path, undefined, {
             workspaceRoot: changeSet.workspaceRoot,
           }),
-        opener ? { opener } : undefined,
+        { opener, isCurrent },
       );
       return;
     }
@@ -240,18 +251,23 @@ export class ChangeSetActionsService {
       }
       // The user may have gone Back, changed view or left the overlay breakpoint while
       // the chunk loaded: such a request is stale and must not open or navigate.
-      if (
+      const isStale = () =>
         !this.isOverlayBreakpoint() ||
         this.breakpoints?.breakpoint() !== startedBreakpoint ||
         compactGit.epoch !== epoch ||
-        compactOptions?.isCurrent?.() === false ||
-        !compactGit.open(compactOptions)
-      ) {
-        throw new Error(failureText);
+        compactOptions?.isCurrent?.() === false;
+      if (isStale()) throw new StaleReviewRequestError(failureText);
+      const wasOpen = compactGit.isOpen();
+      if (!compactGit.open(compactOptions)) {
+        // The shell moves the epoch when it refuses because the user is leaving.
+        throw isStale()
+          ? new StaleReviewRequestError(failureText)
+          : new Error(failureText);
       }
       try {
         navigate(navigation);
       } catch (error: unknown) {
+        if (!wasOpen) compactGit.close();
         throwCompactOpenFailure(failureText, error);
       }
       return;

@@ -218,6 +218,8 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   // Real-profile browser policy (TASK_2026_2543). Per-profile keys are matched
   // by BROWSER_PROFILE_SETTING_KEY_PATTERN below.
   ...Object.keys(BROWSER_GLOBAL_AND_KIND_SETTING_DEFAULTS),
+  // Opt-in for desktop control MCP tools (TASK_2026_2506 P1). Default off.
+  'desktopControl.enabled',
   'workflows.disabled',
   'diff.renderSideBySide',
   'display.autoOpenArtifacts',
@@ -464,6 +466,7 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   'browser.allowLocalhost': false,
   'browser.recordingDir': '',
   ...BROWSER_GLOBAL_AND_KIND_SETTING_DEFAULTS,
+  'desktopControl.enabled': false,
   'workflows.disabled': false,
   'diff.renderSideBySide': true,
   'memory.embeddingModel': 'Alibaba-NLP/gte-modernbert-base',

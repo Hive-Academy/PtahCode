@@ -10,6 +10,7 @@ import { TabManagerService } from '@ptah-extension/chat-state';
 import { PeerSessionFacade } from '@ptah-extension/core';
 import { ChatStore } from '../../../services/chat.store';
 import { PeerSessionSendComponent } from './peer-session-send.component';
+import { PeerSessionSendState } from './peer-session-send-state';
 
 describe('PeerSessionSendComponent', () => {
   let fixture: ComponentFixture<PeerSessionSendComponent>;
@@ -251,6 +252,201 @@ describe('PeerSessionSendComponent', () => {
         const match = forbiddenPattern.exec(withoutComments);
         expect(match).toBeNull();
       }
+    });
+  });
+
+  describe('keyboard focus when the control stays in place', () => {
+    it('moves focus into the dialog on a keyboard open, and Escape returns it to the trigger', () => {
+      document.body.appendChild(fixture.nativeElement);
+      const trigger = fixture.nativeElement.querySelector(
+        '[data-testid="peer-session-send-trigger"]',
+      ) as HTMLButtonElement;
+      trigger.focus();
+      // Enter on a focused button is a click with no pointer detail.
+      trigger.click();
+      fixture.detectChanges();
+      TestBed.tick();
+      const field = fixture.nativeElement.querySelector(
+        '[data-testid="peer-session-message-input"]',
+      ) as HTMLTextAreaElement;
+      expect(field).toBeTruthy();
+      expect(document.activeElement).toBe(field);
+
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      fixture.detectChanges();
+      TestBed.tick();
+      expect(component.isOpen()).toBe(false);
+      expect(document.activeElement).toBe(trigger);
+      fixture.nativeElement.remove();
+    });
+
+    it('does not move focus on a pointer open', () => {
+      document.body.appendChild(fixture.nativeElement);
+      const trigger = fixture.nativeElement.querySelector(
+        '[data-testid="peer-session-send-trigger"]',
+      ) as HTMLButtonElement;
+      trigger.focus();
+      trigger.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, detail: 1 }),
+      );
+      fixture.detectChanges();
+      TestBed.tick();
+      expect(component.isOpen()).toBe(true);
+      expect(document.activeElement).toBe(trigger);
+      fixture.nativeElement.remove();
+    });
+  });
+
+  describe('shared draft state (host moves the control)', () => {
+    it('keeps the open dialog, target and message when a new instance replaces the old one', () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        imports: [PeerSessionSendComponent],
+        providers: [
+          { provide: PeerSessionFacade, useValue: mockFacade },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: ChatStore, useValue: mockChatStore },
+          PeerSessionSendState,
+        ],
+      });
+
+      const first = TestBed.createComponent(PeerSessionSendComponent);
+      first.detectChanges();
+      first.componentInstance.open();
+      first.componentInstance.onSessionSelected(mockReachableSession);
+      first.componentInstance.onMessageChange('draft for the peer');
+      first.destroy();
+
+      const second = TestBed.createComponent(PeerSessionSendComponent);
+      second.detectChanges();
+      expect(second.componentInstance.isOpen()).toBe(true);
+      expect(second.componentInstance.selectedSessionId()).toBe(
+        mockReachableSession.sessionId,
+      );
+      expect(second.componentInstance.message()).toBe('draft for the peer');
+    });
+
+    it('gives keyboard focus back to the message field when the control moves while the user types', () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        imports: [PeerSessionSendComponent],
+        providers: [
+          { provide: PeerSessionFacade, useValue: mockFacade },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: ChatStore, useValue: mockChatStore },
+          PeerSessionSendState,
+        ],
+      });
+      const field = (el: HTMLElement) =>
+        el.querySelector<HTMLTextAreaElement>(
+          '[data-testid="peer-session-message-input"]',
+        );
+
+      const first = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(first.nativeElement);
+      first.detectChanges();
+      first.componentInstance.open();
+      first.componentInstance.onMessageChange('half a sentence');
+      first.detectChanges();
+      const typing = field(first.nativeElement) as HTMLTextAreaElement;
+      typing.focus();
+      expect(document.activeElement).toBe(typing);
+      first.destroy();
+
+      const second = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(second.nativeElement);
+      second.detectChanges();
+      TestBed.tick();
+      const restored = field(second.nativeElement) as HTMLTextAreaElement;
+      expect(restored.value).toBe('half a sentence');
+      expect(document.activeElement).toBe(restored);
+      expect(restored.selectionStart).toBe('half a sentence'.length);
+      second.nativeElement.remove();
+    });
+
+    it('does not take focus when the user had moved on before the control moved', () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        imports: [PeerSessionSendComponent],
+        providers: [
+          { provide: PeerSessionFacade, useValue: mockFacade },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: ChatStore, useValue: mockChatStore },
+          PeerSessionSendState,
+        ],
+      });
+      const outside = document.body.appendChild(
+        document.createElement('input'),
+      );
+      const first = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(first.nativeElement);
+      first.detectChanges();
+      first.componentInstance.open();
+      first.detectChanges();
+      (
+        first.nativeElement.querySelector(
+          '[data-testid="peer-session-message-input"]',
+        ) as HTMLTextAreaElement
+      ).focus();
+      outside.focus();
+      first.destroy();
+
+      const second = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(second.nativeElement);
+      second.detectChanges();
+      TestBed.tick();
+      expect(document.activeElement).toBe(outside);
+      second.nativeElement.remove();
+      outside.remove();
+    });
+
+    it('does not take focus when the user moves to another element before the restore runs', () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        imports: [PeerSessionSendComponent],
+        providers: [
+          { provide: PeerSessionFacade, useValue: mockFacade },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: ChatStore, useValue: mockChatStore },
+          PeerSessionSendState,
+        ],
+      });
+      const outside = document.body.appendChild(
+        document.createElement('input'),
+      );
+      const first = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(first.nativeElement);
+      first.detectChanges();
+      first.componentInstance.open();
+      first.detectChanges();
+      (
+        first.nativeElement.querySelector(
+          '[data-testid="peer-session-message-input"]',
+        ) as HTMLTextAreaElement
+      ).focus();
+      first.destroy();
+
+      // The new control exists, but has not rendered yet. A resize moves the
+      // user to another element in that gap: the restore must not take focus.
+      const second = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(second.nativeElement);
+      outside.focus();
+      second.detectChanges();
+      TestBed.tick();
+      expect(document.activeElement).toBe(outside);
+      second.nativeElement.remove();
+      outside.remove();
+    });
+
+    it('starts closed and empty for a host that provides no state', () => {
+      expect(component.isOpen()).toBe(false);
+      expect(component.message()).toBe('');
     });
   });
 });

@@ -24,7 +24,10 @@ import {
   LucideAngularModule,
   TriangleAlert,
 } from 'lucide-angular';
-import { ChangeSetActionsService } from '../../../services/change-set/change-set-actions.service';
+import {
+  ChangeSetActionsService,
+  StaleReviewRequestError,
+} from '../../../services/change-set/change-set-actions.service';
 import { SessionWorktreeLookup } from '../../../services/session-git-scope/session-worktree-lookup.service';
 import {
   SessionGitStatsStore,
@@ -282,17 +285,22 @@ export class InspectorGitSectionComponent {
   }
 
   protected reviewChanges(): void {
+    // The inspector is reused when the focused session changes, so a request
+    // belongs to the session it started from, not only to a live component.
+    const requestedTabId = this.tabId();
+    const isCurrent = () => !this.destroyed && this.tabId() === requestedTabId;
     this.changeSetActions
       .openScm({
         returnToDetailsTrigger: true,
-        isCurrent: () => !this.destroyed,
+        isCurrent,
       })
       .then(() => {
-        if (!this.destroyed) {
+        if (isCurrent()) {
           this.reviewRequested.emit();
         }
       })
       .catch((error: unknown) => {
+        if (error instanceof StaleReviewRequestError) return;
         // openScm already logs and restores the dock; nothing else to undo.
         console.error('[SessionInspector] Could not open the review', error);
       });

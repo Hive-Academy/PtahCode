@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2505_6fb7
-status: backlog
+status: in_progress
 type: FEATURE
 title: "Native desktop controls for Ptah agents — Ubuntu first"
 depends_on: []

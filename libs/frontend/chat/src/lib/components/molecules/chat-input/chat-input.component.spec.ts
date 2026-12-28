@@ -67,6 +67,7 @@ import { ChatInputComponent } from './chat-input.component';
 import { readFileSync } from 'node:fs';
 import { ComposerDraftStore } from '../../../services/composer-draft.store';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
+import { PeerSessionSendState } from '../peer-session-send/peer-session-send-state';
 import { ComposerAttachmentsService } from '../../../services/composer-attachments.service';
 import { COMPOSER_TRIGGER_CACHE_ENABLED } from '../../../services/composer-trigger-scheduler';
 import { ChatStore } from '../../../services/chat.store';
@@ -265,6 +266,7 @@ describe('ChatInputComponent', () => {
         provideZonelessChangeDetection(),
         // Component-level in production; the class is built directly here.
         ComposerCompactStore,
+        PeerSessionSendState,
         ComposerAttachmentsService,
         ComposerInputController,
         { provide: ChangeDetectorRef, useValue: mockChangeDetector },
@@ -865,6 +867,7 @@ describe('ChatInputComponent', () => {
         providers: [
           provideZonelessChangeDetection(),
           ComposerCompactStore,
+          PeerSessionSendState,
           ComposerAttachmentsService,
           ComposerInputController,
           { provide: ChangeDetectorRef, useValue: mockChangeDetector },
@@ -1863,6 +1866,7 @@ describe('ChatInputComponent', () => {
           },
           { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
           ComposerCompactStore,
+          PeerSessionSendState,
         ],
       })
         .overrideComponent(ChatInputComponent, {

@@ -292,7 +292,7 @@ describe('ElectronShellComponent compact branch & state split', () => {
   const surfaceRouterStub = {
     currentSurface: () => appStateStub.currentView(),
     remountActiveSurface: jest.fn(),
-    pendingSurface: jest.fn(() => null),
+    pendingSurface: jest.fn((): ViewType | null => null),
     navigateToSurface: jest.fn().mockResolvedValue('navigated'),
   };
 
@@ -888,6 +888,41 @@ describe('ElectronShellComponent compact branch & state split', () => {
 
     expect(snackbarHost?.hasAttribute('inert')).toBe(false);
     expect(snackbarHost?.querySelectorAll('.snackbar-card')).toHaveLength(1);
+  });
+
+  it('refuses a late compact Git request while a navigation that skips the shell is under way', async () => {
+    await mount(true);
+    const bridge = TestBed.inject(CompactGitBridge);
+    const epoch = bridge.epoch;
+    const sheet = () => el().querySelector('[data-testid="compact-git-sheet"]');
+
+    // The More menu's Settings goes through AppStateManager: the router has the
+    // new surface pending while the current view and the epoch are unchanged.
+    surfaceRouterStub.pendingSurface.mockReturnValue('settings');
+    try {
+      expect(bridge.epoch).toBe(epoch);
+      expect(bridge.open()).toBe(false);
+      // The refusal marks the request stale, so its caller shows no error.
+      expect(bridge.epoch).toBeGreaterThan(epoch);
+    } finally {
+      surfaceRouterStub.pendingSurface.mockReturnValue(null);
+    }
+
+    // Settled, but the surface effect has not run yet.
+    appStateStub.currentView.set('analytics');
+    expect(bridge.open()).toBe(false);
+    fixture.detectChanges();
+    expect(sheet()).toBeNull();
+
+    // At rest, and during a same-surface navigation, the request is accepted.
+    surfaceRouterStub.pendingSurface.mockReturnValue('analytics');
+    try {
+      expect(bridge.open()).toBe(true);
+    } finally {
+      surfaceRouterStub.pendingSurface.mockReturnValue(null);
+    }
+    fixture.detectChanges();
+    expect(sheet()).not.toBeNull();
   });
 
   it('marks a pending Setup fallback stale when opening compact Git', async () => {

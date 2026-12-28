@@ -83,7 +83,10 @@ import {
   type ExecutionNode,
   type TurnChangeSet,
 } from '@ptah-extension/shared';
-import { ChangeSetActionsService } from '../../../services/change-set/change-set-actions.service';
+import {
+  ChangeSetActionsService,
+  StaleReviewRequestError,
+} from '../../../services/change-set/change-set-actions.service';
 import { ChatStore } from '../../../services/chat.store';
 import { DisplayDockState } from '../../../services/display-dock/display-dock.state';
 import { StreamPresentationStore } from '../../../services/stream-presentation-store.service';
@@ -435,12 +438,47 @@ describe('ChatTranscriptComponent display wiring (TASK_2026_623 Task 24.1)', () 
       const fileButton = query(fixture, 'turn-summary-file-action');
       reviewButton?.click();
       fileButton?.click();
-      expect(review).toHaveBeenCalledWith(TURN_1_CHANGE_SET, reviewButton);
+      expect(review).toHaveBeenCalledWith(
+        TURN_1_CHANGE_SET,
+        reviewButton,
+        expect.any(Function),
+      );
       expect(openFile).toHaveBeenCalledWith(
         TURN_1_CHANGE_SET,
         TURN_1_CHANGE_SET.files[0].path,
         fileButton,
+        expect.any(Function),
       );
+
+      // A pending request is stale once another session or lane is shown, while
+      // this transcript stays mounted, and after it is destroyed.
+      const checks = [review.mock.calls[0][2], openFile.mock.calls[0][3]];
+      expect(checks.map((check) => check?.())).toEqual([true, true]);
+      fixture.componentRef.setInput('active', false);
+      expect(checks.map((check) => check?.())).toEqual([false, false]);
+      fixture.componentRef.setInput('active', true);
+      expect(checks.map((check) => check?.())).toEqual([true, true]);
+      fixture.destroy();
+      expect(checks.map((check) => check?.())).toEqual([false, false]);
+    });
+    it('shows no error for a review the user left behind', async () => {
+      configure({
+        tabs: signal([tab(TAB, SUMMARY_MESSAGES)]),
+        changeSets: signal([TURN_1_CHANGE_SET]),
+      });
+      const review = jest
+        .spyOn(TestBed.inject(ChangeSetActionsService), 'review')
+        .mockRejectedValueOnce(
+          new StaleReviewRequestError('Could not open the review.'),
+        );
+      const fixture = mount(TAB);
+      await settle(fixture);
+      query(fixture, 'turn-summary-chip-toggle')?.click();
+      fixture.detectChanges();
+      query(fixture, 'turn-summary-review-all')?.click();
+      await settle(fixture);
+      expect(review).toHaveBeenCalledTimes(1);
+      expect(query(fixture, 'chat-change-set-error')).toBeNull();
     });
     it('shows a failed chip review action and clears the error on retry', async () => {
       configure({

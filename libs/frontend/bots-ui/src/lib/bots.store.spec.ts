@@ -1,5 +1,9 @@
 import { TestBed } from '@angular/core/testing';
-import { ClaudeRpcService, RpcResult } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  RpcResult,
+  VSCodeService,
+} from '@ptah-extension/core';
 import type {
   BotRecord,
   BotsListResult,
@@ -1149,5 +1153,47 @@ describe('BotsStore', () => {
       id: record.id,
       expectedRevision: 1,
     });
+  });
+});
+
+describe('BotsStore on a remote client', () => {
+  let store: BotsStore;
+  let client: FakeBotsClient;
+  beforeEach(() => {
+    client = new FakeBotsClient();
+    TestBed.configureTestingModule({
+      providers: [
+        BotsStore,
+        { provide: BotsClient, useValue: client },
+        { provide: ClaudeRpcService, useValue: new FakeRpc() },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isAvailableRemotely: (method: string) =>
+              method !== 'bots:create' && method !== 'bots:update',
+          },
+        },
+      ],
+    });
+    store = TestBed.inject(BotsStore);
+  });
+  it('reports create and update as unavailable', () => {
+    expect(store.canCreate()).toBe(false);
+    expect(store.canUpdate()).toBe(false);
+  });
+  it('does not send bots:create or bots:update', async () => {
+    store.newDraft({ kind: 'user' });
+    store.patchDraft({ name: 'Mine', instructions: 'Help' });
+    await store.save();
+    expect(client.create).not.toHaveBeenCalled();
+    await store.select(record.id);
+    store.patchDraft({ instructions: 'Changed' });
+    await store.save();
+    expect(client.update).not.toHaveBeenCalled();
+  });
+  it('still sends the enable toggle, which the host allows', async () => {
+    await store.select(record.id);
+    await store.setEnabled(true);
+    expect(client.setEnabled).toHaveBeenCalledTimes(1);
   });
 });

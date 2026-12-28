@@ -10,7 +10,9 @@ import {
 import {
   buildToolDefinitions,
   composeEffectiveToolList,
+  nativeEffectiveTools,
 } from './effective-tool-list';
+import { DESKTOP_TOOL_NAMES } from './desktop-tools';
 import { buildRouteCandidateSource } from '../namespace-builders/route-namespace.builder';
 
 const deps: ProtocolHandlerDependencies = {
@@ -381,4 +383,123 @@ it('advertises patterns compatible with strict schema validators', () => {
       /\(\?(?:[=!]|<[=!]|<[A-Za-z_])|\\p\{|\\[1-9]|\\k</,
     );
   }
+});
+
+describe('desktop control tool listing gates', () => {
+  const authorizedSession: McpCallerBinding = {
+    kind: 'session',
+    sessionId: 'desktop-tab-1',
+    capability: 'privileged',
+    desktopControl: true,
+  };
+
+  it('lists all ten deferred desktop tools only when opted in, not disabled, and credential has desktopControl=true', async () => {
+    const enabledDeps: ProtocolHandlerDependencies = {
+      ...deps,
+      desktopControlEnabled: true,
+    };
+    const tools = await listed(authorizedSession, enabledDeps);
+    const desktopListed = tools.filter((t) =>
+      DESKTOP_TOOL_NAMES.includes(
+        t.name as (typeof DESKTOP_TOOL_NAMES)[number],
+      ),
+    );
+    expect(desktopListed.map((t) => t.name)).toEqual([...DESKTOP_TOOL_NAMES]);
+    for (const tool of desktopListed) {
+      expect(
+        (tool as { _meta?: Record<string, unknown> })._meta?.[
+          'anthropic/alwaysLoad'
+        ],
+      ).toBeUndefined();
+    }
+  });
+
+  it('keeps desktop tools hidden when toggle is off, non-boolean, or desktop namespace is disabled', async () => {
+    const toggleVariants: ProtocolHandlerDependencies[] = [
+      deps,
+      { ...deps, desktopControlEnabled: false },
+      { ...deps, desktopControlEnabled: 'true' as unknown as boolean },
+      { ...deps, desktopControlEnabled: 1 as unknown as boolean },
+      { ...deps, disabledMcpNamespaces: ['git'] },
+      {
+        ...deps,
+        desktopControlEnabled: true,
+        disabledMcpNamespaces: ['desktop'],
+      },
+    ];
+
+    for (const hostDeps of toggleVariants) {
+      const names = (await listed(authorizedSession, hostDeps)).map(
+        (t) => t.name,
+      );
+      for (const desktopName of DESKTOP_TOOL_NAMES) {
+        expect(names).not.toContain(desktopName);
+      }
+    }
+  });
+
+  it('keeps desktop tools hidden from unauthorized callers and Pi even when desktopControlEnabled=true', async () => {
+    const enabledDeps: ProtocolHandlerDependencies = {
+      ...deps,
+      desktopControlEnabled: true,
+    };
+    const unauthorizedBindings: Array<McpCallerBinding | undefined> = [
+      undefined,
+      {
+        kind: 'session',
+        sessionId: 'tab',
+        capability: 'read-only',
+        desktopControl: true,
+      },
+      {
+        kind: 'session',
+        sessionId: 'tab',
+        capability: 'lane-report',
+        desktopControl: true,
+      },
+      { kind: 'session', sessionId: 'tab', capability: 'privileged' },
+      {
+        kind: 'session',
+        sessionId: '   ',
+        capability: 'privileged',
+        desktopControl: true,
+      },
+      {
+        kind: 'agent',
+        agentId: 'lane-1',
+        capability: 'privileged',
+        desktopControl: true,
+      },
+      {
+        kind: 'internal-query',
+        capability: 'privileged',
+        desktopControl: true,
+      },
+    ];
+
+    for (const binding of unauthorizedBindings) {
+      const capability = binding?.capability ?? 'read-only';
+      const composed = composeEffectiveToolList(
+        { kind: 'anonymous' },
+        'coding',
+        capability,
+        binding,
+        enabledDeps,
+      ).map((t) => t.name);
+      for (const desktopName of DESKTOP_TOOL_NAMES) {
+        expect(composed).not.toContain(desktopName);
+      }
+    }
+
+    const piTools = nativeEffectiveTools(
+      { kind: 'anonymous' },
+      'coding',
+      authorizedSession,
+      enabledDeps,
+      [],
+    ).map((t) => t.name);
+    for (const desktopName of DESKTOP_TOOL_NAMES) {
+      expect(piTools).not.toContain(desktopName);
+    }
+  });
 });

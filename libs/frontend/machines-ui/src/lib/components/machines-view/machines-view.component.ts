@@ -13,7 +13,11 @@ import {
   type OnInit,
 } from '@angular/core';
 import { ArrowLeft, LucideAngularModule } from 'lucide-angular';
-import { ClockService, LAYOUT_BREAKPOINT_QUERIES } from '@ptah-extension/core';
+import {
+  ClockService,
+  LAYOUT_BREAKPOINT_QUERIES,
+  VSCodeService,
+} from '@ptah-extension/core';
 import { InboxLayoutComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import {
   MachinesStore,
@@ -81,12 +85,14 @@ export type MachinesPaneMode =
   host: { class: 'flex h-full min-h-0 min-w-0 flex-1 bg-base-100' },
   template: `
     <div
-      class="mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col gap-4 p-4 md:p-6"
+      class="mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col gap-4 p-4 md:p-6 compact:!p-3 compact:gap-2 compact:[overflow-wrap:anywhere] compact:[&_[data-testid=approval-block]_dl]:grid-cols-1 compact:[&_[data-testid=approval-args]]:whitespace-pre-wrap compact:[&_ptah-copy-command]:min-w-0"
       data-testid="machines-view"
     >
       <ptah-machines-page-header
+        class="compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
         [attr.inert]="wizardOpen() ? '' : null"
         [pendingApprovals]="store.pendingApprovalCount()"
+        [canAdd]="canManage()"
         (add)="openAdd()"
       />
 
@@ -163,7 +169,7 @@ export type MachinesPaneMode =
           />
 
           <div
-            class="flex min-h-0 flex-col gap-3"
+            class="flex min-h-0 flex-col gap-3 compact:min-w-0"
             [class.h-full]="paneMode() === 'session'"
             data-testid="machines-pane"
           >
@@ -176,7 +182,7 @@ export type MachinesPaneMode =
                       ptahButton
                       variant="ghost"
                       size="xs"
-                      class="self-start"
+                      class="self-start compact:max-w-full compact:whitespace-normal compact:text-left"
                       data-testid="machines-back"
                       (click)="closePane()"
                     >
@@ -198,7 +204,7 @@ export type MachinesPaneMode =
                         ptahButton
                         variant="ghost"
                         size="xs"
-                        class="self-start"
+                        class="self-start compact:max-w-full compact:whitespace-normal compact:text-left"
                         data-testid="machines-session-back"
                         (click)="closeSession()"
                       >
@@ -226,9 +232,10 @@ export type MachinesPaneMode =
                         [pairingOutcome]="pairingForSelection()"
                         [banners]="banners()"
                         [busy]="busy()"
+                        [canManage]="canManage()"
                         [confirmingRemove]="confirmingRemove()"
                         [actionError]="actionError()"
-                        (openReadiness)="paneMode.set('readiness')"
+                        (openReadiness)="showReadiness()"
                         (askRemove)="askRemove()"
                         (cancelRemove)="cancelRemove()"
                         (removeMachine)="remove(row)"
@@ -244,7 +251,10 @@ export type MachinesPaneMode =
                     store.machines().length === 0 &&
                     !store.error()
                   ) {
-                    <ptah-machines-intro (add)="openAdd()" />
+                    <ptah-machines-intro
+                      [canAdd]="canManage()"
+                      (add)="openAdd()"
+                    />
                   } @else if (store.loading()) {
                     <div
                       class="flex flex-col gap-[var(--ptah-gap-heading)] p-[var(--ptah-surface-pad)]"
@@ -278,6 +288,15 @@ export type MachinesPaneMode =
 })
 export class MachinesViewComponent implements OnInit {
   protected readonly store = inject(MachinesStore);
+  private readonly vscode = inject(VSCodeService);
+
+  /**
+   * Adding, pairing, repairing, removing and retrying a machine are host-only.
+   * A remote browser keeps the list, sessions and approvals, so it hides these.
+   */
+  protected readonly canManage = computed(() =>
+    this.vscode.isAvailableRemotely('machines:add'),
+  );
 
   protected readonly paneMode = signal<MachinesPaneMode>('detail');
   protected readonly wizardOpen = computed(
@@ -405,18 +424,26 @@ export class MachinesViewComponent implements OnInit {
     });
   }
 
+  protected showReadiness(): void {
+    this.paneMode.set('readiness');
+    this.focusAfterRender('[data-testid="machines-back"]');
+  }
+
   protected showSession(session: RemoteSessionOpenRequest): void {
     this.openSession.set(session);
     this.paneMode.set('session');
+    this.focusAfterRender('[data-testid="machines-session-back"]');
   }
 
   protected closeSession(): void {
     this.openSession.set(null);
     this.paneMode.set('detail');
+    this.focusAfterRender('[data-testid="machine-detail"] h2');
   }
 
   protected openAdd(): void {
-    if (this.wizardOpen() || this.confirmingRemove()) return;
+    if (!this.canManage() || this.wizardOpen() || this.confirmingRemove())
+      return;
     this.leaveDetail(() => {
       this.returnMode = this.paneMode();
       this.removeTarget.set(null);
@@ -425,7 +452,12 @@ export class MachinesViewComponent implements OnInit {
   }
 
   protected openRepair(): void {
-    if (this.wizardOpen() || this.confirmingRemove() || !this.selected())
+    if (
+      !this.canManage() ||
+      this.wizardOpen() ||
+      this.confirmingRemove() ||
+      !this.selected()
+    )
       return;
     this.leaveDetail(() => {
       const trigger = this.host.nativeElement.ownerDocument.activeElement;
@@ -510,6 +542,7 @@ export class MachinesViewComponent implements OnInit {
 
   protected closePane(): void {
     this.paneMode.set('detail');
+    this.focusAfterRender('[data-testid="machine-readiness"]');
   }
 
   protected reload(): void {
@@ -531,7 +564,7 @@ export class MachinesViewComponent implements OnInit {
 
   protected async retryOrphan(notice: MachineRemovalNotice): Promise<void> {
     const tracked = this.orphanCleanup();
-    if (!tracked || this.retryingOrphan()) return;
+    if (!this.canManage() || !tracked || this.retryingOrphan()) return;
     this.orphanRetryFailed.set(false);
     this.retryingOrphan.set(true);
     const result = await this.store.cleanupSecurityTunnel({
@@ -565,6 +598,7 @@ export class MachinesViewComponent implements OnInit {
   }
 
   protected askRemove(): void {
+    if (!this.canManage()) return;
     this.removeTarget.set(this.selected());
   }
 
@@ -573,6 +607,7 @@ export class MachinesViewComponent implements OnInit {
   }
 
   protected async remove(machine: RemoteMachine): Promise<void> {
+    if (!this.canManage()) return;
     // The confirmation belongs to one machine. Reject a removal of another one.
     if (this.removeTarget()?.machineId !== machine.machineId) {
       this.removeTarget.set(null);
@@ -585,6 +620,7 @@ export class MachinesViewComponent implements OnInit {
   }
 
   protected async retry(machine: RemoteMachine): Promise<void> {
+    if (!this.canManage()) return;
     await this.act('Retry failed', () => this.store.retry(machine.machineId));
   }
 

@@ -1124,6 +1124,8 @@ export class ElectronShellComponent {
   });
   protected readonly appState = inject(AppStateManager);
   private readonly surfaceRouter = inject(SurfaceRouterService);
+  /** The surface the compact effect last handled; see {@link isLeavingSurface}. */
+  private lastCompactSurfaceKey = this.compactSurfaceKey();
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
@@ -1283,11 +1285,10 @@ export class ElectronShellComponent {
       prevBreakpoint = bp;
     });
 
-    let lastCompactSurfaceKey = `${this.appState.currentView()}|${this.appState.openConfigurationSurface() ?? ''}`;
     effect(() => {
-      const nextKey = `${this.appState.currentView()}|${this.appState.openConfigurationSurface() ?? ''}`;
-      if (nextKey === lastCompactSurfaceKey) return;
-      lastCompactSurfaceKey = nextKey;
+      const nextKey = this.compactSurfaceKey();
+      if (nextKey === this.lastCompactSurfaceKey) return;
+      this.lastCompactSurfaceKey = nextKey;
       if (this.breakpoints.isBelowExpanded()) {
         untracked(() => {
           this.compactGitEpoch += 1;
@@ -1381,7 +1382,31 @@ export class ElectronShellComponent {
     return true;
   }
 
+  private compactSurfaceKey(): string {
+    return `${this.appState.currentView()}|${this.appState.openConfigurationSurface() ?? ''}`;
+  }
+
+  /**
+   * Whether the user is already on the way to another surface. Some callers
+   * (the More menu's Settings, Marketplace and Thoth) navigate through
+   * `AppStateManager` without {@link beginShellNavigation}, so the epoch does
+   * not move until the surface effect runs. A late compact git request must not
+   * open over that destination.
+   */
+  private isLeavingSurface(): boolean {
+    const pending = this.surfaceRouter.pendingSurface();
+    return (
+      (pending !== null && pending !== this.appState.currentView()) ||
+      this.compactSurfaceKey() !== this.lastCompactSurfaceKey
+    );
+  }
+
   private openCompactGitFromAction(options?: CompactGitOpenOptions): boolean {
+    if (this.isLeavingSurface()) {
+      // Marks the refused request as stale, so its caller shows no error.
+      this.compactGitEpoch += 1;
+      return false;
+    }
     return this.openCompactGit(options ?? {});
   }
 

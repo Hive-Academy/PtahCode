@@ -126,6 +126,7 @@ import {
 } from '@ptah-extension/session-organization';
 import {
   AgentToolDispatcher,
+  DESKTOP_CAPABILITIES_TOKEN,
   PtahAPIBuilder,
   registerVsCodeLmToolsServices,
   SPACE_STATE_SERVICE,
@@ -313,6 +314,26 @@ describe('Electron DI search worker registration', () => {
       'container.register(MEMORY_TOKENS.SQLITE_SEARCH_WORKER, {',
     );
     expect(phase).toContain('new ElectronSearchWorkerFactory(');
+  });
+});
+
+describe('Electron DI desktop control registration', () => {
+  it('includes DESKTOP_CAPABILITIES in the resolvable census and wires phase 3', () => {
+    const entry = EXPECTED_RESOLVABLE_TOKENS.find(
+      ([name]) => name === 'DESKTOP_CAPABILITIES',
+    );
+    expect(entry).toBeDefined();
+    expect(entry?.[1]).toBe(DESKTOP_CAPABILITIES_TOKEN);
+    const phase = fs.readFileSync(
+      path.join(__dirname, 'phase-3-storage.ts'),
+      'utf8',
+    );
+    expect(phase).toContain('registerDesktopControl(container, logger);');
+    const composition = fs.readFileSync(
+      path.join(__dirname, 'desktop-control-composition.ts'),
+      'utf8',
+    );
+    expect(composition).toContain('DESKTOP_CAPABILITIES_TOKEN');
   });
 });
 

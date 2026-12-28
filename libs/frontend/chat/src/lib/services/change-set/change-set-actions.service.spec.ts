@@ -16,6 +16,7 @@ import {
   ChangeSetActionsService,
   CompactGitBridge,
   REVIEW_COMMANDS,
+  StaleReviewRequestError,
 } from './change-set-actions.service';
 import { ChangeSetStore, type ChangeSetMarks } from './change-set.store';
 
@@ -422,6 +423,32 @@ describe('ChangeSetActionsService', () => {
       }
     });
 
+    it.each([
+      ['a cancellation when the shell moves the epoch', 1, true],
+      ['a failure when the epoch stays', 0, false],
+    ])('reports a refused compact open as %s', async (_, step, stale) => {
+      const restoreMatchMedia = useCompactBreakpoint();
+      try {
+        const service = create();
+        let epoch = 0;
+        TestBed.inject(CompactGitBridge).register({
+          isOpen: () => false,
+          open: () => {
+            epoch += step;
+            return false;
+          },
+          close: jest.fn(),
+          epoch: () => epoch,
+        });
+        const error: unknown = await service.openScm().catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(Error);
+        expect(error instanceof StaleReviewRequestError).toBe(stale);
+        expect(mockSelectComparison).not.toHaveBeenCalled();
+      } finally {
+        restoreMatchMedia();
+      }
+    });
+
     it('refuses when compact handler is missing or returns false without navigating', async () => {
       const restoreMatchMedia = useCompactBreakpoint();
       try {
@@ -444,6 +471,65 @@ describe('ChangeSetActionsService', () => {
         );
         expect(mockSelectComparison).not.toHaveBeenCalled();
         expect(closeCompact).not.toHaveBeenCalled();
+      } finally {
+        restoreMatchMedia();
+      }
+    });
+
+    it.each([
+      ['closes the sheet it opened', false, 1],
+      ['keeps a sheet that was already open', true, 0],
+    ])('%s when the compact navigation throws', async (_, wasOpen, closes) => {
+      const restoreMatchMedia = useCompactBreakpoint();
+      try {
+        const service = create();
+        const closeCompact = jest.fn();
+        TestBed.inject(CompactGitBridge).register({
+          isOpen: () => wasOpen,
+          open: () => true,
+          close: closeCompact,
+        });
+        mockOpenChangeSet.mockImplementation(() => {
+          throw new Error('bad change set');
+        });
+        await expect(service.review(CHANGE_SET)).rejects.toThrow(
+          'Could not open the review.',
+        );
+        expect(closeCompact).toHaveBeenCalledTimes(closes);
+      } finally {
+        restoreMatchMedia();
+      }
+    });
+
+    it('rejects pending compact review and file requests whose transcript went off screen', async () => {
+      const restoreMatchMedia = useCompactBreakpoint();
+      try {
+        const deferred = deferGitUiImport();
+        let current = true;
+        const openCompact = jest.fn(() => true);
+        const service = create();
+        TestBed.inject(CompactGitBridge).register({
+          isOpen: () => false,
+          open: openCompact,
+          close: jest.fn(),
+          epoch: () => 0,
+        });
+        const isCurrent = () => current;
+        const pending = Promise.allSettled([
+          service.review(CHANGE_SET, null, isCurrent),
+          service.openFile(CHANGE_SET, 'src/a.ts', null, isCurrent),
+        ]);
+        await Promise.resolve();
+        current = false;
+        deferred.resolve();
+
+        for (const result of await pending)
+          expect(result).toMatchObject({
+            status: 'rejected',
+            reason: expect.any(StaleReviewRequestError),
+          });
+        expect(openCompact).not.toHaveBeenCalled();
+        expect(mockOpenChangeSet).not.toHaveBeenCalled();
       } finally {
         restoreMatchMedia();
       }
@@ -503,7 +589,7 @@ describe('ChangeSetActionsService', () => {
         epoch += 1;
         deferred.resolve();
 
-        await expect(promise).rejects.toThrow('Could not open the review.');
+        await expect(promise).rejects.toBeInstanceOf(StaleReviewRequestError);
         expect(openCompact).not.toHaveBeenCalled();
         expect(mockSelectComparison).not.toHaveBeenCalled();
         expect(setEditorPanelVisible).not.toHaveBeenCalled();
@@ -535,7 +621,7 @@ describe('ChangeSetActionsService', () => {
         current = false;
         deferred.resolve();
 
-        await expect(promise).rejects.toThrow('Could not open the review.');
+        await expect(promise).rejects.toBeInstanceOf(StaleReviewRequestError);
         expect(openCompact).not.toHaveBeenCalled();
         expect(mockSelectComparison).not.toHaveBeenCalled();
       } finally {

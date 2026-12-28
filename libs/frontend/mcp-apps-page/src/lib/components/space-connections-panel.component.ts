@@ -45,7 +45,7 @@ import { LucideAngularModule, X } from 'lucide-angular';
     'aria-labelledby': 'space-connections-title',
     'data-testid': 'space-connections-dialog',
     class:
-      'flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-surface-border bg-surface-0 text-base-content shadow-xl',
+      'flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-surface-border bg-surface-0 text-base-content shadow-xl compact:max-h-full compact:h-full compact:max-w-none compact:rounded-none',
   },
   template: `
     <header
@@ -117,7 +117,7 @@ import { LucideAngularModule, X } from 'lucide-angular';
               placeholder="My app"
               [disabled]="submitting()"
               data-testid="space-connect-name"
-              class="w-full rounded-md border border-surface-border bg-surface-0 px-2.5 py-1.5 text-sm text-base-content"
+              class="w-full rounded-md border border-surface-border bg-surface-0 px-2.5 py-1.5 text-sm text-base-content compact:min-h-11 compact:text-base"
             />
           </label>
           <label class="flex flex-col gap-1 text-xs">
@@ -130,7 +130,7 @@ import { LucideAngularModule, X } from 'lucide-angular';
               placeholder="https://app.example.com/mcp"
               [disabled]="submitting()"
               data-testid="space-connect-url"
-              class="w-full rounded-md border border-surface-border bg-surface-0 px-2.5 py-1.5 text-sm text-base-content"
+              class="w-full rounded-md border border-surface-border bg-surface-0 px-2.5 py-1.5 text-sm text-base-content compact:min-h-11 compact:text-base"
             />
           </label>
           <label class="flex flex-col gap-1 text-xs">
@@ -141,7 +141,7 @@ import { LucideAngularModule, X } from 'lucide-angular';
               autocomplete="off"
               [disabled]="submitting()"
               data-testid="space-connect-key"
-              class="w-full rounded-md border border-surface-border bg-surface-0 px-2.5 py-1.5 text-sm text-base-content"
+              class="w-full rounded-md border border-surface-border bg-surface-0 px-2.5 py-1.5 text-sm text-base-content compact:min-h-11 compact:text-base"
             />
           </label>
           @if (formError(); as errorText) {
@@ -190,21 +190,26 @@ import { LucideAngularModule, X } from 'lucide-angular';
                 data-testid="space-connection-row"
                 [attr.data-connection-id]="conn.id"
               >
-                <div class="flex items-start justify-between gap-2">
+                <div class="flex flex-wrap items-start justify-between gap-2">
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1.5">
-                      <span class="truncate text-sm font-medium">{{
-                        conn.name
-                      }}</span>
+                      <span
+                        class="truncate text-sm font-medium"
+                        [attr.title]="conn.name"
+                        >{{ conn.name }}</span
+                      >
                       @if (isDevUrl(conn.serverUrl)) {
                         <span ptahBadge tone="warn" size="xs">dev</span>
                       }
                     </div>
-                    <p class="truncate text-xs text-base-content-muted">
+                    <p
+                      class="truncate text-xs text-base-content-muted"
+                      [attr.title]="conn.serverUrl"
+                    >
                       {{ conn.serverUrl }}
                     </p>
                   </div>
-                  <div class="flex shrink-0 items-center gap-1">
+                  <div class="flex flex-wrap items-center gap-1">
                     <button
                       type="button"
                       ptahButton
@@ -249,7 +254,7 @@ import { LucideAngularModule, X } from 'lucide-angular';
                         required
                         [disabled]="updatingKeyId() === conn.id"
                         data-testid="space-update-key-input"
-                        class="w-full rounded-md border border-surface-border bg-surface-0 px-2 py-1 text-sm text-base-content"
+                        class="w-full rounded-md border border-surface-border bg-surface-0 px-2 py-1 text-sm text-base-content compact:min-h-11 compact:text-base"
                       />
                     </label>
                     <button
