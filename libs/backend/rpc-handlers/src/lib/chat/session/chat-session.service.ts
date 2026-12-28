@@ -180,7 +180,10 @@ import {
   OUTPUT_STYLE_TOKENS,
   type OutputStyleSessionActivationService,
 } from '@ptah-extension/output-styles';
-import { applyLiveTurnSettings } from './live-turn-settings';
+import {
+  applyLiveTurnSettings,
+  LIVE_TURN_SETTINGS_TIMEOUT_MS,
+} from './live-turn-settings';
 import {
   extractBotErrorCode,
   mapBotSessionError,
@@ -2812,10 +2815,34 @@ export class ChatSessionService {
           }
         }
       } else {
-        await applyLiveTurnSettings(this.sdkAdapter, this.logger, sessionId, {
-          model: params.model,
-          effort: params.effort,
-        });
+        try {
+          await this.applyBotLiveTurnSettings(sessionId, {
+            model: params.model,
+            effort: params.effort,
+          });
+        } catch (settingsError: unknown) {
+          // degradation-audit: reported — failed model/effort apply on live bot session fails closed pre-dispatch
+          this.logger.warn(
+            '[RPC] continueBotSession - could not apply model/effort to live bot session',
+            {
+              sessionId,
+              model: params.model,
+              effort: params.effort,
+              error:
+                settingsError instanceof Error
+                  ? settingsError.message
+                  : String(settingsError),
+            },
+          );
+          await this.driverLock.abandonDrive(sessionId, driveAttempt);
+          const failure = mapBotSessionError({
+            error: settingsError,
+            accountFailure: mainSessionAccountFailure(settingsError),
+            nativeFailure: this.nativeFailure(settingsError),
+            logger: this.logger,
+          });
+          return { ...failure, confirmedNotDelivered: true };
+        }
         if (params.permissionLevel) {
           if (typeof this.sdkAdapter.setSessionPermissionLevel !== 'function') {
             const currentLevel = this.getLiveSessionPermissionLevel(sessionId);
@@ -2938,6 +2965,77 @@ export class ChatSessionService {
         : failure;
     } finally {
       await this.driverLock.settleDrive(sessionId, driveAttempt);
+    }
+  }
+
+  private async applyBotLiveTurnSettings(
+    sessionId: SessionId,
+    settings: { readonly model?: string; readonly effort?: EffortLevel },
+  ): Promise<void> {
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const withDeadline = (
+      what: 'model' | 'effort',
+      call: () => Promise<void>,
+    ): Promise<void> => {
+      const timeoutError = Object.assign(
+        new Error(
+          `Timed out applying ${what} to live bot session after ${LIVE_TURN_SETTINGS_TIMEOUT_MS}ms.`,
+        ),
+        { code: 'BOT_POLICY_UNAVAILABLE' as const },
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(timeoutError),
+          LIVE_TURN_SETTINGS_TIMEOUT_MS,
+        );
+        timer.unref?.();
+        timers.add(timer);
+      });
+      // `Promise.resolve().then(call)`: a synchronous throw of the setter
+      // becomes a rejection inside the race, so the deadline is observed and
+      // its timer is cleared by `finally`.
+      return Promise.race([Promise.resolve().then(call), deadline]).finally(
+        () => {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timers.delete(timer);
+          }
+        },
+      );
+    };
+
+    const jobs: Promise<void>[] = [];
+    if (
+      settings.model &&
+      typeof this.sdkAdapter.setSessionModel === 'function'
+    ) {
+      const model = settings.model;
+      jobs.push(
+        withDeadline('model', () =>
+          this.sdkAdapter.setSessionModel(sessionId, model),
+        ),
+      );
+    }
+    if (
+      settings.effort &&
+      typeof this.sdkAdapter.setSessionEffort === 'function'
+    ) {
+      const effort = settings.effort;
+      jobs.push(
+        withDeadline('effort', () =>
+          this.sdkAdapter.setSessionEffort(sessionId, effort),
+        ),
+      );
+    }
+    if (jobs.length === 0) return;
+    try {
+      await Promise.all(jobs);
+    } finally {
+      for (const timer of timers) {
+        clearTimeout(timer);
+      }
+      timers.clear();
     }
   }
 

@@ -259,6 +259,86 @@ function makeBoundedEntry(
 }
 
 /**
+ * Builds bounded transcript entries for a single aligned run.
+ */
+function buildRunEntries(
+  run: StoredBotRun,
+  turn: SessionTurn | undefined,
+): BotTranscriptEntry[] {
+  if (!turn) return [];
+  const runEntries: BotTranscriptEntry[] = [];
+  const userText = turn.userText.trim().length > 0 ? turn.userText : run.prompt;
+  if (userText.trim().length > 0) {
+    runEntries.push(
+      makeBoundedEntry(run.id, 'user', userText, turn.userTimestamp),
+    );
+  }
+  for (const assistantMsg of turn.assistantMessages) {
+    if (assistantMsg.text.trim().length === 0) continue;
+    runEntries.push(
+      makeBoundedEntry(
+        run.id,
+        'assistant',
+        assistantMsg.text,
+        assistantMsg.timestamp,
+      ),
+    );
+  }
+  return runEntries;
+}
+
+/**
+ * Selects the newest whole runs from `targetRunsDesc` whose entries fit within
+ * `MAX_TRANSCRIPT_ENTRIES`, returning chronological entries and a `nextCursor`
+ * pointing to the first omitted older run. If a single non-empty run exceeds
+ * `MAX_TRANSCRIPT_ENTRIES`, returns its newest entries, sets `truncated: true`,
+ * and advances `nextCursor` past that run so paging always makes progress.
+ */
+function paginateRunsByEntryCap(
+  targetRunsDesc: readonly StoredBotRun[],
+  matchedTurnByRunId: ReadonlyMap<string, SessionTurn>,
+  pageNextCursor: string | null,
+): {
+  readonly entries: BotTranscriptEntry[];
+  readonly nextCursor: string | null;
+  readonly truncated: boolean;
+} {
+  const keptSlicesDesc: BotTranscriptEntry[][] = [];
+  let totalEntries = 0;
+  let keptRunsCount = 0;
+  let truncated = false;
+
+  for (const run of targetRunsDesc) {
+    const runEntries = buildRunEntries(run, matchedTurnByRunId.get(run.id));
+    if (totalEntries + runEntries.length <= MAX_TRANSCRIPT_ENTRIES) {
+      keptSlicesDesc.push(runEntries);
+      totalEntries += runEntries.length;
+      keptRunsCount++;
+      continue;
+    }
+
+    if (totalEntries === 0) {
+      keptSlicesDesc.push(runEntries.slice(-MAX_TRANSCRIPT_ENTRIES));
+      keptRunsCount++;
+      truncated = true;
+    }
+    break;
+  }
+
+  const hasOmittedRunsInPage = keptRunsCount < targetRunsDesc.length;
+  const resultNextCursor = hasOmittedRunsInPage
+    ? String(targetRunsDesc[keptRunsCount - 1].sequence)
+    : pageNextCursor;
+
+  const entries: BotTranscriptEntry[] = [];
+  for (let i = keptSlicesDesc.length - 1; i >= 0; i--) {
+    entries.push(...keptSlicesDesc[i]);
+  }
+
+  return { entries, nextCursor: resultNextCursor, truncated };
+}
+
+/**
  * Read-only bot transcript reader. Authorizes workspace + bot ownership via
  * the bot's own conversation links and reads linked session histories through
  * `ChatHistoryReadService.readForResume` without activation or writes.
@@ -410,40 +490,16 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
       }
     }
 
-    const entries: BotTranscriptEntry[] = [];
-    const targetRunsAsc = [...targetRunsDesc].reverse();
-    for (const run of targetRunsAsc) {
-      const turn = matchedTurnByRunId.get(run.id);
-      if (!turn) continue;
-      const userText =
-        turn.userText.trim().length > 0 ? turn.userText : run.prompt;
-      if (userText.trim().length > 0) {
-        entries.push(
-          makeBoundedEntry(run.id, 'user', userText, turn.userTimestamp),
-        );
-      }
-      for (const assistantMsg of turn.assistantMessages) {
-        if (assistantMsg.text.trim().length === 0) continue;
-        entries.push(
-          makeBoundedEntry(
-            run.id,
-            'assistant',
-            assistantMsg.text,
-            assistantMsg.timestamp,
-          ),
-        );
-      }
-    }
-
-    const bounded =
-      entries.length > MAX_TRANSCRIPT_ENTRIES
-        ? entries.slice(-MAX_TRANSCRIPT_ENTRIES)
-        : entries;
+    const paged = paginateRunsByEntryCap(
+      targetRunsDesc,
+      matchedTurnByRunId,
+      nextCursor,
+    );
 
     return {
-      entries: bounded,
-      nextCursor,
-      ...(incomplete ? { incomplete: true } : {}),
+      entries: paged.entries,
+      nextCursor: paged.nextCursor,
+      ...(incomplete || paged.truncated ? { incomplete: true } : {}),
     };
   }
 

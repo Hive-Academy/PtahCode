@@ -1190,4 +1190,312 @@ describe('BotTranscriptReader', () => {
       ],
     );
   });
+
+  function buildMultiAssistantConversation(
+    runCount: number,
+    assistantCountPerRun: number,
+  ): {
+    runs: StoredBotRun[];
+    links: StoredBotSessionLink[];
+    eventsBySession: Record<string, FlatStreamEventUnion[]>;
+  } {
+    const link1 = makeLink({ id: LINK_1, sessionId: 'sdk-session-1' });
+    const runs: StoredBotRun[] = [];
+    const events: FlatStreamEventUnion[] = [];
+
+    for (let seq = 1; seq <= runCount; seq++) {
+      const runId = `01955b3c-8f8a-7f2a-9a3b-${String(seq).padStart(12, '0')}`;
+      const prompt = `Prompt ${seq}`;
+      const baseTs = seq * 1000;
+      runs.push(
+        makeRun({
+          id: runId,
+          sequence: seq,
+          linkId: LINK_1,
+          sessionId: 'sdk-session-1',
+          prompt,
+          startedAt: baseTs,
+          endedAt: baseTs + 900,
+        }),
+      );
+      events.push(
+        {
+          eventType: 'message_start',
+          id: `eu-${seq}`,
+          messageId: `u-${seq}`,
+          role: 'user',
+          clientMessageId: runId,
+          timestamp: baseTs,
+        },
+        {
+          eventType: 'text_delta',
+          id: `eu-d-${seq}`,
+          messageId: `u-${seq}`,
+          blockIndex: 0,
+          delta: prompt,
+          timestamp: baseTs + 1,
+        },
+      );
+      for (let msgIdx = 1; msgIdx <= assistantCountPerRun; msgIdx++) {
+        const msgId = `a-${seq}-${msgIdx}`;
+        const ts = baseTs + msgIdx * 10;
+        events.push(
+          {
+            eventType: 'message_start',
+            id: `ea-${seq}-${msgIdx}`,
+            messageId: msgId,
+            role: 'assistant',
+            timestamp: ts,
+          },
+          {
+            eventType: 'text_delta',
+            id: `ea-d-${seq}-${msgIdx}`,
+            messageId: msgId,
+            blockIndex: 0,
+            delta: `Reply ${seq}.${msgIdx}`,
+            timestamp: ts + 1,
+          },
+        );
+      }
+    }
+
+    return {
+      runs,
+      links: [link1],
+      eventsBySession: { 'sdk-session-1': events },
+    };
+  }
+
+  it('pages at a run boundary across 25 runs with 9 assistant messages without dropping older runs', async () => {
+    const { runs, links, eventsBySession } = buildMultiAssistantConversation(
+      25,
+      9,
+    );
+    const { reader } = setup({ runs, links, eventsBySession });
+
+    const page1 = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+    });
+    expect(page1.entries.length).toBeLessThanOrEqual(200);
+    expect(page1.entries).toHaveLength(200);
+    expect(page1.incomplete).toBeUndefined();
+    expect(page1.nextCursor).toBe('6');
+
+    const page2 = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+      cursor: page1.nextCursor ?? undefined,
+    });
+    expect(page2.entries.length).toBeLessThanOrEqual(200);
+    expect(page2.entries).toHaveLength(50);
+    expect(page2.incomplete).toBeUndefined();
+    expect(page2.nextCursor).toBeNull();
+
+    const combined = [...page2.entries, ...page1.entries];
+    expect(combined).toHaveLength(250);
+    const expectedLabels: string[] = [];
+    for (let seq = 1; seq <= 25; seq++) {
+      const runId = `01955b3c-8f8a-7f2a-9a3b-${String(seq).padStart(12, '0')}`;
+      expectedLabels.push(`${runId}:user:Prompt ${seq}`);
+      for (let msgIdx = 1; msgIdx <= 9; msgIdx++) {
+        expectedLabels.push(`${runId}:assistant:Reply ${seq}.${msgIdx}`);
+      }
+    }
+    expect(combined.map((e) => `${e.runId}:${e.role}:${e.text}`)).toEqual(
+      expectedLabels,
+    );
+  });
+
+  it('cuts cleanly at a run boundary when entries per run do not divide MAX_TRANSCRIPT_ENTRIES evenly', async () => {
+    const { runs, links, eventsBySession } = buildMultiAssistantConversation(
+      25,
+      8,
+    );
+    const { reader } = setup({ runs, links, eventsBySession });
+
+    const page1 = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+    });
+    // 22 whole runs * 9 entries = 198 <= 200; adding run 3 would make 207 > 200.
+    expect(page1.entries).toHaveLength(198);
+    expect(page1.nextCursor).toBe('4');
+    expect(page1.incomplete).toBeUndefined();
+
+    const page2 = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+      cursor: page1.nextCursor ?? undefined,
+    });
+    expect(page2.entries).toHaveLength(27);
+    expect(page2.nextCursor).toBeNull();
+    expect(page2.incomplete).toBeUndefined();
+
+    const combined = [...page2.entries, ...page1.entries];
+    expect(combined).toHaveLength(225);
+    expect(new Set(page1.entries.map((e) => e.runId)).size).toBe(22);
+    expect(new Set(page2.entries.map((e) => e.runId)).size).toBe(3);
+  });
+
+  it('returns newest 200 entries with incomplete=true and advances cursor past a single run with 250 entries', async () => {
+    const link1 = makeLink({ id: LINK_1, sessionId: 'sdk-session-1' });
+    const olderRun = makeRun({
+      id: RUN_1,
+      sequence: 1,
+      linkId: LINK_1,
+      sessionId: 'sdk-session-1',
+      prompt: 'Older prompt',
+      startedAt: 1000,
+      endedAt: 1005,
+    });
+    const oversizedRun = makeRun({
+      id: RUN_2,
+      sequence: 2,
+      linkId: LINK_1,
+      sessionId: 'sdk-session-1',
+      prompt: 'Oversized prompt',
+      startedAt: 2000,
+      endedAt: 2999,
+    });
+
+    const events: FlatStreamEventUnion[] = [
+      {
+        eventType: 'message_start',
+        id: 'eu-1',
+        messageId: 'u-1',
+        role: 'user',
+        clientMessageId: RUN_1,
+        timestamp: 1000,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'eu-1-d',
+        messageId: 'u-1',
+        blockIndex: 0,
+        delta: 'Older prompt',
+        timestamp: 1001,
+      },
+      {
+        eventType: 'message_start',
+        id: 'ea-1',
+        messageId: 'a-1',
+        role: 'assistant',
+        timestamp: 1002,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'ea-1-d',
+        messageId: 'a-1',
+        blockIndex: 0,
+        delta: 'Older reply',
+        timestamp: 1003,
+      },
+      {
+        eventType: 'message_start',
+        id: 'eu-2',
+        messageId: 'u-2',
+        role: 'user',
+        clientMessageId: RUN_2,
+        timestamp: 2000,
+      },
+      {
+        eventType: 'text_delta',
+        id: 'eu-2-d',
+        messageId: 'u-2',
+        blockIndex: 0,
+        delta: 'Oversized prompt',
+        timestamp: 2001,
+      },
+    ];
+    for (let msgIdx = 1; msgIdx <= 249; msgIdx++) {
+      const ts = 2000 + msgIdx * 2;
+      events.push(
+        {
+          eventType: 'message_start',
+          id: `ea-2-${msgIdx}`,
+          messageId: `a-2-${msgIdx}`,
+          role: 'assistant',
+          timestamp: ts,
+        },
+        {
+          eventType: 'text_delta',
+          id: `ea-2-d-${msgIdx}`,
+          messageId: `a-2-${msgIdx}`,
+          blockIndex: 0,
+          delta: `Reply ${msgIdx}`,
+          timestamp: ts + 1,
+        },
+      );
+    }
+
+    const { reader } = setup({
+      runs: [olderRun, oversizedRun],
+      links: [link1],
+      eventsBySession: { 'sdk-session-1': events },
+    });
+
+    const page1 = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+    });
+    expect(page1.entries).toHaveLength(200);
+    expect(page1.entries.every((e) => e.runId === RUN_2)).toBe(true);
+    expect(page1.entries[0].text).toBe('Reply 50');
+    expect(page1.entries[199].text).toBe('Reply 249');
+    expect(page1.incomplete).toBe(true);
+    expect(page1.nextCursor).toBe('2');
+
+    const page2 = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+      cursor: page1.nextCursor ?? undefined,
+    });
+    expect(page2).toEqual({
+      entries: [
+        { runId: RUN_1, role: 'user', text: 'Older prompt', timestamp: 1000 },
+        {
+          runId: RUN_1,
+          role: 'assistant',
+          text: 'Older reply',
+          timestamp: 1002,
+        },
+      ],
+      nextCursor: null,
+    });
+    expect(page2.incomplete).toBeUndefined();
+
+    const byRun = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+      runId: RUN_2,
+    });
+    expect(byRun.entries).toHaveLength(200);
+    expect(byRun.entries[0].text).toBe('Reply 50');
+    expect(byRun.entries[199].text).toBe('Reply 249');
+    expect(byRun.incomplete).toBe(true);
+    expect(byRun.nextCursor).toBeNull();
+  });
+
+  it('keeps 20 runs with 9 assistant messages in a single page with nextCursor null', async () => {
+    const { runs, links, eventsBySession } = buildMultiAssistantConversation(
+      20,
+      9,
+    );
+    const { reader } = setup({ runs, links, eventsBySession });
+
+    const result = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+    });
+    expect(result.entries).toHaveLength(200);
+    expect(result.nextCursor).toBeNull();
+    expect(result.incomplete).toBeUndefined();
+    expect(result.entries[0].runId).toBe(
+      '01955b3c-8f8a-7f2a-9a3b-000000000001',
+    );
+    expect(result.entries[199].runId).toBe(
+      '01955b3c-8f8a-7f2a-9a3b-000000000020',
+    );
+  });
 });

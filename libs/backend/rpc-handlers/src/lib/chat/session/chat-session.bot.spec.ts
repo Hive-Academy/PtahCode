@@ -50,6 +50,7 @@ import { createFakeDriverLockCoordinator } from '../../../test-utils/fake-driver
 import { createMockModelSettings } from '../../../test-utils/mock-settings';
 import { ChatStreamBroadcaster } from '../streaming/chat-stream-broadcaster.service';
 import { ChatSessionService } from './chat-session.service';
+import { LIVE_TURN_SETTINGS_TIMEOUT_MS } from './live-turn-settings';
 import { SessionMcpStatusRegistry } from './session-mcp-status.registry';
 
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'ptah-chat-session-bot-'));
@@ -74,6 +75,9 @@ function makeHarness(
     sessionActive?: boolean;
     streamBroadcaster?: ChatStreamBroadcaster;
     omitSetSessionPermissionLevel?: boolean;
+    omitSetSessionModel?: boolean;
+    omitSetSessionEffort?: boolean;
+    sessionMetadata?: Record<string, unknown> | undefined;
     handoffLifecycle?: {
       find: (id: string) => { permissionLevel?: string } | undefined;
     };
@@ -110,12 +114,14 @@ function makeHarness(
     callOrder.push('sendMessageToSession');
   });
   const setSessionPermissionLevel = jest.fn().mockResolvedValue(undefined);
+  const setSessionModel = jest.fn().mockResolvedValue(undefined);
+  const setSessionEffort = jest.fn().mockResolvedValue(undefined);
   const adapter = {
     startChatSession,
     resumeSession,
     sendMessageToSession,
-    setSessionModel: jest.fn().mockResolvedValue(undefined),
-    setSessionEffort: jest.fn().mockResolvedValue(undefined),
+    ...(options.omitSetSessionModel ? {} : { setSessionModel }),
+    ...(options.omitSetSessionEffort ? {} : { setSessionEffort }),
     ...(options.omitSetSessionPermissionLevel
       ? {}
       : { setSessionPermissionLevel }),
@@ -218,6 +224,7 @@ function makeHarness(
       resolveSessionFolder: jest.fn().mockResolvedValue(WORKSPACE),
     } as never,
     {
+      isResumeStateHydrated: jest.fn().mockReturnValue(true),
       hydrateResumeState: jest.fn(),
       getResumableBySession: jest.fn().mockReturnValue([]),
       getInterruptedBySession: jest.fn().mockReturnValue([]),
@@ -226,7 +233,13 @@ function makeHarness(
       intercept: jest.fn().mockReturnValue({ action: 'passthrough' }),
     } as never,
     {
-      get: jest.fn().mockResolvedValue({ botId: 'bot-1' }),
+      get: jest
+        .fn()
+        .mockResolvedValue(
+          'sessionMetadata' in options
+            ? options.sessionMetadata
+            : { botId: 'bot-1' },
+        ),
       getCliSessionsForRestore: jest.fn().mockResolvedValue([]),
     } as never,
     createMockWorkspaceProvider({ folders: [WORKSPACE] }) as never,
@@ -240,10 +253,24 @@ function makeHarness(
       isMcpServerRunning: jest.fn().mockReturnValue(false),
       resolveEnhancedPromptsContent: jest.fn().mockResolvedValue(undefined),
     } as never,
-    { hasSession: jest.fn().mockReturnValue(false) } as never,
+    {
+      hasSession: jest.fn().mockReturnValue(false),
+      handleContinue: jest
+        .fn()
+        .mockResolvedValue({ error: '__NOT_PTAH_CLI__' }),
+    } as never,
     streamBroadcaster as never,
-    {} as never,
-    {} as never,
+    {
+      injectInterruptedAgentsContext: jest.fn(async (prompt: string) => ({
+        prompt,
+        injected: false,
+        commit: jest.fn().mockResolvedValue(undefined),
+        release: jest.fn(),
+      })),
+    } as never,
+    {
+      routeFollowUpSlashCommand: jest.fn().mockResolvedValue(null),
+    } as never,
     createMockModelSettings() as never,
     { getProviderKey: jest.fn().mockResolvedValue(undefined) } as never,
     {
@@ -292,6 +319,8 @@ function makeHarness(
     resumeSession,
     sendMessageToSession,
     setSessionPermissionLevel,
+    setSessionModel,
+    setSessionEffort,
     adapter,
     association,
     emitSessionIdResolved: (payload: {
@@ -1455,5 +1484,201 @@ describe('ChatSessionService — bot start & continue', () => {
       'ask',
     );
     expect(hOk.sendMessageToSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('Finding B: fails closed on continueBotSession when live setSessionEffort or setSessionModel rejects or times out, while ordinary chat still sends', async () => {
+    // 1. Bot continuation where setSessionEffort rejects -> refused, no send, drive abandoned.
+    const hEffortReject = makeHarness({ liveStream: true });
+    hEffortReject.setSessionEffort.mockRejectedValueOnce(
+      new Error('SDK setSessionEffort rejected'),
+    );
+    const effortRes = await hEffortReject.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Bot turn with failing effort',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      effort: 'high',
+      permissionLevel: 'ask',
+    });
+    expect(effortRes).toMatchObject({
+      success: false,
+      errorCode: 'PROVIDER_SESSION_RUNTIME_FAILED',
+      confirmedNotDelivered: true,
+    });
+    expect(hEffortReject.sendMessageToSession).not.toHaveBeenCalled();
+    expect(hEffortReject.driverLock.abandonDrive).toHaveBeenCalledWith(
+      SESSION_ID,
+      'drive-attempt',
+    );
+    expect(hEffortReject.driverLock.settleDrive).toHaveBeenCalledWith(
+      SESSION_ID,
+      'drive-attempt',
+    );
+
+    // 2. Bot continuation where setSessionModel rejects -> refused, no send, drive abandoned.
+    const hModelReject = makeHarness({ liveStream: true });
+    hModelReject.setSessionModel.mockRejectedValueOnce(
+      new Error('SDK setSessionModel rejected'),
+    );
+    const modelRes = await hModelReject.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Bot turn with failing model',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      effort: 'medium',
+      permissionLevel: 'ask',
+    });
+    expect(modelRes).toMatchObject({
+      success: false,
+      errorCode: 'PROVIDER_SESSION_RUNTIME_FAILED',
+      confirmedNotDelivered: true,
+    });
+    expect(hModelReject.sendMessageToSession).not.toHaveBeenCalled();
+    expect(hModelReject.driverLock.abandonDrive).toHaveBeenCalledWith(
+      SESSION_ID,
+      'drive-attempt',
+    );
+    expect(hModelReject.driverLock.settleDrive).toHaveBeenCalledWith(
+      SESSION_ID,
+      'drive-attempt',
+    );
+
+    // 3. Bot continuation where setSessionEffort times out -> refused with BOT_POLICY_UNAVAILABLE, no send, drive abandoned.
+    jest.useFakeTimers();
+    try {
+      const hEffortTimeout = makeHarness({ liveStream: true });
+      hEffortTimeout.setSessionEffort.mockReturnValueOnce(
+        new Promise(() => undefined),
+      );
+      const timeoutPromise = hEffortTimeout.service.continueBotSession({
+        botId: 'bot-1',
+        sessionId: SESSION_ID,
+        tabId: TAB_ID,
+        workspacePath: WORKSPACE,
+        prompt: 'Bot turn with hanging effort',
+        systemPrompt: 'sys',
+        model: 'claude-sonnet-4-5',
+        effort: 'high',
+        permissionLevel: 'ask',
+      });
+      await jest.advanceTimersByTimeAsync(LIVE_TURN_SETTINGS_TIMEOUT_MS);
+      const timeoutRes = await timeoutPromise;
+      expect(timeoutRes).toMatchObject({
+        success: false,
+        errorCode: 'BOT_POLICY_UNAVAILABLE',
+        confirmedNotDelivered: true,
+      });
+      expect(hEffortTimeout.sendMessageToSession).not.toHaveBeenCalled();
+      expect(hEffortTimeout.driverLock.abandonDrive).toHaveBeenCalledWith(
+        SESSION_ID,
+        'drive-attempt',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+
+    // 4. Missing setters or no saved model/effort -> no-op, still sends.
+    const hOmittedSetters = makeHarness({
+      liveStream: true,
+      omitSetSessionModel: true,
+      omitSetSessionEffort: true,
+    });
+    const omittedRes = await hOmittedSetters.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Bot turn without model/effort setters',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      effort: 'low',
+      permissionLevel: 'ask',
+    });
+    expect(omittedRes).toEqual({ success: true });
+    expect(hOmittedSetters.sendMessageToSession).toHaveBeenCalledTimes(1);
+
+    const hNoSettings = makeHarness({ liveStream: true });
+    const noSettingsRes = await hNoSettings.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Bot turn without model or effort',
+      systemPrompt: 'sys',
+      model: '',
+      permissionLevel: 'ask',
+    });
+    expect(noSettingsRes).toEqual({ success: true });
+    expect(hNoSettings.setSessionModel).not.toHaveBeenCalled();
+    expect(hNoSettings.setSessionEffort).not.toHaveBeenCalled();
+    expect(hNoSettings.sendMessageToSession).toHaveBeenCalledTimes(1);
+
+    // 5. Ordinary chat with the same setSessionEffort/setSessionModel rejections still sends.
+    const hChat = makeHarness({
+      liveStream: true,
+      sessionMetadata: undefined,
+    });
+    hChat.setSessionEffort.mockRejectedValueOnce(
+      new Error('SDK setSessionEffort rejected'),
+    );
+    hChat.setSessionModel.mockRejectedValueOnce(
+      new Error('SDK setSessionModel rejected'),
+    );
+    const chatRes = await hChat.service.continueSession({
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Ordinary chat turn',
+      model: 'claude-sonnet-4-5',
+      effort: 'high',
+    });
+    expect(chatRes).toMatchObject({ success: true, sessionId: SESSION_ID });
+    expect(hChat.sendMessageToSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a bot send when a live setter throws synchronously and leaves no orphan deadline', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    jest.useFakeTimers();
+    try {
+      for (const setter of ['setSessionEffort', 'setSessionModel'] as const) {
+        const h = makeHarness({ liveStream: true });
+        h[setter].mockImplementationOnce(() => {
+          throw new Error(`${setter} threw synchronously`);
+        });
+        const res = await h.service.continueBotSession({
+          botId: 'bot-1',
+          sessionId: SESSION_ID,
+          tabId: TAB_ID,
+          workspacePath: WORKSPACE,
+          prompt: 'Bot turn with a throwing setter',
+          systemPrompt: 'sys',
+          model: 'claude-sonnet-4-5',
+          effort: 'high',
+          permissionLevel: 'ask',
+        });
+        expect(res).toMatchObject({
+          success: false,
+          confirmedNotDelivered: true,
+        });
+        expect(h.sendMessageToSession).not.toHaveBeenCalled();
+        expect(h.driverLock.abandonDrive).toHaveBeenCalledTimes(1);
+      }
+      await jest.advanceTimersByTimeAsync(LIVE_TURN_SETTINGS_TIMEOUT_MS * 2);
+      await Promise.resolve();
+      expect(unhandled).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
