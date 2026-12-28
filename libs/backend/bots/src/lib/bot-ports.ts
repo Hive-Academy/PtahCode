@@ -4,9 +4,14 @@ import type {
   BotEditable,
   BotLaneRuntime,
   BotLaneTarget,
+  BotResolvedConfig,
+  BotRolloverPrompt,
+  BotRuntime,
   BotScope,
+  BotSkillRef,
   BotSourceRef,
   BotsPreviewImportParams,
+  RpcUserErrorCode,
 } from '@ptah-extension/shared';
 
 /** Advertised capabilities only; omitted lists mean unknown, not unsupported. */
@@ -99,12 +104,210 @@ export type BotStagedAssetOperations = Pick<
   'stageAvatar' | 'readAvatar' | 'save'
 >;
 
+/**
+ * Policy provider port implemented by the chat host over SQLite.
+ * Kept solely for `libs/backend/rpc-handlers` (`SqliteBotRunPolicyProvider`)
+ * until that adapter drops its duplicate `implements` clause.
+ */
+export interface BotRunPolicyProviderPort {
+  lookup(ids: { readonly routingId?: string; readonly sessionId?: string }):
+    | { readonly kind: 'none' }
+    | {
+        readonly kind: 'active';
+        readonly botId: string;
+        readonly runId: string;
+        readonly policy: {
+          readonly mode: 'ask' | 'auto' | 'deny';
+          readonly initialLevel: 'ask' | 'yolo';
+          readonly allow: readonly string[];
+          readonly deny: readonly string[];
+          readonly hostDeny: readonly string[];
+        };
+      }
+    | { readonly kind: 'refused'; readonly reason: string }
+    | { readonly kind: 'unavailable'; readonly reason: string };
+}
+
+export interface BotHostResolveInput {
+  readonly botId: string;
+  readonly workspaceRoot: string;
+  readonly runtime: BotRuntime;
+  readonly skills: readonly BotSkillRef[];
+}
+
+export type BotHostResolution =
+  | {
+      readonly ok: true;
+      readonly runtime: 'claude-sdk';
+      readonly providerId: string;
+      readonly model: string;
+      readonly effort?: string;
+      readonly accountLabel?: string;
+      readonly hostDeny: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly code:
+        | 'BOT_RUNTIME_UNSUPPORTED'
+        | 'BOT_RESOURCE_MISSING'
+        | 'BOT_POLICY_UNAVAILABLE';
+      readonly reason: string;
+    };
+
+export interface BotHostStartInput {
+  readonly botId: string;
+  readonly botName: string;
+  readonly botRevision: number;
+  readonly conversationId: string;
+  readonly linkId: string;
+  readonly tabId: string;
+  readonly workspaceRoot: string;
+  readonly runId: string;
+  readonly prompt: string;
+  readonly systemPrompt: string;
+  readonly config: BotResolvedConfig;
+  readonly isRolloverKickoff?: boolean;
+}
+
+export type BotHostStartResult =
+  | {
+      readonly started: true;
+      readonly sessionId?: string;
+    }
+  | {
+      readonly started: false;
+      readonly code: RpcUserErrorCode;
+      readonly reason: string;
+    };
+
+export interface BotHostSendInput {
+  readonly botId: string;
+  readonly botName: string;
+  readonly botRevision: number;
+  readonly conversationId: string;
+  readonly linkId: string;
+  readonly tabId: string;
+  readonly sessionId: string;
+  readonly workspaceRoot: string;
+  readonly runId: string;
+  readonly prompt: string;
+  readonly systemPrompt: string;
+  readonly config: BotResolvedConfig;
+}
+
+export type BotHostSendResult =
+  | { readonly sent: true }
+  | {
+      readonly sent: false;
+      readonly code: RpcUserErrorCode;
+      readonly reason: string;
+    };
+
+export interface BotHostSummarizeInput {
+  readonly botId: string;
+  readonly botName: string;
+  readonly conversationId: string;
+  readonly linkId: string;
+  readonly tabId: string;
+  readonly sessionId: string;
+  readonly workspaceRoot: string;
+  readonly runId?: string;
+  readonly prompt: string;
+  readonly systemPrompt: string;
+  readonly config: BotResolvedConfig;
+  readonly maxChars: number;
+  readonly timeoutMs: number;
+}
+
+export type BotHostSummarizeResult =
+  | { readonly ok: true; readonly text: string }
+  | {
+      readonly ok: false;
+      readonly code?: RpcUserErrorCode;
+      readonly reason: string;
+    };
+
+export type BotHostTurnOutcome =
+  'completed' | 'failed' | 'stopped' | 'interrupted';
+
+export type BotHostEvent =
+  | {
+      readonly type: 'session-bound';
+      readonly tabId: string;
+      readonly sessionId: string;
+    }
+  | {
+      readonly type: 'turn-settled';
+      readonly tabId?: string;
+      readonly sessionId: string;
+      readonly runId?: string;
+      readonly outcome: BotHostTurnOutcome;
+      readonly errorCode?: RpcUserErrorCode;
+      readonly error?: string;
+      readonly promptTooLong?: boolean;
+      readonly contextUsage?: BotRolloverPrompt;
+    }
+  | {
+      readonly type: 'session-ended';
+      readonly tabId?: string;
+      readonly sessionId: string;
+      readonly reason?: string;
+      readonly errorCode?: RpcUserErrorCode;
+      readonly retirementId?: string;
+    };
+
+export interface BotHostIdentity {
+  readonly pid: number;
+  readonly startedAt: number;
+}
+
+/**
+ * Host-neutral session runtime port for bot conversations. Implemented by
+ * `rpc-handlers` over `ChatSessionService` and SDK lifecycle registries.
+ */
+export interface BotSessionHostPort {
+  resolve(input: BotHostResolveInput): Promise<BotHostResolution>;
+  start(input: BotHostStartInput): Promise<BotHostStartResult>;
+  send(input: BotHostSendInput): Promise<BotHostSendResult>;
+  retireForRevision(
+    tabId: string,
+    sessionId: string,
+    retirementId?: string,
+  ): Promise<void>;
+  /** Interrupts and retires a session before `sessionId` is bound, confirming termination. */
+  retireUnboundSession?(tabId: string): Promise<boolean>;
+  interruptTurn(sessionId: string): Promise<boolean>;
+  end(sessionId: string): Promise<void>;
+  contextUsage(sessionId: string): BotRolloverPrompt | null;
+  summarize(input: BotHostSummarizeInput): Promise<BotHostSummarizeResult>;
+  subscribe(listener: (event: BotHostEvent) => void): () => void;
+  /** Optional live turn check used by `status()` when comparing missed events. */
+  isTurnActive?(sessionId: string): boolean;
+  /** Optional host process liveness probe used by `reconcile()`. */
+  isProcessAlive?(
+    pid: number,
+    startedAt: number | null,
+  ): Promise<boolean> | boolean;
+  /** Optional cross-host rollover liveness probe used by `reconcile()`. */
+  isRolloverOwnerAlive?(
+    conversationId: string,
+    token: string,
+  ): Promise<boolean> | boolean;
+  /** Optional host process identity for run claims and reconcile comparisons. */
+  hostIdentity?(): BotHostIdentity;
+}
+
+/** Predicate reporting whether bot conversation execution is admitted on this host. */
+export type BotExecutionAvailabilityPredicate = () => boolean;
+
 /** Host-neutral identities shared by Electron and CLI composition roots. */
 export const BOTS_TOKENS = {
   APPLICATION: Symbol.for('PtahBotApplication'),
+  CONVERSATION: Symbol.for('PtahBotConversation'),
   SOURCE_READER: Symbol.for('PtahBotSourceReader'),
   CATALOG: Symbol.for('PtahBotCatalog'),
   WORKSPACE_AUTHORIZATION: Symbol.for('PtahBotWorkspaceAuthorization'),
+  SESSION_HOST: Symbol.for('PtahBotSessionHost'),
   /** Multi-registration: `BotRetentionParticipant` owners of bot data. */
   RETENTION_PARTICIPANT: Symbol.for('PtahBotRetentionParticipant'),
 } as const;

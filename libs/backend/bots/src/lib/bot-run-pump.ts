@@ -1,0 +1,699 @@
+import {
+  BotRunRepositoryError,
+  type BotConversationSnapshot,
+  type BotRunRepository,
+  type ClaimNextBotRunResult,
+  type StoredBotRun,
+} from '@ptah-extension/persistence-sqlite';
+import type { BotRunSource } from '@ptah-extension/shared';
+import {
+  logInternalBotFailure,
+  mapBusyReasonToDomainError,
+  safeSendBotTurn,
+  safeStartBotSession,
+  type BotDiagnosticLogger,
+} from './bot-error-sanitization';
+import type { BotHostIdentity, BotSessionHostPort } from './bot-ports';
+import {
+  BotRunConfigResolver,
+  buildBotSystemPrompt,
+  mapRunRepoError,
+  type ResolvedBotExecution,
+} from './bot-run-config';
+import { BotDomainError } from './bot-schema-upgrades';
+
+export interface BotPumpTarget {
+  readonly conversationId: string;
+  readonly botId: string;
+  readonly workspaceRoot: string;
+}
+
+export interface BotRunPumpDependencies {
+  readonly runRepository: BotRunRepository;
+  readonly configResolver: BotRunConfigResolver;
+  readonly sessionHost: BotSessionHostPort;
+  readonly newId: () => string;
+  readonly hostIdentity: () => BotHostIdentity;
+  readonly logger?: BotDiagnosticLogger;
+}
+
+const MAX_FENCED_RETIREMENTS = 256;
+
+/**
+ * Per-conversation durable run pump. Serializes `claimNext`, session
+ * dispatch (`start` or `send`), revision-change retirement, `steer`
+ * interruption, and `stop` cancellation without ever relying on provider queues.
+ */
+export class BotRunPump {
+  private readonly locks = new Map<string, Promise<void>>();
+  private readonly targets = new Map<string, BotPumpTarget>();
+  private readonly dispatchingRunIds = new Set<string>();
+  private readonly steeringRunIds = new Set<string>();
+  private readonly stoppingRunIds = new Set<string>();
+  private readonly stoppingConversations = new Set<string>();
+  private readonly rerunNeeded = new Set<string>();
+  private readonly expectedRetirements = new Set<string>();
+  private readonly retiredSessions = new Set<string>();
+  private disposed = false;
+
+  constructor(private readonly deps: BotRunPumpDependencies) {}
+
+  rememberTarget(target: BotPumpTarget): void {
+    this.targets.set(target.conversationId, target);
+  }
+
+  getTarget(conversationId: string): BotPumpTarget | undefined {
+    return this.targets.get(conversationId);
+  }
+
+  isDispatching(runId: string): boolean {
+    return this.dispatchingRunIds.has(runId);
+  }
+
+  isSteering(runId: string): boolean {
+    return this.steeringRunIds.has(runId);
+  }
+
+  isStopping(runId: string): boolean {
+    return this.stoppingRunIds.has(runId);
+  }
+
+  requestRerun(conversationId: string): void {
+    this.rerunNeeded.add(conversationId);
+  }
+
+  /**
+   * Returns true if a `session-ended` event corresponds to an expected
+   * `retireForRevision` call and must not settle the next claimed run.
+   */
+  consumeExpectedRetirement(
+    retirementId: string | undefined,
+    sessionId: string,
+    reason: string | undefined,
+  ): boolean {
+    if (
+      retirementId !== undefined &&
+      this.expectedRetirements.has(retirementId)
+    ) {
+      this.expectedRetirements.delete(retirementId);
+      this.retiredSessions.delete(sessionId);
+      return true;
+    }
+    if (reason === 'config-reinit' && this.retiredSessions.has(sessionId)) {
+      this.retiredSessions.delete(sessionId);
+      return true;
+    }
+    return false;
+  }
+
+  async dispatchNext(
+    target: BotPumpTarget,
+    options: { readonly propagateConfigError?: boolean } = {},
+  ): Promise<void> {
+    if (this.disposed) return;
+    this.rememberTarget(target);
+    await this.withConversationLock(target.conversationId, async () => {
+      await this.dispatchLocked(target, options.propagateConfigError === true);
+    });
+  }
+
+  async steer(input: {
+    readonly target: BotPumpTarget;
+    readonly clientMessageId: string;
+    readonly source: BotRunSource;
+    readonly prompt: string;
+  }): Promise<StoredBotRun> {
+    if (this.disposed) {
+      throw new BotDomainError(
+        'PERSISTENCE_UNAVAILABLE',
+        'Bot conversation service has been disposed.',
+      );
+    }
+    this.rememberTarget(input.target);
+    return this.withConversationLock(input.target.conversationId, async () => {
+      // Exact clientMessageId deduplication inside serialization BEFORE interrupting.
+      const existing = this.deps.runRepository.findRunByClientMessageId(
+        input.target.conversationId,
+        input.clientMessageId,
+      );
+      if (existing) {
+        return existing;
+      }
+
+      const snapshot = this.findConversationOrThrow(input.target);
+      if (snapshot.conversation.rolloverToken !== null) {
+        throw new BotDomainError(
+          'BOT_ROLLOVER_IN_PROGRESS',
+          'Bot conversation rollover is in progress.',
+        );
+      }
+
+      const activeRun = snapshot.activeRun;
+      if (activeRun === null) {
+        const enqueued = this.deps.runRepository.enqueue({
+          conversationId: input.target.conversationId,
+          clientMessageId: input.clientMessageId,
+          mode: 'queue',
+          source: input.source,
+          prompt: input.prompt,
+          steersRunId: null,
+        });
+        if (enqueued.status === 'busy') {
+          throw mapBusyReasonToDomainError(enqueued.reason);
+        }
+        if (enqueued.created) {
+          await this.dispatchLocked(input.target, true);
+        }
+        return (
+          this.deps.runRepository.findRunByClientMessageId(
+            input.target.conversationId,
+            input.clientMessageId,
+          ) ?? enqueued.run
+        );
+      }
+
+      this.assertActiveRunOwnedByHost(activeRun);
+      const sessionId =
+        activeRun.sessionId ?? snapshot.activeLink?.sessionId ?? null;
+      if (sessionId === null) {
+        throw new BotDomainError(
+          'BOT_ACTIVE_WORK',
+          'Cannot steer active run before session is bound.',
+        );
+      }
+
+      this.steeringRunIds.add(activeRun.id);
+      let interrupted = false;
+      try {
+        interrupted = await this.safeInterruptTurn(sessionId);
+      } finally {
+        if (!interrupted) {
+          this.steeringRunIds.delete(activeRun.id);
+        }
+      }
+      if (!interrupted) {
+        throw new BotDomainError(
+          'BOT_ACTIVE_WORK',
+          'Failed to interrupt the active turn.',
+        );
+      }
+
+      try {
+        this.deps.runRepository.settleRun({
+          runId: activeRun.id,
+          state: 'steered',
+        });
+      } finally {
+        this.steeringRunIds.delete(activeRun.id);
+      }
+
+      const enqueued = this.deps.runRepository.enqueue({
+        conversationId: input.target.conversationId,
+        clientMessageId: input.clientMessageId,
+        mode: 'queue',
+        source: input.source,
+        prompt: input.prompt,
+        steersRunId: activeRun.id,
+      });
+      if (enqueued.status === 'busy') {
+        throw mapBusyReasonToDomainError(enqueued.reason);
+      }
+      if (enqueued.created) {
+        await this.dispatchLocked(input.target, true);
+      }
+      return (
+        this.deps.runRepository.findRunByClientMessageId(
+          input.target.conversationId,
+          input.clientMessageId,
+        ) ?? enqueued.run
+      );
+    });
+  }
+
+  async stop(target: BotPumpTarget): Promise<{
+    readonly stoppedRunId: string | null;
+    readonly cancelled: StoredBotRun[];
+  }> {
+    this.rememberTarget(target);
+    this.stoppingConversations.add(target.conversationId);
+    try {
+      return await this.withConversationLock(
+        target.conversationId,
+        async () => {
+          const snapshot = this.findConversationOrThrow(target);
+          const activeRun = snapshot.activeRun;
+          if (activeRun === null) {
+            const cancelled = this.deps.runRepository.cancelQueued(
+              target.conversationId,
+            );
+            return { stoppedRunId: null, cancelled };
+          }
+
+          // Check host ownership BEFORE mutating the queue or settling the run.
+          this.assertActiveRunOwnedByHost(activeRun);
+
+          const sessionId =
+            activeRun.sessionId ?? snapshot.activeLink?.sessionId ?? null;
+          const tabId = snapshot.activeLink?.tabId ?? null;
+
+          this.stoppingRunIds.add(activeRun.id);
+          try {
+            const confirmed = await this.confirmStopInterruption(
+              target,
+              sessionId,
+              tabId,
+            );
+            if (!confirmed) {
+              throw new BotDomainError(
+                'BOT_ACTIVE_WORK',
+                'Failed to interrupt the active turn.',
+              );
+            }
+
+            this.deps.runRepository.settleRun({
+              runId: activeRun.id,
+              state: 'stopped',
+            });
+            const cancelled = this.deps.runRepository.cancelQueued(
+              target.conversationId,
+            );
+            return {
+              stoppedRunId: activeRun.id,
+              cancelled,
+            };
+          } finally {
+            this.stoppingRunIds.delete(activeRun.id);
+          }
+        },
+      );
+    } finally {
+      this.stoppingConversations.delete(target.conversationId);
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.rerunNeeded.clear();
+    this.expectedRetirements.clear();
+    this.retiredSessions.clear();
+  }
+
+  private async dispatchLocked(
+    target: BotPumpTarget,
+    propagateConfigError: boolean,
+  ): Promise<void> {
+    while (!this.disposed) {
+      this.rerunNeeded.delete(target.conversationId);
+      if (this.stoppingConversations.has(target.conversationId)) return;
+
+      const snapshot = this.findConversationOrThrow(target);
+      if (snapshot.activeRun !== null) return;
+      if (snapshot.conversation.rolloverToken !== null) return;
+      if (snapshot.queued.length === 0) return;
+
+      const prevRun = snapshot.activeLink
+        ? this.deps.runRepository.activeOrLatestRun(snapshot.activeLink.id)
+        : null;
+      const headRunId = snapshot.queued[0].id;
+
+      let resolved: ResolvedBotExecution;
+      try {
+        resolved = await this.deps.configResolver.resolveForClaim(
+          target.botId,
+          target.workspaceRoot,
+        );
+      } catch (error: unknown) {
+        const errorCode =
+          error instanceof BotDomainError
+            ? error.code
+            : 'BOT_POLICY_UNAVAILABLE';
+        this.failQueuedHeadSafely(headRunId, errorCode);
+        if (propagateConfigError) throw error;
+        logInternalBotFailure(
+          this.deps.logger,
+          'Pump halted due to config resolution error',
+          error,
+        );
+        return;
+      }
+
+      if (this.stoppingConversations.has(target.conversationId)) return;
+
+      let retiredForRevision = false;
+      const revisionChanged =
+        prevRun?.revision !== null &&
+        prevRun?.revision !== undefined &&
+        prevRun.revision !== resolved.bot.revision;
+      const transitioningFromSummaryOnly =
+        prevRun?.config?.policy.noTools === true &&
+        resolved.config.policy.noTools !== true;
+      if (
+        snapshot.activeLink?.sessionId !== null &&
+        snapshot.activeLink?.sessionId !== undefined &&
+        (revisionChanged || transitioningFromSummaryOnly)
+      ) {
+        await this.retireForRevisionFenced(
+          snapshot.activeLink.tabId,
+          snapshot.activeLink.sessionId,
+        );
+        retiredForRevision = true;
+        if (this.stoppingConversations.has(target.conversationId)) return;
+      }
+
+      let claimResult = this.claimNextRun(target, snapshot, resolved);
+      if (
+        claimResult.status === 'refused' &&
+        claimResult.reason === 'stale-revision'
+      ) {
+        try {
+          resolved = await this.deps.configResolver.resolveForClaim(
+            target.botId,
+            target.workspaceRoot,
+          );
+        } catch (error: unknown) {
+          const errorCode =
+            error instanceof BotDomainError
+              ? error.code
+              : 'BOT_POLICY_UNAVAILABLE';
+          this.failQueuedHeadSafely(headRunId, errorCode);
+          if (propagateConfigError) throw error;
+          logInternalBotFailure(
+            this.deps.logger,
+            'Pump halted on stale-revision re-resolve error',
+            error,
+          );
+          return;
+        }
+        if (this.stoppingConversations.has(target.conversationId)) return;
+        if (
+          !retiredForRevision &&
+          snapshot.activeLink?.sessionId !== null &&
+          snapshot.activeLink?.sessionId !== undefined &&
+          prevRun?.revision !== null &&
+          prevRun?.revision !== undefined &&
+          prevRun.revision !== resolved.bot.revision
+        ) {
+          await this.retireForRevisionFenced(
+            snapshot.activeLink.tabId,
+            snapshot.activeLink.sessionId,
+          );
+          if (this.stoppingConversations.has(target.conversationId)) return;
+        }
+        claimResult = this.claimNextRun(target, snapshot, resolved);
+      }
+
+      if (
+        claimResult.status === 'empty' ||
+        claimResult.status === 'lost-claim'
+      ) {
+        return;
+      }
+      if (claimResult.status === 'refused') {
+        if (claimResult.reason === 'stale-revision') {
+          if (propagateConfigError) {
+            throw new BotDomainError(
+              'BOT_REVISION_CONFLICT',
+              'Bot definition changed while claiming run.',
+            );
+          }
+          this.deps.logger?.debug(
+            'Pump stopped after repeated stale-revision claim refusal.',
+          );
+          return;
+        }
+        const currentHeadId =
+          this.findConversationOrThrow(target).queued[0]?.id ?? headRunId;
+        this.failQueuedHeadSafely(currentHeadId, 'BOT_DISABLED');
+        if (propagateConfigError) {
+          throw new BotDomainError('BOT_DISABLED', 'Bot is disabled.');
+        }
+        this.deps.logger?.debug(
+          'Pump stopped due to bot-disabled claim refusal.',
+        );
+        return;
+      }
+
+      const claimed = claimResult;
+      const systemPrompt = buildBotSystemPrompt({
+        botName: resolved.bot.name,
+        instructions: resolved.bot.instructions,
+        skills: resolved.bot.skills,
+        handoffSummary: claimed.link.handoffSummary,
+      });
+
+      this.dispatchingRunIds.add(claimed.run.id);
+      let failed = false;
+      try {
+        const revision = claimed.run.revision ?? resolved.bot.revision;
+        if (claimed.link.sessionId === null) {
+          const outcome = await safeStartBotSession(
+            this.deps.sessionHost,
+            {
+              botId: resolved.bot.id,
+              botName: resolved.bot.name,
+              botRevision: revision,
+              conversationId: target.conversationId,
+              linkId: claimed.link.id,
+              tabId: claimed.link.tabId,
+              workspaceRoot: resolved.workspaceRoot,
+              runId: claimed.run.id,
+              prompt: claimed.run.prompt,
+              systemPrompt,
+              config: resolved.config,
+            },
+            this.deps.logger,
+          );
+          if (!outcome.started) {
+            this.deps.runRepository.settleRun({
+              runId: claimed.run.id,
+              state: 'failed',
+              error: outcome.code,
+            });
+            failed = true;
+          } else {
+            if (outcome.sessionId) {
+              this.deps.runRepository.bindSession(
+                claimed.link.tabId,
+                outcome.sessionId,
+              );
+            }
+            this.markRunningIfStillStarting(claimed.link.id, claimed.run.id);
+          }
+        } else {
+          const outcome = await safeSendBotTurn(
+            this.deps.sessionHost,
+            {
+              botId: resolved.bot.id,
+              botName: resolved.bot.name,
+              botRevision: revision,
+              conversationId: target.conversationId,
+              linkId: claimed.link.id,
+              tabId: claimed.link.tabId,
+              sessionId: claimed.link.sessionId,
+              workspaceRoot: resolved.workspaceRoot,
+              runId: claimed.run.id,
+              prompt: claimed.run.prompt,
+              systemPrompt,
+              config: resolved.config,
+            },
+            this.deps.logger,
+          );
+          if (!outcome.sent) {
+            this.deps.runRepository.settleRun({
+              runId: claimed.run.id,
+              state: 'failed',
+              error: outcome.code,
+            });
+            failed = true;
+          } else {
+            this.markRunningIfStillStarting(claimed.link.id, claimed.run.id);
+          }
+        }
+      } finally {
+        this.dispatchingRunIds.delete(claimed.run.id);
+      }
+
+      if (failed) return;
+      if (!this.rerunNeeded.has(target.conversationId)) return;
+    }
+  }
+
+  private claimNextRun(
+    target: BotPumpTarget,
+    snapshot: BotConversationSnapshot,
+    resolved: ResolvedBotExecution,
+  ): ClaimNextBotRunResult {
+    const identity = this.deps.hostIdentity();
+    try {
+      return this.deps.runRepository.claimNext({
+        conversationId: target.conversationId,
+        expectedRevision: resolved.bot.revision,
+        botRevision: resolved.bot.revision,
+        botName: resolved.bot.name,
+        config: resolved.config,
+        hostPid: identity.pid,
+        hostStartedAt: identity.startedAt,
+        ...(snapshot.activeLink === null
+          ? {
+              initialTabId: this.deps.newId(),
+              initialLinkId: this.deps.newId(),
+            }
+          : { linkId: snapshot.activeLink.id }),
+      });
+    } catch (error: unknown) {
+      if (
+        error instanceof BotRunRepositoryError &&
+        (error.code === 'active-work' || error.code === 'rollover-in-progress')
+      ) {
+        return { status: 'lost-claim', reason: error.code };
+      }
+      mapRunRepoError(error);
+    }
+  }
+
+  private async retireForRevisionFenced(
+    tabId: string,
+    sessionId: string,
+  ): Promise<void> {
+    const retirementId = this.deps.newId();
+    this.recordExpectedRetirement(retirementId, sessionId);
+    await this.deps.sessionHost.retireForRevision(
+      tabId,
+      sessionId,
+      retirementId,
+    );
+  }
+
+  private recordExpectedRetirement(
+    retirementId: string,
+    sessionId: string,
+  ): void {
+    if (this.expectedRetirements.size >= MAX_FENCED_RETIREMENTS) {
+      const oldest = this.expectedRetirements.values().next().value;
+      if (oldest !== undefined) this.expectedRetirements.delete(oldest);
+    }
+    if (this.retiredSessions.size >= MAX_FENCED_RETIREMENTS) {
+      const oldest = this.retiredSessions.values().next().value;
+      if (oldest !== undefined) this.retiredSessions.delete(oldest);
+    }
+    this.expectedRetirements.add(retirementId);
+    this.retiredSessions.add(sessionId);
+  }
+
+  private assertActiveRunOwnedByHost(activeRun: StoredBotRun): void {
+    const identity = this.deps.hostIdentity();
+    if (
+      activeRun.hostPid !== identity.pid ||
+      activeRun.hostStartedAt !== identity.startedAt
+    ) {
+      throw new BotDomainError(
+        'BOT_SESSION_OWNED',
+        'Active bot run is owned by another host process.',
+      );
+    }
+  }
+
+  private async confirmStopInterruption(
+    target: BotPumpTarget,
+    sessionId: string | null,
+    tabId: string | null,
+  ): Promise<boolean> {
+    if (sessionId !== null) {
+      return this.safeInterruptTurn(sessionId);
+    }
+    if (tabId === null) return false;
+    const retired = await this.safeRetireUnbound(tabId);
+    if (!retired) return false;
+    // If session-bound arrived concurrently before/during retirement, interrupt it too.
+    const latest = this.findConversationOrThrow(target);
+    const boundSessionId =
+      latest.activeRun?.sessionId ?? latest.activeLink?.sessionId ?? null;
+    if (boundSessionId !== null) {
+      return this.safeInterruptTurn(boundSessionId);
+    }
+    return true;
+  }
+
+  private async safeInterruptTurn(sessionId: string): Promise<boolean> {
+    try {
+      return await this.deps.sessionHost.interruptTurn(sessionId);
+    } catch (error: unknown) {
+      logInternalBotFailure(
+        this.deps.logger,
+        'Failed to interrupt turn',
+        error,
+      );
+      return false;
+    }
+  }
+
+  private async safeRetireUnbound(tabId: string): Promise<boolean> {
+    try {
+      if (this.deps.sessionHost.retireUnboundSession) {
+        return await this.deps.sessionHost.retireUnboundSession(tabId);
+      }
+      return await this.deps.sessionHost.interruptTurn(tabId);
+    } catch (error: unknown) {
+      logInternalBotFailure(
+        this.deps.logger,
+        'Failed to retire unbound session during stop',
+        error,
+      );
+      return false;
+    }
+  }
+
+  private failQueuedHeadSafely(runId: string, errorCode: string): void {
+    try {
+      this.deps.runRepository.failQueuedRun(runId, errorCode);
+    } catch (error: unknown) {
+      logInternalBotFailure(
+        this.deps.logger,
+        'Failed to record dispatch refusal on queued head run',
+        error,
+      );
+    }
+  }
+
+  private markRunningIfStillStarting(linkId: string, runId: string): void {
+    const latest = this.deps.runRepository.activeOrLatestRun(linkId);
+    if (latest?.id === runId && latest.state === 'starting') {
+      this.deps.runRepository.markRunning(runId);
+    }
+  }
+
+  private findConversationOrThrow(
+    target: BotPumpTarget,
+  ): BotConversationSnapshot {
+    const snapshot = this.deps.runRepository.findConversation(
+      target.botId,
+      target.workspaceRoot,
+    );
+    if (!snapshot) {
+      throw new BotDomainError('BOT_NOT_FOUND', 'Bot conversation not found.');
+    }
+    return snapshot;
+  }
+
+  private async withConversationLock<T>(
+    conversationId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const previous = this.locks.get(conversationId) ?? Promise.resolve();
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = previous.then(() => gate);
+    this.locks.set(conversationId, chained);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release?.();
+      if (this.locks.get(conversationId) === chained) {
+        this.locks.delete(conversationId);
+      }
+    }
+  }
+}

@@ -1,0 +1,882 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import {
+  MIGRATIONS,
+  SqliteBotRepository,
+  SqliteBotRunRepository,
+  type SqliteDatabase,
+} from '@ptah-extension/persistence-sqlite';
+import type { BotDefinitionV2, BotScope } from '@ptah-extension/shared';
+import type {
+  BotHostEvent,
+  BotSessionHostPort,
+  BotWorkspaceAuthorizationPort,
+} from './bot-ports';
+import { BotRunConfigResolver } from './bot-run-config';
+import { BotRunPump, type BotPumpTarget } from './bot-run-pump';
+
+const ROOT = '/workspace/project';
+const scope: BotScope = { kind: 'workspace', workspaceRoot: ROOT };
+
+function sqlValue(input: unknown): SQLInputValue {
+  if (
+    input === null ||
+    typeof input === 'string' ||
+    typeof input === 'number' ||
+    typeof input === 'bigint' ||
+    input instanceof Uint8Array
+  ) {
+    return input;
+  }
+  throw new Error('Unexpected SQLite parameter');
+}
+
+function createSqliteStores() {
+  const raw = new DatabaseSync(':memory:');
+  raw.exec('PRAGMA foreign_keys = ON');
+  for (const version of [84, 105]) {
+    const migration = MIGRATIONS.find((entry) => entry.version === version);
+    if (!migration?.sql) throw new Error(`Migration ${version} missing`);
+    raw.exec(migration.sql);
+  }
+  const db: SqliteDatabase = {
+    exec: (text) => raw.exec(text),
+    prepare: (text) => {
+      const stmt = raw.prepare(text);
+      return {
+        run: (...params: unknown[]) => {
+          const result = stmt.run(...params.map(sqlValue));
+          return {
+            changes: Number(result.changes),
+            lastInsertRowid: result.lastInsertRowid,
+          };
+        },
+        get: (...params: unknown[]) => stmt.get(...params.map(sqlValue)),
+        all: (...params: unknown[]) => stmt.all(...params.map(sqlValue)),
+        iterate: function* (...params: unknown[]) {
+          yield* stmt.iterate(...params.map(sqlValue));
+        },
+      };
+    },
+    pragma: (text) => raw.exec(`PRAGMA ${text}`),
+    close: () => raw.close(),
+    get open() {
+      return raw.isOpen;
+    },
+    get inTransaction() {
+      return raw.isTransaction;
+    },
+    transaction: (fn) => fn,
+  };
+  let nowMs = 10_000;
+  let seq = 0;
+  const botRepo = new SqliteBotRepository({ db }, { debug: jest.fn() });
+  botRepo.configure({ now: () => nowMs });
+  const runRepo = new SqliteBotRunRepository({ db }, { debug: jest.fn() });
+  runRepo.configure({
+    now: () => nowMs,
+    newId: () => `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`,
+  });
+  return {
+    raw,
+    botRepo,
+    runRepo,
+    tick: (ms = 10) => {
+      nowMs += ms;
+    },
+    newId: () => `10000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`,
+  };
+}
+
+function makeBot(overrides: Partial<BotDefinitionV2> = {}): BotDefinitionV2 {
+  return {
+    schemaVersion: 2,
+    id: randomUUID(),
+    revision: 1,
+    name: 'PumpBot',
+    description: '',
+    instructions: 'Revision 1 instructions',
+    scope,
+    runtime: { kind: 'default' },
+    memoryScope: { kind: 'private' },
+    skills: [],
+    toolRequirements: { allow: [], deny: [] },
+    triggers: [],
+    approvalRules: { mode: 'ask' },
+    enabled: true,
+    createdAt: 1000,
+    updatedAt: 1000,
+    archivedAt: null,
+    origin: { kind: 'manual' },
+    ...overrides,
+  };
+}
+
+function enqueueOrThrow(
+  runRepo: SqliteBotRunRepository,
+  input: Parameters<SqliteBotRunRepository['enqueue']>[0],
+) {
+  const res = runRepo.enqueue(input);
+  if (res.status !== 'enqueued') {
+    throw new Error(`Expected enqueued, got ${res.status}`);
+  }
+  return res.run;
+}
+
+function createFakeHost() {
+  const listeners = new Set<(event: BotHostEvent) => void>();
+  const started: Parameters<BotSessionHostPort['start']>[0][] = [];
+  const sent: Parameters<BotSessionHostPort['send']>[0][] = [];
+  const retired: Array<{
+    tabId: string;
+    sessionId: string;
+    retirementId?: string;
+  }> = [];
+  const retiredUnbound: string[] = [];
+  const interrupted: string[] = [];
+
+  const host: BotSessionHostPort = {
+    resolve: jest.fn(async () => ({
+      ok: true as const,
+      runtime: 'claude-sdk' as const,
+      providerId: 'claude-cli',
+      model: 'claude-sonnet-4-6',
+      hostDeny: ['execute_code'],
+    })),
+    start: jest.fn(async (input) => {
+      started.push(input);
+      return { started: true as const, sessionId: `sdk-${input.tabId}` };
+    }),
+    send: jest.fn(async (input) => {
+      sent.push(input);
+      return { sent: true as const };
+    }),
+    retireForRevision: jest.fn(async (tabId, sessionId, retirementId) => {
+      retired.push({ tabId, sessionId, retirementId });
+    }),
+    retireUnboundSession: jest.fn(async (tabId) => {
+      retiredUnbound.push(tabId);
+      return true;
+    }),
+    interruptTurn: jest.fn(async (sessionId) => {
+      interrupted.push(sessionId);
+      return true;
+    }),
+    end: jest.fn(async () => undefined),
+    contextUsage: () => null,
+    summarize: async () => ({ ok: true, text: 'summary' }),
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  return { host, started, sent, retired, retiredUnbound, interrupted };
+}
+
+describe('BotRunPump', () => {
+  let stores: ReturnType<typeof createSqliteStores>;
+
+  beforeEach(() => {
+    stores = createSqliteStores();
+  });
+
+  afterEach(() => {
+    stores.raw.close();
+  });
+
+  it('claims queued runs in FIFO order, enforces one active run, and retires on revision change', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, started, sent, retired } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    const r1 = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'First',
+    });
+    const r2 = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Second',
+    });
+
+    await pump.dispatchNext(target);
+    // Second dispatch while first is active does not claim r2.
+    await pump.dispatchNext(target);
+
+    expect(started).toHaveLength(1);
+    expect(started[0].runId).toBe(r1.id);
+    expect(started[0].botRevision).toBe(1);
+    expect(stores.runRepo.findConversation(bot.id, ROOT)?.activeRun?.id).toBe(
+      r1.id,
+    );
+
+    // Edit bot to revision 2 before r2 is claimed.
+    stores.botRepo.save(
+      {
+        ...bot,
+        revision: 2,
+        instructions: 'Revision 2 instructions',
+        updatedAt: 2000,
+      },
+      1,
+    );
+    stores.runRepo.settleRun({ runId: r1.id, state: 'completed' });
+    await pump.dispatchNext(target);
+
+    expect(retired).toEqual([
+      {
+        tabId: started[0].tabId,
+        sessionId: `sdk-${started[0].tabId}`,
+        retirementId: expect.any(String),
+      },
+    ]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].runId).toBe(r2.id);
+    expect(sent[0].botRevision).toBe(2);
+    expect(sent[0].systemPrompt).toContain('Revision 2 instructions');
+    // Retirement ran BEFORE claimNext, and its fence consumes matching session-ended events.
+    expect(
+      pump.consumeExpectedRetirement(
+        retired[0].retirementId,
+        `sdk-${started[0].tabId}`,
+        'config-reinit',
+      ),
+    ).toBe(true);
+    expect(
+      pump.consumeExpectedRetirement(
+        retired[0].retirementId,
+        `sdk-${started[0].tabId}`,
+        'config-reinit',
+      ),
+    ).toBe(false);
+  });
+
+  it('steers active run ahead of queued messages and refuses when interrupt fails', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, sent } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    const first = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Long task',
+    });
+    const queuedLater = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Normal queued',
+    });
+
+    await pump.dispatchNext(target);
+
+    // Failed interrupt keeps first active and refuses steer.
+    (host.interruptTurn as jest.Mock).mockResolvedValueOnce(false);
+    await expect(
+      pump.steer({
+        target,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'Steer fail',
+      }),
+    ).rejects.toMatchObject({ code: 'BOT_ACTIVE_WORK' });
+    expect(stores.runRepo.findConversation(bot.id, ROOT)?.activeRun?.id).toBe(
+      first.id,
+    );
+
+    // Successful interrupt settles first as steered and runs steering message before queuedLater.
+    const steerRun = await pump.steer({
+      target,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Steer now',
+    });
+    expect(steerRun.steersRunId).toBe(first.id);
+    expect(steerRun.state).toBe('running');
+    expect(sent[0].runId).toBe(steerRun.id);
+
+    const history = stores.runRepo.listRuns({ conversationId: conv.id }).runs;
+    expect(history.find((r) => r.id === first.id)?.state).toBe('steered');
+    expect(
+      stores.runRepo.findConversation(bot.id, ROOT)?.queued.map((r) => r.id),
+    ).toEqual([queuedLater.id]);
+  });
+
+  it('stops active run, cancels queued runs, and leaves rest queued on missing resource failure', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    const first = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Running',
+    });
+    const q1 = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Queued 1',
+    });
+    await pump.dispatchNext(target);
+
+    const stopped = await pump.stop(target);
+    expect(stopped.stoppedRunId).toBe(first.id);
+    expect(stopped.cancelled.map((r) => r.id)).toEqual([q1.id]);
+    expect(stores.runRepo.findConversation(bot.id, ROOT)?.activeRun).toBeNull();
+
+    // Missing resource on send settles that run failed while leaving next queued.
+    (host.send as jest.Mock).mockResolvedValueOnce({
+      sent: false,
+      code: 'BOT_RESOURCE_MISSING',
+      reason: 'Model gone',
+    });
+    const failRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Will fail',
+    });
+    const stillQueued = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Stays queued',
+    });
+    await pump.dispatchNext(target);
+
+    const snap = stores.runRepo.findConversation(bot.id, ROOT);
+    expect(snap?.activeRun).toBeNull();
+    expect(snap?.queued.map((r) => r.id)).toEqual([stillQueued.id]);
+    const latest = stores.runRepo
+      .listRuns({ conversationId: conv.id })
+      .runs.find((r) => r.id === failRun.id);
+    expect(latest?.state).toBe('failed');
+    expect(latest?.error).toBe('BOT_RESOURCE_MISSING');
+  });
+
+  it('re-resolves and retries claimNext once when bot is edited while resolveForClaim is pending', async () => {
+    const bot = makeBot({
+      instructions: 'Rev 1',
+      approvalRules: { mode: 'auto' },
+    });
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, started } = createFakeHost();
+    let resolveCount = 0;
+    const origResolve = host.resolve.bind(host);
+    host.resolve = jest.fn(async (input) => {
+      resolveCount++;
+      if (resolveCount === 1) {
+        // Edit bot to revision 2 (denying Bash & switching to ask) mid-resolve.
+        stores.botRepo.save(
+          {
+            ...bot,
+            revision: 2,
+            instructions: 'Rev 2',
+            approvalRules: { mode: 'ask' },
+            toolRequirements: { allow: [], deny: ['Bash'] },
+            updatedAt: 2000,
+          },
+          1,
+        );
+      }
+      return origResolve(input);
+    });
+
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    const run = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'After edit race',
+    });
+
+    await pump.dispatchNext(target);
+
+    expect(resolveCount).toBe(2);
+    expect(started).toHaveLength(1);
+    expect(started[0].runId).toBe(run.id);
+    expect(started[0].botRevision).toBe(2);
+    expect(started[0].config.policy.mode).toBe('ask');
+    expect(started[0].config.policy.deny).toEqual(['Bash']);
+  });
+
+  it('refuses foreign-host stop with BOT_SESSION_OWNED before mutating queue and requires confirmed interruption', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, interrupted, retiredUnbound } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pumpHostA = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 111, startedAt: 1000 }),
+    });
+    const pumpHostB = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 222, startedAt: 2000 }),
+    });
+
+    // Case 1: Active run owned by Host A (unbound sessionId = null initially).
+    (host.start as jest.Mock).mockResolvedValueOnce({ started: true });
+    const activeRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Owned by A',
+    });
+    const queuedRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Stay queued on foreign stop',
+    });
+    await pumpHostA.dispatchNext(target);
+
+    // Host B attempts stop -> BOT_SESSION_OWNED, queue untouched, no interrupt.
+    await expect(pumpHostB.stop(target)).rejects.toMatchObject({
+      code: 'BOT_SESSION_OWNED',
+    });
+    expect(interrupted).toHaveLength(0);
+    expect(retiredUnbound).toHaveLength(0);
+    const afterForeign = stores.runRepo.findConversation(bot.id, ROOT);
+    expect(afterForeign?.activeRun?.id).toBe(activeRun.id);
+    expect(afterForeign?.queued.map((r) => r.id)).toEqual([queuedRun.id]);
+
+    // Case 2: Host A attempts stop before binding, retireUnboundSession returns false -> refused, slot held.
+    (host.retireUnboundSession as jest.Mock).mockResolvedValueOnce(false);
+    await expect(pumpHostA.stop(target)).rejects.toMatchObject({
+      code: 'BOT_ACTIVE_WORK',
+    });
+    expect(stores.runRepo.findConversation(bot.id, ROOT)?.activeRun?.id).toBe(
+      activeRun.id,
+    );
+    expect(
+      stores.runRepo.findConversation(bot.id, ROOT)?.queued.map((r) => r.id),
+    ).toEqual([queuedRun.id]);
+
+    // Case 3: Host A retires unbound session and confirms true -> active settled stopped, queue cancelled.
+    const stoppedUnbound = await pumpHostA.stop(target);
+    expect(stoppedUnbound.stoppedRunId).toBe(activeRun.id);
+    expect(stoppedUnbound.cancelled.map((r) => r.id)).toEqual([queuedRun.id]);
+    expect(retiredUnbound.length).toBeGreaterThanOrEqual(1);
+    expect(stores.runRepo.findConversation(bot.id, ROOT)?.activeRun).toBeNull();
+  });
+
+  it('deduplicates steer retries beyond latest 100 rows and concurrent identical steer calls before interrupting', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, interrupted } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    const oldClientId = randomUUID();
+    const oldRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: oldClientId,
+      source: 'ui',
+      prompt: 'Very old run',
+    });
+    await pump.dispatchNext(target);
+    stores.runRepo.settleRun({ runId: oldRun.id, state: 'completed' });
+
+    // Push 102 newer runs so oldRun falls outside listRuns({ limit: 100 }).
+    for (let i = 0; i < 102; i++) {
+      const r = enqueueOrThrow(stores.runRepo, {
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: `Filler ${i}`,
+      });
+      stores.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: {
+          schemaVersion: 1,
+          runtime: 'claude-sdk',
+          providerId: 'claude-cli',
+          model: 'claude-sonnet-4-6',
+          skills: [],
+          memoryScope: { kind: 'private' },
+          policy: {
+            mode: 'ask',
+            initialLevel: 'ask',
+            allow: [],
+            deny: [],
+            hostDeny: [],
+          },
+        },
+        hostPid: 123,
+        hostStartedAt: 1000,
+      });
+      stores.runRepo.settleRun({ runId: r.id, state: 'completed' });
+    }
+
+    // Start a live active run today.
+    const todayRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Active today',
+    });
+    await pump.dispatchNext(target);
+    expect(interrupted).toHaveLength(0);
+
+    // Retry oldClientId as steer -> must return oldRun WITHOUT interrupting todayRun.
+    const retriedOld = await pump.steer({
+      target,
+      clientMessageId: oldClientId,
+      source: 'ui',
+      prompt: 'Very old run',
+    });
+    expect(retriedOld.id).toBe(oldRun.id);
+    expect(interrupted).toHaveLength(0);
+    expect(stores.runRepo.findConversation(bot.id, ROOT)?.activeRun?.id).toBe(
+      todayRun.id,
+    );
+
+    // Concurrent identical steer attempts must interrupt only ONCE.
+    const steerClientId = randomUUID();
+    const [s1, s2] = await Promise.all([
+      pump.steer({
+        target,
+        clientMessageId: steerClientId,
+        source: 'ui',
+        prompt: 'Concurrent steer',
+      }),
+      pump.steer({
+        target,
+        clientMessageId: steerClientId,
+        source: 'ui',
+        prompt: 'Concurrent steer',
+      }),
+    ]);
+    expect(s1.id).toBe(s2.id);
+    expect(s1.steersRunId).toBe(todayRun.id);
+    expect(interrupted).toHaveLength(1);
+  });
+
+  it('records visible refusal on queued head run for missing resource, unsupported main provider, and bot-disabled while leaving later input queued', async () => {
+    const bot = makeBot({ skills: [{ id: 'code-review' }] });
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    const headMissingSkill = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Head missing skill',
+    });
+    const headUnsupportedMain = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Head unsupported main',
+    });
+    const headDisabled = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Head disabled',
+    });
+    const tailQueued = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Tail stays queued',
+    });
+
+    // 1. Missing resource during background pump marks only head failed with BOT_RESOURCE_MISSING.
+    (host.resolve as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      code: 'BOT_RESOURCE_MISSING',
+      reason: 'Skill code-review missing',
+    });
+    await pump.dispatchNext(target);
+    let snap = stores.runRepo.findConversation(bot.id, ROOT);
+    expect(snap?.queued.map((r) => r.id)).toEqual([
+      headUnsupportedMain.id,
+      headDisabled.id,
+      tailQueued.id,
+    ]);
+    expect(
+      stores.runRepo
+        .listRuns({ conversationId: conv.id })
+        .runs.find((r) => r.id === headMissingSkill.id),
+    ).toMatchObject({ state: 'failed', error: 'BOT_RESOURCE_MISSING' });
+
+    // 2. Unsupported main provider marks only new head failed with BOT_RUNTIME_UNSUPPORTED.
+    stores.botRepo.save(
+      {
+        ...bot,
+        revision: 2,
+        runtime: {
+          kind: 'main',
+          providerId: 'openrouter',
+          model: 'anthropic/claude-sonnet-4',
+        },
+        updatedAt: 2000,
+      },
+      1,
+    );
+    await pump.dispatchNext(target);
+    snap = stores.runRepo.findConversation(bot.id, ROOT);
+    expect(snap?.queued.map((r) => r.id)).toEqual([
+      headDisabled.id,
+      tailQueued.id,
+    ]);
+    expect(
+      stores.runRepo
+        .listRuns({ conversationId: conv.id })
+        .runs.find((r) => r.id === headUnsupportedMain.id),
+    ).toMatchObject({ state: 'failed', error: 'BOT_RUNTIME_UNSUPPORTED' });
+
+    // 3. Disabling the bot mid-resolve triggers claimNext 'bot-disabled' and marks head failed with BOT_DISABLED.
+    stores.botRepo.save(
+      {
+        ...bot,
+        revision: 3,
+        runtime: { kind: 'default' },
+        skills: [],
+        updatedAt: 3000,
+      },
+      2,
+    );
+    const origResolve = host.resolve.bind(host);
+    host.resolve = jest.fn(async (input) => {
+      stores.botRepo.save(
+        {
+          ...bot,
+          revision: 4,
+          runtime: { kind: 'default' },
+          skills: [],
+          enabled: false,
+          updatedAt: 4000,
+        },
+        3,
+      );
+      return origResolve(input);
+    });
+    await pump.dispatchNext(target);
+    snap = stores.runRepo.findConversation(bot.id, ROOT);
+    expect(snap?.queued.map((r) => r.id)).toEqual([tailQueued.id]);
+    expect(
+      stores.runRepo
+        .listRuns({ conversationId: conv.id })
+        .runs.find((r) => r.id === headDisabled.id),
+    ).toMatchObject({ state: 'failed', error: 'BOT_DISABLED' });
+  });
+
+  it('M4: returns benign lost-claim without throwing when a second host claims or begins rollover during paused resolution', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const queuedRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Contended run',
+    });
+
+    const { host, started } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    let releaseResolve!: () => void;
+    let resolvePaused!: () => void;
+    const pausedPromise = new Promise<void>((resolve) => {
+      resolvePaused = resolve;
+    });
+    const origResolve = host.resolve.bind(host);
+    host.resolve = jest.fn(async (input) => {
+      resolvePaused();
+      await new Promise<void>((resolve) => {
+        releaseResolve = resolve;
+      });
+      return origResolve(input);
+    });
+
+    const pumpA = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 111, startedAt: 1000 }),
+    });
+
+    const dispatchPromise = pumpA.dispatchNext(target, {
+      propagateConfigError: true,
+    });
+    await pausedPromise;
+
+    // Second host claims the queued run while host A is paused in resolveForClaim.
+    const hostBClaim = stores.runRepo.claimNext({
+      conversationId: conv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: bot.name,
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'ask',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+        },
+      },
+      hostPid: 222,
+      hostStartedAt: 2000,
+      initialTabId: 'tab-host-b',
+    });
+    expect(hostBClaim.status).toBe('claimed');
+
+    releaseResolve();
+    await expect(dispatchPromise).resolves.toBeUndefined();
+    expect(started).toHaveLength(0);
+    const storedRun = stores.runRepo
+      .listRuns({ conversationId: conv.id })
+      .runs.find((r) => r.id === queuedRun.id);
+    expect(storedRun?.state).toBe('starting');
+    expect(storedRun?.hostPid).toBe(222);
+  });
+});

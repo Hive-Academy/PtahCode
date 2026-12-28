@@ -1,0 +1,1608 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  MIGRATIONS,
+  SqliteBotRepository,
+  SqliteBotRunRepository,
+  type SqliteDatabase,
+} from '@ptah-extension/persistence-sqlite';
+import {
+  BotsMessageResultSchema,
+  BotsRolloverResultSchema,
+  BotsRunsResultSchema,
+  BotsStartResultSchema,
+  BotsStatusResultSchema,
+  BotsStopResultSchema,
+  type BotDefinitionV2,
+  type BotRolloverPrompt,
+  type BotScope,
+} from '@ptah-extension/shared';
+import {
+  BotConversationService,
+  type BotConversationDependencies,
+} from './bot-conversation.service';
+import type {
+  BotHostEvent,
+  BotSessionHostPort,
+  BotWorkspaceAuthorizationPort,
+} from './bot-ports';
+
+const ROOT = '/workspace/project';
+const scope: BotScope = { kind: 'workspace', workspaceRoot: ROOT };
+
+function sqlValue(input: unknown): SQLInputValue {
+  if (
+    input === null ||
+    typeof input === 'string' ||
+    typeof input === 'number' ||
+    typeof input === 'bigint' ||
+    input instanceof Uint8Array
+  ) {
+    return input;
+  }
+  throw new Error('Unexpected SQLite parameter');
+}
+
+function openSqlite(dbPath = ':memory:', initialize = true) {
+  const raw = new DatabaseSync(dbPath);
+  raw.exec('PRAGMA foreign_keys = ON');
+  if (initialize) {
+    for (const version of [84, 105]) {
+      const migration = MIGRATIONS.find((entry) => entry.version === version);
+      if (!migration?.sql) throw new Error(`Migration ${version} missing`);
+      raw.exec(migration.sql);
+    }
+  }
+  const db: SqliteDatabase = {
+    exec: (text) => raw.exec(text),
+    prepare: (text) => {
+      const stmt = raw.prepare(text);
+      return {
+        run: (...params: unknown[]) => {
+          const result = stmt.run(...params.map(sqlValue));
+          return {
+            changes: Number(result.changes),
+            lastInsertRowid: result.lastInsertRowid,
+          };
+        },
+        get: (...params: unknown[]) => stmt.get(...params.map(sqlValue)),
+        all: (...params: unknown[]) => stmt.all(...params.map(sqlValue)),
+        iterate: function* (...params: unknown[]) {
+          yield* stmt.iterate(...params.map(sqlValue));
+        },
+      };
+    },
+    pragma: (text) => raw.exec(`PRAGMA ${text}`),
+    close: () => raw.close(),
+    get open() {
+      return raw.isOpen;
+    },
+    get inTransaction() {
+      return raw.isTransaction;
+    },
+    transaction: (fn) => fn,
+  };
+  let now = 10_000;
+  let seq = 0;
+  const botRepo = new SqliteBotRepository({ db }, { debug: jest.fn() });
+  botRepo.configure({ now: () => now });
+  const runRepo = new SqliteBotRunRepository({ db }, { debug: jest.fn() });
+  runRepo.configure({
+    now: () => now,
+    newId: () => `30000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`,
+  });
+  return {
+    raw,
+    botRepo,
+    runRepo,
+    advance: (ms: number) => {
+      now += ms;
+    },
+    now: () => now,
+    newId: () => `40000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`,
+  };
+}
+
+function makeBot(overrides: Partial<BotDefinitionV2> = {}): BotDefinitionV2 {
+  return {
+    schemaVersion: 2,
+    id: randomUUID(),
+    revision: 1,
+    name: 'Assistant',
+    description: '',
+    instructions: 'Follow instructions.',
+    scope,
+    runtime: { kind: 'default' },
+    memoryScope: { kind: 'private' },
+    skills: [],
+    toolRequirements: { allow: [], deny: [] },
+    triggers: [],
+    approvalRules: { mode: 'ask' },
+    enabled: true,
+    createdAt: 1000,
+    updatedAt: 1000,
+    archivedAt: null,
+    origin: { kind: 'manual' },
+    ...overrides,
+  };
+}
+
+function enqueueOrThrow(
+  runRepo: SqliteBotRunRepository,
+  input: Parameters<SqliteBotRunRepository['enqueue']>[0],
+) {
+  const res = runRepo.enqueue(input);
+  if (res.status !== 'enqueued') {
+    throw new Error(`Expected enqueued, got ${res.status}`);
+  }
+  return res.run;
+}
+
+function createFakeHost(
+  options: {
+    usage?: BotRolloverPrompt | null;
+    turnActive?: boolean;
+    processAlive?: (pid: number, startedAt: number | null) => boolean;
+    rolloverOwnerAlive?: (conversationId: string, token: string) => boolean;
+  } = {},
+) {
+  const listeners = new Set<(event: BotHostEvent) => void>();
+  const started: Parameters<BotSessionHostPort['start']>[0][] = [];
+  const sent: Parameters<BotSessionHostPort['send']>[0][] = [];
+  const ended: string[] = [];
+  let turnActive = options.turnActive ?? true;
+  let usage: BotRolloverPrompt | null = options.usage ?? null;
+
+  const host: BotSessionHostPort = {
+    resolve: jest.fn(async () => ({
+      ok: true as const,
+      runtime: 'claude-sdk' as const,
+      providerId: 'claude-cli',
+      model: 'claude-sonnet-4-6',
+      hostDeny: ['execute_code'],
+    })),
+    start: jest.fn(async (input) => {
+      started.push(input);
+      const sessionId = `sdk-${input.tabId}`;
+      if (input.isRolloverKickoff) {
+        emit({ type: 'session-bound', tabId: input.tabId, sessionId });
+        emit({
+          type: 'turn-settled',
+          tabId: input.tabId,
+          sessionId,
+          outcome: 'completed',
+        });
+      }
+      return { started: true as const, sessionId };
+    }),
+    send: jest.fn(async (input) => {
+      sent.push(input);
+      return { sent: true as const };
+    }),
+    retireForRevision: jest.fn(async () => undefined),
+    retireUnboundSession: jest.fn(async () => true),
+    interruptTurn: jest.fn(async () => true),
+    end: jest.fn(async (sessionId) => {
+      ended.push(sessionId);
+    }),
+    contextUsage: () => usage,
+    summarize: jest.fn(async () => ({
+      ok: true as const,
+      text: 'Handoff summary',
+    })),
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    isTurnActive: () => turnActive,
+    isProcessAlive: options.processAlive,
+    isRolloverOwnerAlive: options.rolloverOwnerAlive,
+  };
+
+  function emit(event: BotHostEvent) {
+    for (const listener of [...listeners]) listener(event);
+  }
+
+  return {
+    host,
+    started,
+    sent,
+    ended,
+    emit,
+    setTurnActive: (val: boolean) => {
+      turnActive = val;
+    },
+    setUsage: (val: BotRolloverPrompt | null) => {
+      usage = val;
+    },
+  };
+}
+
+function createService(
+  stores: ReturnType<typeof openSqlite>,
+  host: BotSessionHostPort,
+  overrides: Partial<BotConversationDependencies> = {},
+) {
+  const auth: BotWorkspaceAuthorizationPort = {
+    authorize: async (root) => {
+      if (root !== ROOT) throw new Error('Closed');
+      return ROOT;
+    },
+  };
+  return new BotConversationService({
+    botRepository: stores.botRepo,
+    runRepository: stores.runRepo,
+    workspaceAuthorization: auth,
+    sessionHost: host,
+    now: stores.now,
+    newId: stores.newId,
+    hostPid: 4242,
+    hostStartedAt: 10_000,
+    ...overrides,
+  });
+}
+
+describe('BotConversationService', () => {
+  let stores: ReturnType<typeof openSqlite>;
+
+  beforeEach(() => {
+    stores = openSqlite();
+  });
+
+  afterEach(() => {
+    stores.raw.close();
+  });
+
+  it('start is get-or-create without starting a model turn, and status returns null before start', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, started } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const before = BotsStatusResultSchema.parse(
+        await service.status({ botId: bot.id, workspaceRoot: ROOT }),
+      );
+      expect(before.conversation).toBeNull();
+
+      const first = BotsStartResultSchema.parse(
+        await service.start({ botId: bot.id, workspaceRoot: ROOT }),
+      );
+      const second = BotsStartResultSchema.parse(
+        await service.start({ botId: bot.id, workspaceRoot: ROOT }),
+      );
+      expect(first.conversation.id).toBe(second.conversation.id);
+      expect(first.conversation.phase).toBe('idle');
+      expect(started).toHaveLength(0);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('enforces idempotency by clientMessageId, queue order, one active run, and slash command refusal', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, started, sent, emit } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      await expect(
+        service.message({
+          botId: bot.id,
+          workspaceRoot: ROOT,
+          prompt: '/compact',
+          clientMessageId: randomUUID(),
+          mode: 'queue',
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+      const msg1Id = randomUUID();
+      const first = BotsMessageResultSchema.parse(
+        await service.message(
+          {
+            botId: bot.id,
+            workspaceRoot: ROOT,
+            prompt: 'Turn 1',
+            clientMessageId: msg1Id,
+            mode: 'queue',
+          },
+          'cli',
+        ),
+      );
+      expect(first.run.state).toBe('running');
+      expect(first.run.source).toBe('cli');
+      expect(first.conversation.phase).toBe('working');
+
+      // Duplicate clientMessageId while running returns same run without queueing.
+      const dup = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Turn 1',
+        clientMessageId: msg1Id,
+        mode: 'if-idle',
+      });
+      expect(dup.run.id).toBe(first.run.id);
+
+      // if-idle refuses when a turn is active.
+      await expect(
+        service.message({
+          botId: bot.id,
+          workspaceRoot: ROOT,
+          prompt: 'Blocked idle',
+          clientMessageId: randomUUID(),
+          mode: 'if-idle',
+        }),
+      ).rejects.toMatchObject({ code: 'TURN_IN_FLIGHT' });
+
+      const msg2 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Turn 2',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const msg3 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Turn 3',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      expect(msg3.conversation.activeRun?.id).toBe(first.run.id);
+      expect(msg3.conversation.queued.map((r) => r.id)).toEqual([
+        msg2.run.id,
+        msg3.run.id,
+      ]);
+
+      // Settle turn 1 -> turn 2 runs next, then turn 3.
+      const sessionId = started[0].tabId ? `sdk-${started[0].tabId}` : '';
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: first.run.id,
+        outcome: 'completed',
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(sent.map((s) => s.prompt)).toEqual(['Turn 2']);
+
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: msg2.run.id,
+        outcome: 'completed',
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(sent.map((s) => s.prompt)).toEqual(['Turn 2', 'Turn 3']);
+
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: msg3.run.id,
+        outcome: 'completed',
+      });
+      const status = await service.status({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(status.conversation?.phase).toBe('idle');
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('supports steer and stop end-to-end', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, sent } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      // Steer when idle behaves as an ordinary message.
+      const idleSteer = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'First',
+        clientMessageId: randomUUID(),
+        mode: 'steer',
+      });
+      expect(idleSteer.run.steersRunId).toBeNull();
+      expect(idleSteer.run.state).toBe('running');
+
+      const queued = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Queued behind',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+
+      const steered = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Urgent steer',
+        clientMessageId: randomUUID(),
+        mode: 'steer',
+      });
+      expect(steered.run.steersRunId).toBe(idleSteer.run.id);
+      expect(steered.run.state).toBe('running');
+      expect(sent.map((s) => s.prompt)).toEqual(['Urgent steer']);
+
+      const stopped = BotsStopResultSchema.parse(
+        await service.stop({ botId: bot.id, workspaceRoot: ROOT }),
+      );
+      expect(stopped.stoppedRunId).toBe(steered.run.id);
+      expect(stopped.cancelled.map((r) => r.id)).toEqual([queued.run.id]);
+      expect(stopped.conversation.phase).toBe('idle');
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('preserves queued messages in order through rollover success and failure, and surfaces rolloverPrompt at limit', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, sent, emit, setUsage } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const m1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Turn 1',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const oldSession = m1.conversation.activeLink?.sessionId;
+      if (!oldSession) throw new Error('Expected session');
+      emit({
+        type: 'turn-settled',
+        sessionId: oldSession,
+        runId: m1.run.id,
+        outcome: 'completed',
+      });
+
+      setUsage({ usedTokens: 200_000, limitTokens: 200_000 });
+      const statusAtLimit = await service.status({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(statusAtLimit.conversation?.rolloverPrompt).toEqual({
+        usedTokens: 200_000,
+        limitTokens: 200_000,
+      });
+
+      // Defer summarize so we can queue 3 messages while rollover is in progress.
+      let resolveSummary:
+        ((value: { ok: true; text: string }) => void) | undefined;
+      (host.summarize as jest.Mock).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSummary = resolve;
+          }),
+      );
+
+      const rolloverPromise = service.rollover({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      await new Promise((r) => setTimeout(r, 5));
+
+      const q1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Queued A',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const q2 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Queued B',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const q3 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Queued C',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      expect(q1.run.state).toBe('queued');
+      expect(q3.conversation.phase).toBe('rolling-over');
+
+      resolveSummary?.({ ok: true, text: 'Rolled over context' });
+      const rolled = BotsRolloverResultSchema.parse(await rolloverPromise);
+      expect(rolled.outcome).toBe('rolled-over');
+      const newSession = rolled.conversation.activeLink?.sessionId;
+      if (!newSession) throw new Error('Expected new session');
+      expect(newSession).not.toBe(oldSession);
+
+      // Drain queued messages one by one on the successor session.
+      expect(sent.map((s) => [s.sessionId, s.prompt])).toEqual([
+        [newSession, 'Queued A'],
+      ]);
+      emit({
+        type: 'turn-settled',
+        sessionId: newSession,
+        runId: q1.run.id,
+        outcome: 'completed',
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      emit({
+        type: 'turn-settled',
+        sessionId: newSession,
+        runId: q2.run.id,
+        outcome: 'completed',
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      emit({
+        type: 'turn-settled',
+        sessionId: newSession,
+        runId: q3.run.id,
+        outcome: 'completed',
+      });
+
+      expect(sent.map((s) => [s.sessionId, s.prompt])).toEqual([
+        [newSession, 'Queued A'],
+        [newSession, 'Queued B'],
+        [newSession, 'Queued C'],
+      ]);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('reconciles unsettled runs and stale rollovers on restart while leaving live-process runs and queued runs alone', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+
+    const deadRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Dead host run',
+    });
+    const claimed = stores.runRepo.claimNext({
+      conversationId: conv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: bot.name,
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'ask',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: ['execute_code'],
+        },
+      },
+      hostPid: 999_999,
+      hostStartedAt: 500,
+      initialTabId: 'tab-dead',
+    });
+    if (claimed.status !== 'claimed') throw new Error('Expected claim');
+    stores.runRepo.bindSession('tab-dead', 'sdk-dead');
+
+    const queuedRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Queued stays queued',
+    });
+
+    // Seed a second bot with a live external host run and a third bot with a crashed rollover.
+    const liveBot = makeBot({ id: randomUUID(), name: 'LiveOtherHost' });
+    stores.botRepo.save(liveBot, null);
+    const liveConv = stores.runRepo.openConversation({
+      botId: liveBot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    enqueueOrThrow(stores.runRepo, {
+      conversationId: liveConv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Live elsewhere',
+    });
+    stores.runRepo.claimNext({
+      conversationId: liveConv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: liveBot.name,
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'ask',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+        },
+      },
+      hostPid: 888_888,
+      hostStartedAt: 500,
+      initialTabId: 'tab-live-elsewhere',
+    });
+
+    const crashBot = makeBot({ id: randomUUID(), name: 'CrashRollover' });
+    stores.botRepo.save(crashBot, null);
+    const crashConv = stores.runRepo.openConversation({
+      botId: crashBot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const crashRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: crashConv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Before crash',
+    });
+    const crashClaim = stores.runRepo.claimNext({
+      conversationId: crashConv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: crashBot.name,
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'ask',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+        },
+      },
+      hostPid: 999_999,
+      hostStartedAt: 500,
+      initialTabId: 'tab-crash-old',
+    });
+    if (crashClaim.status !== 'claimed')
+      throw new Error('Expected crash claim');
+    stores.runRepo.settleRun({ runId: crashRun.id, state: 'completed' });
+    stores.runRepo.beginRollover(crashConv.id, 'stale-tok', {
+      pid: 999_999,
+      startedAt: 500,
+    });
+    stores.runRepo.addCandidate({
+      conversationId: crashConv.id,
+      token: 'stale-tok',
+      tabId: 'tab-crash-cand',
+      predecessorLinkId: crashClaim.link.id,
+      handoffSummary: 'partial',
+    });
+    stores.runRepo.bindSession('tab-crash-cand', 'sdk-crash-cand');
+
+    const { host, started, ended } = createFakeHost({
+      processAlive: (pid) => pid === 888_888,
+    });
+    const service = createService(stores, host);
+    try {
+      const reconciled = await service.reconcile();
+      expect(reconciled).toEqual({
+        interruptedRuns: 1,
+        activeOtherHostRuns: 1,
+        failedRollovers: 1,
+      });
+      // Queued run was NOT auto-started.
+      expect(started).toHaveLength(0);
+      const convSnap = stores.runRepo.findConversation(bot.id, ROOT);
+      expect(convSnap?.activeRun).toBeNull();
+      expect(convSnap?.queued.map((r) => r.id)).toEqual([queuedRun.id]);
+      const deadHistory = stores.runRepo.listRuns({
+        conversationId: conv.id,
+      }).runs;
+      expect(deadHistory.find((r) => r.id === deadRun.id)?.state).toBe(
+        'interrupted',
+      );
+      expect(
+        stores.runRepo.findConversation(liveBot.id, ROOT)?.activeRun,
+      ).not.toBeNull();
+      const crashSnap = stores.runRepo.findConversation(crashBot.id, ROOT);
+      expect(crashSnap?.conversation.rolloverToken).toBeNull();
+      expect(crashSnap?.activeLink?.id).toBe(crashClaim.link.id);
+      expect(ended).toEqual(['sdk-crash-cand']);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('refuses second-provider and lane runtime bots with BOT_RUNTIME_UNSUPPORTED', async () => {
+    const laneBot = makeBot({
+      id: randomUUID(),
+      runtime: {
+        kind: 'lane',
+        target: { kind: 'system', cli: 'codex' },
+      },
+    });
+    const secondProviderBot = makeBot({
+      id: randomUUID(),
+      runtime: {
+        kind: 'main',
+        providerId: 'openrouter',
+        model: 'anthropic/claude-sonnet-4',
+      },
+    });
+    stores.botRepo.save(laneBot, null);
+    stores.botRepo.save(secondProviderBot, null);
+    const { host } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      await expect(
+        service.start({ botId: laneBot.id, workspaceRoot: ROOT }),
+      ).rejects.toMatchObject({ code: 'BOT_RUNTIME_UNSUPPORTED' });
+      await expect(
+        service.message({
+          botId: secondProviderBot.id,
+          workspaceRoot: ROOT,
+          prompt: 'Hi',
+          clientMessageId: randomUUID(),
+          mode: 'queue',
+        }),
+      ).rejects.toMatchObject({ code: 'BOT_RUNTIME_UNSUPPORTED' });
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('preserves run history across rename, revision edits, and on-disk database reopen', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ptah-bot-conv-restart-'));
+    const dbPath = join(dir, 'bots.db');
+    let firstStores: ReturnType<typeof openSqlite> | undefined;
+    let secondStores: ReturnType<typeof openSqlite> | undefined;
+    try {
+      firstStores = openSqlite(dbPath, true);
+      const bot = makeBot({ name: 'OriginalName' });
+      firstStores.botRepo.save(bot, null);
+      const { host: h1, emit: emit1 } = createFakeHost();
+      const s1 = createService(firstStores, h1);
+      const r1 = await s1.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Before rename',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const r1SessionId = r1.conversation.activeLink?.sessionId;
+      if (!r1SessionId) throw new Error('Expected session id');
+      emit1({
+        type: 'turn-settled',
+        sessionId: r1SessionId,
+        runId: r1.run.id,
+        outcome: 'completed',
+      });
+      firstStores.botRepo.save(
+        { ...bot, name: 'RenamedBot', revision: 2, updatedAt: 20_000 },
+        1,
+      );
+      s1.dispose();
+      firstStores.raw.close();
+
+      secondStores = openSqlite(dbPath, false);
+      const { host: h2 } = createFakeHost();
+      const s2 = createService(secondStores, h2);
+      const status = await s2.status({ botId: bot.id, workspaceRoot: ROOT });
+      expect(status.conversation?.botName).toBe('RenamedBot');
+      expect(status.conversation?.currentRevision).toBe(2);
+
+      const page = BotsRunsResultSchema.parse(
+        await s2.runs({ botId: bot.id, workspaceRoot: ROOT }),
+      );
+      expect(page.runs).toHaveLength(1);
+      expect(page.runs[0].id).toBe(r1.run.id);
+      expect(page.runs[0].revision).toBe(1);
+      expect(page.runs[0].botName).toBe('OriginalName');
+      s2.dispose();
+    } finally {
+      secondStores?.raw.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers missed turn-settled on status() via isTurnActive', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, setTurnActive } = createFakeHost({ turnActive: true });
+    const service = createService(stores, host);
+    try {
+      const m1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Run',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      expect(m1.run.state).toBe('running');
+      setTurnActive(false);
+
+      const status = await service.status({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(status.conversation?.phase).toBe('idle');
+      expect(status.conversation?.activeRun).toBeNull();
+      const runs = await service.runs({ botId: bot.id, workspaceRoot: ROOT });
+      expect(runs.runs[0].state).toBe('interrupted');
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('fences config-reinit session-ended callbacks so newly claimed run N+1 is never settled interrupted', async () => {
+    const bot = makeBot({ instructions: 'Rev 1' });
+    stores.botRepo.save(bot, null);
+    const { host, started, sent, emit } = createFakeHost();
+    (host.retireForRevision as jest.Mock).mockImplementationOnce(
+      async (tabId, sessionId, retirementId) => {
+        // Simulate real config-reinit end callback firing during retirement.
+        emit({
+          type: 'session-ended',
+          tabId,
+          sessionId,
+          reason: 'config-reinit',
+          retirementId,
+        });
+      },
+    );
+    const service = createService(stores, host);
+    try {
+      const r1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Turn 1',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const sessionId = `sdk-${started[0].tabId}`;
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: r1.run.id,
+        outcome: 'completed',
+      });
+
+      stores.botRepo.save(
+        {
+          ...bot,
+          revision: 2,
+          instructions: 'Rev 2 updated',
+          updatedAt: 20_000,
+        },
+        1,
+      );
+
+      // Queue second message; also test delayed async config-reinit event right after send.
+      const r2 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Turn 2',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      expect(r2.run.state).toBe('running');
+      expect(r2.run.revision).toBe(2);
+      expect(sent).toHaveLength(1);
+      expect(sent[0].runId).toBe(r2.run.id);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('runs lazy once-per-host reconcile before serving CLI operations and preserves live foreign rollover tokens', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const crashedRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'cli',
+      prompt: 'Crashed CLI run',
+    });
+    stores.runRepo.claimNext({
+      conversationId: conv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: bot.name,
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'ask',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+        },
+      },
+      hostPid: 999_999,
+      hostStartedAt: 100,
+      initialTabId: 'tab-cli-crash',
+    });
+    const queuedRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'cli',
+      prompt: 'Queued after crash',
+    });
+
+    // Seed a second conversation with an active rollover owned by a live process (even without isRolloverOwnerAlive).
+    const liveRolloverBot = makeBot({ id: randomUUID(), name: 'LiveRollover' });
+    stores.botRepo.save(liveRolloverBot, null);
+    const liveConv = stores.runRepo.openConversation({
+      botId: liveRolloverBot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const liveBaseRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: liveConv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Base run',
+    });
+    stores.runRepo.claimNext({
+      conversationId: liveConv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: liveRolloverBot.name,
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'ask',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+        },
+      },
+      hostPid: 777_777,
+      hostStartedAt: 100,
+      initialTabId: 'tab-live-roll',
+    });
+    stores.runRepo.settleRun({ runId: liveBaseRun.id, state: 'completed' });
+    stores.runRepo.beginRollover(liveConv.id, 'live-owner-tok', {
+      pid: 777_777,
+      startedAt: 100,
+    });
+
+    const { host, started } = createFakeHost({
+      processAlive: (pid) => pid === 777_777,
+      // Explicitly omit isRolloverOwnerAlive to prove process liveness alone protects the live rollover.
+    });
+    const listUnsettledSpy = jest.spyOn(stores.runRepo, 'listUnsettledRuns');
+    const cliService = createService(stores, host);
+    try {
+      // First operation is status() without an explicit reconcile() call.
+      const st = await cliService.status({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(st.conversation?.phase).toBe('idle');
+      expect(st.conversation?.activeRun).toBeNull();
+      expect(st.conversation?.queued.map((r) => r.id)).toEqual([queuedRun.id]);
+      expect(started).toHaveLength(0);
+
+      const history = await cliService.runs({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(history.runs.find((r) => r.id === crashedRun.id)?.state).toBe(
+        'interrupted',
+      );
+
+      // Live foreign rollover token must NOT be cleared.
+      expect(
+        stores.runRepo.findConversation(liveRolloverBot.id, ROOT)?.conversation
+          .rolloverToken,
+      ).toBe('live-owner-tok');
+
+      // Explicit reconcile() after lazy reconcile is idempotent (only 1 scan total).
+      await cliService.reconcile();
+      expect(listUnsettledSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      cliService.dispose();
+    }
+  });
+
+  it('rejects concurrent if-idle atomically, checks main provider on busy submission, retires late failed candidate bind, and sanitizes run errors', async () => {
+    const bot = makeBot({
+      runtime: {
+        kind: 'main',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+      },
+    });
+    stores.botRepo.save(bot, null);
+    const { host, started, ended, emit } = createFakeHost();
+    const logger = { debug: jest.fn() };
+    const service = createService(stores, host, { logger });
+    try {
+      // Concurrent if-idle requests: one succeeds, the other gets TURN_IN_FLIGHT.
+      let releaseFirstResolve!: () => void;
+      (host.resolve as jest.Mock).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseFirstResolve = () =>
+              resolve({
+                ok: true as const,
+                runtime: 'claude-sdk' as const,
+                providerId: 'claude-cli',
+                model: 'claude-sonnet-4-6',
+                hostDeny: ['execute_code'],
+              });
+          }),
+      );
+      const p1 = service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'First idle',
+        clientMessageId: randomUUID(),
+        mode: 'if-idle',
+      });
+      await new Promise((r) => setTimeout(r, 5));
+      const p2 = service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Second idle',
+        clientMessageId: randomUUID(),
+        mode: 'if-idle',
+      });
+      releaseFirstResolve();
+      const results = await Promise.allSettled([p1, p2]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const rejected = results.find((r) => r.status === 'rejected') as
+        PromiseRejectedResult | undefined;
+      expect(rejected?.reason).toMatchObject({ code: 'TURN_IN_FLIGHT' });
+
+      // While busy, switching bot to a mismatched main provider rejects busy submission.
+      stores.botRepo.save(
+        {
+          ...bot,
+          revision: 2,
+          runtime: {
+            kind: 'main',
+            providerId: 'openrouter',
+            model: 'anthropic/claude-sonnet-4',
+          },
+          updatedAt: 20_000,
+        },
+        1,
+      );
+      await expect(
+        service.message({
+          botId: bot.id,
+          workspaceRoot: ROOT,
+          prompt: 'Queued onto unsupported provider',
+          clientMessageId: randomUUID(),
+          mode: 'queue',
+        }),
+      ).rejects.toMatchObject({ code: 'BOT_RUNTIME_UNSUPPORTED' });
+
+      // Run error containing a local path must be logged and sanitized to public code.
+      const sessionId = `sdk-${started[0].tabId}`;
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        outcome: 'failed',
+        error: 'EACCES: permission denied /home/alice/secret/key',
+      });
+      const runs = await service.runs({ botId: bot.id, workspaceRoot: ROOT });
+      expect(runs.runs[0].state).toBe('failed');
+      expect(runs.runs[0].error).toBe('PROVIDER_SESSION_RUNTIME_FAILED');
+      expect(runs.runs[0].error).not.toContain('/home/alice');
+      expect(logger.debug).toHaveBeenCalled();
+
+      // Late session-bound for a failed candidate link retires the leaked session.
+      const latestSnap = stores.runRepo.findConversation(bot.id, ROOT);
+      if (!latestSnap?.activeLink) {
+        throw new Error('Expected activeLink for late session-bound test');
+      }
+      const conv = latestSnap.conversation;
+      const activeLink = latestSnap.activeLink;
+      stores.botRepo.save(
+        {
+          ...bot,
+          revision: 3,
+          runtime: { kind: 'default' },
+          updatedAt: 30_000,
+        },
+        2,
+      );
+      stores.runRepo.beginRollover(conv.id, 'tok-late', {
+        pid: 4242,
+        startedAt: 10_000,
+      });
+      stores.runRepo.addCandidate({
+        conversationId: conv.id,
+        token: 'tok-late',
+        tabId: 'tab-failed-late',
+        predecessorLinkId: activeLink.id,
+        handoffSummary: 'summary',
+      });
+      stores.runRepo.failRollover(conv.id, 'tok-late', 'Timed out.');
+      emit({
+        type: 'session-bound',
+        tabId: 'tab-failed-late',
+        sessionId: 'sdk-leaked-late',
+      });
+      await new Promise((r) => setTimeout(r, 5));
+      expect(ended).toContain('sdk-leaked-late');
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('M2: failed rollover after instruction edit uses new instructions on next ordinary message', async () => {
+    const bot = makeBot({ instructions: 'Revision 1 instructions.' });
+    stores.botRepo.save(bot, null);
+    const { host, started, sent, emit } = createFakeHost();
+    const service = createService(stores, host);
+    (host.start as jest.Mock)
+      .mockImplementationOnce(async (input) => {
+        started.push(input);
+        return { started: true as const, sessionId: `sdk-${input.tabId}` };
+      })
+      .mockResolvedValueOnce({
+        started: false,
+        code: 'PROVIDER_SESSION_UNAVAILABLE',
+        reason: 'Kickoff failed',
+      });
+    try {
+      const m1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'First message',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      expect(started[0].systemPrompt).toContain('Revision 1 instructions.');
+      const sessionId = `sdk-${started[0].tabId}`;
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: m1.run.id,
+        outcome: 'completed',
+      });
+
+      // Edit instructions to rev 2 and roll over (kickoff fails, keeping old link)
+      stores.botRepo.save(
+        {
+          ...bot,
+          revision: 2,
+          instructions: 'Revision 2 instructions.',
+          updatedAt: 20_000,
+        },
+        1,
+      );
+      const rolled = await service.rollover({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(rolled.outcome).toBe('kept');
+      expect(host.retireForRevision).toHaveBeenCalledWith(
+        expect.any(String),
+        sessionId,
+      );
+
+      // Next normal message after failed kickoff must carry Revision 2 instructions.
+      await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Normal message after failed kickoff',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      expect(sent.at(-1)?.systemPrompt).toContain('Revision 2 instructions.');
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('M4: logs background dispatchNext failures without unhandledRejection and handles paused contention benignly', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const rejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => rejections.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+
+    const { host, emit } = createFakeHost();
+    const logger = { debug: jest.fn() };
+    const service = createService(stores, host, { logger });
+    try {
+      const first = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Run 1',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const second = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Run 2',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const sessionId = first.conversation.activeLink?.sessionId;
+      if (!sessionId) throw new Error('Expected sessionId');
+
+      let releaseResolve!: () => void;
+      let resolvePaused!: () => void;
+      const paused = new Promise<void>((r) => {
+        resolvePaused = r;
+      });
+      const origResolve = host.resolve;
+      (host.resolve as jest.Mock).mockImplementationOnce(async (input) => {
+        resolvePaused();
+        await new Promise<void>((r) => {
+          releaseResolve = r;
+        });
+        return origResolve(input);
+      });
+
+      // Settle Run 1 so handleHostEvent triggers background void dispatchNext for Run 2
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: first.run.id,
+        outcome: 'completed',
+      });
+      await paused;
+
+      // Second host claims Run 2 while background resolution is paused
+      const convId = first.conversation.id;
+      const claim2 = stores.runRepo.claimNext({
+        conversationId: convId,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: {
+          schemaVersion: 1,
+          runtime: 'claude-sdk',
+          providerId: 'claude-cli',
+          model: 'claude-sonnet-4-6',
+          skills: [],
+          memoryScope: { kind: 'private' },
+          policy: {
+            mode: 'ask',
+            initialLevel: 'ask',
+            allow: [],
+            deny: [],
+            hostDeny: [],
+          },
+        },
+        hostPid: 9876,
+        hostStartedAt: 5555,
+      });
+      expect(claim2.status).toBe('claimed');
+      expect(claim2.status === 'claimed' && claim2.run.id).toBe(second.run.id);
+
+      releaseResolve();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(rejections).toHaveLength(0);
+
+      // Also verify an unexpected error in background dispatchNext is caught and logged
+      stores.runRepo.settleRun({ runId: second.run.id, state: 'completed' });
+      const third = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Run 3',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const fourth = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Run 4',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const findSpy = jest
+        .spyOn(stores.runRepo, 'findConversation')
+        .mockImplementationOnce(() => {
+          throw new Error('Synthetic DB read failure');
+        });
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: third.run.id,
+        outcome: 'completed',
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      findSpy.mockRestore();
+      expect(rejections).toHaveLength(0);
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining('Background bot dispatch failed'),
+      );
+      expect(fourth.run.state).toBe('queued');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      service.dispose();
+    }
+  });
+
+  it('N1: second Stop retries failed rollover retirement and cancels queued work on confirmation or late settlement', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, emit } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const m1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Turn 1',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const sessionId = m1.conversation.activeLink?.sessionId;
+      if (!sessionId) throw new Error('Expected session');
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: m1.run.id,
+        outcome: 'completed',
+      });
+
+      (host.summarize as jest.Mock).mockImplementationOnce(
+        () => new Promise(() => undefined),
+      );
+      (host.interruptTurn as jest.Mock).mockResolvedValueOnce(false);
+      (host.end as jest.Mock).mockRejectedValueOnce(
+        new Error('Retire failed once'),
+      );
+
+      const rolloverPromise = service.rollover({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      await new Promise((r) => setTimeout(r, 10));
+
+      const queued = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Queued while rolling over',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      expect(queued.run.state).toBe('queued');
+
+      // First Stop rejects because retirement failed; token and queued work stay intact.
+      await expect(
+        service.stop({ botId: bot.id, workspaceRoot: ROOT }),
+      ).rejects.toMatchObject({ code: 'BOT_ACTIVE_WORK' });
+      const rollRes = await rolloverPromise;
+      expect(rollRes.outcome).toBe('kept');
+      expect(rollRes.conversation.phase).toBe('rolling-over');
+      expect(rollRes.conversation.queued.map((r) => r.id)).toEqual([
+        queued.run.id,
+      ]);
+
+      // Second Stop retries retirement, succeeds, clears rolloverToken, and cancels queued work.
+      const secondStop = await service.stop({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(secondStop.conversation.phase).toBe('idle');
+      expect(secondStop.cancelled.map((r) => r.id)).toEqual([queued.run.id]);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('N1: late terminal settlement after Stop with failed retirement cancels queued work per Stop intent', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, sent, emit } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const m1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Turn 1',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const sessionId = m1.conversation.activeLink?.sessionId;
+      if (!sessionId) throw new Error('Expected session');
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: m1.run.id,
+        outcome: 'completed',
+      });
+
+      (host.summarize as jest.Mock).mockImplementationOnce(
+        () => new Promise(() => undefined),
+      );
+      (host.interruptTurn as jest.Mock).mockResolvedValueOnce(false);
+      (host.end as jest.Mock).mockRejectedValueOnce(new Error('Retire failed'));
+
+      const rolloverPromise = service.rollover({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      await new Promise((r) => setTimeout(r, 10));
+
+      const queued = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Queued should be cancelled on late ack',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      await expect(
+        service.stop({ botId: bot.id, workspaceRoot: ROOT }),
+      ).rejects.toMatchObject({ code: 'BOT_ACTIVE_WORK' });
+      await rolloverPromise;
+
+      const sentBefore = sent.length;
+      emit({
+        type: 'session-ended',
+        sessionId,
+        reason: 'parent-stop',
+      });
+      await new Promise((r) => setTimeout(r, 15));
+
+      const statusAfter = await service.status({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(statusAfter.conversation?.phase).toBe('idle');
+      expect(statusAfter.conversation?.queued).toEqual([]);
+      expect(sent).toHaveLength(sentBefore);
+      const history = await service.runs({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(history.runs.find((r) => r.id === queued.run.id)?.state).toBe(
+        'cancelled',
+      );
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('N3: Stop cancels rollover still in initial provider resolution without launching later', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, started, emit } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const m1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Turn 1',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const sessionId = m1.conversation.activeLink?.sessionId;
+      if (!sessionId) throw new Error('Expected session');
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: m1.run.id,
+        outcome: 'completed',
+      });
+
+      let resolveProvider!: (
+        res: Awaited<ReturnType<BotSessionHostPort['resolve']>>,
+      ) => void;
+      (host.resolve as jest.Mock).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveProvider = resolve;
+          }),
+      );
+      const rolloverPromise = service.rollover({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      await new Promise((r) => setTimeout(r, 10));
+
+      const stopped = await service.stop({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(stopped.conversation.phase).toBe('idle');
+      const rolled = await rolloverPromise;
+      expect(rolled.outcome).toBe('kept');
+      expect(rolled.reason).toBe('Stopped by user.');
+
+      resolveProvider({
+        ok: true,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+        hostDeny: ['execute_code'],
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(host.summarize).not.toHaveBeenCalled();
+      expect(started).toHaveLength(1);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('N4: retires summary-only query before next same-revision ordinary message after failed kickoff', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, sent, emit } = createFakeHost();
+    const service = createService(stores, host);
+    (host.start as jest.Mock)
+      .mockImplementationOnce(async (input) => ({
+        started: true as const,
+        sessionId: `sdk-${input.tabId}`,
+      }))
+      .mockResolvedValueOnce({
+        started: false,
+        code: 'PROVIDER_SESSION_UNAVAILABLE',
+        reason: 'Kickoff failed',
+      });
+    try {
+      const m1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Turn 1',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const sessionId = m1.conversation.activeLink?.sessionId;
+      if (!sessionId) throw new Error('Expected session');
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: m1.run.id,
+        outcome: 'completed',
+      });
+
+      const rolled = await service.rollover({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(rolled.outcome).toBe('kept');
+
+      await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Ordinary same-revision message after failed kickoff',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      expect(host.retireForRevision).toHaveBeenCalledWith(
+        expect.any(String),
+        sessionId,
+        expect.any(String),
+      );
+      expect(sent.at(-1)?.config.policy.noTools).toBeUndefined();
+    } finally {
+      service.dispose();
+    }
+  });
+});
