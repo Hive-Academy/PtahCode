@@ -506,7 +506,7 @@ export const ADVANCED_SETTINGS: readonly AdvancedSetting[] = [
     group: 'privacy',
     kind: 'boolean',
     label: 'Send error reports',
-    help: 'Sends crash and error reports to Sentry when something fails, plus a small sample of performance timings. Off unless you turn it on; turning it off stops sending right away.',
+    help: 'Sends crash and error reports to Sentry when something fails, plus a small sample of performance timings (10% in release builds) and anonymous session status. Off unless you turn it on; turning it off stops sending right away.',
     default: false,
     apply: 'live',
   },

@@ -407,6 +407,41 @@ describe('SentryService — opt-in lifecycle (#1695)', () => {
     expect(transportSendMock).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a client that failed to finish init closed', async () => {
+    const svc = new SentryService(makeServiceLogger());
+    let leaked: TestTransport | null = null;
+    sentryInitMock.mockImplementationOnce((options: unknown) => {
+      leaked = (
+        options as { transport: (opts: unknown) => TestTransport }
+      ).transport({});
+      throw new Error('setup failed');
+    });
+    expect(() =>
+      svc.initialize({ ...baseOptions, environment: 'production' }),
+    ).toThrow('setup failed');
+    expect(svc.isInitialized()).toBe(false);
+    await (leaked as unknown as TestTransport).send('stray-event');
+    expect(transportSendMock).not.toHaveBeenCalled();
+  });
+
+  it('drops breadcrumbs of a closed client and removes the Console integration', async () => {
+    const svc = new SentryService(makeServiceLogger());
+    svc.initialize({ ...baseOptions, environment: 'production' });
+    const options = sentryInitMock.mock.calls[0][0] as {
+      beforeBreadcrumb: (crumb: { message: string }) => unknown;
+      integrations: (defaults: { name: string }[]) => { name: string }[];
+    };
+    const crumb = { message: 'while on' };
+    expect(options.beforeBreadcrumb(crumb)).toBe(crumb);
+    await svc.shutdown();
+    expect(options.beforeBreadcrumb({ message: 'while off' })).toBeNull();
+    expect(
+      options
+        .integrations([{ name: 'Console' }, { name: 'Http' }])
+        .map((integration) => integration.name),
+    ).toEqual(['Http']);
+  });
+
   it('does not call the SDK close when it was never initialized', async () => {
     const svc = new SentryService(makeServiceLogger());
     await svc.shutdown();

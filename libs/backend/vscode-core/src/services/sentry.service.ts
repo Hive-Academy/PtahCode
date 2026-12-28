@@ -37,31 +37,46 @@ export class SentryService {
 
     const Sentry = require('@sentry/node') as typeof import('@sentry/node');
     const tracesSampleRate = this.resolveTracesSampleRate(options);
-    const gate = { open: true };
+    // The gate stays closed until init has returned: a client that was bound
+    // before a later setup step threw must never send.
+    const gate = { open: false };
     this.gate = gate;
-    Sentry.init({
-      dsn: options.dsn,
-      // Client reports are sent by the SDK on its own; with the opt-in model
-      // only events the user agreed to may leave.
-      sendClientReports: false,
-      transport: (transportOptions) => {
-        const transport = Sentry.makeNodeTransport(transportOptions);
-        return {
-          ...transport,
-          send: (envelope) =>
-            gate.open ? transport.send(envelope) : Promise.resolve({}),
-        };
-      },
-      environment: options.environment,
-      release: `ptah-extension@${options.release}`,
-      tracesSampleRate,
-      initialScope: {
-        tags: {
-          platform: options.platform,
-          extensionVersion: options.extensionVersion,
+    try {
+      Sentry.init({
+        dsn: options.dsn,
+        // Client reports are sent by the SDK on its own; with the opt-in model
+        // only events the user agreed to may leave.
+        sendClientReports: false,
+        transport: (transportOptions) => {
+          const transport = Sentry.makeNodeTransport(transportOptions);
+          return {
+            ...transport,
+            send: (envelope) =>
+              gate.open ? transport.send(envelope) : Promise.resolve({}),
+          };
         },
-      },
-    });
+        // A closed client stays bound to the console handler until the next
+        // init. Its gate keeps off-period log lines out of later reports.
+        beforeBreadcrumb: (breadcrumb) => (gate.open ? breadcrumb : null),
+        // Console lines are free text and can hold paths or user input.
+        integrations: (defaults) =>
+          defaults.filter((integration) => integration.name !== 'Console'),
+        environment: options.environment,
+        release: `ptah-extension@${options.release}`,
+        tracesSampleRate,
+        initialScope: {
+          tags: {
+            platform: options.platform,
+            extensionVersion: options.extensionVersion,
+          },
+        },
+      });
+    } catch (error: unknown) {
+      gate.open = false;
+      this.gate = null;
+      throw error;
+    }
+    gate.open = true;
     this.initialized = true;
     this.logger.info('[Sentry] Initialized', {
       environment: options.environment,

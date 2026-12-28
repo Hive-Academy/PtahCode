@@ -188,9 +188,10 @@ When they are on, a crash or error in the desktop app is sent to Sentry with the
 stack trace, the app version, the platform and environment, the active provider id, a short hash
 of the workspace path (never the path itself), and small diagnostic extras such as the failing
 RPC method. A small share of normal activity (10% in release builds) is also sent as performance
-traces: operation names and timings, without prompts or file contents. Error messages and
-console breadcrumbs can contain file paths from the failure. It is not a usage tracker: Ptah does
-not attach prompts, file contents, or API keys on purpose.
+traces: operation names, timings and a few small attributes such as a result limit, without
+prompts or file contents. The SDK also reports anonymous session status (crash-free sessions).
+Error messages can contain file paths from the failure. Console output is not attached. It is not
+a usage tracker: Ptah does not attach prompts, file contents, or API keys on purpose.
 
 Turning the setting off blocks all sending at once and closes the Sentry client, so nothing more
 is sent and no restart is needed. This also holds when the settings file is edited by another
