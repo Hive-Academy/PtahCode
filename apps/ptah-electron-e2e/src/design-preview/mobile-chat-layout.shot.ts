@@ -201,8 +201,17 @@ interface FoldedBarMetrics {
   card: { left: number; right: number };
   row: { clientWidth: number; scrollWidth: number };
   expand: { width: number };
-  stop: { left: number; right: number; width: number; visible: boolean };
-  controls: Record<string, { left: number; right: number }>;
+  stop: {
+    left: number;
+    right: number;
+    width: number;
+    height: number;
+    visible: boolean;
+  };
+  controls: Record<
+    string,
+    { left: number; right: number; width: number; height: number }
+  >;
 }
 
 /**
@@ -339,9 +348,13 @@ test('keeps Stop whole in the folded bar at 320 and 390 px', async ({
         const row = card.querySelector('.ptah-compact-row') as HTMLElement;
         const stop = rect(card.querySelector('[data-testid="chat-stop-btn"]'));
         const cardRect = rect(card);
+        // Two decimals: whole-pixel rounding can hide a sub-pixel overlap.
+        const px = (n: number) => Math.round(n * 100) / 100;
         const at = (r: DOMRect) => ({
-          left: Math.round(r.left),
-          right: Math.round(r.right),
+          left: px(r.left),
+          right: px(r.right),
+          width: px(r.width),
+          height: px(r.height),
         });
         const hit = document.elementFromPoint(
           stop.left + stop.width / 2,
@@ -360,7 +373,6 @@ test('keeps Stop whole in the folded bar at 320 and 390 px', async ({
           },
           stop: {
             ...at(stop),
-            width: Math.round(stop.width),
             // The point at Stop's centre belongs to Stop: nothing covers or clips it.
             visible: !!hit?.closest('[data-testid="chat-stop-btn"]'),
           },
@@ -399,5 +411,22 @@ test('keeps Stop whole in the folded bar at 320 and 390 px', async ({
       m.row.scrollWidth,
       `${key}: row does not overflow`,
     ).toBeLessThanOrEqual(m.row.clientWidth);
+    // Siblings must not overlap: MCP ends before Peer, Peer ends before Stop.
+    expect(
+      m.controls['mcp'].right,
+      `${key}: MCP ends before Peer`,
+    ).toBeLessThanOrEqual(m.controls['peer'].left);
+    expect(
+      m.controls['peer'].right,
+      `${key}: Peer ends before Stop`,
+    ).toBeLessThanOrEqual(m.stop.left);
+    // Touch targets: every folded button keeps at least 44 px in both axes.
+    for (const [name, c] of Object.entries({
+      ...m.controls,
+      stop: m.stop,
+    })) {
+      expect(c.width, `${key}: ${name} width`).toBeGreaterThanOrEqual(44);
+      expect(c.height, `${key}: ${name} height`).toBeGreaterThanOrEqual(44);
+    }
   }
 });
