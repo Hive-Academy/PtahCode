@@ -16,6 +16,7 @@ import {
 } from '../codex-host/codex-chat-host-ports';
 import { WorkspaceProviderProfileResolver } from '@ptah-extension/auth-providers';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
+import { RpcUserError } from '@ptah-extension/vscode-core';
 jest.mock('@ptah-extension/workspace-intelligence', () => ({
   ProjectType: {},
   Framework: {},
@@ -626,6 +627,59 @@ describe('chat native session preparation', () => {
     expect(h.publishRuntimeNotices).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['carries', 'a1b2c3d4-0000-4000-8000-000000000001'],
+    ['omits', undefined],
+  ] as const)(
+    '%s the start clientMessageId on the native start config',
+    async (_label, clientMessageId) => {
+      const h = harness();
+      await h.service['launchSdkSession']({
+        logLabel: 'chat:start',
+        tabId: 'tab',
+        workspaceId: originalWorkspace,
+        projectPath: originalWorkspace,
+        prompt: 'hello',
+        ...(clientMessageId ? { clientMessageId } : {}),
+        mcpServerRunning: false,
+        mcpServersOverride: undefined,
+        surfaceMode: undefined,
+        options: { model: 'default' },
+      });
+      const started = h.startChatSession.mock
+        .calls[0][0] as AgentSessionStartConfig;
+      expect(started.runtime).toBe('codex-app-server');
+      if (clientMessageId)
+        expect(started.clientMessageId).toBe(clientMessageId);
+      else expect(started).not.toHaveProperty('clientMessageId');
+      // The runtime profile never sees it: only the adapter consumes it.
+      expect(h.prepare.mock.calls[0][0]).not.toHaveProperty('clientMessageId');
+    },
+  );
+
+  it.each(['clear', 'unknown-native'])(
+    'settles a chat:start whose native command /%s starts no turn',
+    async (commandName) => {
+      const h = harness();
+      Object.assign(h.service, {
+        slashCommandInterceptor: {
+          intercept: () => ({ action: 'native', commandName }),
+        },
+        webviewManager: {
+          broadcastMessage: jest.fn().mockResolvedValue(undefined),
+        },
+      });
+      await expect(
+        h.service.startSession({
+          prompt: `/${commandName}`,
+          tabId: 'tab',
+          clientMessageId: 'a1b2c3d4-0000-4000-8000-000000000002',
+        }),
+      ).resolves.toEqual({ success: true, settled: true });
+      expect(h.startChatSession).not.toHaveBeenCalled();
+    },
+  );
+
   it('passes child policy roots to the native metadata write without changing Codex options', async () => {
     const h = harness();
     const child = mkdtempSync(join(originalWorkspace, 'child-'));
@@ -863,7 +917,8 @@ describe('chat native session preparation', () => {
         success: false,
         sessionId,
         errorCode: 'PROVIDER_MISMATCH',
-        error: 'This session runs on Claude (API); this workspace now uses Codex (subscription).',
+        error:
+          'This session runs on Claude (API); this workspace now uses Codex (subscription).',
         providerId: 'anthropic',
       },
     });
@@ -930,9 +985,11 @@ describe('chat native session preparation', () => {
     const expected = {
       success: false,
       sessionId,
-      error: 'This session runs on Claude (API); this workspace now uses Codex (subscription).',
+      error:
+        'This session runs on Claude (API); this workspace now uses Codex (subscription).',
       errorCode: 'PROVIDER_MISMATCH',
       providerId: 'anthropic',
+      attachmentsNeverAdmitted: true as const,
     };
 
     const result = await h.service.continueSession({
@@ -942,6 +999,7 @@ describe('chat native session preparation', () => {
     });
     expect(result).toStrictEqual(expected);
     expect(Object.keys(result).sort()).toEqual([
+      'attachmentsNeverAdmitted',
       'error',
       'errorCode',
       'providerId',
@@ -964,6 +1022,7 @@ describe('chat native session preparation', () => {
 describe('chat:continue after a completed native turn', () => {
   function followUpHarness(acceptsFollowUp: boolean, streaming = false) {
     const h = harness();
+    const activateSessionTab = jest.fn();
     const sendMessageToSession = jest.fn().mockResolvedValue(undefined);
     const interruptSession = jest.fn().mockResolvedValue(true);
     const acceptsFollowUpWithoutStream = jest.fn(() => acceptsFollowUp);
@@ -972,6 +1031,7 @@ describe('chat:continue after a completed native turn', () => {
         startChatSession: h.startChatSession,
         resumeSession: h.resumeSession,
         isSessionActive: () => true,
+        activateSessionTab,
         sendMessageToSession,
         interruptSession,
       },
@@ -996,11 +1056,65 @@ describe('chat:continue after a completed native turn', () => {
     });
     return {
       ...h,
+      activateSessionTab,
       sendMessageToSession,
       interruptSession,
       acceptsFollowUpWithoutStream,
     };
   }
+
+  it('only binds a live tab on explicit activation after taking the drive', async () => {
+    const h = followUpHarness(true);
+    const driverLock = createFakeDriverLockCoordinator();
+    Object.assign(h.service, {
+      driverLock,
+      historyRead: {
+        resolveSessionFolder: async () => originalWorkspace,
+        readForResume: async () => ({
+          resolvedWorkspacePath: originalWorkspace,
+          events: [],
+          stats: null,
+        }),
+      },
+      subagentRegistry: {
+        isResumeStateHydrated: () => true,
+        hydrateResumeState: () => 0,
+        registerFromHistoryEvents: () => 0,
+        getResumableBySession: () => [],
+      },
+    });
+    await expect(
+      h.service.noteTabClosed({ sessionId, tabId: 'old' }),
+    ).resolves.toEqual({ success: true });
+    const params = { sessionId, tabId: 'new' };
+    await expect(h.service.resumeSession(params)).resolves.toMatchObject({
+      success: true,
+      activated: false,
+    });
+    expect(h.activateSessionTab).not.toHaveBeenCalled();
+    const activate = { ...params, activate: true };
+    driverLock.beginDrive.mockRejectedValueOnce(
+      new RpcUserError('Drive refused', 'SESSION_NOT_FOUND'),
+    );
+    await expect(h.service.resumeSession(activate)).resolves.toMatchObject({
+      success: true,
+      activated: false,
+      activationErrorCode: 'SESSION_NOT_FOUND',
+    });
+    expect(h.activateSessionTab).not.toHaveBeenCalled();
+    await h.service.continueSession({ ...params, prompt: 'next' });
+    expect(h.sendMessageToSession).toHaveBeenCalledWith(
+      sessionId,
+      'next',
+      expect.objectContaining({ tabId: 'new' }),
+    );
+    await expect(h.service.resumeSession(activate)).resolves.toMatchObject({
+      success: true,
+      activated: true,
+    });
+    expect(h.activateSessionTab).toHaveBeenCalledWith(sessionId, 'new');
+    expect(h.resumeSession).not.toHaveBeenCalled();
+  });
 
   it('sends the follow-up into the same live thread without interrupt or resume', async () => {
     const h = followUpHarness(true);
@@ -1009,9 +1123,11 @@ describe('chat:continue after a completed native turn', () => {
     ).resolves.toEqual({ success: true, sessionId, settled: true });
     expect(h.acceptsFollowUpWithoutStream).toHaveBeenCalledWith(sessionId);
     expect(h.sendMessageToSession).toHaveBeenCalledWith(sessionId, 'next', {
+      tabId: 'tab',
       files: [],
       images: [],
     });
+    expect(h.activateSessionTab).not.toHaveBeenCalled();
     expect(h.interruptSession).not.toHaveBeenCalled();
     expect(h.resumeSession).not.toHaveBeenCalled();
     expect(h.startChatSession).not.toHaveBeenCalled();
@@ -1154,6 +1270,36 @@ describe('typed Codex RPC failures', () => {
     });
   }
 
+  it('shows the fixed provider refusal when resuming a legacy Codex thread', async () => {
+    const message =
+      'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.';
+    const error = new mockCodexChatAdapterError(
+      'identity-mismatch',
+      'identity',
+    );
+    error.message = message;
+    const result = await profileRefusal(error, 'resume');
+    expect(result).toMatchObject({
+      success: true,
+      activated: false,
+      activationError: message,
+    });
+    expect(result).not.toHaveProperty('activationErrorCode');
+  });
+
+  it('keeps other identity mismatches generic', async () => {
+    const error = new mockCodexChatAdapterError(
+      'identity-mismatch',
+      'identity',
+    );
+    error.message = 'private details';
+    await expect(profileRefusal(error, 'start')).resolves.toMatchObject({
+      success: false,
+      error: 'Codex chat could not complete the operation.',
+      errorCode: 'CODEX_RUNTIME_FAILED',
+    });
+  });
+
   function expectUncodedProfileRefusal(
     method: 'start' | 'resume' | 'continue',
     result: ChatStartResult | ChatResumeResult | ChatContinueResult,
@@ -1170,6 +1316,7 @@ describe('typed Codex RPC failures', () => {
       expect(result).toEqual({
         success: false,
         error: CODEX_RESUME_PROFILE_CHANGED_MESSAGE,
+        attachmentsNeverAdmitted: true,
       });
     }
     expect(JSON.stringify(result)).not.toContain('CODEX_RUNTIME_FAILED');
@@ -1219,11 +1366,13 @@ describe('typed Codex RPC failures', () => {
           success: false,
           sessionId,
           error: 'Claude launch failed',
+          attachmentsNeverAdmitted: true,
         });
       } else {
         expect(result).toEqual({
           success: false,
           error: 'Claude launch failed',
+          attachmentsNeverAdmitted: true,
         });
       }
       expect(JSON.stringify(result)).not.toContain('CODEX_RUNTIME_FAILED');
@@ -1307,7 +1456,11 @@ describe('typed Codex RPC failures', () => {
                 tabId: 'tab',
                 prompt: 'continue',
               });
-      expect(result).toEqual({ success: false, cancelled: true });
+      expect(result).toEqual(
+        method === 'resume'
+          ? { success: false, cancelled: true }
+          : { success: false, cancelled: true, attachmentsNeverAdmitted: true },
+      );
       expect(h.service['logger'].error).not.toHaveBeenCalled();
       expect(h.service['logger'].warn).not.toHaveBeenCalled();
       expect(

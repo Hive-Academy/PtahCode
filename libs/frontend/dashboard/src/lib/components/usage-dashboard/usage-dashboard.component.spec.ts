@@ -111,6 +111,21 @@ describe('UsageDashboardComponent', () => {
     ).not.toBeNull();
   });
 
+  it('keeps the DOM order of the columns: daily usage, tables, cost share, repositories', async () => {
+    answerUsage(usageCall(0), {
+      ...usageSummary([factOpusDay19]),
+      repositories: [{ repositoryId: 'repo-a', worktreePaths: [],
+        inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0,
+        knownCostMicroUsd: 250000, hasUnknownTokens: false }],
+    });
+    await settle();
+    const ids = ['usage-chart', 'usage-cost-quality', 'usage-breakdown', 'usage-top-sessions', 'usage-cost-share', 'usage-repositories'];
+    const found = Array.from(el().querySelectorAll('[data-testid]'))
+      .map((node) => node.getAttribute('data-testid') ?? '')
+      .filter((id) => ids.includes(id));
+    expect(found).toEqual(ids);
+  });
+
   it('shows repository totals, a collapsed worktree count and unknown coverage', async () => {
     answerUsage(usageCall(0), {
       ...usageSummary([]),
@@ -340,17 +355,19 @@ describe('UsageDashboardComponent', () => {
     const kpi = content.querySelector('[data-testid="usage-kpis"]')!;
     // Charts and tables are rows after the projected plan limits.
     const chart = el().querySelector('[data-testid="usage-chart-row"] [data-testid="usage-chart"]')!;
-    const share = el().querySelector('[data-testid="usage-chart-row"] [data-testid="usage-cost-donut"]')!;
+    const share = el().querySelector('[data-testid="usage-cost-share"] [data-testid="usage-cost-donut"]')!;
     const breakdown = el().querySelector('[data-testid="usage-table-row"] [data-testid="usage-breakdown"]')!;
     expect(kpi.compareDocumentPosition(chart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(chart.compareDocumentPosition(share) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(share.compareDocumentPosition(breakdown) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Cost quality sits in its own row between the charts and the tables.
-    const quality = el().querySelector('[data-testid="usage-quality-row"] [data-testid="usage-cost-quality"]');
-    if (!quality) throw new Error('cost quality is not inside the quality row');
-    expect(el().querySelector('[data-testid="usage-chart-row"] [data-testid="usage-cost-quality"]')).toBeNull();
-    expect(share.compareDocumentPosition(quality) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(quality.compareDocumentPosition(breakdown) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Cost quality follows the daily usage in the same column.
+    const quality = el().querySelector('[data-testid="usage-chart-row"] [data-testid="usage-cost-quality"]');
+    if (!quality) throw new Error('cost quality is not below the daily usage');
+    expect(chart.compareDocumentPosition(quality) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(quality.compareDocumentPosition(share) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Without repositories the tables come after the cost share.
+    expect(el().querySelector('[data-testid="usage-repositories"]')).toBeNull();
+    expect(el().querySelectorAll('[data-testid="usage-breakdown"]')).toHaveLength(1);
     // The tables sit on their own surface, not on the bare page background.
     expect(breakdown.hasAttribute('data-ptah-surface')).toBe(true);
     expect(el().querySelector('[data-testid="usage-top-sessions"]')?.hasAttribute('data-ptah-surface')).toBe(true);

@@ -5,6 +5,7 @@
   "sourceRoot": "libs/worker-protocol/src",
   "tags": ["scope:shared", "type:util"],
   "targets": {
+    "typecheck-spec": {},
     "test": {
       "options": {
         "passWithNoTests": true

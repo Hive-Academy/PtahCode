@@ -1,0 +1,93 @@
+
+/* ---------------------------------------------------------------------
+   V3, concept C: "Ticker". One strip of chips, one chip per limit WINDOW.
+   Joined after the V2 rules, so anything here wins.
+   --------------------------------------------------------------------- */
+
+.strip {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--ptah-space-1);
+  padding: 0 var(--ptah-space-3) var(--ptah-space-2);
+}
+
+/* One cluster per provider: the mark and name once, then its windows. */
+.cluster { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.cluster-wide { flex: 1 0 100%; flex-wrap: wrap; }
+.cluster-name {
+  font-size: 11px; font-weight: 600; color: var(--base-content);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  max-width: 92px;
+}
+
+/* A family provider puts each model group on its own line. */
+.fam-line {
+  display: flex; align-items: center; gap: 4px;
+  flex: 1 0 100%; min-width: 0; padding-left: 18px;
+}
+.fam-label {
+  font-size: 10px; color: var(--base-content-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  flex: 0 1 auto; max-width: 118px;
+}
+
+.chip {
+  position: relative; display: inline-flex; align-items: center; gap: 3px;
+  height: 22px; padding: 0 5px 3px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--ptah-card-radius-inset);
+  background: var(--surface-block-fill);
+  color: var(--base-content); font: inherit; cursor: pointer;
+  overflow: hidden;
+}
+.chip:hover { background: var(--surface-block-fill-hover); }
+.chip:focus-visible { outline: 2px solid var(--base-content); outline-offset: 2px; }
+.chip .mark { color: var(--base-content); }
+
+.chip-win { font-size: 9px; color: var(--base-content-muted); letter-spacing: 0.02em; }
+.chip-num { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: currentColor; }
+.chip-na { font-size: 11px; font-weight: 600; color: var(--base-content-muted); }
+.chip-glyph { font-size: 9px; line-height: 1; color: currentColor; }
+
+.chip-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--surface-border); }
+.chip-bar i { display: block; height: 100%; width: var(--pct); background: currentColor; }
+
+/* State, taken from each window's own state field. Never from the percent. */
+.chip-healthy { color: var(--state-ink-done); }
+.chip-warning { color: var(--state-ink-need); }
+.chip-at-limit { color: var(--state-ink-err); border-color: var(--state-ink-err); }
+.chip-unconfirmed { color: var(--state-ink-idle); border-style: dashed; }
+.chip-muted { color: var(--base-content-muted); border-style: dashed; }
+
+/* Disclosure: one per section here, because the strip has no room per row. */
+.disclose {
+  flex: none; width: 18px; height: 18px; padding: 0; margin: 0;
+  display: grid; place-items: center;
+  border: 0; border-radius: var(--rounded-btn);
+  background: transparent; color: var(--base-content-muted);
+  font: inherit; cursor: pointer;
+}
+.disclose:hover { background: var(--surface-block-fill-hover); }
+.disclose:focus-visible { outline: 2px solid var(--base-content); outline-offset: 2px; }
+.chev-ic {
+  width: 12px; height: 12px; display: block;
+  transition: transform var(--ptah-duration-fast) var(--ptah-ease-standard);
+}
+.disclose[aria-expanded='true'] .chev-ic { transform: rotate(180deg); }
+
+.detail-panel {
+  border-top: 1px solid var(--surface-border);
+  background: var(--surface-block-fill);
+  padding: var(--ptah-space-2) var(--ptah-space-3);
+}
+.det-row {
+  font-size: 11px; line-height: 1.6; color: var(--base-content-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.det-name { font-weight: 600; color: var(--base-content); }
+
+@media (prefers-reduced-motion: reduce) {
+  .chev-ic { transition: none; }
+}
+</style>
+</head>
+<body>

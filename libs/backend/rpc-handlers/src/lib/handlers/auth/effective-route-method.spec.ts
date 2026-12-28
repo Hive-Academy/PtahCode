@@ -102,6 +102,20 @@ describe('auth:getEffectiveRoute native connections', () => {
     });
   });
 
+  it('never returns the stored key hint, even a well-formed one', async () => {
+    const harness = setup('saved');
+    const read = harness.read;
+    // Replace the sentinel with a hint that passes the masked-hint schema.
+    const auth = await harness.handleMessage({ method: 'auth:getAuthStatus' });
+    (auth.data as { nativeApiKeyStatus: Record<string, { keyHint?: string }> })
+      .nativeApiKeyStatus['gemini-api'].keyHint = '•••• wxyz';
+    harness.handleMessage.mockClear();
+    const result = await read();
+    expect(result.providers.find(p => p.id === 'gemini-api')?.nativeApiKeyStatus).toEqual({ status: 'saved' });
+    expect(JSON.stringify(result)).not.toContain('wxyz');
+    expect(JSON.stringify(result)).not.toContain('keyHint');
+  });
+
   it('keeps the newer rejection isolated even when an older success arrives late', async () => {
     const { read, connectionChecks } = setup('saved');
     const old = connectionChecks.begin('gemini-api');

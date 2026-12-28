@@ -132,11 +132,13 @@ test.describe('Empty assistant-bubble envelope (backend fix, TASK_2026_366)', ()
     // Assertion 2 (the one that matters most): the text from the FOLLOWING
     // delivery is not lost — it renders, live, before the turn even ends.
     const bubble = page.locator(ASSISTANT_BUBBLE);
-    await expect(bubble).toHaveCount(1);
-    await expect(bubble).toContainText(REAL_TEXT_MARKER);
+    // Count and content must agree in the same render. A transient Working
+    // article can appear between separate count and strict text assertions.
+    await expect(bubble).toHaveText([new RegExp(REAL_TEXT_MARKER)]);
 
     // Finalize the turn so its settled clean-turn presentation renders.
     await ui.pushEvent(turnStateIdle(sessionId, t0 + 5));
+    await expect(bubble.locator('[data-testid="turn-action-row"]')).toBeVisible();
 
     // Assertion 1: no separate/leftover empty assistant node exists — there
     // is exactly one bubble, sharing `messageId`'s single root, and it is

@@ -87,8 +87,9 @@ describe('subagentLaneStats', () => {
 });
 
 describe('cliLaneStats', () => {
-  it('estimates a live Codex lane with token totals but no reported cost', () => {
+  it.each(['codex', 'codex-api'] as const)('estimates live %s cost from token totals', (lane) => {
     const stats = cliLaneStats(cli({
+      cli: lane,
       model: 'gpt-6-sol',
       usageTotals: {
         inputTokens: 900,

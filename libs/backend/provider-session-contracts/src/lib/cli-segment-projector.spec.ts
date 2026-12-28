@@ -187,6 +187,24 @@ describe('projectToCliSegments', () => {
       { type: 'configChanged' },
       { type: 'diagnostic', stream: 'stderr', line: 'warn' },
       { type: 'terminal', status: 'completed', disposition: 'reusable' },
+      {
+        type: 'backgroundActivity',
+        active: true,
+        tasks: [
+          {
+            taskId: 't-1',
+            taskType: 'local_bash',
+            description: 'Run tests',
+            command: 'npm test',
+          },
+        ],
+      },
+      {
+        type: 'turnStalled',
+        active: true,
+        reason: 'reply-unsettled',
+        silentMs: 30_000,
+      },
     ];
     for (const event of silent) {
       expect(projectToCliSegments(event)).toEqual([]);
@@ -194,7 +212,9 @@ describe('projectToCliSegments', () => {
   });
 
   it('maps an unknown event type to no rows instead of throwing', () => {
-    const unknown = { type: 'somethingNew' } as unknown as ProviderSessionEventBody;
+    const unknown = {
+      type: 'somethingNew',
+    } as unknown as ProviderSessionEventBody;
     expect(projectToCliSegments(unknown)).toEqual([]);
   });
 });

@@ -1,8 +1,6 @@
 import { test, expect } from '../../support/fixtures';
 
-const QUESTION_ID = '1f3a5c7e-9b2d-4e6f-8a1c-3d5e7f9a1b3c';
-
-test('a new-project workflow question opens in the chat view and can be answered', async ({
+test('a new-project wizard chat tells the host to send questions to the project page', async ({
   ui,
 }) => {
   await ui.mockRpc({
@@ -32,51 +30,26 @@ test('a new-project workflow question opens in the chat view and can be answered
   });
   await ui.goto('onboarding');
   await ui.page.getByTestId('onboarding-path-link-new-project').click();
+  await expect(ui.page.getByTestId('project-start')).toBeVisible();
+  await ui.page.getByTestId('advanced').locator('summary').click();
+  await ui.page
+    .getByRole('button', { name: 'Use the classic form instead' })
+    .click();
   await ui.page.locator('#project-what').fill('A route-planning app');
   await ui.page.getByRole('button', { name: 'Continue', exact: true }).click();
   await expect(ui.page.locator('ptah-onboarding-shell')).toHaveCount(0);
-  await expect(ui.page.locator('ptah-chat-view')).toBeVisible();
+  // A narrow pane can hide the chat beside the project page, so the chat only
+  // has to be mounted.
+  await expect(ui.page.locator('ptah-chat-view')).toBeAttached();
 
+  // The wizard tab does not render question cards. The rule lives on the
+  // wire: the start asks the host to send this session's questions to the
+  // project page, where the host removes the question tool from the session.
   const call = await ui.waitForObservedCall('chat:start');
-  const tabId = (call.params as { tabId?: string }).tabId;
-  if (!tabId) throw new Error('New project did not start a chat tab');
-
-  await ui.pushEvent({
-    type: 'ask-user-question:request',
-    payload: {
-      id: QUESTION_ID,
-      toolName: 'AskUserQuestion',
-      questions: [
-        {
-          question: 'Which platform should we target first?',
-          header: 'Platform',
-          options: [
-            { label: 'Web', description: 'Browser first' },
-            { label: 'Mobile', description: 'iOS and Android first' },
-          ],
-          multiSelect: false,
-        },
-      ],
-      toolUseId: 'tu-onboarding',
-      timestamp: Date.now(),
-      timeoutAt: 0,
-      sessionId: tabId,
-      tabId,
-      surfaceMode: false,
-    },
-  });
-
-  const card = ui.page.locator(
-    `ptah-chat-view ptah-question-card[data-request-id="${QUESTION_ID}"]`,
+  expect(call.params).toEqual(
+    expect.objectContaining({
+      tabId: expect.any(String),
+      questionCards: 'page',
+    }),
   );
-  await expect(card).toBeVisible();
-  await card.locator('label', { hasText: 'Mobile' }).click();
-  await card.getByRole('button', { name: 'Submit' }).click();
-  const response = await ui.waitForObservedMessage(
-    'ask-user-question:response',
-  );
-  expect(response.payload).toEqual({
-    id: QUESTION_ID,
-    answers: { 'Which platform should we target first?': 'Mobile' },
-  });
 });

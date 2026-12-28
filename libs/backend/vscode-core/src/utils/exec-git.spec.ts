@@ -90,6 +90,9 @@ import {
   GitOutputLimitError,
   GitProcessGate,
   GitQueueDeadlineError,
+  GIT_HOST_BASE_OPTION_ARGS,
+  GIT_HOST_OPTION_ARGS,
+  gitHostOptionArgs,
   GitTimeoutError,
   isIndexLockFailure,
   resetGitProcessGateForTests,
@@ -421,6 +424,115 @@ describe('git binary resolution', () => {
 });
 
 // ===========================================================================
+// Explicit host options on every git child.
+// ===========================================================================
+describe('host git options', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSpawn.mockImplementation(() => makeFakeChild({}));
+  });
+
+  it('names the file monitor and bare repository options', () => {
+    expect(GIT_HOST_BASE_OPTION_ARGS).toEqual(['-c', 'core.fsmonitor=false']);
+    expect(GIT_HOST_OPTION_ARGS).toEqual([
+      '-c',
+      'core.fsmonitor=false',
+      '-c',
+      'safe.bareRepository=explicit',
+    ]);
+  });
+
+  it.each([
+    'rev-parse',
+    'log',
+    'show',
+    'for-each-ref',
+    'ls-files',
+  ])('gives the bare repository option to the read subcommand %s', (verb) => {
+    expect(gitHostOptionArgs([verb, '-q'])).toBe(GIT_HOST_OPTION_ARGS);
+  });
+
+  it('gives the bare repository option to status through execGit, which turns optional locks off', async () => {
+    await execGit(['status'], WS);
+
+    expect(mockSpawn.mock.calls[0][1]).toEqual([
+      ...GIT_HOST_OPTION_ARGS,
+      'status',
+    ]);
+  });
+
+  it('gives only the file monitor option to diff, which can write the index', async () => {
+    await execGit(['diff', '--numstat'], WS);
+
+    expect(mockSpawn.mock.calls[0][1]).toEqual([
+      ...GIT_HOST_BASE_OPTION_ARGS,
+      'diff',
+      '--numstat',
+    ]);
+  });
+
+  it.each(['commit', 'merge', 'checkout', 'rebase', 'push', 'worktree'])(
+    'keeps the bare repository option off the hook-capable subcommand %s',
+    async (verb) => {
+      await execGit([verb], WS);
+
+      expect(mockSpawn.mock.calls[0][1]).toEqual([
+        ...GIT_HOST_BASE_OPTION_ARGS,
+        verb,
+      ]);
+    },
+  );
+
+  it('puts the options before the subcommand for execGit', async () => {
+    await execGit(['status', '--porcelain=v2'], WS);
+
+    expect(mockSpawn.mock.calls[0][1]).toEqual([
+      ...GIT_HOST_OPTION_ARGS,
+      'status',
+      '--porcelain=v2',
+    ]);
+  });
+
+  it('puts the options before the subcommand for execGitBuffer', async () => {
+    await execGitBuffer(['show', 'HEAD:a.ts'], WS);
+
+    expect(mockSpawn.mock.calls[0][1]).toEqual([
+      ...GIT_HOST_OPTION_ARGS,
+      'show',
+      'HEAD:a.ts',
+    ]);
+  });
+
+  it('keeps a caller option after the host options so it can override', async () => {
+    await execGit(['-c', 'core.fsmonitor=true', 'status'], WS);
+
+    expect(mockSpawn.mock.calls[0][1]).toEqual([
+      ...GIT_HOST_OPTION_ARGS,
+      '-c',
+      'core.fsmonitor=true',
+      'status',
+    ]);
+  });
+
+  it('gives only the file monitor option to status when a caller turns optional locks on', async () => {
+    await execGit(['status'], WS, { env: { GIT_OPTIONAL_LOCKS: '1' } });
+
+    expect(mockSpawn.mock.calls[0][1]).toEqual([
+      ...GIT_HOST_BASE_OPTION_ARGS,
+      'status',
+    ]);
+  });
+
+  it('does not change the caller argument array', async () => {
+    const args = ['status'];
+
+    await execGit(args, WS);
+
+    expect(args).toEqual(['status']);
+  });
+});
+
+// ===========================================================================
 // IProcessSpawner routing — TASK_2026_383 Batch 11.3.
 //
 // `child_process.spawn` runs `CreateProcessW` on the CALLING thread, so an
@@ -517,7 +629,7 @@ describe('spawner routing', () => {
 
     const request = seen[0];
     expect(request.command).toBe(GIT_ABS);
-    expect(request.args).toEqual(['status']);
+    expect(request.args).toEqual([...GIT_HOST_OPTION_ARGS, 'status']);
     expect(request.cwd).toBe(WS);
     expect(request.env['GIT_OPTIONAL_LOCKS']).toBe('0');
     // A caller override still wins over the deterministic default.
@@ -1255,7 +1367,10 @@ describe('git process supervision', () => {
     const read = execGit(['status'], WS);
     await drain();
     expect(mockSpawn).toHaveBeenCalledTimes(4);
-    expect(mockSpawn.mock.calls[3][1]).toEqual(['status']);
+    expect(mockSpawn.mock.calls[3][1]).toEqual([
+      ...GIT_HOST_OPTION_ARGS,
+      'status',
+    ]);
 
     held[3].emit('close', 0);
     await read;
@@ -1291,7 +1406,11 @@ describe('git process supervision', () => {
     const read = execGit(['show', 'HEAD:a.ts'], WS);
     await drain();
     expect(mockSpawn).toHaveBeenCalledTimes(2);
-    expect(mockSpawn.mock.calls[1][1]).toEqual(['show', 'HEAD:a.ts']);
+    expect(mockSpawn.mock.calls[1][1]).toEqual([
+      ...GIT_HOST_OPTION_ARGS,
+      'show',
+      'HEAD:a.ts',
+    ]);
 
     held[1].emit('close', 0);
     await read;
@@ -1412,7 +1531,10 @@ describe('git process supervision', () => {
       const third = execGit(['log'], WS, BG);
       await drain();
       expect(mockSpawn).toHaveBeenCalledTimes(2);
-      expect(mockSpawn.mock.calls[1][1]).toEqual(['log']);
+      expect(mockSpawn.mock.calls[1][1]).toEqual([
+        ...GIT_HOST_OPTION_ARGS,
+        'log',
+      ]);
       held[1].emit('close', 0);
       await third;
     });

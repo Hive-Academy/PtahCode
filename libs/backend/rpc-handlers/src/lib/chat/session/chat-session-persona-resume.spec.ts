@@ -150,4 +150,59 @@ describe('inactive SDK persona resume', () => {
     );
     expect(resumeSession).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['with the flag', 'page' as const],
+    ['without the flag', undefined],
+  ])('passes questionCards to the resumed session %s', async (_label, questionCards) => {
+    const { subject, resumeSession } = service();
+    await subject['autoResumeIfInactive'](sessionId, tabId, 'continue', {
+      sessionId,
+      tabId,
+      workspacePath,
+      ...(questionCards ? { questionCards } : {}),
+    });
+    const config = resumeSession.mock.calls[0][1];
+    if (questionCards) expect(config.questionCards).toBe('page');
+    else expect(config).not.toHaveProperty('questionCards');
+  });
+
+  it('forwards questionCards from an activating chat:resume', async () => {
+    const { subject } = service();
+    const autoResume = jest.fn().mockResolvedValue({ justResumed: true });
+    Object.assign(subject, {
+      sessionMetadataStore: {
+        get: jest.fn().mockResolvedValue({}),
+        getCliSessionsForRestore: jest.fn().mockResolvedValue([]),
+      },
+      historyRead: {
+        readForResume: jest.fn().mockResolvedValue({
+          resolvedWorkspacePath: workspacePath,
+          events: [],
+          stats: null,
+        }),
+      },
+      subagentRegistry: {
+        restoreResumableBySession: jest.fn().mockReturnValue(0),
+        hydrateResumeState: jest.fn().mockReturnValue(0),
+        isResumeStateHydrated: jest.fn().mockReturnValue(true),
+        getInterruptedBySession: jest.fn().mockReturnValue([]),
+        registerFromHistoryEvents: jest.fn().mockReturnValue(0),
+        getResumableBySession: jest.fn().mockReturnValue([]),
+      },
+      autoResumeIfInactive: autoResume,
+    });
+    await subject.resumeSession({
+      sessionId,
+      tabId,
+      activate: true,
+      questionCards: 'page',
+    });
+    expect(autoResume).toHaveBeenCalledWith(
+      sessionId,
+      tabId,
+      '',
+      expect.objectContaining({ questionCards: 'page' }),
+    );
+  });
 });

@@ -874,3 +874,13 @@ describe('DecisionModelCatalog — Ollama Cloud (4.1)', () => {
     expect(loggedText(h.logger)).not.toContain(SENTINEL);
   });
 });
+
+it('lists the fixed Gemini Decision model without fetching', async () => {
+  const h = harness(() => tags([]));
+  await expect(h.catalog.list('gemini-decision')).resolves.toEqual({
+    models: ['gemini-decision-2'],
+    filter: 'applied',
+    undetermined: 0,
+  });
+  expect(h.calls).toEqual([]);
+});

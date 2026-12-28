@@ -183,6 +183,21 @@ describe('resolveNativeSessionProvider', () => {
       runtime: 'codex-app-server', codex: { normalizedHome: '/home/codex' },
     });
 
+    it('infers API billing from the dedicated lane and preserves the stored binding', () => {
+      const original = binding('codex');
+      expect(resolveNativeSessionProvider({ cli: 'codex-api', identity: original })).toEqual({
+        ok: true, cli: 'codex-api', billingMode: 'api-key', credentialKind: 'api-key',
+        identity: { ...original, providerId: 'codex-api' }, writeBinding: original,
+      });
+    });
+
+    it('keeps a legacy API payer distinguishable from the dedicated lane', () => {
+      expect(resolveNativeSessionProvider({ cli: 'codex', identity: binding('codex-api') }))
+        .toMatchObject({ ok: true, cli: 'codex', billingMode: 'api-key', identity: { providerId: 'codex-api' } });
+      expect(resolveNativeSessionProvider({ cli: 'codex', identity: binding('openai-codex') }))
+        .toMatchObject({ ok: true, cli: 'codex', billingMode: 'subscription' });
+    });
+
     it.each<[string, Evidence, string]>([
       ['openai-codex', { originalSeed: { providerId: 'openai-codex', billingMode: 'api-key' } }, 'codex-api'],
       ['openai-codex', {}, 'openai-codex'],
@@ -199,6 +214,7 @@ describe('resolveNativeSessionProvider', () => {
     });
 
     it.each<[string, Evidence]>([
+      ['codex', { cli: 'codex-api', recordedBillingModes: ['subscription'] }],
       ['codex', {}],
       ['codex', { recordedBillingModes: ['unknown'] }],
       ['openai-codex', { recordedBillingModes: ['api-key', 'subscription'] }],

@@ -94,6 +94,11 @@ describe('review contracts', () => {
     const legacy = OperatorSettingsSchema.parse(settings);
     expect(legacy).not.toHaveProperty('maxConcurrentPrs');
     expect(legacy.maxConcurrentPrs ?? DEFAULT_MAX_CONCURRENT_PRS).toBe(2);
+    expect(legacy.mentionReviewsEnabled).toBeUndefined();
+    for (const mentionReviewsEnabled of [true, false]) {
+      expect(OperatorSettingsSchema.parse({ ...settings, mentionReviewsEnabled }).mentionReviewsEnabled).toBe(mentionReviewsEnabled);
+    }
+    expect(OperatorSettingsSchema.safeParse({ ...settings, mentionReviewsEnabled: 'true' }).success).toBe(false);
     for (const cap of [1, 8]) expect(OperatorSettingsSchema.parse({ ...settings, maxConcurrentPrs: cap }).maxConcurrentPrs).toBe(cap);
     for (const cap of [0, 1.5, 9]) expect(OperatorSettingsSchema.safeParse({ ...settings, maxConcurrentPrs: cap }).success).toBe(false);
     expect(
@@ -343,6 +348,13 @@ describe('review usage totals', () => {
     coverage: [],
     stages: [stage],
   };
+
+  it('accepts only supported review triggers', () => {
+    for (const trigger of ['poll', 'manual', 'mention']) {
+      expect(ReviewRunSchema.parse({ ...run, trigger }).trigger).toBe(trigger);
+    }
+    expect(ReviewRunSchema.safeParse({ ...run, trigger: 'unknown' }).success).toBe(false);
+  });
 
   it('keeps the per-document run bound at 16', () => {
     expect(REVIEW_STAGE_USAGE_RUNS_MAX).toBe(16);

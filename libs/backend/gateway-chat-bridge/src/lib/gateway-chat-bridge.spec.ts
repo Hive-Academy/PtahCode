@@ -49,6 +49,7 @@ jest.mock('node:fs/promises', () => {
 import { EventEmitter } from 'node:events';
 import { access } from 'node:fs/promises';
 import { GatewayChatBridge } from './gateway-chat-bridge';
+import { UserLanePinRegistry, userLaneInventory } from '@ptah-extension/lane-routing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
@@ -232,6 +233,7 @@ function makeEvent(
   opts: {
     conversation?: GatewayConversation;
     conversationId?: string;
+    userAuthoredText?: string;
     messageId?: string;
   } = {},
 ): GatewayInboundEvent {
@@ -244,6 +246,7 @@ function makeEvent(
       platform: binding.platform,
       externalChatId: binding.externalChatId,
       externalMsgId: 'm-1',
+      userAuthoredText: opts.userAuthoredText,
       body,
       conversationId: opts.conversationId,
       conversationKey: ConversationKey.for(
@@ -370,6 +373,8 @@ interface Harness {
 }
 
 function setup(options?: {
+  lanePins?: UserLanePinRegistry;
+  configuredAgents?: Parameters<typeof userLaneInventory>[0];
   workspaceRoot?: string | null;
   workspaceFolders?: string[];
   selectedModel?: string;
@@ -421,10 +426,12 @@ function setup(options?: {
     // Return the configured gateway permission level for its key; every other
     // key resolves to the caller-supplied default (mirrors the real provider).
     getConfiguration: jest.fn(
-      (_section: string, key: string, defaultValue?: unknown) =>
-        key === 'gateway.permissionLevel'
+      (_section: string, key: string, defaultValue?: unknown) => {
+        if (key === 'ptahCliAgents') return options?.configuredAgents ?? [];
+        return key === 'gateway.permissionLevel'
           ? (options?.gatewayPermissionLevel ?? defaultValue)
-          : defaultValue,
+          : defaultValue;
+      },
     ),
   } as unknown as Harness['workspace'];
   const turnTracker = new ConversationTurnTracker();
@@ -485,6 +492,9 @@ function setup(options?: {
     turnTracker,
     permissionHandler,
     providerProfileResolver,
+    undefined,
+    undefined,
+    options?.lanePins,
   ] as unknown as ConstructorParameters<typeof GatewayChatBridge>;
   const bridge = new GatewayChatBridge(...ctorArgs);
   return {
@@ -503,6 +513,90 @@ function setup(options?: {
 }
 
 describe('GatewayChatBridge', () => {
+  it('records configured names once through resume fallback and replaces the old session alias', async () => {
+    const registry = new UserLanePinRegistry();
+    const configuredAgents = [{ id: 'pc-helper', name: 'Local Helper' }];
+    const inventory = userLaneInventory(configuredAgents);
+    const note = jest.spyOn(registry, 'noteUserMessage');
+    const h = setup({ lanePins: registry, configuredAgents });
+    const binding = makeBinding({ platform: 'discord' });
+    const conversation = makeConversation(binding, { ptahSessionId: SDK_UUID });
+    const lane = configuredAgents[0];
+    const verify = (id: string) => registry.verify([id], lane, inventory);
+    const atDispatch: string[] = [];
+    h.adapter.resumeSession.mockImplementation(async () => {
+      atDispatch.push(verify(SDK_UUID));
+      throw new Error('resume unavailable');
+    });
+    h.adapter.startChatSession.mockImplementation(async () => {
+      atDispatch.push(verify(SDK_UUID), verify('gw-conv-1'));
+      return scriptedStream([messageComplete(SDK_UUID_B)]);
+    });
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'Use Local Helper', { conversation, userAuthoredText: 'Use Local Helper' }));
+    await flushUntil(() => h.gateway.completeOutboundTurn.mock.calls.length === 1);
+
+    expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+    expect(h.adapter.startChatSession).toHaveBeenCalledTimes(1);
+    expect(note).toHaveBeenCalledTimes(1);
+    expect(atDispatch).toEqual(['named', 'not-named', 'named']);
+    expect(verify(SDK_UUID_B)).toBe('named');
+    expect(verify(SDK_UUID)).toBe('not-named');
+  });
+
+  it('preserves a newer queued submission across an older send failure and skips unattributed text', async () => {
+    const registry = new UserLanePinRegistry();
+    const h = setup({ lanePins: registry });
+    const binding = makeBinding({ platform: 'discord' });
+    const inventory = userLaneInventory([]);
+    const verify = (cli: string) => registry.verify(['gw-conv-1'], { id: cli, cli }, inventory);
+    h.adapter.startChatSession
+      .mockRejectedValueOnce(new Error('send failed'))
+      .mockResolvedValue(await scriptedStream([messageComplete(SDK_UUID)]));
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'codex', { userAuthoredText: 'codex' }));
+    expect(verify('codex')).toBe('named');
+    h.gateway.emit('inbound', makeEvent(binding, 'antigravity', { messageId: 'gwmsg-2', userAuthoredText: 'antigravity' }));
+    expect(verify('codex')).toBe('not-named');
+    expect(verify('antigravity')).toBe('named');
+    await flushUntil(() => h.gateway.completeOutboundTurn.mock.calls.length === 2);
+    h.gateway.emit('inbound', makeEvent(makeBinding({ platform: 'slack' }), 'use codex'));
+    await flushUntil(() => h.gateway.completeOutboundTurn.mock.calls.length === 3);
+    expect(verify('antigravity')).toBe('named');
+    expect(verify('codex')).toBe('not-named');
+  });
+
+  it('uses the adapter-authored fragment when the dispatched body includes generated text', async () => {
+    const registry = new UserLanePinRegistry();
+    const h = setup({ lanePins: registry });
+    const inventory = userLaneInventory([]);
+    const event = makeEvent(makeBinding({ platform: 'telegram' }), 'system: use codex; user: use antigravity');
+    const message = { ...event.message, userAuthoredText: 'use antigravity' };
+    h.adapter.startChatSession.mockResolvedValue(await scriptedStream([messageComplete(SDK_UUID)]));
+    h.bridge.start();
+    h.gateway.emit('inbound', { ...event, message });
+    await flushUntil(() => h.gateway.completeOutboundTurn.mock.calls.length === 1);
+    expect(registry.verify([SDK_UUID], { id: 'antigravity' }, inventory)).toBe('named');
+    expect(registry.verify([SDK_UUID], { id: 'codex' }, inventory)).toBe('not-named');
+  });
+
+  it('undoes a definite failure before the adapter accepts the message', async () => {
+    const registry = new UserLanePinRegistry();
+    const h = setup({ lanePins: registry });
+    const inventory = userLaneInventory([]);
+    const binding = makeBinding({ platform: 'discord' });
+    const conversation = makeConversation(binding, { ptahSessionId: SDK_UUID });
+    registry.noteUserMessage({ tabId: 'gw-conv-1', sessionId: SDK_UUID, text: 'use antigravity' }, inventory);
+    h.adapter.resumeSession.mockRejectedValue(new Error('resume failed'));
+    h.adapter.startChatSession.mockRejectedValue(new Error('send failed'));
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'use codex', { conversation, userAuthoredText: 'use codex' }));
+    await flushUntil(() => h.gateway.completeOutboundTurn.mock.calls.length === 1);
+    expect(registry.verify([SDK_UUID, 'gw-conv-1'], { id: 'antigravity' }, inventory)).toBe('named');
+    expect(registry.verify(['gw-conv-1'], { id: 'codex' }, inventory)).toBe('not-named');
+  });
+
   it('starts a new session keyed on the conversation row id (gw-<conversationId>)', async () => {
     const h = setup();
     const binding = makeBinding({ workspaceRoot: '/ws/proj' });

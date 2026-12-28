@@ -106,6 +106,7 @@ describe('CodexBackgroundRunner', () => {
       identity: {
         ...identity, normalizedHome: home, workspaceId: cwd,
         providerId: request.providerId, profileFingerprint: 'test',
+        ...(request.providerId === 'codex-api' && { apiTransport: 'env-key' as const }),
       },
       exited: processExit.promise,
       close,
@@ -141,8 +142,11 @@ describe('CodexBackgroundRunner', () => {
       .mockResolvedValue(SELECTION);
     const readAccount = jest.fn<ReturnType<ReadAccount>, Parameters<ReadAccount>>()
       .mockResolvedValue({ status: 'signed-in' });
+    const apiCredential = { revision: 0, materializeEnv: jest.fn() };
+    const admitChatDispatch = jest.fn().mockResolvedValue(true);
+    const prepareApi = jest.fn().mockResolvedValue({ apiCredential, admitChatDispatch });
     const runner = new CodexBackgroundRunner({
-      createScope, resolveExecutable, readAccount, attachmentFactory,
+      createScope, resolveExecutable, readAccount, prepareApi, attachmentFactory,
       capturePaths: async () => ({
         codexHome: home,
         paths: {
@@ -166,7 +170,7 @@ describe('CodexBackgroundRunner', () => {
     return {
       run, request, owner, caller, shutdown, runner, resolveExecutable, readAccount, createScope,
       attachmentFactory, dispose, close, processExit, scopeExit, startTurn, open,
-      context, configs, release, sink: () => sink,
+      context, configs, release, sink: () => sink, prepareApi, apiCredential, admitChatDispatch,
     };
   }
 
@@ -177,13 +181,41 @@ describe('CodexBackgroundRunner', () => {
     expect(f.runner.availability(providerId)).toBe('available');
     expect(f.runner.availability('codex')).toBe('not-admitted');
     const result = await f.run({ ...TARGET, providerId });
-    expect(f.readAccount).toHaveBeenCalledWith({
-      providerId, codexHome: home, selection: SELECTION, signal: f.owner.signal,
-    });
-    expect(f.open.mock.calls[0][0].providerId).toBe(providerId);
+    expect(f.readAccount).not.toHaveBeenCalled();
+    expect(f.prepareApi).toHaveBeenCalledWith(home, SELECTION, f.owner.signal);
+    const [profile, , secrets, , options] = f.open.mock.calls[0];
+    expect(profile).toMatchObject({ providerId, admitChatDispatch: f.admitChatDispatch });
+    expect(profile).not.toHaveProperty('apiCredential');
+    expect(options?.apiCredential).toBe(f.apiCredential);
+    expect(f.apiCredential.materializeEnv).not.toHaveBeenCalled();
+    expect(secrets?.size).toBe(1);
     expect(onProviderSubmit).toHaveBeenCalledWith({ provider: providerId, model: TARGET.model });
     expect(result).toMatchObject({ providerId, target: { providerId } });
     expect(JSON.stringify(result)).not.toContain(SECRET);
+  });
+
+  it('refuses missing API credentials without checking the home or starting a process', async () => {
+    const f = rig({ providerId: 'codex-api' });
+    f.prepareApi.mockResolvedValueOnce(undefined);
+    await expect(f.run({ ...TARGET, providerId: 'codex-api' })).rejects.toMatchObject({ cause: 'auth' });
+    expect(f.readAccount).not.toHaveBeenCalled();
+    expect(f.createScope).not.toHaveBeenCalled();
+  });
+
+  it('revalidates the API handle before spawning the job process', async () => {
+    const f = rig({ providerId: 'codex-api' });
+    f.admitChatDispatch.mockResolvedValueOnce(false);
+    await expect(f.run({ ...TARGET, providerId: 'codex-api' })).rejects.toMatchObject({ cause: 'auth' });
+    expect(f.admitChatDispatch).toHaveBeenCalledWith(home, 'codex-api');
+    expect(f.open).not.toHaveBeenCalled();
+  });
+
+  it('refuses an inherited MCP server before requesting a key for default tools', async () => {
+    await writeFile(join(home, 'config.toml'), '[mcp_servers.local]\ncommand = "fake"\n');
+    const f = rig({ providerId: 'codex-api' });
+    await expect(f.run({ ...TARGET, providerId: 'codex-api' })).rejects.toMatchObject({ cause: 'unreachable' });
+    expect(f.prepareApi).not.toHaveBeenCalled();
+    expect(f.createScope).not.toHaveBeenCalled();
   });
 
   it('refuses to replace a pinned background connection', async () => {

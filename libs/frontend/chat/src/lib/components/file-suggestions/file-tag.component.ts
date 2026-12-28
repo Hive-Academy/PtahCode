@@ -21,7 +21,7 @@ import { PtahIconButtonDirective } from '@ptah-extension/ui';
 
   template: `
     <div
-      class="badge badge-lg gap-1 pr-1 bg-base-200 border-base-300 max-w-48"
+      class="badge badge-lg gap-1 pr-1 bg-base-200 border-base-300 max-w-48 compact:!h-auto compact:!min-h-11"
       [class.border-warning]="file().isLarge"
       [attr.title]="getTooltipText()"
     >

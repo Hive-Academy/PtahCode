@@ -40,6 +40,7 @@ import {
 } from '@ptah-extension/cli-agent-runtime';
 import {
   SDK_TOKENS,
+  type CodexChatAdapter,
   type SessionLifecycleManager,
 } from '@ptah-extension/agent-sdk';
 import {
@@ -51,7 +52,10 @@ import {
 
 import { CHAT_TOKENS } from '../tokens';
 import type { ChatFollowUpQueueService } from '../follow-up/chat-follow-up-queue.service';
-import type { ChatSessionService } from './chat-session.service';
+import type {
+  ChatSessionService,
+  ChildLaunchRoute,
+} from './chat-session.service';
 
 /**
  * The `TOKENS.WEBVIEW_MANAGER` slice this adapter uses. `broadcastMessage`
@@ -82,8 +86,64 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
     @inject(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { isOptional: true })
     private readonly lifecycle: SessionLifecycleManager | null = null,
     @inject(CHAT_TOKENS.FOLLOW_UP_QUEUE, { isOptional: true })
-    private readonly followUpQueue: Pick<ChatFollowUpQueueService, 'stoppedSince'> | null = null,
+    private readonly followUpQueue: Pick<
+      ChatFollowUpQueueService,
+      'stoppedSince'
+    > | null = null,
+    @inject(SDK_TOKENS.CODEX_CHAT_ADAPTER, { isOptional: true })
+    private readonly codex: Pick<
+      CodexChatAdapter,
+      'effectiveRoute'
+    > | null = null,
+    @inject(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER, { isOptional: true })
+    private readonly provider: {
+      effectiveRoute?(id: string):
+        | {
+            target: string;
+            model?: string;
+            network: 'allow' | 'deny';
+            permission: NonNullable<
+              ChildChatSessionStartInput['permissionLevel']
+            >;
+          }
+        | undefined;
+    } | null = null,
   ) {}
+
+  piChildRoute(_owner: string, childId?: string, _model?: string) {
+    // A fresh start has no resolved child launch profile at this boundary.
+    if (!childId) return undefined;
+    const codex = this.codex?.effectiveRoute(childId);
+    const provider = this.provider?.effectiveRoute?.(childId);
+    const record = this.lifecycle?.find(childId);
+    const config = record?.config;
+    const profile =
+      config && 'providerProfile' in config
+        ? config.providerProfile
+        : undefined;
+    const sdk =
+      record?.query &&
+      !record.abortController.signal.aborted &&
+      record.currentModel &&
+      record.permissionLevel &&
+      profile &&
+      typeof profile === 'object' &&
+      'providerId' in profile &&
+      typeof profile.providerId === 'string' &&
+      profile.providerId
+        ? {
+            target: profile.providerId,
+            model: record.currentModel,
+            network: 'allow' as const,
+            permission: record.permissionLevel,
+          }
+        : undefined;
+    const routes = [codex, provider, sdk].filter(
+      (route) => route !== undefined,
+    );
+    const only = routes.length === 1 ? routes[0] : undefined;
+    return only?.target && only.model && only.permission ? only : undefined;
+  }
 
   wasStoppedSince(tabId: string, sinceMs: number): boolean {
     return this.followUpQueue?.stoppedSince(tabId, sinceMs) ?? false;
@@ -96,7 +156,10 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
     return this.session.recoverAfterWatchdogStop(input);
   }
 
-  listChildModels(input: { readonly workspaceRoot: string; readonly parentSessionId: string }) {
+  listChildModels(input: {
+    readonly workspaceRoot: string;
+    readonly parentSessionId: string;
+  }) {
     return this.session.listAgentChildModels(input);
   }
 
@@ -115,13 +178,34 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
     return this.session.isNamedAccountParent(input);
   }
 
+  prepareChild(
+    input: Parameters<ChatSessionService['prepareAgentChildSession']>[0],
+  ) {
+    return this.session.prepareAgentChildSession(input);
+  }
+
+  startApprovedChild(
+    input: ChildChatSessionStartInput,
+    check: (route?: ChildLaunchRoute) => void,
+  ) {
+    return this.startChildSession(input, check);
+  }
+
   async startChildSession(
     input: ChildChatSessionStartInput,
-  ): Promise<ChildChatSessionStartOutcome & { readonly accountRefusal?: ProviderAccountPortRefusal }> {
-    const uiAnnounced = await this.announce(
-      MESSAGE_TYPES.AGENT_SESSION_OPENED,
-      input.descriptor,
-    );
+    checkBeforeDispatch?: (route?: ChildLaunchRoute) => void,
+  ): Promise<
+    ChildChatSessionStartOutcome & {
+      readonly accountRefusal?: ProviderAccountPortRefusal;
+    }
+  > {
+    checkBeforeDispatch?.();
+    const uiAnnounced =
+      !checkBeforeDispatch &&
+      (await this.announce(
+        MESSAGE_TYPES.AGENT_SESSION_OPENED,
+        input.descriptor,
+      ));
     // The child inherits the parent's live permission level, so a parent in
     // YOLO does not spawn a child that prompts for every out-of-policy call.
     const permissionLevel =
@@ -135,7 +219,9 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
         input.descriptor.parentSessionId ??
         this.lifecycle?.find(input.descriptor.parentTabId)?.realSessionId ??
         input.descriptor.parentTabId;
-      const result = await this.session.startAgentChildSession({
+      const params: Parameters<
+        ChatSessionService['startAgentChildSession']
+      >[0] = {
         sourceSessionId: SessionId.from(sourceSessionId),
         tabId: input.tabId,
         workspaceRoot: input.workspaceRoot,
@@ -146,16 +232,29 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
         effort: input.effort,
         ...(input.phase ? { phase: input.phase } : {}),
         ...(permissionLevel ? { permissionLevel } : {}),
-      });
+      };
+      const result = checkBeforeDispatch
+        ? await this.session.startAgentChildSession(params, checkBeforeDispatch)
+        : await this.session.startAgentChildSession(params);
       if (result.success) {
-        return { started: true, uiAnnounced,
-          ...('toolProfileApplied' in result && result.toolProfileApplied === true
+        return {
+          started: true,
+          uiAnnounced:
+            uiAnnounced ||
+            (!!checkBeforeDispatch &&
+              (await this.announce(
+                MESSAGE_TYPES.AGENT_SESSION_OPENED,
+                input.descriptor,
+              ))),
+          ...('toolProfileApplied' in result &&
+          result.toolProfileApplied === true
             ? { toolProfileApplied: true }
             : {}),
         };
       }
       error = result.error || 'unknown error';
-      accountRefusal = 'accountRefusal' in result ? result.accountRefusal : undefined;
+      accountRefusal =
+        'accountRefusal' in result ? result.accountRefusal : undefined;
     } catch (error_: unknown) {
       error = error_ instanceof Error ? error_.message : String(error_);
     }
@@ -171,7 +270,11 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
         `Child session could not start: ${error}`,
       );
     }
-    return { started: false, error, ...(accountRefusal ? { accountRefusal } : {}) };
+    return {
+      started: false,
+      error,
+      ...(accountRefusal ? { accountRefusal } : {}),
+    };
   }
 
   /**
@@ -181,9 +284,11 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
    * to show; a throw, which breaks that method's never-throw contract, is
    * reduced to its allowlisted kind for the same reason.
    */
-  async startHandoffSession(
-    input: HandoffChatSessionStartInput,
-  ): Promise<ChildChatSessionStartOutcome & { readonly accountRefusal?: ProviderAccountPortRefusal }> {
+  async startHandoffSession(input: HandoffChatSessionStartInput): Promise<
+    ChildChatSessionStartOutcome & {
+      readonly accountRefusal?: ProviderAccountPortRefusal;
+    }
+  > {
     const uiAnnounced = await this.announce(
       MESSAGE_TYPES.SESSION_HANDOFF_OPENED,
       input.descriptor,
@@ -208,7 +313,9 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
         tabId: input.tabId,
         workspaceRoot: input.workspaceRoot,
         cwd: input.cwd,
-        ...(input.expectedRuntime ? { expectedRuntime: input.expectedRuntime } : {}),
+        ...(input.expectedRuntime
+          ? { expectedRuntime: input.expectedRuntime }
+          : {}),
         prompt: input.prompt,
         sessionName: input.sessionName,
         ...(input.model ? { model: input.model } : {}),
@@ -222,7 +329,8 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
         return { started: true, uiAnnounced };
       }
       error = result.error || 'unknown error';
-      accountRefusal = 'accountRefusal' in result ? result.accountRefusal : undefined;
+      accountRefusal =
+        'accountRefusal' in result ? result.accountRefusal : undefined;
     } catch (error_: unknown) {
       error = `the session launch threw (${safeErrorKind(error_)}).`;
     }
@@ -238,7 +346,11 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
         `Handoff session could not start: ${error}`,
       );
     }
-    return { started: false, error, ...(accountRefusal ? { accountRefusal } : {}) };
+    return {
+      started: false,
+      error,
+      ...(accountRefusal ? { accountRefusal } : {}),
+    };
   }
 
   /**

@@ -86,6 +86,7 @@ const ORCHESTRATION: ProvidersOrchestration = {
   disabledClis: ['copilot'],
   preferredAgentOrder: ['codex', 'antigravity', 'glm-1', 'copilot'],
   maxConcurrentAgents: 3,
+  cliLaneDefaults: {},
   codexModel: 'gpt-5.5-codex',
   copilotModel: '',
   cursorModel: '',
@@ -225,6 +226,7 @@ class AmbientStub {
     status: 'idle',
     result: null,
     localFailure: false,
+    transportTimeout: false,
   });
   readonly read = jest.fn(async (_refresh: boolean) => undefined);
 }

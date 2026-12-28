@@ -6,3 +6,5 @@ export * from './lib/methods';
 export * from './lib/worker-command';
 export * from './lib/client/worker-client';
 export * from './lib/client/session-event-reducer';
+export * from './lib/chat-profile';
+export * from './lib/chat-frames';

@@ -5,6 +5,11 @@ test('New project intake offers a .NET platform and matching stack', async ({
 }) => {
   await ui.goto('onboarding');
   await ui.page.getByTestId('onboarding-path-link-new-project').click();
+  await expect(ui.page.getByTestId('project-start')).toBeVisible();
+  await ui.page.getByTestId('advanced').locator('summary').click();
+  await ui.page
+    .getByRole('button', { name: 'Use the classic form instead' })
+    .click();
   const intake = ui.page.getByTestId('new-project-intake');
   await expect(intake).toBeVisible();
   await intake.getByRole('button', { name: '.NET', exact: true }).click();

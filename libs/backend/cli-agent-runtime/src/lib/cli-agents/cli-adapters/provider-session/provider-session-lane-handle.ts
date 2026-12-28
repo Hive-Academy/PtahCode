@@ -95,6 +95,7 @@ import {
   laneAcpCommandPreparer,
 } from './lane-acp-spawn';
 import { buildLaneMcpAttachments } from './lane-mcp-attachments';
+import { renderLaneSkillCatalog } from './lane-skill-catalog';
 import { laneStderrLine } from './lane-stderr-redaction';
 
 /** Upper bound of the guidance Grok's first prompt carries, in bytes. */
@@ -588,6 +589,17 @@ export function createProviderSessionLaneHandle(
     });
   };
 
+  /** Workspace context the vendor's CLI does not load by itself. */
+  const vendorWorkspaceContext = (): string | undefined => {
+    if (profile.vendor === 'grok') {
+      return grokWorkspaceGuidance(options.workingDirectory, logger);
+    }
+    // A lane spawned without the Ptah attachment is isolated on purpose (a
+    // pull-request review): the tree it reads must not add to its prompt.
+    if (profile.vendor !== 'antigravity' || !options.mcpPort) return undefined;
+    return renderLaneSkillCatalog(options.workingDirectory);
+  };
+
   const runFirstTurn = async (): Promise<number> => {
     const setup = await session.start();
     releaseCredentialOnExit();
@@ -609,14 +621,14 @@ export function createProviderSessionLaneHandle(
         // bare messages and keep their dedup.
         {
           ...options,
-          ...(profile.vendor === 'grok' && !setup.restoredContext
-            ? {
+          ...(setup.restoredContext
+            ? {}
+            : {
                 projectGuidance: [
                   options.projectGuidance,
-                  grokWorkspaceGuidance(options.workingDirectory, logger),
+                  vendorWorkspaceContext(),
                 ].filter(Boolean).join('\n\n') || undefined,
-              }
-            : {}),
+              }),
           mcpToken: mcpConnected ? options.mcpToken : undefined,
           resumeRestoresContext: setup.restoredContext,
           ptahMcpDisplayName: profile.vendor === 'antigravity'

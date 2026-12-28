@@ -105,13 +105,19 @@ interface TreeAccumulators {
   toolInputAccumulators: Map<string, string>;
   toolResults: Map<string, ToolResultEvent>;
   messageStarts: MessageStartEvent[];
-  toolStarts: ToolStartEvent[];
   agentStarts: AgentStartEvent[];
   /** Text block indexes per messageId, in first-seen order. */
   textBlocksByMessage: Map<string, number[]>;
   /** Thinking block indexes per messageId, in first-seen order. */
   thinkingBlocksByMessage: Map<string, number[]>;
-  /** Tool starts per messageId, in arrival order. */
+  /**
+   * Position of each text/thinking block, by its accumulator key: the time and
+   * arrival order of its first delta. `at` is undefined when the event had none.
+   */
+  blockStarts: Map<string, { at: number | undefined; order: number }>;
+  /** Arrival order of each tool's first `tool_start`, per toolCallId. */
+  toolOrder: Map<string, number>;
+  /** Tool starts per messageId, in arrival order, one per toolCallId. */
   toolStartsByMessage: Map<string, ToolStartEvent[]>;
   /** Assistant message starts per parentToolUseId, in arrival order. */
   assistantMessagesByTool: Map<string, MessageStartEvent[]>;
@@ -128,6 +134,11 @@ interface TreeAccumulators {
       value: Record<string, unknown> | undefined;
     }
   >;
+}
+
+/** Arrival order across a run's blocks and tools: the count seen so far. */
+function nextOrder(acc: TreeAccumulators): number {
+  return acc.blockStarts.size + acc.toolOrder.size;
 }
 
 function pushGrouped<T>(map: Map<string, T[]>, key: string, value: T): void {
@@ -585,10 +596,11 @@ export class AgentMonitorTreeBuilderService {
       toolInputAccumulators: new Map<string, string>(),
       toolResults: new Map<string, ToolResultEvent>(),
       messageStarts: [],
-      toolStarts: [],
       agentStarts: [],
       textBlocksByMessage: new Map<string, number[]>(),
       thinkingBlocksByMessage: new Map<string, number[]>(),
+      blockStarts: new Map(),
+      toolOrder: new Map<string, number>(),
       toolStartsByMessage: new Map<string, ToolStartEvent[]>(),
       assistantMessagesByTool: new Map<string, MessageStartEvent[]>(),
       toolInputCache: new Map(),
@@ -616,6 +628,7 @@ export class AgentMonitorTreeBuilderService {
         const previous = acc.textAccumulators.get(key);
         if (previous === undefined) {
           pushGrouped(acc.textBlocksByMessage, td.messageId, blockIndex);
+          this.markBlockStart(key, td.timestamp, acc);
         }
         acc.textAccumulators.set(key, (previous ?? '') + td.delta);
         break;
@@ -628,6 +641,7 @@ export class AgentMonitorTreeBuilderService {
         const previous = acc.thinkingAccumulators.get(key);
         if (previous === undefined) {
           pushGrouped(acc.thinkingBlocksByMessage, thd.messageId, blockIndex);
+          this.markBlockStart(key, thd.timestamp, acc);
         }
         acc.thinkingAccumulators.set(key, (previous ?? '') + thd.delta);
         break;
@@ -635,8 +649,18 @@ export class AgentMonitorTreeBuilderService {
 
       case 'tool_start': {
         const ts = event as ToolStartEvent;
-        acc.toolStarts.push(ts);
-        pushGrouped(acc.toolStartsByMessage, ts.messageId, ts);
+        // A provider sends a tool's start again when its title or input changes
+        // (`toolUpdated`): the newer one replaces the row, it never adds one.
+        const starts = acc.toolStartsByMessage.get(ts.messageId);
+        const known = acc.toolOrder.has(ts.toolCallId)
+          ? (starts?.findIndex((s) => s.toolCallId === ts.toolCallId) ?? -1)
+          : -1;
+        if (starts && known !== -1) {
+          starts[known] = ts;
+        } else {
+          pushGrouped(acc.toolStartsByMessage, ts.messageId, ts);
+          acc.toolOrder.set(ts.toolCallId, nextOrder(acc));
+        }
         break;
       }
 
@@ -662,6 +686,14 @@ export class AgentMonitorTreeBuilderService {
       default:
         break;
     }
+  }
+
+  private markBlockStart(
+    key: string,
+    at: number | undefined,
+    acc: TreeAccumulators,
+  ): void {
+    acc.blockStarts.set(key, { at, order: nextOrder(acc) });
   }
 
   /** Assemble the root-level ExecutionNode tree from indexed accumulators. */
@@ -696,7 +728,9 @@ export class AgentMonitorTreeBuilderService {
 
   /**
    * Build children for a message: text blocks, thinking blocks, and tool nodes.
-   * Sorted by timestamp for correct display order.
+   * Sorted by the time each one started, then by arrival, so thinking stays
+   * between the tools it came between. A block without a timestamp sorts at the
+   * message start, by block index.
    */
   private buildMessageChildren(
     messageId: string,
@@ -704,39 +738,47 @@ export class AgentMonitorTreeBuilderService {
     acc: TreeAccumulators,
     depth: number,
   ): ExecutionNode[] {
-    const children: ExecutionNode[] = [];
-    for (const blockIndex of acc.textBlocksByMessage.get(messageId) ?? []) {
-      children.push(
-        createExecutionNode({
-          id: `${messageId}-text-${blockIndex}`,
-          type: 'text',
+    const children: { node: ExecutionNode; order: number }[] = [];
+    const addBlock = (
+      type: 'text' | 'thinking',
+      blockIndex: number,
+      key: string,
+      content: string | undefined,
+    ): void => {
+      const start = acc.blockStarts.get(key);
+      children.push({
+        order: start?.order ?? 0,
+        node: createExecutionNode({
+          id: `${messageId}-${type}-${blockIndex}`,
+          type,
           status: 'complete',
-          content:
-            acc.textAccumulators.get(`${messageId}-block-${blockIndex}`) ?? '',
+          content: content ?? '',
           children: [],
-          startTime: messageTimestamp + blockIndex, // Order by block index
+          startTime: start?.at ?? messageTimestamp + blockIndex,
         }),
-      );
+      });
+    };
+    for (const blockIndex of acc.textBlocksByMessage.get(messageId) ?? []) {
+      const key = `${messageId}-block-${blockIndex}`;
+      addBlock('text', blockIndex, key, acc.textAccumulators.get(key));
     }
     for (const blockIndex of acc.thinkingBlocksByMessage.get(messageId) ?? []) {
-      children.push(
-        createExecutionNode({
-          id: `${messageId}-thinking-${blockIndex}`,
-          type: 'thinking',
-          status: 'complete',
-          content:
-            acc.thinkingAccumulators.get(
-              `${messageId}-thinking-${blockIndex}`,
-            ) ?? '',
-          children: [],
-          startTime: messageTimestamp + blockIndex,
-        }),
-      );
+      const key = `${messageId}-thinking-${blockIndex}`;
+      addBlock('thinking', blockIndex, key, acc.thinkingAccumulators.get(key));
     }
     for (const toolStart of acc.toolStartsByMessage.get(messageId) ?? []) {
-      children.push(this.buildToolNode(toolStart, acc, depth));
+      children.push({
+        order: acc.toolOrder.get(toolStart.toolCallId) ?? 0,
+        node: this.buildToolNode(toolStart, acc, depth),
+      });
     }
-    return children.sort((a, b) => (a.startTime ?? 0) - (b.startTime ?? 0));
+    return children
+      .sort(
+        (a, b) =>
+          (a.node.startTime ?? 0) - (b.node.startTime ?? 0) ||
+          a.order - b.order,
+      )
+      .map((child) => child.node);
   }
 
   /**

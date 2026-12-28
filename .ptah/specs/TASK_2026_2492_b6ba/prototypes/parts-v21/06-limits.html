@@ -1,0 +1,255 @@
+<!-- data-model: v2 -->
+<section class="panel" aria-labelledby="sec-plan-limits">
+  <div class="section-head">
+    <h2 class="section-label" id="sec-plan-limits">PLAN LIMITS</h2>
+    <div class="section-meta">
+      <span class="section-count">6 providers</span>
+      <button type="button" class="info-glyph" data-tip="Last refresh failed. Showing the reading from 14:02." aria-label="Refresh status">?</button>
+    </div>
+  </div>
+
+  <div class="grid">
+
+    <!-- Claude: two windows, no families. The twin-gauge case. -->
+    <div class="cell">
+      <button type="button" class="cell-main" data-tip="Claude · 5 Hour ok (18%), Weekly ok (41%)." aria-label="Claude plan limits">
+        <span class="dial-pair">
+          <span class="gauge" data-window-key="five_hour" data-state="ok" data-tip="Claude · 5 Hour. 18% used. Provider API reading on account abdo@work. Resets in 2 hours 11 minutes." style="--pct: 18;">
+            <span class="dial">
+              <svg class="ring-gauge" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+                <circle class="ring-track" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                <circle class="ring-arc ring-healthy" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+              </svg>
+              <span class="dial-value">18</span>
+            </span>
+            <span class="gauge-cap">5h</span>
+          </span>
+          <span class="gauge" data-window-key="weekly" data-state="ok" data-tip="Claude · Weekly. 41% used. Provider API reading on account abdo@work. Resets Monday at 09:00, in 3 days 4 hours." style="--pct: 41;">
+            <span class="dial">
+              <svg class="ring-gauge" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+                <circle class="ring-track" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                <circle class="ring-arc ring-healthy" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+              </svg>
+              <span class="dial-value">41</span>
+            </span>
+            <span class="gauge-cap">7d</span>
+          </span>
+        </span>
+        <span class="cell-foot">
+          <svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-claude"></use></svg>
+          <span class="cell-name">Claude</span>
+        </span>
+      </button>
+      <button type="button" class="disclose" aria-expanded="false" aria-controls="det-claude" data-tip="Show every window">
+        <svg class="chev-ic" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+          <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+        </svg>
+      </button>
+      <div id="det-claude" class="detail-panel" hidden>
+        <div class="det-item" data-tip="Claude · 5 Hour. 18% used. Provider API reading on account abdo@work. Resets in 2 hours 11 minutes.">5 Hour · 18% · ok · resets in 2h 11m · provider-api</div>
+        <div class="det-item" data-tip="Claude · Weekly. 41% used. Provider API reading on account abdo@work. Resets Monday at 09:00, in 3 days 4 hours.">Weekly · 41% · ok · resets Mon 09:00 · provider-api</div>
+      </div>
+    </div>
+
+    <!-- Claude (personal): ONE window only. No fake second gauge. -->
+    <div class="cell">
+      <button type="button" class="cell-main" data-tip="Claude personal · Weekly ok (63%)." aria-label="Claude personal plan limits">
+        <span class="dial-pair">
+          <span class="gauge" data-window-key="weekly" data-state="ok" data-tip="Claude personal · Weekly. 63% used. Provider API reading on account abdo@gmail. Resets Wednesday at 00:00, in 2 days 6 hours. This account has no 5-hour window." style="--pct: 63;">
+            <span class="dial">
+              <svg class="ring-gauge" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+                <circle class="ring-track" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                <circle class="ring-arc ring-healthy" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+              </svg>
+              <span class="dial-value">63</span>
+            </span>
+            <span class="gauge-cap">7d</span>
+          </span>
+        </span>
+        <span class="cell-foot">
+          <svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-claude"></use></svg>
+          <span class="cell-name">Claude (personal)</span>
+        </span>
+      </button>
+      <button type="button" class="disclose" aria-expanded="false" aria-controls="det-claude-personal" data-tip="Show every window">
+        <svg class="chev-ic" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+          <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+        </svg>
+      </button>
+      <div id="det-claude-personal" class="detail-panel" hidden>
+        <div class="det-item" data-tip="Claude personal · Weekly. 63% used. Provider API reading on account abdo@gmail. Resets Wednesday at 00:00, in 2 days 6 hours. This account has no 5-hour window.">Weekly · 63% · ok · resets Wed 00:00 · provider-api</div>
+      </div>
+    </div>
+
+    <!-- Codex: near-limit, state from the window, not from the percent. -->
+    <div class="cell">
+      <button type="button" class="cell-main" data-tip="Codex · Weekly near-limit (78%)." aria-label="Codex plan limits">
+        <span class="dial-pair">
+          <span class="gauge" data-window-key="weekly" data-state="near-limit" data-tip="Codex · Weekly. 78% used, near the limit. Provider API reading on account abdo@openai. Resets Thursday at 02:00, in 1 day 9 hours." style="--pct: 78;">
+            <span class="dial">
+              <svg class="ring-gauge" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+                <circle class="ring-track" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                <circle class="ring-arc ring-warning" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+              </svg>
+              <span class="dial-value">78</span>
+            </span>
+            <span class="gauge-cap">7d</span>
+          </span>
+        </span>
+        <span class="cell-foot">
+          <svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-codex"></use></svg>
+          <span class="cell-name">Codex</span>
+        </span>
+      </button>
+      <button type="button" class="disclose" aria-expanded="false" aria-controls="det-codex" data-tip="Show every window">
+        <svg class="chev-ic" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+          <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+        </svg>
+      </button>
+      <div id="det-codex" class="detail-panel" hidden>
+        <div class="det-item" data-tip="Codex · Weekly. 78% used, near the limit. Provider API reading on account abdo@openai. Resets Thursday at 02:00, in 1 day 9 hours.">Weekly · 78% · near-limit · resets Thu 02:00 · provider-api</div>
+      </div>
+    </div>
+
+    <!-- Antigravity: two families by window.group, four windows, all
+         not-confirmed. Every family row is a plain div, grouped by data. -->
+    <div class="cell cell-wide">
+      <button type="button" class="cell-main" data-tip="Antigravity · 2 model groups, 4 windows, all not confirmed." aria-label="Antigravity plan limits">
+        <span class="cell-foot">
+          <svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-antigravity-google"></use></svg>
+          <span class="cell-name">Antigravity</span>
+        </span>
+        <div class="family-row" data-family="Gemini Models" data-tip="Gemini Models · Antigravity. 2 windows, not confirmed.">
+          <span class="cell-name">Gemini Models</span>
+          <span class="dial-pair">
+            <span class="gauge" data-window-key="other:cli-gemini-models-five_hour" data-state="not-confirmed" data-tip="Gemini Models · 5 Hour. 1% used, not confirmed: the last reset is unknown. Unofficial provider reading. Resets in 1 hour 33 minutes." style="--pct: 1;">
+              <span class="dial">
+                <svg class="ring-gauge" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+                  <circle class="ring-track" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                  <circle class="ring-arc ring-unconfirmed" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                </svg>
+                <span class="dial-value">1</span>
+              </span>
+              <span class="gauge-cap">5h</span>
+            </span>
+            <span class="gauge" data-window-key="other:cli-gemini-models-weekly" data-state="not-confirmed" data-tip="Gemini Models · Weekly. 23% used, not confirmed: the last reset is unknown. Unofficial provider reading. Resets Saturday at 05:31, in 4 days 10 hours." style="--pct: 23;">
+              <span class="dial">
+                <svg class="ring-gauge" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+                  <circle class="ring-track" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                  <circle class="ring-arc ring-unconfirmed" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                </svg>
+                <span class="dial-value">23</span>
+              </span>
+              <span class="gauge-cap">7d</span>
+            </span>
+          </span>
+        </div>
+        <div class="family-row" data-family="Claude and GPT models" data-tip="Claude and GPT models · Antigravity. 2 windows, not confirmed.">
+          <span class="cell-name">Claude and GPT models</span>
+          <span class="dial-pair">
+            <span class="gauge" data-window-key="other:cli-claude-and-gpt-models-five_hour" data-state="not-confirmed" data-tip="Claude and GPT models · 5 Hour. 0% used, not confirmed: the last reset is unknown. Unofficial provider reading. Reset time unknown." style="--pct: 0;">
+              <span class="dial">
+                <svg class="ring-gauge" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+                  <circle class="ring-track" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                  <circle class="ring-arc ring-unconfirmed" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                </svg>
+                <span class="dial-value">0</span>
+              </span>
+              <span class="gauge-cap">5h</span>
+            </span>
+            <span class="gauge" data-window-key="other:cli-claude-and-gpt-models-weekly" data-state="not-confirmed" data-tip="Claude and GPT models · Weekly. 0% used, not confirmed: the last reset is unknown. Unofficial provider reading. Reset time unknown." style="--pct: 0;">
+              <span class="dial">
+                <svg class="ring-gauge" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+                  <circle class="ring-track" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                  <circle class="ring-arc ring-unconfirmed" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                </svg>
+                <span class="dial-value">0</span>
+              </span>
+              <span class="gauge-cap">7d</span>
+            </span>
+          </span>
+        </div>
+      </button>
+      <button type="button" class="disclose" aria-expanded="false" aria-controls="det-antigravity" data-tip="Show every window">
+        <svg class="chev-ic" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+          <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+        </svg>
+      </button>
+      <div id="det-antigravity" class="detail-panel" hidden>
+        <div class="det-item" data-tip="Gemini Models · 5 Hour. 1% used, not confirmed: the last reset is unknown. Unofficial provider reading. Resets in 1 hour 33 minutes.">Gemini Models · 5 Hour · 1% · not-confirmed · resets in 1h 33m · provider-unofficial</div>
+        <div class="det-item" data-tip="Gemini Models · Weekly. 23% used, not confirmed: the last reset is unknown. Unofficial provider reading. Resets Saturday at 05:31, in 4 days 10 hours.">Gemini Models · Weekly · 23% · not-confirmed · resets Sat 05:31 · provider-unofficial</div>
+        <div class="det-item" data-tip="Claude and GPT models · 5 Hour. 0% used, not confirmed: the last reset is unknown. Unofficial provider reading. Reset time unknown.">Claude and GPT models · 5 Hour · 0% · not-confirmed · reset unknown · provider-unofficial</div>
+        <div class="det-item" data-tip="Claude and GPT models · Weekly. 0% used, not confirmed: the last reset is unknown. Unofficial provider reading. Reset time unknown.">Claude and GPT models · Weekly · 0% · not-confirmed · reset unknown · provider-unofficial</div>
+      </div>
+    </div>
+
+    <!-- Kimi: at limit on Monthly while 5 Hour reads 0 percent. The state
+         comes from each window, never from the worst percent. -->
+    <div class="cell">
+      <button type="button" class="cell-main" data-tip="Kimi · 5 Hour ok (0%), Monthly limit-reached." aria-label="Kimi plan limits">
+        <span class="dial-pair">
+          <span class="gauge" data-window-key="five_hour" data-state="ok" data-tip="Kimi · 5 Hour. 0% used. Provider API reading on account abdo@moonshot. Resets in 2 hours 4 minutes." style="--pct: 0;">
+            <span class="dial">
+              <svg class="ring-gauge" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+                <circle class="ring-track" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                <circle class="ring-arc ring-healthy" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+              </svg>
+              <span class="dial-value">0</span>
+            </span>
+            <span class="gauge-cap">5h</span>
+          </span>
+          <span class="gauge" data-window-key="monthly" data-state="limit-reached" data-tip="Kimi · Monthly. The limit is reached: the provider refused the last request at 20:38. Account abdo@moonshot. Resets 25 December at 00:00, in 9 days 5 hours." style="--pct: 100;">
+            <span class="dial">
+              <svg class="ring-gauge" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+                <circle class="ring-track" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+                <circle class="ring-arc ring-at-limit" cx="18" cy="18" r="15.9" pathLength="100"></circle>
+              </svg>
+              <span class="dial-value">100</span>
+            </span>
+            <span class="gauge-cap">30d</span>
+          </span>
+        </span>
+        <span class="cell-foot">
+          <svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-moonshot"></use></svg>
+          <span class="cell-name">Kimi</span>
+        </span>
+      </button>
+      <button type="button" class="disclose" aria-expanded="false" aria-controls="det-kimi" data-tip="Show every window">
+        <svg class="chev-ic" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+          <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+        </svg>
+      </button>
+      <div id="det-kimi" class="detail-panel" hidden>
+        <div class="det-item" data-tip="Kimi · 5 Hour. 0% used. Provider API reading on account abdo@moonshot. Resets in 2 hours 4 minutes.">5 Hour · 0% · ok · resets in 2h 04m · provider-api</div>
+        <div class="det-item" data-tip="Kimi · Monthly. The limit is reached: the provider refused the last request at 20:38. Account abdo@moonshot. Resets 25 December at 00:00, in 9 days 5 hours.">Monthly · 100% · limit-reached · resets Dec 25 00:00 · provider-api</div>
+      </div>
+    </div>
+
+    <!-- Zed: no windows, monogram instead of a sprite mark, and an explicit
+         unknown. No invented state, no zero. -->
+    <div class="cell">
+      <button type="button" class="cell-main" data-tip="Zed has no usage source. The CLI returned no reading on account abdo@zed. The count is unknown, not zero." aria-label="Zed plan limits">
+        <span class="cell-foot">
+          <span class="monogram">Z</span>
+          <span class="cell-name">Zed</span>
+        </span>
+      </button>
+      <button type="button" class="disclose" aria-expanded="false" aria-controls="det-zed" data-tip="Show every window">
+        <svg class="chev-ic" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+          <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+        </svg>
+      </button>
+      <div id="det-zed" class="detail-panel" hidden>
+        <div class="det-item" data-tip="Zed has no usage source. The CLI returned no reading on account abdo@zed. The count is unknown, not zero.">No usage source</div>
+      </div>
+    </div>
+
+  </div>
+</section>
+<!-- Concept: Dials (V2.1), revised from concept B after user review of V2.
+     Providers: 6. Windows rendered: 10 (Claude 2, Claude personal 1, Codex
+     1, Antigravity 4 in 2 families, Kimi 2, Zed none). Families rendered:
+     Gemini Models and Claude and GPT models. States rendered: ok x4,
+     near-limit x1, limit-reached x1, not-confirmed x5. Every window carries
+     data-window-key and data-state; states are taken from the window state
+     field, never derived from percent. -->

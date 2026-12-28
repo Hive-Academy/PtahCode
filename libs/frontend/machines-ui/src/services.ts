@@ -27,3 +27,26 @@ export {
   type MachinesRefusal,
   type RemoteMachine,
 } from './lib/services/machines-store';
+export {
+  RemoteChatAdapter,
+  type RemoteChatGrant,
+  type RemoteChatScope,
+  type UITransport,
+} from './lib/services/remote-chat-adapter';
+export {
+  RemoteWorkStore,
+  type BackgroundWorkEntry,
+  type Lease,
+  type LeaseDetachListener,
+  type LeaseKey,
+  type LeaseOwner,
+  type Leases,
+  type RemoteWorkCatchUpState,
+  type RemoteWorkConnection,
+  type RemoteWorkReconcileOptions,
+  type RemoteWorkScope,
+  type RemoteWorkSnapshotStatus,
+  type RemoteWorkTarget,
+  type WorkPage,
+  type WorkView,
+} from './lib/services/remote-work-store';

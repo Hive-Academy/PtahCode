@@ -127,11 +127,6 @@ export class SessionStatsAggregatorService {
       }
       return;
     }
-    for (const t of targetTabs) {
-      this.compactionLifecycle.clearCompactionState(t.id);
-      // The live stage was an estimate for this turn; the result ends it.
-      this.tabManager.setLiveBudgetStage(t.id, stats.sessionId, null);
-    }
     if (targetTabs.length === 0) {
       // A workflow surface — New Project / harness builder / a wizard analysis
       // phase — owns sessions that have no tab BY DESIGN, so every one of its
@@ -142,21 +137,29 @@ export class SessionStatsAggregatorService {
       this.recordSurfaceStats(stats, snapshot);
       return;
     }
+    const otherTabs: TabState[] = [];
+    let handled = false;
+    for (const t of targetTabs) {
+      if (t.providerId === 'ptah-pi' && !t.agentOrigin) {
+        if (!this.acceptPiResult(t, stats, snapshot)) continue;
+      } else {
+        otherTabs.push(t);
+      }
+      handled = true;
+      this.compactionLifecycle.clearCompactionState(t.id);
+      // The live stage was an estimate for this turn; the result ends it.
+      this.tabManager.setLiveBudgetStage(t.id, stats.sessionId, null);
+    }
+    if (!handled) return;
     if (snapshot) {
-      for (const t of targetTabs) {
+      for (const t of otherTabs) {
         this.tabManager.installSessionStats(t.id, snapshot, stats.budget);
       }
     }
-    if (stats.modelUsage && stats.modelUsage.length > 0) {
-      const stickyModelName = ((): string | null => {
-        for (const t of targetTabs) {
-          if (t.sessionModel) return t.sessionModel;
-        }
-        return null;
-      })();
+    if (otherTabs.length && stats.modelUsage?.length) {
       const derived = deriveLiveModelStats(stats.modelUsage, {
-        stickyModel: stickyModelName,
-        hasCompacted: targetTabs.some(
+        stickyModel: otherTabs.find((t) => t.sessionModel)?.sessionModel,
+        hasCompacted: otherTabs.some(
           (t) =>
             (t.lastCompactionAt ?? null) !== null ||
             (t.compactionCount ?? 0) > 0,
@@ -164,7 +167,7 @@ export class SessionStatsAggregatorService {
       });
 
       if (derived) {
-        for (const t of targetTabs) {
+        for (const t of otherTabs) {
           this.tabManager.setLiveModelStats(t.id, derived.live);
         }
       }
@@ -173,6 +176,30 @@ export class SessionStatsAggregatorService {
     this.sessionLoader.loadSessions().catch((err) => {
       console.warn('[ChatStore] Failed to refresh sessions after stats:', err);
     });
+  }
+
+  private acceptPiResult(
+    tab: TabState,
+    stats: SessionStatsResultEvent,
+    snapshot: SessionStatsEntry | null,
+  ): boolean {
+    if (tab.claudeSessionId !== stats.sessionId) return false;
+    // A footer alone is valid. A rejected snapshot must not regress the tab.
+    if (!snapshot) return stats.sessionStats == null;
+    if (!this.tabManager.installSessionStats(tab.id, snapshot, stats.budget)) {
+      return false;
+    }
+    // The tab object predates the install. Only the active model's own row
+    // may supply context, even if a lane costs more.
+    const main = stats.modelUsage?.find((row) => row.model === snapshot.model);
+    if (main && snapshot.status === 'ok') {
+      const derived = deriveLiveModelStats([main], {
+        hasCompacted:
+          tab.lastCompactionAt != null || (tab.compactionCount ?? 0) > 0,
+      });
+      if (derived) this.tabManager.setLiveModelStats(tab.id, derived.live);
+    }
+    return true;
   }
 
   /**
@@ -265,8 +292,7 @@ export class SessionStatsAggregatorService {
    * same turn. `hasCompacted` comes from the conversation record rather than a
    * `TabState`, which is the only part that legitimately differs.
    *
-   * A session the router knows nothing about is still a genuine drop and still
-   * warns — that case means routing lost the event, which is a bug.
+   * Late stats can arrive after the last owner has detached.
    */
   private recordSurfaceStats(
     stats: SessionStatsEvent,
@@ -274,7 +300,7 @@ export class SessionStatsAggregatorService {
   ): void {
     const sessionId = stats.sessionId as ClaudeSessionId;
     if (this.streamRouter.surfacesForSession(sessionId).length === 0) {
-      console.warn(
+      console.debug(
         '[ChatStore] handleSessionStats: no tab bound to sessionId, dropping event',
         { sessionId: stats.sessionId },
       );

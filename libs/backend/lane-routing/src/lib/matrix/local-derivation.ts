@@ -6,7 +6,7 @@ import {
 } from '@ptah-extension/shared';
 import { NEUTRAL_SCORE, OUTCOME_WINDOW_MS } from '../routing-constants';
 import { blendedMean, blendedRate } from './blend';
-import { defaultSeedProfiles } from './seed-layer';
+import { defaultSeedProfiles, isProjectedSeedSummary } from './seed-layer';
 import { isStale } from './seed-source';
 import {
   CAPABILITY_MATRIX_VERSION,
@@ -43,7 +43,7 @@ import {
 
 /** Model id that selects a model automatically (Requirement 11.3). */
 export const AUTOMATIC_MATRIX_MODEL = 'auto';
-export const CAPACITY_FAILURE_CLASSES = new Set(['usage-limit', 'auth', 'timeout']);
+export const CAPACITY_FAILURE_CLASSES = new Set(['usage-limit', 'auth', 'timeout', 'infrastructure']);
 export function isCapacityFailure(failureClass: LaneOutcomeSummary['failureClass']): boolean {
   return failureClass !== null && CAPACITY_FAILURE_CLASSES.has(failureClass);
 }
@@ -176,16 +176,23 @@ function emptyRateBucket(key: RateKey): RateBucket {
   };
 }
 
+export type LocalEvidence = {
+  readonly local: ValueMatrixCell;
+  readonly anchor: number;
+  readonly reviewCount: number;
+};
 /** Score the deduplicated, rate-eligible runs assigned to one choice key. */
 export function deriveLocalCell(
   key: ChoiceRateKey,
   summaries: readonly LaneOutcomeSummary[],
   nowMs: number,
   seedProfiles: readonly MatrixProfile[],
-): ValueMatrixCell | undefined {
+): LocalEvidence | undefined {
   const bucket = emptyRateBucket(key);
   for (const summary of summaries) countSummary(bucket, summary);
-  return cellFrom(bucket, nowMs, priorScore(key, seedProfiles));
+  const anchor = priorScore(key, seedProfiles);
+  const local = cellFrom(bucket, nowMs, anchor);
+  return local && { local, anchor, reviewCount: bucket.review.length };
 }
 
 function matrixModelKey(model: string): string {
@@ -224,8 +231,8 @@ function countSummary(bucket: RateBucket, summary: LaneOutcomeSummary): void {
       throw new Error(`unexpected verdict ${String(unexpected)}`);
     }
   }
-  // A review of a run the caller stopped judges unfinished work: no review rate either.
-  if (summary.failureClass === LANE_USER_STOP_CLASS) return;
+  // A later review of an excluded run does not contribute to quality.
+  if (isExcludedFromRates(summary.failureClass)) return;
   switch (summary.finalReview) {
     case 'approved':
       bucket.approved += 1;
@@ -292,22 +299,22 @@ function unknownCells(): Record<OutcomeTaskKind, MatrixCell> {
 }
 
 /**
- * The blend prior uses the effort-specific seed cell when present,
- * then the effort-agnostic cell for the same family, model, and task kind.
+ * Use the same resolved strength score as the matrix. An effort cell takes
+ * precedence over the model summary, including for legacy wildcard overrides.
  */
 function priorScore(
   key: ChoiceRateKey,
   seedProfiles: readonly MatrixProfile[],
 ): number {
-  const profileFor = (effort: MatrixProfile['effort']) => seedProfiles.find(
-    (candidate) =>
-      candidate.family === key.family &&
-      candidate.model === key.model &&
-      candidate.effort === effort,
-  );
-  const exact = key.effort === undefined ? undefined : profileFor(key.effort)?.cells[key.taskKind];
-  const cell = exact?.kind === 'value' ? exact : profileFor(undefined)?.cells[key.taskKind];
-  return cell?.kind === 'value' ? cell.score : NEUTRAL_SCORE;
+  let fallback: number = NEUTRAL_SCORE;
+  for (const { family, model, effort, cells } of seedProfiles) {
+    if (family !== key.family || model !== key.model) continue;
+    const cell = cells[key.taskKind];
+    if (cell.kind !== 'value') continue;
+    if (effort === key.effort) return cell.score;
+    if (effort === undefined && !isProjectedSeedSummary(cell)) fallback = cell.score;
+  }
+  return fallback;
 }
 
 function cellFrom(

@@ -9,9 +9,19 @@ import { ledgerWorkspaceKey } from './ledger-workspace-key';
  * Every fragment takes a fixed table alias chosen by the query, never input.
  */
 
+/**
+ * Read-only connection handle opened for a multi-slice snapshot read.
+ * The caller owns its transaction and must call `close()` when finished.
+ */
+export interface ReadOnlyUsageConnection
+  extends Pick<SqliteDatabase, 'exec' | 'prepare' | 'close'> {
+  readonly isOpen: boolean;
+}
+
 /** The connection source every usage query reads through. */
 export interface UsageStore {
   ready(): Promise<Pick<SqliteDatabase, 'exec' | 'prepare'>>;
+  openReadOnlyConnection?(): Promise<ReadOnlyUsageConnection | null>;
 }
 
 export const safeInteger = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -140,8 +150,113 @@ export function overlappingLiveUsageSql(replay: string): string {
 }
 
 // Historical alias pairs can still have both copies marked billable.
+export function nonOverlappingReplaySql(alias: string): string {
+  return `(${alias}.source <> 'replay' OR NOT ${overlappingLiveUsageSql(alias)})`;
+}
+
 export function billableAnalyticsUsageSql(alias: string): string {
-  return `${alias}.billable = 1 AND (${alias}.source <> 'replay' OR NOT ${overlappingLiveUsageSql(alias)})`;
+  return `${alias}.billable = 1 AND ${nonOverlappingReplaySql(alias)}`;
+}
+
+export const ANALYTICS_DAY_MS = 86_400_000;
+/**
+ * Maximum time span of one synchronous SQLite analytics slice. Aligned to UTC
+ * day boundaries so daily groups are never split across slices and each
+ * synchronous read stays well under 50 ms on the main thread.
+ */
+export const ANALYTICS_CHUNK_MS = 3 * ANALYTICS_DAY_MS;
+
+/**
+ * Splits `[fromMs, untilMs)` into disjoint sub-ranges aligned to UTC midnights
+ * so daily aggregations need no cross-chunk merging while keeping each
+ * synchronous SQLite read short.
+ */
+export function timeChunks(
+  fromMs: number,
+  untilMs: number,
+  chunkMs = ANALYTICS_CHUNK_MS,
+): Array<[number, number]> {
+  if (untilMs - fromMs <= chunkMs) return [[fromMs, untilMs]];
+  const chunks: Array<[number, number]> = [];
+  let start = fromMs;
+  while (start < untilMs) {
+    const rawEnd = start + chunkMs;
+    const snapped = Math.floor(rawEnd / ANALYTICS_DAY_MS) * ANALYTICS_DAY_MS;
+    const end = Math.min(untilMs, snapped > start ? snapped : rawEnd);
+    chunks.push([start, end]);
+    start = end;
+  }
+  return chunks;
+}
+
+/**
+ * Materialized CTE resolving `COALESCE(s.ledger_workspace_key, t.workspace_key) = ?`
+ * via two mutually exclusive indexed branches so queries never scan turns from
+ * other workspaces or run `overlappingLiveUsageSql` before workspace filtering.
+ *
+ * Branch 1 uses `idx_sessions_ledger_workspace_key` + `idx_session_usage_billable_session`.
+ * Branch 2 uses `idx_session_usage_workspace_time` for turns whose session
+ * is absent or lacks `ledger_workspace_key`.
+ */
+export function workspaceTurnsCteSql(includeName = false): string {
+  const nameCol = includeName ? ', s.name AS session_name' : '';
+  return `ws_turns AS MATERIALIZED (
+    SELECT t.rowid AS turn_rowid${nameCol}
+    FROM sessions s
+    JOIN session_usage_turns t ON t.session_id = s.session_id
+    WHERE s.ledger_workspace_key = ?
+      AND t.billable = 1
+      AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
+    UNION ALL
+    SELECT t.rowid AS turn_rowid${nameCol}
+    FROM session_usage_turns t
+    LEFT JOIN sessions s ON s.session_id = t.session_id
+    WHERE t.workspace_key = ?
+      AND t.billable = 1
+      AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
+      AND s.ledger_workspace_key IS NULL
+  )`;
+}
+
+/** Bindings for {@link workspaceTurnsCteSql}: `[scope, from, until, scope, from, until]`. */
+export function workspaceTurnsArgs(
+  scope: string,
+  from: number,
+  until: number,
+): [string, number, number, string, number, number] {
+  return [scope, from, until, scope, from, until];
+}
+
+/** SQLite binary codepoint string compare, matching `ORDER BY col` in SQLite. */
+export function compareBinary(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Reads SQLite's connection-external (`PRAGMA data_version`) and
+ * connection-local (`total_changes()`) write counters. Together they change
+ * whenever ANY connection (same process or import worker) commits a write.
+ */
+export function readLedgerChangeToken(
+  db: Pick<SqliteDatabase, 'prepare'>,
+): string | null {
+  try {
+    const dv = db.prepare('PRAGMA data_version').get() as
+      | { data_version?: unknown }
+      | undefined;
+    const tc = db.prepare('SELECT total_changes() AS changes').get() as
+      | { changes?: unknown }
+      | undefined;
+    if (typeof dv?.data_version !== 'number' || typeof tc?.changes !== 'number') {
+      return null;
+    }
+    return `${dv.data_version}:${tc.changes}`;
+  } catch {
+    // degradation-audit: optional-capability - without the counters a caller
+    // cannot detect a concurrent write, so it reads once and caches nothing.
+    // The data query that follows reports a real database fault.
+    return null;
+  }
 }
 
 /** Optional read filter for providers whose live reader still covers the window. */

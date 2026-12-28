@@ -48,6 +48,10 @@ import type {
   standalone: true,
   imports: [FormsModule, LucideAngularModule, PtahBadgeDirective, PtahButtonDirective, PtahCheckboxDirective, PtahInputDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    class:
+      'compact:block compact:min-w-0 compact:max-w-full medium:block medium:min-w-0',
+  },
   template: `
     <div
       class="relative bg-base-300/30 rounded border-l-2 border-info"
@@ -55,7 +59,7 @@ import type {
     >
       <!-- Header row - compact with timer -->
       <div
-        class="py-1.5 px-2 flex items-center gap-1.5 text-[11px] border-b border-base-300/30"
+        class="py-1.5 px-2 flex compact:flex-wrap items-center gap-1.5 text-[11px] border-b border-base-300/30"
       >
         <lucide-angular
           [img]="HelpCircleIcon"
@@ -97,7 +101,9 @@ import type {
 
       <!-- Steps indicator (only for multiple questions) -->
       @if (hasMultipleQuestions()) {
-        <div class="px-2 py-1.5 border-b border-base-300/30">
+        <div
+          class="px-2 py-1.5 border-b border-base-300/30 compact:overflow-x-auto"
+        >
           <ul class="steps steps-horizontal w-full text-[9px]">
             @for (q of request().questions; track q.header; let i = $index) {
               <li
@@ -105,7 +111,7 @@ import type {
                 [class.step-info]="i <= currentStep()"
                 [attr.data-content]="isStepAnswered(i) ? '✓' : i + 1"
               >
-                <span class="hidden sm:inline truncate max-w-16">{{
+                <span class="hidden medium:inline expanded:inline truncate max-w-16">{{
                   q.header
                 }}</span>
               </li>
@@ -115,7 +121,9 @@ import type {
       }
 
       <!-- Current question -->
-      <fieldset class="py-2 px-2">
+      <fieldset
+        class="py-2 px-2 compact:min-w-0 compact:[overflow-wrap:anywhere]"
+      >
         @if (currentQuestion(); as question) {
           <legend class="text-[11px] font-medium text-base-content-muted mb-1.5">
             {{ question.question }}
@@ -127,7 +135,7 @@ import type {
               <!-- Multi-select: checkboxes -->
               @for (option of question.options; track option.label) {
                 <label
-                  class="flex items-start gap-2 cursor-pointer hover:bg-info/10 rounded px-1.5 py-1 text-[10px] transition-colors"
+                  class="flex items-start gap-2 cursor-pointer hover:bg-info/10 rounded px-1.5 py-1 text-[10px] transition-colors compact:min-h-11 compact:items-center compact:text-xs"
                   [class.bg-info]="
                     isOptionSelected(question.question, option.label)
                   "
@@ -164,7 +172,7 @@ import type {
               <!-- Single-select: radio buttons -->
               @for (option of question.options; track option.label) {
                 <label
-                  class="flex items-start gap-2 cursor-pointer hover:bg-info/10 rounded px-1.5 py-1 text-[10px] transition-colors"
+                  class="flex items-start gap-2 cursor-pointer hover:bg-info/10 rounded px-1.5 py-1 text-[10px] transition-colors compact:min-h-11 compact:items-center compact:text-xs"
                   [class.bg-info]="
                     selectedAnswers()[question.question] === option.label
                   "
@@ -198,7 +206,7 @@ import type {
 
             <!-- Custom response option -->
             <label
-              class="flex items-start gap-2 cursor-pointer hover:bg-info/10 rounded px-1.5 py-1 text-[10px] transition-colors"
+              class="flex items-start gap-2 cursor-pointer hover:bg-info/10 rounded px-1.5 py-1 text-[10px] transition-colors compact:min-h-11 compact:items-center compact:text-xs"
               [class.bg-info]="isCustomMode()"
               [class.bg-opacity-15]="isCustomMode()"
             >
@@ -233,13 +241,13 @@ import type {
                   (input)="onCustomTextInput($event)"
                   (keydown.enter)="onCustomTextConfirm(question.question)"
                   placeholder="Type your response..."
-                  class="flex-1 text-[10px] bg-base-100/50"
+                  class="flex-1 text-[10px] bg-base-100/50 compact:!min-w-0 compact:!min-h-11 compact:!text-base"
                 />
                 <!-- Named raw exception: btn-info has no color-equivalent ptahButton variant. -->
                 <button
                   (click)="onCustomTextConfirm(question.question)"
                   [disabled]="!customText().trim()"
-                  class="btn btn-xs btn-info btn-outline px-1.5"
+                  class="btn btn-xs btn-info btn-outline px-1.5 compact:!min-h-11 compact:!min-w-11"
                   type="button"
                   title="Confirm custom response"
                 >
@@ -263,6 +271,7 @@ import type {
             ptahButton
             variant="ghost"
             size="xs"
+            class="compact:!min-h-11 compact:!min-w-11"
             type="button"
           >
             <lucide-angular [img]="ChevronLeftIcon" class="w-3 h-3" />
@@ -281,7 +290,7 @@ import type {
           <button
             (click)="onSubmit()"
             [disabled]="!canSubmit()"
-            class="btn btn-xs btn-info gap-0.5 px-2"
+            class="btn btn-xs btn-info gap-0.5 px-2 compact:!min-h-11 compact:!min-w-11"
             type="button"
           >
             <lucide-angular [img]="SendIcon" class="w-3 h-3" />
@@ -292,7 +301,7 @@ import type {
           <button
             (click)="nextStep()"
             [disabled]="!isCurrentStepAnswered()"
-            class="btn btn-xs btn-info btn-outline gap-0.5 px-1.5"
+            class="btn btn-xs btn-info btn-outline gap-0.5 px-1.5 compact:!min-h-11 compact:!min-w-11"
             type="button"
           >
             Next

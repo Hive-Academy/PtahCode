@@ -14,10 +14,12 @@ import {
   FIXTURE_ROOT_W1,
   type MemoryOwnershipFixture,
 } from '../testing/memory-ownership.fixture';
+import { ReembedCoordinator } from '../reembed-coordinator';
 import { MemoryStore } from '../memory.store';
 import { MemoryLifecycleStore } from './memory-lifecycle.store';
 import { MemoryBotRetentionParticipant } from './memory-bot-retention.participant';
 import {
+  migrationSql,
   openRetentionTestDb,
   removeRetentionTempDirs,
   type RetentionTestDb,
@@ -460,33 +462,55 @@ describe('MemoryBotRetentionParticipant (unit, real SQLite 0088)', () => {
   describe('a vector rebuild racing the purge', () => {
     beforeEach(() => build());
 
-    /** A MemoryStore whose embedder parks until the test releases it. */
-    function pausedRebuild(): {
-      readonly done: Promise<{ rebuiltVec: boolean }>;
-      readonly release: () => void;
-    } {
-      let resume: (() => void) | null = null;
+    async function pausedRebuild() {
+      // The retention harness only runs migrations through ownership.
+      t.raw.exec(migrationSql(13));
+      t.raw.exec(migrationSql(77));
+      t.raw.exec(migrationSql(98));
+      t.raw.exec(`
+        CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY);
+        INSERT INTO schema_migrations VALUES (7),(13),(19),(98);
+        CREATE TABLE schema_migrations_vec_pending(version INTEGER PRIMARY KEY);
+      `);
+      let release!: () => void;
+      let parked!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const started = new Promise<void>((resolve) => {
+        parked = resolve;
+      });
       const embedder: IEmbedder = {
         dim: 384,
         modelId: 'test',
         dispose: async () => undefined,
-        embed: (texts) =>
-          new Promise<Float32Array[]>((resolve) => {
-            resume = () =>
-              resolve(texts.map(() => new Float32Array(384).fill(0.5)));
-          }),
-      };
-      const store = new MemoryStore(logger(), t.connection, embedder, {
-        available: true,
-      } as VecStatusService);
-      const done = store.rebuildIndex();
-      return {
-        done,
-        release: () => {
-          if (resume === null) throw new Error('embedder was not called');
-          resume();
+        embed: async (texts) => {
+          parked();
+          await gate;
+          return texts.map((text) =>
+            new Float32Array(384).fill(text === 'chunk m-new' ? 1 : 0.5),
+          );
         },
       };
+      const vec = { available: true };
+      const coordinator = new ReembedCoordinator(
+        logger(),
+        t.connection,
+        embedder,
+        vec,
+      );
+      const store = new MemoryStore(
+        logger(),
+        t.connection,
+        embedder,
+        vec,
+        null,
+        null,
+        coordinator,
+      );
+      const done = store.rebuildIndex().finally(() => coordinator.dispose());
+      await Promise.race([started, done]);
+      return { done, release };
     }
 
     const rowidOf = (chunkId: string): number =>
@@ -501,7 +525,9 @@ describe('MemoryBotRetentionParticipant (unit, real SQLite 0088)', () => {
     const vecRowids = (): number[] =>
       (
         t.raw
-          .prepare('SELECT rowid FROM memory_chunks_vec_rowids ORDER BY rowid')
+          .prepare(
+            'SELECT rowid FROM memory_chunks_vec_1_rowids ORDER BY rowid',
+          )
           .all() as Array<{ rowid: number | bigint }>
       ).map((row) => Number(row.rowid));
 
@@ -511,7 +537,7 @@ describe('MemoryBotRetentionParticipant (unit, real SQLite 0088)', () => {
       const ordinaryRowid = rowidOf('m-un-chunk');
       const privateRowid = rowidOf('m-aa-chunk');
 
-      const rebuild = pausedRebuild();
+      const rebuild = await pausedRebuild();
       expect(purge(BOT_A).memoryRemoved).toBe(1);
       rebuild.release();
 
@@ -525,7 +551,7 @@ describe('MemoryBotRetentionParticipant (unit, real SQLite 0088)', () => {
       seedMemoryRow(t.raw, { id: 'm-aa', owner: BOT_A });
       const privateRowid = rowidOf('m-aa-chunk');
 
-      const rebuild = pausedRebuild();
+      const rebuild = await pausedRebuild();
       expect(purge(BOT_A).memoryRemoved).toBe(1);
       // The purged chunk held the highest rowid, so SQLite hands it out again.
       seedMemoryRow(t.raw, { id: 'm-new', owner: null, vec: false });
@@ -533,7 +559,11 @@ describe('MemoryBotRetentionParticipant (unit, real SQLite 0088)', () => {
       rebuild.release();
 
       await rebuild.done;
-      expect(vecRowids()).toEqual([rowidOf('m-un-chunk')]);
+      // The stale page rolls back. The new occupant gets a fresh embedding.
+      const row = t.raw
+        .prepare('SELECT embedding FROM memory_chunks_vec_1 WHERE rowid=?')
+        .get(BigInt(privateRowid)) as { embedding: Uint8Array };
+      expect(Buffer.from(row.embedding).readFloatLE()).toBe(1);
     });
   });
 

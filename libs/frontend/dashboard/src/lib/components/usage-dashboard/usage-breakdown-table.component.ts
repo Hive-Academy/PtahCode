@@ -61,19 +61,36 @@ import {
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
-    .usage-tbl { container-type: inline-size; container-name: tbl; }
-    .usage-tbl-narrow { display: none; }
+    .usage-tbl {
+      container-type: inline-size;
+      container-name: tbl;
+    }
+    .usage-tbl-narrow {
+      display: none;
+    }
     /* Segments: no layout gap (it would push the tail out of the clipped track);
        the divider is drawn inside each box, segments may shrink to fit, and a
        non-zero tail keeps a visible sliver. */
-    .usage-tbl-seg { box-sizing: border-box; min-width: 2px; flex-shrink: 1; }
-    .usage-tbl-seg:not(:last-child) { box-shadow: inset -1px 0 0 oklch(var(--b1)); }
+    .usage-tbl-seg {
+      box-sizing: border-box;
+      min-width: 2px;
+      flex-shrink: 1;
+    }
+    .usage-tbl-seg:not(:last-child) {
+      box-shadow: inset -1px 0 0 oklch(var(--b1));
+    }
     @container tbl (max-width: 639.98px) {
-      .usage-tbl-wide { display: none; }
-      .usage-tbl-narrow { display: block; }
+      .usage-tbl-wide {
+        display: none;
+      }
+      .usage-tbl-narrow {
+        display: block;
+      }
     }
     @container tbl (max-width: 419.98px) {
-      .usage-tbl-bar { display: none; }
+      .usage-tbl-bar {
+        display: none;
+      }
     }
   `,
   template: `
@@ -83,7 +100,7 @@ import {
       aria-label="Breakdown"
       data-testid="usage-breakdown"
     >
-      <div class="flex items-start justify-between gap-ptah-heading">
+      <div class="flex flex-wrap items-start justify-between gap-ptah-heading">
         <ptah-section-header
           heading="Breakdown"
           [level]="3"
@@ -117,184 +134,205 @@ import {
         </div>
       </div>
 
-      @if (mode() === 'model') {
-        @if (concentration().length > 0) {
-          <div
-            class="flex h-2.5 w-full overflow-hidden rounded-full bg-base-content/10"
-            aria-hidden="true"
-            data-testid="usage-breakdown-concentration"
+      <div class="min-w-0 max-w-full overflow-x-auto" data-guard-scroll-x>
+        @if (mode() === 'model') {
+          @if (concentration().length > 0) {
+            <div
+              class="flex h-2.5 w-full overflow-hidden rounded-full bg-base-content/10"
+              aria-hidden="true"
+              data-testid="usage-breakdown-concentration"
+            >
+              @for (segment of concentration(); track segment.providerId) {
+                <span
+                  class="usage-tbl-seg block h-full"
+                  [style.width.%]="segment.widthPercent"
+                  [style.background]="segment.color"
+                ></span>
+              }
+            </div>
+          }
+          <ptah-table
+            label="Usage breakdown by model"
+            size="sm"
+            density="compact"
+            data-testid="usage-breakdown-model"
           >
-            @for (segment of concentration(); track segment.providerId) {
-              <span
-                class="usage-tbl-seg block h-full"
-                [style.width.%]="segment.widthPercent"
-                [style.background]="segment.color"
-              ></span>
-            }
-          </div>
-        }
-        <ptah-table
-          label="Usage breakdown by model"
-          size="sm"
-          density="compact"
-          data-testid="usage-breakdown-model"
-        >
-          <thead>
-            <tr>
-              <th scope="col" class="w-full">Model</th>
-              <th scope="col" ptahNumeric class="whitespace-nowrap">Cost</th>
-              <th
-                scope="col"
-                ptahNumeric
-                class="whitespace-nowrap"
-                [attr.title]="shareTitle()"
-              >
-                {{ shareHeading() }}
-              </th>
-              <th scope="col" ptahNumeric class="whitespace-nowrap">Tokens</th>
-            </tr>
-          </thead>
-          <tbody>
-            @for (row of modelTableRows(); track row.key) {
-              <tr data-testid="usage-model-row">
-                <th scope="row" class="max-w-0 text-left font-normal">
-                  <div class="flex min-w-0 items-center gap-2">
-                    <ptah-provider-mark
-                      [providerId]="row.providerId"
-                      size="sm"
-                      class="h-5 w-5 shrink-0"
-                    />
-                    <span
-                      class="min-w-0 truncate font-semibold"
-                      [attr.title]="row.modelDisplayName"
-                    >
-                      {{ row.modelDisplayName }}
-                    </span>
-                    <span ptahBadge size="xs" class="shrink-0 text-[10px]">
-                      {{ row.providerName }}
-                    </span>
-                  </div>
-                </th>
-                <td
-                  ptahNumeric
-                  class="whitespace-nowrap font-semibold"
-                  [attr.title]="row.costTitle"
-                >
-                  {{ row.costLabel }}
-                  @if (row.subscriptionBadge) {
-                    <!-- One line: a compact badge; the full basis is its tooltip and screen-reader text. -->
-                    <span
-                      ptahBadge
-                      size="xs"
-                      class="ml-1 align-middle text-[10px] font-normal"
-                      [attr.title]="row.subscriptionLabel"
-                      aria-hidden="true"
-                      data-testid="usage-subscription-badge"
-                      >{{ row.subscriptionBadge }}</span
-                    ><span class="sr-only">. {{ row.subscriptionLabel }}</span>
-                  }
-                </td>
-                <td ptahNumeric class="whitespace-nowrap">
-                  <div class="flex items-center justify-end gap-2">
-                    <span
-                      class="usage-tbl-bar h-1.5 w-14 shrink-0 overflow-hidden rounded-full bg-base-content/10"
-                      aria-hidden="true"
-                      data-testid="usage-share-bar"
-                    >
-                      <span
-                        class="block h-full rounded-full"
-                        [style.width.%]="row.shareBarPercent"
-                        [style.background]="row.accent"
-                      ></span>
-                    </span>
-                    <span class="min-w-[3.2rem] text-right">{{ row.shareLabel }}</span>
-                  </div>
-                </td>
-                <td
-                  ptahNumeric
-                  class="whitespace-nowrap text-base-content-muted"
-                  [attr.title]="row.tokensTitle"
-                >
-                  {{ row.tokensLabel }}
-                </td>
-              </tr>
-            }
-          </tbody>
-        </ptah-table>
-      } @else {
-        <ptah-table
-          label="Usage breakdown by day"
-          size="sm"
-          density="compact"
-          data-testid="usage-breakdown-day"
-        >
-          <thead>
-            <tr>
-              <th scope="col" class="whitespace-nowrap">Day</th>
-              <th scope="col" ptahNumeric class="whitespace-nowrap">Cost</th>
-              <th
-                scope="col"
-                ptahNumeric
-                class="whitespace-nowrap"
-                [attr.title]="shareTitle()"
-              >
-                {{ shareHeading() }}
-              </th>
-              <th scope="col" ptahNumeric class="whitespace-nowrap">Tokens</th>
-              <th scope="col" class="usage-tbl-wide w-full">Top model</th>
-            </tr>
-          </thead>
-          <tbody>
-            @for (row of dayTableRows(); track row.day) {
-              <tr data-testid="usage-day-row">
-                <th scope="row" class="text-left font-medium">
-                  <span class="whitespace-nowrap">{{ row.dayLabel }}</span>
-                  <span
-                    class="usage-tbl-narrow max-w-40 truncate text-xs font-normal text-base-content-muted"
-                    [attr.title]="row.topModelLabel"
-                    data-testid="usage-day-top-model-sub"
-                  >
-                    <span class="sr-only">Top model: </span>{{ row.topModelLabel }}
-                  </span>
-                </th>
-                <td
+            <thead>
+              <tr>
+                <th scope="col" class="w-full">Model</th>
+                <th scope="col" ptahNumeric class="whitespace-nowrap">Cost</th>
+                <th
+                  scope="col"
                   ptahNumeric
                   class="whitespace-nowrap"
-                  [attr.title]="row.costTitle"
+                  [attr.title]="shareTitle()"
                 >
-                  <div class="flex items-center justify-end gap-2">
-                    <span
-                      class="usage-tbl-bar flex h-1.5 w-[72px] shrink-0 overflow-hidden rounded-full bg-base-content/10"
-                      aria-hidden="true"
-                      data-testid="usage-day-cost-bar"
-                    >
-                      @for (segment of row.segments; track segment.providerId) {
-                        <span
-                          class="usage-tbl-seg block h-full first:rounded-s-full last:rounded-e-full"
-                          [style.width.%]="segment.widthPercent"
-                          [style.background]="segment.color"
-                        ></span>
-                      }
-                    </span>
-                    <span class="min-w-[4.5rem] font-semibold">{{ row.costLabel }}</span>
-                  </div>
-                </td>
-                <td ptahNumeric class="whitespace-nowrap">{{ row.shareLabel }}</td>
-                <td
-                  ptahNumeric
-                  class="whitespace-nowrap text-base-content-muted"
-                  [attr.title]="row.tokensTitle"
-                >
-                  {{ row.tokensLabel }}
-                </td>
-                <td class="usage-tbl-wide max-w-0 truncate" [attr.title]="row.topModelLabel">
-                  {{ row.topModelLabel }}
-                </td>
+                  {{ shareHeading() }}
+                </th>
+                <th scope="col" ptahNumeric class="whitespace-nowrap">
+                  Tokens
+                </th>
               </tr>
-            }
-          </tbody>
-        </ptah-table>
-      }
+            </thead>
+            <tbody>
+              @for (row of modelTableRows(); track row.key) {
+                <tr data-testid="usage-model-row">
+                  <th scope="row" class="max-w-0 text-left font-normal">
+                    <div class="flex min-w-0 items-center gap-2">
+                      <ptah-provider-mark
+                        [providerId]="row.providerId"
+                        size="sm"
+                        class="h-5 w-5 shrink-0"
+                      />
+                      <span
+                        class="min-w-0 truncate font-semibold"
+                        [attr.title]="row.modelDisplayName"
+                      >
+                        {{ row.modelDisplayName }}
+                      </span>
+                      <span ptahBadge size="xs" class="shrink-0 text-[10px]">
+                        {{ row.providerName }}
+                      </span>
+                    </div>
+                  </th>
+                  <td
+                    ptahNumeric
+                    class="whitespace-nowrap font-semibold"
+                    [attr.title]="row.costTitle"
+                  >
+                    {{ row.costLabel }}
+                    @if (row.subscriptionBadge) {
+                      <!-- One line: a compact badge; the full basis is its tooltip and screen-reader text. -->
+                      <span
+                        ptahBadge
+                        size="xs"
+                        class="ml-1 align-middle text-[10px] font-normal"
+                        [attr.title]="row.subscriptionLabel"
+                        aria-hidden="true"
+                        data-testid="usage-subscription-badge"
+                        >{{ row.subscriptionBadge }}</span
+                      ><span class="sr-only"
+                        >. {{ row.subscriptionLabel }}</span
+                      >
+                    }
+                  </td>
+                  <td ptahNumeric class="whitespace-nowrap">
+                    <div class="flex items-center justify-end gap-2">
+                      <span
+                        class="usage-tbl-bar h-1.5 w-14 shrink-0 overflow-hidden rounded-full bg-base-content/10"
+                        aria-hidden="true"
+                        data-testid="usage-share-bar"
+                      >
+                        <span
+                          class="block h-full rounded-full"
+                          [style.width.%]="row.shareBarPercent"
+                          [style.background]="row.accent"
+                        ></span>
+                      </span>
+                      <span class="min-w-[3.2rem] text-right">{{
+                        row.shareLabel
+                      }}</span>
+                    </div>
+                  </td>
+                  <td
+                    ptahNumeric
+                    class="whitespace-nowrap text-base-content-muted"
+                    [attr.title]="row.tokensTitle"
+                  >
+                    {{ row.tokensLabel }}
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </ptah-table>
+        } @else {
+          <ptah-table
+            label="Usage breakdown by day"
+            size="sm"
+            density="compact"
+            data-testid="usage-breakdown-day"
+          >
+            <thead>
+              <tr>
+                <th scope="col" class="whitespace-nowrap">Day</th>
+                <th scope="col" ptahNumeric class="whitespace-nowrap">Cost</th>
+                <th
+                  scope="col"
+                  ptahNumeric
+                  class="whitespace-nowrap"
+                  [attr.title]="shareTitle()"
+                >
+                  {{ shareHeading() }}
+                </th>
+                <th scope="col" ptahNumeric class="whitespace-nowrap">
+                  Tokens
+                </th>
+                <th scope="col" class="usage-tbl-wide w-full">Top model</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (row of dayTableRows(); track row.day) {
+                <tr data-testid="usage-day-row">
+                  <th scope="row" class="text-left font-medium">
+                    <span class="whitespace-nowrap">{{ row.dayLabel }}</span>
+                    <span
+                      class="usage-tbl-narrow max-w-40 truncate text-xs font-normal text-base-content-muted"
+                      [attr.title]="row.topModelLabel"
+                      data-testid="usage-day-top-model-sub"
+                    >
+                      <span class="sr-only">Top model: </span
+                      >{{ row.topModelLabel }}
+                    </span>
+                  </th>
+                  <td
+                    ptahNumeric
+                    class="whitespace-nowrap"
+                    [attr.title]="row.costTitle"
+                  >
+                    <div class="flex items-center justify-end gap-2">
+                      <span
+                        class="usage-tbl-bar flex h-1.5 w-[72px] shrink-0 overflow-hidden rounded-full bg-base-content/10"
+                        aria-hidden="true"
+                        data-testid="usage-day-cost-bar"
+                      >
+                        @for (
+                          segment of row.segments;
+                          track segment.providerId
+                        ) {
+                          <span
+                            class="usage-tbl-seg block h-full first:rounded-s-full last:rounded-e-full"
+                            [style.width.%]="segment.widthPercent"
+                            [style.background]="segment.color"
+                          ></span>
+                        }
+                      </span>
+                      <span class="min-w-[4.5rem] font-semibold">{{
+                        row.costLabel
+                      }}</span>
+                    </div>
+                  </td>
+                  <td ptahNumeric class="whitespace-nowrap">
+                    {{ row.shareLabel }}
+                  </td>
+                  <td
+                    ptahNumeric
+                    class="whitespace-nowrap text-base-content-muted"
+                    [attr.title]="row.tokensTitle"
+                  >
+                    {{ row.tokensLabel }}
+                  </td>
+                  <td
+                    class="usage-tbl-wide max-w-0 truncate"
+                    [attr.title]="row.topModelLabel"
+                  >
+                    {{ row.topModelLabel }}
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </ptah-table>
+        }
+      </div>
     </section>
   `,
 })

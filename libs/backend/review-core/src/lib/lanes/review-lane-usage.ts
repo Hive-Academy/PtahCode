@@ -34,7 +34,7 @@ export class ReviewLaneSpawnError extends Error {
   readonly spawned: boolean;
   readonly usage: ReviewLaneRunUsage | null;
 
-  constructor(error: unknown, spawned: boolean, usage: ReviewLaneRunUsage | null) {
+  constructor(error: unknown, spawned: boolean, usage: ReviewLaneRunUsage | null, readonly code?: 'unavailable' | 'capacity') {
     // A non-Error throw reads as the runner's own fallback failure.
     super(error instanceof Error ? error.message : 'Review lane failed', { cause: error });
     this.name = error instanceof Error ? error.name : 'Error';
@@ -43,7 +43,7 @@ export class ReviewLaneSpawnError extends Error {
   }
 
   /** Wraps `error`; one that already is a `ReviewLaneSpawnError` is returned unchanged. */
-  static from(error: unknown, spawned: boolean, usage: ReviewLaneRunUsage | null): ReviewLaneSpawnError {
-    return error instanceof ReviewLaneSpawnError ? error : new ReviewLaneSpawnError(error, spawned, usage);
+  static from(error: unknown, spawned: boolean, usage: ReviewLaneRunUsage | null, code?: ReviewLaneSpawnError['code']): ReviewLaneSpawnError {
+    return error instanceof ReviewLaneSpawnError ? error : new ReviewLaneSpawnError(error, spawned, usage, code);
   }
 }
