@@ -1144,9 +1144,12 @@ describe('DesktopControlService', () => {
         return obj as T;
       };
 
+      // A getter written in the literal stays enumerable and reaches the service.
       const badRegionParams = {
         monitorId: 'm0',
-        ...throwingObject<{ region: LogicalRect }>('region'),
+        get region(): LogicalRect {
+          throw new Error(`arg-getter-${SENTINEL}`);
+        },
       };
       const badDragNested = {
         button: 'left' as const,
