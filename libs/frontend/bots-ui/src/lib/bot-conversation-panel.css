@@ -16,3 +16,6 @@
 .muted {
   color: var(--bcm);
 }
+.assistant-reply {
+  border-top: 1px solid var(--surface-border, var(--border));
+}

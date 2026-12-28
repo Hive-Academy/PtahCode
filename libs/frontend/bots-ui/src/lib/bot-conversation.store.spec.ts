@@ -10,6 +10,7 @@ import type {
   BotsStartResult,
   BotsStatusResult,
   BotsStopResult,
+  BotsTranscriptResult,
 } from '@ptah-extension/shared';
 import { BotConversationStore } from './bot-conversation.store';
 import { botErrorMessage, type BotDomainCode } from './bot-error-messages';
@@ -110,6 +111,10 @@ describe('BotConversationStore', () => {
     ReturnType<BotsClient['runs']>,
     Parameters<BotsClient['runs']>
   >();
+  const transcript = jest.fn<
+    ReturnType<BotsClient['transcript']>,
+    Parameters<BotsClient['transcript']>
+  >();
 
   beforeEach(() => {
     jest.useFakeTimers();
@@ -131,13 +136,27 @@ describe('BotConversationStore', () => {
         nextCursor: null,
       }),
     );
+    transcript.mockResolvedValue(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [],
+        nextCursor: null,
+      }),
+    );
 
     TestBed.configureTestingModule({
       providers: [
         BotConversationStore,
         {
           provide: BotsClient,
-          useValue: { start, message, stop, status, rollover, runs },
+          useValue: {
+            start,
+            message,
+            stop,
+            status,
+            rollover,
+            runs,
+            transcript,
+          },
         },
       ],
     });
@@ -418,8 +437,9 @@ describe('BotConversationStore', () => {
     expect(store.hasMoreHistory()).toBe(false);
   });
 
-  it('polls while working and stops polling when idle or destroyed', async () => {
+  it('polls fast while working, switches to slower idle poll while open, refreshes runs/transcript on settle, and stops on clear or destroy', async () => {
     const active = makeRun({ state: 'running', endedAt: null });
+    const settled = makeRun({ state: 'completed', endedAt: 1010 });
     const workingConv = makeConversation({
       phase: 'working',
       activeRun: active,
@@ -432,20 +452,152 @@ describe('BotConversationStore', () => {
     status.mockResolvedValueOnce(
       new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
     );
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [active],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
 
     await store.open(BOT_ID, WORKSPACE);
+    expect(transcript).toHaveBeenCalledTimes(1);
     status.mockClear();
+    runs.mockClear();
+    transcript.mockClear();
 
+    // Fast poll (2 s) transitions working -> idle and refreshes runs + transcript.
     status.mockResolvedValueOnce(
       new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
     );
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [settled],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: settled.id,
+            role: 'user',
+            text: settled.prompt,
+            timestamp: 1001,
+          },
+          {
+            runId: settled.id,
+            role: 'assistant',
+            text: 'Completed reply',
+            timestamp: 1009,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
     await jest.advanceTimersByTimeAsync(2_000);
     expect(status).toHaveBeenCalledTimes(1);
+    expect(runs).toHaveBeenCalledTimes(1);
+    expect(transcript).toHaveBeenCalledTimes(1);
     expect(store.phase()).toBe('idle');
+    expect(store.assistantReplyByRunId().get(settled.id)).toBe(
+      'Completed reply',
+    );
 
-    // Once idle, subsequent timer ticks must not poll.
+    // In idle mode, 4 s is before the 5 s idle poll interval.
     await jest.advanceTimersByTimeAsync(4_000);
     expect(status).toHaveBeenCalledTimes(1);
+
+    // At 5 s, idle poll refreshes both status and top runs; if runs changed externally, transcript refreshes too.
+    const externalRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000202',
+      sequence: 2,
+      prompt: 'From CLI',
+      state: 'completed',
+    });
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [externalRun, settled],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: externalRun.id,
+            role: 'assistant',
+            text: 'Reply from CLI turn',
+            timestamp: 2005,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(runs).toHaveBeenCalledTimes(2);
+    expect(transcript).toHaveBeenCalledTimes(2);
+    expect(store.assistantReplyByRunId().get(externalRun.id)).toBe(
+      'Reply from CLI turn',
+    );
+
+    // If an idle poll discovers active work started elsewhere, polling switches back to 2 s fast mode.
+    const externalActive = makeRun({
+      id: '00000000-0000-4000-8000-000000000303',
+      sequence: 3,
+      state: 'running',
+      endedAt: null,
+    });
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, {
+        conversation: makeConversation({
+          phase: 'working',
+          activeRun: externalActive,
+        }),
+      }),
+    );
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [externalActive, externalRun, settled],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(status).toHaveBeenCalledTimes(3);
+    expect(store.phase()).toBe('working');
+
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, {
+        conversation: makeConversation({
+          phase: 'working',
+          activeRun: externalActive,
+        }),
+      }),
+    );
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect(status).toHaveBeenCalledTimes(4);
+
+    // clear() stops all polling.
+    store.clear();
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(status).toHaveBeenCalledTimes(4);
+
+    // DestroyRef destroy stops all polling.
+    status.mockResolvedValue(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+    await store.open(BOT_ID, WORKSPACE);
+    status.mockClear();
+    TestBed.resetTestingModule();
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(status).not.toHaveBeenCalled();
   });
 
   it('maps all conversation domain error codes including second-provider and lane-runtime refusals', async () => {
@@ -783,9 +935,17 @@ describe('BotConversationStore', () => {
     expect(store.rollingOver()).toBe(false);
     expect(store.phase()).toBe('idle');
 
+    // Fast polling stopped; 4 s is before the 5 s idle poll.
     status.mockClear();
     await jest.advanceTimersByTimeAsync(4_000);
     expect(status).not.toHaveBeenCalled();
+
+    // At 5 s, idle poll fires once.
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: rolledConv }),
+    );
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(status).toHaveBeenCalledTimes(1);
   });
 
   it('N3: keeps local rollingOver and applies later RPC result when Stop returned idle without rollover cancellation ack', async () => {
@@ -853,5 +1013,74 @@ describe('BotConversationStore', () => {
       outcome: 'rolled-over',
       message: 'Started a fresh session link.',
     });
+  });
+
+  it('loads transcript on open and pages older transcript entries via loadMoreHistory', async () => {
+    const olderRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000101',
+      sequence: 1,
+      prompt: 'Older question',
+    });
+    const newerRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000102',
+      sequence: 2,
+      prompt: 'Newer question',
+    });
+
+    runs
+      .mockResolvedValueOnce(
+        new RpcResult<BotsRunsResult>(true, {
+          runs: [newerRun],
+          links: [makeLink()],
+          nextCursor: '2',
+        }),
+      )
+      .mockResolvedValueOnce(
+        new RpcResult<BotsRunsResult>(true, {
+          runs: [olderRun],
+          links: [makeLink()],
+          nextCursor: null,
+        }),
+      );
+    transcript
+      .mockResolvedValueOnce(
+        new RpcResult<BotsTranscriptResult>(true, {
+          entries: [
+            {
+              runId: newerRun.id,
+              role: 'assistant',
+              text: 'Newer answer',
+              timestamp: 2002,
+            },
+          ],
+          nextCursor: '2',
+        }),
+      )
+      .mockResolvedValueOnce(
+        new RpcResult<BotsTranscriptResult>(true, {
+          entries: [
+            {
+              runId: olderRun.id,
+              role: 'assistant',
+              text: 'Older answer',
+              timestamp: 1002,
+            },
+          ],
+          nextCursor: null,
+        }),
+      );
+
+    await store.open(BOT_ID, WORKSPACE);
+    expect(store.assistantReplyByRunId().get(newerRun.id)).toBe('Newer answer');
+
+    await store.loadMoreHistory();
+    expect(transcript).toHaveBeenLastCalledWith({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+      cursor: '2',
+      limit: 25,
+    });
+    expect(store.assistantReplyByRunId().get(newerRun.id)).toBe('Newer answer');
+    expect(store.assistantReplyByRunId().get(olderRun.id)).toBe('Older answer');
   });
 });

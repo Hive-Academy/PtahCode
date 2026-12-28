@@ -166,6 +166,15 @@
           <p class="mt-2 text-sm whitespace-pre-wrap break-words">
             {{ active.prompt }}
           </p>
+          @if (assistantReply(active.id); as reply) {
+            <div
+              class="assistant-reply mt-2 pt-2 text-sm"
+              data-testid="bot-active-run-reply"
+            >
+              <span class="block text-xs font-medium muted mb-1">Assistant</span>
+              <p class="whitespace-pre-wrap break-words">{{ reply }}</p>
+            </div>
+          }
           @if (runErrorText(active.error); as errText) {
             <p class="mt-1 text-xs text-error" role="alert">{{ errText }}</p>
           }
@@ -311,6 +320,15 @@
                   <p class="text-sm whitespace-pre-wrap break-words">
                     {{ run.prompt }}
                   </p>
+                  @if (assistantReply(run.id); as reply) {
+                    <div
+                      class="assistant-reply mt-2 pt-2 text-sm"
+                      data-testid="bot-history-run-reply"
+                    >
+                      <span class="block text-xs font-medium muted mb-1">Assistant</span>
+                      <p class="whitespace-pre-wrap break-words">{{ reply }}</p>
+                    </div>
+                  }
                   @if (runErrorText(run.error); as errText) {
                     <p
                       class="text-xs text-error"

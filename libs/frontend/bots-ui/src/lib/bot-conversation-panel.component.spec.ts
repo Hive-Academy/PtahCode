@@ -11,6 +11,7 @@ import type {
   BotsStartResult,
   BotsStatusResult,
   BotsStopResult,
+  BotsTranscriptResult,
 } from '@ptah-extension/shared';
 import { BotConversationPanelComponent } from './bot-conversation-panel.component';
 import { BotConversationStore } from './bot-conversation.store';
@@ -121,6 +122,10 @@ describe('BotConversationPanelComponent', () => {
     ReturnType<BotsClient['runs']>,
     Parameters<BotsClient['runs']>
   >();
+  const transcript = jest.fn<
+    ReturnType<BotsClient['transcript']>,
+    Parameters<BotsClient['transcript']>
+  >();
 
   beforeEach(() => {
     jest.resetAllMocks();
@@ -141,13 +146,27 @@ describe('BotConversationPanelComponent', () => {
         nextCursor: null,
       }),
     );
+    transcript.mockResolvedValue(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [],
+        nextCursor: null,
+      }),
+    );
 
     TestBed.configureTestingModule({
       providers: [
         BotConversationStore,
         {
           provide: BotsClient,
-          useValue: { start, message, stop, status, rollover, runs },
+          useValue: {
+            start,
+            message,
+            stop,
+            status,
+            rollover,
+            runs,
+            transcript,
+          },
         },
       ],
     });
@@ -741,5 +760,118 @@ describe('BotConversationPanelComponent', () => {
     expect(
       root.querySelector('[data-testid="bot-rollover-notice"]')?.textContent,
     ).toContain('Stopped by user.');
+  });
+
+  it('renders plain-text assistant replies under active and history runs including previous links', async () => {
+    const prevLink = makeLink({
+      id: '00000000-0000-4000-8000-000000000019',
+      ordinal: 1,
+      sessionId: 'sdk-prev',
+      state: 'superseded',
+    });
+    const activeLink = makeLink({
+      id: '00000000-0000-4000-8000-000000000020',
+      ordinal: 2,
+      sessionId: 'sdk-curr',
+      state: 'active',
+      predecessorId: prevLink.id,
+    });
+    const prevRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000101',
+      sequence: 1,
+      prompt: 'Old link prompt',
+      sessionId: 'sdk-prev',
+    });
+    const currRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000102',
+      sequence: 2,
+      prompt: 'Current link prompt',
+      sessionId: 'sdk-curr',
+    });
+    const activeRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000103',
+      sequence: 3,
+      state: 'running',
+      prompt: 'In flight prompt',
+      sessionId: 'sdk-curr',
+      endedAt: null,
+    });
+
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, {
+        conversation: makeConversation({
+          phase: 'working',
+          activeRun,
+          activeLink,
+        }),
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, {
+        conversation: makeConversation({
+          phase: 'working',
+          activeRun,
+          activeLink,
+        }),
+      }),
+    );
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [activeRun, currRun, prevRun],
+        links: [prevLink, activeLink],
+        nextCursor: null,
+      }),
+    );
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: prevRun.id,
+            role: 'user',
+            text: 'Old link prompt',
+            timestamp: 1001,
+          },
+          {
+            runId: prevRun.id,
+            role: 'assistant',
+            text: 'Previous link reply',
+            timestamp: 1002,
+          },
+          {
+            runId: currRun.id,
+            role: 'user',
+            text: 'Current link prompt',
+            timestamp: 2001,
+          },
+          {
+            runId: currRun.id,
+            role: 'assistant',
+            text: 'Current link reply',
+            timestamp: 2002,
+          },
+          {
+            runId: activeRun.id,
+            role: 'assistant',
+            text: 'Streaming partial output',
+            timestamp: 3002,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+
+    const { root } = await setup();
+
+    const activeReply = root.querySelector(
+      '[data-testid="bot-active-run-reply"]',
+    );
+    expect(activeReply?.textContent).toContain('Streaming partial output');
+
+    const historyReplies = [
+      ...root.querySelectorAll('[data-testid="bot-history-run-reply"]'),
+    ].map((el) => el.textContent ?? '');
+    expect(historyReplies).toHaveLength(2);
+    expect(historyReplies[0]).toContain('Current link reply');
+    expect(historyReplies[1]).toContain('Previous link reply');
   });
 });

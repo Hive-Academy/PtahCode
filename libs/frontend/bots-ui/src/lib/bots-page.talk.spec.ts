@@ -44,6 +44,7 @@ describe('Bots page Talk to bot integration', () => {
   const start = jest.fn();
   const status = jest.fn();
   const runs = jest.fn();
+  const transcript = jest.fn();
   const call = jest.fn();
   const folders = signal([{ path: '/work', name: 'Work' }]);
 
@@ -100,6 +101,9 @@ describe('Bots page Talk to bot integration', () => {
     runs.mockResolvedValue(
       new RpcResult(true, { runs: [], links: [], nextCursor: null }),
     );
+    transcript.mockResolvedValue(
+      new RpcResult(true, { entries: [], nextCursor: null }),
+    );
     call.mockImplementation(async (method: string) => {
       if (method === 'skillsSh:listInstalled')
         return new RpcResult(true, { skills: [] });
@@ -123,6 +127,7 @@ describe('Bots page Talk to bot integration', () => {
             start,
             status,
             runs,
+            transcript,
             message: jest.fn(),
             stop: jest.fn(),
             rollover: jest.fn(),

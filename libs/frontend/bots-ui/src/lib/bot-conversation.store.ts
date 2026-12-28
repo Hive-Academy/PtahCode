@@ -11,7 +11,6 @@ import type {
   BotConversation,
   BotConversationPhase,
   BotMessageMode,
-  BotRolloverOutcome,
   BotRun,
   BotSessionLink,
   BotsMessageResult,
@@ -19,28 +18,25 @@ import type {
   BotsRunsResult,
   BotsStartResult,
   BotsStopResult,
+  BotsTranscriptResult,
+  BotTranscriptEntry,
 } from '@ptah-extension/shared';
+import {
+  ACTIVE_POLL_INTERVAL_MS,
+  HISTORY_PAGE_SIZE,
+  IDLE_POLL_INTERVAL_MS,
+  buildAssistantRepliesByRunId,
+  computeRunsSignature,
+  mergeRunsNewestFirst,
+  mergeTranscriptEntries,
+  resolveConversationPollMode,
+  type BotRolloverNotice,
+} from './bot-conversation-store.helpers';
 import { BotsClient } from './bots-client';
 import { botErrorMessage, type BotFailure } from './bot-error-messages';
 import { safeRpcCall } from './bots-store-helpers';
 
-export interface BotRolloverNotice {
-  readonly outcome: BotRolloverOutcome;
-  readonly message: string;
-}
-
-const HISTORY_PAGE_SIZE = 25;
-const ACTIVE_POLL_INTERVAL_MS = 2_000;
-
-function mergeRunsNewestFirst(
-  existing: readonly BotRun[],
-  incoming: readonly BotRun[],
-): BotRun[] {
-  const byId = new Map<string, BotRun>();
-  for (const run of existing) byId.set(run.id, run);
-  for (const run of incoming) byId.set(run.id, run);
-  return [...byId.values()].sort((a, b) => b.sequence - a.sequence);
-}
+export type { BotRolloverNotice };
 
 /**
  * Signal store for a bot conversation in a workspace: start/open, send
@@ -68,6 +64,9 @@ export class BotConversationStore {
   private readonly _historyError = signal<BotFailure | null>(null);
   private readonly _rolloverNotice = signal<BotRolloverNotice | null>(null);
   private readonly _cancelledByStop = signal<readonly BotRun[]>([]);
+  private readonly _transcriptByRunId = signal<
+    ReadonlyMap<string, readonly BotTranscriptEntry[]>
+  >(new Map());
 
   private openSequence = 0;
   private mutationSequence = 0;
@@ -77,7 +76,9 @@ export class BotConversationStore {
   private rolloverSequence = 0;
   private rolloverPreFailure: string | null = null;
   private historySequence = 0;
+  private transcriptSequence = 0;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private pollMode: 'none' | 'active' | 'idle' = 'none';
   private pollInFlight = false;
 
   public readonly botId = this._botId.asReadonly();
@@ -103,6 +104,10 @@ export class BotConversationStore {
   public readonly historyError = this._historyError.asReadonly();
   public readonly rolloverNotice = this._rolloverNotice.asReadonly();
   public readonly cancelledByStop = this._cancelledByStop.asReadonly();
+  public readonly transcriptByRunId = this._transcriptByRunId.asReadonly();
+  public readonly assistantReplyByRunId = computed<ReadonlyMap<string, string>>(
+    () => buildAssistantRepliesByRunId(this._transcriptByRunId()),
+  );
 
   public readonly phase = computed<BotConversationPhase | null>(
     () => this._conversation()?.phase ?? null,
@@ -140,6 +145,7 @@ export class BotConversationStore {
     ++this.stopSequence;
     ++this.rolloverSequence;
     ++this.historySequence;
+    ++this.transcriptSequence;
     this.stopPolling();
 
     this._botId.set(botId);
@@ -152,6 +158,7 @@ export class BotConversationStore {
     this._historyError.set(null);
     this._rolloverNotice.set(null);
     this._cancelledByStop.set([]);
+    this._transcriptByRunId.set(new Map());
     this._loading.set(true);
     this._sending.set(false);
     this._stopping.set(false);
@@ -194,6 +201,13 @@ export class BotConversationStore {
     ) {
       return false;
     }
+    await this.refreshTranscriptInternal(token);
+    if (
+      token !== this.openSequence ||
+      mutationToken !== this.mutationSequence
+    ) {
+      return false;
+    }
     this.syncPolling();
     return true;
   }
@@ -213,6 +227,13 @@ export class BotConversationStore {
       return;
     }
     await this.refreshTopRunsInternal(token);
+    if (
+      token !== this.openSequence ||
+      mutationToken !== this.mutationSequence
+    ) {
+      return;
+    }
+    await this.refreshTranscriptInternal(token);
     if (
       token !== this.openSequence ||
       mutationToken !== this.mutationSequence
@@ -294,6 +315,13 @@ export class BotConversationStore {
     ) {
       return false;
     }
+    await this.refreshTranscriptInternal(openToken);
+    if (
+      openToken !== this.openSequence ||
+      mutationToken !== this.mutationSequence
+    ) {
+      return false;
+    }
     this.syncPolling();
     return true;
   }
@@ -366,6 +394,13 @@ export class BotConversationStore {
       return result.data;
     }
     await this.refreshTopRunsInternal(openToken);
+    if (
+      openToken !== this.openSequence ||
+      mutationToken !== this.mutationSequence
+    ) {
+      return result.data;
+    }
+    await this.refreshTranscriptInternal(openToken);
     if (
       openToken !== this.openSequence ||
       mutationToken !== this.mutationSequence
@@ -465,6 +500,13 @@ export class BotConversationStore {
     ) {
       return result.data;
     }
+    await this.refreshTranscriptInternal(openToken);
+    if (
+      openToken !== this.openSequence ||
+      activeMutation !== this.mutationSequence
+    ) {
+      return result.data;
+    }
     this.syncPolling();
     return result.data;
   }
@@ -518,6 +560,7 @@ export class BotConversationStore {
     );
     this._links.set(result.data.links);
     this._nextCursor.set(result.data.nextCursor);
+    await this.refreshTranscriptInternal(openToken, cursor);
   }
 
   public dismissError(): void {
@@ -536,6 +579,7 @@ export class BotConversationStore {
     ++this.stopSequence;
     ++this.rolloverSequence;
     ++this.historySequence;
+    ++this.transcriptSequence;
     this.stopPolling();
     this._botId.set(null);
     this._workspaceRoot.set(null);
@@ -552,6 +596,7 @@ export class BotConversationStore {
     this._historyError.set(null);
     this._rolloverNotice.set(null);
     this._cancelledByStop.set([]);
+    this._transcriptByRunId.set(new Map());
   }
 
   private async refreshStatusInternal(
@@ -623,28 +668,71 @@ export class BotConversationStore {
     }
   }
 
-  private syncPolling(): void {
-    const phase = this._conversation()?.phase;
-    const active =
-      this._rollingOver() || phase === 'working' || phase === 'rolling-over';
-    if (active && this.pollTimer === null) {
-      const startTimer = () => {
-        this.pollTimer = setInterval(() => {
-          if (this.ngZone) {
-            this.ngZone.run(() => void this.pollTick());
-          } else {
-            void this.pollTick();
-          }
-        }, ACTIVE_POLL_INTERVAL_MS);
-      };
-      if (this.ngZone) {
-        this.ngZone.runOutsideAngular(startTimer);
-      } else {
-        startTimer();
-      }
-    } else if (!active && this.pollTimer !== null) {
-      this.stopPolling();
+  private async refreshTranscriptInternal(
+    openToken: number,
+    cursor?: string,
+  ): Promise<void> {
+    const botId = this._botId();
+    const workspaceRoot = this._workspaceRoot();
+    if (!botId || !workspaceRoot) return;
+    const transcriptToken =
+      cursor === undefined
+        ? ++this.transcriptSequence
+        : this.transcriptSequence;
+    const result: RpcResult<BotsTranscriptResult> = await safeRpcCall(() =>
+      this.client.transcript({
+        botId,
+        workspaceRoot,
+        ...(cursor !== undefined ? { cursor } : {}),
+        limit: HISTORY_PAGE_SIZE,
+      }),
+    );
+    if (
+      openToken !== this.openSequence ||
+      (cursor === undefined && transcriptToken !== this.transcriptSequence)
+    ) {
+      return;
     }
+    if (!result.isSuccess()) {
+      return;
+    }
+    this._transcriptByRunId.update((current) =>
+      mergeTranscriptEntries(current, result.data.entries),
+    );
+  }
+
+  private syncPolling(): void {
+    const targetMode = resolveConversationPollMode(
+      this._botId(),
+      this._workspaceRoot(),
+      this._conversation(),
+      this._rollingOver(),
+    );
+    if (targetMode === 'none') {
+      this.stopPolling();
+      return;
+    }
+    if (targetMode === this.pollMode && this.pollTimer !== null) {
+      return;
+    }
+    this.stopPolling();
+    const intervalMs =
+      targetMode === 'active' ? ACTIVE_POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS;
+    const startTimer = () => {
+      this.pollTimer = setInterval(() => {
+        if (this.ngZone) {
+          this.ngZone.run(() => void this.pollTick());
+        } else {
+          void this.pollTick();
+        }
+      }, intervalMs);
+    };
+    if (this.ngZone) {
+      this.ngZone.runOutsideAngular(startTimer);
+    } else {
+      startTimer();
+    }
+    this.pollMode = targetMode;
   }
 
   private async pollTick(): Promise<void> {
@@ -653,6 +741,8 @@ export class BotConversationStore {
     const mutationToken = this.mutationSequence;
     const prevPhase = this._conversation()?.phase;
     const prevActiveId = this._conversation()?.activeRun?.id ?? null;
+    const prevActiveState = this._conversation()?.activeRun?.state ?? null;
+    const prevRunsKey = computeRunsSignature(this._runs());
     this.pollInFlight = true;
     try {
       const applied = await this.refreshStatusInternal(
@@ -668,13 +758,32 @@ export class BotConversationStore {
       }
       const nextPhase = this._conversation()?.phase;
       const nextActiveId = this._conversation()?.activeRun?.id ?? null;
-      if (nextPhase !== prevPhase || nextActiveId !== prevActiveId) {
+      const nextActiveState = this._conversation()?.activeRun?.state ?? null;
+      const statusChanged =
+        nextPhase !== prevPhase ||
+        nextActiveId !== prevActiveId ||
+        nextActiveState !== prevActiveState;
+      if (statusChanged || nextPhase === 'idle') {
         await this.refreshTopRunsInternal(openToken);
         if (
           openToken !== this.openSequence ||
           mutationToken !== this.mutationSequence
         ) {
           return;
+        }
+        const settledToIdle = nextPhase === 'idle' && prevPhase !== 'idle';
+        if (
+          settledToIdle ||
+          statusChanged ||
+          computeRunsSignature(this._runs()) !== prevRunsKey
+        ) {
+          await this.refreshTranscriptInternal(openToken);
+          if (
+            openToken !== this.openSequence ||
+            mutationToken !== this.mutationSequence
+          ) {
+            return;
+          }
         }
       }
       this.syncPolling();
@@ -688,5 +797,6 @@ export class BotConversationStore {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    this.pollMode = 'none';
   }
 }

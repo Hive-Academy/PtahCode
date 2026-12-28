@@ -15,6 +15,7 @@ export const CONVERSATION_METHODS = [
   'bots:status',
   'bots:rollover',
   'bots:runs',
+  'bots:transcript',
 ] as const satisfies readonly (keyof BotsConversationRpcMethods)[];
 export type ConversationMethod = (typeof CONVERSATION_METHODS)[number];
 
@@ -300,6 +301,10 @@ export function conversationScene(
         success: true,
         data: { runs: [], links: [], nextCursor: null },
       },
+      'bots:transcript': {
+        success: true,
+        data: { entries: [], nextCursor: null },
+      },
     };
   }
   const { conv, runs } = byKind[kind];
@@ -317,6 +322,23 @@ export function conversationScene(
       data: {
         runs,
         links: conv.activeLink ? [conv.activeLink] : [],
+        nextCursor: null,
+      },
+    },
+    'bots:transcript': {
+      success: true,
+      data: {
+        entries: runs
+          .filter((run) => run.state === 'completed' || run.state === 'running')
+          .map((run) => ({
+            runId: run.id,
+            role: 'assistant' as const,
+            text:
+              run.state === 'running'
+                ? 'Drafting the release notes. I grouped the fixes by area and I am checking which ones need a migration note.'
+                : 'Here is the summary of the merged pull requests this week: 14 merged, 3 with a migration note, 1 revert.',
+            timestamp: NOW,
+          })),
         nextCursor: null,
       },
     },

@@ -362,4 +362,8 @@ export class BotConversationPanelComponent {
   protected runErrorText(error: string | null): string | null {
     return botRunErrorMessage(error);
   }
+
+  protected assistantReply(runId: string): string | null {
+    return this.convStore.assistantReplyByRunId().get(runId) ?? null;
+  }
 }
