@@ -187,6 +187,11 @@ export const BotsTranscriptParamsSchema = z.strictObject({
 export const BotsTranscriptResultSchema = z.strictObject({
   entries: z.array(BotTranscriptEntrySchema),
   nextCursor: TextSchema.nullable(),
+  /**
+   * True when a linked session history could not be read, so some replies
+   * may be missing. The client keeps the read eligible for a retry.
+   */
+  incomplete: z.boolean().optional(),
 });
 
 /** DTO catalogue for bot conversation RPC methods (wired in B6). */
