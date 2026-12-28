@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2506_68e6
-status: backlog
+status: in_progress
 type: FEATURE
 title: Desktop MCP contracts and the Electron host adapter (P1)
 depends_on:

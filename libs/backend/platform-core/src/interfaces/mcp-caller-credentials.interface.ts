@@ -76,6 +76,13 @@ export interface McpCallerBinding {
    * caller such an action is denied at once, because nobody can approve it.
    */
   readonly browserApproval?: boolean;
+  /**
+   * `true` only when the host explicitly grants desktop control to a caller.
+   * Absent (or non-`true`) means denied. No host sets this flag before P2; P2
+   * may set it only with a positive main-tab marker, an isolated subagent
+   * binding and user consent.
+   */
+  readonly desktopControl?: boolean;
   /** Per-call approval integration for a session's workspace connectors. */
   readonly gatewayApproval?:
     | { readonly mode: 'host-prompted' }

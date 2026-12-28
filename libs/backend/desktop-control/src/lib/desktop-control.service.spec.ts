@@ -1,0 +1,813 @@
+import type {
+  BackendCapability,
+  BackendCapture,
+  BackendMonitor,
+  BackendResult,
+  ClickParams,
+  DesktopBackend,
+  DesktopOperation,
+  DragParams,
+  LogicalRect,
+  MovePointerParams,
+  PressKeysParams,
+  ScrollParams,
+  SessionHandle,
+  TypeTextParams,
+} from '@ptah-extension/desktop-control-contracts';
+import { DesktopControlService } from './desktop-control.service';
+import { DESKTOP_OPERATIONS } from './operations';
+import { toSessionHandle } from './session-handle';
+
+const SENTINEL = 'SECRET42';
+const SENTINEL_B64 = Buffer.from(SENTINEL).toString('base64');
+
+function allSupportedCapabilities(): Readonly<
+  Record<DesktopOperation, BackendCapability>
+> {
+  return {
+    listMonitors: true,
+    captureScreen: true,
+    captureRegion: true,
+    movePointer: true,
+    click: true,
+    scroll: true,
+    drag: true,
+    pressKeys: true,
+    typeText: true,
+  };
+}
+
+function makeBackendMonitor(
+  nativeId: string,
+  isPrimary: boolean,
+  x: number,
+  y = 0,
+): BackendMonitor {
+  return {
+    nativeId,
+    isPrimary,
+    bounds: { x, y, width: 1000, height: 800 },
+    physicalSize: { width: 1500, height: 1200 },
+    scaleFactor: 1.5,
+  };
+}
+
+function createFakeBackend(
+  overrides: Partial<DesktopBackend> = {},
+): DesktopBackend & {
+  calls: Record<DesktopOperation, number>;
+  lastCapturedNativeId?: string;
+} {
+  const calls: Record<DesktopOperation, number> = {
+    listMonitors: 0,
+    captureScreen: 0,
+    captureRegion: 0,
+    movePointer: 0,
+    click: 0,
+    scroll: 0,
+    drag: 0,
+    pressKeys: 0,
+    typeText: 0,
+  };
+  const monitors: readonly BackendMonitor[] = [
+    makeBackendMonitor(SENTINEL, true, 0),
+    makeBackendMonitor(SENTINEL_B64, false, 1000),
+  ];
+
+  const backend: DesktopBackend & {
+    calls: Record<DesktopOperation, number>;
+    lastCapturedNativeId?: string;
+  } = {
+    calls,
+    async getCapabilities() {
+      return allSupportedCapabilities();
+    },
+    async listMonitors(_session: SessionHandle) {
+      calls.listMonitors += 1;
+      return { ok: true, value: monitors };
+    },
+    async captureScreen(
+      _session: SessionHandle,
+      monitor: BackendMonitor,
+    ): Promise<BackendResult<BackendCapture>> {
+      calls.captureScreen += 1;
+      backend.lastCapturedNativeId = monitor.nativeId;
+      return {
+        ok: true,
+        value: {
+          raster: { x: 0, y: 0, width: 1500, height: 1200 },
+          mimeType: 'image/png',
+          data: new Uint8Array([1, 2, 3]),
+        },
+      };
+    },
+    async captureRegion(
+      _session: SessionHandle,
+      monitor: BackendMonitor,
+      _region: LogicalRect,
+    ): Promise<BackendResult<BackendCapture>> {
+      calls.captureRegion += 1;
+      backend.lastCapturedNativeId = monitor.nativeId;
+      return {
+        ok: true,
+        value: {
+          raster: { x: 1, y: 0, width: 4, height: 3 },
+          mimeType: 'image/jpeg',
+          data: new Uint8Array([4, 5]),
+        },
+      };
+    },
+    async movePointer(
+      _session: SessionHandle,
+      _params: MovePointerParams,
+      _monitors: readonly BackendMonitor[],
+    ) {
+      calls.movePointer += 1;
+      return { ok: true, value: undefined };
+    },
+    async click(_session: SessionHandle, _params: ClickParams) {
+      calls.click += 1;
+      return { ok: true, value: undefined };
+    },
+    async scroll(_session: SessionHandle, _params: ScrollParams) {
+      calls.scroll += 1;
+      return { ok: true, value: undefined };
+    },
+    async drag(
+      _session: SessionHandle,
+      _params: DragParams,
+      _monitors: readonly BackendMonitor[],
+    ) {
+      calls.drag += 1;
+      return { ok: true, value: undefined };
+    },
+    async pressKeys(_session: SessionHandle, _params: PressKeysParams) {
+      calls.pressKeys += 1;
+      return { ok: true, value: undefined };
+    },
+    async typeText(_session: SessionHandle, _params: TypeTextParams) {
+      calls.typeText += 1;
+      return { ok: true, value: undefined };
+    },
+    ...overrides,
+  };
+
+  return backend;
+}
+
+describe('DesktopControlService', () => {
+  const session = toSessionHandle('sess-123');
+
+  describe('happy path for every operation', () => {
+    it('executes all 9 operations successfully and returns copied results', async () => {
+      const backend = createFakeBackend();
+      const service = new DesktopControlService(backend, 'linux');
+
+      const caps = await service.getCapabilities();
+      for (const op of DESKTOP_OPERATIONS) {
+        expect(caps.operations[op]).toEqual({ supported: true });
+      }
+
+      const listRes = await service.listMonitors(session);
+      expect(listRes.ok).toBe(true);
+      if (listRes.ok) {
+        expect(listRes.value.map((m) => m.id)).toEqual(['m0', 'm1']);
+      }
+
+      const screenRes = await service.captureScreen(session, {
+        monitorId: 'm1',
+      });
+      expect(screenRes.ok).toBe(true);
+      if (screenRes.ok) {
+        expect(screenRes.value.monitorId).toBe('m1');
+        expect(screenRes.value.monitorOrigin).toEqual({ x: 1000, y: 0 });
+        expect(screenRes.value.scaleFactor).toBe(1.5);
+        expect(screenRes.value.raster).toEqual({
+          x: 0,
+          y: 0,
+          width: 1500,
+          height: 1200,
+        });
+        expect(Array.from(screenRes.value.data)).toEqual([1, 2, 3]);
+      }
+
+      const regionRes = await service.captureRegion(session, {
+        monitorId: 'm0',
+        region: { x: 1, y: 0, width: 2, height: 2 },
+      });
+      expect(regionRes.ok).toBe(true);
+      if (regionRes.ok) {
+        expect(regionRes.value.monitorId).toBe('m0');
+        expect(regionRes.value.monitorOrigin).toEqual({ x: 0, y: 0 });
+        expect(regionRes.value.mimeType).toBe('image/jpeg');
+      }
+
+      expect(
+        await service.movePointer(session, { point: { x: 1500, y: 100 } }),
+      ).toEqual({ ok: true, value: undefined });
+      expect(
+        await service.click(session, { button: 'left', clickCount: 2 }),
+      ).toEqual({ ok: true, value: undefined });
+      expect(
+        await service.scroll(session, { deltaX: -120, deltaY: 240 }),
+      ).toEqual({ ok: true, value: undefined });
+      expect(
+        await service.drag(session, {
+          button: 'right',
+          path: [
+            { x: 10, y: 10 },
+            { x: 1200, y: 200 },
+          ],
+        }),
+      ).toEqual({ ok: true, value: undefined });
+      expect(
+        await service.pressKeys(session, { keys: ['Control', 'c'] }),
+      ).toEqual({ ok: true, value: undefined });
+      expect(await service.typeText(session, { text: 'hello' })).toEqual({
+        ok: true,
+        value: undefined,
+      });
+    });
+
+    it('isolates returned CaptureResult data buffer from backend mutations', async () => {
+      const sharedBytes = new Uint8Array([9, 8, 7]);
+      const backend = createFakeBackend({
+        async captureScreen() {
+          return {
+            ok: true,
+            value: {
+              raster: { x: 0, y: 0, width: 10, height: 10 },
+              mimeType: 'image/png',
+              data: sharedBytes,
+            },
+          };
+        },
+      });
+      const service = new DesktopControlService(backend, 'win32');
+      const res = await service.captureScreen(session, { monitorId: 'm0' });
+      sharedBytes[0] = 99;
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.value.data[0]).toBe(9);
+      }
+    });
+  });
+
+  describe('effective capabilities and prerequisites', () => {
+    it('marks captureScreen, captureRegion, movePointer, and drag as prerequisite-missing when listMonitors is unsupported', async () => {
+      const backend = createFakeBackend({
+        async getCapabilities() {
+          return {
+            ...allSupportedCapabilities(),
+            listMonitors: 'not-implemented',
+          };
+        },
+      });
+      const service = new DesktopControlService(backend, 'darwin');
+      const caps = await service.getCapabilities();
+
+      expect(caps.operations.listMonitors).toEqual({
+        supported: false,
+        category: 'not-implemented',
+        reason: expect.stringContaining('darwin'),
+      });
+
+      for (const op of [
+        'captureScreen',
+        'captureRegion',
+        'movePointer',
+        'drag',
+      ] as const) {
+        const cap = caps.operations[op];
+        expect(cap.supported).toBe(false);
+        if (!cap.supported) {
+          expect(cap.category).toBe('prerequisite-missing');
+          expect(cap.reason.trim().length).toBeGreaterThan(0);
+        }
+      }
+
+      for (const op of ['click', 'scroll', 'pressKeys', 'typeText'] as const) {
+        expect(caps.operations[op]).toEqual({ supported: true });
+      }
+
+      const captureRes = await service.captureScreen(session, {
+        monitorId: 'm0',
+      });
+      expect(captureRes.ok).toBe(false);
+      if (!captureRes.ok) {
+        expect(captureRes.error.code).toBe('unsupported');
+      }
+      expect(backend.calls.listMonitors).toBe(0);
+      expect(backend.calls.captureScreen).toBe(0);
+    });
+
+    it('turns all nine capabilities into backend-unavailable when getCapabilities throws or returns malformed data', async () => {
+      let shouldThrow = true;
+      const backend = createFakeBackend({
+        async getCapabilities() {
+          if (shouldThrow) {
+            throw new Error(SENTINEL);
+          }
+          return allSupportedCapabilities();
+        },
+      });
+      const service = new DesktopControlService(backend, 'linux');
+      const badCaps = await service.getCapabilities();
+
+      for (const op of DESKTOP_OPERATIONS) {
+        const cap = badCaps.operations[op];
+        expect(cap.supported).toBe(false);
+        if (!cap.supported) {
+          expect(cap.category).toBe('backend-unavailable');
+          expect(cap.reason).not.toContain(SENTINEL);
+        }
+      }
+
+      const failedClick = await service.click(session, {
+        button: 'left',
+        clickCount: 1,
+      });
+      expect(failedClick.ok).toBe(false);
+      expect(backend.calls.click).toBe(0);
+
+      // Next healthy call succeeds.
+      shouldThrow = false;
+      const healthyClick = await service.click(session, {
+        button: 'left',
+        clickCount: 1,
+      });
+      expect(healthyClick).toEqual({ ok: true, value: undefined });
+    });
+
+    it('rejects malformed capability values such as prerequisite-missing from backend', async () => {
+      const backend = createFakeBackend({
+        async getCapabilities() {
+          return {
+            ...allSupportedCapabilities(),
+            click: 'prerequisite-missing' as unknown as BackendCapability,
+          };
+        },
+      });
+      const service = new DesktopControlService(backend, 'other');
+      const caps = await service.getCapabilities();
+      for (const op of DESKTOP_OPERATIONS) {
+        const cap = caps.operations[op];
+        expect(cap.supported).toBe(false);
+        if (!cap.supported) {
+          expect(cap.category).toBe('backend-unavailable');
+        }
+      }
+    });
+  });
+
+  describe('check ordering and argument validation', () => {
+    it('checks effective capability before session handle and arguments', async () => {
+      const backend = createFakeBackend({
+        async getCapabilities() {
+          return {
+            ...allSupportedCapabilities(),
+            click: 'not-implemented',
+          };
+        },
+      });
+      const service = new DesktopControlService(backend, 'linux');
+      const res = await service.click(toSessionHandle(''), {
+        button: 'left',
+        clickCount: 99,
+      });
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.error.code).toBe('unsupported');
+      }
+      expect(backend.calls.click).toBe(0);
+    });
+
+    it('rejects blank session handles with session-invalid before checking arguments', async () => {
+      const backend = createFakeBackend();
+      const service = new DesktopControlService(backend, 'linux');
+      const res = await service.click(toSessionHandle('   '), {
+        button: 'left',
+        clickCount: 99,
+      });
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.error.code).toBe('session-invalid');
+      }
+      expect(backend.calls.click).toBe(0);
+    });
+
+    it('validates argument bounds without calling backend', async () => {
+      const backend = createFakeBackend();
+      const service = new DesktopControlService(backend, 'linux');
+
+      const invalidCases = await Promise.all([
+        service.captureScreen(session, { monitorId: SENTINEL }),
+        service.captureScreen(session, { monitorId: 'm100' }),
+        service.captureRegion(session, {
+          monitorId: 'm0',
+          region: { x: 0, y: 0, width: 0, height: 10 },
+        }),
+        service.movePointer(session, { point: { x: Number.NaN, y: 0 } }),
+        service.click(session, { button: 'left', clickCount: 4 }),
+        service.click(session, { button: 'left', clickCount: 1.5 }),
+        service.scroll(session, { deltaX: 0, deltaY: 0 }),
+        service.scroll(session, { deltaX: 10_001, deltaY: 0 }),
+        service.drag(session, { button: 'left', path: [{ x: 0, y: 0 }] }),
+        service.pressKeys(session, { keys: [] }),
+        service.pressKeys(session, { keys: ['a', 'a'] }),
+        service.pressKeys(session, { keys: ['x'.repeat(33)] }),
+        service.typeText(session, { text: '' }),
+        service.typeText(session, { text: 'a\0b' }),
+        service.typeText(session, { text: 'a'.repeat(10_001) }),
+      ]);
+
+      for (const res of invalidCases) {
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.error.code).toBe('invalid-argument');
+        }
+      }
+      expect(backend.calls.listMonitors).toBe(0);
+      expect(backend.calls.click).toBe(0);
+    });
+
+    it('returns out-of-bounds for coordinates outside monitors without calling operation', async () => {
+      const backend = createFakeBackend();
+      const service = new DesktopControlService(backend, 'linux');
+
+      const regionOut = await service.captureRegion(session, {
+        monitorId: 'm0',
+        region: { x: 900, y: 0, width: 200, height: 100 },
+      });
+      const moveOut = await service.movePointer(session, {
+        point: { x: 5000, y: 0 },
+      });
+      const dragOut = await service.drag(session, {
+        button: 'left',
+        path: [
+          { x: 10, y: 10 },
+          { x: -1, y: 10 },
+        ],
+      });
+
+      for (const res of [regionOut, moveOut, dragOut]) {
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.error.code).toBe('out-of-bounds');
+        }
+      }
+      expect(backend.calls.captureRegion).toBe(0);
+      expect(backend.calls.movePointer).toBe(0);
+      expect(backend.calls.drag).toBe(0);
+    });
+  });
+
+  describe('host-issued monitor IDs, 16-monitor cap, and sentinel isolation', () => {
+    it('strips nativeId and extra properties, resolves m1, and returns monitor-not-found after shrink', async () => {
+      let currentMonitors: readonly BackendMonitor[] = [
+        {
+          ...makeBackendMonitor(SENTINEL, true, 0),
+          ...({ name: SENTINEL, secretExtra: SENTINEL_B64 } as object),
+        },
+        makeBackendMonitor(SENTINEL_B64, false, 1000),
+      ];
+      const backend = createFakeBackend({
+        async listMonitors() {
+          return { ok: true, value: currentMonitors };
+        },
+      });
+      const service = new DesktopControlService(backend, 'linux');
+
+      const listed = await service.listMonitors(session);
+      expect(listed.ok).toBe(true);
+      const serialized = JSON.stringify(listed);
+      expect(serialized).not.toContain(SENTINEL);
+      expect(serialized).not.toContain(SENTINEL_B64);
+      expect(serialized).not.toContain('name');
+      if (listed.ok) {
+        expect(listed.value.map((m) => m.id)).toEqual(['m0', 'm1']);
+      }
+
+      const captured = await service.captureScreen(session, {
+        monitorId: 'm1',
+      });
+      expect(captured.ok).toBe(true);
+      expect(backend.lastCapturedNativeId).toBe(SENTINEL_B64);
+      if (captured.ok) {
+        expect(captured.value.monitorId).toBe('m1');
+      }
+
+      // Shrink list to 1 monitor; m1 must now report monitor-not-found.
+      currentMonitors = [makeBackendMonitor(SENTINEL, true, 0)];
+      const missing = await service.captureScreen(session, {
+        monitorId: 'm1',
+      });
+      expect(missing.ok).toBe(false);
+      if (!missing.ok) {
+        expect(missing.error.code).toBe('monitor-not-found');
+      }
+    });
+
+    it('caps monitors at 16 and validates primary uniqueness before the cut', async () => {
+      const seventeenWithSinglePrimaryAtEnd: BackendMonitor[] = Array.from(
+        { length: 17 },
+        (_, i) => makeBackendMonitor(`native-${i}`, i === 16, i * 1000),
+      );
+      const seventeenWithTwoPrimaries: BackendMonitor[] = Array.from(
+        { length: 17 },
+        (_, i) =>
+          makeBackendMonitor(`native-${i}`, i === 0 || i === 16, i * 1000),
+      );
+
+      let list = seventeenWithSinglePrimaryAtEnd;
+      const backend = createFakeBackend({
+        async listMonitors() {
+          return { ok: true, value: list };
+        },
+      });
+      const service = new DesktopControlService(backend, 'linux');
+
+      const capped = await service.listMonitors(session);
+      expect(capped.ok).toBe(true);
+      if (capped.ok) {
+        expect(capped.value).toHaveLength(16);
+        expect(capped.value[0].id).toBe('m0');
+        expect(capped.value[15].id).toBe('m15');
+      }
+
+      const overCap = await service.captureScreen(session, {
+        monitorId: 'm16',
+      });
+      expect(overCap.ok).toBe(false);
+      if (!overCap.ok) {
+        expect(overCap.error.code).toBe('monitor-not-found');
+      }
+
+      list = seventeenWithTwoPrimaries;
+      const invalidPrimaries = await service.listMonitors(session);
+      expect(invalidPrimaries.ok).toBe(false);
+      if (!invalidPrimaries.ok) {
+        expect(invalidPrimaries.error.code).toBe('backend-failure');
+      }
+    });
+  });
+
+  describe('backend failure normalization and sentinel protection', () => {
+    it('normalizes thrown errors, throwing name getters, and throwing callbacks without leaking text', async () => {
+      const failedOps: DesktopOperation[] = [];
+      let mode: 'throw-error' | 'throw-getter' | 'bad-raster' | 'healthy' =
+        'throw-error';
+
+      const poisonedNonError = {};
+      Object.defineProperty(poisonedNonError, 'name', {
+        get() {
+          throw new Error(`getter-${SENTINEL}`);
+        },
+      });
+
+      const backend = createFakeBackend({
+        async typeText() {
+          if (mode === 'throw-error') {
+            const err = new Error(`${SENTINEL} ${SENTINEL_B64}`);
+            err.name = `Name-${SENTINEL}`;
+            err.stack = `Stack-${SENTINEL_B64}`;
+            throw err;
+          }
+          if (mode === 'throw-getter') {
+            throw poisonedNonError;
+          }
+          return { ok: true, value: undefined };
+        },
+        async captureScreen() {
+          if (mode === 'bad-raster') {
+            return {
+              ok: true,
+              value: {
+                raster: { x: 1000, y: 0, width: 600, height: 100 },
+                mimeType: 'image/png',
+                data: new Uint8Array([1]),
+              },
+            };
+          }
+          return {
+            ok: true,
+            value: {
+              raster: { x: 0, y: 0, width: 1500, height: 1200 },
+              mimeType: 'image/png',
+              data: new Uint8Array([1]),
+            },
+          };
+        },
+      });
+
+      const service = new DesktopControlService(backend, 'linux', (op) => {
+        failedOps.push(op);
+        throw new Error(`callback-${SENTINEL}`);
+      });
+
+      const errRes = await service.typeText(session, { text: 'hello' });
+      expect(errRes.ok).toBe(false);
+      if (!errRes.ok) {
+        expect(errRes.error.code).toBe('backend-failure');
+        expect(errRes.error.operation).toBe('typeText');
+        expect(errRes.error.message).not.toContain(SENTINEL);
+        expect(errRes.error.message).not.toContain(SENTINEL_B64);
+      }
+
+      mode = 'throw-getter';
+      const getterRes = await service.typeText(session, { text: 'hello' });
+      expect(getterRes.ok).toBe(false);
+      if (!getterRes.ok) {
+        expect(getterRes.error.code).toBe('backend-failure');
+      }
+
+      mode = 'bad-raster';
+      const rasterRes = await service.captureScreen(session, {
+        monitorId: 'm0',
+      });
+      expect(rasterRes.ok).toBe(false);
+      if (!rasterRes.ok) {
+        expect(rasterRes.error.code).toBe('backend-failure');
+      }
+
+      expect(failedOps).toEqual(['typeText', 'typeText', 'captureScreen']);
+
+      // Subsequent healthy call succeeds.
+      mode = 'healthy';
+      expect(await service.typeText(session, { text: 'ok' })).toEqual({
+        ok: true,
+        value: undefined,
+      });
+    });
+
+    it('rejects duplicate nativeId, zero primary monitors, and oversized monitors as backend-failure', async () => {
+      const badMonitorLists: BackendMonitor[][] = [
+        [],
+        [
+          makeBackendMonitor('dup', true, 0),
+          makeBackendMonitor('dup', false, 1000),
+        ],
+        [
+          makeBackendMonitor('a', false, 0),
+          makeBackendMonitor('b', false, 1000),
+        ],
+        [
+          {
+            nativeId: 'big',
+            isPrimary: true,
+            bounds: { x: 0, y: 0, width: 1_000_001, height: 800 },
+            physicalSize: { width: 1000, height: 800 },
+            scaleFactor: 1,
+          },
+        ],
+      ];
+
+      for (const monitors of badMonitorLists) {
+        const backend = createFakeBackend({
+          async listMonitors() {
+            return { ok: true, value: monitors };
+          },
+        });
+        const service = new DesktopControlService(backend, 'linux');
+        const res = await service.listMonitors(session);
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.error.code).toBe('backend-failure');
+        }
+      }
+    });
+
+    it('rejects fractional physical dimensions before forwarding any operation while keeping fractional logical bounds', async () => {
+      for (const badPhysical of [
+        { width: 0.5, height: 800 },
+        { width: 1500, height: 1200.25 },
+      ]) {
+        const backend = createFakeBackend({
+          async listMonitors() {
+            return {
+              ok: true,
+              value: [
+                {
+                  nativeId: 'fractional-phys',
+                  isPrimary: true,
+                  bounds: { x: 0, y: 0, width: 1000, height: 800 },
+                  physicalSize: badPhysical,
+                  scaleFactor: 1.25,
+                },
+              ],
+            };
+          },
+        });
+        const service = new DesktopControlService(backend, 'linux');
+
+        const listRes = await service.listMonitors(session);
+        const screenRes = await service.captureScreen(session, {
+          monitorId: 'm0',
+        });
+        const regionRes = await service.captureRegion(session, {
+          monitorId: 'm0',
+          region: {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 10,
+          },
+        });
+        const moveRes = await service.movePointer(session, {
+          point: { x: 10, y: 10 },
+        });
+        const dragRes = await service.drag(session, {
+          button: 'left',
+          path: [
+            { x: 10, y: 10 },
+            { x: 20, y: 20 },
+          ],
+        });
+
+        for (const res of [listRes, screenRes, regionRes, moveRes, dragRes]) {
+          expect(res.ok).toBe(false);
+          if (!res.ok) {
+            expect(res.error.code).toBe('backend-failure');
+          }
+        }
+        expect(backend.calls.captureScreen).toBe(0);
+        expect(backend.calls.captureRegion).toBe(0);
+        expect(backend.calls.movePointer).toBe(0);
+        expect(backend.calls.drag).toBe(0);
+      }
+
+      const fractionalLogicalBackend = createFakeBackend({
+        async listMonitors() {
+          return {
+            ok: true,
+            value: [
+              {
+                nativeId: 'fractional-logical',
+                isPrimary: true,
+                bounds: { x: -1280.5, y: 0.25, width: 1366.4, height: 768.8 },
+                physicalSize: { width: 1708, height: 961 },
+                scaleFactor: 1.25,
+              },
+            ],
+          };
+        },
+      });
+      const validService = new DesktopControlService(
+        fractionalLogicalBackend,
+        'linux',
+      );
+      const validList = await validService.listMonitors(session);
+      expect(validList.ok).toBe(true);
+      if (validList.ok) {
+        expect(validList.value[0].bounds).toEqual({
+          x: -1280.5,
+          y: 0.25,
+          width: 1366.4,
+          height: 768.8,
+        });
+        expect(validList.value[0].physicalSize).toEqual({
+          width: 1708,
+          height: 961,
+        });
+      }
+    });
+
+    it('swallows rejections from an async onBackendFailure observer and lets subsequent calls succeed', async () => {
+      let shouldFail = true;
+      const observedOps: DesktopOperation[] = [];
+      const backend = createFakeBackend({
+        async typeText() {
+          if (shouldFail) {
+            return { ok: false, code: 'backend-failure' };
+          }
+          return { ok: true, value: undefined };
+        },
+      });
+
+      const service = new DesktopControlService(
+        backend,
+        'linux',
+        async (op) => {
+          observedOps.push(op);
+          throw new Error(`async-observer-${SENTINEL}`);
+        },
+      );
+
+      const errRes = await service.typeText(session, { text: 'hello' });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(errRes.ok).toBe(false);
+      if (!errRes.ok) {
+        expect(errRes.error.code).toBe('backend-failure');
+        expect(errRes.error.message).not.toContain(SENTINEL);
+      }
+      expect(observedOps).toEqual(['typeText']);
+
+      shouldFail = false;
+      expect(await service.typeText(session, { text: 'ok' })).toEqual({
+        ok: true,
+        value: undefined,
+      });
+    });
+  });
+});

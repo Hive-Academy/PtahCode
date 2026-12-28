@@ -1,10 +1,13 @@
 import {
   isCronWriteDenied,
+  isDesktopControlDenied,
   isSpaceToolDenied,
   isToolPermitted,
   MCP_LEGACY_UNTOKENED_READ_ONLY,
+  nativeToolKind,
   toolClass,
 } from './mcp-caller-policy';
+import { DESKTOP_TOOL_NAMES } from './desktop-tools';
 
 describe('mcp caller policy', () => {
   it.each(['ptah_space_get_state', 'ptah_space_navigate'])(
@@ -198,5 +201,76 @@ describe('mcp caller policy', () => {
         isToolPermitted('ptah_workspace_analyze', capability, 'gateway'),
       ).toBe(false);
     }
+  });
+
+  describe('desktop control tools', () => {
+    it('classifies all ten desktop tools as desktop-control and leaves nativeToolKind undefined', () => {
+      for (const name of DESKTOP_TOOL_NAMES) {
+        expect(toolClass(name)).toBe('desktop-control');
+        expect(nativeToolKind(name)).toBeUndefined();
+        expect(isToolPermitted(name, 'read-only')).toBe(false);
+        expect(isToolPermitted(name, 'lane-report')).toBe(false);
+        expect(isToolPermitted(name, 'privileged')).toBe(true);
+      }
+    });
+
+    it('permits desktop tools only for a privileged session binding with non-blank sessionId and desktopControl=true', () => {
+      const authorized = {
+        kind: 'session',
+        sessionId: 'tab-1',
+        capability: 'privileged',
+        desktopControl: true,
+      } as const;
+      const denied = [
+        undefined,
+        { kind: 'session', sessionId: 'tab-1', capability: 'privileged' },
+        {
+          kind: 'session',
+          sessionId: 'tab-1',
+          capability: 'privileged',
+          desktopControl: false,
+        },
+        {
+          kind: 'session',
+          sessionId: '   ',
+          capability: 'privileged',
+          desktopControl: true,
+        },
+        {
+          kind: 'session',
+          sessionId: 'tab-1',
+          capability: 'read-only',
+          desktopControl: true,
+        },
+        {
+          kind: 'session',
+          sessionId: 'tab-1',
+          capability: 'lane-report',
+          desktopControl: true,
+        },
+        {
+          kind: 'agent',
+          agentId: 'lane-1',
+          capability: 'privileged',
+          desktopControl: true,
+        },
+        {
+          kind: 'internal-query',
+          capability: 'privileged',
+          desktopControl: true,
+        },
+        { kind: 'workspace', capability: 'privileged', desktopControl: true },
+      ] as const;
+
+      for (const name of DESKTOP_TOOL_NAMES) {
+        expect(isDesktopControlDenied(name, authorized)).toBe(false);
+        for (const binding of denied) {
+          expect(isDesktopControlDenied(name, binding)).toBe(true);
+        }
+      }
+      expect(isDesktopControlDenied('ptah_workspace_analyze', undefined)).toBe(
+        false,
+      );
+    });
   });
 });

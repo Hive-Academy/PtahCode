@@ -104,6 +104,8 @@ import {
   type IBrowserCapabilities,
   BROWSER_PROFILE_HOST_TOKEN,
   type BrowserProfileHost,
+  buildDesktopNamespace,
+  type IDesktopCapabilities,
   buildSkillNamespace,
   buildKnowledgeNamespace,
   buildMemoryNamespace,
@@ -420,6 +422,12 @@ interface PtahCliRegistryLike {
  * @see ChromeLauncherBrowserCapabilities in services/chrome-launcher-browser-capabilities.ts
  */
 export const BROWSER_CAPABILITIES_TOKEN = Symbol.for('BrowserCapabilities');
+
+/**
+ * DI token for desktop control capabilities (`DesktopControlPort`).
+ * When not registered, buildDesktopNamespace() delegates to NullDesktopBackend.
+ */
+export const DESKTOP_CAPABILITIES_TOKEN = Symbol.for('DesktopCapabilities');
 
 @injectable()
 export class PtahAPIBuilder {
@@ -1095,6 +1103,18 @@ export class PtahAPIBuilder {
           )
             ? this.container.resolve<BrowserProfileHost>(
                 BROWSER_PROFILE_HOST_TOKEN,
+              )
+            : undefined,
+        }),
+      ),
+      desktop: this.buildNamespaceSafe('desktop', () =>
+        buildDesktopNamespace({
+          capabilities: this.container?.isRegistered(
+            DESKTOP_CAPABILITIES_TOKEN,
+            true,
+          )
+            ? this.container.resolve<IDesktopCapabilities>(
+                DESKTOP_CAPABILITIES_TOKEN,
               )
             : undefined,
         }),

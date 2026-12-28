@@ -7,6 +7,7 @@ export {
   PtahAPIBuilder,
   IDE_CAPABILITIES_TOKEN,
   BROWSER_CAPABILITIES_TOKEN,
+  DESKTOP_CAPABILITIES_TOKEN,
 } from './lib/code-execution/ptah-api-builder.service';
 export {
   CodeExecutionMCP,
@@ -114,6 +115,7 @@ export type {
   IBrowserCapabilities,
   BrowserSessionOptions,
 } from './lib/code-execution/namespace-builders/browser-namespace.builder';
+export type { IDesktopCapabilities } from './lib/code-execution/namespace-builders/desktop-namespace.builder';
 export { classifyHost } from './lib/code-execution/namespace-builders/private-network';
 export {
   canonicalPathInsideRoot,
