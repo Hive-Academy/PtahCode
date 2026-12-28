@@ -398,7 +398,10 @@ describe('SdkQueryOptionsBuilder — bot policy & memory wiring', () => {
         undefined,
         false,
       );
+      // `Workflow` is default-off for all sessions via `CLAUDE_BUILTIN_TOOL_IDS`;
+      // every bot-only host denial stays absent for ordinary sessions.
       for (const denied of BOT_HOST_DENIED_TOOLS) {
+        if (denied === 'Workflow') continue;
         expect(result.options.disallowedTools).not.toContain(denied);
       }
       expect(result.options.disallowedTools).not.toContain('Task');
@@ -548,17 +551,27 @@ describe('SdkQueryOptionsBuilder — bot policy & memory wiring', () => {
         { mode: 'ask', initialLevel: 'ask', allow: [], deny: [], hostDeny: [] },
       ],
       [
-        'explicit allow entries for Task and Agent',
+        'explicit allow entries for delegation, messaging, scheduling, and agent inspection tools',
         {
-          mode: 'ask',
-          initialLevel: 'ask',
-          allow: ['Task', 'Agent'],
+          mode: 'auto',
+          initialLevel: 'yolo',
+          allow: [
+            'Task',
+            'Agent',
+            'SendMessage',
+            'Workflow',
+            'ScheduleWakeup',
+            'mcp__ptah__ptah_agent_status',
+            'mcp__ptah__ptah_agent_read',
+            'mcp__ptah__agent_status',
+            'mcp__ptah__agent_read',
+          ],
           deny: [],
           hostDeny: [],
         },
       ],
     ])(
-      'blocks native Task and Agent in disallowedTools and both runtime seams with %s',
+      'blocks host-denied delegation, messaging, scheduling, and cross-session read tools in disallowedTools and both runtime seams with %s',
       async (_label, overrides) => {
         const { builder, permissionCallback } = makeBuilder({
           botRunPolicies: activeProvider(makePolicy(overrides)),
@@ -576,10 +589,20 @@ describe('SdkQueryOptionsBuilder — bot policy & memory wiring', () => {
           },
         });
 
-        expect(result.options.disallowedTools).toContain('Task');
-        expect(result.options.disallowedTools).toContain('Agent');
+        const blockedTools = [
+          'Task',
+          'Agent',
+          'SendMessage',
+          'Workflow',
+          'ScheduleWakeup',
+          'mcp__ptah__ptah_agent_status',
+          'mcp__ptah__ptah_agent_read',
+          'mcp__ptah__agent_status',
+          'mcp__ptah__agent_read',
+        ] as const;
 
-        for (const toolName of ['Task', 'Agent'] as const) {
+        for (const toolName of blockedTools) {
+          expect(result.options.disallowedTools).toContain(toolName);
           const hookOut = await runPreToolUseHook(result, 0, toolName);
           expect(hookOut).toMatchObject({
             hookSpecificOutput: {

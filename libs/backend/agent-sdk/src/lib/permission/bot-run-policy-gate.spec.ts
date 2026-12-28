@@ -254,15 +254,22 @@ describe('decideBotToolCall', () => {
     }
   });
 
-  it('denies host-denied and policy-denied tools even in auto (yolo) mode and when also in allow', () => {
+  it('denies host-denied and policy-denied tools even in auto (yolo) mode and when also in allow', async () => {
     const policy = makePolicy({
       mode: 'auto',
       initialLevel: 'yolo',
       allow: [
         'Bash',
+        'SendMessage',
+        'Workflow',
+        'ScheduleWakeup',
         'mcp__ptah__execute_code',
         'mcp__ptah__ptah_memory_search',
         'mcp__ptah__ptah_agent_spawn',
+        'mcp__ptah__ptah_agent_status',
+        'mcp__ptah__ptah_agent_read',
+        'mcp__ptah__agent_status',
+        'mcp__ptah__agent_read',
         'CronCreate',
       ],
       deny: ['Bash', 'Task'],
@@ -280,12 +287,19 @@ describe('decideBotToolCall', () => {
         'Bash',
         'Task',
         'Agent', // Task and Agent are one tool
+        'SendMessage',
+        'Workflow',
+        'ScheduleWakeup',
         'WebFetch',
         'mcp__ptah__execute_code',
         'mcp__ptah__ptah_memory_search',
         'mcp__ptah__ptah_agent_spawn',
         'mcp__ptah__ptah_agent_message',
         'mcp__ptah__ptah_agent_message_status',
+        'mcp__ptah__ptah_agent_status',
+        'mcp__ptah__ptah_agent_read',
+        'mcp__ptah__agent_status',
+        'mcp__ptah__agent_read',
         'mcp__ptah__ptah_session_start',
         'mcp__ptah__ptah_session_send',
         'mcp__ptah__ptah_session_stop',
@@ -303,6 +317,41 @@ describe('decideBotToolCall', () => {
         });
         expect(res.outcome).toBe('deny');
       }
+    }
+
+    const gate = createBotRunPolicyGate({
+      provider,
+      getIds: () => ({ routingId: 'tab-1' }),
+      next: jest.fn(async (_t, input) => ({
+        behavior: 'allow' as const,
+        updatedInput: input,
+      })),
+    });
+    const hook = gate.hookMatcher.hooks[0] as HookCallback;
+    const signal = new AbortController().signal;
+    for (const toolName of [
+      'SendMessage',
+      'Workflow',
+      'ScheduleWakeup',
+      'mcp__ptah__ptah_agent_status',
+      'mcp__ptah__ptah_agent_read',
+      'mcp__ptah__agent_status',
+      'mcp__ptah__agent_read',
+    ]) {
+      await expect(
+        hook(preToolUseInput(toolName), `tu-${toolName}`, { signal }),
+      ).resolves.toMatchObject({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+        },
+      });
+      await expect(
+        gate.canUseTool(toolName, {}, {
+          signal,
+          toolUseID: `tu-${toolName}`,
+        } as Parameters<CanUseTool>[2]),
+      ).resolves.toMatchObject({ behavior: 'deny' });
     }
   });
 

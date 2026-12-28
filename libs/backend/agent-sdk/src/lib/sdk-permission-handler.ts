@@ -974,7 +974,21 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       // before every auto-approval path below (unattended YOLO, the
       // mcp__ptah__ allow, YOLO, auto-edit, background agents, stored rules).
       // An unattended session and a CLI lane have nobody to answer: deny.
+      const requestApproval = (): Promise<PermissionResult> => {
+        if (activeBotPolicy) {
+          this.logger.debug(
+            `[SdkPermissionHandler] Denied tool at prompt boundary in active bot run: ${toolName}`,
+            { toolUseID: options.toolUseID },
+          );
+          return Promise.resolve(this.buildBotNoPromptDenial(toolName));
+        }
+        return requestUserPermission(toolName, input, options);
+      };
+
       if (isCronMutatingTool(toolName)) {
+        if (activeBotPolicy) {
+          return await requestApproval();
+        }
         if (unattendedPolicy || cliAgentResolver) {
           this.logger.debug(
             `[SdkPermissionHandler] Denied cron write tool in a session without a user: ${toolName}`,
@@ -1041,6 +1055,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (toolName === 'AskUserQuestion') {
+        if (activeBotPolicy) {
+          this.logger.debug(
+            `[SdkPermissionHandler] Denied AskUserQuestion in active bot run (no interactive surface)`,
+            { toolUseID: options.toolUseID },
+          );
+          return this.buildBotNoPromptDenial(toolName);
+        }
         const denial = this.pageQuestionDenial(
           pageQuestionHint ?? routingHint ?? tabId,
         );
@@ -1061,6 +1082,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (toolName === 'ExitPlanMode') {
+        if (activeBotPolicy) {
+          this.logger.debug(
+            `[SdkPermissionHandler] Denied ExitPlanMode in active bot run (no interactive surface)`,
+            { toolUseID: options.toolUseID },
+          );
+          return this.buildBotNoPromptDenial(toolName);
+        }
         this.logger.debug(
           `[SdkPermissionHandler] Handling ExitPlanMode tool request (bypasses all auto-approval)`,
         );
@@ -1146,17 +1174,21 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (DANGEROUS_TOOLS.includes(toolName)) {
-        this.logger.debug(
-          `[SdkPermissionHandler] Requesting user permission for dangerous tool: ${toolName}`,
-        );
-        return await requestUserPermission(toolName, input, options);
+        if (!activeBotPolicy) {
+          this.logger.debug(
+            `[SdkPermissionHandler] Requesting user permission for dangerous tool: ${toolName}`,
+          );
+        }
+        return await requestApproval();
       }
 
       if (NETWORK_TOOLS.includes(toolName)) {
-        this.logger.debug(
-          `[SdkPermissionHandler] Requesting user permission for network tool: ${toolName}`,
-        );
-        return await requestUserPermission(toolName, input, options);
+        if (!activeBotPolicy) {
+          this.logger.debug(
+            `[SdkPermissionHandler] Requesting user permission for network tool: ${toolName}`,
+          );
+        }
+        return await requestApproval();
       }
 
       if (!activeBotPolicy && SUBAGENT_TOOLS.includes(toolName)) {
@@ -1170,16 +1202,20 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (isMcpTool(toolName)) {
-        this.logger.debug(
-          `[SdkPermissionHandler] Requesting user permission for MCP tool: ${toolName}`,
-        );
-        return await requestUserPermission(toolName, input, options);
+        if (!activeBotPolicy) {
+          this.logger.debug(
+            `[SdkPermissionHandler] Requesting user permission for MCP tool: ${toolName}`,
+          );
+        }
+        return await requestApproval();
       }
 
-      this.logger.warn(
-        `[SdkPermissionHandler] Unknown tool encountered, requesting user permission: ${toolName}`,
-      );
-      return await requestUserPermission(toolName, input, options);
+      if (!activeBotPolicy) {
+        this.logger.warn(
+          `[SdkPermissionHandler] Unknown tool encountered, requesting user permission: ${toolName}`,
+        );
+      }
+      return await requestApproval();
     };
     return async (toolName, input, options) => {
       prompted = false;
@@ -1208,6 +1244,27 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
             60_000,
       });
       return result;
+    };
+  }
+
+  /**
+   * Immediate denial at the prompt boundary for active bot runs: the Talk panel
+   * has no interactive approval or question surface, so prompting would hang or
+   * auto-resolve silently.
+   */
+  private buildBotNoPromptDenial(toolName: string): PermissionResult {
+    const guidance =
+      toolName === 'AskUserQuestion' || toolName === 'ExitPlanMode'
+        ? "The bot's approval rules must allow a tool before it can run without prompting; continue without interactive user input."
+        : "The bot's approval rules must allow this tool before it can run in a bot run.";
+    return {
+      behavior: 'deny' as const,
+      message: formatHostPermissionDenial(
+        toolName,
+        'this bot run has no interactive surface and cannot ask for approval',
+        guidance,
+      ),
+      interrupt: false,
     };
   }
 

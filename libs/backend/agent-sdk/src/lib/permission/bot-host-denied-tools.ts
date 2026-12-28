@@ -19,6 +19,9 @@ import { CRON_MUTATING_TOOL_BASE_NAMES } from './cron-tool-policy';
 export const BOT_HOST_DENIED_BUILTIN_TOOLS = [
   'Task',
   'Agent',
+  'SendMessage',
+  'Workflow',
+  'ScheduleWakeup',
   'CronCreate',
   'CronDelete',
   'RemoteTrigger',
@@ -27,7 +30,8 @@ export const BOT_HOST_DENIED_BUILTIN_TOOLS = [
 /**
  * Bare MCP tool names unconditionally denied for bot sessions in PR 1:
  * `execute_code`, memory/corpus tools, delegation/lane/child-session control
- * tools (`ptah_agent_spawn`, `ptah_agent_message*`, `ptah_agent_stop`,
+ * and cross-session inspection tools (`ptah_agent_spawn`, `ptah_agent_message*`,
+ * `ptah_agent_stop`, `ptah_agent_status`, `ptah_agent_read`,
  * `ptah_session_start/send/stop/close/clear_finished/handoff*`, stdio
  * equivalents), and cron writes.
  */
@@ -40,6 +44,8 @@ export const BOT_HOST_DENIED_MCP_BASE_NAMES = [
   'ptah_agent_message_control',
   'ptah_agent_message_ack',
   'ptah_agent_stop',
+  'ptah_agent_status',
+  'ptah_agent_read',
   'ptah_session_start',
   'ptah_session_send',
   'ptah_session_stop',
@@ -53,11 +59,13 @@ export const BOT_HOST_DENIED_MCP_BASE_NAMES = [
   'agent_message',
   'agent_message_status',
   'agent_stop',
+  'agent_status',
+  'agent_read',
   'session_submit',
 ] as const;
 
 /**
- * Full SDK tool names (`CronCreate`/`CronDelete`/`RemoteTrigger` plus
+ * Full SDK tool names (built-in delegation/messaging/scheduling tools plus
  * `mcp__ptah__`-prefixed MCP tools) denied by the host in bot sessions and
  * appended to `disallowedTools`.
  */

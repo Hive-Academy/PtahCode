@@ -281,7 +281,7 @@ describe('SdkPermissionHandler — bot run policy gate', () => {
     });
   });
 
-  it('defaults to ask and ignores global yolo when levelResolver is omitted', async () => {
+  it('defaults to ask and ignores global yolo when levelResolver is omitted, denying instead of prompting', async () => {
     const h = makeHarness({
       lookup: () => ({
         kind: 'active',
@@ -294,17 +294,20 @@ describe('SdkPermissionHandler — bot run policy gate', () => {
     handlers.push(h.handler);
     h.handler.setPermissionLevel('yolo');
 
-    const cb = h.callbackFor(BOT_TAB);
-    const pending = invoke(cb, 'Bash', { command: 'echo hi' });
-    await flushMicrotasks();
-
-    expect(h.permissionRequests()).toHaveLength(1);
-    const id = h.permissionRequests()[0].payload['id'] as string;
-    h.handler.handleResponse(id, { id, decision: 'deny', reason: 'no' });
-    await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+    const cb = h.callbackFor(BOT_TAB, { isBotSession: true });
+    const res = await invoke(cb, 'Bash', { command: 'echo hi' });
+    expect(res).toMatchObject({
+      behavior: 'deny',
+      interrupt: false,
+      message: expect.stringMatching(
+        /cannot ask for approval.*approval rules/i,
+      ),
+    });
+    expect(h.permissionRequests()).toHaveLength(0);
+    expect(h.handler.getPendingPermissionCount()).toBe(0);
   });
 
-  it('skips background-agent edit auto-approval for bot sessions below yolo', async () => {
+  it('skips background-agent edit auto-approval for bot sessions below yolo and denies without prompting', async () => {
     const h = makeHarness({
       isBackgroundAgent: true,
       lookup: () => ({
@@ -314,53 +317,70 @@ describe('SdkPermissionHandler — bot run policy gate', () => {
         policy: makePolicy({ mode: 'ask', initialLevel: 'ask' }),
       }),
     });
-    const cb = h.callbackFor(BOT_TAB, { levelResolver: () => 'ask' });
+    const cb = h.callbackFor(BOT_TAB, {
+      levelResolver: () => 'ask',
+      isBotSession: true,
+    });
     handlers.push(h.handler);
-    const pending = invoke(
+    const res = await invoke(
       cb,
       'Write',
       { file_path: '/tmp/bg.ts' },
       { agentID: 'bg-agent-1' },
     );
-    await flushMicrotasks();
 
-    // Must prompt rather than auto-approving Write for the background subagent
-    expect(h.permissionRequests()).toHaveLength(1);
-    const id = h.permissionRequests()[0].payload['id'] as string;
-    h.handler.handleResponse(id, { id, decision: 'deny', reason: 'blocked' });
-    await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+    // Must deny at the prompt boundary rather than auto-approving Write or waiting on a prompt
+    expect(res).toMatchObject({
+      behavior: 'deny',
+      interrupt: false,
+      message: expect.stringMatching(/cannot ask for approval/i),
+    });
+    expect(h.permissionRequests()).toHaveLength(0);
+    expect(h.handler.getPendingPermissionCount()).toBe(0);
   });
 
   it('honors deny rules even after a live raise to yolo and over stored Always Allow rules', async () => {
     let liveLevel: PermissionLevel = 'ask';
-    let policy = makePolicy({ mode: 'ask', initialLevel: 'ask', deny: [] });
+    let lookup: BotRunPolicyLookup = { kind: 'none' };
     const h = makeHarness({
-      lookup: () => ({
-        kind: 'active',
-        botId: 'bot-1',
-        runId: 'run-1',
-        policy,
-      }),
+      lookup: () => lookup,
     });
-    const cb = h.callbackFor(BOT_TAB, { levelResolver: () => liveLevel });
+    const ordinaryCb = h.callbackFor(BOT_TAB, {
+      levelResolver: () => liveLevel,
+      isBotSession: false,
+    });
     handlers.push(h.handler);
 
-    // Create an Always Allow rule for Bash while permitted
-    const first = invoke(cb, 'Bash', { command: 'pwd' }, { toolUseID: 't-1' });
+    // Seed a stored Always Allow rule for Bash while the tab was an ordinary session
+    const first = invoke(
+      ordinaryCb,
+      'Bash',
+      { command: 'pwd' },
+      { toolUseID: 't-1' },
+    );
     await flushMicrotasks();
     const id = h.permissionRequests()[0].payload['id'] as string;
     h.handler.handleResponse(id, { id, decision: 'always_allow' });
     await expect(first).resolves.toMatchObject({ behavior: 'allow' });
 
-    // Raise live level to yolo and add Bash to bot deny list
+    // Activate bot policy with Bash denied and raise live level to yolo
     liveLevel = 'yolo';
-    policy = makePolicy({ mode: 'ask', initialLevel: 'ask', deny: ['Bash'] });
+    lookup = {
+      kind: 'active',
+      botId: 'bot-1',
+      runId: 'run-1',
+      policy: makePolicy({ mode: 'ask', initialLevel: 'ask', deny: ['Bash'] }),
+    };
+    const botCb = h.callbackFor(BOT_TAB, {
+      levelResolver: () => liveLevel,
+      isBotSession: true,
+    });
     await expect(
-      invoke(cb, 'Bash', { command: 'pwd' }, { toolUseID: 't-2' }),
+      invoke(botCb, 'Bash', { command: 'pwd' }, { toolUseID: 't-2' }),
     ).resolves.toMatchObject({ behavior: 'deny' });
   });
 
-  it('enforces mode deny: allows safe reads, AskUserQuestion, and allow list; denies everything else', async () => {
+  it('enforces mode deny: allows safe reads and allow list; denies AskUserQuestion and everything else', async () => {
     const h = makeHarness({
       lookup: () => ({
         kind: 'active',
@@ -375,7 +395,10 @@ describe('SdkPermissionHandler — bot run policy gate', () => {
     });
     // Even if user raised live level to yolo, mode deny blocks unallowed tools
     handlers.push(h.handler);
-    const cb = h.callbackFor(BOT_TAB, { levelResolver: () => 'yolo' });
+    const cb = h.callbackFor(BOT_TAB, {
+      levelResolver: () => 'yolo',
+      isBotSession: true,
+    });
 
     await expect(invoke(cb, 'Read', { file_path: 'a.ts' })).resolves.toEqual({
       behavior: 'allow',
@@ -392,31 +415,158 @@ describe('SdkPermissionHandler — bot run policy gate', () => {
       invoke(cb, 'Edit', { file_path: 'a.ts' }),
     ).resolves.toMatchObject({ behavior: 'deny' });
 
-    // AskUserQuestion still routes to the user question handler (not auto-allowed or denied)
-    const questionPending = invoke(cb, 'AskUserQuestion', {
-      questions: [{ question: 'Proceed?', header: 'Check', options: [] }],
+    // AskUserQuestion is denied immediately without opening a question card
+    await expect(
+      invoke(cb, 'AskUserQuestion', {
+        questions: [{ question: 'Proceed?', header: 'Check', options: [] }],
+      }),
+    ).resolves.toMatchObject({
+      behavior: 'deny',
+      interrupt: false,
+      message: expect.stringMatching(/cannot ask for approval/i),
     });
-    await flushMicrotasks();
-    expect(h.questionRequests()).toHaveLength(1);
-    const reqId = h.questionRequests()[0].payload['id'] as string;
-    h.handler.handleQuestionResponse({
-      id: reqId,
-      answers: { '0': 'Yes' },
-    });
-    await expect(questionPending).resolves.toMatchObject({ behavior: 'allow' });
+    expect(h.questionRequests()).toHaveLength(0);
   });
 
-  it('refuses tool calls when the policy store is unavailable', async () => {
+  it('denies ask-level tools, AskUserQuestion, and ExitPlanMode immediately in active bot runs while preserving safe reads, allow list, auto/yolo, and ordinary prompts', async () => {
+    let policy = makePolicy({
+      mode: 'ask',
+      initialLevel: 'ask',
+      allow: ['Edit'],
+    });
+    const h = makeHarness({
+      lookup: (ids) =>
+        ids.routingId === BOT_TAB
+          ? {
+              kind: 'active',
+              botId: 'bot-1',
+              runId: 'run-1',
+              policy,
+            }
+          : { kind: 'none' },
+    });
+    handlers.push(h.handler);
+    const botCb = h.callbackFor(BOT_TAB, { isBotSession: true });
+
+    // Safe reads and explicit allow rules stay permitted
+    await expect(
+      invoke(botCb, 'Read', { file_path: 'README.md' }),
+    ).resolves.toEqual({
+      behavior: 'allow',
+      updatedInput: { file_path: 'README.md' },
+    });
+    await expect(invoke(botCb, 'Edit', { file_path: 'a.ts' })).resolves.toEqual(
+      {
+        behavior: 'allow',
+        updatedInput: { file_path: 'a.ts' },
+      },
+    );
+
+    // Prompt-requiring tools deny immediately without creating pending prompts
+    for (const [toolName, input] of [
+      ['Bash', { command: 'ls' }],
+      ['Write', { file_path: 'b.ts' }],
+      ['WebFetch', { url: 'https://example.com' }],
+      ['mcp__other__custom', {}],
+      ['CustomUnknownTool', {}],
+      [
+        'AskUserQuestion',
+        { questions: [{ question: 'Proceed?', header: 'Check', options: [] }] },
+      ],
+      ['ExitPlanMode', { plan: 'step 1' }],
+    ] as const) {
+      await expect(
+        invoke(botCb, toolName, input as Record<string, unknown>),
+      ).resolves.toMatchObject({
+        behavior: 'deny',
+        interrupt: false,
+        message: expect.stringMatching(
+          /cannot ask for approval.*approval rules/i,
+        ),
+      });
+    }
+    expect(h.permissionRequests()).toHaveLength(0);
+    expect(h.questionRequests()).toHaveLength(0);
+    expect(h.handler.getPendingPermissionCount()).toBe(0);
+
+    // Auto/yolo mode still allows regular tools while denying AskUserQuestion/ExitPlanMode
+    policy = makePolicy({ mode: 'auto', initialLevel: 'yolo' });
+    await expect(
+      invoke(botCb, 'Write', { file_path: 'c.ts' }),
+    ).resolves.toEqual({
+      behavior: 'allow',
+      updatedInput: { file_path: 'c.ts' },
+    });
+    await expect(
+      invoke(botCb, 'AskUserQuestion', {
+        questions: [{ question: 'Proceed?', header: 'Check', options: [] }],
+      }),
+    ).resolves.toMatchObject({ behavior: 'deny', interrupt: false });
+    await expect(
+      invoke(botCb, 'ExitPlanMode', { plan: 'step 1' }),
+    ).resolves.toMatchObject({ behavior: 'deny', interrupt: false });
+    expect(h.permissionRequests()).toHaveLength(0);
+    expect(h.questionRequests()).toHaveLength(0);
+
+    // Non-bot ordinary session still creates interactive prompts unchanged
+    const ordinaryCb = h.callbackFor(ORDINARY_TAB, {
+      levelResolver: () => 'ask',
+      isBotSession: false,
+    });
+    const pendingBash = invoke(ordinaryCb, 'Bash', { command: 'echo ok' });
+    await flushMicrotasks();
+    expect(h.permissionRequests()).toHaveLength(1);
+    const reqId = h.permissionRequests()[0].payload['id'] as string;
+    h.handler.handleResponse(reqId, { id: reqId, decision: 'allow' });
+    await expect(pendingBash).resolves.toMatchObject({ behavior: 'allow' });
+  });
+
+  it('refuses tool calls when the policy store is unavailable for bot or unknown callers, but decides ordinary sessions normally', async () => {
     const h = makeHarness({
       lookup: () => ({ kind: 'unavailable', reason: 'db closed' }),
     });
-    const cb = h.callbackFor(BOT_TAB, { levelResolver: () => 'yolo' });
     handlers.push(h.handler);
-    await expect(invoke(cb, 'Read', { file_path: 'a.ts' })).resolves.toEqual({
+
+    // Bot session fails closed
+    const botCb = h.callbackFor(BOT_TAB, {
+      levelResolver: () => 'yolo',
+      isBotSession: true,
+    });
+    await expect(invoke(botCb, 'Read', { file_path: 'a.ts' })).resolves.toEqual(
+      {
+        behavior: 'deny',
+        message: 'Bot run policy unavailable: db closed',
+        interrupt: false,
+      },
+    );
+
+    // Unknown caller (isBotSession omitted) also stays fail-closed
+    const unknownCb = h.callbackFor(BOT_TAB, { levelResolver: () => 'yolo' });
+    await expect(
+      invoke(unknownCb, 'Read', { file_path: 'a.ts' }),
+    ).resolves.toEqual({
       behavior: 'deny',
       message: 'Bot run policy unavailable: db closed',
       interrupt: false,
     });
+
+    // Ordinary session (isBotSession: false) continues normally even when store is unavailable
+    const ordinaryCb = h.callbackFor(ORDINARY_TAB, {
+      levelResolver: () => 'ask',
+      isBotSession: false,
+    });
+    await expect(
+      invoke(ordinaryCb, 'Read', { file_path: 'a.ts' }),
+    ).resolves.toEqual({
+      behavior: 'allow',
+      updatedInput: { file_path: 'a.ts' },
+    });
+    const pendingBash = invoke(ordinaryCb, 'Bash', { command: 'pwd' });
+    await flushMicrotasks();
+    expect(h.permissionRequests()).toHaveLength(1);
+    const reqId = h.permissionRequests()[0].payload['id'] as string;
+    h.handler.handleResponse(reqId, { id: reqId, decision: 'allow' });
+    await expect(pendingBash).resolves.toMatchObject({ behavior: 'allow' });
   });
 
   it('preserves ordinary session behavior (unattended policy, background edits, global level)', async () => {

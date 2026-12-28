@@ -8,6 +8,10 @@ import {
   matchesBotToolEntry,
   matchesBotToolList,
 } from './bot-host-denied-tools';
+import {
+  CLAUDE_BUILTIN_TOOL_IDS,
+  PROTECTED_CLAUDE_TOOLS,
+} from '../helpers/claude-builtin-catalog';
 import { CRON_MUTATING_TOOL_BASE_NAMES } from './cron-tool-policy';
 
 function repoRoot(): string {
@@ -80,8 +84,6 @@ function collectRegisteredMcpToolNames(): Set<string> {
 
 const NON_DELEGATION_AGENT_SESSION_CRON_READS = new Set<string>([
   'ptah_agent_list',
-  'ptah_agent_status',
-  'ptah_agent_read',
   'ptah_agent_report',
   'ptah_session_status',
   'ptah_session_read',
@@ -91,9 +93,28 @@ const NON_DELEGATION_AGENT_SESSION_CRON_READS = new Set<string>([
   'ptah_cron_runs',
   'ptah_cron_next_fire',
   'agent_list',
-  'agent_status',
-  'agent_read',
   'agent_report',
+]);
+
+const NON_DELEGATION_BUILTIN_TOOLS = new Set<string>([
+  'AskUserQuestion',
+  'Bash',
+  'Read',
+  'Edit',
+  'Write',
+  'Skill',
+  'ToolSearch',
+  'TodoWrite',
+  'WebFetch',
+  'WebSearch',
+  'EnterPlanMode',
+  'ExitPlanMode',
+  'CronList',
+  'ReportFindings',
+  'PushNotification',
+  'DesignSync',
+  'EnterWorktree',
+  'ExitWorktree',
 ]);
 
 describe('bot-host-denied-tools', () => {
@@ -104,11 +125,23 @@ describe('bot-host-denied-tools', () => {
     expect([...BOT_HOST_DENIED_BUILTIN_TOOLS]).toEqual([
       'Task',
       'Agent',
+      'SendMessage',
+      'Workflow',
+      'ScheduleWakeup',
       'CronCreate',
       'CronDelete',
       'RemoteTrigger',
     ]);
-    for (const builtin of ['Task', 'Agent']) {
+    for (const builtin of [
+      'Task',
+      'Agent',
+      'SendMessage',
+      'Workflow',
+      'ScheduleWakeup',
+      'CronCreate',
+      'CronDelete',
+      'RemoteTrigger',
+    ]) {
       expect(BOT_HOST_DENIED_TOOLS).toContain(builtin);
       expect(isBotHostDeniedTool(builtin)).toBe(true);
     }
@@ -121,6 +154,8 @@ describe('bot-host-denied-tools', () => {
       'ptah_agent_message_control',
       'ptah_agent_message_ack',
       'ptah_agent_stop',
+      'ptah_agent_status',
+      'ptah_agent_read',
       'ptah_session_start',
       'ptah_session_send',
       'ptah_session_stop',
@@ -129,6 +164,13 @@ describe('bot-host-denied-tools', () => {
       'ptah_session_handoff',
       'ptah_session_handoff_ack',
       ...CRON_MUTATING_TOOL_BASE_NAMES,
+      'agent_spawn',
+      'agent_message',
+      'agent_message_status',
+      'agent_stop',
+      'agent_status',
+      'agent_read',
+      'session_submit',
     ]) {
       expect(hostDeniedMcpSet.has(base)).toBe(true);
       expect(BOT_HOST_DENIED_TOOLS).toContain(`mcp__ptah__${base}`);
@@ -147,7 +189,7 @@ describe('bot-host-denied-tools', () => {
       const mustDeny =
         name === 'execute_code' ||
         /memory|corpus/i.test(name) ||
-        /^(?:ptah_)?agent_(?:spawn|message|stop)/.test(name) ||
+        /^(?:ptah_)?agent_(?:spawn|message|stop|status|read)/.test(name) ||
         /^ptah_session_(?:start|send|stop|close|clear_finished|handoff)/.test(
           name,
         ) ||
@@ -174,17 +216,75 @@ describe('bot-host-denied-tools', () => {
     expect(unclassifiedAgentSessionCron).toEqual([]);
   });
 
+  it('classifies every built-in Claude tool explicitly and denies delegation, messaging, and scheduling built-ins (drift guard)', () => {
+    const knownBuiltins = new Set([
+      ...CLAUDE_BUILTIN_TOOL_IDS,
+      ...PROTECTED_CLAUDE_TOOLS,
+    ]);
+    const hostDeniedBuiltins = new Set<string>(BOT_HOST_DENIED_BUILTIN_TOOLS);
+
+    const missingDenied: string[] = [];
+    const unclassifiedBuiltins: string[] = [];
+    const overlapping: string[] = [];
+
+    for (const name of knownBuiltins) {
+      const mustDeny =
+        name === 'Task' ||
+        name === 'Agent' ||
+        name === 'SendMessage' ||
+        name === 'Workflow' ||
+        name === 'ScheduleWakeup' ||
+        name === 'RemoteTrigger' ||
+        /^Cron(?:Create|Delete)/.test(name);
+
+      if (mustDeny && !hostDeniedBuiltins.has(name)) {
+        missingDenied.push(name);
+      }
+      if (
+        hostDeniedBuiltins.has(name) &&
+        NON_DELEGATION_BUILTIN_TOOLS.has(name)
+      ) {
+        overlapping.push(name);
+      }
+      if (
+        !hostDeniedBuiltins.has(name) &&
+        !NON_DELEGATION_BUILTIN_TOOLS.has(name)
+      ) {
+        unclassifiedBuiltins.push(name);
+      }
+    }
+
+    expect(missingDenied).toEqual([]);
+    expect(overlapping).toEqual([]);
+    expect(unclassifiedBuiltins).toEqual([]);
+  });
+
   it('matches host-denied tools by name and rejects unrelated tools', () => {
     expect(isBotHostDeniedTool('Task')).toBe(true);
     expect(isBotHostDeniedTool('Agent')).toBe(true);
+    expect(isBotHostDeniedTool('SendMessage')).toBe(true);
+    expect(isBotHostDeniedTool('Workflow')).toBe(true);
+    expect(isBotHostDeniedTool('ScheduleWakeup')).toBe(true);
     expect(isBotHostDeniedTool('CronCreate')).toBe(true);
     expect(isBotHostDeniedTool('CronDelete')).toBe(true);
     expect(isBotHostDeniedTool('RemoteTrigger')).toBe(true);
+    expect(isBotHostDeniedTool('ptah_agent_status')).toBe(true);
+    expect(isBotHostDeniedTool('mcp__ptah__ptah_agent_status')).toBe(true);
+    expect(isBotHostDeniedTool('ptah_agent_read')).toBe(true);
+    expect(isBotHostDeniedTool('mcp__ptah__ptah_agent_read')).toBe(true);
+    expect(isBotHostDeniedTool('agent_status')).toBe(true);
+    expect(isBotHostDeniedTool('mcp__ptah__agent_status')).toBe(true);
+    expect(isBotHostDeniedTool('agent_read')).toBe(true);
+    expect(isBotHostDeniedTool('mcp__ptah__agent_read')).toBe(true);
     expect(isBotHostDeniedTool('CronList')).toBe(false);
     expect(isBotHostDeniedTool('Bash')).toBe(false);
+    expect(isBotHostDeniedTool('mcp__ptah__ptah_agent_list')).toBe(false);
+    expect(isBotHostDeniedTool('mcp__ptah__ptah_agent_report')).toBe(false);
     expect(isBotHostDeniedTool('mcp__ptah__ptah_cron_list')).toBe(false);
     expect(isBotHostDeniedTool('mcp__other__execute_code')).toBe(false);
     expect(isBotHostDeniedTool('mcp__other__ptah_memory_search')).toBe(false);
+    expect(isBotHostDeniedTool('mcp__other__ptah_agent_status')).toBe(false);
+    expect(isBotHostDeniedTool('mcp__other__ptah_agent_read')).toBe(false);
   });
 
   it('matches literal tool names including Bash and Task/Agent equivalence without catalog checks', () => {

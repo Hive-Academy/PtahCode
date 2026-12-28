@@ -917,6 +917,13 @@ export interface SessionMetadata extends SessionEvidence {
    * resume cannot drop bot identity. Read through {@link sessionBotId}.
    */
   readonly botId?: string;
+
+  /**
+   * Positive session provenance recorded at creation (`'ordinary'` for user
+   * chats, `'bot'` for bot conversations). Legacy records omit this field, so
+   * absence of `botId` alone never proves ordinary ownership.
+   */
+  readonly sessionKind?: 'ordinary' | 'bot';
 }
 
 /**
@@ -1084,6 +1091,7 @@ export const SESSION_METADATA_MIGRATION: StateStorageArraySplitPlan = {
     { sourcePath: ['totalTokens'] },
     { sourcePath: ['isChildSession'] },
     { sourcePath: ['botId'] },
+    { sourcePath: ['sessionKind'] },
   ],
   nestedExtractions: [
     {
@@ -2652,8 +2660,30 @@ export class SessionMetadataStore {
     if (existingBotId && metadataBotId && existingBotId !== metadataBotId) {
       throw new SdkError('Cannot change botId on an existing session');
     }
+    const existingKind =
+      existing?.sessionKind === 'bot' || existingBotId !== undefined
+        ? ('bot' as const)
+        : existing?.sessionKind === 'ordinary'
+          ? ('ordinary' as const)
+          : undefined;
+    if (existingKind === 'ordinary' && metadataBotId) {
+      throw new SdkError('Cannot change botId on an existing session');
+    }
     const resolvedBotId = existingBotId ?? metadataBotId;
-    const { botId: _ignoredBotId, ...metadataWithoutBotId } = metadata;
+    const resolvedSessionKind =
+      resolvedBotId !== undefined ||
+      existingKind === 'bot' ||
+      metadata.sessionKind === 'bot'
+        ? ('bot' as const)
+        : (existingKind ??
+          (metadata.sessionKind === 'ordinary'
+            ? ('ordinary' as const)
+            : undefined));
+    const {
+      botId: _ignoredBotId,
+      sessionKind: _ignoredSessionKind,
+      ...metadataWithoutBotId
+    } = metadata;
     const merged: SessionMetadata = {
       ...metadataWithoutBotId,
       ...(existing?.codexExecution
@@ -2732,6 +2762,7 @@ export class SessionMetadataStore {
         ? { questionCards: sessionQuestionCards(existing) }
         : {}),
       ...(resolvedBotId ? { botId: resolvedBotId } : {}),
+      ...(resolvedSessionKind ? { sessionKind: resolvedSessionKind } : {}),
       ...(existing?.cliSessions && !metadata.cliSessions
         ? { cliSessions: existing.cliSessions }
         : {}),
@@ -3812,7 +3843,14 @@ export class SessionMetadataStore {
         ) {
           throw new SdkError('Cannot change botId on an existing session');
         }
+        if (existing.sessionKind === 'ordinary' && normalizedBotId) {
+          throw new SdkError('Cannot change botId on an existing session');
+        }
         const effectiveBotId = existingBotId ?? normalizedBotId;
+        const effectiveSessionKind =
+          effectiveBotId !== undefined || existing.sessionKind === 'bot'
+            ? ('bot' as const)
+            : existing.sessionKind;
         this.logger.info(
           `[SessionMetadataStore] Metadata already exists for ${sessionId}, preserving name "${existing.name}"`,
         );
@@ -3827,6 +3865,9 @@ export class SessionMetadataStore {
             ? { questionCards: 'page' as const }
             : {}),
           ...(effectiveBotId ? { botId: effectiveBotId } : {}),
+          ...(effectiveSessionKind
+            ? { sessionKind: effectiveSessionKind }
+            : {}),
           ...(phase ? { phase } : {}),
           phaseState:
             phase || existing.phase
@@ -3873,7 +3914,9 @@ export class SessionMetadataStore {
         // Written with the record itself, so a crash cannot leave a page
         // session without its mode.
         ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
-        ...(normalizedBotId ? { botId: normalizedBotId } : {}),
+        ...(normalizedBotId
+          ? { botId: normalizedBotId, sessionKind: 'bot' as const }
+          : { sessionKind: 'ordinary' as const }),
       };
       await this._saveInternal(metadata);
       this.logger.info(
