@@ -29,6 +29,10 @@
 
 import 'reflect-metadata';
 import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
+import { ModelNotAvailableError } from '../errors';
+import { AmbientEnvSeed } from './ambient-env-seed';
+import { credentialKind, endpointCategory } from './claude-route-summary';
+import { resetReportedAmbientRoutesForTests } from './compose-child-env';
 
 import { SdkQueryOptionsBuilder } from './sdk-query-options-builder';
 import type { AISessionConfig, AuthEnv } from '@ptah-extension/shared';
@@ -36,26 +40,48 @@ import type { AISessionConfig, AuthEnv } from '@ptah-extension/shared';
 const ONE_M_BETA = 'context-1m-2025-08-07';
 const ENABLE_LOG = '[SdkQueryOptionsBuilder] Enabling 1M context beta';
 
+interface LogCalls {
+  info: unknown[][];
+  warn: unknown[][];
+  error: unknown[][];
+  debug: unknown[][];
+}
+
 interface BuildResult {
   routeLogs: unknown[];
   betas: readonly string[] | undefined;
+  env: Record<string, string | undefined> | undefined;
   infoLines: string[];
   debugLines: string[];
+  logCalls: LogCalls;
 }
 
-async function buildWithAuthEnv(
+interface BuildOptions {
+  ambientEnvSeed?: AmbientEnvSeed;
+  hasCachedModels?: boolean;
+  supportedModels?: Array<{ value: string }>;
+}
+
+function createBuilder(
   authEnv: AuthEnv,
-  authEnvOverride?: AuthEnv,
-): Promise<BuildResult> {
-  const info = jest.fn();
-  const debug = jest.fn();
+  options?: BuildOptions,
+): {
+  builder: SdkQueryOptionsBuilder;
+  mocks: Record<keyof LogCalls, jest.Mock>;
+} {
+  const mocks = {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  };
   const noopHooks = { createHooks: jest.fn().mockReturnValue({}) };
   const ctor = SdkQueryOptionsBuilder as unknown as new (
     ...args: unknown[]
   ) => SdkQueryOptionsBuilder;
 
   const builder = new ctor(
-    { info, warn: jest.fn(), error: jest.fn(), debug },
+    mocks,
     {
       createCallback: jest.fn().mockReturnValue(() => ({ behavior: 'allow' })),
     },
@@ -70,8 +96,12 @@ async function buildWithAuthEnv(
     fakeProviderEnvResolver(authEnv),
     {
       resolveModelId: jest.fn().mockImplementation((m: string) => m),
-      hasCachedModels: jest.fn().mockReturnValue(false),
-      getSupportedModels: jest.fn(),
+      hasCachedModels: jest
+        .fn()
+        .mockReturnValue(options?.hasCachedModels ?? false),
+      getSupportedModels: jest
+        .fn()
+        .mockResolvedValue(options?.supportedModels ?? []),
     },
     {
       buildBlock: jest.fn().mockResolvedValue(''),
@@ -97,13 +127,20 @@ async function buildWithAuthEnv(
       issue: jest.fn().mockReturnValue('test-token'),
       revokeSubject: jest.fn(),
     },
+    undefined,
+    undefined,
+    options?.ambientEnvSeed,
   );
 
+  return { builder, mocks };
+}
+
+function buildInput(authEnvOverride?: AuthEnv) {
   const userMessageStream = (async function* () {
     // Intentionally empty -- build() attaches the stream, it does not iterate.
   })();
 
-  const cfg = await builder.build({
+  return {
     userMessageStream,
     abortController: new AbortController(),
     sessionConfig: {
@@ -112,18 +149,55 @@ async function buildWithAuthEnv(
       tabId: 'tab-fixture',
     } as AISessionConfig,
     ...(authEnvOverride ? { authEnvOverride } : {}),
-  });
+  };
+}
+
+function snapshotLogCalls(mocks: Record<keyof LogCalls, jest.Mock>): LogCalls {
+  return {
+    info: mocks.info.mock.calls,
+    warn: mocks.warn.mock.calls,
+    error: mocks.error.mock.calls,
+    debug: mocks.debug.mock.calls,
+  };
+}
+
+function expectNoLogMarkers(
+  logCalls: LogCalls,
+  markers: readonly string[],
+): void {
+  const serialized = JSON.stringify([
+    ...logCalls.info,
+    ...logCalls.warn,
+    ...logCalls.error,
+    ...logCalls.debug,
+  ]);
+  for (const marker of markers) {
+    expect(serialized).not.toContain(marker);
+  }
+}
+
+async function buildWithAuthEnv(
+  authEnv: AuthEnv,
+  authEnvOverride?: AuthEnv,
+  options?: BuildOptions,
+): Promise<BuildResult> {
+  const { builder, mocks } = createBuilder(authEnv, options);
+  const cfg = await builder.build(buildInput(authEnvOverride));
 
   const lines = (mock: jest.Mock): string[] =>
     mock.mock.calls.map((call) => String(call[0]));
 
   return {
-    routeLogs: info.mock.calls
-      .filter(([message]) => message === '[SdkQueryOptionsBuilder] Claude route')
+    routeLogs: mocks.info.mock.calls
+      .filter(
+        ([message]) => message === '[SdkQueryOptionsBuilder] Claude route',
+      )
       .map(([, summary]) => summary),
     betas: cfg.options.betas,
-    infoLines: lines(info),
-    debugLines: lines(debug),
+    env: cfg.options.env,
+    infoLines: lines(mocks.info),
+    debugLines: lines(mocks.debug),
+    logCalls: snapshotLogCalls(mocks),
   };
 }
 
@@ -132,11 +206,27 @@ describe('SdkQueryOptionsBuilder.build — betas require an API credential', () 
     const direct = await buildWithAuthEnv({ ANTHROPIC_API_KEY: 'fixture' });
     const subscription = await buildWithAuthEnv({});
 
-    expect(direct.routeLogs).toEqual([
-      expect.objectContaining({ betas: [ONE_M_BETA], betaDecision: 'sent' }),
+    expect(direct.routeLogs).toStrictEqual([
+      {
+        account: 'ambient',
+        claudeConfigDir: expect.any(String),
+        settingSources: ['user', 'project', 'local'],
+        betas: [ONE_M_BETA],
+        betaDecision: 'sent',
+        credential: 'api-key',
+        endpoint: 'first-party',
+      },
     ]);
-    expect(subscription.routeLogs).toEqual([
-      expect.objectContaining({ betas: [], betaDecision: 'no-api-credential' }),
+    expect(subscription.routeLogs).toStrictEqual([
+      {
+        account: 'ambient',
+        claudeConfigDir: expect.any(String),
+        settingSources: ['user', 'project', 'local'],
+        betas: [],
+        betaDecision: 'no-api-credential',
+        credential: 'none',
+        endpoint: 'first-party',
+      },
     ]);
   });
 
@@ -208,8 +298,9 @@ describe('SdkQueryOptionsBuilder.build — the transport gate still stands alone
   it('sends NO beta to a third-party endpoint even WITH a credential', async () => {
     // Regression guard: the credential gate is an ADDITIONAL condition, not a
     // replacement. An Anthropic beta header on OpenRouter is a 400.
+    const thirdPartyUrl = 'https://openrouter.ai/api/v1';
     const result = await buildWithAuthEnv({
-      ANTHROPIC_BASE_URL: 'https://openrouter.ai/api/v1',
+      ANTHROPIC_BASE_URL: thirdPartyUrl,
       ANTHROPIC_AUTH_TOKEN: 'sk-or-fixture',
     });
 
@@ -219,15 +310,26 @@ describe('SdkQueryOptionsBuilder.build — the transport gate still stands alone
         l.includes('Skipping 1M context beta for third-party provider'),
       ),
     ).toBe(true);
+    expectNoLogMarkers(result.logCalls, [
+      thirdPartyUrl,
+      'openrouter.ai',
+      'sk-or-fixture',
+    ]);
   });
 
   it('sends NO beta to a local translation proxy even WITH a credential', async () => {
+    const localProxyUrl = 'http://127.0.0.1:4000';
     const result = await buildWithAuthEnv({
-      ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000',
+      ANTHROPIC_BASE_URL: localProxyUrl,
       ANTHROPIC_AUTH_TOKEN: 'synthetic-auth-token',
     });
 
     expect(result.betas).toBeUndefined();
+    expectNoLogMarkers(result.logCalls, [
+      localProxyUrl,
+      '127.0.0.1:4000',
+      'synthetic-auth-token',
+    ]);
   });
 });
 
@@ -237,18 +339,44 @@ describe('SdkQueryOptionsBuilder.build — the route log describes the child env
     // reads the CLI's own credential store), while a profile override names a
     // third-party URL and token. #1766: `credential` and `endpoint` must
     // describe the env the child runs with, not the override the gates read.
-    const result = await buildWithAuthEnv({}, {
-      ANTHROPIC_BASE_URL: 'https://third-party.example/v1',
-      ANTHROPIC_AUTH_TOKEN: 'override-token',
-    });
+    const overrideUrl =
+      'https://user:override-secret@third-party.example/v1?token=override-query';
+    const overrideToken = 'override-token-sentinel';
+    const result = await buildWithAuthEnv(
+      {},
+      {
+        ANTHROPIC_BASE_URL: overrideUrl,
+        ANTHROPIC_AUTH_TOKEN: overrideToken,
+      },
+    );
 
-    expect(result.routeLogs).toEqual([
-      expect.objectContaining({
-        credential: 'none',
-        endpoint: 'first-party',
-        // The beta gate still reads the override; unchanged by #1766.
+    const childEnv = result.env ?? {};
+    expect(childEnv['ANTHROPIC_BASE_URL']).toBeUndefined();
+    expect(childEnv['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
+    expect(childEnv['ANTHROPIC_API_KEY']).toBeUndefined();
+
+    const expectedCredential = credentialKind(childEnv);
+    const expectedEndpoint = endpointCategory(childEnv['ANTHROPIC_BASE_URL']);
+    expect(expectedCredential).toBe('none');
+    expect(expectedEndpoint).toBe('first-party');
+
+    expect(result.routeLogs).toStrictEqual([
+      {
+        account: 'ambient',
+        claudeConfigDir: expect.any(String),
+        settingSources: ['user', 'project', 'local'],
+        betas: [],
         betaDecision: 'third-party-endpoint',
-      }),
+        credential: expectedCredential,
+        endpoint: expectedEndpoint,
+      },
+    ]);
+    expectNoLogMarkers(result.logCalls, [
+      overrideUrl,
+      'third-party.example',
+      'override-secret',
+      'override-query',
+      overrideToken,
     ]);
   });
 
@@ -256,22 +384,128 @@ describe('SdkQueryOptionsBuilder.build — the route log describes the child env
     // The reverse direction: the resolution is third-party while the override
     // looks like a direct Anthropic key. The log follows the child env, so it
     // names the workspace token and the third-party endpoint.
+    const childUrl =
+      'https://user:child-secret@openrouter.example/api/v1?token=child-query';
+    const childToken = 'workspace-token-sentinel';
+    const overrideKey = 'override-key-sentinel';
     const result = await buildWithAuthEnv(
       {
-        ANTHROPIC_BASE_URL: 'https://openrouter.ai/api/v1',
-        ANTHROPIC_AUTH_TOKEN: 'workspace-token',
+        ANTHROPIC_BASE_URL: childUrl,
+        ANTHROPIC_AUTH_TOKEN: childToken,
       },
-      { ANTHROPIC_API_KEY: 'override-key' },
+      { ANTHROPIC_API_KEY: overrideKey },
     );
 
-    expect(result.routeLogs).toEqual([
-      expect.objectContaining({
-        credential: 'auth-token',
-        endpoint: 'third-party',
-        // Pinned on purpose: the beta gate still follows the override. Moving
-        // it to the child env is a separate behavior change (#1766 decision).
+    const childEnv = result.env ?? {};
+    expect(childEnv['ANTHROPIC_BASE_URL']).toBe(childUrl);
+    expect(childEnv['ANTHROPIC_AUTH_TOKEN']).toBe(childToken);
+    expect(childEnv['ANTHROPIC_API_KEY']).toBeUndefined();
+
+    const expectedCredential = credentialKind(childEnv);
+    const expectedEndpoint = endpointCategory(childEnv['ANTHROPIC_BASE_URL']);
+    expect(expectedCredential).toBe('auth-token');
+    expect(expectedEndpoint).toBe('third-party');
+
+    expect(result.routeLogs).toStrictEqual([
+      {
+        account: 'ambient',
+        claudeConfigDir: expect.any(String),
+        settingSources: ['user', 'project', 'local'],
+        betas: [ONE_M_BETA],
         betaDecision: 'sent',
-      }),
+        credential: expectedCredential,
+        endpoint: expectedEndpoint,
+      },
+    ]);
+    expectNoLogMarkers(result.logCalls, [
+      childUrl,
+      'openrouter.example',
+      'child-secret',
+      'child-query',
+      childToken,
+      overrideKey,
+    ]);
+  });
+
+  it('logs ambient routing source without shell URL or host across all log levels', async () => {
+    resetReportedAmbientRoutesForTests();
+    const shellUrl =
+      'https://user:shell-secret@gateway.example:8443/v1?key=shell-query';
+    const shellToken = 'shell-token-sentinel';
+    const ambientEnvSeed = new AmbientEnvSeed(
+      {
+        ANTHROPIC_BASE_URL: shellUrl,
+        ANTHROPIC_AUTH_TOKEN: shellToken,
+      },
+      'linux',
+    );
+    const result = await buildWithAuthEnv({}, undefined, { ambientEnvSeed });
+
+    const childEnv = result.env ?? {};
+    expect(childEnv['ANTHROPIC_BASE_URL']).toBe(shellUrl);
+    expect(childEnv['ANTHROPIC_AUTH_TOKEN']).toBe(shellToken);
+
+    expect(result.routeLogs).toStrictEqual([
+      {
+        account: 'ambient',
+        claudeConfigDir: expect.any(String),
+        settingSources: ['user', 'project', 'local'],
+        betas: [],
+        betaDecision: 'third-party-endpoint',
+        credential: credentialKind(childEnv),
+        endpoint: endpointCategory(childEnv['ANTHROPIC_BASE_URL']),
+      },
+    ]);
+    expect(result.logCalls.warn).toContainEqual([
+      "[SdkQueryOptionsBuilder] The chat carries ANTHROPIC_BASE_URL from the user's shell unless the child sets its own route.",
+      { sessionId: undefined, source: 'user-shell' },
+    ]);
+    expectNoLogMarkers(result.logCalls, [
+      shellUrl,
+      'gateway.example',
+      '8443',
+      'shell-secret',
+      'shell-query',
+      shellToken,
+    ]);
+  });
+
+  it('logs endpoint category instead of baseUrl on model pre-flight error', async () => {
+    const preflightUrl =
+      'https://user:preflight-secret@preflight.example/v1?key=preflight-query';
+    const preflightToken = 'preflight-token-sentinel';
+    const { builder, mocks } = createBuilder(
+      {
+        ANTHROPIC_BASE_URL: preflightUrl,
+        ANTHROPIC_AUTH_TOKEN: preflightToken,
+      },
+      {
+        hasCachedModels: true,
+        supportedModels: [{ value: 'allowed-model' }],
+      },
+    );
+
+    await expect(builder.build(buildInput())).rejects.toBeInstanceOf(
+      ModelNotAvailableError,
+    );
+
+    const logCalls = snapshotLogCalls(mocks);
+    expect(logCalls.error).toStrictEqual([
+      [
+        "[SdkQueryOptionsBuilder] Model pre-flight failed: 'claude-sonnet-4-5' not in cached model list",
+        {
+          resolvedModel: 'claude-sonnet-4-5',
+          available: ['allowed-model'],
+          endpoint: 'third-party',
+        },
+      ],
+    ]);
+    expectNoLogMarkers(logCalls, [
+      preflightUrl,
+      'preflight.example',
+      'preflight-secret',
+      'preflight-query',
+      preflightToken,
     ]);
   });
 });

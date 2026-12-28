@@ -179,6 +179,7 @@ import {
   type BetaDecision,
   credentialKind,
   describeClaudeRoute,
+  endpointCategory,
 } from './claude-route-summary';
 import { SdkModelService, TIER_ENV_VAR_MAP } from './sdk-model-service';
 import { experimentalBetaEnv, firstByteTimeoutEnv } from './build-safe-env';
@@ -1621,7 +1622,7 @@ export class SdkQueryOptionsBuilder {
       envSonnet,
       envOpus,
       envHaiku,
-      baseUrl: effectiveAuthEnv.ANTHROPIC_BASE_URL || 'default',
+      endpoint: endpointCategory(effectiveAuthEnv.ANTHROPIC_BASE_URL),
     });
     this.validateBaseUrlForProvider(effectiveAuthEnv);
     await this.validateModelAvailability(
@@ -2257,7 +2258,7 @@ export class SdkQueryOptionsBuilder {
           if (routing && shouldReportAmbientRouting(routing, 'chat')) {
             this.logger.warn(
               `[SdkQueryOptionsBuilder] ${describeAmbientRouting(routing, 'chat')}`,
-              { sessionId, host: routing.host, source: routing.source },
+              { sessionId, source: routing.source },
             );
           }
           return {
@@ -2740,7 +2741,7 @@ export class SdkQueryOptionsBuilder {
       {
         resolvedModel,
         available: modelIds.slice(0, 10),
-        baseUrl,
+        endpoint: endpointCategory(baseUrl),
       },
     );
     throw new ModelNotAvailableError(resolvedModel, modelIds);
@@ -2798,7 +2799,7 @@ export class SdkQueryOptionsBuilder {
     if (!isFirstPartyAnthropicBaseUrl(baseUrl)) {
       this.logger.debug(
         '[SdkQueryOptionsBuilder] Skipping 1M context beta for third-party provider',
-        { baseUrl },
+        { endpoint: endpointCategory(baseUrl) },
       );
       return { betas: undefined, betaDecision: 'third-party-endpoint' };
     }

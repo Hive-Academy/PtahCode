@@ -1,7 +1,8 @@
 import type { AuthEnv } from '@ptah-extension/shared';
 import { isFirstPartyAnthropicBaseUrl } from './auto-compact-control';
 
-export type BetaDecision = 'sent' | 'third-party-endpoint' | 'no-api-credential';
+export type BetaDecision =
+  'sent' | 'third-party-endpoint' | 'no-api-credential';
 
 /**
  * The env shapes the route summary accepts: the auth view the launch gates
@@ -10,8 +11,7 @@ export type BetaDecision = 'sent' | 'third-party-endpoint' | 'no-api-credential'
  * the narrower auth view a profile override can replace.
  */
 export type ClaudeRouteEnv =
-  | AuthEnv
-  | Readonly<Record<string, string | undefined>>;
+  AuthEnv | Readonly<Record<string, string | undefined>>;
 
 interface ClaudeRouteInput {
   named: { profileId: string } | undefined;
@@ -58,6 +58,14 @@ function envValue(
   return found;
 }
 
+export type EndpointCategory = 'first-party' | 'third-party';
+
+export function endpointCategory(
+  baseUrl: string | undefined,
+): EndpointCategory {
+  return isFirstPartyAnthropicBaseUrl(baseUrl) ? 'first-party' : 'third-party';
+}
+
 export function describeClaudeRoute(
   input: ClaudeRouteInput,
   platform: NodeJS.Platform = process.platform,
@@ -74,8 +82,6 @@ export function describeClaudeRoute(
       ANTHROPIC_API_KEY: read('ANTHROPIC_API_KEY'),
       ANTHROPIC_AUTH_TOKEN: read('ANTHROPIC_AUTH_TOKEN'),
     }),
-    endpoint: isFirstPartyAnthropicBaseUrl(read('ANTHROPIC_BASE_URL'))
-      ? 'first-party'
-      : 'third-party',
+    endpoint: endpointCategory(read('ANTHROPIC_BASE_URL')),
   } as const;
 }
