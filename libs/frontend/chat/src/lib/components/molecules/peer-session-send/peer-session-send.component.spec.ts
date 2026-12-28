@@ -284,6 +284,80 @@ describe('PeerSessionSendComponent', () => {
       expect(second.componentInstance.message()).toBe('draft for the peer');
     });
 
+    it('gives keyboard focus back to the message field when the control moves while the user types', () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        imports: [PeerSessionSendComponent],
+        providers: [
+          { provide: PeerSessionFacade, useValue: mockFacade },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: ChatStore, useValue: mockChatStore },
+          PeerSessionSendState,
+        ],
+      });
+      const field = (el: HTMLElement) =>
+        el.querySelector<HTMLTextAreaElement>(
+          '[data-testid="peer-session-message-input"]',
+        );
+
+      const first = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(first.nativeElement);
+      first.detectChanges();
+      first.componentInstance.open();
+      first.componentInstance.onMessageChange('half a sentence');
+      first.detectChanges();
+      const typing = field(first.nativeElement) as HTMLTextAreaElement;
+      typing.focus();
+      expect(document.activeElement).toBe(typing);
+      first.destroy();
+
+      const second = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(second.nativeElement);
+      second.detectChanges();
+      TestBed.tick();
+      const restored = field(second.nativeElement) as HTMLTextAreaElement;
+      expect(restored.value).toBe('half a sentence');
+      expect(document.activeElement).toBe(restored);
+      expect(restored.selectionStart).toBe('half a sentence'.length);
+      second.nativeElement.remove();
+    });
+
+    it('does not take focus when the user had moved on before the control moved', () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        imports: [PeerSessionSendComponent],
+        providers: [
+          { provide: PeerSessionFacade, useValue: mockFacade },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: ChatStore, useValue: mockChatStore },
+          PeerSessionSendState,
+        ],
+      });
+      const outside = document.body.appendChild(
+        document.createElement('input'),
+      );
+      const first = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(first.nativeElement);
+      first.detectChanges();
+      first.componentInstance.open();
+      first.detectChanges();
+      (
+        first.nativeElement.querySelector(
+          '[data-testid="peer-session-message-input"]',
+        ) as HTMLTextAreaElement
+      ).focus();
+      outside.focus();
+      first.destroy();
+
+      const second = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(second.nativeElement);
+      second.detectChanges();
+      TestBed.tick();
+      expect(document.activeElement).toBe(outside);
+      second.nativeElement.remove();
+      outside.remove();
+    });
+
     it('starts closed and empty for a host that provides no state', () => {
       expect(component.isOpen()).toBe(false);
       expect(component.message()).toBe('');

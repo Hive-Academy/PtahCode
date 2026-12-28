@@ -1,6 +1,8 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
+  afterNextRender,
   computed,
   inject,
 } from '@angular/core';
@@ -34,6 +36,11 @@ import { PeerSessionSendState } from './peer-session-send-state';
   selector: 'ptah-peer-session-send',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '(focusin)': 'onFocusIn()',
+    '(focusout)': 'onFocusOut($event)',
+    '(document:pointerdown)': 'onDocumentPointerDown($event)',
+  },
   imports: [LucideAngularModule, PeerSessionSendDialogComponent],
   template: `
     <!-- Composer status-line pill -->
@@ -97,6 +104,8 @@ export class PeerSessionSendComponent {
   private readonly state =
     inject(PeerSessionSendState, { optional: true }) ??
     new PeerSessionSendState();
+
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   private readonly _isOpen = this.state.isOpen;
   private readonly _selectedSessionId = this.state.selectedSessionId;
@@ -162,6 +171,45 @@ export class PeerSessionSendComponent {
       : 'Message another peer session';
   });
 
+  constructor() {
+    // A host move creates this control on state that an earlier control left
+    // open. If focus was inside that dialog, take it back once the whole view
+    // (including the old control's removal) has rendered.
+    if (this.state.isOpen() && this.state.focusInDialog) {
+      afterNextRender(() => {
+        const field =
+          this.host.nativeElement.querySelector<HTMLTextAreaElement>(
+            '[data-testid="peer-session-message-input"]',
+          );
+        if (field && !field.disabled) {
+          field.focus();
+          field.setSelectionRange(field.value.length, field.value.length);
+        }
+      });
+    }
+  }
+
+  /** Follows focus in and out of the dialog; see PeerSessionSendState. */
+  protected onFocusIn(): void {
+    this.state.focusInDialog = this.state.isOpen();
+  }
+
+  protected onFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget as Node | null;
+    // A null target is a removal or a window blur: keep the flag. A target
+    // outside this control is the user moving on: clear it.
+    if (next && !this.host.nativeElement.contains(next)) {
+      this.state.focusInDialog = false;
+    }
+  }
+
+  /** A click outside the control ends the typing position too. */
+  protected onDocumentPointerDown(event: PointerEvent): void {
+    if (!this.host.nativeElement.contains(event.target as Node | null)) {
+      this.state.focusInDialog = false;
+    }
+  }
+
   open(): void {
     this._isOpen.set(true);
     this._sendError.set(null);
@@ -171,6 +219,7 @@ export class PeerSessionSendComponent {
 
   close(): void {
     this._isOpen.set(false);
+    this.state.focusInDialog = false;
   }
 
   /**

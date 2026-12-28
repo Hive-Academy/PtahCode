@@ -19,4 +19,12 @@ export class PeerSessionSendState {
   readonly message = signal('');
   readonly lastResult = signal<PeerSessionSendResult | null>(null);
   readonly sendError = signal<string | null>(null);
+
+  /**
+   * True while keyboard focus is inside the open dialog. A host move destroys
+   * one control and creates another on this state, and the browser drops focus
+   * with the removed node, so the next control reads this flag to take focus
+   * back. Plain field: nothing renders from it.
+   */
+  focusInDialog = false;
 }
