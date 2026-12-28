@@ -45,10 +45,10 @@ Parent epic: TASK_2026_2505_6fb7. Requirements: `task-description.md` in this fo
 
 | Step | State |
 |---|---|
-| Architecture plan (`implementation-plan.md`) | pending |
-| Cross-side plan review | pending |
-| Batches | pending |
-| Code review, verification, PR | pending |
+| Architecture plan (`implementation-plan.md`) | approved (2 cross-side reviews) |
+| Cross-side plan review | done (`plan-review-1.md`, `plan-review-2.md`) |
+| Batches B1-B4 and 2 fix rounds | done |
+| Code review, verification, PR | PR #2082 open, CI pending (`code-review-1..3.md`) |
 
 ## Follow-ups for P2 (record in the P2 task when it starts)
 
