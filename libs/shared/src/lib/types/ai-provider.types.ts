@@ -266,6 +266,12 @@ export interface AISessionConfig {
   readonly ptahUiFence?: boolean;
   readonly projectPath?: string;
   readonly workspaceId?: string;
+  /**
+   * Bot identifier when this session belongs to a bot conversation.
+   * Used by the adapter and options builder to enforce `BotRunPolicyProvider`
+   * and persist the durable `botId` session marker.
+   */
+  readonly botId?: string;
   /** Ordered governing plugin-config roots, nearest ancestor first. Internal session context. */
   readonly pluginConfigAncestorRoots?: readonly string[];
   readonly maxTokens?: number;

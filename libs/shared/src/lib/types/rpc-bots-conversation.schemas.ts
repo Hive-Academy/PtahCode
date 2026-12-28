@@ -1,0 +1,197 @@
+import { z } from 'zod';
+import {
+  BotIdSchema,
+  BotMemoryScopeSchema,
+  BotSkillRefSchema,
+  RevisionSchema,
+} from './rpc-bots.schemas';
+
+export const BOT_PROMPT_MAX_LENGTH = 100_000;
+export const BOT_RUNS_MAX_LIMIT = 100;
+
+const UuidSchema = z.uuid();
+const TimestampSchema = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(Number.MAX_SAFE_INTEGER);
+const NonNegativeIntSchema = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(Number.MAX_SAFE_INTEGER);
+const TextSchema = z
+  .string()
+  .refine((value) => value.trim().length > 0, 'Must not be blank');
+const PromptSchema = TextSchema.max(BOT_PROMPT_MAX_LENGTH);
+const IdentitySchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/);
+const ModelSchema = z.string().trim().min(1).max(200);
+const EffortSchema = z.string().trim().min(1).max(64);
+
+export const BotRunStateSchema = z.enum([
+  'queued',
+  'starting',
+  'running',
+  'completed',
+  'failed',
+  'stopped',
+  'steered',
+  'interrupted',
+  'cancelled',
+]);
+export const BotRunKindSchema = z.enum(['message', 'rollover']);
+export const BotRunSourceSchema = z.enum(['ui', 'cli', 'internal']);
+export const BotRunPolicyModeSchema = z.enum(['ask', 'auto', 'deny']);
+export const BotRunInitialLevelSchema = z.enum(['ask', 'yolo']);
+export const BotRunPolicySnapshotSchema = z.strictObject({
+  mode: BotRunPolicyModeSchema,
+  initialLevel: BotRunInitialLevelSchema,
+  allow: z.array(TextSchema),
+  deny: z.array(TextSchema),
+  hostDeny: z.array(TextSchema),
+  noTools: z.boolean().optional(),
+});
+export const BotResolvedConfigSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  runtime: z.literal('claude-sdk'),
+  providerId: IdentitySchema,
+  model: ModelSchema,
+  effort: EffortSchema.optional(),
+  accountLabel: TextSchema.optional(),
+  skills: z.array(BotSkillRefSchema),
+  memoryScope: BotMemoryScopeSchema,
+  policy: BotRunPolicySnapshotSchema,
+});
+export const BotRunSchema = z.strictObject({
+  id: UuidSchema,
+  sequence: NonNegativeIntSchema,
+  kind: BotRunKindSchema,
+  source: BotRunSourceSchema,
+  state: BotRunStateSchema,
+  prompt: z.string().max(BOT_PROMPT_MAX_LENGTH),
+  botName: TextSchema,
+  revision: RevisionSchema.nullable(),
+  config: BotResolvedConfigSchema.nullable(),
+  steersRunId: UuidSchema.nullable(),
+  sessionId: TextSchema.nullable(),
+  error: TextSchema.nullable(),
+  queuedAt: TimestampSchema,
+  startedAt: TimestampSchema.nullable(),
+  endedAt: TimestampSchema.nullable(),
+});
+export const BotSessionLinkStateSchema = z.enum([
+  'candidate',
+  'active',
+  'superseded',
+  'failed',
+]);
+export const BotSessionLinkSchema = z.strictObject({
+  id: UuidSchema,
+  ordinal: NonNegativeIntSchema,
+  tabId: TextSchema,
+  sessionId: TextSchema.nullable(),
+  state: BotSessionLinkStateSchema,
+  predecessorId: UuidSchema.nullable(),
+  successorId: UuidSchema.nullable(),
+  failure: TextSchema.nullable(),
+  createdAt: TimestampSchema,
+  endedAt: TimestampSchema.nullable(),
+});
+export const BotConversationPhaseSchema = z.enum([
+  'idle',
+  'working',
+  'rolling-over',
+]);
+export const BotRolloverPromptSchema = z.strictObject({
+  usedTokens: NonNegativeIntSchema,
+  limitTokens: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
+export const BotConversationSchema = z.strictObject({
+  id: UuidSchema,
+  botId: BotIdSchema,
+  botName: TextSchema,
+  workspaceRoot: TextSchema,
+  phase: BotConversationPhaseSchema,
+  currentRevision: RevisionSchema,
+  activeRun: BotRunSchema.nullable(),
+  queued: z.array(BotRunSchema),
+  activeLink: BotSessionLinkSchema.nullable(),
+  rolloverPrompt: BotRolloverPromptSchema.nullable(),
+  lastRolloverFailure: TextSchema.nullable(),
+});
+export const BotMessageModeSchema = z.enum(['queue', 'steer', 'if-idle']);
+export const BotRolloverOutcomeSchema = z.enum(['rolled-over', 'kept']);
+
+const ConversationScopeParams = {
+  botId: BotIdSchema,
+  workspaceRoot: TextSchema,
+};
+
+export const BotsStartParamsSchema = z.strictObject(ConversationScopeParams);
+export const BotsStartResultSchema = z.strictObject({
+  conversation: BotConversationSchema,
+});
+export const BotsMessageParamsSchema = z.strictObject({
+  ...ConversationScopeParams,
+  prompt: PromptSchema,
+  clientMessageId: UuidSchema,
+  mode: BotMessageModeSchema,
+});
+export const BotsMessageResultSchema = z.strictObject({
+  run: BotRunSchema,
+  conversation: BotConversationSchema,
+});
+export const BotsStopParamsSchema = z.strictObject(ConversationScopeParams);
+export const BotsStopResultSchema = z.strictObject({
+  stoppedRunId: UuidSchema.nullable(),
+  cancelled: z.array(BotRunSchema),
+  conversation: BotConversationSchema,
+});
+export const BotsStatusParamsSchema = z.strictObject(ConversationScopeParams);
+export const BotsStatusResultSchema = z.strictObject({
+  conversation: BotConversationSchema.nullable(),
+});
+export const BotsRolloverParamsSchema = z.strictObject(ConversationScopeParams);
+export const BotsRolloverResultSchema = z.strictObject({
+  conversation: BotConversationSchema,
+  outcome: BotRolloverOutcomeSchema,
+  reason: TextSchema.optional(),
+});
+export const BotsRunsParamsSchema = z.strictObject({
+  ...ConversationScopeParams,
+  cursor: TextSchema.optional(),
+  limit: z.number().int().positive().max(BOT_RUNS_MAX_LIMIT).optional(),
+});
+export const BotsRunsResultSchema = z.strictObject({
+  runs: z.array(BotRunSchema),
+  links: z.array(BotSessionLinkSchema),
+  nextCursor: TextSchema.nullable(),
+});
+
+/** DTO catalogue for bot conversation RPC methods (wired in B6). */
+export const BotsConversationRpcSchemas = {
+  'bots:start': {
+    params: BotsStartParamsSchema,
+    result: BotsStartResultSchema,
+  },
+  'bots:message': {
+    params: BotsMessageParamsSchema,
+    result: BotsMessageResultSchema,
+  },
+  'bots:stop': {
+    params: BotsStopParamsSchema,
+    result: BotsStopResultSchema,
+  },
+  'bots:status': {
+    params: BotsStatusParamsSchema,
+    result: BotsStatusResultSchema,
+  },
+  'bots:rollover': {
+    params: BotsRolloverParamsSchema,
+    result: BotsRolloverResultSchema,
+  },
+  'bots:runs': {
+    params: BotsRunsParamsSchema,
+    result: BotsRunsResultSchema,
+  },
+} as const;
