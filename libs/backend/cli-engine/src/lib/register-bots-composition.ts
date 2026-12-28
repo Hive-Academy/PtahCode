@@ -3,6 +3,8 @@ import {
   BOTS_TOKENS,
   registerBotsServices,
   type BotApplicationService,
+  type BotConversationService,
+  type BotWorkspaceAuthorizationPort,
 } from '@ptah-extension/bots';
 import {
   BotsRpcHandlers,
@@ -39,6 +41,14 @@ export function registerBotsComposition(
             () => c.resolve<BotApplicationService>(BOTS_TOKENS.APPLICATION),
             c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER),
             logger,
+            {
+              resolveConversation: () =>
+                c.resolve<BotConversationService>(BOTS_TOKENS.CONVERSATION),
+              source: 'cli',
+              workspaceAuthorization: c.resolve<BotWorkspaceAuthorizationPort>(
+                BOTS_TOKENS.WORKSPACE_AUTHORIZATION,
+              ),
+            },
           ),
       ),
     });
