@@ -9,7 +9,7 @@ import type { McpGatewayCallResult } from '@ptah-extension/platform-core';
 import type { GatewayEndpoint } from './server-sources';
 import type { UpstreamCallResult } from './upstream-client';
 
-const MAX_ERROR_TEXT = 500;
+export const MAX_ERROR_TEXT = 500;
 /** Shorter values are too common to redact without mangling the text. */
 const MIN_REDACTED_LENGTH = 4;
 

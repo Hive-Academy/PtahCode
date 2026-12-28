@@ -338,7 +338,11 @@ export class McpGateway implements IMcpGateway {
         server: display,
         upstreamTool: route.upstreamName,
       });
-      if (mismatch !== undefined) return errorResult(mismatch);
+      if (mismatch !== undefined) {
+        return errorResult(
+          redactGatewayText(mismatch, state.endpoint, state.key),
+        );
+      }
       const message = state.unauthorized
         ? `authorization failed; ${NEEDS_AUTH_DETAIL}`
         : redactGatewayText(errorText(error), state.endpoint, state.key);
