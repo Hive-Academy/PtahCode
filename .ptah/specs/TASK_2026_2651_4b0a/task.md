@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2651_4b0a
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Show "not run" for $tests when no tests ran
 depends_on: []
 created: '2026-12-28T22:25:43.522Z'
-updated: '2026-12-28T23:14:47.825Z'
+updated: '2026-12-28T23:17:36.114Z'
 description: >-
   $tests.passed renders 0 when the turn ran no tests; it must render a "not run"
   state.
