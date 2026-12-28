@@ -125,4 +125,19 @@ describe('CliLaneDefaultsStore remote permission transitions', () => {
     await store.reset('codex', 'Codex');
     expect(saveSettings).toHaveBeenCalledTimes(3);
   });
+
+  it('refuses remote reset when a saved Codex row holds only network: allow', async () => {
+    saved.set({ network: 'allow' });
+    await store.reset('codex', 'Codex');
+    expect(save).not.toHaveBeenCalled();
+    expect(saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('refuses remote full-access undo when the host row changed to network: allow only', async () => {
+    await store.save('codex', 'Codex', full);
+    expect(request.undo).not.toBeNull();
+    saved.set({ network: 'allow' });
+    expect(await request.undo?.()).toBe(false);
+    expect(saveSettings).toHaveBeenCalledTimes(1);
+  });
 });

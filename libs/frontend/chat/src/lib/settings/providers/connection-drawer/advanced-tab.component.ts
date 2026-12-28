@@ -27,6 +27,7 @@ import { runDrawerWrite, type DrawerWriteOutcome } from './drawer-write';
 import { SettingsBusyDisabledDirective } from '../../feedback/busy-disabled.directive';
 import { SettingsSaveFeedbackService } from '../../feedback/settings-save-feedback.service';
 import { commitToast } from '../../feedback/settings-commit-toast';
+import { DesktopOnlyNoticeComponent } from '../../shared';
 import {
   PtahButtonDirective,
   PtahFieldComponent,
@@ -65,14 +66,27 @@ const PROBE_FAILURE_COPY: Readonly<Record<string, string>> = {
 
 let PROBE_COUNTER = 0;
 
-function probeResultText(result: AuthVerifyDraftConnectionResult): string {
+function probeResultText(
+  result: AuthVerifyDraftConnectionResult,
+  options: {
+    readonly modelsPathChanged: boolean;
+    readonly canPersist: boolean;
+  },
+): string {
   const latency =
     result.latencyMs !== null && result.latencyMs !== undefined
       ? ` (${result.latencyMs}ms)`
       : '';
-  return result.outcome === 'verified'
-    ? `Endpoint verified${latency}. Save it to apply.`
-    : `Check failed${latency}: ${PROBE_FAILURE_COPY[result.reason ?? 'unclassified'] ?? PROBE_FAILURE_COPY['unclassified']} Nothing was saved.`;
+  if (result.outcome !== 'verified') {
+    return `Check failed${latency}: ${PROBE_FAILURE_COPY[result.reason ?? 'unclassified'] ?? PROBE_FAILURE_COPY['unclassified']} Nothing was saved.`;
+  }
+  const checked = options.modelsPathChanged
+    ? `Connection verified${latency}; the models path is not tested.`
+    : `Endpoint verified${latency}.`;
+  const nextStep = options.canPersist
+    ? 'Save it to apply.'
+    : 'Saving changes requires the desktop app.';
+  return `${checked} ${nextStep}`;
 }
 
 /** Parses the two price fields: both empty clears the pricing; otherwise both must be numbers ≥ 0. */
@@ -113,6 +127,7 @@ export function parsePricing(
   selector: 'ptah-connection-advanced-tab',
   standalone: true,
   imports: [
+    DesktopOnlyNoticeComponent,
     PtahFieldGridDirective,
     SettingsBusyDisabledDirective,
     PtahButtonDirective,
@@ -178,9 +193,13 @@ export class AdvancedTabComponent {
   protected readonly baseUrlChanged = computed(
     () => this.baseUrl().trim() !== (this.entry()?.baseUrl ?? ''),
   );
-  private readonly modelsEndpointChanged = computed(
+  protected readonly modelsEndpointChanged = computed(
     () => this.modelsEndpoint().trim() !== (this.entry()?.modelsEndpoint ?? ''),
   );
+  protected readonly checkLabel = computed(() => {
+    if (this.probeState() === 'checking') return 'Checking…';
+    return this.modelsEndpointChanged() ? 'Check connection' : 'Check endpoint';
+  });
   protected readonly baseUrlError = computed(() =>
     this.baseUrlChanged() && !validateProviderBaseUrl(this.baseUrl().trim()).ok
       ? 'Enter an http:// or https:// URL.'
@@ -224,11 +243,18 @@ export class AdvancedTabComponent {
     const result = this.probeResult();
     switch (this.probeState()) {
       case 'checking':
-        return 'Checking the endpoint…';
+        return 'Checking the connection…';
       case 'idle':
-        return 'A changed base URL or models endpoint is saved only after a passing check.';
+        return this.canPersist()
+          ? 'A changed base URL or models endpoint is saved only after a passing check.'
+          : 'You can check the base connection here; saving changes requires the desktop app.';
       default:
-        return result ? probeResultText(result) : '';
+        return result
+          ? probeResultText(result, {
+              modelsPathChanged: this.modelsEndpointChanged(),
+              canPersist: this.canPersist(),
+            })
+          : '';
     }
   });
   protected readonly probeDot = computed(
@@ -291,7 +317,10 @@ export class AdvancedTabComponent {
     const verified = result.outcome === 'verified';
     this.probeState.set(verified ? 'verified' : 'failed');
     this.feedback.announce(
-      probeResultText(result),
+      probeResultText(result, {
+        modelsPathChanged: this.modelsEndpointChanged(),
+        canPersist: this.canPersist(),
+      }),
       verified ? 'status' : 'alert',
     );
   }

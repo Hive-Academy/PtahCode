@@ -75,3 +75,32 @@ it('refuses a stale remote full-access undo when the fresh host row was lowered 
   expect(rpc).toHaveBeenCalledTimes(1);
   expect(rpc).not.toHaveBeenCalledWith('agent:setConfig', expect.anything());
 });
+
+it('refuses a remote reset when a saved Codex row holds only network: allow', async () => {
+  const rpc = jest.fn().mockResolvedValueOnce({
+    cliLaneDefaults: { codex: { network: 'allow' } },
+    codexSandboxMode: 'workspace-write-network',
+  });
+  const [operation] = laneDefaultOperations({ codex: null }, rpc, {
+    isRemoteClient: true,
+    detectedClis: fullDefaultDetectedClis,
+  });
+  await expect(operation.write()).resolves.toBe(false);
+  expect(rpc).toHaveBeenCalledTimes(1);
+  expect(rpc).not.toHaveBeenCalledWith('agent:setConfig', expect.anything());
+});
+
+it('refuses a stale remote full-access undo when the host row holds only network: allow', async () => {
+  const rpc = jest.fn().mockResolvedValueOnce({
+    cliLaneDefaults: { codex: { network: 'allow' } },
+    codexSandboxMode: 'workspace-write-network',
+  });
+  const [operation] = laneDefaultOperations(
+    { codex: { permission: 'yolo', network: 'allow' } },
+    rpc,
+    { isRemoteClient: true, detectedClis: fullDefaultDetectedClis },
+  );
+  await expect(operation.write()).resolves.toBe(false);
+  expect(rpc).toHaveBeenCalledTimes(1);
+  expect(rpc).not.toHaveBeenCalledWith('agent:setConfig', expect.anything());
+});

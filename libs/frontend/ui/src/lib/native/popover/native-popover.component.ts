@@ -107,9 +107,8 @@ import { restorePopoverFocus } from '../../overlays/shared/restore-popover-focus
         overscroll-behavior: contain;
       }
 
-      :host
+      .popover-panel
         ::ng-deep
-        .popover-panel
         :is(button, a[href], [role='option'], [role='menuitem']) {
         min-width: 44px;
         min-height: 44px;

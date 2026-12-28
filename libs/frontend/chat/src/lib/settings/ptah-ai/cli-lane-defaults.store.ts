@@ -31,17 +31,45 @@ export class CliLaneDefaultsStore {
     return 'permission' in pair ? pair.permission : undefined;
   }
 
+  private codexEscalation(
+    next: Choice | null,
+    previous: Choice | null | undefined,
+  ): boolean {
+    const isAbsent = (
+      row: Choice | null | undefined,
+    ): row is null | undefined =>
+      row === null ||
+      row === undefined ||
+      (row.permission === undefined && row.network === undefined);
+    // Host agent:getConfig folds a non-default legacy codexSandboxMode into cliLaneDefaults.codex,
+    // so an absent row represents the danger-full-access default while any saved row without
+    // permission maps to workspace-write (auto-edit) in permission-fields.ts.
+    const previousSandbox = isAbsent(previous)
+      ? 'yolo'
+      : previous.permission === 'yolo'
+        ? 'yolo'
+        : 'auto-edit';
+    const targetSandbox = isAbsent(next)
+      ? 'yolo'
+      : next.permission === 'yolo'
+        ? 'yolo'
+        : 'auto-edit';
+    return targetSandbox === 'yolo' && previousSandbox !== 'yolo';
+  }
+
   private allowed(
     cli: CliType,
     next: Choice | null,
-    previous = this.state.orchestration().data?.cliLaneDefaults?.[cli],
+    previous: Choice | null | undefined = this.state.orchestration().data
+      ?.cliLaneDefaults?.[cli],
   ): boolean {
     if (!this.vscode.isRemoteClient) return true;
     const target = this.permission(cli, next);
     // An unknown inherited mode cannot safely be restored remotely.
     return (
       target !== undefined &&
-      (target !== 'yolo' || this.permission(cli, previous) === 'yolo')
+      (target !== 'yolo' || this.permission(cli, previous) === 'yolo') &&
+      (cli !== 'codex' || !this.codexEscalation(next, previous))
     );
   }
 
@@ -88,7 +116,7 @@ export class CliLaneDefaultsStore {
           context,
         );
       },
-      undo: this.allowed(cli, previous, {})
+      undo: this.allowed(cli, previous, null)
         ? async () => {
             if (!this.allowed(cli, previous)) return false;
             return this.state.saveSettings(

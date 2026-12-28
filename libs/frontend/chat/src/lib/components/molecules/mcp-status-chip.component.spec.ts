@@ -450,7 +450,8 @@ describe('McpStatusChipComponent', () => {
       await openPopover();
 
       const text =
-        TestBed.inject(OverlayContainer).getContainerElement().textContent ?? '';
+        TestBed.inject(OverlayContainer).getContainerElement().textContent ??
+        '';
       expect(text).toContain('claude.ai connectors are not loaded');
       expect(text).toContain('Switch the provider to Claude login');
       expect(text.toLowerCase()).not.toContain('error');
@@ -512,5 +513,46 @@ describe('McpStatusChipComponent', () => {
     await openPopover();
 
     expect(callsTo('mcpDirectory:listOAuthConnected')).toHaveLength(1);
+  });
+
+  it('closes cleanly on Escape and backdrop click so later popovers can reopen', async () => {
+    registry.record('s1', {
+      servers: [{ name: 'github', status: 'connected' }],
+      notices: [],
+    });
+    await createComponent({ sessionId: 's1' });
+    const overlay = TestBed.inject(OverlayContainer).getContainerElement();
+
+    await openPopover();
+    expect(component.isOpen()).toBe(true);
+    expect(overlay.querySelector('.popover-panel')).not.toBeNull();
+
+    overlay.querySelector('.popover-panel')?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(component.isOpen()).toBe(false);
+    expect(overlay.querySelector('.popover-panel')).toBeNull();
+
+    await openPopover();
+    expect(component.isOpen()).toBe(true);
+    expect(overlay.querySelector('.popover-panel')).not.toBeNull();
+
+    (overlay.querySelector('.cdk-overlay-backdrop') as HTMLElement)?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(component.isOpen()).toBe(false);
+    expect(overlay.querySelector('.popover-panel')).toBeNull();
+
+    await openPopover();
+    expect(component.isOpen()).toBe(true);
+    expect(overlay.querySelector('.popover-panel')).not.toBeNull();
   });
 });

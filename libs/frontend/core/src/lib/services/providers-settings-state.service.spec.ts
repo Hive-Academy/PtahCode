@@ -394,6 +394,9 @@ describe('ProvidersSettingsStateService', () => {
     let reads = 0;
     handlers.set('provider:getModelTiers', async () => {
       reads += 1;
+      // First read verifies the saved tier; second read is the post-commit refresh.
+      if (reads === 1)
+        return success({ sonnet: 'm1', opus: null, haiku: null });
       return new RpcResult(false, undefined, 'raw failure');
     });
     await service.saveSettings(
@@ -409,8 +412,174 @@ describe('ProvidersSettingsStateService', () => {
       },
       reviewed,
     );
-    expect(reads).toBeGreaterThan(0);
-    expect(service.commit()).toMatchObject({ refreshFailed: true });
+    expect(reads).toBe(2);
+    expect(service.tiers().status).toBe('error');
+    expect(service.commit()).toMatchObject({
+      status: 'saved',
+      refreshFailed: true,
+      message: 'Some settings could not be refreshed. Retry those sections.',
+    });
+  });
+
+  it('ignores a tier read started while a remote refresh without tiers is pending (both settle orders)', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    const reviewed = await context();
+    handlers.set('config:model-switch', async () => success({ success: true }));
+    handlers.set('config:model-get', async () =>
+      success({ model: 'claude-sonnet-4-6', source: 'user' }),
+    );
+    let releaseEffort!: () => void;
+    let effortStartedResolve!: () => void;
+    let effortStarted = new Promise<void>((r) => (effortStartedResolve = r));
+    handlers.set('config:effort-get', () => {
+      effortStartedResolve();
+      return new Promise((resolve) => {
+        releaseEffort = () =>
+          resolve(success({ effort: 'medium', source: 'user' }));
+      });
+    });
+    let releaseTiers!: () => void;
+    handlers.set(
+      'provider:getModelTiers',
+      () =>
+        new Promise((resolve) => {
+          releaseTiers = () =>
+            resolve(success({ sonnet: 'm1', opus: null, haiku: null }));
+        }),
+    );
+
+    const savePromise = service.saveSettings(
+      { model: { model: 'claude-sonnet-4-6', applyTo: 'global' } },
+      reviewed,
+    );
+    await effortStarted;
+    const tierPromise = service.refreshTiers({
+      providerId: 'anthropic',
+      scope: 'global',
+    });
+    // Order 1: refresh settles before the separately started tier read settles.
+    releaseEffort();
+    await savePromise;
+
+    expect(service.commit()).toMatchObject({
+      status: 'saved',
+      refreshFailed: false,
+      message: null,
+    });
+    releaseTiers();
+    await tierPromise;
+    expect(service.tiers().status).toBe('ready');
+
+    // Order 2: with no tierRequest captured at refresh start (cleared via provider switch/reset),
+    // wait: now tierRequest IS set, so reset state and test tier read failing before refresh settles.
+    // Specifically: if a separate tier read fails while a refresh without tiers is still pending,
+    // wait: in a fresh service without tierRequest, start refresh, start failing refreshTiers,
+    // let refreshTiers fail first, then let refresh settle.
+    effortStarted = new Promise<void>((r) => (effortStartedResolve = r));
+    (service as unknown as { tierRequest: null }).tierRequest = null;
+    handlers.set(
+      'provider:getModelTiers',
+      () =>
+        new Promise((resolve) => {
+          releaseTiers = () =>
+            resolve(new RpcResult(false, undefined, 'raw failure'));
+        }),
+    );
+    const save2 = service.saveSettings(
+      { model: { model: 'claude-sonnet-4-6', applyTo: 'global' } },
+      reviewed,
+    );
+    await effortStarted;
+    const tier2 = service.refreshTiers({
+      providerId: 'anthropic',
+      scope: 'global',
+    });
+    releaseTiers();
+    await tier2;
+    releaseEffort();
+    await save2;
+
+    expect(service.tiers().status).toBe('error');
+    expect(service.commit()).toMatchObject({
+      status: 'saved',
+      refreshFailed: false,
+      message: null,
+    });
+  });
+
+  it('ignores a provider switch tier read started while a remote refresh with tiers is pending', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    const reviewed = await context();
+    handlers.set('provider:setModelTier', async () =>
+      success({ success: true }),
+    );
+    handlers.set('provider:getModelTiers', async () =>
+      success({ sonnet: 'm1', opus: null, haiku: null }),
+    );
+    await service.refreshTiers({ providerId: 'anthropic', scope: 'global' });
+
+    let reads = 0;
+    let releaseOpenAi!: () => void;
+    handlers.set('provider:getModelTiers', (params) => {
+      reads += 1;
+      const providerId = (params as { providerId?: string } | undefined)
+        ?.providerId;
+      if (providerId === 'openai') {
+        return new Promise((resolve) => {
+          releaseOpenAi = () =>
+            resolve(success({ sonnet: 'gpt-4o', opus: null, haiku: null }));
+        });
+      }
+      return Promise.resolve(
+        success({ sonnet: 'm1', opus: null, haiku: null }),
+      );
+    });
+
+    let releaseEffort!: () => void;
+    let effortStartedResolve!: () => void;
+    const effortStarted = new Promise<void>((r) => (effortStartedResolve = r));
+    handlers.set('config:effort-get', () => {
+      effortStartedResolve();
+      return new Promise((resolve) => {
+        releaseEffort = () =>
+          resolve(success({ effort: 'medium', source: 'user' }));
+      });
+    });
+
+    const savePromise = service.saveSettings(
+      {
+        tiers: [
+          {
+            providerId: 'anthropic',
+            tier: 'sonnet',
+            modelId: 'm1',
+            scope: 'global',
+          },
+        ],
+      },
+      reviewed,
+    );
+    await effortStarted;
+    const switchPromise = service.refreshTiers({
+      providerId: 'openai',
+      scope: 'global',
+    });
+    releaseEffort();
+    await savePromise;
+
+    expect(reads).toBeGreaterThanOrEqual(3);
+    expect(service.commit()).toMatchObject({
+      status: 'saved',
+      refreshFailed: false,
+      message: null,
+    });
+    releaseOpenAi();
+    await switchPromise;
+    expect(service.tiers().status).toBe('ready');
   });
 
   it('loads workspace eligibility on open and refreshes it after a settings commit', async () => {

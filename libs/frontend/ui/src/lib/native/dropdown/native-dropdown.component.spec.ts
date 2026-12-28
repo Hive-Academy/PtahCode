@@ -649,6 +649,42 @@ describe('NativeDropdownComponent', () => {
       expect(host.openedCount).toBe(0);
     });
 
+    it('dismisses an open dropdown when resizing across the compact breakpoint', async () => {
+      viewport(844, 600);
+      const triggerBtn = fixture.nativeElement.querySelector(
+        '#trigger-btn',
+      ) as HTMLButtonElement;
+      triggerBtn.focus();
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      await flushAll();
+      expect(host.closedCount).toBe(0);
+
+      // Crossing into compact landscape (844x390) dismisses so placement/focus trap re-evaluate on next open.
+      viewport(844, 390);
+      window.dispatchEvent(new Event('resize'));
+      fixture.detectChanges();
+      expect(host.closedCount).toBe(1);
+
+      // Reopen in compact and resize within compact (390x844): does not dismiss.
+      host.isOpen.set(false);
+      fixture.detectChanges();
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      await flushAll();
+      viewport(390, 844);
+      window.dispatchEvent(new Event('resize'));
+      fixture.detectChanges();
+      expect(host.closedCount).toBe(1);
+
+      // Crossing back to non-compact dismisses and restores trigger focus.
+      viewport(844, 600);
+      window.dispatchEvent(new Event('resize'));
+      fixture.detectChanges();
+      expect(host.closedCount).toBe(2);
+      expect(document.activeElement).toBe(triggerBtn);
+    });
+
     it('emits opened once for a reopen while the first position is pending', async () => {
       let resolveFirst: (value: { x: number; y: number }) => void = () =>
         undefined;
@@ -686,6 +722,42 @@ describe('NativeDropdownComponent', () => {
       await settle();
 
       expect(host.openedCount).toBe(0);
+    });
+
+    it('dismisses an open dropdown when resizing across the compact breakpoint', async () => {
+      viewport(844, 600);
+      const triggerBtn = fixture.nativeElement.querySelector(
+        '#trigger-btn',
+      ) as HTMLButtonElement;
+      triggerBtn.focus();
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      await flushAll();
+      expect(host.closedCount).toBe(0);
+
+      // Crossing into compact landscape (844x390) dismisses so placement/focus trap re-evaluate on next open.
+      viewport(844, 390);
+      window.dispatchEvent(new Event('resize'));
+      fixture.detectChanges();
+      expect(host.closedCount).toBe(1);
+
+      // Reopen in compact and resize within compact (390x844): does not dismiss.
+      host.isOpen.set(false);
+      fixture.detectChanges();
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      await flushAll();
+      viewport(390, 844);
+      window.dispatchEvent(new Event('resize'));
+      fixture.detectChanges();
+      expect(host.closedCount).toBe(1);
+
+      // Crossing back to non-compact dismisses and restores trigger focus.
+      viewport(844, 600);
+      window.dispatchEvent(new Event('resize'));
+      fixture.detectChanges();
+      expect(host.closedCount).toBe(2);
+      expect(document.activeElement).toBe(triggerBtn);
     });
 
     it('clears the positioning bound on close and destroy', async () => {

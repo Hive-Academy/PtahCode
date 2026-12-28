@@ -465,7 +465,7 @@ export function usedByBadge(entry: UsedBy): string {
                 @if (entry.followsMain) {
                   <button
                     type="button"
-                    class="link link-hover inline-flex shrink-0 items-center gap-1 text-xs text-base-content"
+                    class="link link-hover inline-flex shrink-0 items-center gap-1 text-xs text-base-content compact:min-h-11 compact:min-w-11"
                     [attr.aria-label]="
                       entry.label +
                       ' follows the main agent. Open it in Background Model Roles'

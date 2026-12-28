@@ -778,6 +778,8 @@ describe('OverviewTabComponent', () => {
     expect(chips[0].getAttribute('aria-label')).toBe(
       'Enhancement follows the main agent. Open it in Background Model Roles',
     );
+    expect(chips[0].classList.contains('compact:min-h-11')).toBe(true);
+    expect(chips[0].classList.contains('compact:min-w-11')).toBe(true);
     chips[0].click();
     expect(requestSettingsTab).toHaveBeenCalledWith({
       tab: 'providers',

@@ -202,22 +202,32 @@ describe('NativeModalComponent', () => {
         expect(panel.borderRadius).toBe('0');
         expect(panel.overflow).toBe('hidden');
         expect(panel.display).toBe('flex');
+        expect(panel.flexDirection).toBe('column');
+        const header = box().querySelector<HTMLElement>(
+          '[data-ptah-modal-part="header"]',
+        )!;
         const body = box().querySelector<HTMLElement>(
           '[data-ptah-modal-part="body"]',
         )!;
+        const footer = box().querySelector<HTMLElement>(
+          '[data-ptah-modal-part="footer"]',
+        )!;
+        expect(Array.from(box().children)).toEqual([header, body, footer]);
         const tall = document.createElement('div');
         tall.style.height = '1200px';
-        body.append(tall);
+        const lastControl = document.createElement('button');
+        lastControl.type = 'button';
+        lastControl.textContent = 'Last body action';
+        body.append(tall, lastControl);
+        lastControl.focus();
+        expect(document.activeElement).toBe(lastControl);
+        expect(body.contains(lastControl)).toBe(true);
         const bodyStyle = getComputedStyle(body);
         expect(bodyStyle.overflowY).toBe('auto');
         expect(bodyStyle.minHeight).toBe('0');
         expect(bodyStyle.flexGrow).toBe('1');
-        for (const part of ['header', 'footer']) {
-          expect(
-            getComputedStyle(
-              box().querySelector(`[data-ptah-modal-part="${part}"]`)!,
-            ).flexShrink,
-          ).toBe('0');
+        for (const part of [header, footer]) {
+          expect(getComputedStyle(part).flexShrink).toBe('0');
         }
         host.size.set('sm');
         await render();

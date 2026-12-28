@@ -47,6 +47,8 @@ import {
   inject,
   effect,
   OnDestroy,
+  signal,
+  untracked,
 } from '@angular/core';
 import { Placement } from '@floating-ui/dom';
 import { DEFAULT_OVERLAY_OFFSET, FloatingUIService } from '../shared';
@@ -165,17 +167,20 @@ export const DROPDOWN_POSITION_TIMEOUT_MS = 1000;
   host: {
     '(document:click)': 'onDocumentClick($event)',
     '(document:keydown.escape)': 'onEscape($event)',
+    '(window:resize)': 'onWindowResize()',
   },
 })
 export class NativeDropdownComponent implements OnDestroy {
   private readonly floatingUI = inject(FloatingUIService);
 
-  protected compact(): boolean {
+  private isCompactViewport(): boolean {
     return (
       window.innerWidth < 640 ||
       (window.innerWidth < 1024 && window.innerHeight < 500)
     );
   }
+
+  protected readonly compact = signal(this.isCompactViewport());
 
   /**
    * Flag to track pending microtask positioning.
@@ -269,6 +274,7 @@ export class NativeDropdownComponent implements OnDestroy {
     effect(() => {
       const isOpen = this.isOpen();
       if (isOpen) {
+        untracked(() => this.compact.set(this.isCompactViewport()));
         this.positioningPending = true;
         queueMicrotask(() => {
           if (this.positioningPending && this.isOpen()) {
@@ -464,6 +470,16 @@ export class NativeDropdownComponent implements OnDestroy {
     if (!this.compact() || !this.isOpen() || event.defaultPrevented) return;
     event.preventDefault();
     this.restoreTriggerFocus();
+    this.closed.emit();
+  }
+
+  onWindowResize(): void {
+    if (!this.isOpen()) return;
+    const next = this.isCompactViewport();
+    if (next === this.compact()) return;
+    const wasCompact = this.compact();
+    this.compact.set(next);
+    if (wasCompact) this.restoreTriggerFocus();
     this.closed.emit();
   }
 

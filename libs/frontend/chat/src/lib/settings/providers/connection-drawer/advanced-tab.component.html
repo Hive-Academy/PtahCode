@@ -62,6 +62,12 @@
           used for this check only and is not saved.
         </p>
       }
+      @if (!canPersist()) {
+        <ptah-desktop-only-notice
+          text="Saving changes requires the desktop app."
+          data-testid="advanced-desktop-only"
+        />
+      }
       <!-- The check's state gates Save endpoint, so it stays here; its result is also the page toast. -->
       <p
         role="status"
@@ -81,7 +87,7 @@
           (click)="check()"
           data-testid="advanced-check"
         >
-          {{ probeState() === 'checking' ? 'Checking…' : 'Check endpoint' }}
+          {{ checkLabel() }}
         </button>
         <button
           type="button"

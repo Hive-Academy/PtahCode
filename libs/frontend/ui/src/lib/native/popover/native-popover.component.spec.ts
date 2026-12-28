@@ -3,6 +3,8 @@ import { CdkConnectedOverlay, OverlayContainer } from '@angular/cdk/overlay';
 import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { PtahRichSelectComponent } from '../../form-controls/rich-select/rich-select.component';
 import { NativePopoverComponent } from './native-popover.component';
 
@@ -40,6 +42,9 @@ import { NativePopoverComponent } from './native-popover.component';
       </button>
       <div content>
         <input aria-label="Panel input" />
+        <button type="button" role="menuitem" id="panel-menu-item">
+          Attach files
+        </button>
         <ptah-select label="Model" searchable [options]="options" />
       </div>
     </ptah-native-popover>
@@ -475,5 +480,48 @@ describe('NativePopoverComponent', () => {
     await render();
     expect(host.closedCount).toBe(1);
     expect(panel()).toBeNull();
+  });
+
+  it('gives projected items inside the portaled panel a 44 px compact target without :host scoping', async () => {
+    await open();
+    const menuItem = panel()?.querySelector<HTMLElement>('#panel-menu-item');
+    expect(menuItem).not.toBeNull();
+    // Panel renders in the CDK overlay outside the host element, so :host cannot match it.
+    expect(fixture.nativeElement.contains(panel())).toBe(false);
+
+    const source = readFileSync(
+      join(__dirname, 'native-popover.component.ts'),
+      'utf8',
+    );
+    const styles = source.match(/styles: `([\s\S]*?)`/)?.[1] ?? '';
+    expect(styles).not.toMatch(/:host\s+::ng-deep\s+\.popover-panel/);
+    // Simulate Angular ViewEncapsulation.Emulated replacing ::ng-deep and activate the compact @media block.
+    const emulatedCss = styles.replace(/::ng-deep\s*/g, '');
+    const stylesheet = document.createElement('style');
+    stylesheet.textContent = emulatedCss;
+    document.head.append(stylesheet);
+    const compact = document.createElement('style');
+    try {
+      const rules = Array.from(document.styleSheets)
+        .flatMap((sheet) => Array.from(sheet.cssRules))
+        .filter(
+          (rule): rule is CSSMediaRule =>
+            rule.type === CSSRule.MEDIA_RULE &&
+            rule.cssText.includes('.popover-panel'),
+        );
+      expect(rules).toHaveLength(1);
+      expect(rules[0].conditionText).toContain('max-width: 639.98px');
+      compact.textContent = Array.from(rules[0].cssRules)
+        .map((rule) => rule.cssText)
+        .join('\n');
+      document.head.append(compact);
+      if (!menuItem) throw new Error('Expected projected menuitem');
+      const itemStyle = getComputedStyle(menuItem);
+      expect(itemStyle.minHeight).toBe('44px');
+      expect(itemStyle.minWidth).toBe('44px');
+    } finally {
+      compact.remove();
+      stylesheet.remove();
+    }
   });
 });

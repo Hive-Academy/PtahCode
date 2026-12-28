@@ -289,6 +289,7 @@ export class ProvidersSettingsStateService {
     SCOPED_SETTING_KEYS,
   ).filter((key) => !key.includes('<'));
   private tierRequest: RpcMethodParams<'provider:getModelTiers'> | null = null;
+  private refreshIncludedTierGeneration: number | null = null;
 
   readonly route = this.view(this.routeStore);
   readonly scopes = this.view(this.scopesStore);
@@ -396,6 +397,11 @@ export class ProvidersSettingsStateService {
     // settings save confirms on the reads below only. Its own status drives the
     // usage section, and `load()` records its failure instead of rejecting.
     void this.planLimits.load();
+    const tierReq = this.tierRequest;
+    const tierRead = tierReq ? this.refreshTiers(tierReq) : null;
+    this.refreshIncludedTierGeneration = tierReq
+      ? this.tiersStore.generation
+      : null;
     await Promise.all([
       Promise.all([this.readRoute(true), this.readConnectionSections()]).then(
         () => this.startBackgroundEligibilityRefresh(),
@@ -412,7 +418,7 @@ export class ProvidersSettingsStateService {
       this.refreshCliAgents(),
       this.refreshCliModels(),
       this.refreshOrchestration(),
-      ...(this.tierRequest ? [this.refreshTiers(this.tierRequest)] : []),
+      ...(tierRead ? [tierRead] : []),
     ]);
   }
 
@@ -1420,9 +1426,11 @@ export class ProvidersSettingsStateService {
         this.effort(),
         this.memory(),
         ...(this.vscode.isRemoteClient
-          ? // Tiers are read only after Models and tiers opened: a failed
-            // refresh of a loaded view still counts as a refresh failure.
-            this.tierRequest
+          ? // Check only the tier request and generation actually included in
+            // this refresh, so a later Models open or provider switch cannot
+            // make a completed refresh report failure.
+            this.refreshIncludedTierGeneration !== null &&
+            this.tiersStore.generation === this.refreshIncludedTierGeneration
             ? [this.tiers()]
             : []
           : [

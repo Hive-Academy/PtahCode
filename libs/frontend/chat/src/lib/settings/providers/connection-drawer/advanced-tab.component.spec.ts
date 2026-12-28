@@ -190,6 +190,15 @@ describe('AdvancedTabComponent', () => {
     await flush();
     expect(disabled('advanced-save-endpoint')).toBe(true);
     expect(disabled('advanced-delete')).toBe(true);
+    expect(query('advanced-desktop-only')?.textContent?.trim()).toContain(
+      'desktop app',
+    );
+    expect(query('advanced-probe')?.textContent?.trim()).toBe(
+      'Endpoint verified (42ms). Saving changes requires the desktop app.',
+    );
+    expect(last()).toBe(
+      'status: Endpoint verified (42ms). Saving changes requires the desktop app.',
+    );
     type('advanced-help-url', 'https://new.example/docs');
     type('advanced-price-input', '2');
     expect(disabled('advanced-save-help')).toBe(true);
@@ -250,6 +259,9 @@ describe('AdvancedTabComponent', () => {
       expect(disabled('advanced-check')).toBe(true);
       type('advanced-models-endpoint', '/v2/models');
       expect(disabled('advanced-save-endpoint')).toBe(true);
+      expect(query('advanced-check')?.textContent?.trim()).toBe(
+        'Check connection',
+      );
       query('advanced-check')?.click();
       fixture.detectChanges();
       expect(probe.calls[0]).toMatchObject({
@@ -261,11 +273,11 @@ describe('AdvancedTabComponent', () => {
       probe.settle();
       await flush();
       expect(last()).toBe(
-        'status: Endpoint verified (42ms). Save it to apply.',
+        'status: Connection verified (42ms); the models path is not tested. Save it to apply.',
       );
       // The result gates Save endpoint, so it also stays inline after the toast clears.
       expect(query('advanced-probe')?.textContent?.trim()).toBe(
-        'Endpoint verified (42ms). Save it to apply.',
+        'Connection verified (42ms); the models path is not tested. Save it to apply.',
       );
       query('advanced-save-endpoint')?.click();
       await flush();
@@ -316,6 +328,23 @@ describe('AdvancedTabComponent', () => {
       await flush();
       expect(last()).toBe('status: Endpoint saved.');
       expect(state.refreshConnectionSetup).not.toHaveBeenCalled();
+    });
+
+    it('tells remote users that models path is untested and saving needs desktop', async () => {
+      remote.set(true);
+      type('advanced-models-endpoint', '/v2/models');
+      expect(query('advanced-check')?.textContent?.trim()).toBe(
+        'Check connection',
+      );
+      query('advanced-check')?.click();
+      fixture.detectChanges();
+      probe.settle();
+      await flush();
+      const expected =
+        'Connection verified (42ms); the models path is not tested. Saving changes requires the desktop app.';
+      expect(query('advanced-probe')?.textContent?.trim()).toBe(expected);
+      expect(last()).toBe(`status: ${expected}`);
+      expect(disabled('advanced-save-endpoint')).toBe(true);
     });
 
     it('a failed check keeps Save disabled, names the reason and latency, and saves nothing', async () => {

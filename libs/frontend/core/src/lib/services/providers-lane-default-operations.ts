@@ -72,9 +72,44 @@ export function laneDefaultOperations(
             return 'permission' in pair ? pair.permission : undefined;
           };
           const target = permissionOf(expected);
+          const codexEscalation = (): boolean => {
+            if (cli !== 'codex') return false;
+            const previousRowSandbox =
+              previous === undefined
+                ? config.codexSandboxMode === undefined ||
+                  config.codexSandboxMode === 'danger-full-access'
+                  ? 'yolo'
+                  : 'auto-edit'
+                : (previous.permission ?? 'auto-edit');
+            const previousSandbox =
+              config.codexSandboxMode !== undefined
+                ? config.codexSandboxMode === 'danger-full-access'
+                  ? 'yolo'
+                  : 'auto-edit'
+                : previous !== undefined
+                  ? previous.permission === 'yolo'
+                    ? 'yolo'
+                    : 'auto-edit'
+                  : 'yolo';
+            const targetRowSandbox =
+              expected === undefined
+                ? 'yolo'
+                : (expected.permission ?? 'auto-edit');
+            const targetSandbox =
+              expected === undefined
+                ? 'yolo'
+                : expected.permission === 'yolo'
+                  ? 'yolo'
+                  : 'auto-edit';
+            return (
+              (targetRowSandbox === 'yolo' && previousRowSandbox !== 'yolo') ||
+              (targetSandbox === 'yolo' && previousSandbox !== 'yolo')
+            );
+          };
           if (
             target === undefined ||
-            (target === 'yolo' && permissionOf(previous) !== 'yolo')
+            (target === 'yolo' && permissionOf(previous) !== 'yolo') ||
+            codexEscalation()
           ) {
             return false;
           }

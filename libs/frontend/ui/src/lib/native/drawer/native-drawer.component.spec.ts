@@ -1,6 +1,7 @@
 import { Component, signal, ChangeDetectionStrategy } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
+import { PtahIconButtonDirective } from '../../button/icon-button.directive';
 import { PtahRichSelectComponent } from '../../form-controls/rich-select/rich-select.component';
 import {
   NativeDrawerComponent,
@@ -9,10 +10,23 @@ import {
 
 @Component({
   standalone: true,
-  imports: [NativeDrawerComponent, PtahRichSelectComponent],
+  imports: [
+    NativeDrawerComponent,
+    PtahIconButtonDirective,
+    PtahRichSelectComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.Eager,
   template: `
     <button type="button" id="opener" (click)="isOpen.set(true)">Open</button>
+    <button
+      type="button"
+      id="icon-opener"
+      ptahIconButton
+      label="Open navigation"
+      (click)="isOpen.set(true)"
+    >
+      Menu
+    </button>
     <ptah-native-drawer
       [isOpen]="isOpen()"
       [side]="side()"
@@ -275,5 +289,31 @@ describe('NativeDrawerComponent', () => {
     });
     panel().dispatchEvent(event);
     expect(event.defaultPrevented).toBe(false);
+  });
+
+  it('closes on the first Escape even when opened from an icon button with a pending hover tooltip', async () => {
+    jest.useFakeTimers();
+    try {
+      const iconOpener = q<HTMLButtonElement>('#icon-opener');
+      if (!iconOpener) throw new Error('Expected icon-opener button');
+      iconOpener.dispatchEvent(new Event('pointerenter'));
+      iconOpener.dispatchEvent(new Event('pointerdown'));
+      iconOpener.click();
+      fixture.detectChanges();
+      jest.advanceTimersByTime(350);
+      fixture.detectChanges();
+
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(host.closedCount).toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

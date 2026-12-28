@@ -675,11 +675,19 @@ let nextTitleId = 0;
 export class CliLaneDefaultCellComponent {
   // agent:setConfig's permission transition guard refuses remote escalation to full access.
   private readonly remote = inject(VSCodeService).isRemoteClient;
+  private readonly remoteCodexRowBlocked = computed(
+    () =>
+      this.remote &&
+      this.cli() === 'codex' &&
+      this.saved() !== undefined &&
+      this.saved()?.permission !== 'yolo',
+  );
   readonly remoteResetBlocked = computed(
     () =>
       this.remote &&
-      this.defaultPermission() === 'yolo' &&
-      this.effectivePermission() !== 'yolo',
+      ((this.defaultPermission() === 'yolo' &&
+        this.effectivePermission() !== 'yolo') ||
+        this.remoteCodexRowBlocked()),
   );
   protected readonly names = CONNECTION_DISPLAY_NAMES;
   protected readonly EllipsisIcon = Ellipsis;
@@ -828,7 +836,7 @@ export class CliLaneDefaultCellComponent {
       label: LANE_PERMISSION_LABELS[value],
       ...(this.remote &&
       value === 'yolo' &&
-      this.effectivePermission() !== 'yolo'
+      (this.effectivePermission() !== 'yolo' || this.remoteCodexRowBlocked())
         ? { disabled: true }
         : {}),
     })),
@@ -912,7 +920,7 @@ export class CliLaneDefaultCellComponent {
       this.disabled() ||
       (this.remote &&
         choice.permission === 'yolo' &&
-        this.effectivePermission() !== 'yolo')
+        (this.effectivePermission() !== 'yolo' || this.remoteCodexRowBlocked()))
     )
       return;
     if (choice.permission === 'yolo' && this.effectivePermission() !== 'yolo')

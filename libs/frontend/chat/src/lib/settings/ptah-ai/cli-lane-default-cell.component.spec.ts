@@ -609,4 +609,26 @@ describe('CliLaneDefaultCellComponent', () => {
     expect(reset?.textContent?.trim()).toBe('Reset');
     expect(host.querySelector('[role="combobox"]')).toBeNull();
   });
+
+  it('blocks remote reset and explicit full-access escalation when saved Codex row holds only network: allow', () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    const fixture = setup('codex', { network: 'allow' });
+    const resetRequested = jest.fn();
+    const selected = jest.fn();
+    fixture.componentInstance.resetRequested.subscribe(resetRequested);
+    fixture.componentInstance.selected.subscribe(selected);
+
+    expect(fixture.componentInstance.remoteResetBlocked()).toBe(true);
+    expect(
+      fixture.componentInstance
+        .permissionOptions()
+        .find((option) => option.value === 'yolo'),
+    ).toMatchObject({ disabled: true });
+    fixture.componentInstance.requestReset();
+    fixture.componentInstance['choosePermission']('yolo');
+    expect(resetRequested).not.toHaveBeenCalled();
+    expect(selected).not.toHaveBeenCalled();
+  });
 });
