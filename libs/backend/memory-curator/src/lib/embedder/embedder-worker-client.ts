@@ -7,7 +7,7 @@
  *
  * Lifecycle (mirrors `VoiceWorkerClient`):
  *   - Lazy spawn on first request; stays warm between requests.
- *   - Idle-teardown timer (default 5 min, constructor-configurable) armed when
+ *   - Idle-teardown timer (default 30 min, constructor-configurable) armed when
  *     the in-flight count reaches 0, cancelled by the next request.
  *   - On `exit`: reject all pending and clear the ref — **no permanent failed
  *     flag**, so the next request respawns a fresh worker.
@@ -20,13 +20,19 @@
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, NoopTracer, type Logger } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS, type ITracer } from '@ptah-extension/platform-core';
-import { type IEmbedder } from '@ptah-extension/persistence-sqlite';
+import type {
+  Call,
+  IEmbeddingProvider,
+  IReranker,
+} from '@ptah-extension/persistence-sqlite';
 import { MEMORY_TOKENS } from '../di/tokens';
+import { remainingMs } from '../search-deadline';
 import type {
   IEmbedderWorkerProcess,
   IEmbedderWorkerProcessFactory,
 } from './worker-process.port';
 import {
+  LOCAL_INFERENCE,
   isPipelineProgressMessage,
   type EmbedderWorkerRequest,
   type EmbedderWorkerResponse,
@@ -52,13 +58,10 @@ export interface Disposable {
 }
 
 /** Default idle-teardown window (ms). Exported so DI can register the token. */
-export const DEFAULT_EMBEDDER_IDLE_MS = 5 * 60 * 1000;
+export const DEFAULT_EMBEDDER_IDLE_MS = 30 * 60 * 1000;
 const CRASH_LOOP_MAX_EXITS = 3;
 const CRASH_LOOP_WINDOW_MS = 60_000;
 const CRASH_LOOP_BACKOFF_MS = 30_000;
-
-const MODEL_ID = 'Xenova/bge-small-en-v1.5';
-const DIM = 384;
 
 interface PendingSlot {
   readonly resolve: (v: EmbedderWorkerResponse) => void;
@@ -66,13 +69,19 @@ interface PendingSlot {
 }
 
 @injectable()
-export class EmbedderWorkerClient implements IEmbedder {
-  readonly dim = DIM;
-  readonly modelId = MODEL_ID;
+export class EmbedderWorkerClient implements IEmbeddingProvider, IReranker {
+  readonly dim = LOCAL_INFERENCE.embedder.dim;
+  readonly modelId = LOCAL_INFERENCE.embedder.modelId;
+  readonly space = {
+    providerId: 'local',
+    endpointId: 'local',
+    modelId: this.modelId,
+    dim: this.dim,
+    formatRevision: 'q8-cls-normalized-v1',
+  } as const;
 
   private worker: IEmbedderWorkerProcess | null = null;
   private nextId = 1;
-  private inFlight = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly pending = new Map<number, PendingSlot>();
   private readonly progressListeners = new Set<PipelineProgressListener>();
@@ -96,13 +105,25 @@ export class EmbedderWorkerClient implements IEmbedder {
     return this.factory !== null;
   }
 
-  async embed(texts: readonly string[]): Promise<Float32Array[]> {
+  async embed(
+    texts: readonly string[],
+    call?: Call | number,
+  ): Promise<Float32Array[]> {
     if (texts.length === 0) return [];
     return this.tracer.startSpan(
       'memory.embed',
-      { op: 'ai.embeddings', batchSize: texts.length, dims: DIM },
+      { op: 'ai.embeddings', batchSize: texts.length, dims: this.dim },
       async () => {
-        const reply = await this.request({ type: 'embed', texts });
+        // ModernBERT uses identical, unprefixed input for both roles.
+        const reply = await this.request(
+          {
+            type: 'embed',
+            texts,
+            interactive: typeof call === 'object' && call.inputType === 'query',
+          },
+          typeof call === 'number' ? call : call?.deadlineMs,
+          typeof call === 'number' ? undefined : call?.signal,
+        );
         if (reply.ok === false) {
           throw new Error(`Embedder worker error: ${reply.error}`);
         }
@@ -118,13 +139,12 @@ export class EmbedderWorkerClient implements IEmbedder {
     query: string,
     candidates: ReadonlyArray<{ id: string; text: string }>,
     topK: number,
+    deadlineMs?: number,
   ): Promise<ReadonlyArray<{ id: string; score: number }>> {
-    const reply = await this.request({
-      type: 'rerank',
-      query,
-      candidates,
-      topK,
-    });
+    const reply = await this.request(
+      { type: 'rerank', query, candidates, topK },
+      deadlineMs,
+    );
     if (reply.ok === false) {
       throw new Error(`Reranker worker error: ${reply.error}`);
     }
@@ -143,16 +163,13 @@ export class EmbedderWorkerClient implements IEmbedder {
 
   /** Terminate the worker (will-quit disposal). Idempotent. */
   async dispose(): Promise<void> {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
-    }
+    this.cancelIdleTimer();
+    this.progressListeners.clear();
     this.teardownWorker();
     for (const slot of this.pending.values()) {
       slot.reject(new Error('Embedder worker disposed.'));
     }
     this.pending.clear();
-    this.inFlight = 0;
   }
 
   onPipelineProgress(listener: PipelineProgressListener): Disposable {
@@ -166,29 +183,52 @@ export class EmbedderWorkerClient implements IEmbedder {
 
   private async request(
     req: EmbedderWorkerRequestBody,
+    deadlineMs?: number,
+    signal?: AbortSignal,
   ): Promise<EmbedderWorkerResponse> {
+    const expired = () => new Error('Embedder request deadline exceeded.');
+    const aborted = () => new Error('Embedder request aborted.');
+    if (signal?.aborted) throw aborted();
+    if (remainingMs(deadlineMs) <= 0) throw expired();
+
     const worker = this.ensureWorker();
     const id = this.nextId++;
     this.cancelIdleTimer();
-    this.inFlight++;
-    return new Promise<EmbedderWorkerResponse>((resolve, reject) => {
-      this.pending.set(id, {
-        resolve: (v) => {
-          this.settle();
-          resolve(v);
-        },
-        reject: (e) => {
-          this.settle();
-          reject(e);
-        },
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cancel = (error: Error) => {
+      const slot = this.pending.get(id);
+      if (!slot) return;
+      slot.reject(error);
+      try {
+        worker.postMessage({ type: 'cancel', id });
+      } catch {
+        // degradation-audit: reported - the caller already got `error`; only an
+        // exited worker refuses the cancel message.
+      }
+    };
+    const onAbort = () => cancel(aborted());
+    try {
+      return await new Promise<EmbedderWorkerResponse>((resolve, reject) => {
+        this.pending.set(id, { resolve, reject });
+        signal?.addEventListener('abort', onAbort, { once: true });
+        const budget = remainingMs(deadlineMs);
+        if (budget <= 0) return reject(expired());
+        if (Number.isFinite(budget)) {
+          timer = setTimeout(() => cancel(expired()), budget);
+        }
+        // performance.now() has a different origin in the utility process.
+        const expiry = Number.isFinite(budget)
+          ? { expiresAtMs: Date.now() + budget }
+          : {};
+        worker.postMessage({ ...req, id, ...expiry });
       });
-      worker.postMessage({ ...req, id });
-    });
-  }
-
-  private settle(): void {
-    this.inFlight = Math.max(0, this.inFlight - 1);
-    if (this.inFlight === 0) this.armIdleTimer();
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      this.pending.delete(id);
+      if (this.pending.size === 0 && this.worker === worker)
+        this.armIdleTimer();
+    }
   }
 
   private ensureWorker(): IEmbedderWorkerProcess {
@@ -206,8 +246,13 @@ export class EmbedderWorkerClient implements IEmbedder {
     }
 
     const worker = this.factory.spawn();
-    worker.on('message', (msg: unknown) => this.handleMessage(msg));
-    worker.on('exit', (code: number | null) => this.handleExit(code));
+    // An idle worker can exit after a new process has already started.
+    worker.on('message', (msg: unknown) => {
+      if (worker === this.worker) this.handleMessage(msg);
+    });
+    worker.on('exit', (code: number | null) => {
+      if (worker === this.worker) this.handleExit(code);
+    });
     this.worker = worker;
     return worker;
   }
@@ -221,7 +266,6 @@ export class EmbedderWorkerClient implements IEmbedder {
     if (typeof response?.id !== 'number') return;
     const slot = this.pending.get(response.id);
     if (!slot) return;
-    this.pending.delete(response.id);
     slot.resolve(response);
   }
 
@@ -255,7 +299,6 @@ export class EmbedderWorkerClient implements IEmbedder {
       );
     }
     this.pending.clear();
-    this.inFlight = 0;
     this.cancelIdleTimer();
   }
 
@@ -276,7 +319,7 @@ export class EmbedderWorkerClient implements IEmbedder {
     if (!this.worker) return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      if (this.inFlight === 0) this.teardownWorker();
+      if (this.pending.size === 0) this.teardownWorker();
     }, this.idleMs);
     // Do not keep the event loop alive purely for the idle timer.
     (this.idleTimer as { unref?: () => void }).unref?.();
@@ -296,7 +339,7 @@ export class EmbedderWorkerClient implements IEmbedder {
     try {
       worker.postMessage({ id: this.nextId++, type: 'dispose' });
     } catch {
-      /* best-effort dispose signal */
+      // degradation-audit: optional-capability - kill below also releases the worker.
     }
     try {
       worker.kill();

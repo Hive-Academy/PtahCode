@@ -160,6 +160,9 @@ describe('ReviewCommentDraftStore', () => {
       expect(send.mock.calls[0][0]).toEqual({ sessionId: 'sess-1' });
       expect(send.mock.calls[0][1]).toContain('src/app.ts L41-L42');
       expect(send.mock.calls[0][1]).toContain('b.ts L41-L42');
+      // Paths and quoted code are not what the user typed.
+      const bodies = `${draft().body}\n${draft().body}`;
+      expect(send.mock.calls[0][2]).toEqual({ authoredText: bodies });
       expect(store.draftsFor(SESSION)).toEqual([]);
     });
 

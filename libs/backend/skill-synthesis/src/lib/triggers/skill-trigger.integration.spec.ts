@@ -10,6 +10,7 @@ import {
   SubagentStopCallbackRegistry,
   UserPromptExpansionCallbackRegistry,
 } from '@ptah-extension/agent-sdk';
+import { subagentRunId } from '@ptah-extension/lane-outcomes';
 import { SkillTriggerService } from './skill-trigger.service';
 
 function makeHarness() {
@@ -92,7 +93,8 @@ describe('SkillTriggerService retained hook integration', () => {
     h.postToolUseRegistry.notifyAll({
       toolUseId: 'toolu-test',
       toolName: 'Skill',
-      toolInput: { command: '/review' },
+      // The real payload shape; see skill-trigger.service.ts extractSkillSlug.
+      toolInput: { skill: 'orchestration' },
       toolOutput: '',
       exitCode: 0,
       success: true,
@@ -115,7 +117,7 @@ describe('SkillTriggerService retained hook integration', () => {
 
     expect(h.recordSkillEvent).toHaveBeenCalledWith(
       expect.objectContaining({
-        slug: 'review',
+        slug: 'orchestration',
         source: 'tool-use',
         isError: false,
       }),
@@ -165,7 +167,9 @@ describe('SkillTriggerService retained hook integration', () => {
         slug: 'general-purpose',
         source: 'subagent',
         sessionId: 'parent-1',
-        runId: 'agent-1',
+        // The lane recorder stores this run under the same helper, so the bare
+        // agent id would never join to its lane row (TASK_2026_2554).
+        runId: subagentRunId('agent-1'),
       }),
     );
     h.service.stop();

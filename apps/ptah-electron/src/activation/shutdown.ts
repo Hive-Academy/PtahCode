@@ -9,13 +9,18 @@ import {
   hasElectronProviderSessionPidLedgers,
 } from '../di/provider-session-binding-registry';
 import {
+  BROWSER_PROFILE_HOST_TOKEN,
   killRunningChecks,
   runningCheckPids,
+  type BrowserProfileRuntime,
 } from '@ptah-extension/vscode-lm-tools';
 import type { BootRefs } from './boot-coordinator';
 import { disposeBootProgress } from './boot-progress-publisher';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
-import { SDK_TOKENS, type IBackgroundNativeRunnerRegistry } from '@ptah-extension/agent-sdk';
+import {
+  SDK_TOKENS,
+  type IBackgroundNativeRunnerRegistry,
+} from '@ptah-extension/agent-sdk';
 import { ElectronDIContainer } from '../di/container';
 
 /**
@@ -65,6 +70,9 @@ import { ElectronDIContainer } from '../di/container';
  */
 export const BOOT_DRAIN_BUDGET_MS = 2000;
 
+/** Bound host quit without declaring an uncertain GitHub process stopped. */
+export const GITHUB_SETUP_STOP_BUDGET_MS = 12_000;
+
 /**
  * How long the disposal chain may wait for `GatewayService.stop()` before it
  * closes SQLite anyway.
@@ -91,6 +99,27 @@ export const GATEWAY_STOP_BUDGET_MS = 2000;
  * so no other disposal queues behind it.
  */
 export const MCP_GATEWAY_DISPOSE_BUDGET_MS = 3000;
+
+/**
+ * Budget for the App connection manager dispose. Its remote MCP sessions are
+ * closed best effort; a slow server cannot hold the quit.
+ */
+export const SPACE_CONNECTIONS_DISPOSE_BUDGET_MS = 3000;
+
+/**
+ * How long a quit may wait for the real-profile browsers. Chrome writes its
+ * cookies while it closes, and a forced end can lose the user's logins. The
+ * driver itself forces the end of a Chrome that hangs, inside this time.
+ */
+export const BROWSER_PROFILE_CLOSE_BUDGET_MS = 15_000;
+
+function browserProfiles(): BrowserProfileRuntime | undefined {
+  return ElectronDIContainer.isRegistered(BROWSER_PROFILE_HOST_TOKEN)
+    ? ElectronDIContainer.resolve<BrowserProfileRuntime>(
+        BROWSER_PROFILE_HOST_TOKEN,
+      )
+    : undefined;
+}
 
 /**
  * How long the disposal chain may wait for the agents to exit before it gives
@@ -234,16 +263,26 @@ export interface QuitSequenceDeps {
    * promise settles once they finished. Never rejects.
    */
   disposeMcpGateway: () => Promise<void>;
+  /**
+   * Closes the App connection manager of Spaces: the remote MCP app sessions
+   * and the pending state writes. A no-op when Spaces was never used. Never
+   * rejects.
+   */
+  disposeSpaceConnections?: () => Promise<void>;
   /** `event.preventDefault()` — only called when the quit must be deferred. */
   deferQuit: () => void;
   /** `app.quit()` — only called after a deferred quit has finished draining. */
   quit: () => void;
+  /** Override for tests. Defaults to {@link GITHUB_SETUP_STOP_BUDGET_MS}. */
+  githubSetupStopBudgetMs?: number;
   /** Override for tests. Defaults to {@link BOOT_DRAIN_BUDGET_MS}. */
   drainBudgetMs?: number;
   /** Override for tests. Defaults to {@link GATEWAY_STOP_BUDGET_MS}. */
   gatewayStopBudgetMs?: number;
   /** Override for tests. Defaults to {@link MCP_GATEWAY_DISPOSE_BUDGET_MS}. */
   mcpGatewayDisposeBudgetMs?: number;
+  /** Override for tests. Defaults to {@link SPACE_CONNECTIONS_DISPOSE_BUDGET_MS}. */
+  spaceConnectionsDisposeBudgetMs?: number;
   /** Override for tests. Defaults to {@link AGENT_REAP_BUDGET_MS}. */
   agentReapBudgetMs?: number;
   /** Override for tests. Defaults to {@link METADATA_FLUSH_BUDGET_MS}. */
@@ -267,9 +306,12 @@ export type DisposalDeps = Pick<
   | 'clearTimers'
   | 'disposeVoiceWorker'
   | 'disposeMcpGateway'
+  | 'disposeSpaceConnections'
   | 'flushSessionMetadataStores'
+  | 'githubSetupStopBudgetMs'
   | 'gatewayStopBudgetMs'
   | 'mcpGatewayDisposeBudgetMs'
+  | 'spaceConnectionsDisposeBudgetMs'
   | 'agentReapBudgetMs'
   | 'metadataFlushBudgetMs'
   | 'runCheckKillBudgetMs'
@@ -338,11 +380,14 @@ function disposeBeforePersistence(deps: DisposalDeps): {
   searchWorkerExited: Promise<void> | null;
   /** `null` when no usage import was started: nothing to wait for. */
   usageImportWorkerExited: Promise<void> | null;
+  githubStopped: Promise<void>;
 } {
   const { refs } = deps;
 
   // Attribute every live query before teardown can interrupt or reap any of them.
-  nonFatal('SDK host shutdown attribution', () => refs.sdkAdapter?.recordHostShutdown());
+  nonFatal('SDK host shutdown attribution', () =>
+    refs.sdkAdapter?.recordHostShutdown(),
+  );
 
   nonFatal('ProviderProxyPool disposeAll', () => {
     void refs.providerProxyPool?.disposeAll();
@@ -390,6 +435,16 @@ function disposeBeforePersistence(deps: DisposalDeps): {
   nonFatal('CLI install runner terminate', () =>
     refs.cliInstallRunner?.terminateAll(),
   );
+  const githubStopped = withBudget(
+    'GitHub setup stop',
+    async () => {
+      const outcome = await refs.githubSetup?.terminateAll();
+      if (outcome === 'unconfirmed')
+        console.warn('[Ptah Electron] GitHub shutdown remains unconfirmed');
+    },
+    deps.githubSetupStopBudgetMs ?? GITHUB_SETUP_STOP_BUDGET_MS,
+    'quitting with GitHub work possibly unconfirmed.',
+  );
   let codexSignInStopped: Promise<void> = Promise.resolve();
   nonFatal('Codex sign-in stop', () => {
     codexSignInStopped = deps.codexSignIn.stop();
@@ -410,6 +465,7 @@ function disposeBeforePersistence(deps: DisposalDeps): {
   nonFatal('Host routing dispose', () => refs.hostRouting?.dispose());
   return {
     checksKilled,
+    githubStopped,
     codexSignInStopped,
     searchWorkerExited,
     usageImportWorkerExited,
@@ -525,12 +581,15 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
     );
   }
 
-  const backgroundRegistryToken = SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY;
+  const backgroundRegistryToken =
+    SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY;
   if (ElectronDIContainer.isRegistered(backgroundRegistryToken)) {
     await withBudget(
       'Background model runs shutdown',
-      () => ElectronDIContainer.resolve<IBackgroundNativeRunnerRegistry>(backgroundRegistryToken)
-        .shutdownAll(BACKGROUND_RUN_DISPOSE_BUDGET_MS),
+      () =>
+        ElectronDIContainer.resolve<IBackgroundNativeRunnerRegistry>(
+          backgroundRegistryToken,
+        ).shutdownAll(BACKGROUND_RUN_DISPOSE_BUDGET_MS),
       BACKGROUND_RUN_DISPOSE_BUDGET_MS + BACKGROUND_RUN_EMERGENCY_BUDGET_MS,
       'continuing shutdown.',
     );
@@ -580,7 +639,18 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
 
   nonFatal('SQLite close', () => refs.sqliteConnection?.close());
   nonFatal('Voice worker dispose', deps.disposeVoiceWorker);
-  nonFatal('Tree-sitter worker dispose', () => refs.treeSitterParser?.dispose());
+  nonFatal('Tree-sitter worker dispose', () =>
+    refs.treeSitterParser?.dispose(),
+  );
+  const provider = refs.diagnosticsProvider;
+  const compilerStopped = provider
+    ? withBudget(
+        'TypeScript diagnostics dispose',
+        () => provider.dispose(),
+        7500,
+        'continuing shutdown.',
+      )
+    : null;
   nonFatal('CLI registry dispose', () => refs.cliRegistry?.disposeAll());
   // After the agent reap: a CLI lane reaches stdio MCP servers through the
   // gateway, so its processes stop only once no agent can call them. Started
@@ -589,6 +659,13 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
   const mcpGatewayStopped = startNonFatal(
     'MCP gateway dispose',
     deps.disposeMcpGateway,
+  );
+  // Started with the gateway, so it runs on the same quit tick. It drains the
+  // Spaces state writes and closes the remote MCP sessions. A quit with Spaces
+  // unused does nothing here.
+  const spaceConnectionsStopped = startNonFatal(
+    'Space connections dispose',
+    deps.disposeSpaceConnections ?? (() => Promise.resolve()),
   );
   // Captured pre-window beside `cliRegistry`, so disposed beside it. Nothing
   // consumes it yet (Batch 11 moves the git watcher onto it, and that consumer
@@ -599,12 +676,25 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
 
   // LAST, so no disposal above queues behind it. On the deferred path the
   // re-issued quit waits for the stdio kills to finish (TASK_2026_979 S3).
-  await withBudget(
-    'MCP gateway dispose',
-    () => mcpGatewayStopped,
-    deps.mcpGatewayDisposeBudgetMs ?? MCP_GATEWAY_DISPOSE_BUDGET_MS,
-    'quitting with stdio MCP servers possibly still alive.',
-  );
+  // Both budgets start in this tick, so each handler attaches before any
+  // await. A rejection that settles first is then handled, not reported as
+  // unhandled. Both budgets also run on the same clock.
+  await Promise.all([
+    withBudget(
+      'MCP gateway dispose',
+      () => mcpGatewayStopped,
+      deps.mcpGatewayDisposeBudgetMs ?? MCP_GATEWAY_DISPOSE_BUDGET_MS,
+      'quitting with stdio MCP servers possibly still alive.',
+    ),
+    withBudget(
+      'Space connections dispose',
+      () => spaceConnectionsStopped,
+      deps.spaceConnectionsDisposeBudgetMs ??
+        SPACE_CONNECTIONS_DISPOSE_BUDGET_MS,
+      'quitting with Spaces app sessions possibly still open.',
+    ),
+  ]);
+  if (compilerStopped) await compilerStopped;
 }
 
 /**
@@ -748,6 +838,9 @@ async function withBudget(
  * undeferred quit gives that flush no window, and Electron tears the process
  * down with the reference still staged.
  *
+ * A **real-profile browser** qualifies: Chrome writes its cookies while it
+ * closes.
+ *
  * A **running check** qualifies too, for a different reason: no write, but a
  * kill that is not done when its call returns. On win32 `taskkill` is spawned
  * only after an `await import`, and on POSIX the SIGKILL escalation is a timer;
@@ -756,8 +849,13 @@ async function withBudget(
  */
 export function requiresDeferredDisposal(refs: BootRefs): boolean {
   return (
-    ElectronDIContainer.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE) ||
-    ElectronDIContainer.isRegistered(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY) ||
+    refs.remoteAccess?.hasShutdownWork() === true ||
+    ElectronDIContainer.isRegistered(
+      AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE,
+    ) ||
+    ElectronDIContainer.isRegistered(
+      SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
+    ) ||
     hasElectronCodexBindings() ||
     hasElectronProviderSessionBindings() ||
     refs.laneOutcomesDisposer !== null ||
@@ -770,6 +868,8 @@ export function requiresDeferredDisposal(refs: BootRefs): boolean {
     refs.searchWorker !== null ||
     refs.usageImportWorker !== null ||
     refs.chatSessions !== null ||
+    refs.githubSetup !== null ||
+    browserProfiles()?.hasLiveBrowser() === true ||
     runningCheckPids().length > 0
   );
 }
@@ -784,16 +884,43 @@ export function requiresDeferredDisposal(refs: BootRefs): boolean {
  * listener.
  */
 export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
+  nonFatal('Remote upload retention dispose', () =>
+    deps.refs.remoteUploadRetention?.dispose(),
+  );
+  const profiles = browserProfiles();
+  const profilesClosed = profiles
+    ? withBudget(
+        'Browser profile close',
+        () => profiles.dispose(),
+        BROWSER_PROFILE_CLOSE_BUDGET_MS,
+        'quitting; Chrome can lose the last changes of the profile.',
+      )
+    : null;
+  const remote = deps.refs.remoteAccess;
+  const remoteStopped = remote
+    ? withBudget(
+        'Remote access shutdown',
+        () => remote.shutdown({ budgetMs: 5000 }),
+        5000,
+        'continuing shutdown.',
+      )
+    : null;
   const {
+    githubStopped,
     checksKilled: killStarted,
     codexSignInStopped: stopStarted,
     searchWorkerExited: exitStarted,
     usageImportWorkerExited: importExitStarted,
   } = disposeBeforePersistence(deps);
-  if (ElectronDIContainer.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE)) {
+  if (
+    ElectronDIContainer.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE)
+  ) {
     await withBudget(
       'Plan usage fallback dispose',
-      () => ElectronDIContainer.resolve<{ dispose(): Promise<void> }>(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE).dispose(),
+      () =>
+        ElectronDIContainer.resolve<{ dispose(): Promise<void> }>(
+          AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE,
+        ).dispose(),
       PLAN_USAGE_DISPOSE_BUDGET_MS,
       'continuing shutdown.',
     );
@@ -832,7 +959,8 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
       : withBudget(
           'Usage import worker exit',
           () => importExitStarted,
-          deps.usageImportWorkerExitBudgetMs ?? USAGE_IMPORT_WORKER_EXIT_BUDGET_MS,
+          deps.usageImportWorkerExitBudgetMs ??
+            USAGE_IMPORT_WORKER_EXIT_BUDGET_MS,
           'closing SQLite with the usage import possibly still alive.',
         );
 
@@ -847,8 +975,11 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
   if (searchWorkerExited !== null) await searchWorkerExited;
   if (usageImportWorkerExited !== null) await usageImportWorkerExited;
   await disposeAfterPersistence(deps);
+  if (remoteStopped) await remoteStopped;
   await checksKilled;
   await codexSignInStopped;
+  await githubStopped;
+  if (profilesClosed) await profilesClosed;
 
   // LAST, and AWAITED. The early flush in `handleWillQuit` drained what was
   // staged when the quit arrived; this one drains what the TEARDOWN ITSELF
@@ -966,6 +1097,10 @@ export function handleWillQuit(deps: QuitSequenceDeps): boolean {
     //
     // The run-check kill is discarded for the same reason: false also means no
     // check was running, so it has no tree to kill.
+    nonFatal('Remote upload retention dispose', () =>
+      deps.refs.remoteUploadRetention?.dispose(),
+    );
+    nonFatal('Remote access close', () => deps.refs.remoteAccess?.closeNow());
     void disposeBeforePersistence(deps);
     void disposeAfterPersistence(deps);
     return true;

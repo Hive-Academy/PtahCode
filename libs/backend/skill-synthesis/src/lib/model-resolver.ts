@@ -98,10 +98,10 @@ function readSetting(ws: IWorkspaceProvider, key: string): string {
  * State this honestly, because a rationale that claims more than it delivers is
  * worse than no rationale. The substitution happens only where the active
  * provider has a tier mapping at all. Until TASK_2026_262 that meant: always,
- * EXCEPT on the three `ANTHROPIC_PROVIDERS` entries that declare no
- * `defaultTiers` — `openrouter`, `lm-studio` and `requesty`, each for a
- * documented reason (a 200-model dynamic catalogue; a local server holding
- * whatever model the user loaded; a tier map Requesty's own docs contradict,
+ * EXCEPT on the four `ANTHROPIC_PROVIDERS` entries that declare no
+ * `defaultTiers` — `openrouter`, `lm-studio`, `unsloth-studio` and `requesty`, each
+ * for a documented reason (a 200-model dynamic catalogue; two local servers
+ * holding whatever model the user loaded; a tier map Requesty's own docs contradict,
  * `requesty-provider-entry.ts:19-23`). On those,
  * `claude-haiku-4-5-20251001` reached the endpoint verbatim.
  *
@@ -112,7 +112,7 @@ function readSetting(ws: IWorkspaceProvider, key: string): string {
  * (`auth-providers/src/lib/model-tier-derivation.ts`, applied by
  * `ProviderModelsService.applyPersistedTiers` for the ambient env and by
  * `ProviderAuthResolver.buildTierValues` for a lane's). So the pinned id above
- * is remapped on all eleven entries, not eight — which is exactly why
+ * is remapped on all of these entries too — which is exactly why
  * `resolveJudgeModel` needed no production change and why "fetching the live
  * model list is not this function's job" is still true without being an excuse.
  * `requesty-provider-entry.ts`'s "tiers come from the live model list instead"

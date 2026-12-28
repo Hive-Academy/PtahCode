@@ -1,10 +1,19 @@
-import { Component, NgModule } from '@angular/core';
+import {
+  Component,
+  EnvironmentInjector,
+  NgModule,
+  createEnvironmentInjector,
+} from '@angular/core';
 jest.mock('ngx-markdown', () => {
   @Component({ selector: 'ptah-markdown-stub', standalone: true, template: '' })
   class MarkdownStub {}
   @NgModule({ imports: [MarkdownStub], exports: [MarkdownStub] })
   class MarkdownModule {}
-  return { MarkdownModule, MarkdownComponent: MarkdownStub, provideMarkdown: () => [] };
+  return {
+    MarkdownModule,
+    MarkdownComponent: MarkdownStub,
+    provideMarkdown: () => [],
+  };
 });
 import { TestBed } from '@angular/core/testing';
 import {
@@ -17,17 +26,30 @@ import {
 import { NotificationCenterStore } from './notification-center.store';
 
 const lane: AttentionItem = {
-  key: 'lane-1', generation: 1, kind: 'lane-permission', source: 'lane',
-  workspacePath: '/workspace/a', workspaceName: 'a', sessionId: 'session-1',
-  severity: 'warning', title: 'Lane requests permission',
+  key: 'lane-1',
+  generation: 1,
+  kind: 'lane-permission',
+  source: 'lane',
+  workspacePath: '/workspace/a',
+  workspaceName: 'a',
+  sessionId: 'session-1',
+  severity: 'warning',
+  title: 'Lane requests permission',
   actions: [
-    { id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' },
+    { id: 'allow', label: 'Allow' },
+    { id: 'deny', label: 'Deny' },
     { id: 'open', label: 'Open' },
-  ], actionable: true, soundEligible: false,
+  ],
+  actionable: true,
+  soundEligible: false,
 };
 const failure: AttentionItem = {
-  ...lane, key: 'failure-1', kind: 'failure', severity: 'error',
-  title: 'Run failed', actions: [{ id: 'open', label: 'Open' }],
+  ...lane,
+  key: 'failure-1',
+  kind: 'failure',
+  severity: 'error',
+  title: 'Run failed',
+  actions: [{ id: 'open', label: 'Open' }],
 };
 
 describe('NotificationCenterStore', () => {
@@ -42,12 +64,14 @@ describe('NotificationCenterStore', () => {
     dispatch.mockReset().mockResolvedValue(true);
     focus.mockReset().mockResolvedValue({ success: true, outcome: 'focused' });
     logError.mockReset();
-    TestBed.configureTestingModule({ providers: [
-      NotificationCenterStore,
-      { provide: ATTENTION_ACTION_DISPATCHER, useValue: { dispatch } },
-      { provide: NOTIFICATION_FOCUS_ROUTER, useValue: { focus } },
-      { provide: LoggingService, useValue: { error: logError } },
-    ] });
+    TestBed.configureTestingModule({
+      providers: [
+        NotificationCenterStore,
+        { provide: ATTENTION_ACTION_DISPATCHER, useValue: { dispatch } },
+        { provide: NOTIFICATION_FOCUS_ROUTER, useValue: { focus } },
+        { provide: LoggingService, useValue: { error: logError } },
+      ],
+    });
     notifications = TestBed.inject(NotificationService);
     store = TestBed.inject(NotificationCenterStore);
   });
@@ -64,7 +88,9 @@ describe('NotificationCenterStore', () => {
     expect(store.recentNotices()).toEqual([]);
     expect(store.canClearAll()).toBe(false);
     expect(store.needsYou()).toEqual([lane]);
-    expect(notifications.snackbars().map(item => item.key)).toEqual(['lane-1']);
+    expect(notifications.snackbars().map((item) => item.key)).toEqual([
+      'lane-1',
+    ]);
   });
 
   it('pauses transient timeout and hides redundant snackbars while open', () => {
@@ -85,7 +111,12 @@ describe('NotificationCenterStore', () => {
   it('dispatches lane actions once per in-flight request and rejects stale actions', async () => {
     notifications.upsert(lane);
     let finish: (value: boolean) => void = () => undefined;
-    dispatch.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    dispatch.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
     const first = store.activate(lane, 'allow');
     expect(store.isSubmitting(lane)).toBe(true);
     await expect(store.activate(lane, 'deny')).resolves.toBe(false);
@@ -103,13 +134,22 @@ describe('NotificationCenterStore', () => {
     await expect(store.activate(lane, 'allow')).resolves.toBe(false);
     expect(store.status(lane)).toBe('Action unavailable');
     expect(store.isSubmitting(lane)).toBe(false);
-    expect(logError).toHaveBeenCalledWith('NotificationCenterStore', 'Action unavailable', failure);
+    expect(logError).toHaveBeenCalledWith(
+      'NotificationCenterStore',
+      'Action unavailable',
+      failure,
+    );
   });
 
   it('retains the shell focus router', async () => {
-    await expect(store.focus(lane)).resolves.toEqual({ success: true, outcome: 'focused' });
+    await expect(store.focus(lane)).resolves.toEqual({
+      success: true,
+      outcome: 'focused',
+    });
     expect(focus).toHaveBeenCalledWith({
-      workspacePath: '/workspace/a', sessionId: 'session-1', tabId: undefined,
+      workspacePath: '/workspace/a',
+      sessionId: 'session-1',
+      tabId: undefined,
     });
   });
 
@@ -125,11 +165,41 @@ describe('NotificationCenterStore', () => {
 
   it('exposes an unavailable action reason to permission controls', async () => {
     notifications.upsert(lane);
-    const outcome = jest.fn().mockResolvedValue({ kind: 'unavailable', reason: 'No owner' });
+    const outcome = jest
+      .fn()
+      .mockResolvedValue({ kind: 'unavailable', reason: 'No owner' });
     TestBed.inject(ATTENTION_ACTION_DISPATCHER).dispatchOutcome = outcome;
     await expect(store.activate(lane, 'allow')).resolves.toBe(false);
-    expect(store.unavailableFor(lane).get(`${lane.key}:${lane.generation}:allow`)).toBe('No owner');
+    expect(
+      store.unavailableFor(lane).get(`${lane.key}:${lane.generation}:allow`),
+    ).toBe('No owner');
     await expect(store.activate(lane, 'allow')).resolves.toBe(false);
     expect(outcome).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases snackbar suppression and resumes clocks when destroyed while panel is open', () => {
+    notifications.upsert(lane);
+    notifications.upsert(failure);
+    const parentInjector = TestBed.inject(EnvironmentInjector);
+    const scoped = createEnvironmentInjector(
+      [NotificationCenterStore],
+      parentInjector,
+    );
+    const scopedStore = scoped.get(NotificationCenterStore);
+
+    scopedStore.setPanelOpen(true);
+    TestBed.flushEffects();
+    expect(notifications.snackbars()).toEqual([]);
+
+    scoped.destroy();
+    expect(notifications.snackbars().map((item) => item.key)).toEqual([
+      'failure-1',
+      'lane-1',
+    ]);
+
+    jest.advanceTimersByTime(8000);
+    expect(notifications.snackbars().map((item) => item.key)).toEqual([
+      'lane-1',
+    ]);
   });
 });

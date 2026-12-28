@@ -4,7 +4,6 @@ status: done
 type: REFACTORING
 title: Kimi Code -- run via official kimi acp agent, remove CLI OAuth reuse
 depends_on: []
-relates_to: [TASK_2026_2337_6d89]
 created: '2026-11-29T00:00:00.000Z'
 updated: '2026-12-14T00:00:00.000Z'
 description: >-

@@ -1,0 +1,188 @@
+:host {
+  display: block;
+  container-type: inline-size;
+  container-name: project-page;
+  min-height: 0;
+}
+
+.page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--np-space-item, 1rem);
+  padding: var(--np-card-pad, 1rem) var(--np-card-pad, 1rem)
+    var(--np-space-section, 1.75rem);
+  color: var(--sec-text);
+}
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--np-space-group, 0.5rem) var(--np-space-item, 1rem);
+}
+
+.page-head-text {
+  min-width: 0;
+}
+
+.page-title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.page-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--np-space-group, 0.5rem);
+  margin: 0.25rem 0 0;
+}
+
+.page-updated {
+  color: var(--sec-muted);
+}
+
+.page-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--np-space-group, 0.5rem);
+  min-width: 0;
+  flex: 1 1 16rem;
+  justify-content: flex-end;
+}
+
+.page-toolbar ptah-project-search {
+  flex: 1 1 14rem;
+  min-width: min(100%, 12rem);
+  max-width: 24rem;
+}
+
+.page-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--np-space-item, 1rem);
+  align-items: start;
+}
+
+.page-nav {
+  display: none;
+}
+
+.page-nav ul {
+  display: grid;
+  gap: 0.125rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nav-button {
+  width: 100%;
+  min-height: 2rem;
+  padding: 0.25rem var(--np-space-group, 0.5rem);
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--sec-muted);
+  font: inherit;
+  font-size: var(--np-text-meta, 0.75rem);
+  line-height: var(--np-leading-meta, 1.45);
+  text-align: left;
+  cursor: pointer;
+}
+
+.nav-button:hover {
+  background: var(--sec-surface-2);
+  color: var(--sec-text);
+}
+
+.page-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--np-space-section, 1.75rem);
+  min-width: 0;
+}
+
+/* A grid item keeps `min-width: auto`, so wide content (the roadmap, long
+   words) would push its section wider than the track. */
+.page-main > *,
+.page-main > * > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pair {
+  display: grid;
+  gap: var(--np-space-section, 1.75rem);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.decision-region:focus-visible,
+[data-section]:focus-visible {
+  outline: var(--ptah-focus-ring-width, 2px) solid var(--sec-focus);
+  outline-offset: 2px;
+}
+
+.words-title {
+  margin: 0;
+}
+
+.words-note,
+.page-footnote {
+  margin: 0.25rem 0 0;
+  color: var(--sec-muted);
+}
+
+.words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--np-space-group, 0.5rem) var(--np-space-item, 1rem);
+  margin: var(--np-space-group, 0.5rem) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.empty {
+  margin: 0;
+  padding: var(--np-card-pad, 1rem);
+  border: 1px solid oklch(var(--bc) / 0.12);
+  border-radius: 0.75rem;
+  background: var(--sec-surface-2);
+}
+
+.empty-title {
+  margin: 0 0 0.25rem;
+}
+
+.empty p {
+  margin: 0;
+}
+
+/* Wide enough for the left navigation (a side panel is about 1100px). */
+@container project-page (min-width: 960px) {
+  .page-body {
+    grid-template-columns: 7rem minmax(0, 1fr);
+  }
+  .page-nav {
+    display: block;
+    position: sticky;
+    top: var(--np-card-pad, 1rem);
+  }
+}
+
+/* Decisions and risks, journeys and data sit side by side only when there is room. */
+@container project-page (min-width: 1000px) {
+  .pair:has(> :nth-child(2)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Info and warn chips: pull the ink toward the text colour so the label keeps 4.5:1 in both themes. */
+.chip-contrast[data-ptah-badge][data-tone='info'] {
+  --_ink: color-mix(in oklch, var(--ptah-state-info) 70%, oklch(var(--bc)));
+}
+.chip-contrast[data-ptah-badge][data-tone='warn'] {
+  --_ink: color-mix(in oklch, var(--ptah-state-warn) 70%, oklch(var(--bc)));
+}

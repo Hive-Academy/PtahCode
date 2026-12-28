@@ -53,7 +53,8 @@ export function stashAge(
   host: {
     class: 'relative',
     '(document:click)': 'onDocumentClick($event)',
-    '(document:keydown.escape)': 'close()',
+    '(keydown.escape)': 'onEscape($event)',
+    '(document:keydown.escape)': 'onEscape($event)',
   },
   template: `@if (isOpen()) {
     <div
@@ -260,6 +261,13 @@ export class StashPopoverComponent {
   ): Promise<void> {
     this.confirmDrop.set(null);
     await this.stash.mutate(kind, entry);
+  }
+
+  protected onEscape(event: Event): void {
+    if (!this.isOpen() || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.close();
   }
 
   close(): void {

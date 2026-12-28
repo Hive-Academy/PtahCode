@@ -77,7 +77,7 @@ describe('AgentMessageAttachmentStore', () => {
     async (state) => {
       const attachments = new AgentMessageAttachmentStore();
       const envelopes = new AgentMessageEnvelopeStore(memory());
-      envelopes.setTerminalListener((envelope) => attachments.releaseForTerminal(envelope));
+      envelopes.subscribe({ terminal: (envelope) => attachments.releaseForTerminal(envelope) });
       const agentId = AgentId.create();
       const { envelope } = await envelopes.put({
         targetAgentId: agentId, laneLineageId: agentId, sender: { kind: 'user' }, senderKey: 'user',
@@ -99,7 +99,7 @@ describe('AgentMessageAttachmentStore', () => {
   it('keeps images while the envelope is still undelivered', async () => {
     const attachments = new AgentMessageAttachmentStore();
     const envelopes = new AgentMessageEnvelopeStore(memory());
-    envelopes.setTerminalListener((envelope) => attachments.releaseForTerminal(envelope));
+    envelopes.subscribe({ terminal: (envelope) => attachments.releaseForTerminal(envelope) });
     const agentId = AgentId.create();
     const { envelope } = await envelopes.put({
       targetAgentId: agentId, laneLineageId: agentId, sender: { kind: 'user' }, senderKey: 'user',

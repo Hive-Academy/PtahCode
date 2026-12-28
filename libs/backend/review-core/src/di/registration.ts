@@ -1,6 +1,7 @@
 import type { DependencyContainer } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { ReviewPolicyService } from '../lib/review-policy.service';
+import { ReviewMentionScanner } from '../lib/review-mention-scanner.service';
 import { ReviewQueueService } from '../lib/review-queue.service';
 import { SqliteReviewRepository } from '../lib/persistence/sqlite-review.repository';
 import { ReviewQueryRepository } from '../lib/persistence/review-query.repository';
@@ -75,6 +76,7 @@ export function registerReviewCore(container: DependencyContainer): void {
   container.registerSingleton(ReviewDependenciesService);
   container.registerSingleton(ReviewChecksService);
   container.registerSingleton(DiscoveryStageRunner);
+  container.registerSingleton(ReviewMentionScanner);
   container.registerSingleton(ContextStageRunner);
   container.registerSingleton(TriageStageRunner);
   container.registerSingleton(LensStageRunner);

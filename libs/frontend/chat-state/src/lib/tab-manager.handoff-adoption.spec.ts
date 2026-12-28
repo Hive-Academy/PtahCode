@@ -112,6 +112,25 @@ describe('TabManagerService — handoff tab adoption (TASK_2026_655)', () => {
     expect(service.tabs()[1].sessionModel).toBe('claude-opus-4-7');
   });
 
+  it('keeps the New Project wizard workflow on the successor tab', () => {
+    service.switchWorkspace(WS_A);
+    const source = service.createTab('source');
+    service.setWorkflow(source, 'harness-new-project');
+
+    service.adoptHandoffTab(payload(source));
+
+    expect(service.tabs()[1].workflow).toBe('harness-new-project');
+  });
+
+  it('gives an ordinary source no workflow on the successor tab', () => {
+    service.switchWorkspace(WS_A);
+    const source = service.createTab('source');
+
+    service.adoptHandoffTab(payload(source));
+
+    expect(service.tabs()[1].workflow).toBeUndefined();
+  });
+
   // TASK_2026_2470: the backend carries the session role to the successor, so
   // the successor tab must stay a Command Center tab. An ordinary tab shows no
   // Hands-on switch and omits `sessionRole` on its next turn, which the backend

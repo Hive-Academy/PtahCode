@@ -126,6 +126,7 @@ describe('parseModelsApiRows', () => {
       { id: 'neg', context_length: -1 },
       { id: 'inf', context_length: Number.POSITIVE_INFINITY },
       { id: 'str', context_length: '128000' },
+      { id: 'unloaded', context_length: 128000, loaded: false },
     ]);
     for (const model of rows) {
       expect(model.contextLength).toBe(0);

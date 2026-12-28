@@ -28,10 +28,11 @@ function request(questions: CodexJsonValue[]): CodexApprovalRequest {
   };
 }
 
-function harness(delivered = true) {
+function harness(delivered = true, customTabId: string = TAB) {
   const mockLogger = createMockLogger();
   const logger: Logger = Object.assign(Object.create(Logger.prototype), mockLogger);
   const sent: Array<{ type: string; payload: unknown }> = [];
+  const heldTabs = new Set<string>();
   const registry = new PendingResponseRegistry<AskUserQuestionResponse, AskUserQuestionRequest>(logger);
   const service = new AskUserQuestionService({
     sendMessage: async (_view, type, payload) => {
@@ -41,16 +42,26 @@ function harness(delivered = true) {
   }, logger, registry);
   const cleanupPendingPermissions = jest.fn();
   const handler: Pick<SdkPermissionHandler, 'createCallback' | 'cleanupPendingPermissions'> = {
-    createCallback: (sessionId, _agent, tabId) =>
-      async (_tool, input, options) =>
-        service.handleAskUserQuestion(input, options.toolUseID, sessionId, options.signal, tabId),
+    createCallback: (sessionId, _agent, tabId, _level, _routing, _resolver, pageQuestionHint) =>
+      async (_tool, input, options) => {
+        const key = pageQuestionHint ?? tabId;
+        if (key && heldTabs.has(key)) {
+          return {
+            behavior: 'deny',
+            message:
+              'Do not ask here. Add the question to the project page with ptah_project_state_update (questions) and go on.',
+            interrupt: false,
+          };
+        }
+        return service.handleAskUserQuestion(input, options.toolUseID, sessionId, options.signal, tabId);
+      },
     cleanupPendingPermissions,
   };
   const ask = createCodexChatUserQuestions({
-    permissionHandler: handler, tabId: () => TAB, logger,
+    permissionHandler: handler, tabId: () => customTabId, logger,
   });
   const prompt = () => sent.find(({ type }) => type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST)?.payload as AskUserQuestionRequest | undefined;
-  return { ask, service, registry, sent, prompt, logger: mockLogger, cleanupPendingPermissions };
+  return { ask, service, registry, sent, heldTabs, prompt, logger: mockLogger, cleanupPendingPermissions };
 }
 
 describe('Codex chat user questions', () => {
@@ -156,5 +167,24 @@ describe('Codex chat user questions', () => {
       'Codex user question cleanup failed',
       expect.objectContaining({ requestId: 7, error: 'cleanup failed' }),
     );
+  });
+
+  it('denies page-question tabs immediately without sending a card or auto-answering on timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = harness(true, 'wizard-tab-non-uuid');
+      h.heldTabs.add('wizard-tab-non-uuid');
+      const result = await h.ask(
+        request([{ id: 'one', header: 'One', question: 'Proceed?', options: [choice] }]),
+        new AbortController().signal,
+      );
+      expect(result).toEqual({});
+      expect(h.sent).toEqual([]);
+      expect(h.registry.size).toBe(0);
+      jest.advanceTimersByTime(ASK_USER_QUESTION_IDLE_TIMEOUT_MS);
+      expect(h.sent).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
