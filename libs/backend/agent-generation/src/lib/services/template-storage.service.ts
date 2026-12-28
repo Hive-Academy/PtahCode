@@ -11,6 +11,7 @@ import { injectable, inject } from 'tsyringe';
 import { readdir, readFile } from 'fs/promises';
 import { join } from 'path';
 import matter from 'gray-matter';
+import { YAML_FRONTMATTER_OPTIONS } from '@ptah-extension/platform-core';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { Result } from '@ptah-extension/shared';
@@ -370,7 +371,7 @@ export class TemplateStorageService implements ITemplateStorageService {
       }
       let parsed: matter.GrayMatterFile<string>;
       try {
-        parsed = matter(fileContent);
+        parsed = matter(fileContent, YAML_FRONTMATTER_OPTIONS);
       } catch (error) {
         return Result.err(
           new TemplateError(

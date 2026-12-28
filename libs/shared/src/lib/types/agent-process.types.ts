@@ -15,6 +15,7 @@ import type {
   ProviderAccountSelection,
 } from './provider-account.types';
 import type {
+  OutcomeDecisionSnapshot,
   OutcomeEffortSource,
   OutcomeModelSource,
   OutcomeRoutingSource,
@@ -109,6 +110,7 @@ export const SYSTEM_CLI_TYPES = [
   'grok',
   'kimi',
   'claude',
+  'codex-api',
 ] as const;
 
 export type SystemCliType = (typeof SYSTEM_CLI_TYPES)[number];
@@ -286,8 +288,8 @@ export interface EffectiveLanePolicy {
 }
 
 export interface LaneSpawnPolicyRefusal {
-  readonly code: 'UNSUPPORTED_LANE_POLICY' | 'PARENT_FULL_AUTO_REFUSES_PROMPT';
-  readonly field: 'permission' | 'network' | 'combination';
+  readonly code: 'UNSUPPORTED_LANE_POLICY' | 'PARENT_FULL_AUTO_REFUSES_PROMPT' | 'MODEL_BELOW_EFFORT_FLOOR';
+  readonly field: 'permission' | 'network' | 'combination' | 'model';
   readonly cli: CliType | 'ptah-cli';
   readonly requested: EffectiveLanePolicy;
   readonly reason: string;
@@ -334,6 +336,10 @@ export interface AgentProcessInfo {
   /** Parent Ptah Claude SDK session that spawned this CLI agent via ptah_agent_spawn.
    *  Mutable: initially set to tab ID, then resolved to real SDK UUID. */
   parentSessionId?: string;
+  /** The lane was started by a child session below yolo. A resume keeps the limit. */
+  readonly limitedByChild?: boolean;
+  /** The lane was started by a child session at yolo. A resume after a restart keeps no limit. */
+  readonly unrestrictedByChild?: boolean;
   /** Human-readable display name for the CLI agent (e.g., 'Codex', 'Copilot SDK'). */
   readonly displayName?: string;
   /** Model identifier used by the CLI agent (e.g., 'gpt-4o'). */
@@ -537,16 +543,21 @@ export interface RouteCalibration {
 }
 
 export interface RouteSpawnFacts {
+  readonly decisionSnapshot?: OutcomeDecisionSnapshot | null;
   readonly routeId: string;
   readonly phaseId: string;
   readonly laneId: string;
   readonly model: string;
   readonly effort: string;
   readonly routedEffort?: string;
+  /** A lane-default route must not restore this model from workspace settings. */
+  readonly belowFloorModel?: string;
   readonly source: Exclude<OutcomeRoutingSource, 'not-routed'>;
   readonly decisionModel: string | null;
   readonly proposalConfidence: number | null;
   readonly calibration?: RouteCalibration | null;
+  /** Set only for `source === 'pin'`. `null` when the policy never checked. */
+  readonly userVerifiedPin?: boolean | null;
 }
 
 export type SpawnRoutingPolicy = 'off' | 'advise' | 'enforce';
@@ -569,15 +580,34 @@ export interface SpawnRoutingBypass {
 }
 
 /**
- * A structured spawn warning (TASK_2026_2404 R21.2). `pinned-at-limit`: the
- * pin proceeds although the spawn ranking holds the pinned lane at its limit;
- * `alternative` is the ranked lane to fall back to, when one exists.
+ * Structured warning emitted when an expired route reference is re-ranked
+ * against live session phase context rather than throwing (PR4 A3).
  */
-export interface SpawnRoutingWarning {
-  readonly code: 'pinned-at-limit';
+export interface RouteFallbackWarning {
+  readonly code: 'route-reranked';
   readonly lane: string;
-  readonly alternative: SpawnRoutingAlternative | null;
+  readonly alternative: null;
 }
+
+/**
+ * A structured spawn warning (TASK_2026_2404 R21.2; TASK_2026_2517 PR4 A3).
+ * - `pinned-at-limit`: the pin proceeds although the spawn ranking holds the
+ *   pinned lane at its limit; `alternative` is the ranked lane to fall back to.
+ * - `route-reranked`: an expired route reference was re-ranked once against
+ *   the caller's live phase context.
+ */
+export type SpawnRoutingWarning =
+  | {
+      readonly code: 'pin-not-user-named';
+      readonly ignoredLane: string;
+      readonly startedLane: string;
+    }
+  | {
+      readonly code: 'pinned-at-limit';
+      readonly lane: string;
+      readonly alternative: SpawnRoutingAlternative | null;
+    }
+  | RouteFallbackWarning;
 
 export interface SpawnRoutingSummary {
   readonly facts: RouteSpawnFacts;
@@ -654,6 +684,16 @@ export interface SpawnAgentRequest {
   readonly externalOwner?: ExternalOwnerKey;
   /** Parent chat level captured by the MCP entry, never supplied by a lane caller. */
   readonly parentLevel?: LanePermissionMode;
+  /**
+   * True when the caller is a child session below yolo. Set by the MCP entry,
+   * never by a lane caller. The lane then gets no more Ptah tools than its child.
+   */
+  readonly limitedByChild?: boolean;
+  /**
+   * True when the caller is a child session at yolo. Set by the MCP entry,
+   * never by a lane caller. It records that the lane has no limit.
+   */
+  readonly unrestrictedByChild?: boolean;
   /** Project-specific guidance (enhanced prompts). Injected by MCP server, NOT set by callers. */
   readonly projectGuidance?: string;
   /** Absolute paths to enabled plugin directories.
@@ -946,8 +986,16 @@ export interface CliSessionReference {
   readonly potentialCapabilities?: CliAdapterManifest;
   /** Canonical workspace identity inherited from the original lane. */
   readonly workspaceKey?: string;
+  /** The lane was started by a limited child session; a restored lane keeps the limit. */
+  readonly limitedByChild?: boolean;
+  /** The lane was started by a child session at yolo; a restored lane keeps no limit. */
+  readonly unrestrictedByChild?: boolean;
   /** Model selected for this lane, when known. */
   readonly model?: string;
+  /** Lane-default exclusion for cold resume. The workspace supplies the live policy. */
+  readonly floorExclusion?: Pick<RouteSpawnFacts, 'routeId' | 'phaseId' | 'source' | 'effort'> & {
+    readonly belowFloorModel: string;
+  };
   /** Ptah's branded AgentId that ran this session */
   readonly agentId: AgentId;
   /** Task description the agent was given */

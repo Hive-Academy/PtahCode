@@ -128,6 +128,7 @@ describe('TurnEndHandlerService — background fallback', () => {
   let findKeyByAgentIdMock: jest.Mock;
   let getSubagentMock: jest.Mock;
   let warn: jest.SpyInstance;
+  let debug: jest.SpyInstance;
 
   const knownEntry: BackgroundAgentEntry = {
     toolCallId: 'toolu_abc',
@@ -178,6 +179,7 @@ describe('TurnEndHandlerService — background fallback', () => {
     } as unknown as BackgroundAgentStore;
 
     warn = jest.spyOn(console, 'warn').mockImplementation();
+    debug = jest.spyOn(console, 'debug').mockImplementation();
 
     TestBed.configureTestingModule({
       providers: [
@@ -200,6 +202,7 @@ describe('TurnEndHandlerService — background fallback', () => {
 
   afterEach(() => {
     warn.mockRestore();
+    debug.mockRestore();
     TestBed.resetTestingModule();
   });
 
@@ -257,13 +260,14 @@ describe('TurnEndHandlerService — background fallback', () => {
       expect(setTurnEndedFieldsMock).not.toHaveBeenCalled();
     });
 
-    it('warns when neither an active nor a background tab is found', () => {
+    it('logs at debug when neither an active nor a background tab is found', () => {
       crossWsTab = null;
 
       service.handleTurnEnded(makeTurnEndedPayload());
 
       expect(updateBackgroundTabMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] handleTurnEnded: no tab bound to sessionId',
         expect.objectContaining({ sessionId: SESS_BG }),
       );
@@ -339,7 +343,7 @@ describe('TurnEndHandlerService — background fallback', () => {
       expect(setPendingBackgroundTasksMock).not.toHaveBeenCalled();
     });
 
-    it('still completes a known agent when no tab is found anywhere, then warns', () => {
+    it('still completes a known agent when no tab is found anywhere, then logs at debug', () => {
       crossWsTab = null;
       findByAgentIdMock.mockReturnValue(knownEntry);
 
@@ -347,7 +351,8 @@ describe('TurnEndHandlerService — background fallback', () => {
 
       expect(onCompletedMock).toHaveBeenCalledTimes(1);
       expect(updateBackgroundTabMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] handleSubagentEnded: no tab bound to sessionId',
         expect.objectContaining({ sessionId: SESS_BG }),
       );
@@ -476,14 +481,15 @@ describe('TurnEndHandlerService — background fallback', () => {
       expect(handleChatErrorMock).not.toHaveBeenCalled();
     });
 
-    it('warns without routing handleChatError when no tab is found anywhere', () => {
+    it('logs at debug without routing handleChatError when no tab is found anywhere', () => {
       crossWsTab = null;
 
       service.handleTurnFailed(makeTurnFailedPayload());
 
       expect(updateBackgroundTabMock).not.toHaveBeenCalled();
       expect(handleChatErrorMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] handleTurnFailed: no tab bound to sessionId',
         expect.objectContaining({ sessionId: SESS_BG }),
       );

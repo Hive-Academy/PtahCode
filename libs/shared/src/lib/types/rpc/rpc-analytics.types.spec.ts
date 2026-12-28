@@ -70,6 +70,19 @@ describe('usage analytics source status and worktree totals', () => {
 });
 
 describe('usage analytics contract', () => {
+  it.each(['claude-opus-5[1m]', 'claude-opus-4@1m', 'Gemini 3.1 Pro (High)'])('accepts provider model %s only in model fields', (modelId) => {
+    expect(UsageFactSchema.shape.modelId.parse(modelId)).toBe(modelId);
+    expect(UsageTopSessionSchema.shape.modelId.parse(modelId)).toBe(modelId);
+    expect(UsageFactSchema.shape.providerId.safeParse(modelId).success).toBe(false);
+    expect(UsageFactSchema.shape.sourceId.safeParse(modelId).success).toBe(false);
+    expect(UsageTopSessionSchema.shape.sessionId.safeParse(modelId).success).toBe(false);
+  });
+
+  it.each(['<script>', '<synthetic>', '', ' ', 'x'.repeat(161)])('rejects invalid model %s', (modelId) => {
+    expect(UsageFactSchema.shape.modelId.safeParse(modelId).success).toBe(false);
+    expect(UsageTopSessionSchema.shape.modelId.safeParse(modelId).success).toBe(false);
+  });
+
   it('validates bounded session rows and nullable unpriced cost', () => {
     const row = { sessionId: 'abc', title: 'Session', providerId: 'anthropic', modelId: 'm', costUsd: null, unpriced: true, tokens: 20, messageCount: 1, subagentCount: 0, lastActive: '2026-10-20T00:00:00.000Z' };
     expect(UsageTopSessionSchema.safeParse(row).success).toBe(true);

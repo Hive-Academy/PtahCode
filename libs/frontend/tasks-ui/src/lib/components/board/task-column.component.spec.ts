@@ -285,7 +285,7 @@ describe('TaskColumnComponent', () => {
       expect(host.className).toContain('flex-1');
       expect(host.className).toContain('basis-0');
       expect(host.className).toContain('min-w-[240px]');
-      expect(host.className).not.toContain('flex-none');
+      expect(host.classList.contains('flex-none')).toBe(false);
 
       fixture.componentRef.setInput('tasks', []);
       fixture.detectChanges();

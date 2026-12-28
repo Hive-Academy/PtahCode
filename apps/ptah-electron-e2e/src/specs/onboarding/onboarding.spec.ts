@@ -23,10 +23,15 @@ test('first run reaches Ready, can be skipped, and the menu reopens Home', async
   await ui.prepare();
 
   await expect(page.getByTestId('ready-connection-step')).toBeVisible();
-  await page.getByTestId('ready-continue-anyway').click();
+  const skipStep = page.getByRole('button', { name: 'Skip', exact: true });
+  await skipStep.click();
+
+  await expect(page.getByTestId('ready-project-step')).toBeVisible();
+  await skipStep.click();
 
   await expect(page.getByTestId('ready-settings-step')).toBeVisible();
-  await page.getByTestId('ready-settings-skip').click();
+  await skipStep.click();
+  await expect(page.locator('ptah-onboarding-home')).toBeVisible();
 
   // Reload proves skipping was persisted: the first-run Ready step stays gone.
   await page.reload();

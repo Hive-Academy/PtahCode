@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage 1 of 6 - Domain model</title>
+<style>
+  :root { --bg:#ffffff; --fg:#1d232b; --muted:#5b6674; --line:#d9dee5; --card:#f6f8fa; --accent:#2b6cb0; }
+  html[data-theme="dark"] { --bg:#15191f; --fg:#e7ebf0; --muted:#9aa5b1; --line:#2c343e; --card:#1c222a; --accent:#7fb2e8; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:860px; margin:0 auto; padding:24px 18px 48px; }
+  h1 { font-size:1.6rem; margin:.2rem 0 .4rem; }
+  h2 { font-size:1.2rem; margin:2rem 0 .5rem; border-bottom:1px solid var(--line); padding-bottom:.25rem; }
+  h3 { font-size:1rem; margin:1.2rem 0 .3rem; }
+  .stage { color:var(--accent); font-weight:600; font-size:.9rem; text-transform:uppercase; letter-spacing:.04em; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 16px; margin:12px 0; }
+  .muted { color:var(--muted); }
+  table { width:100%; border-collapse:collapse; margin:8px 0; font-size:.95rem; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size:.9em; }
+  .root { font-weight:700; color:var(--accent); }
+  ol.story li { margin:.35rem 0; }
+  ul { padding-left:1.2rem; }
+</style>
+</head>
+<body>
+<main>
+<div class="stage">Stage 1 of 6</div>
+<h1>Domain model for the creator community platform</h1>
+<p class="muted">Read this page top to bottom. Every term is explained where it first appears.</p>
+
+<h2>What is true whichever option you pick later</h2>
+<p>Your product has one shared fact that every later decision depends on: a <strong>member</strong> (a consumer who joins a creator's community) pays for access, and that payment decides what they can see and do. Whether you use one program or many, and whichever login or payment provider you choose, the business rules below still hold. The pieces that move are where the code lives, not what the rules are.</p>
+
+<h2>The words used on this page</h2>
+<div class="card">
+<p><strong>Bounded context</strong> - one area of the business with its own words and rules. Example: "member" in the Membership area means someone who pays; "member" in the Community area means someone who can post. Same word, different meaning, so they get separate areas.</p>
+<p><strong>Aggregate</strong> - a cluster of related data that must change together and be saved in one transaction (all-or-nothing database write). Example: a post and its comments change together; a membership and its status change together.</p>
+<p><strong>Aggregate root</strong> - the one object in an aggregate that every outside change must go through. Example: the <span class="root">Post</span> is the root; code outside never edits a comment directly.</p>
+<p><strong>Entity</strong> - an object that has a unique identity and changes over time. Example: a specific membership, identified by its id.</p>
+<p><strong>Domain event</strong> - a recorded fact that something happened, sent to other areas. Example: <code>MembershipActivated</code> tells the Community area to grant access.</p>
+<p><strong>Core / supporting / generic</strong> - how much a capability is your competitive advantage. <em>Core</em>: what makes your product different; you build it. <em>Supporting</em>: needed, not unique; build it simply or outsource it. <em>Generic</em>: common machinery (login, card payments, email) that many products solve the same way; you normally adopt an existing solution.</p>
+</div>
+
+<h2>How strongly this product needs domain modelling</h2>
+<p>A quick score from the five questions the architecture skill uses. These are my estimates from your intake; the team-size and audit answers are assumptions I have not confirmed with you.</p>
+<table>
+<tr><th>Question</th><th>Answer</th><th>Why</th></tr>
+<tr><td>Do things have complex lifecycles?</td><td>Yes</td><td>A membership goes trial, active, past-due, cancelled. A course enrolment has progress.</td></tr>
+<tr><td>Do business rules span several things?</td><td>Yes</td><td>Access to a course depends on the membership, which depends on a payment.</td></tr>
+<tr><td>Do parts use different words?</td><td>Yes</td><td>"Member", "subscriber", "user" differ by area.</td></tr>
+<tr><td>Are audit trails needed?</td><td>Assumed yes</td><td>Money movement normally needs a record of who paid what. Not stated in your intake.</td></tr>
+<tr><td>Will several teams work on it?</td><td>Assumed no</td><td>Not stated. Your three-month launch suggests a small team.</td></tr>
+</table>
+<p><strong>Result: about 4 of 5.</strong> That means strategic modelling: split into bounded contexts first, then apply the detailed patterns (aggregates, events) to the areas that carry the rules.</p>
+
+<h2>The bounded contexts</h2>
+<p>Your three areas are the starting point. I added two more because every product needs them: login (Identity) and messages to people (Notifications).</p>
+<table>
+<tr><th>Context</th><th>What it owns</th><th>Class</th></tr>
+<tr><td><strong>Community</strong></td><td>Posts, comments, reactions, community settings, who can moderate.</td><td>Core</td></tr>
+<tr><td><strong>Membership &amp; Payments</strong></td><td>Plans and prices, who is a member and until when, the rule that splits a payment between creator and platform.</td><td>Core (rules); money movement inside it is generic</td></tr>
+<tr><td><strong>Courses</strong></td><td>Courses, modules, lessons, enrolments, progress.</td><td>Supporting</td></tr>
+<tr><td><strong>Identity</strong></td><td>Accounts, sign-in, sessions, password reset, roles inside a community.</td><td>Generic (sign-in) with supporting roles</td></tr>
+<tr><td><strong>Notifications</strong></td><td>Emails and push messages to members.</td><td>Generic</td></tr>
+</table>
+
+<h3>Capabilities inside each context</h3>
+<p>A core context often holds generic machinery. Those parts are the ones teams quietly hand-write, so each is listed.</p>
+<table>
+<tr><th>Capability</th><th>Context</th><th>Class</th><th>Note</th></tr>
+<tr><td>Discussion feed and posting</td><td>Community</td><td>Core</td><td>Your main differentiator.</td></tr>
+<tr><td>Access rules (who sees which space)</td><td>Community</td><td>Core</td><td>Driven by membership status.</td></tr>
+<tr><td>Moderation tools</td><td>Community</td><td>Supporting</td><td>Could be outsourced later.</td></tr>
+<tr><td>Plans and pricing rules</td><td>Membership &amp; Payments</td><td>Core</td><td>What a creator sells.</td></tr>
+<tr><td>Platform fee split between creator and platform</td><td>Membership &amp; Payments</td><td>Core</td><td>Your revenue rule.</td></tr>
+<tr><td>Card capture, recurring billing, retries</td><td>Membership &amp; Payments</td><td>Generic</td><td>Adopt a payment provider.</td></tr>
+<tr><td>Creator payout onboarding and identity checks</td><td>Membership &amp; Payments</td><td>Generic</td><td>Adopt a payout-capable provider.</td></tr>
+<tr><td>Course structure and progress</td><td>Courses</td><td>Supporting</td><td>Build simply.</td></tr>
+<tr><td>Video hosting and streaming</td><td>Courses</td><td>Generic</td><td>Adopt a video host.</td></tr>
+<tr><td>Sign-in, passwords, sessions</td><td>Identity</td><td>Generic</td><td>See the note below.</td></tr>
+<tr><td>Email and push delivery</td><td>Notifications</td><td>Generic</td><td>Adopt a sending service.</td></tr>
+</table>
+<div class="card"><strong>Note on your login requirement.</strong> You want your own login so you fully own user data. Owning the data and writing the sign-in code are different things. The sourcing stage will set out that difference and the options; I have not decided it here.</div>
+
+<h2>One real story, end to end</h2>
+<p>Maya is a consumer. Jane runs a fitness community with a monthly plan. Here is what happens, one area at a time:</p>
+<ol class="story">
+<li><strong>Identity:</strong> Maya creates an account. Emits <code>UserRegistered</code>.</li>
+<li><strong>Membership &amp; Payments:</strong> Maya picks Jane's monthly plan. A membership is created in status <em>pending</em>.</li>
+<li><strong>Payments provider (generic):</strong> the card is charged. The provider reports success.</li>
+<li><strong>Membership &amp; Payments:</strong> the membership moves to <em>active</em> and the platform fee is recorded. Emits <code>MembershipActivated</code>.</li>
+<li><strong>Community:</strong> receives <code>MembershipActivated</code> and lets Maya read and post in Jane's space. Maya posts a question.</li>
+<li><strong>Courses:</strong> Maya enrols in an onboarding course. The course area checks her active membership by id, never by reading the membership's internal data.</li>
+<li><strong>Notifications:</strong> receives the enrolment event and emails Maya a welcome message.</li>
+</ol>
+<p class="muted">Each area changes only its own data. Areas talk through events and ids. That is what lets an area move out later.</p>
+
+<h2>Aggregates and their roots</h2>
+<table>
+<tr><th>Context</th><th>Aggregate (root in bold)</th><th>Entities and values inside</th></tr>
+<tr><td>Community</td><td><span class="root">Community</span></td><td>Spaces, settings, moderator list.</td></tr>
+<tr><td>Community</td><td><span class="root">Post</span></td><td>Comments, reactions.</td></tr>
+<tr><td>Membership &amp; Payments</td><td><span class="root">Plan</span></td><td>Price, billing interval, currency.</td></tr>
+<tr><td>Membership &amp; Payments</td><td><span class="root">Membership</span></td><td>Member id, plan id, status, period end.</td></tr>
+<tr><td>Courses</td><td><span class="root">Course</span></td><td>Modules and lessons.</td></tr>
+<tr><td>Courses</td><td><span class="root">Enrolment</span></td><td>Member id, course id, progress records.</td></tr>
+<tr><td>Identity</td><td><span class="root">User</span></td><td>Credentials reference, sessions.</td></tr>
+</table>
+<p>Rule: one aggregate changes per transaction, and aggregates refer to each other by id only. A <strong>Membership</strong> stores the member's id, not the whole <strong>User</strong>.</p>
+
+<h2>Open points on this model</h2>
+<ul>
+<li>I assumed a small team and an audit need for money. If either is wrong, the model is still valid; the audit trail would only grow.</li>
+<li>Whether creators' public pages must appear in search engines is unknown. It affects the frontend choice in the sourcing stage, not this model.</li>
+<li>A member belongs to many communities. The model treats the <strong>community</strong> as the boundary every rule sits inside.</li>
+</ul>
+</main>
+<script>
+let nonce = null;
+const sendHeight = () => {
+  if (!nonce) return;
+  const px = Math.max(160, Math.min(1600, Math.ceil(document.documentElement.scrollHeight)));
+  parent.postMessage({ type: 'height', px, nonce }, '*');
+};
+addEventListener('message', (event) => {
+  if (event.source !== parent) return;
+  const data = event.data;
+  if (data?.type !== 'theme' || !['light', 'dark'].includes(data.mode) ||
+      typeof data.nonce !== 'string' || !data.vars || typeof data.vars !== 'object') return;
+  nonce = data.nonce;
+  document.documentElement.dataset.theme = data.mode;
+  for (const [name, value] of Object.entries(data.vars)) {
+    if (typeof value === 'string') document.documentElement.style.setProperty(name, value);
+  }
+  sendHeight();
+});
+new ResizeObserver(sendHeight).observe(document.documentElement);
+addEventListener('click', (event) => {
+  const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+  if (!link) return;
+  const url = new URL(link.href, location.href);
+  if (!['http:', 'https:'].includes(url.protocol)) return;
+  event.preventDefault();
+  if (nonce) parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
+});
+</script>
+</body>
+</html>

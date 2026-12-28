@@ -48,9 +48,7 @@ describe('wireErrorReporting', () => {
     errors = [];
   });
 
-  const wire = (
-    overrides: Partial<ErrorReportingOptions> = {},
-  ): IDisposable =>
+  const wire = (overrides: Partial<ErrorReportingOptions> = {}): IDisposable =>
     wireErrorReporting({
       dsn: DSN,
       environment: 'production',
@@ -144,6 +142,16 @@ describe('wireErrorReporting', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(errors.map((error) => error.message)).toEqual(['close timed out']);
+  });
+
+  it('treats an unreadable setting as off and reports it', () => {
+    wire({
+      readEnabled: () => {
+        throw new Error('settings store not ready');
+      },
+    });
+    expect(sentry.initialize).not.toHaveBeenCalled();
+    expect(errors.map((e) => e.message)).toEqual(['settings store not ready']);
   });
 
   it('stops reacting to the setting once disposed', () => {

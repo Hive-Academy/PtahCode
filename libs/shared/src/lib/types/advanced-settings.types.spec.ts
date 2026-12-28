@@ -34,13 +34,17 @@ const booleanSettings = ADVANCED_SETTINGS.filter(
 
 describe('ADVANCED_SETTINGS table', () => {
   it('enables idle compaction by default for chats of at least 750,000 tokens', () => {
-    expect(booleanSetting('compaction.idleCompactionEnabled').default).toBe(true);
-    expect(numberSetting('compaction.idleCompactionMinTokens').default).toBe(750_000);
+    expect(booleanSetting('compaction.idleCompactionEnabled').default).toBe(
+      true,
+    );
+    expect(numberSetting('compaction.idleCompactionMinTokens').default).toBe(
+      750_000,
+    );
   });
 
-  it('describes the 28 surfaced keys, each once', () => {
+  it('describes the 29 surfaced keys, each once', () => {
     const keys = ADVANCED_SETTINGS.map((setting) => setting.key);
-    expect(keys).toHaveLength(28);
+    expect(keys).toHaveLength(29);
     expect(new Set(keys).size).toBe(keys.length);
   });
 
@@ -65,9 +69,12 @@ describe('ADVANCED_SETTINGS table', () => {
   });
 
   it('keeps the Codex group id and web search key while naming its new destination', () => {
-    expect(ADVANCED_SETTING_GROUPS.find((group) => group.id === 'codex-agents'))
-      .toMatchObject({ title: 'Agent behavior' });
-    expect(booleanSetting('agentOrchestration.codexWebSearch').group).toBe('codex-agents');
+    expect(
+      ADVANCED_SETTING_GROUPS.find((group) => group.id === 'codex-agents'),
+    ).toMatchObject({ title: 'Agent behavior' });
+    expect(booleanSetting('agentOrchestration.codexWebSearch').group).toBe(
+      'codex-agents',
+    );
   });
 
   it.each(ADVANCED_SETTINGS.map((setting) => [setting.key, setting] as const))(
@@ -112,6 +119,7 @@ describe('ADVANCED_SETTINGS table', () => {
     ['cron.maxConcurrentJobs', 1, 16, true],
     ['cron.catchupWindowMs', 0, 86_400_000, true],
     ['harness.preflightTimeoutMs', 100, 60_000, true],
+    ['canvas.maxRunningSessions', 0, 50, true],
   ] as const)('%s is bounded %d-%d (integer: %s)', (key, min, max, integer) => {
     const setting = numberSetting(key);
     expect(setting.min).toBe(min);
@@ -126,7 +134,9 @@ describe('ADVANCED_SETTINGS table', () => {
     'agentBudget.maxDurationMin',
   ] as const)('describes %s as advisory', (key) => {
     const { help } = numberSetting(key);
-    expect(help).toContain('Ptah advises the agent to hand off at its next milestone');
+    expect(help).toContain(
+      'Ptah advises the agent to hand off at its next milestone',
+    );
     expect(help).toContain('warning ratio');
     expect(help).toContain('Ptah never pauses or stops the agent.');
   });
@@ -175,6 +185,31 @@ describe('ADVANCED_SETTINGS table', () => {
     expect(ADVANCED_SETTING_GROUPS.map((group) => group.id)).toContain(
       'privacy',
     );
+  });
+});
+
+describe('canvas.maxRunningSessions', () => {
+  it('is a live whole-number setting in the canvas group, 15 by default', () => {
+    const setting = numberSetting('canvas.maxRunningSessions');
+    expect(setting.group).toBe('canvas');
+    expect(setting.default).toBe(15);
+    expect(setting.apply).toBe('live');
+    expect(ADVANCED_SETTING_GROUPS.map((group) => group.id)).toContain(
+      'canvas',
+    );
+  });
+
+  it.each([0, 1, 15, 50])('accepts %d', (value) => {
+    const setting = numberSetting('canvas.maxRunningSessions');
+    expect(validateAdvancedSettingValue(setting, value)).toEqual({
+      ok: true,
+      value,
+    });
+  });
+
+  it.each([-1, 51, 1.5, Number.NaN, '15', null])('rejects %p', (value) => {
+    const setting = numberSetting('canvas.maxRunningSessions');
+    expect(validateAdvancedSettingValue(setting, value).ok).toBe(false);
   });
 });
 
@@ -274,9 +309,15 @@ describe('validateAdvancedSettingValue', () => {
 describe('optional compaction threshold', () => {
   const setting = numberSetting('compaction.threshold');
   it.each([100_000, 1_000_000, null])('accepts %s', (value) => {
-    expect(validateAdvancedSettingValue(setting, value)).toEqual({ ok: true, value });
+    expect(validateAdvancedSettingValue(setting, value)).toEqual({
+      ok: true,
+      value,
+    });
   });
-  it.each([0, 99_999, 1_000_001, 100_000.5, '', undefined])('refuses %s', (value) => {
-    expect(validateAdvancedSettingValue(setting, value).ok).toBe(false);
-  });
+  it.each([0, 99_999, 1_000_001, 100_000.5, '', undefined])(
+    'refuses %s',
+    (value) => {
+      expect(validateAdvancedSettingValue(setting, value).ok).toBe(false);
+    },
+  );
 });

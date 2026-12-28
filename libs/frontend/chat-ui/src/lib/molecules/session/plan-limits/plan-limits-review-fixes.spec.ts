@@ -211,3 +211,21 @@ describe('plan-limits review fixes', () => {
     expect(JSON.stringify(vm)).not.toContain('≥<');
   });
 });
+
+describe('owner rows of an account with several pools', () => {
+  it.each([null, 'gemini-4-hydrogen-low'])(
+    'shows every pool window once, as a chart or as a row (scope %s)',
+    (modelScope) => {
+      const vm = buildStatsLimitViewModel(input({
+        owners: [snapshot(AGY, { windows: [agy('Gemini Models', 72), agy('Claude and GPT models', 5)] })],
+        laneRuns: [run({ modelScope })],
+      }));
+      const provider = vm.providerLimits.find((entry) => entry.windows.some((tile) => tile.kind === 'window'));
+      const shown = [
+        ...(provider?.windows ?? []).filter((tile) => tile.kind === 'window').map((tile) => tile.window?.group),
+        ...(provider?.ownerDetails ?? []).filter((row) => row.note === '').map((row) => row.group),
+      ];
+      expect(shown.sort()).toEqual(['Claude and GPT models', 'Gemini Models']);
+    },
+  );
+});

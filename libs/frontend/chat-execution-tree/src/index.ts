@@ -22,6 +22,7 @@ export {
   buildToolNode,
   buildToolChildren,
   collectTools,
+  isAgentDispatchStart,
 } from './lib/builders/tool-node.fn';
 export type {
   BuilderDeps,

@@ -55,8 +55,18 @@ export function wireErrorReporting(
       error instanceof Error ? error : new Error(String(error)),
     );
   };
+  const isEnabled = (): boolean => {
+    try {
+      return options.readEnabled();
+    } catch (error: unknown) {
+      // degradation-audit: reported - an unreadable setting counts as off, the
+      // more private choice; it must not fail boot or the settings write.
+      report(error);
+      return false;
+    }
+  };
   const apply = (): void => {
-    if (options.readEnabled()) {
+    if (isEnabled()) {
       if (!options.dsn) return;
       const initOptions: SentryInitOptions = {
         dsn: options.dsn,

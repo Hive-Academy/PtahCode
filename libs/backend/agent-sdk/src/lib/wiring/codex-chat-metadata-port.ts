@@ -1,5 +1,8 @@
 import { CodexRuntimeCompositionError } from './codex-runtime-composition-error';
-import type { SessionMetadataStore } from '../session-metadata-store';
+import {
+  sessionQuestionCards,
+  type SessionMetadataStore,
+} from '../session-metadata-store';
 import type { CodexChatMetadataPort } from '../codex-app-server/codex-chat-adapter';
 
 /** Pass the initialized lookup as the writer so persistence also updates routing. */
@@ -12,6 +15,8 @@ export function createCodexChatMetadataPort(
 ): CodexChatMetadataPort {
   return {
     ...(usageStore ? {
+      readQuestionCards: async (sessionId) =>
+        sessionQuestionCards(await usageStore.get(sessionId)),
       readUsage: async (sessionId) => {
         const row = await usageStore.get(sessionId);
         return {
@@ -31,23 +36,21 @@ export function createCodexChatMetadataPort(
         usageStore.updateCodexTurnDuration(sessionId, duration),
     } satisfies Pick<
       CodexChatMetadataPort,
-      'readUsage' | 'persistUsage' | 'persistDuration'
+      'readQuestionCards' | 'readUsage' | 'persistUsage' | 'persistDuration'
     > : {}),
     completedTurn: (sessionId) => store.incrementCodexMessageCount(sessionId),
-    save: (sessionId, identity, title) => {
+    save: async (sessionId, identity, title, questionCards) => {
       if (sessionId !== identity.threadId) {
-        return Promise.reject(
-          new CodexRuntimeCompositionError('session-thread-mismatch'),
-        );
+        throw new CodexRuntimeCompositionError('session-thread-mismatch');
       }
-      return store.updateCodexExecution(sessionId, () => ({
+      await store.updateCodexExecution(sessionId, () => ({
         version: 1,
         runtime: 'codex-app-server',
         sessionId,
         providerId: identity.providerId,
         workspaceId: identity.workspaceId,
         codex: { normalizedHome: identity.normalizedHome },
-      }), undefined, title);
+      }), undefined, title, questionCards);
     },
   };
 }

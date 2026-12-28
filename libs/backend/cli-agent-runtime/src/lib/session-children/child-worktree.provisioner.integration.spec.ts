@@ -12,13 +12,18 @@ import {
   readFileSync,
   realpathSync,
   rmdirSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { IOutputChannel } from '@ptah-extension/platform-core';
-import { addManagedWorktree, execGit, removeManagedWorktree } from '@ptah-extension/vscode-core';
+import {
+  addManagedWorktree,
+  execGit,
+  removeManagedWorktree,
+} from '@ptah-extension/vscode-core';
 import { ChildWorktreeProvisioner } from './child-worktree.provisioner';
 
 jest.mock('@ptah-extension/vscode-core', () => {
@@ -139,6 +144,87 @@ describe('ChildWorktreeProvisioner (real git)', () => {
     await git(root, 'branch', '-D', 'already-there');
   });
 
+  describe('with a linked directory', () => {
+    let sandbox: string;
+    let repo: string;
+
+    // A junction needs no privilege on Windows; other platforms ignore the type.
+    const linkDirectory = (target: string, link: string): void =>
+      symlinkSync(target, link, 'junction');
+
+    beforeEach(async () => {
+      sandbox = realpathSync.native(
+        mkdtempSync(join(tmpdir(), 'ptah-child-wt-link-')),
+      );
+      repo = join(sandbox, 'repo');
+      await git(root, 'clone', '--quiet', root, repo);
+      mkdirSync(join(repo, 'node_modules'));
+    });
+
+    afterEach(() => disposeTemporaryTree(sandbox));
+
+    it.each([
+      ['an existing directory', true],
+      ['a missing directory', false],
+    ])(
+      'writes nothing outside when the worktree parent links to %s',
+      async (_label, exists) => {
+        const outside = join(sandbox, 'outside');
+        mkdirSync(outside);
+        linkDirectory(outside, join(repo, '.claude-worktrees'));
+        if (!exists) rmdirSync(outside);
+
+        const result = await provisioner.create(repo, 'feat/escape');
+
+        if (exists) expect(readdirSync(outside)).toEqual([]);
+        else expect(existsSync(outside)).toBe(false);
+        expect(result).toMatchObject({ ok: false });
+        if (exists) {
+          expect(result).toMatchObject({
+            refusal: 'worktree-outside-workspace',
+          });
+          expect(
+            jest
+              .mocked(execGit)
+              .mock.calls.some(
+                ([args]) => args[0] === 'worktree' && args[1] === 'add',
+              ),
+          ).toBe(false);
+        }
+        expect(await git(repo, 'branch', '--list', 'feat/escape')).toBe('');
+      },
+    );
+
+    it('refuses to attach a worktree that resolves outside', async () => {
+      const outside = join(sandbox, 'outside');
+      await git(repo, 'worktree', 'add', '-q', '-b', 'feat/out', outside);
+      const link = join(repo, 'linked');
+      linkDirectory(outside, link);
+
+      await expect(
+        provisioner.attach(repo, 'feat/out', link),
+      ).resolves.toMatchObject({
+        ok: false,
+        refusal: 'worktree-outside-workspace',
+      });
+    });
+
+    it('does not refuse a workspace root that is itself a link as outside', async () => {
+      const linkedRoot = join(sandbox, 'linked-root');
+      linkDirectory(repo, linkedRoot);
+
+      const result = await provisioner.create(linkedRoot, 'feat/linked-root');
+
+      expect(result).not.toMatchObject({
+        refusal: 'worktree-outside-workspace',
+      });
+      const [name] = readdirSync(join(repo, '.claude-worktrees'));
+      expect(
+        existsSync(join(repo, '.claude-worktrees', name, 'README.md')),
+      ).toBe(true);
+    });
+  });
+
   it('unlocks a failed owned checkout before removing it and deleting its branch', async () => {
     jest.mocked(execGit).mockImplementation(async (args, cwd, options) => {
       const result = await realGit(args, cwd, options);
@@ -174,7 +260,15 @@ describe('ChildWorktreeProvisioner (real git)', () => {
     let path = '';
     let retry: ReturnType<typeof provisioner.create> | undefined;
     const branch = 'feat/timeout-retry';
-    const create = () => provisioner.create(root, branch, undefined, undefined, undefined, 'original-start');
+    const create = () =>
+      provisioner.create(
+        root,
+        branch,
+        undefined,
+        undefined,
+        undefined,
+        'original-start',
+      );
     jest.mocked(execGit).mockImplementation(async (args, cwd, options) => {
       const result = await realGit(args, cwd, options);
       if (args[0] === 'worktree' && args[1] === 'add') {
@@ -197,7 +291,14 @@ describe('ChildWorktreeProvisioner (real git)', () => {
     });
     await git(root, 'worktree', 'unlock', path);
     await expect(
-      provisioner.create(root, branch, 'another-base', undefined, undefined, 'independent-start'),
+      provisioner.create(
+        root,
+        branch,
+        'another-base',
+        undefined,
+        undefined,
+        'independent-start',
+      ),
     ).resolves.toMatchObject({ ok: false, refusal: 'branch-exists' });
     const complete = await create();
     expect(complete).toMatchObject({ ok: true });
@@ -214,18 +315,35 @@ describe('ChildWorktreeProvisioner (real git)', () => {
   it('keeps a normal checkout recoverable until the provider commits it', async () => {
     const branch = 'feat/provider-settlement';
     const owner = 'provider-start';
-    const result = await provisioner.create(root, branch, undefined, undefined, undefined, owner);
+    const result = await provisioner.create(
+      root,
+      branch,
+      undefined,
+      undefined,
+      undefined,
+      owner,
+    );
     if (!result.ok) throw new Error(result.detail);
     const restarted = new ChildWorktreeProvisioner(output, null);
     const reconcile = (id: string) =>
-      restarted.reconcile(root, branch, id, new AbortController().signal, () => undefined);
+      restarted.reconcile(
+        root,
+        branch,
+        id,
+        new AbortController().signal,
+        () => undefined,
+      );
     try {
-      await expect(reconcile('another-start')).resolves.toEqual({ kind: 'liveness-unknown' });
+      await expect(reconcile('another-start')).resolves.toEqual({
+        kind: 'liveness-unknown',
+      });
       const path = result.worktree.worktreePath;
-      await expect(addManagedWorktree(root, path, branch, false, realGit))
-        .rejects.toThrow('Checkout requires reconciliation');
-      await expect(removeManagedWorktree(root, path, true, realGit))
-        .rejects.toThrow('Checkout requires reconciliation');
+      await expect(
+        addManagedWorktree(root, path, branch, false, realGit),
+      ).rejects.toThrow('Checkout requires reconciliation');
+      await expect(
+        removeManagedWorktree(root, path, true, realGit),
+      ).rejects.toThrow('Checkout requires reconciliation');
       await expect(reconcile(owner)).resolves.toEqual({ kind: 'complete' });
       await restarted.commitCheckout(result.worktree);
       await expect(reconcile(owner)).resolves.toEqual({ kind: 'absent' });

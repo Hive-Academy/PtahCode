@@ -1,5 +1,10 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { ProviderSessionEventBody } from '@ptah-extension/provider-session-contracts';
+import {
+  antigravityMcpToolName,
+  isAgentDispatchTool,
+  isTaskToolInput,
+} from '@ptah-extension/shared';
 
 const MAX_TOOL_OUTPUT_CHARS = 64 * 1024;
 const TRUNCATION_MARKER = '\n… [output truncated]';
@@ -15,12 +20,14 @@ const USER_MESSAGE_ITEM = 'user-message';
  * the terminal update falls back to these (PR #1450 review).
  */
 interface ToolCallDetails {
+  readonly name?: string;
   readonly kind?: string;
   readonly title?: string;
   readonly output?: string;
   readonly input?: Record<string, unknown>;
   readonly path?: string;
   readonly diffs?: ReadonlyMap<string, ToolDiff>;
+  readonly isTaskTool?: boolean;
 }
 
 interface ToolDiff {
@@ -43,6 +50,8 @@ export interface AcpSessionUpdateMapper {
 
 export interface AcpSessionUpdateMapperOptions {
   readonly extractExitCode?: (rawOutput: unknown) => number | undefined;
+  /** Classify subagent/task calls from supported Antigravity tool metadata. */
+  readonly classifyAntigravityTaskTool?: boolean;
 }
 
 /** A notice a stop reason adds to the turn (rendered as an info or error row). */
@@ -125,11 +134,91 @@ function toolDiffs(content: unknown): ToolDiff[] {
   });
 }
 
+/** agy names Ptah's own MCP attachment `ptah_lane`; its cards read `mcp__ptah__*`. */
+const AGY_PTAH_SERVER = 'ptah_lane';
+
+/** The title of a Ptah tool agy loaded up front and calls directly. */
+const AGY_DIRECT_PTAH_TITLE = /^Run mcp_ptah_lane_(\w+)$/;
+
+/** A string field that agy may send JSON-quoted (`"\"ptah_lane\""`). */
+function unquoted(value: unknown): string | undefined {
+  const text = stringValue(value);
+  return text?.replace(/^"(.*)"$/, '$1') || undefined;
+}
+
+/** The tool arguments inside an agy MCP envelope: an object, or its JSON text. */
+function mcpArguments(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== 'string') return isRecord(value) ? value : undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    // degradation-audit: optional-capability - unreadable arguments leave the
+    // caller to show the whole envelope, so nothing is hidden.
+    return undefined;
+  }
+}
+
+/**
+ * The card of an Antigravity MCP call. agy reports each one as
+ * `MCP Tool <tool>` with kind `execute` and the server and arguments in its
+ * input, so without this the call would show as a `Bash` row with no command.
+ * A tool agy loaded up front is titled `Run mcp_ptah_lane_<tool>` instead.
+ */
+function presentAgyMcpTool(
+  title: string | undefined,
+  input: Record<string, unknown> | undefined,
+): { toolName: string; input?: Record<string, unknown> } | undefined {
+  const direct = title && AGY_DIRECT_PTAH_TITLE.exec(title)?.[1];
+  if (direct) return { toolName: `mcp__ptah__${direct}`, input };
+  const tool = title && antigravityMcpToolName(title, input);
+  if (!tool) return undefined;
+  const server = unquoted(input?.['ServerName']);
+  if (!server) return { toolName: title, input };
+  return {
+    toolName: `mcp__${server === AGY_PTAH_SERVER ? 'ptah' : server}__${tool}`,
+    input: mcpArguments(input?.['Arguments']) ?? input,
+  };
+}
+
+/**
+ * Explicit Antigravity task/subagent classification from supported tool
+ * metadata only (never by `title` alone, and never capturing MCP tools).
+ */
+function classifyAgyTaskTool(details: {
+  readonly name?: string;
+  readonly kind?: string;
+  readonly input?: Record<string, unknown>;
+  readonly isMcp: boolean;
+}): boolean {
+  if (details.isMcp) return false;
+  if (isTaskToolInput(details.input)) return true;
+  const camelType = details.input?.['subagentType'];
+  if (typeof camelType === 'string' && camelType.trim().length > 0) return true;
+  if (
+    typeof details.name === 'string' &&
+    (isAgentDispatchTool(details.name) ||
+      details.name === 'invoke_subagent' ||
+      details.name === 'browser_subagent')
+  ) {
+    return true;
+  }
+  return details.kind === 'agent' || details.kind === 'subagent';
+}
+
 function presentTool(details: ToolCallDetails): {
   toolName: string;
   input?: Record<string, unknown>;
 } {
   const { kind, title, input } = details;
+  const mcpCall = presentAgyMcpTool(title, input);
+  if (mcpCall) return mcpCall;
+  if (details.isTaskTool) {
+    return {
+      toolName: title && isAgentDispatchTool(title) ? title : (title ?? 'Task'),
+      ...(input === undefined ? {} : { input }),
+    };
+  }
   const diffs = Array.from(details.diffs?.values() ?? []);
   if (kind === 'execute') {
     const command =
@@ -172,7 +261,11 @@ function presentTool(details: ToolCallDetails): {
       ...(diffs.length === 1 ? { file_path: diffs[0].path } : {}),
       changes: diffs.map(({ path, oldText, newText, patch }) => {
         if (kind === 'delete')
-          return { path, kind: { type: 'delete' }, diff: oldText ?? patch ?? '' };
+          return {
+            path,
+            kind: { type: 'delete' },
+            diff: oldText ?? patch ?? '',
+          };
         if (oldText === undefined && newText !== undefined)
           return { path, kind: { type: 'add' }, diff: newText };
         return {
@@ -221,7 +314,9 @@ function outputFromToolUpdate(
 function isTerminalToolStatus(
   status: unknown,
 ): status is 'completed' | 'failed' | 'cancelled' {
-  return status === 'completed' || status === 'failed' || status === 'cancelled';
+  return (
+    status === 'completed' || status === 'failed' || status === 'cancelled'
+  );
 }
 
 /** Updates that belong to the agent's side of a turn. */
@@ -254,6 +349,16 @@ export function createAcpSessionUpdateMapper(
    */
   let userTurns = 0;
   let lastWasUser = false;
+  /**
+   * Tool calls seen so far. Chunks without a message id on the two sides of a
+   * tool call are different blocks, so each side gets its own fallback id.
+   */
+  let toolCalls = 0;
+  const chunkItemId = (
+    update: Record<string, unknown>,
+    fallback: string,
+  ): string =>
+    itemIdOf(update, toolCalls === 0 ? fallback : `${fallback}-${toolCalls}`);
 
   /**
    * Remember what a non-final update carried; on a final status emit the
@@ -266,6 +371,8 @@ export function createAcpSessionUpdateMapper(
     toolCallId: string,
   ): ProviderSessionEventBody[] => {
     const remembered = tools.get(toolCallId);
+    const name =
+      typeof update['name'] === 'string' ? update['name'] : remembered?.name;
     const kind =
       typeof update['kind'] === 'string' ? update['kind'] : remembered?.kind;
     const title =
@@ -285,23 +392,35 @@ export function createAcpSessionUpdateMapper(
       remembered?.path;
     const content = update['content'];
     const changes = toolDiffs(content);
-    const replacesDiffs = Array.isArray(content) &&
+    const replacesDiffs =
+      Array.isArray(content) &&
       (changes.length > 0 || remembered?.diffs !== undefined);
     const diffs = replacesDiffs
       ? new Map(changes.map((change) => [change.path, change]))
       : remembered?.diffs;
+    const isMcp =
+      Boolean(presentAgyMcpTool(title, input)) ||
+      (typeof name === 'string' && /^mcp_/.test(name));
+    const isTaskTool =
+      remembered?.isTaskTool ??
+      (options.classifyAntigravityTaskTool
+        ? classifyAgyTaskTool({ name, kind, input, isMcp })
+        : undefined);
     const details: ToolCallDetails = {
+      name,
       kind,
       title,
       output,
       input,
       path,
       diffs,
+      ...(isTaskTool !== undefined ? { isTaskTool } : {}),
     };
     const events: ProviderSessionEventBody[] = [];
     if (update['sessionUpdate'] === 'tool_call' && title !== undefined) {
       events.push({
         type: 'toolStarted',
+        ...(isTaskTool ? { isTaskTool: true } : {}),
         toolId: toolCallId,
         toolName: kind === 'edit' || kind === 'delete' ? kind : title,
         kind,
@@ -333,22 +452,26 @@ export function createAcpSessionUpdateMapper(
     const isCommand = status === 'completed' && kind === 'execute';
     // A shell card reads only the command in its input. Put a reported patch
     // in its output so a shell edit still has one card.
-    const commandDiffs = kind === 'execute' && details.diffs
-      ? Array.from(details.diffs.values(), ({ path, oldText, newText }) =>
-          `${path}\n${snapshotDiff(oldText, newText)}`,
-        ).join('\n')
-      : undefined;
+    const commandDiffs =
+      kind === 'execute' && details.diffs
+        ? Array.from(
+            details.diffs.values(),
+            ({ path, oldText, newText }) =>
+              `${path}\n${snapshotDiff(oldText, newText)}`,
+          ).join('\n')
+        : undefined;
     events.push({
       type: 'toolCompleted',
       toolId: toolCallId,
       status,
       toolName: title,
       kind,
-      output: status === 'cancelled'
-        ? 'Tool cancelled.'
-        : commandDiffs
-          ? capOutput(output ? `${output}\n${commandDiffs}` : commandDiffs)
-          : output ?? '',
+      output:
+        status === 'cancelled'
+          ? 'Tool cancelled.'
+          : commandDiffs
+            ? capOutput(output ? `${output}\n${commandDiffs}` : commandDiffs)
+            : (output ?? ''),
       exitCode: isCommand
         ? options.extractExitCode?.(update['rawOutput'])
         : undefined,
@@ -377,7 +500,7 @@ export function createAcpSessionUpdateMapper(
           return [
             {
               type: 'textDelta',
-              itemId: itemIdOf(update, AGENT_MESSAGE_ITEM),
+              itemId: chunkItemId(update, AGENT_MESSAGE_ITEM),
               delta: content['text'],
             },
           ];
@@ -396,7 +519,7 @@ export function createAcpSessionUpdateMapper(
           ? [
               {
                 type: 'reasoning',
-                itemId: itemIdOf(update, AGENT_THOUGHT_ITEM),
+                itemId: chunkItemId(update, AGENT_THOUGHT_ITEM),
                 text: content['text'],
                 phase: 'delta',
               },
@@ -422,6 +545,7 @@ export function createAcpSessionUpdateMapper(
       }
 
       case 'tool_call': {
+        toolCalls++;
         if (
           typeof update.toolCallId !== 'string' ||
           typeof update.title !== 'string'

@@ -20,9 +20,15 @@
 
 import { z } from 'zod';
 
-export const CODEX_SANDBOX_MODES = ['read-only', 'workspace-write-no-network', 'workspace-write-network', 'danger-full-access'] as const;
+export const CODEX_SANDBOX_MODES = [
+  'read-only',
+  'workspace-write-no-network',
+  'workspace-write-network',
+  'danger-full-access',
+] as const;
 export type CodexSandboxMode = (typeof CODEX_SANDBOX_MODES)[number];
-export const DEFAULT_CODEX_SANDBOX_MODE: CodexSandboxMode = 'danger-full-access';
+export const DEFAULT_CODEX_SANDBOX_MODE: CodexSandboxMode =
+  'danger-full-access';
 export const codexSandboxModeSchema = z.enum(CODEX_SANDBOX_MODES);
 
 /** The Settings group a descriptor is rendered in. */
@@ -35,6 +41,7 @@ export type AdvancedSettingGroupId =
   | 'workspace-harness'
   | 'notifications'
   | 'display'
+  | 'canvas'
   | 'privacy';
 
 /**
@@ -134,6 +141,12 @@ export const ADVANCED_SETTING_GROUPS: readonly AdvancedSettingGroup[] = [
     description: 'How the Display panel shows what the agent publishes.',
   },
   {
+    id: 'canvas',
+    title: 'Canvas sessions',
+    description:
+      'How many sessions the Orchestra Canvas runs at the same time.',
+  },
+  {
     id: 'privacy',
     title: 'Privacy',
     description: 'What leaves this machine when something goes wrong.',
@@ -169,31 +182,55 @@ export const ADVANCED_SETTINGS: readonly AdvancedSetting[] = [
     apply: 'live',
   },
   {
-    key: 'agentBudget.warnRatio', group: 'context-budgets', kind: 'number',
+    key: 'agentBudget.warnRatio',
+    group: 'context-budgets',
+    kind: 'number',
     label: 'Budget warning ratio',
     help: 'Ptah advises the agent to hand off at its next milestone when usage or elapsed time reaches the corresponding limit times this warning ratio, even when compaction is off. Ptah never pauses or stops the agent.',
-    min: 0.01, max: 0.99, integer: false, default: 0.85, apply: 'live',
+    min: 0.01,
+    max: 0.99,
+    integer: false,
+    default: 0.85,
+    apply: 'live',
   },
   {
-    key: 'agentBudget.stopWeightedTokens', group: 'context-budgets', kind: 'number',
+    key: 'agentBudget.stopWeightedTokens',
+    group: 'context-budgets',
+    kind: 'number',
     label: 'Agent token budget',
     help: 'Ptah advises the agent to hand off at its next milestone when its lifetime weighted token total reaches this limit times the warning ratio. Ptah never pauses or stops the agent. For CLI lanes, verified cached input reads count at 10% of their size.',
-    unit: 'weighted tokens', min: 1_000, max: 100_000_000, integer: true,
-    default: 3_000_000, apply: 'live',
+    unit: 'weighted tokens',
+    min: 1_000,
+    max: 100_000_000,
+    integer: true,
+    default: 3_000_000,
+    apply: 'live',
   },
   {
-    key: 'agentBudget.handoffContextTokens', group: 'context-budgets', kind: 'number',
+    key: 'agentBudget.handoffContextTokens',
+    group: 'context-budgets',
+    kind: 'number',
     label: 'Agent handoff context',
     help: 'Ptah advises the agent to hand off at its next milestone when one request reaches this context size times the warning ratio, even when compaction is off. Ptah never pauses or stops the agent.',
-    unit: 'tokens', min: 1_000, max: 2_000_000, integer: true,
-    default: 600_000, apply: 'live',
+    unit: 'tokens',
+    min: 1_000,
+    max: 2_000_000,
+    integer: true,
+    default: 600_000,
+    apply: 'live',
   },
   {
-    key: 'agentBudget.maxDurationMin', group: 'context-budgets', kind: 'number',
+    key: 'agentBudget.maxDurationMin',
+    group: 'context-budgets',
+    kind: 'number',
     label: 'Agent lifetime',
     help: 'Ptah advises the agent to hand off at its next milestone when elapsed time reaches this duration times the warning ratio, measured from first launch and including time across resumes. Ptah never pauses or stops the agent.',
-    unit: 'minutes', min: 1, max: 1_440, integer: true,
-    default: 90, apply: 'live',
+    unit: 'minutes',
+    min: 1,
+    max: 1_440,
+    integer: true,
+    default: 90,
+    apply: 'live',
   },
   {
     key: 'compaction.threshold',
@@ -213,7 +250,7 @@ export const ADVANCED_SETTINGS: readonly AdvancedSetting[] = [
     group: 'context-budgets',
     kind: 'boolean',
     label: 'Compact idle chats',
-    help: "When a long chat sits idle, Ptah compacts it shortly before its prompt cache expires, so your next message costs less.",
+    help: 'When a long chat sits idle, Ptah compacts it shortly before its prompt cache expires, so your next message costs less.',
     default: true,
     apply: 'live',
   },
@@ -448,6 +485,20 @@ export const ADVANCED_SETTINGS: readonly AdvancedSetting[] = [
     default: true,
     apply: 'live',
   },
+  // Canvas. Read by the canvas each time it opens or comes back into view.
+  {
+    key: 'canvas.maxRunningSessions',
+    group: 'canvas',
+    kind: 'number',
+    label: 'Running sessions on the canvas',
+    help: 'The most sessions the canvas lets run at the same time. 0 means no limit. This is separate from the child session limit.',
+    unit: 'sessions',
+    min: 0,
+    max: 50,
+    integer: true,
+    default: 15,
+    apply: 'live',
+  },
   // Privacy (#1695). Read by the Electron main process at boot and on every
   // change: off means Sentry is never initialized, so nothing is sent.
   {
@@ -483,7 +534,8 @@ export function validateAdvancedSettingValue(
       ? { ok: true, value }
       : { ok: false, error: 'Use on or off.' };
   }
-  if (setting.default === null && value === null) return { ok: true, value: null };
+  if (setting.default === null && value === null)
+    return { ok: true, value: null };
   const unit = setting.unit ? ` ${setting.unit}` : '';
   const error = `Use ${setting.integer ? 'a whole number' : 'a number'} from ${formatBound(setting.min)} to ${formatBound(setting.max)}${unit}.`;
   if (

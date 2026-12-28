@@ -1,0 +1,13 @@
+{
+  "libs/worker-protocol/src/lib/client/worker-client.ts": "89c46e0123fe5c2d841780ba430e809042b36ab89b27daf936fe9ee209591d1e",
+  "libs/worker-protocol/src/lib/client/session-event-reducer.ts": "66fab15ef9717feaabe7277beff54784d9d3d5b8f00c68b85448bb9d35f5eb8f",
+  "libs/worker-protocol/src/lib/frames.ts": "09e27b6dfcbb3005e3f2de49b082234151e68f8f2ae491d71f5c9edf6e3348b2",
+  "libs/worker-protocol/src/lib/errors.ts": "711bdbf92cbc157a66df75491932de5af350fd58b0ecfa15b282c9b0929ff240",
+  "libs/worker-protocol/src/lib/methods.ts": "860d8c7302dca5956d8a2eeb33efeafa91ff9e7f7a55da2508114e9fb40087e5",
+  "libs/worker-protocol/src/lib/pairing-code.ts": "33a29cf7b2a2f60bfe5117be1267109b4b6d8b42bfef85900a1428ee8afe63fb",
+  "libs/worker-protocol/src/lib/version.ts": "028c6c31966b78691fce86d1a12412db9aeb791db5d12b963117a276380b6697",
+  "sources.json": "e334ad3fefe1f1e31dd37375bb18e525bed3e9a067a254543f1d712140b161d9",
+  "log.json": "3030df28e47618da14726077ca9d3e04bbc2ae440a734160115cd119d3f30b76",
+  "cursor.json": "5b30a20a2c1aae2c9b1c976a6d67e638874ddb1da5864c04ecea0012574c8ab6",
+  "reader.cjs": "f2b62de6b7116c759ff6c7899cf7291b2ac24120ebde0f2263f9beda0ba13e84"
+}

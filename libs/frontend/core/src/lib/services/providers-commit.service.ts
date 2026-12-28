@@ -25,7 +25,11 @@ import type {
   SaveOperation,
   SaveOutcome,
 } from './providers-settings.types';
-import { PROVIDERS_ENHANCEMENT_KEYS } from './providers-settings.types';
+import {
+  PROVIDERS_ENHANCEMENT_KEYS,
+  PROVIDERS_INTERN_KEYS,
+  PROVIDERS_VOICE_REFINER_KEYS,
+} from './providers-settings.types';
 import { WorkspaceScopeService } from './workspace-scope.service';
 
 const MODEL_TIERS = ['sonnet', 'opus', 'haiku'] as const;
@@ -366,6 +370,33 @@ export class ProvidersCommitService {
           return stored.success && stored.value === value;
         },
       });
+    }
+    // Intern and Voice refiner store an empty model as '' (no 'inherit' sentinel).
+    for (const [section, keys] of [
+      [patch.intern, PROVIDERS_INTERN_KEYS],
+      [patch.voiceRefiner, PROVIDERS_VOICE_REFINER_KEYS],
+    ] as const) {
+      for (const field of ['provider', 'model'] as const) {
+        const requested = section?.[field];
+        if (requested === undefined) continue;
+        const value = requested.trim();
+        const key = keys[field];
+        operations.push({
+          fields: [key],
+          requiresSavedField:
+            field === 'model' && section?.provider !== undefined
+              ? keys.provider
+              : undefined,
+          write: async () =>
+            (field === 'provider'
+              ? await this.requireBackgroundSave('settings:set', { key, value })
+              : await this.require('settings:set', { key, value })).success,
+          readBack: async () => {
+            const stored = await this.require('settings:get', { key });
+            return stored.success && stored.value === value;
+          },
+        });
+      }
     }
     for (const field of [
       'codexModel',
