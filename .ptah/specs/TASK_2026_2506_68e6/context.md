@@ -50,6 +50,12 @@ Parent epic: TASK_2026_2505_6fb7. Requirements: `task-description.md` in this fo
 | Batches B1-B4 and 2 fix rounds | done |
 | Code review, verification, PR | PR #2082 open, CI pending (`code-review-1..3.md`) |
 
+## P2 entry gate (orchestrator decision on PR #2082)
+
+- Do not grant the `desktopControl` flag in any production path until redaction of typed text from SDK history is done and tested.
+- This covers `ptah_desktop_type_text` input in live, replay and curation history events (decision 16).
+- The P2 task must name the test that proves the redaction. The P2 pull request must not merge without it.
+
 ## Follow-ups for P2 (record in the P2 task when it starts)
 
 - Redact `ptah_desktop_type_text` input before it enters live, replay and curation history events (decision 16).
