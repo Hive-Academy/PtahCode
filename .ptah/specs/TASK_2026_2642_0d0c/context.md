@@ -126,3 +126,25 @@ existing chat patterns". The mandatory Electron visual check (both themes) appli
   (real bot CRUD, mocked conversation RPC), 7 states in both Ptah Glass themes. PNGs stay local and
   git-ignored under `.ptah/specs/TASK_2026_2642_0d0c/screens/`.
 - The "Talk to bot" design is not approved; it is built from existing chat patterns.
+
+## CodeRabbit findings (round 3 of review)
+
+- `review-triage-2.md`: 21 CodeRabbit findings checked; 17 confirmed, 3 already fixed, 1 disputed
+  (a reserved steer keeps no priority once its target ended by itself; FIFO is by design).
+- Fixed in four rounds of lanes, each round reviewed by an independent codex lane
+  (`review-logic-8.md` to `review-logic-11.md`). Main changes: the kickoff settlement is confirmed
+  before a rollover promotes; Stop cancels host preparation through an AbortSignal and a failed
+  cancellation write is retried; a cancelled resume ends only the query that it created (token
+  match); a pre-launch cancellation clears `started_at` only for a confirmed non-delivery;
+  the transcript reader aligns replies by start time, scopes its scan and sets `incomplete`;
+  the panel keeps one client message id per draft, identity and mode, and keeps drafts
+  per bot.
+- Accepted edges (need a user Stop inside an in-flight send plus a resend, or two failures at once):
+  after a Stop that cancels a follow-up before its reply arrives, the unchanged draft can be cleared
+  on the late acknowledgement (the run is cancelled by the user's own Stop); one link scan limit of
+  100,000 runs.
+- The last review (`review-logic-11.md`) found one more major (a resend of a cancelled follow-up was
+  dropped). It is fixed in the store (a cancelled acknowledged run keeps the draft and retires the
+  id; spec added) and covered by the inner-loop checks, not by a fifth independent review.
+- Visual check repeated on the final state: 7 states x 2 themes (ptah-glass, ptah-glass-light),
+  no overflow, no soft errors (conversation RPCs mocked).
