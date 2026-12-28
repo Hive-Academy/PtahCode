@@ -122,6 +122,39 @@ existing chat patterns". The mandatory Electron visual check (both themes) appli
 - Known limit: a steer rejection whose failure write cannot commit stays rejected for the process
   lifetime only. After a restart it looks like a crash after reservation and reconcile dispatches it
   (at-least-once for an uncertain outcome).
+- M3 round 2 (`review-logic-12.md`, `review-logic-13.md`, `review-logic-14.md`): the reservation is now a
+  persisted `steer_pending` flag on `bot_runs` (migration 0105, edited in place; 0105 exists only on this
+  unmerged branch). Every claim path skips a pending steer. `confirmSteer({targetRunId, steerRunId})`
+  settles the target as `steered` and releases exactly that reservation in one transaction, also in the
+  host-event path. A steering interrupt that the host reports as `stopped` or `interrupted` maps to
+  `steered` (an explicit Stop still maps to `stopped`); `aborted_tools` is now `interrupted`. Reconcile
+  releases a pending steer when the target owner is dead. A pump releases a stranded pending steer of its
+  own terminal target and retries a failed confirmation without a second interrupt.
+  Limit: a steer that a host rejected locally (failed rejection write) stays held until the owner process
+  of its target dies.
+- Accepted edges of `review-logic-13.md` (each reason is in the review): the steer config check that
+  overlaps a finished Stop (two overlapping user actions); a peer host that claims older work in the
+  microsecond window between a Stop event and the locked cancellation (needs a second live host); a Stop
+  response that arrives after the send sync ended (the panel fallback restores an empty composer; no prompt
+  is lost); a database of an earlier build of this branch that already ran the first 0105 (no release has it).
+- Accepted edges of `review-logic-14.md`: each one needs a failed storage write first, the class of the
+  limit above. (1) After a one-shot failure of the reservation release, a retry of the unchanged draft in a
+  different mode (steer, then queue) gets a new client message id, so both rows can run; the id is keyed by
+  mode on purpose, because a steer that the host rejected must not be replayed as a queued message.
+  (2) A status call between a failed confirmation and its retry can record the target as interrupted while
+  the steer stays held; a retry recovers it. (3) An interrupted-event confirmation that failed, followed by
+  a false interrupt result, can reject a reservation that a later flush would confirm; the caller then
+  keeps the draft. The Stop vs delayed-preflight window (row 5) is fixed with a per-conversation stop
+  generation.
+- Review verdicts after the round-2 fixes: `review-logic-14.md` confirmed that the host-event path now
+  settles the target and releases exactly its reservation in one transaction, and listed the storage-failure
+  edges above plus the Stop window. It still printed "M3 OPEN" because of those edges. `review-logic-15.md`
+  (the stop generation guard): "STOP GUARD OK". No defect that needs a failed write is left open as a normal
+  path; the accepted edges are the documented limit.
+- CodeRabbit edges on `cefaa26a23` (all three confirmed, fixed): the rollover kickoff `start` gets a
+  flight-owned abort signal; dispatch-time refusals keep the client message id and a retried row that failed
+  without a start keeps the draft; a Stop that cancels an acknowledged follow-up during the post-send sync
+  keeps the draft.
 - Visual check: opt-in shot spec `apps/ptah-electron-e2e/src/design-preview/bots-conversation.shot.ts`
   (real bot CRUD, mocked conversation RPC), 7 states in both Ptah Glass themes. PNGs stay local and
   git-ignored under `.ptah/specs/TASK_2026_2642_0d0c/screens/`.
