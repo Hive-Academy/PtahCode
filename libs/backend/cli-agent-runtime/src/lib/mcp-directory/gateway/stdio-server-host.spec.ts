@@ -481,5 +481,27 @@ describe('StdioServerHost', () => {
       expect(logged).not.toContain('server.js');
       await h.host.dispose();
     });
+
+    it('redacts a secret-bearing server name at the stdio host log boundary', async () => {
+      const h = harness();
+      const client = h.host.createClient(
+        h.options({ serverName: `srv-${SECRET}` }),
+      );
+      await client.connect();
+      h.spawned[0].stderr.write(`boom ${SECRET}\n`);
+      await flush();
+      await crash(h.spawned[0]);
+
+      expect(h.logs).toContainEqual([
+        'MCP gateway started a stdio server',
+        { server: 'srv-<redacted>', status: 'started' },
+      ]);
+      expect(h.logs).toContainEqual([
+        'MCP gateway stdio server stopped',
+        { server: 'srv-<redacted>', status: 'exited' },
+      ]);
+      expect(JSON.stringify(h.logs)).not.toContain(SECRET);
+      await h.host.dispose();
+    });
   });
 });

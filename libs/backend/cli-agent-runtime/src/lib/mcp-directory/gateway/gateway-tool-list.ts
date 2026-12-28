@@ -6,6 +6,7 @@
  */
 
 import type { McpGatewayTool } from '@ptah-extension/platform-core';
+import { redactGatewayText } from './gateway-call-result';
 import { assignGatewayToolNames } from './gateway-tool-naming';
 import type { GatewayEndpoint, GatewaySourcesLogger } from './server-sources';
 import type { UpstreamTool } from './upstream-client';
@@ -39,7 +40,7 @@ export function buildGatewayToolList(input: GatewayToolListInput): {
     if (listed === undefined) continue;
     if (alias === undefined) {
       input.logger?.debug('MCP gateway skipped a server without an alias', {
-        server: endpoint.serverName,
+        server: redactGatewayText(endpoint.serverName, endpoint, endpoint.key),
       });
       continue;
     }
@@ -57,8 +58,8 @@ export function buildGatewayToolList(input: GatewayToolListInput): {
       const name = names.get(tool.name);
       if (name === undefined || routes.has(name)) {
         input.logger?.debug('MCP gateway skipped a tool name', {
-          server: display,
-          tool: tool.name,
+          server: redactGatewayText(display, endpoint, endpoint.key),
+          tool: redactGatewayText(tool.name, endpoint, endpoint.key),
         });
         continue;
       }

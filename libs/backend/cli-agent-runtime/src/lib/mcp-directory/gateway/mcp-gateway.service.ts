@@ -98,10 +98,7 @@ import {
   PTAH_MCP_SERVER_NAME,
   type ICapabilityResolver,
 } from '@ptah-extension/shared';
-import {
-  assignGatewayAliases,
-  isValidGatewayToolName,
-} from './gateway-tool-naming';
+import { assignGatewayAliases } from './gateway-tool-naming';
 import {
   buildGatewayToolList,
   type GatewayToolRoute,
@@ -283,11 +280,7 @@ export class McpGateway implements IMcpGateway {
     }
     const state = route === undefined ? undefined : this.servers.get(route.key);
     if (route === undefined || state === undefined || state.closed) {
-      return errorResult(
-        isValidGatewayToolName(bare)
-          ? `Unknown gateway tool: ${bare}`
-          : 'Unknown gateway tool',
-      );
+      return errorResult('Unknown gateway tool');
     }
     const display = state.endpoint.serverName;
 
@@ -569,7 +562,7 @@ export class McpGateway implements IMcpGateway {
       onTransportError: (error: Error) => {
         this.deps.logger?.debug('MCP gateway upstream transport error', {
           server: safeServerName(state.endpoint, state.key),
-          error: errorName(error),
+          error: errorName(error, state.endpoint, state.key),
         });
       },
     };
@@ -659,7 +652,7 @@ export class McpGateway implements IMcpGateway {
       // way and the server is no longer served.
       this.deps.logger?.debug('MCP gateway could not close an upstream', {
         server: safeServerName(state.endpoint, state.key),
-        error: errorName(error),
+        error: errorName(error, state.endpoint, state.key),
       });
     });
   }
@@ -817,7 +810,7 @@ export class McpGateway implements IMcpGateway {
         // regardless.
         this.deps.logger?.debug('MCP gateway could not close an upstream', {
           server: safeServerName(state.endpoint, state.key),
-          error: errorName(closeError),
+          error: errorName(closeError, state.endpoint, state.key),
         });
       });
     }

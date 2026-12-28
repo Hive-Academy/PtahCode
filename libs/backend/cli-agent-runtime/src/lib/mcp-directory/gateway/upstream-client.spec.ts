@@ -445,9 +445,11 @@ describe('createUpstreamClient structured output contract', () => {
     const client = createUpstreamClient({ endpoint: endpointWith(), fetch });
     await client.listTools();
 
-    await expect(client.callTool('accounts_list', {})).rejects.toThrow(
-      'MCP error -32600: Tool accounts_list has an output schema but did not return structured content',
-    );
+    await expect(client.callTool('accounts_list', {})).rejects.toMatchObject({
+      code: -32600,
+      message:
+        'MCP error -32600: Tool accounts_list has an output schema but did not return structured content',
+    });
     await client.close();
   });
 

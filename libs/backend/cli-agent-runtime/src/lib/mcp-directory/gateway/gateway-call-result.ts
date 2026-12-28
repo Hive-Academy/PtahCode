@@ -7,11 +7,25 @@
 
 import type { McpGatewayCallResult } from '@ptah-extension/platform-core';
 import type { GatewayEndpoint } from './server-sources';
+import type { StdioServerSpec } from './stdio-server-host';
 import type { UpstreamCallResult } from './upstream-client';
 
 export const MAX_ERROR_TEXT = 500;
 /** Shorter values are too common to redact without mangling the text. */
 const MIN_REDACTED_LENGTH = 4;
+
+const AUTHORIZATION_HEADER_SOURCE =
+  '(^|[^A-Za-z0-9])((?:proxy-)?authorization)(["\']?[ \\t]*[:=][ \\t]*["\']?)[^"\'\\r\\n,;]+';
+const BEARER_CREDENTIAL_SOURCE =
+  '(^|[^A-Za-z0-9])(Bearer)[ \\t]+[^\\s"\',;)\\]}]+';
+const AUTHORIZATION_HEADER_TEST = new RegExp(AUTHORIZATION_HEADER_SOURCE, 'i');
+const AUTHORIZATION_HEADER_REPLACE = new RegExp(
+  AUTHORIZATION_HEADER_SOURCE,
+  'gi',
+);
+const BEARER_CREDENTIAL_TEST = new RegExp(BEARER_CREDENTIAL_SOURCE, 'i');
+const BEARER_CREDENTIAL_REPLACE = new RegExp(BEARER_CREDENTIAL_SOURCE, 'gi');
+const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>()[\]{}]+/gi;
 
 export function errorResult(text: string): McpGatewayCallResult {
   return { content: [{ type: 'text', text }], isError: true };
@@ -138,6 +152,17 @@ export function missingStructuredContentErrorText(
   return redactGatewayText(raw, target.endpoint, target.key);
 }
 
+function stdioSecretsFromSpec(
+  spec: Pick<StdioServerSpec, 'command' | 'args' | 'env'>,
+): readonly string[] {
+  return (
+    [spec.command, ...spec.args, ...Object.values(spec.env)]
+      .filter((value) => value.length >= MIN_REDACTED_LENGTH)
+      // Longest first, so a value that contains another is removed whole.
+      .sort((a, b) => b.length - a.length)
+  );
+}
+
 function endpointSecrets(
   endpoint: GatewayEndpoint,
   key: string,
@@ -152,15 +177,7 @@ function endpointSecrets(
   if (endpoint.transport !== 'stdio') {
     return { serverSecrets, stdioSecrets: [] };
   }
-  const stdioSecrets = [
-    endpoint.command,
-    ...endpoint.args,
-    ...Object.values(endpoint.env),
-  ]
-    .filter((value) => value.length >= MIN_REDACTED_LENGTH)
-    // Longest first, so a value that contains another is removed whole.
-    .sort((a, b) => b.length - a.length);
-  return { serverSecrets, stdioSecrets };
+  return { serverSecrets, stdioSecrets: stdioSecretsFromSpec(endpoint) };
 }
 
 function hasGatewaySecret(
@@ -171,15 +188,44 @@ function hasGatewaySecret(
   const { serverSecrets, stdioSecrets } = endpointSecrets(endpoint, key);
   return (
     serverSecrets.some((secret) => text.includes(secret)) ||
-    stdioSecrets.some((value) => text.includes(value))
+    stdioSecrets.some((value) => text.includes(value)) ||
+    AUTHORIZATION_HEADER_TEST.test(text) ||
+    BEARER_CREDENTIAL_TEST.test(text)
   );
+}
+
+function maskBearerCredentials(text: string): string {
+  return text
+    .replace(AUTHORIZATION_HEADER_REPLACE, '$1$2$3<redacted>')
+    .replace(BEARER_CREDENTIAL_REPLACE, '$1$2 <redacted>');
+}
+
+function maskUrlSecrets(text: string): string {
+  return text.replace(URL_IN_TEXT, (raw) => {
+    try {
+      const parsed = new URL(raw);
+      const hasSecretPart = parsed.search !== '' || parsed.hash !== '';
+      const base = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+      return hasSecretPart ? `${base}?<redacted>` : base;
+    } catch {
+      // Unparseable URL loses everything after `?` or `#` so no query leaks.
+      const cut = raw.search(/[?#]/);
+      return cut === -1 ? raw : `${raw.slice(0, cut)}?<redacted>`;
+    }
+  });
+}
+
+function boundErrorText(text: string): string {
+  return text.length > MAX_ERROR_TEXT
+    ? `${text.slice(0, MAX_ERROR_TEXT)}...`
+    : text;
 }
 
 /**
  * Error text safe for status and tool results: the URL and the dedup key
  * (either may carry a key) become `<server>`; a stdio server's command,
- * arguments and env values (any may be a secret) become `<redacted>`.
- * Bounded to {@link MAX_ERROR_TEXT} characters.
+ * arguments and env values (any may be a secret) and bearer/authorization
+ * credentials become `<redacted>`. Bounded to {@link MAX_ERROR_TEXT} characters.
  */
 export function redactGatewayText(
   text: string,
@@ -194,17 +240,46 @@ export function redactGatewayText(
   for (const value of stdioSecrets) {
     out = out.split(value).join('<redacted>');
   }
-  return out.length > MAX_ERROR_TEXT
-    ? `${out.slice(0, MAX_ERROR_TEXT)}...`
-    : out;
+  return boundErrorText(maskBearerCredentials(out));
+}
+
+/**
+ * Redact a stdio server's command, arguments, env values and bearer
+ * credentials from diagnostic text and bound it to {@link MAX_ERROR_TEXT}.
+ */
+export function redactStdioText(
+  text: string,
+  spec: Pick<StdioServerSpec, 'command' | 'args' | 'env'>,
+): string {
+  let out = text;
+  for (const value of stdioSecretsFromSpec(spec)) {
+    out = out.split(value).join('<redacted>');
+  }
+  return boundErrorText(maskBearerCredentials(out));
 }
 
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : typeof error;
+export function errorName(
+  error: unknown,
+  endpoint?: GatewayEndpoint,
+  key?: string,
+): string {
+  const raw = error instanceof Error ? error.name : typeof error;
+  if (endpoint !== undefined && key !== undefined) {
+    return redactGatewayText(raw, endpoint, key);
+  }
+  return boundErrorText(maskBearerCredentials(maskUrlSecrets(raw)));
+}
+
+export function stdioErrorName(
+  error: unknown,
+  spec: Pick<StdioServerSpec, 'command' | 'args' | 'env'>,
+): string {
+  const raw = error instanceof Error ? error.name : typeof error;
+  return redactStdioText(maskUrlSecrets(raw), spec);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
