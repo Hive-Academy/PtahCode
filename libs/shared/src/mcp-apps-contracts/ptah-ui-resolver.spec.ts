@@ -10,6 +10,7 @@ import {
 } from './ptah-ui-resolver';
 import type { TurnSourceSnapshot } from '../lib/utils/turn-sources.utils';
 import { SURFACE_LIMITS } from './surface-catalog';
+import { renderSurfaceText } from './surface-text-fallback';
 import type { SurfaceComponent, SurfaceContent } from './surface.types';
 
 const snapshot: TurnSourceSnapshot = {
@@ -137,6 +138,165 @@ describe('resolvePtahUi', () => {
       });
     },
   );
+
+  const noTests: TurnSourceSnapshot = {
+    ...snapshot,
+    tests: {
+      kind: 'available',
+      runs: [],
+      summary: { total: 0, passed: 0, failed: 0, running: 0, unknown: 0 },
+    },
+  };
+
+  it('keeps $tests.total at a true 0 when the turn ran no tests', () => {
+    const result = resolvePtahUi(
+      convertPtahUi(
+        {
+          elements: [
+            {
+              kind: 'stats',
+              items: [
+                { label: 'Tests', value: { source: 'tests', field: 'total' } },
+              ],
+            },
+          ],
+        },
+        'surface',
+      ),
+      noTests,
+    );
+    expect(surfaceOf(result).components[0]).toMatchObject({ value: 0 });
+  });
+
+  it('shows "not run" in every form of a block when the turn ran no tests', () => {
+    const result = renderPtahUiBlock(
+      [
+        'stats',
+        '  Tests | $tests.total',
+        '  Passed | $tests.passed',
+        '  Failed | $tests.failed',
+        'table $tests',
+        'list $tests',
+        '',
+      ].join('\n'),
+      { surfaceId: 'surface', snapshot: noTests, countBytes: bytes },
+    );
+    if (!result.ok) throw new Error(result.reason);
+    const components = surfaceOf(result.content).components;
+    const stats = components.filter((c) => c.kind === 'stat');
+    expect(stats.map((c) => (c as { value: unknown }).value)).toEqual([
+      0,
+      'not run',
+      'not run',
+    ]);
+    expect(JSON.stringify(components)).toContain('No tests ran this turn');
+
+    const text = renderSurfaceText({
+      surfaceId: 'surface',
+      revision: 0,
+      content: result.content,
+      selection: null,
+      lastSubmit: null,
+    });
+    expect(text).toContain('Passed: not run');
+    expect(text).toContain('Failed: not run');
+    expect(text).toContain('No tests ran this turn');
+    expect(text).not.toMatch(/Passed: 0|Failed: 0/);
+  });
+
+  it.each(['passed', 'failed', 'unknown'] as const)(
+    'renders $tests.%s as "not run" when the turn ran no tests',
+    (field) => {
+      const result = resolvePtahUi(
+        convertPtahUi(
+          {
+            elements: [
+              {
+                kind: 'stats',
+                items: [{ label: 'Tests', value: { source: 'tests', field } }],
+              },
+            ],
+          },
+          'surface',
+        ),
+        noTests,
+      );
+      expect(surfaceOf(result).components[0]).toMatchObject({
+        value: 'not run',
+      });
+    },
+  );
+
+  it.each([
+    ['running', [1, 0, 0, 0]],
+    ['unknown', [1, 0, 0, 1]],
+  ] as const)(
+    'keeps numeric counts when the only run is %s',
+    (outcome, expected) => {
+      const unsettled: TurnSourceSnapshot = {
+        ...snapshot,
+        tests: {
+          kind: 'available',
+          runs: [{ command: 'npm test', outcome }],
+          summary: {
+            total: 1,
+            passed: 0,
+            failed: 0,
+            running: outcome === 'running' ? 1 : 0,
+            unknown: outcome === 'unknown' ? 1 : 0,
+          },
+        },
+      };
+      const result = renderPtahUiBlock(
+        [
+          'stats',
+          '  Tests | $tests.total',
+          '  Passed | $tests.passed',
+          '  Failed | $tests.failed',
+          '  Unknown | $tests.unknown',
+          '',
+        ].join('\n'),
+        { surfaceId: 'surface', snapshot: unsettled, countBytes: bytes },
+      );
+      if (!result.ok) throw new Error(result.reason);
+      expect(
+        surfaceOf(result.content).components.map(
+          (c) => (c as { value?: unknown }).value,
+        ),
+      ).toEqual(expected);
+    },
+  );
+
+  it('keeps a real 0 when tests ran and none passed', () => {
+    const allFailed: TurnSourceSnapshot = {
+      ...snapshot,
+      tests: {
+        kind: 'available',
+        runs: [{ command: 'npm test', outcome: 'failed' }],
+        summary: { total: 1, passed: 0, failed: 1, running: 0, unknown: 0 },
+      },
+    };
+    const result = resolvePtahUi(
+      convertPtahUi(
+        {
+          elements: [
+            {
+              kind: 'stats',
+              items: [
+                {
+                  label: 'Passed',
+                  value: { source: 'tests', field: 'passed' },
+                },
+              ],
+            },
+          ],
+        },
+        'surface',
+      ),
+      allFailed,
+    );
+    expect(surfaceOf(result).components[0]).toMatchObject({ value: 0 });
+  });
 
   it('renders pending values as pending, never a numeric substitute', () => {
     const pending: TurnSourceSnapshot = {

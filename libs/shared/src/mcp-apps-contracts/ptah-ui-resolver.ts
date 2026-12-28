@@ -158,9 +158,12 @@ function scalarValue(
       const source = snapshot === null ? null : snapshot.tests;
       if (source === null || source.kind !== 'available')
         return source?.kind ?? 'unavailable';
+      // `total` counts test runs, so 0 is true for a turn that ran no tests.
+      // The outcome counts have no result to show then: "0 passed" or
+      // "0 failed" would read as one, so they say "not run" instead.
+      if (binding.field === 'total') return source.summary.total;
+      if (source.runs.length === 0) return 'not run';
       switch (binding.field) {
-        case 'total':
-          return source.summary.total;
         case 'passed':
           return source.summary.passed;
         case 'failed':

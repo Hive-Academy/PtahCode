@@ -129,12 +129,12 @@ The flat grammar is the depth-0 case: a `stats`, `table`, `list` or `chart` at c
 
 ## Sources
 
-Every source except `$limits` is scoped to the turn containing the block. `list $source` lists the first row column only. A source with no data yet reads `pending`, and a source the host cannot supply reads `unavailable`; neither is ever shown as 0.
+Every source except `$limits` is scoped to the turn containing the block. `list $source` lists the first row column only. A source with no data yet reads `pending`, and a source the host cannot supply reads `unavailable`; neither is ever shown as 0. When the host saw no test command in the turn, `$tests.passed`, `$tests.failed` and `$tests.unknown` read `not run` and `$tests.total` reads 0. The host detects test commands in Bash calls only, so tests run another way also read `not run`.
 
 | Source            | Scalars (type)                                                                                                    | Rows (columns)                                                                                                  |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `$diff`           | `files` int; `additions` int; `deletions` int                                                                     | `path` string, `status` A/M/D/R/U, `additions` int or null, `deletions` int or null (default columns: all four) |
-| `$tests`          | `total`, `passed`, `failed`, `unknown` int                                                                        | `command` string, `outcome` passed/failed/unknown                                                               |
+| `$tests`          | `total` int; `passed`, `failed`, `unknown` int or not run                                                         | `command` string, `outcome` passed/failed/running/unknown                                                       |
 | `$usage`          | `input` int; `output` int; `cost` USD or unavailable; `duration` ms                                               | none                                                                                                            |
 | `$agents`         | `total`, `running`, `completed`, `failed` int; `tokens` int or unavailable; `cost` USD or unavailable             | `name`, `status`, `tokens`, `cost`, `duration`, `context`                                                       |
 | `$agents session` | the same fields, written `$agents.session.<scalar>`                                                               | the same columns, written `table $agents session` or `list $agents session`                                     |
