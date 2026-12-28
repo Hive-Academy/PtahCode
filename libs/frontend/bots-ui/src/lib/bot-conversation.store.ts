@@ -30,6 +30,8 @@ import {
   computeRunsSignature,
   computeTranscriptPageBound,
   isConfirmedPostLookupNonExistenceRefusal,
+  isFailedNeverStartedRun,
+  isUnacceptedNeverStartedRun,
   mergeLoadMorePage,
   mergeTopRunsPage,
   mergeTranscriptEntriesWithFreshness,
@@ -303,7 +305,7 @@ export class BotConversationStore {
         if (
           (!result.isSuccess() &&
             isConfirmedPostLookupNonExistenceRefusal(result.errorCode)) ||
-          (result.isSuccess() && result.data.run.state === 'cancelled')
+          (result.isSuccess() && isUnacceptedNeverStartedRun(result.data.run))
         ) {
           this.retireClientMessageId(clientMessageId);
         } else {
@@ -336,12 +338,31 @@ export class BotConversationStore {
       this.retireClientMessageId(clientMessageId);
       this._conversation.set(result.data.conversation);
       await this.syncAfterMutation(openToken, mutationToken);
-      // A run that is already cancelled (a Stop cancelled it before this
-      // reply arrived) was not accepted for work: keep the draft so an
+      if (openToken !== this.openSequence || sendToken !== this.sendSequence) {
+        return false;
+      }
+      const ackRun = result.data.run;
+      const syncedRun = this._runs().find((run) => run.id === ackRun.id);
+      const cancelledDuringSync =
+        this._cancelledByStop().some((run) => run.id === ackRun.id) ||
+        syncedRun?.state === 'cancelled';
+      const failedNeverStarted = isFailedNeverStartedRun(ackRun)
+        ? ackRun
+        : syncedRun && isFailedNeverStartedRun(syncedRun)
+          ? syncedRun
+          : null;
+      if (failedNeverStarted !== null) {
+        const errorCode = failedNeverStarted.error || undefined;
+        this._error.set({
+          code: errorCode,
+          message: botErrorMessage(errorCode),
+        });
+        return false;
+      }
+      // A run that is already cancelled (either before this reply arrived or by
+      // a Stop while syncing) was not accepted for work: keep the draft so an
       // explicit resend gets a fresh message id.
-      return (
-        openToken === this.openSequence && result.data.run.state !== 'cancelled'
-      );
+      return ackRun.state !== 'cancelled' && !cancelledDuringSync;
     } finally {
       if (openToken === this.openSequence && sendToken === this.sendSequence) {
         this._sending.set(false);

@@ -13,6 +13,7 @@ import type {
   BotsTranscriptResult,
 } from '@ptah-extension/shared';
 import { BotConversationStore } from './bot-conversation.store';
+import { shouldRetainClientMessageId } from './bot-conversation-store.helpers';
 import { botErrorMessage, type BotDomainCode } from './bot-error-messages';
 import { BotsClient } from './bots-client';
 
@@ -2702,5 +2703,369 @@ describe('BotConversationStore', () => {
       '33333333-3333-4333-8333-333333333333',
     );
     expect(uuidSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('retains clientMessageId on retry after post-persistence-capable refusals and retires on pre-persistence refusals', async () => {
+    const idleConv = makeConversation({ phase: 'idle', activeRun: null });
+    await store.open(BOT_ID, WORKSPACE);
+
+    const uuidSpy = jest
+      .spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
+      .mockReturnValueOnce('22222222-2222-4222-8222-222222222222')
+      .mockReturnValueOnce('33333333-3333-4333-8333-333333333333');
+
+    const postPersistenceRefusals = [
+      'BOT_POLICY_UNAVAILABLE',
+      'BOT_RESOURCE_MISSING',
+      'BOT_RUNTIME_UNSUPPORTED',
+      'BOT_SCHEMA_UNSUPPORTED',
+      'BOT_DISABLED',
+      'BOT_ARCHIVED',
+      'BOT_NOT_FOUND',
+      'UNAUTHORIZED_WORKSPACE',
+    ] as const;
+    for (const code of postPersistenceRefusals) {
+      expect(shouldRetainClientMessageId(code, false)).toBe(true);
+    }
+
+    const prePersistenceRefusals = [
+      'INVALID_PARAMS',
+      'PROVIDER_SESSION_UNAVAILABLE',
+      'BOT_SOURCE_INVALID',
+      'BOT_RETENTION_UNAVAILABLE',
+      'TURN_IN_FLIGHT',
+      'BOT_ROLLOVER_IN_PROGRESS',
+      'BOT_ACTIVE_WORK',
+      'BOT_SESSION_OWNED',
+    ] as const;
+    for (const code of prePersistenceRefusals) {
+      expect(shouldRetainClientMessageId(code, false)).toBe(false);
+    }
+
+    // Dispatch-time config re-resolution failure (e.g. BOT_POLICY_UNAVAILABLE) can
+    // occur after the queued run was persisted; an unchanged retry must keep
+    // the exact same clientMessageId.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'Bot request was refused.',
+        'BOT_POLICY_UNAVAILABLE',
+      ),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(false);
+    expect(message).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientMessageId: '11111111-1111-4111-8111-111111111111',
+      }),
+    );
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({ sequence: 1, prompt: 'Prompt A', state: 'completed' }),
+        conversation: idleConv,
+      }),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(true);
+    expect(message).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientMessageId: '11111111-1111-4111-8111-111111111111',
+      }),
+    );
+
+    // Pre-persistence refusal (INVALID_PARAMS) without a prior uncertain
+    // attempt retires the id so the next send gets a fresh clientMessageId.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'Invalid params',
+        'INVALID_PARAMS',
+      ),
+    );
+    expect(await store.send('Prompt B', 'queue', 2)).toBe(false);
+    expect(message).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientMessageId: '22222222-2222-4222-8222-222222222222',
+      }),
+    );
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({ sequence: 2, prompt: 'Prompt B', state: 'completed' }),
+        conversation: idleConv,
+      }),
+    );
+    expect(await store.send('Prompt B', 'queue', 2)).toBe(true);
+    expect(message).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientMessageId: '33333333-3333-4333-8333-333333333333',
+      }),
+    );
+    expect(uuidSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('resolves send() false when Stop cancels the acknowledged queued run while syncAfterMutation is pending', async () => {
+    const active = makeRun({
+      id: '00000000-0000-4000-8000-000000000160',
+      sequence: 1,
+      state: 'running',
+      endedAt: null,
+    });
+    const queuedRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000161',
+      sequence: 2,
+      state: 'queued',
+      prompt: 'Follow-up to preserve',
+      endedAt: null,
+    });
+    const cancelledRun = makeRun({
+      ...queuedRun,
+      state: 'cancelled',
+      endedAt: 1050,
+    });
+    const workingConv = makeConversation({
+      phase: 'working',
+      activeRun: active,
+      queued: [],
+    });
+    const workingWithQueuedConv = makeConversation({
+      phase: 'working',
+      activeRun: active,
+      queued: [queuedRun],
+    });
+    const idleConv = makeConversation({
+      phase: 'idle',
+      activeRun: null,
+      queued: [],
+    });
+
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    await store.open(BOT_ID, WORKSPACE);
+
+    const statusEntered = deferred<void>();
+    const statusDeferred = deferred<RpcResult<BotsStatusResult>>();
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: queuedRun,
+        conversation: workingWithQueuedConv,
+      }),
+    );
+    status.mockImplementationOnce(() => {
+      statusEntered.resolve();
+      return statusDeferred.promise;
+    });
+
+    const sendPromise = store.send('Follow-up to preserve', 'queue', 1);
+    await statusEntered.promise;
+    expect(store.sending()).toBe(true);
+
+    stop.mockResolvedValueOnce(
+      new RpcResult<BotsStopResult>(true, {
+        stoppedRunId: active.id,
+        cancelled: [cancelledRun],
+        conversation: idleConv,
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [cancelledRun, { ...active, state: 'stopped', endedAt: 1045 }],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    const stopResult = await store.stop();
+    expect(stopResult?.cancelled).toEqual([cancelledRun]);
+    expect(store.cancelledByStop()).toEqual([cancelledRun]);
+
+    statusDeferred.resolve(
+      new RpcResult<BotsStatusResult>(true, {
+        conversation: workingWithQueuedConv,
+      }),
+    );
+    expect(await sendPromise).toBe(false);
+    expect(store.sending()).toBe(false);
+    expect(store.conversation()).toEqual(idleConv);
+  });
+
+  it('Edge b: keeps the draft, surfaces error, and retires clientMessageId when a retried ack is a failed never-started run', async () => {
+    const idleConv = makeConversation({ phase: 'idle', activeRun: null });
+    await store.open(BOT_ID, WORKSPACE);
+
+    const uuidSpy = jest
+      .spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
+      .mockReturnValueOnce('22222222-2222-4222-8222-222222222222')
+      .mockReturnValueOnce('33333333-3333-4333-8333-333333333333');
+
+    // Initial attempt fails with dispatch-time refusal; store retains clientMessageId.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'Policy unavailable',
+        'BOT_POLICY_UNAVAILABLE',
+      ),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(false);
+    expect(message.mock.calls[0]?.[0].clientMessageId).toBe(
+      '11111111-1111-4111-8111-111111111111',
+    );
+
+    // Retry reuses retained id, backend returns the failed never-started row as success ack.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({
+          id: '00000000-0000-4000-8000-000000000171',
+          sequence: 1,
+          state: 'failed',
+          prompt: 'Prompt A',
+          error: 'BOT_POLICY_UNAVAILABLE',
+          startedAt: null,
+          endedAt: 1005,
+        }),
+        conversation: idleConv,
+      }),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(false);
+    expect(message.mock.calls[1]?.[0].clientMessageId).toBe(
+      '11111111-1111-4111-8111-111111111111',
+    );
+    expect(store.error()).toEqual({
+      code: 'BOT_POLICY_UNAVAILABLE',
+      message: botErrorMessage('BOT_POLICY_UNAVAILABLE'),
+    });
+
+    // Next explicit send gets a fresh id; if that run also fails never-started with null error, fallback message is shown.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({
+          id: '00000000-0000-4000-8000-000000000172',
+          sequence: 2,
+          state: 'failed',
+          prompt: 'Prompt A',
+          error: null,
+          startedAt: null,
+          endedAt: 1006,
+        }),
+        conversation: idleConv,
+      }),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(false);
+    expect(message.mock.calls[2]?.[0].clientMessageId).toBe(
+      '22222222-2222-4222-8222-222222222222',
+    );
+    expect(store.error()).toEqual({
+      code: undefined,
+      message: botErrorMessage(undefined),
+    });
+
+    // Subsequent resend gets another fresh id and succeeds.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({
+          id: '00000000-0000-4000-8000-000000000173',
+          sequence: 3,
+          state: 'completed',
+          prompt: 'Prompt A',
+        }),
+        conversation: idleConv,
+      }),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(true);
+    expect(message.mock.calls[3]?.[0].clientMessageId).toBe(
+      '33333333-3333-4333-8333-333333333333',
+    );
+    expect(store.error()).toBeNull();
+    expect(uuidSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('accepts (returns true) when an acknowledged failed run has a non-null startedAt', async () => {
+    const idleConv = makeConversation({ phase: 'idle', activeRun: null });
+    await store.open(BOT_ID, WORKSPACE);
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({
+          id: '00000000-0000-4000-8000-000000000174',
+          sequence: 1,
+          state: 'failed',
+          prompt: 'Started then failed',
+          error: 'BOT_RESOURCE_MISSING',
+          startedAt: 1001,
+          endedAt: 1005,
+        }),
+        conversation: idleConv,
+      }),
+    );
+
+    expect(await store.send('Started then failed', 'queue', 1)).toBe(true);
+    expect(store.error()).toBeNull();
+  });
+
+  it('keeps the draft and surfaces error when a queued ack fails without starting during syncAfterMutation', async () => {
+    const active = makeRun({
+      id: '00000000-0000-4000-8000-000000000175',
+      sequence: 1,
+      state: 'running',
+      endedAt: null,
+    });
+    const queuedRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000176',
+      sequence: 2,
+      state: 'queued',
+      prompt: 'Follow-up',
+      startedAt: null,
+      endedAt: null,
+    });
+    const failedNeverStarted = makeRun({
+      ...queuedRun,
+      state: 'failed',
+      error: 'BOT_POLICY_UNAVAILABLE',
+      endedAt: 1010,
+    });
+    const workingConv = makeConversation({
+      phase: 'working',
+      activeRun: active,
+      queued: [queuedRun],
+    });
+    const idleConv = makeConversation({
+      phase: 'idle',
+      activeRun: null,
+      queued: [],
+    });
+
+    await store.open(BOT_ID, WORKSPACE);
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: queuedRun,
+        conversation: workingConv,
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [failedNeverStarted, { ...active, state: 'completed' }],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+
+    expect(await store.send('Follow-up', 'queue', 1)).toBe(false);
+    expect(store.error()).toEqual({
+      code: 'BOT_POLICY_UNAVAILABLE',
+      message: botErrorMessage('BOT_POLICY_UNAVAILABLE'),
+    });
   });
 });

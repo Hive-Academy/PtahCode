@@ -49,22 +49,20 @@ const POST_LOOKUP_NONEXISTENCE_REFUSAL_CODES: ReadonlySet<string> = new Set([
 
 /**
  * Refusal codes that are definitive only when `clientMessageId` has no prior
- * uncertain submission (validation, authorization, bot state, and config or
- * runtime checks raised before `findRunByClientMessageId` or before queuing).
+ * uncertain submission (pre-persistence validation, host execution
+ * availability, and non-message domain checks that cannot leave a stored row).
+ *
+ * Refusal codes that dispatch-time config re-resolution can raise after the
+ * queued run is persisted (`BOT_POLICY_UNAVAILABLE`, `BOT_RESOURCE_MISSING`,
+ * `BOT_RUNTIME_UNSUPPORTED`, `BOT_SCHEMA_UNSUPPORTED`, `BOT_DISABLED`,
+ * `BOT_ARCHIVED`, `BOT_NOT_FOUND`, `UNAUTHORIZED_WORKSPACE`) are omitted so the
+ * deduplication key is retained across retries.
  */
 const DEFINITIVE_SEND_REFUSAL_CODES: ReadonlySet<string> = new Set([
   'INVALID_PARAMS',
-  'UNAUTHORIZED_WORKSPACE',
   'PROVIDER_SESSION_UNAVAILABLE',
-  'BOT_NOT_FOUND',
-  'BOT_ARCHIVED',
-  'BOT_DISABLED',
-  'BOT_SCHEMA_UNSUPPORTED',
   'BOT_SOURCE_INVALID',
   'BOT_RETENTION_UNAVAILABLE',
-  'BOT_RUNTIME_UNSUPPORTED',
-  'BOT_RESOURCE_MISSING',
-  'BOT_POLICY_UNAVAILABLE',
   ...POST_LOOKUP_NONEXISTENCE_REFUSAL_CODES,
 ]);
 
@@ -79,10 +77,11 @@ export function isConfirmedPostLookupNonExistenceRefusal(
 
 /**
  * Retains the deduplication key for outcomes that may leave an accepted/queued
- * row on the backend (timeouts, unknown RPC errors, revision conflicts, and
- * persistence failures), and — once a key already has an uncertain attempt —
- * across refusals raised before the backend's `clientMessageId` lookup or while
- * re-validating an existing queued run.
+ * row on the backend (timeouts, unknown RPC errors, revision conflicts,
+ * persistence failures, and dispatch-time config/state refusals), and — once
+ * a key already has an uncertain attempt — across refusals raised before the
+ * backend's `clientMessageId` lookup or while re-validating an existing queued
+ * run.
  */
 export function shouldRetainClientMessageId(
   errorCode?: string,
@@ -93,6 +92,22 @@ export function shouldRetainClientMessageId(
     return !POST_LOOKUP_NONEXISTENCE_REFUSAL_CODES.has(errorCode);
   }
   return !DEFINITIVE_SEND_REFUSAL_CODES.has(errorCode);
+}
+
+/**
+ * A failed run with `startedAt === null` never began execution (for example,
+ * a dispatch-time config/policy refusal persisted via `failQueuedRun`).
+ */
+export function isFailedNeverStartedRun(run: BotRun): boolean {
+  return run.state === 'failed' && run.startedAt === null;
+}
+
+/**
+ * Terminal run acknowledgements that never ran (`cancelled`, or `failed` with
+ * `startedAt === null`) were not accepted for execution.
+ */
+export function isUnacceptedNeverStartedRun(run: BotRun): boolean {
+  return run.state === 'cancelled' || isFailedNeverStartedRun(run);
 }
 
 export function hasRunsGap(
