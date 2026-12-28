@@ -7,6 +7,7 @@ import {
 import {
   formatUsdCost,
   type SessionCostBasis,
+  type SessionStatsEntry,
   type SessionCostUnavailableReason,
 } from '@ptah-extension/shared';
 import { PtahBadgeDirective } from '@ptah-extension/ui';
@@ -50,11 +51,20 @@ export function costBasisLabel(
   standalone: true,
   imports: [PtahBadgeDirective],
   template: `
-    @if (knownCost(); as cost) {
+    @if (piBillingBasis() === 'local' && cost() === 0) {
+      <span ptahBadge tone="neutral">local, no fee</span>
+    } @else if (piBillingBasis() && (cost() === null || cost() === undefined)) {
+      <span ptahBadge tone="neutral">unknown</span>
+    } @else if (knownCost(); as cost) {
       <span
         ptahBadge
         tone="ok"
-        [title]="'$' + cost.value.toFixed(4) + ' USD' + (basisLabel() ? ' — ' + basisLabel() : '')"
+        [title]="
+          '$' +
+          cost.value.toFixed(4) +
+          ' USD' +
+          (basisLabel() ? ' — ' + basisLabel() : '')
+        "
       >
         {{ formatUsdCost(cost.value) }}
         @if (basisLabel(); as label) {
@@ -98,6 +108,7 @@ export class CostBadgeComponent {
   readonly cost = input.required<number | null | undefined>();
 
   /** Optional final price meaning; absent snapshots keep the legacy badge. */
+  readonly piBillingBasis = input<SessionStatsEntry['piBillingBasis']>();
   readonly costBasis = input<SessionCostBasis>();
 
   /**
@@ -116,9 +127,10 @@ export class CostBadgeComponent {
    * Whether the null cost is a model without a rate available to Ptah, from the same
    * known-cost gate the template's `@if` uses, so a genuine `0` stays priced.
    */
-  protected readonly notPriced = computed(() =>
-    this.knownCost() === null &&
-    this.costUnavailableReason() === 'rate-missing',
+  protected readonly notPriced = computed(
+    () =>
+      this.knownCost() === null &&
+      this.costUnavailableReason() === 'rate-missing',
   );
 
   /**

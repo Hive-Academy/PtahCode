@@ -64,6 +64,64 @@ describe('TaskCardComponent', () => {
     return fixture;
   }
 
+  it('opens the status menu by click and closes it with Escape before card shortcuts', () => {
+    const fixture = render(makeTask());
+    const host = fixture.nativeElement as HTMLElement;
+    const trigger = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Change status"]',
+    ) as HTMLButtonElement;
+    const menu = trigger.nextElementSibling as HTMLElement;
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    trigger.click();
+    fixture.detectChanges();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(menu.style.display).toBe('flex');
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    fixture.detectChanges();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(menu.style.display).toBe('none');
+    expect(document.activeElement).toBe(trigger);
+    trigger.click();
+    fixture.detectChanges();
+    const done = Array.from(menu.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Done'),
+    );
+    expect(done).toBeDefined();
+    done?.click();
+    fixture.detectChanges();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('closes the menu when a card is destroyed and recreates it closed', () => {
+    const first = render(makeTask());
+    const trigger = (
+      first.nativeElement as HTMLElement
+    ).querySelector<HTMLButtonElement>(
+      'button[aria-label="Change status"]',
+    ) as HTMLButtonElement;
+    trigger.click();
+    first.detectChanges();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    first.destroy();
+
+    const second = render(makeTask());
+    const nextTrigger = (
+      second.nativeElement as HTMLElement
+    ).querySelector<HTMLButtonElement>(
+      'button[aria-label="Change status"]',
+    ) as HTMLButtonElement;
+    expect(nextTrigger.getAttribute('aria-expanded')).toBe('false');
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+  });
+
   it('renders id, title, and type badge', () => {
     const fixture = render(makeTask());
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
@@ -479,7 +537,7 @@ describe('TaskCardComponent', () => {
         'button[aria-label="Change status"]',
         'rollup',
       ],
-      ['a status menu option', '.dropdown-content button', 'rollup'],
+      ['a status menu option', '.task-action-menu .menu button', 'rollup'],
       ['Start', 'button[aria-label="Start task TASK_2026_200"]', 'rollup'],
       ['the isolate toggle', 'input[type="checkbox"]', 'rollup'],
       ['the child rollup', '[data-testid="task-card-rollup"]', 'rollup'],
@@ -1014,7 +1072,7 @@ describe('TaskCardComponent — badges and stats', () => {
         'task-card-stat-updated',
       );
       expect(children[1]?.classList.contains('text-warning')).toBe(true);
-      expect(children[2]?.classList.contains('dropdown')).toBe(true);
+      expect(children[2]?.classList.contains('task-action-menu')).toBe(true);
     });
 
     it('does not create a stats strip on its own', () => {
@@ -1077,7 +1135,7 @@ describe('TaskCardComponent — badges and stats', () => {
     // No fixed widths in the row that could add up past the body. Icons are
     // 12px glyphs inside their buttons, and the agent menu is out of flow.
     const fixedWidths = Array.from(footer?.querySelectorAll('*') ?? [])
-      .filter((el) => !el.closest('lucide-angular, .dropdown-content'))
+      .filter((el) => !el.closest('lucide-angular, .task-action-menu .menu'))
       .flatMap((el) => Array.from(el.classList))
       .filter((cls) => /^w-(\d|\[)/.test(cls));
     expect(fixedWidths).toEqual([]);
@@ -1763,7 +1821,9 @@ describe('TaskCardComponent — sibling worktree markers', () => {
         siblingCopies: [{ path: 'C:/wt/b', branch: 'feat/b' }],
       }),
     ).nativeElement as HTMLElement;
-    expect(query(host, 'task-card-sibling-copies')?.getAttribute('aria-label')).toBe(
+    expect(
+      query(host, 'task-card-sibling-copies')?.getAttribute('aria-label'),
+    ).toBe(
       'A copy also exists in C:/wt/b (branch feat/b). This card shows the copy in C:/wt/a.',
     );
   });
@@ -1809,7 +1869,7 @@ describe('TaskCardComponent — sibling worktree markers', () => {
     const changes: TaskStatusChange[] = [];
     fixture.componentInstance.statusChange.subscribe((c) => changes.push(c));
     const items = (fixture.nativeElement as HTMLElement).querySelectorAll(
-      '.dropdown-content.menu li button',
+      '.task-action-menu .menu li button',
     );
     expect(items.length).toBe(TASK_STATUSES.length);
     (items[TASK_STATUSES.indexOf('done')] as HTMLButtonElement).click();
@@ -1936,7 +1996,10 @@ describe('TaskCardComponent — archived card and restore (0e.7, 0e.9)', () => {
   });
 
   it('renders a navigable "Replaced by" crumb when supersededBy resolves and emits selectTask', () => {
-    const target = makeTask({ id: 'TASK_2026_2413', folderName: 'TASK_2026_2413' });
+    const target = makeTask({
+      id: 'TASK_2026_2413',
+      folderName: 'TASK_2026_2413',
+    });
     const archived = makeTask({
       id: 'TASK_2026_702',
       folderName: 'TASK_2026_702',
@@ -1957,7 +2020,10 @@ describe('TaskCardComponent — archived card and restore (0e.7, 0e.9)', () => {
 
     const host = fixture.nativeElement as HTMLElement;
     const crumb = query(host, 'task-card-superseded-by');
-    const link = query(host, 'task-card-superseded-by-link') as HTMLButtonElement;
+    const link = query(
+      host,
+      'task-card-superseded-by-link',
+    ) as HTMLButtonElement;
     expect(crumb?.textContent).toContain('Replaced by');
     expect(link?.textContent?.trim()).toBe('TASK_2026_2413');
     expect(link?.getAttribute('aria-label')).toBe(

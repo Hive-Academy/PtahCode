@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { subagentRunId } from '@ptah-extension/lane-outcomes';
 import { SkillTriggerService } from './skill-trigger.service';
 import { StopCallbackRegistry, type PostToolUsePayload, type SubagentStopPayload, type UserPromptExpansionPayload } from '@ptah-extension/agent-sdk';
 
@@ -31,15 +32,49 @@ function harness(enabled = true) {
 }
 
 describe('SkillTriggerService retained hooks', () => {
-  it('records Skill tool invocation telemetry', async () => {
+  // The real `Skill` payload: `{ skill, args? }`. The earlier fixture used
+  // `{ command: '/review' }`, a shape no host sends, so this test passed while
+  // production recorded nothing (TASK_2026_2554).
+  it('records Skill tool invocation telemetry from the real payload', async () => {
     const h = harness();
     h.callbacks.tool?.({
-      toolName: 'Skill', toolInput: { command: '/review' },
+      toolName: 'Skill', toolInput: { skill: 'orchestration', args: 'start' },
       sessionId: 'session', workspaceRoot: '/ws', success: true, timestamp: 100,
     } as never);
     for (let i = 0; i < 8; i++) await Promise.resolve();
     expect(h.recorder.recordSkillEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ slug: 'review', source: 'tool-use', isError: false }),
+      expect.objectContaining({ slug: 'orchestration', source: 'tool-use', isError: false }),
+    );
+    h.service.stop();
+  });
+
+  it('keeps a slug that contains a plugin or directory prefix', async () => {
+    const h = harness();
+    h.callbacks.tool?.({
+      toolName: 'Skill', toolInput: { skill: 'ui-design-review:ui-polish' },
+      sessionId: 'session', workspaceRoot: '/ws', success: true, timestamp: 100,
+    } as never);
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(h.recorder.recordSkillEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ slug: 'ui-design-review:ui-polish' }),
+    );
+    h.service.stop();
+  });
+
+  it('falls back to the slash-command form and records nothing without either key', async () => {
+    const h = harness();
+    h.callbacks.tool?.({
+      toolName: 'Skill', toolInput: { command: '/review extra' },
+      sessionId: 'session', workspaceRoot: '/ws', success: true, timestamp: 100,
+    } as never);
+    h.callbacks.tool?.({
+      toolName: 'Skill', toolInput: { args: 'no slug here' },
+      sessionId: 'session', workspaceRoot: '/ws', success: true, timestamp: 101,
+    } as never);
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(h.recorder.recordSkillEvent).toHaveBeenCalledTimes(1);
+    expect(h.recorder.recordSkillEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ slug: 'review', source: 'tool-use' }),
     );
     h.service.stop();
   });
@@ -53,7 +88,8 @@ describe('SkillTriggerService retained hooks', () => {
     } as never);
     for (let i = 0; i < 8; i++) await Promise.resolve();
     expect(h.recorder.recordSkillEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ slug: 'reviewer', runId: 'run', source: 'subagent' }),
+      // The run id must be the shared lane form, or it never joins its lane row.
+      expect.objectContaining({ slug: 'reviewer', runId: subagentRunId('run'), source: 'subagent' }),
     );
     h.service.stop();
   });

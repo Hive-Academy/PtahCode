@@ -23,7 +23,7 @@
 import { z } from 'zod';
 import type { IStateStorage } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
-import { PROVIDER_SESSION_PROFILE_IDS } from '@ptah-extension/shared';
+import { EXTERNAL_PROVIDER_SESSION_PROFILE_IDS } from '@ptah-extension/shared';
 import type {
   ProviderSessionPidEntry,
   ProviderSessionPidLedger,
@@ -59,7 +59,7 @@ export interface StoredProviderSessionPidEntry extends ProviderSessionPidEntry {
 
 const entrySchema = z.object({
   pid: z.number().int().positive(),
-  profile: z.enum(PROVIDER_SESSION_PROFILE_IDS),
+  profile: z.enum(EXTERNAL_PROVIDER_SESSION_PROFILE_IDS),
   startedAt: z.number(),
   atSpawn: z.boolean().optional(),
   expectedImage: z.string().min(1).optional(),
@@ -82,7 +82,9 @@ export interface ElectronProviderSessionPidLedgerStore {
    * Replace the previous run's rows with the ones the sweep could not settle
    * (empty once every row was handled).
    */
-  settlePrevious(retained: readonly StoredProviderSessionPidEntry[]): Promise<void>;
+  settlePrevious(
+    retained: readonly StoredProviderSessionPidEntry[],
+  ): Promise<void>;
   /**
    * Wait for identity probes (at most `flushProbeWaitMs`) and then for the
    * queued writes (specs and shutdown).
@@ -104,7 +106,10 @@ export function createElectronProviderSessionPidLedgerStore(
   const platform = options.platform ?? process.platform;
   const identify = options.identify ?? createProcessIdentityProbe(platform);
   const flushProbeWaitMs = options.flushProbeWaitMs ?? FLUSH_PROBE_WAIT_MS;
-  let previous: readonly StoredProviderSessionPidEntry[] = loadPrevious(storage, logger);
+  let previous: readonly StoredProviderSessionPidEntry[] = loadPrevious(
+    storage,
+    logger,
+  );
   const live = new Map<number, StoredProviderSessionPidEntry>();
   const probes = new Set<Promise<void>>();
   let pending: Promise<void> = Promise.resolve();
@@ -141,10 +146,13 @@ export function createElectronProviderSessionPidLedgerStore(
       .catch((error: unknown) => {
         // degradation-audit: reported - without an identity the next start's
         // sweep never signals this pid; the pool keeps working.
-        logger.warn('[ProviderSessionPidLedger] Process identity not recorded', {
-          pid: row.pid,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logger.warn(
+          '[ProviderSessionPidLedger] Process identity not recorded',
+          {
+            pid: row.pid,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
       })
       .finally(() => probes.delete(probe));
     probes.add(probe);
@@ -200,15 +208,20 @@ function loadPrevious(
     raw = storage.get<unknown>(PROVIDER_SESSION_PID_LEDGER_KEY);
   } catch (error) {
     // degradation-audit: reported - an unreadable ledger means nothing to sweep.
-    logger.warn('[ProviderSessionPidLedger] Ledger read failed; nothing to sweep', {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    logger.warn(
+      '[ProviderSessionPidLedger] Ledger read failed; nothing to sweep',
+      {
+        error: error instanceof Error ? error.message : String(error),
+      },
+    );
     return [];
   }
   if (raw === undefined || raw === null) return [];
   const parsed = ledgerSchema.safeParse(raw);
   if (!parsed.success) {
-    logger.warn('[ProviderSessionPidLedger] Ledger has an unknown shape; ignored');
+    logger.warn(
+      '[ProviderSessionPidLedger] Ledger has an unknown shape; ignored',
+    );
     return [];
   }
   // A malformed row is dropped alone; the others are still swept.

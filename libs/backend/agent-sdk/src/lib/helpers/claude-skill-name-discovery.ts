@@ -41,6 +41,7 @@ import type { Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import matter from 'gray-matter';
+import { YAML_FRONTMATTER_OPTIONS } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   CLAUDE_BUILTIN_TERMINAL_SKILL_IDS,
@@ -80,7 +81,7 @@ const DEFAULT_SETTING_SOURCES: readonly string[] = ['user', 'project', 'local'];
  * keeps a half-parsed entry after a YAML error (see the MATTER_OPTIONS note
  * in `libs/backend/output-styles/src/lib/output-style-frontmatter.ts`).
  */
-const MATTER_OPTIONS = { language: 'yaml' } as const;
+const MATTER_OPTIONS = YAML_FRONTMATTER_OPTIONS;
 
 /** A read failure that leaves the discovered set unknown. */
 class SkillDiscoveryUnknownError extends Error {

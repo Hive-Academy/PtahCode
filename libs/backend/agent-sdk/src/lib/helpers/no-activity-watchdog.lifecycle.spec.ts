@@ -5,6 +5,8 @@ import type {
 } from '../types/sdk-types/claude-sdk.types';
 
 const WINDOW = 180_000;
+/** The quiet window plus the one grace window that follows it (TASK_2026_2574). */
+const STOP_AFTER = 2 * WINDOW;
 describe('query operation ownership', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => {
@@ -61,7 +63,7 @@ describe('query operation ownership', () => {
         uuid: '00000000-0000-0000-0000-000000000000',
         session_id: 's',
       });
-      jest.advanceTimersByTime(WINDOW - 1);
+      jest.advanceTimersByTime(STOP_AFTER - 1);
       expect(timeout).not.toHaveBeenCalled();
       jest.advanceTimersByTime(1);
       expect(timeout).toHaveBeenCalledTimes(1);
@@ -75,7 +77,7 @@ describe('query operation ownership', () => {
     jest.advanceTimersByTime(WINDOW * 20);
     expect(timeout).not.toHaveBeenCalled();
     await hook({ ...tool, hook_event_name: 'PostToolUse', tool_response: {} });
-    jest.advanceTimersByTime(WINDOW);
+    jest.advanceTimersByTime(STOP_AFTER);
     expect(timeout).toHaveBeenCalledTimes(1);
     wd.stop();
   });
@@ -97,13 +99,17 @@ describe('query operation ownership', () => {
         tool_use_id: 't',
       } as SDKMessage);
     }
+    expect(timeout).not.toHaveBeenCalled();
+    // The child frames never reset the parent window, so they buy no second
+    // grace: the parent still ends one grace window later (TASK_2026_2574).
+    jest.advanceTimersByTime(WINDOW);
     expect(timeout).toHaveBeenCalledTimes(1);
   });
 
   it('nested tool hooks do not protect root, even with empty agent_type', async () => {
     const { hook, timeout } = harness();
     await hook({ ...tool, agent_id: 'child', agent_type: '' });
-    jest.advanceTimersByTime(WINDOW);
+    jest.advanceTimersByTime(STOP_AFTER);
     expect(timeout).toHaveBeenCalledTimes(1);
   });
 
@@ -118,7 +124,7 @@ describe('query operation ownership', () => {
     jest.advanceTimersByTime(WINDOW);
     expect(timeout).not.toHaveBeenCalled();
     wd.beginTurn();
-    jest.advanceTimersByTime(WINDOW);
+    jest.advanceTimersByTime(STOP_AFTER);
     expect(timeout).toHaveBeenCalledTimes(1);
   });
 

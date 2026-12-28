@@ -3,7 +3,7 @@ import type {
   IAgentAdapter,
   SessionId,
 } from '@ptah-extension/shared';
-import type { Logger } from '@ptah-extension/vscode-core';
+import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 
 /** What a chat turn asks for. Both fields are optional. */
 export interface LiveTurnSettings {
@@ -40,6 +40,13 @@ async function applyOne(
       );
     }
   } catch (error) {
+    // degradation-audit: optional-capability — Providers may omit effort support. Other failures reach logger.warn below.
+    if (
+      what === 'effort' &&
+      error instanceof RpcUserError &&
+      error.errorCode === 'PROVIDER_SESSION_UNSUPPORTED_OPTION'
+    )
+      return;
     logger.warn(
       `RPC: chat:continue - could not apply the ${what} to the live session`,
       {

@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { AutopilotStateService, ClaudeRpcService } from '@ptah-extension/core';
+import { AutopilotStateService, ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
   PERMISSION_LEVEL_NAMES,
   SessionId,
@@ -38,6 +38,32 @@ describe('AutopilotPopoverComponent', () => {
   let fixture: ComponentFixture<AutopilotPopoverComponent>;
   let state: ReturnType<typeof makeAutopilotState>;
 
+  it('bounds the compact popover and keeps its controls touch-sized', async () => {
+    const popover = await create(false, TAB_SESSION);
+    popover.toggleDropdown();
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const panel = root.querySelector('[role="dialog"]');
+    expect(panel?.classList.contains('w-72')).toBe(true);
+    expect(panel?.classList.contains('compact:max-w-[calc(100vw-1rem)]')).toBe(
+      true,
+    );
+    expect(panel?.classList.contains('compact:overflow-y-auto')).toBe(true);
+    expect(
+      root
+        .querySelector('button[trigger]')
+        ?.classList.contains('compact:min-w-11'),
+    ).toBe(true);
+    const buttons = panel?.querySelectorAll('button');
+    expect(buttons?.length).toBeGreaterThan(1);
+    for (const button of buttons ?? []) {
+      expect(
+        button.classList.contains('compact:min-h-11') ||
+          button.classList.contains('compact:!min-h-11'),
+      ).toBe(true);
+    }
+  });
+
   it('paints approval settings as a dense glass overlay', async () => {
     const popover = await create(false, TAB_SESSION);
     popover.toggleDropdown();
@@ -50,11 +76,15 @@ describe('AutopilotPopoverComponent', () => {
   async function create(
     enabled: boolean,
     sessionId?: SessionId | null,
+    isRemoteClient = false,
   ): Promise<AutopilotPopoverComponent> {
     state = makeAutopilotState(enabled);
     await TestBed.configureTestingModule({
       imports: [AutopilotPopoverComponent],
-      providers: [{ provide: AutopilotStateService, useValue: state }],
+      providers: [
+        { provide: AutopilotStateService, useValue: state },
+        { provide: VSCodeService, useValue: { isRemoteClient } },
+      ],
     }).compileComponents();
     fixture = TestBed.createComponent(AutopilotPopoverComponent);
     if (sessionId !== undefined) {
@@ -63,6 +93,23 @@ describe('AutopilotPopoverComponent', () => {
     fixture.detectChanges();
     return fixture.componentInstance;
   }
+
+  it.each([true, false])('restricts only Full Auto when isRemoteClient is %s', async (isRemoteClient) => {
+    const popover = await create(false, TAB_SESSION, isRemoteClient);
+    popover.toggleDropdown();
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const buttons = Array.from(root.querySelectorAll('button'));
+    const levelButton = (name: string) => buttons.find(button => button.textContent?.includes(name));
+    expect(levelButton('Full Auto')?.disabled).toBe(isRemoteClient);
+    expect(levelButton('Auto-edit')?.disabled).toBe(false);
+    expect(levelButton('Plan Mode')?.disabled).toBe(false);
+    const reason = 'Not available from a remote browser';
+    expect(root.textContent?.includes(reason)).toBe(isRemoteClient);
+    popover.selectLevel('plan');
+    fixture.detectChanges();
+    expect(root.textContent?.includes(reason)).toBe(isRemoteClient);
+  });
 
   it("enables autopilot on the composer tab's session, not the backend's most recent one", async () => {
     const popover = await create(false, TAB_SESSION);

@@ -509,7 +509,9 @@ export class ConflictBannerComponent {
     let sent = false;
     let failure = SEND_FAILED;
     try {
-      const result = await sender.send('active', conflictPrompt(op, root));
+      const result = await sender.send('active', conflictPrompt(op, root), {
+        origin: 'generated',
+      });
       sent = result.sent;
       if (!sent && result.error) failure = result.error;
     } catch (error: unknown) {

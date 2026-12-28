@@ -497,8 +497,9 @@ export class MarketplaceInventoryStore {
     computed(() => {
       const status = this.cells.installed.status();
       const servers = this.cells.installed.data();
-      if (servers === null) return { ...status, data: [] };
-      const entries = this.newestSessionStatus()?.servers ?? [];
+      if (!Array.isArray(servers)) return { ...status, data: [] };
+      const rawEntries = this.newestSessionStatus()?.servers;
+      const entries = Array.isArray(rawEntries) ? rawEntries : [];
       const connectors = toConnectorRows(
         entries,
         servers.map((server) => server.serverKey),
@@ -728,13 +729,14 @@ export class MarketplaceInventoryStore {
       return { ok: false, error: result.error ?? LOAD_FALLBACK.installed };
     }
     // A coded failure is not "no servers installed": show its fixed copy.
-    if (result.data.code !== undefined) {
+    if (result.data?.code !== undefined) {
       return {
         ok: false,
         error: MCP_DIRECTORY_CALL_FAILURE_COPY[result.data.code],
       };
     }
-    return { ok: true, data: result.data.servers };
+    const servers = result.data?.servers;
+    return { ok: true, data: Array.isArray(servers) ? servers : [] };
   }
 
   /**
@@ -763,9 +765,10 @@ export class MarketplaceInventoryStore {
     try {
       const result = await this.rpc.call('skillSynthesis:listClones', {});
       if (!result.isSuccess()) return NO_LIBRARY_COPIES;
+      const clones = result.data?.clones;
       return {
-        clones: result.data.clones,
-        scopeRoot: result.data.scopeRoot ?? null,
+        clones: Array.isArray(clones) ? clones : [],
+        scopeRoot: result.data?.scopeRoot ?? null,
       };
     } catch {
       // degradation-audit: optional-capability — decoration only; the rows
@@ -780,7 +783,8 @@ export class MarketplaceInventoryStore {
     if (!result.isSuccess()) {
       return { ok: false, error: result.error ?? LOAD_FALLBACK.community };
     }
-    return { ok: true, data: result.data.skills };
+    const skills = result.data?.skills;
+    return { ok: true, data: Array.isArray(skills) ? skills : [] };
   }
 
   private async readMarketplaces(): Promise<Loaded<SliceData['marketplaces']>> {
@@ -788,7 +792,8 @@ export class MarketplaceInventoryStore {
     if (!result.isSuccess()) {
       return { ok: false, error: result.error ?? LOAD_FALLBACK.marketplaces };
     }
-    return { ok: true, data: result.data.installed };
+    const installed = result.data?.installed;
+    return { ok: true, data: Array.isArray(installed) ? installed : [] };
   }
 
   private countOf<T>(slice: InventorySlice<T>): number | null {

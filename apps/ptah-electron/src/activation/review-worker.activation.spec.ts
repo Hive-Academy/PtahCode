@@ -73,7 +73,7 @@ describe('review worker activation', () => {
     handle?.dispose();
   });
 
-  it('polls every enabled repository even when one fails', async () => {
+  it.each([undefined, true])('polls every enabled repository even when one fails (mention opt-in %s)', async (mentionReviewsEnabled) => {
     const repos = [
       { owner: 'One', name: 'Alpha', enabled: true },
       { owner: 'Two', name: 'Beta', enabled: true },
@@ -87,7 +87,7 @@ describe('review worker activation', () => {
     scope.register(REVIEW_CORE_TOKENS.ORCHESTRATOR, { useValue: {
       drain: async () => 0, startupPoll: async () => 0, reconcileStartup: async () => 0, releaseEndedSources: async () => 0, lastPollAt: async () => null, pollAndRecord,
     } });
-    scope.register(REVIEW_CORE_TOKENS.SETTINGS_STORE, { useValue: { getSettings: async () => ({ repositories: repos, pollMinutes: 10 }) } });
+    scope.register(REVIEW_CORE_TOKENS.SETTINGS_STORE, { useValue: { getSettings: async () => ({ mentionReviewsEnabled, repositories: repos, pollMinutes: 10 }) } });
     scope.register(CRON_TOKENS.CRON_JOB_STORE, { useValue: { upsert: jest.fn(), get: () => null, delete: () => false } });
     scope.register(CRON_TOKENS.CRON_HANDLER_REGISTRY, { useValue: {
       has: () => false, register: (name: string, fn: (context: { signal: AbortSignal }) => Promise<unknown>) => { handlers.set(name, fn); },
@@ -101,8 +101,9 @@ describe('review worker activation', () => {
     await handler?.({ signal: new AbortController().signal });
     await new Promise((resolve) => setImmediate(resolve));
     // The worker passes strict identities, never the full settings entry.
-    expect(pollAndRecord).toHaveBeenCalledWith({ owner: 'One', name: 'Alpha' });
-    expect(pollAndRecord).toHaveBeenCalledWith({ owner: 'Two', name: 'Beta' });
+    const scanArgs = mentionReviewsEnabled ? [expect.any(AbortSignal)] : [];
+    expect(pollAndRecord).toHaveBeenCalledWith({ owner: 'One', name: 'Alpha' }, ...scanArgs);
+    expect(pollAndRecord).toHaveBeenCalledWith({ owner: 'Two', name: 'Beta' }, ...scanArgs);
     expect(logger.error).toHaveBeenCalledWith('Review poll failed', new Error('Review poll failed'));
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain('ghp_secret');
     handle?.dispose();

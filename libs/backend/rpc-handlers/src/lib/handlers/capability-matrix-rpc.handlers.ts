@@ -19,9 +19,12 @@ import type {
   AgentCapabilityMatrixValueCell,
   AgentGetCapabilityMatrixParams,
   AgentGetCapabilityMatrixResult,
+  BenchmarkSourceSummary,
   RpcMethodName,
 } from '@ptah-extension/shared';
 import {
+  BenchmarkSnapshotSchema,
+  CAPABILITY_MATRIX_KINDS,
   CapabilityMatrixParamsSchema,
   CapabilityMatrixViewSchema,
   RotationPicksSchema,
@@ -85,15 +88,16 @@ export class CapabilityMatrixRpcHandlers {
     let raw: unknown;
     try {
       raw = await reader.readMergedView();
-    } catch (error: unknown) {
-      throw this.unavailable('capability matrix read failed', error);
+    } catch {
+      // A reader failure may include imported data or a local path.
+      throw this.unavailable('capability matrix read failed');
     }
 
     const view = CapabilityMatrixViewSchema.safeParse(raw);
     if (!view.success) {
       throw this.unavailable('capability matrix view did not match the contract');
     }
-    const result = toResult(view.data);
+    const result = toResult(view.data, sourceSummaries(raw));
     if (!this.runtimeContainer.isRegistered(LANE_ROUTING_TOKENS.ROTATION_STORE, true)) {
       return { ...result, lastPicks: [], lastPicksUnavailable: false };
     }
@@ -123,10 +127,64 @@ export class CapabilityMatrixRpcHandlers {
   }
 }
 
+function sourceSummaries(raw: unknown): BenchmarkSourceSummary[] | undefined {
+  const snapshot = BenchmarkSnapshotSchema.safeParse(raw);
+  if (!snapshot.success) return undefined;
+  const {
+    benchmarkSources,
+    unmatchedBySource,
+    hasSeedOverride,
+    packagedRows,
+    staleBeforeMs,
+  } = snapshot.data;
+  const summaries: BenchmarkSourceSummary[] = [];
+  for (const source of benchmarkSources.sources) {
+    const { id, kind, enabled, weight } = source;
+    const rows = kind === 'packaged' ? packagedRows : source.document.rows;
+    const unmatchedCount = unmatchedBySource[id];
+    if (!Object.hasOwn(unmatchedBySource, id) || unmatchedCount > rows.length) {
+      return undefined;
+    }
+
+    let asOfMin: string | null = null;
+    let asOfMax: string | null = null;
+    const models = new Set<string>();
+    const tasks = new Set<string>();
+    for (const { asOf, modelId, taskKind } of rows) {
+      if (!asOfMin || Date.parse(asOf) < Date.parse(asOfMin)) asOfMin = asOf;
+      if (!asOfMax || Date.parse(asOf) > Date.parse(asOfMax)) asOfMax = asOf;
+      models.add(modelId);
+      tasks.add(taskKind);
+    }
+    const name = kind === 'packaged' ? 'Ptah' : source.document.name;
+    summaries.push({
+      id,
+      kind,
+      enabled,
+      weight,
+      // An imported display name can itself contain a path or URL.
+      name: /[/\\]/.test(name) ? id : name,
+      rowCount: rows.length,
+      asOfMin,
+      asOfMax,
+      coverage: {
+        modelCount: models.size,
+        taskKinds: CAPABILITY_MATRIX_KINDS.filter((task) => tasks.has(task)),
+      },
+      stale: asOfMin !== null && Date.parse(asOfMin) < staleBeforeMs,
+      unmatchedCount,
+      overrideActive: hasSeedOverride,
+    });
+  }
+  return summaries;
+}
+
 function toResult(
   view: ParsedCapabilityMatrixView,
+  summaries: readonly BenchmarkSourceSummary[] | undefined,
 ): AgentGetCapabilityMatrixResult {
   return {
+    ...(summaries && { sourceSummaries: summaries }),
     profiles: view.profiles.map((profile) => ({
       family: profile.family,
       model: profile.model,

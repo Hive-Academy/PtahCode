@@ -12,6 +12,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { SqliteMigrationRunner } from './migration-runner';
+import {
+  readEmbeddingWorkspace,
+  VectorIndexSchemaService,
+} from './vector-index-schema.service';
 import * as skillPipelineArchive from './skill-pipeline-archive';
 import type { Migration } from './migrations';
 import { run as run0009AutoVacuum } from './migrations/0009_auto_vacuum';
@@ -347,7 +351,7 @@ describe('SqliteMigrationRunner', () => {
 
   // --- pre-migration backup hook ---
 
-  it('D2: calls backup then rotate before applying pending migrations', async () => {
+  it('D2: backs up before migrations and rotates after success', async () => {
     const db = new FakeSqliteDatabase();
     const backupCalls: string[] = [];
     const rotateCalls: Array<[string, number]> = [];
@@ -369,7 +373,10 @@ describe('SqliteMigrationRunner', () => {
     await runner.applyAll(FIXTURE_MIGRATIONS);
 
     expect(backupCalls).toEqual(['pre-migration']);
-    expect(rotateCalls).toEqual([['pre-migration', 1]]);
+    expect(rotateCalls).toEqual([['pre-migration', 2]]);
+    await runner.applyAll(FIXTURE_MIGRATIONS);
+    expect(backupCalls).toHaveLength(1);
+    expect(rotateCalls).toHaveLength(2);
   });
 
   it('D2: skips backup when there are no pending migrations', async () => {
@@ -464,7 +471,7 @@ describe('SqliteMigrationRunner', () => {
     expect(rotateCalls).toHaveLength(1);
   });
 
-  it('D2: backup order is backup → rotate → apply', async () => {
+  it('D2: backup order is backup → apply → rotate', async () => {
     const db = new FakeSqliteDatabase();
     const callOrder: string[] = [];
     const fakeBackupService = {
@@ -473,7 +480,7 @@ describe('SqliteMigrationRunner', () => {
         return '/path.sqlite';
       },
       rotate: async () => {
-        callOrder.push('rotate');
+        callOrder.push(db.tables.has('t1') ? 'rotate' : 'premature');
       },
     };
     // Intercept applyOne by checking tables after the run
@@ -485,13 +492,7 @@ describe('SqliteMigrationRunner', () => {
 
     await runner.applyAll(FIXTURE_MIGRATIONS);
 
-    // backup and rotate must precede any migrations; tables are created by applyOne
-    expect(callOrder.indexOf('backup')).toBeLessThan(
-      callOrder.indexOf('rotate'),
-    );
-    // Both backup and rotate completed before tables were populated
     expect(callOrder).toEqual(['backup', 'rotate']);
-    // Tables ARE created, confirming apply ran after
     expect(db.tables.has('t1')).toBe(true);
   });
 
@@ -805,7 +806,7 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
 // ---------------------------------------------------------------------------
 
 {
-  let nativeAvailable = false;
+  let nativeAvailable: boolean;
   let vecAvailable = false;
   let Database:
     | (new (file: string) => {
@@ -842,6 +843,82 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
   const maybe = nativeAvailable ? describe : describe.skip;
 
   maybe('SQL-M real better-sqlite3 migration invariants', () => {
+    for (const vec of [false, true]) {
+      const testRegistry = vec && !vecAvailable ? it.skip : it;
+      testRegistry.each([false, true])(
+        `installs the embedding registry once (vec=${vec}, upgrade=%s)`,
+        async (upgrade) => {
+          const { MIGRATIONS } = require('./migrations') as {
+            MIGRATIONS: readonly Migration[];
+          };
+          const root = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-'));
+          const db = openDb(':memory:', vec);
+          try {
+            const runner = new SqliteMigrationRunner(db, createMockLogger(), undefined, root);
+            const options = { vecExtensionLoaded: vec };
+            if (upgrade) {
+              await runner.applyAll(MIGRATIONS.filter((m) => m.version < 98), options);
+            }
+            const first = await runner.applyAll(MIGRATIONS, options);
+            expect(first.appliedVersions).toContain(98);
+            expect(first.appliedVersions).toContain(99);
+            expect(runner.readPendingVecVersions()).not.toContain(99);
+            expect(readEmbeddingWorkspace(db, '/root-a')).toBeNull();
+            const select = db.prepare(`INSERT INTO embedding_workspace
+              (workspace_root,provider_id,endpoint,model_id,dim,rerank_model,selection_revision,consent_digest,consent_at)
+              VALUES (?,?,'https://example.org','model',?,?,1,?,?)`);
+            const digest = 'a'.repeat(64);
+            select.run('/root-a', 'voyage', 1536, 'rank', digest, 1);
+            expect(readEmbeddingWorkspace(db, '/root-a')).toMatchObject({
+              selection_revision: 1,
+              consent_digest: digest,
+              consent_at: 1,
+              rerank_model: 'rank',
+            });
+            expect(() =>
+              select.run('/root-a', 'jina', 768, null, null, null),
+            ).toThrow(/UNIQUE/);
+            for (const width of [31, 4097, 32.5, null]) {
+              expect(() =>
+                select.run('/root-b', 'jina', width, null, null, null),
+              ).toThrow(/CHECK/);
+            }
+            expect(() =>
+              select.run('/root-b', 'openai-compat', 768, 'rank', null, null),
+            ).toThrow(/CHECK/);
+            expect(() =>
+              select.run('/root-b', 'cohere', 768, null, null, 1),
+            ).toThrow(/CHECK/);
+            expect(() =>
+              select.run('/root-b', 'cohere', 768, null, digest, null),
+            ).toThrow(/CHECK/);
+            expect(() =>
+              select.run('/root-b', 'cohere', 768, null, 'invalid', 1),
+            ).toThrow(/CHECK/);
+            select.run('/root-b', 'openai-compat', 768, null, null, null);
+            expect(runner.readPendingVecVersions()).not.toContain(98);
+            expect((await runner.applyAll(MIGRATIONS, options)).appliedVersions).toEqual([]);
+            const insert = db.prepare(`INSERT INTO embedding_index_meta
+              (kind,provider_id,endpoint_id,model_id,dim,format_revision,created_at,updated_at)
+              VALUES (?,'local','local',?,768,'cls',0,0)`);
+            insert.run('code', 'a');
+            insert.run('memory', 'a');
+            insert.run('memory', 'b');
+            expect(() => insert.run('memory', 'a')).toThrow(/UNIQUE/);
+            const key = db.prepare(`INSERT INTO code_vector_keys(namespace_id,text_hash)
+              VALUES (?, 'hash')`);
+            key.run(1);
+            expect(() => key.run(1)).toThrow(/UNIQUE/);
+            expect(db.prepare('SELECT * FROM embedding_index_dirty').all()).toEqual([]);
+            expect(db.prepare('SELECT * FROM embedding_index_jobs').all()).toEqual([]);
+          } finally {
+            db.close();
+            fs.rmSync(root, { recursive: true, force: true });
+          }
+        },
+      );
+    }
+
     function openDb(file = ':memory:', loadVec = false) {
       if (!Database) throw new Error('better-sqlite3 not available');
       const db = new Database(file);
@@ -854,6 +931,61 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
     // production happy path with sqlite-vec loaded. Skipped if sqlite-vec
     // is unavailable in the test environment.
     const sqlM1 = vecAvailable ? it : it.skip;
+    sqlM1(
+      'upgrades 0098 without replacing local namespaces or their vectors',
+      async () => {
+        const { MIGRATIONS } = require('./migrations') as {
+          MIGRATIONS: readonly Migration[];
+        };
+        const root = fs.mkdtempSync(
+          path.join(os.tmpdir(), 'embedding-upgrade-'),
+        );
+        const db = openDb(':memory:', true);
+        try {
+          const runner = new SqliteMigrationRunner(
+            db,
+            createMockLogger(),
+            undefined,
+            root,
+          );
+          const options = { vecExtensionLoaded: true };
+          await runner.applyAll(
+            MIGRATIONS.filter((m) => m.version <= 98),
+            options,
+          );
+          const schema = new VectorIndexSchemaService(db);
+          const handles = (['memory', 'code'] as const).map((kind) => {
+            const handle = schema.ensure(
+              {
+                providerId: 'local',
+                endpointId: 'local',
+                modelId: 'gte',
+                dim: 768,
+                formatRevision: 'cls',
+              },
+              kind,
+            );
+            if (!handle) throw new Error('Expected local namespace');
+            db.prepare(
+              `INSERT INTO ${handle.table}(rowid,embedding) VALUES (1,?)`,
+            ).run(Buffer.alloc(768 * 4));
+            return handle;
+          });
+          expect(
+            (await runner.applyAll(MIGRATIONS, options)).appliedVersions,
+          ).toContain(99);
+          for (const handle of handles) {
+            expect(schema.resolve(handle)).toEqual(handle);
+            expect(
+              db.prepare(`SELECT rowid FROM ${handle.table}`).get(),
+            ).toEqual({ rowid: 1 });
+          }
+        } finally {
+          db.close();
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      },
+    );
     sqlM1(
       'SQL-M-1: applies all MIGRATIONS to a fresh real in-memory DB without error',
       async () => {

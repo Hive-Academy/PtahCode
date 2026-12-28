@@ -1300,4 +1300,35 @@ describe('ProviderAuthResolver draft endpoints', () => {
       'https://draft.example/anthropic',
     );
   });
+
+  // Reproduces the doubled "/v1/v1" path found while setting up a custom
+  // "Unsloth Local" provider: the Claude Agent SDK always appends
+  // `/v1/messages` to `ANTHROPIC_BASE_URL`, so a draft base URL the user typed
+  // WITH a trailing `/v1` (copied from the OpenAI-style docs of a local
+  // server) must have that segment stripped before the probe uses it.
+  it('strips a trailing /v1 segment from a custom draft base URL', async () => {
+    const { resolver } = createHarness({ activeProviderId: 'anthropic' });
+    const result = await resolver.buildDraftOverride({
+      providerId: 'unsloth-local',
+      authMode: 'custom',
+      baseUrl: 'http://127.0.0.1:8888/v1',
+      credential: { kind: 'apiKey', value: 'draft-key' },
+    });
+    expect(result.baseUrl).toBe('http://127.0.0.1:8888');
+    expect(result.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:8888');
+  });
+
+  it.each(['local-native', 'local-proxy'] as const)(
+    'strips a trailing /v1 segment from a draft %s base URL',
+    async (authMode) => {
+      const { resolver } = createHarness({ activeProviderId: 'anthropic' });
+      const result = await resolver.buildDraftOverride({
+        providerId: 'lm-studio',
+        authMode,
+        baseUrl: 'http://127.0.0.1:8888/v1',
+      });
+      expect(result.baseUrl).toBe('http://127.0.0.1:8888');
+      expect(result.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:8888');
+    },
+  );
 });
