@@ -901,10 +901,13 @@ export class ChatSessionService {
         if (!tabId) return;
         this.userLanePins?.bind(tabId, realSessionId);
         this.spaceState?.bindAlias(realSessionId, tabId);
-        if (this.botSessionAssociation?.get(tabId)) {
+        if (this.botSessionAssociation) {
           try {
-            this.botSessionAssociation.rekey(tabId, realSessionId);
+            if (this.botSessionAssociation.get(tabId)) {
+              this.botSessionAssociation.rekey(tabId, realSessionId);
+            }
           } catch (error: unknown) {
+            // degradation-audit: reported — provenance read or rekey failure during ID resolution must not interrupt role transfer and lineage cleanup
             this.logger.warn(
               '[ChatSessionService] Failed to rekey bot session association',
               {
@@ -2813,30 +2816,54 @@ export class ChatSessionService {
           model: params.model,
           effort: params.effort,
         });
-        if (
-          params.permissionLevel &&
-          typeof this.sdkAdapter.setSessionPermissionLevel === 'function'
-        ) {
-          try {
-            await this.sdkAdapter.setSessionPermissionLevel(
-              sessionId,
-              params.permissionLevel,
-            );
-          } catch (permError: unknown) {
-            if (params.noTools) {
-              throw permError;
+        if (params.permissionLevel) {
+          if (typeof this.sdkAdapter.setSessionPermissionLevel !== 'function') {
+            const currentLevel = this.getLiveSessionPermissionLevel(sessionId);
+            if (currentLevel !== params.permissionLevel) {
+              this.logger.warn(
+                '[RPC] continueBotSession - cannot verify or apply permission level on live bot session without setter',
+                {
+                  sessionId,
+                  permissionLevel: params.permissionLevel,
+                  currentLevel,
+                },
+              );
+              await this.driverLock.abandonDrive(sessionId, driveAttempt);
+              return {
+                success: false,
+                errorCode: 'BOT_POLICY_UNAVAILABLE',
+                error: 'Cannot apply bot permission level to live session.',
+                confirmedNotDelivered: true,
+              };
             }
-            this.logger.warn(
-              '[RPC] continueBotSession - could not apply permission level to live bot session',
-              {
+          } else {
+            try {
+              await this.sdkAdapter.setSessionPermissionLevel(
                 sessionId,
-                permissionLevel: params.permissionLevel,
-                error:
-                  permError instanceof Error
-                    ? permError.message
-                    : String(permError),
-              },
-            );
+                params.permissionLevel,
+              );
+            } catch (permError: unknown) {
+              // degradation-audit: reported — failed permission reset on live bot session fails closed pre-dispatch
+              this.logger.warn(
+                '[RPC] continueBotSession - could not apply permission level to live bot session',
+                {
+                  sessionId,
+                  permissionLevel: params.permissionLevel,
+                  error:
+                    permError instanceof Error
+                      ? permError.message
+                      : String(permError),
+                },
+              );
+              await this.driverLock.abandonDrive(sessionId, driveAttempt);
+              const failure = mapBotSessionError({
+                error: permError,
+                accountFailure: mainSessionAccountFailure(permError),
+                nativeFailure: this.nativeFailure(permError),
+                logger: this.logger,
+              });
+              return { ...failure, confirmedNotDelivered: true };
+            }
           }
         }
       }
@@ -2912,6 +2939,20 @@ export class ChatSessionService {
     } finally {
       await this.driverLock.settleDrive(sessionId, driveAttempt);
     }
+  }
+
+  private getLiveSessionPermissionLevel(
+    sessionId: SessionId,
+  ): string | undefined {
+    const adapterWithGetter = this.sdkAdapter as {
+      getPermissionLevel?: (id: string) => string | undefined;
+    };
+    if (typeof adapterWithGetter.getPermissionLevel === 'function') {
+      return adapterWithGetter.getPermissionLevel(sessionId);
+    }
+    return typeof this.handoffLifecycle?.find === 'function'
+      ? this.handoffLifecycle.find(sessionId)?.permissionLevel
+      : undefined;
   }
 
   private async teardownCancelledBotResume(

@@ -355,6 +355,134 @@ describe('BotSessionOwnershipGuard', () => {
     });
   });
 
+  describe('P2: assertCanStartOrdinaryChat degraded path (chat:start only)', () => {
+    it('allows fresh ordinary chat:start when only runRepository throws and no live record, metadata, or bot evidence exists', async () => {
+      const throwingRunRepo = {
+        findLinkBySession: jest.fn(() => {
+          throw new Error('SQLITE_CORRUPT');
+        }),
+      } satisfies Pick<BotRunRepository, 'findLinkBySession'>;
+      const association = {
+        get: jest.fn(() => null),
+      } satisfies Pick<IBotSessionAssociation, 'get'>;
+      const metadataStore = {
+        get: jest.fn(async () => null),
+      } as unknown as Pick<SessionMetadataStore, 'get'>;
+      const sessionLifecycle = {
+        findMatches: jest.fn(() => []),
+      } satisfies Pick<SessionLifecycleManager, 'findMatches'>;
+
+      const guard = new BotSessionOwnershipGuard(
+        throwingRunRepo,
+        association,
+        metadataStore,
+        null,
+        sessionLifecycle,
+      );
+
+      await expect(
+        guard.assertCanStartOrdinaryChat({ tabId: 'brand-new-tab' }),
+      ).resolves.toMatchObject({ degradedFreshStart: true });
+
+      // Existing non-start mutations still fail closed on the same uncertain tab.
+      await expect(
+        guard.assertNotBotOwned({ tabId: 'brand-new-tab' }),
+      ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+    });
+
+    it('allows fresh ordinary chat:start when only provenance association throws and no live record, metadata, or bot evidence exists', async () => {
+      const runRepo = {
+        findLinkBySession: jest.fn(() => null),
+      } satisfies Pick<BotRunRepository, 'findLinkBySession'>;
+      const throwingAssoc = {
+        get: jest.fn(() => {
+          throw new Error('SQLITE_BUSY');
+        }),
+      } satisfies Pick<IBotSessionAssociation, 'get'>;
+      const metadataStore = {
+        get: jest.fn(async () => null),
+      } as unknown as Pick<SessionMetadataStore, 'get'>;
+
+      const guard = new BotSessionOwnershipGuard(
+        runRepo,
+        throwingAssoc,
+        metadataStore,
+      );
+
+      await expect(
+        guard.assertCanStartOrdinaryChat({ tabId: 'brand-new-tab' }),
+      ).resolves.toMatchObject({ degradedFreshStart: true });
+    });
+
+    it('still refuses chat:start when bot evidence exists, metadata store throws, or legacy unmarked metadata exists', async () => {
+      const throwingRunRepo = {
+        findLinkBySession: jest.fn(() => {
+          throw new Error('SQLITE_CORRUPT');
+        }),
+      } satisfies Pick<BotRunRepository, 'findLinkBySession'>;
+      const metadataStore = {
+        get: jest.fn(async (id: string) => {
+          if (id === 'bot-meta') {
+            return {
+              sessionId: 'bot-meta',
+              botId: BOT_UUID,
+              sessionKind: 'bot',
+            } as SessionMetadata;
+          }
+          if (id === 'legacy-unmarked') {
+            return {
+              sessionId: 'legacy-unmarked',
+              name: 'Legacy',
+              workspaceId: '/ws',
+              createdAt: 1,
+              lastActiveAt: 2,
+              totalCost: 0,
+              totalTokens: { input: 0, output: 0 },
+            } as SessionMetadata;
+          }
+          if (id === 'meta-throws') {
+            throw new Error('DISK_IO');
+          }
+          return null;
+        }),
+      } as unknown as Pick<SessionMetadataStore, 'get'>;
+      const sessionLifecycle = {
+        findMatches: jest.fn((id: string) =>
+          id === 'bot-live-tab'
+            ? [
+                makeLiveRecord({
+                  tabId: 'bot-live-tab',
+                  realSessionId: 'bot-live-sess',
+                  botId: BOT_UUID,
+                }) as never,
+              ]
+            : [],
+        ),
+      } satisfies Pick<SessionLifecycleManager, 'findMatches'>;
+
+      const guard = new BotSessionOwnershipGuard(
+        throwingRunRepo,
+        null,
+        metadataStore,
+        null,
+        sessionLifecycle,
+      );
+
+      await expect(
+        guard.assertCanStartOrdinaryChat({ tabId: 'bot-meta' }),
+      ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+      await expect(
+        guard.assertCanStartOrdinaryChat({ tabId: 'bot-live-tab' }),
+      ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+      await expect(
+        guard.assertCanStartOrdinaryChat({ tabId: 'legacy-unmarked' }),
+      ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+      await expect(
+        guard.assertCanStartOrdinaryChat({ tabId: 'meta-throws' }),
+      ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+    });
+  });
+
   describe('tombstoned bot deletion mode (allowTombstonedBot)', () => {
     it('allows inactive session deletion only when bot is verified tombstoned', async () => {
       const runRepo = {
@@ -459,6 +587,246 @@ describe('BotSessionOwnershipGuard', () => {
           { allowTombstonedBot: true, isSessionActive: () => false },
         ),
       ).resolves.toBeUndefined();
+    });
+  });
+
+  describe('U4: allowStartingOrdinaryTab mode (chat:abort only)', () => {
+    const TAB_A = '11111111-1111-4111-8111-111111111111';
+    const TAB_B = '22222222-2222-4222-8222-222222222222';
+    const REAL_OTHER = '33333333-3333-4333-8333-333333333333';
+
+    it('allows abort with (sessionId=A, tabId=A) for a single live ordinary starting record during bot-store outage, while keeping strict mode refused', async () => {
+      const throwingRunRepo = {
+        findLinkBySession: jest.fn(() => {
+          throw new Error('SQLITE_CORRUPT');
+        }),
+      } satisfies Pick<BotRunRepository, 'findLinkBySession'>;
+      const throwingAssoc = {
+        get: jest.fn(() => {
+          throw new Error('SQLITE_BUSY');
+        }),
+      } satisfies Pick<IBotSessionAssociation, 'get'>;
+      const metadataStore = {
+        get: jest.fn(async () => null),
+      } as unknown as Pick<SessionMetadataStore, 'get'>;
+      const sessionLifecycle = {
+        findMatches: jest.fn((id: string) =>
+          id === TAB_A
+            ? [makeLiveRecord({ tabId: TAB_A, realSessionId: null }) as never]
+            : [],
+        ),
+      } satisfies Pick<SessionLifecycleManager, 'findMatches'>;
+
+      const guard = new BotSessionOwnershipGuard(
+        throwingRunRepo,
+        throwingAssoc,
+        metadataStore,
+        null,
+        sessionLifecycle,
+      );
+
+      await expect(
+        guard.assertNotBotOwned(
+          { sessionId: TAB_A, tabId: TAB_A },
+          { allowStartingOrdinaryTab: true },
+        ),
+      ).resolves.toBeUndefined();
+
+      // Without allowStartingOrdinaryTab (e.g. resume/continue), the exact same pair stays refused.
+      await expect(
+        guard.assertNotBotOwned({ sessionId: TAB_A, tabId: TAB_A }),
+      ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+
+      // Mismatched ids (sessionId !== tabId) are never allowed by allowStartingOrdinaryTab.
+      await expect(
+        guard.assertNotBotOwned(
+          { sessionId: TAB_B, tabId: TAB_A },
+          { allowStartingOrdinaryTab: true },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+    });
+
+    it('still refuses starting-tab abort when live record is a bot, bot metadata exists, or a link/association matches', async () => {
+      const throwingAssoc = {
+        get: jest.fn(() => {
+          throw new Error('SQLITE_BUSY');
+        }),
+      } satisfies Pick<IBotSessionAssociation, 'get'>;
+      const throwingRunRepo = {
+        findLinkBySession: jest.fn(() => {
+          throw new Error('SQLITE_CORRUPT');
+        }),
+      } satisfies Pick<BotRunRepository, 'findLinkBySession'>;
+      const ordinaryLifecycle = {
+        findMatches: jest.fn((id: string) =>
+          id === TAB_A
+            ? [makeLiveRecord({ tabId: TAB_A, realSessionId: null }) as never]
+            : [],
+        ),
+      } satisfies Pick<SessionLifecycleManager, 'findMatches'>;
+
+      // Live bot record vetoes
+      const botRecordGuard = new BotSessionOwnershipGuard(
+        throwingRunRepo,
+        throwingAssoc,
+        { get: jest.fn(async () => null) } as unknown as Pick<
+          SessionMetadataStore,
+          'get'
+        >,
+        null,
+        {
+          findMatches: jest.fn(() => [
+            makeLiveRecord({
+              tabId: TAB_A,
+              realSessionId: null,
+              botId: BOT_UUID,
+            }) as never,
+          ]),
+        } satisfies Pick<SessionLifecycleManager, 'findMatches'>,
+      );
+      await expect(
+        botRecordGuard.assertNotBotOwned(
+          { sessionId: TAB_A, tabId: TAB_A },
+          { allowStartingOrdinaryTab: true },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+
+      // Bot metadata vetoes
+      const botMetaGuard = new BotSessionOwnershipGuard(
+        throwingRunRepo,
+        throwingAssoc,
+        {
+          get: jest.fn(async () => ({
+            sessionId: TAB_A,
+            botId: BOT_UUID,
+            sessionKind: 'bot',
+          })),
+        } as unknown as Pick<SessionMetadataStore, 'get'>,
+        null,
+        ordinaryLifecycle,
+      );
+      await expect(
+        botMetaGuard.assertNotBotOwned(
+          { sessionId: TAB_A, tabId: TAB_A },
+          { allowStartingOrdinaryTab: true },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+
+      // Matching run link vetoes even when association throws
+      const linkMatchGuard = new BotSessionOwnershipGuard(
+        { findLinkBySession: jest.fn(() => makeLink({ tabId: TAB_A })) },
+        throwingAssoc,
+        { get: jest.fn(async () => null) } as unknown as Pick<
+          SessionMetadataStore,
+          'get'
+        >,
+        null,
+        ordinaryLifecycle,
+      );
+      await expect(
+        linkMatchGuard.assertNotBotOwned(
+          { sessionId: TAB_A, tabId: TAB_A },
+          { allowStartingOrdinaryTab: true },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+
+      // Unmarked legacy metadata is not positive ordinary evidence -> BOT_POLICY_UNAVAILABLE
+      const legacyMetaGuard = new BotSessionOwnershipGuard(
+        throwingRunRepo,
+        throwingAssoc,
+        {
+          get: jest.fn(async () => ({
+            sessionId: TAB_A,
+            name: 'Legacy',
+            workspaceId: '/ws',
+            createdAt: 1,
+            lastActiveAt: 2,
+            totalCost: 0,
+            totalTokens: { input: 0, output: 0 },
+          })),
+        } as unknown as Pick<SessionMetadataStore, 'get'>,
+        null,
+        ordinaryLifecycle,
+      );
+      await expect(
+        legacyMetaGuard.assertNotBotOwned(
+          { sessionId: TAB_A, tabId: TAB_A },
+          { allowStartingOrdinaryTab: true },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+    });
+
+    it('refuses with BOT_POLICY_UNAVAILABLE when no live record exists or a second/replaced live record exists for A', async () => {
+      const throwingRunRepo = {
+        findLinkBySession: jest.fn(() => {
+          throw new Error('SQLITE_CORRUPT');
+        }),
+      } satisfies Pick<BotRunRepository, 'findLinkBySession'>;
+      const throwingAssoc = {
+        get: jest.fn(() => {
+          throw new Error('SQLITE_BUSY');
+        }),
+      } satisfies Pick<IBotSessionAssociation, 'get'>;
+      const metadataStore = {
+        get: jest.fn(async () => null),
+      } as unknown as Pick<SessionMetadataStore, 'get'>;
+
+      // No live record
+      const emptyGuard = new BotSessionOwnershipGuard(
+        throwingRunRepo,
+        throwingAssoc,
+        metadataStore,
+        null,
+        { findMatches: jest.fn(() => []) },
+      );
+      await expect(
+        emptyGuard.assertNotBotOwned(
+          { sessionId: TAB_A, tabId: TAB_A },
+          { allowStartingOrdinaryTab: true },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+
+      // Second live record mapping A as a realSessionId
+      const duplicateGuard = new BotSessionOwnershipGuard(
+        throwingRunRepo,
+        throwingAssoc,
+        metadataStore,
+        null,
+        {
+          findMatches: jest.fn(() => [
+            makeLiveRecord({ tabId: TAB_A, realSessionId: null }) as never,
+            makeLiveRecord({ tabId: TAB_B, realSessionId: TAB_A }) as never,
+          ]),
+        },
+      );
+      await expect(
+        duplicateGuard.assertNotBotOwned(
+          { sessionId: TAB_A, tabId: TAB_A },
+          { allowStartingOrdinaryTab: true },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+
+      // Replaced live record on tab A with resolved different realSessionId
+      const replacedGuard = new BotSessionOwnershipGuard(
+        throwingRunRepo,
+        throwingAssoc,
+        metadataStore,
+        null,
+        {
+          findMatches: jest.fn(() => [
+            makeLiveRecord({
+              tabId: TAB_A,
+              realSessionId: REAL_OTHER,
+            }) as never,
+          ]),
+        },
+      );
+      await expect(
+        replacedGuard.assertNotBotOwned(
+          { sessionId: TAB_A, tabId: TAB_A },
+          { allowStartingOrdinaryTab: true },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
     });
   });
 });

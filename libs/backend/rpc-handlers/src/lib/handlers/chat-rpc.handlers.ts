@@ -234,10 +234,10 @@ export class ChatRpcHandlers {
     @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
     private readonly webviewManager?: Pick<WebviewManager, 'broadcastMessage'>,
     @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, { isOptional: true })
-    private readonly botOwnershipGuard?: Pick<
-      BotSessionOwnershipGuard,
-      'assertNotBotOwned'
-    > | null,
+    private readonly botOwnershipGuard?:
+      | (Pick<BotSessionOwnershipGuard, 'assertNotBotOwned'> &
+          Partial<Pick<BotSessionOwnershipGuard, 'assertCanStartOrdinaryChat'>>)
+      | null,
   ) {}
 
   /**
@@ -373,9 +373,27 @@ export class ChatRpcHandlers {
       async (params) => {
         ChatStartParamsSchema.parse(params);
         this.assertSpaceTurn(params);
-        await this.botOwnershipGuard?.assertNotBotOwned({
-          tabId: params.tabId,
-        });
+        if (this.botOwnershipGuard) {
+          if (
+            typeof this.botOwnershipGuard.assertCanStartOrdinaryChat ===
+            'function'
+          ) {
+            const admission =
+              await this.botOwnershipGuard.assertCanStartOrdinaryChat({
+                tabId: params.tabId,
+              });
+            if (admission.degradedFreshStart) {
+              this.logger.warn(
+                '[ChatRpcHandlers] Bot ownership stores unavailable during chat:start; proceeding with degraded fresh ordinary start',
+                { tabId: params.tabId, reason: admission.reason },
+              );
+            }
+          } else {
+            await this.botOwnershipGuard.assertNotBotOwned({
+              tabId: params.tabId,
+            });
+          }
+        }
         return this.session.startSession(params);
       },
     );
@@ -458,10 +476,13 @@ export class ChatRpcHandlers {
       'registerChatAbort',
       async (params) => {
         ChatAbortParamsSchema.parse(params);
-        await this.botOwnershipGuard?.assertNotBotOwned({
-          sessionId: params.sessionId,
-          tabId: params.tabId,
-        });
+        await this.botOwnershipGuard?.assertNotBotOwned(
+          {
+            sessionId: params.sessionId,
+            tabId: params.tabId,
+          },
+          { allowStartingOrdinaryTab: true },
+        );
         return this.session.abortSession(params);
       },
     );

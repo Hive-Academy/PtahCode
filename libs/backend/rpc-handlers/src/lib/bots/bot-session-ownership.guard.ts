@@ -38,6 +38,14 @@ export interface BotOwnershipCheckOptions {
    */
   readonly allowTombstonedBot?: boolean;
   /**
+   * Permits `chat:abort` on a still-starting ordinary tab (`sessionId === tabId`
+   * with a single active non-bot live record whose `realSessionId` is `null`,
+   * no persisted link/association/metadata evidence, and no other live record
+   * mapping that ID as a real session ID) when an ownership or metadata
+   * lookup throws.
+   */
+  readonly allowStartingOrdinaryTab?: boolean;
+  /**
    * Host liveness check for the target session ID (e.g.,
    * `sdkAdapter.isSessionActive`). Combined with `sessionLifecycle` and
    * persisted run states so an active session is never deleted.
@@ -53,6 +61,25 @@ type CandidateEvidence = {
   readonly id: string;
   readonly metadata: SessionMetadata | null | undefined;
   readonly liveRecords: LiveSessionRecord[];
+};
+
+export interface BotStartOwnershipResult {
+  readonly degradedFreshStart: boolean;
+  readonly reason?: string;
+}
+
+type OwnershipInspectionResult = {
+  readonly sessionId: string | undefined;
+  readonly tabId: string | undefined;
+  readonly candidates: readonly string[];
+  readonly hadBotStoreFailure: boolean;
+  readonly hadMetadataFailure: boolean;
+  readonly botStoreFailureReasons: readonly string[];
+  readonly sawLinkMatch: boolean;
+  readonly sawBotOwnershipWithoutId: boolean;
+  readonly sawLiveBotRun: boolean;
+  readonly matchedBotIds: Set<string>;
+  readonly evidence: CandidateEvidence[];
 };
 
 function isSameLiveRecord(a: LiveSessionRecord, b: LiveSessionRecord): boolean {
@@ -157,12 +184,119 @@ export class BotSessionOwnershipGuard {
     ids: BotOwnershipCheckIds,
     options?: BotOwnershipCheckOptions,
   ): Promise<void> {
+    const inspected = await this.inspectCandidates(ids, options);
+    if (!inspected) return;
+
+    const hadLookupFailure =
+      inspected.hadBotStoreFailure || inspected.hadMetadataFailure;
+    const isBotOwned =
+      inspected.sawLinkMatch ||
+      inspected.matchedBotIds.size > 0 ||
+      inspected.sawBotOwnershipWithoutId;
+
+    if (isBotOwned) {
+      if (!options?.allowTombstonedBot) {
+        throw new RpcUserError(BOT_SESSION_OWNED_MESSAGE, 'BOT_SESSION_OWNED');
+      }
+      this.assertTombstonedBotDeletable({
+        candidates: inspected.candidates,
+        hadLookupFailure,
+        sawLiveBotRun: inspected.sawLiveBotRun,
+        sawBotOwnershipWithoutId: inspected.sawBotOwnershipWithoutId,
+        matchedBotIds: inspected.matchedBotIds,
+        evidence: inspected.evidence,
+        options,
+      });
+      return;
+    }
+
+    if (!hadLookupFailure) return;
+
+    if (
+      this.isPositivelyOrdinary(
+        inspected.sessionId,
+        inspected.tabId,
+        inspected.evidence,
+        options,
+      )
+    ) {
+      return;
+    }
+
+    throw new RpcUserError(
+      'Bot session ownership could not be verified.',
+      'BOT_POLICY_UNAVAILABLE',
+    );
+  }
+
+  /**
+   * Dedicated ownership check for `chat:start` only.
+   *
+   * Positive or conflicting bot evidence always refuses (`BOT_SESSION_OWNED`).
+   * Metadata lookup failures or existing non-ordinary metadata fail closed
+   * (`BOT_POLICY_UNAVAILABLE`). When the ONLY uncertainty is unavailable bot
+   * storage (`runRepository` / `association`) and no live session record, no
+   * metadata, and no bot evidence exist for the tab, allows a degraded fresh
+   * ordinary start using the caller's tab ID.
+   */
+  async assertCanStartOrdinaryChat(ids: {
+    readonly tabId?: string | null;
+  }): Promise<BotStartOwnershipResult> {
+    const tabId = normalizeId(ids.tabId);
+    if (!tabId) return { degradedFreshStart: false };
+
+    const inspected = await this.inspectCandidates({ tabId });
+    if (!inspected) return { degradedFreshStart: false };
+
+    const isBotOwned =
+      inspected.sawLinkMatch ||
+      inspected.matchedBotIds.size > 0 ||
+      inspected.sawBotOwnershipWithoutId;
+    if (isBotOwned) {
+      throw new RpcUserError(BOT_SESSION_OWNED_MESSAGE, 'BOT_SESSION_OWNED');
+    }
+
+    if (!inspected.hadBotStoreFailure && !inspected.hadMetadataFailure) {
+      return { degradedFreshStart: false };
+    }
+
+    if (inspected.hadMetadataFailure) {
+      throw new RpcUserError(
+        'Bot session ownership could not be verified.',
+        'BOT_POLICY_UNAVAILABLE',
+      );
+    }
+
+    if (this.isPositivelyOrdinary(undefined, tabId, inspected.evidence)) {
+      return { degradedFreshStart: false };
+    }
+
+    const tabEntry = inspected.evidence.find((entry) => entry.id === tabId);
+    if ((tabEntry?.liveRecords.length ?? 0) === 0 && !tabEntry?.metadata) {
+      return {
+        degradedFreshStart: true,
+        reason: inspected.botStoreFailureReasons.join(', '),
+      };
+    }
+
+    throw new RpcUserError(
+      'Bot session ownership could not be verified.',
+      'BOT_POLICY_UNAVAILABLE',
+    );
+  }
+
+  private async inspectCandidates(
+    ids: BotOwnershipCheckIds,
+    options?: BotOwnershipCheckOptions,
+  ): Promise<OwnershipInspectionResult | null> {
     const sessionId = normalizeId(ids.sessionId);
     const tabId = normalizeId(ids.tabId);
     const candidates = uniqueNonBlankIds(ids);
-    if (candidates.length === 0) return;
+    if (candidates.length === 0) return null;
 
-    let hadLookupFailure = false;
+    let hadBotStoreFailure = false;
+    let hadMetadataFailure = false;
+    const botStoreFailureReasons: string[] = [];
     let sawLinkMatch = false;
     let sawBotOwnershipWithoutId = false;
     let sawLiveBotRun = false;
@@ -172,7 +306,12 @@ export class BotSessionOwnershipGuard {
     for (const id of candidates) {
       if (this.runRepository) {
         const linkScan = this.scanRunLink(id, options);
-        if (linkScan.failed) hadLookupFailure = true;
+        if (linkScan.failed) {
+          hadBotStoreFailure = true;
+          if (!botStoreFailureReasons.includes('bot_run_repository')) {
+            botStoreFailureReasons.push('bot_run_repository');
+          }
+        }
         if (linkScan.matched) sawLinkMatch = true;
         if (linkScan.liveRun) sawLiveBotRun = true;
         if (linkScan.botId) matchedBotIds.add(linkScan.botId);
@@ -188,8 +327,11 @@ export class BotSessionOwnershipGuard {
             else sawBotOwnershipWithoutId = true;
           }
         } catch {
-          // degradation-audit: reported - collected failure; guard fails closed unless ordinary identity is proven
-          hadLookupFailure = true;
+          // degradation-audit: reported - collected failure; guard fails closed unless ordinary identity is proven or chat:start degrades safely
+          hadBotStoreFailure = true;
+          if (!botStoreFailureReasons.includes('bot_session_association')) {
+            botStoreFailureReasons.push('bot_session_association');
+          }
         }
       }
 
@@ -205,7 +347,7 @@ export class BotSessionOwnershipGuard {
           }
         } catch {
           // degradation-audit: reported - collected failure; guard fails closed unless ordinary identity is proven
-          hadLookupFailure = true;
+          hadMetadataFailure = true;
         }
       }
 
@@ -224,35 +366,19 @@ export class BotSessionOwnershipGuard {
       evidence.push({ id, metadata, liveRecords });
     }
 
-    const isBotOwned =
-      sawLinkMatch || matchedBotIds.size > 0 || sawBotOwnershipWithoutId;
-
-    if (isBotOwned) {
-      if (!options?.allowTombstonedBot) {
-        throw new RpcUserError(BOT_SESSION_OWNED_MESSAGE, 'BOT_SESSION_OWNED');
-      }
-      this.assertTombstonedBotDeletable({
-        candidates,
-        hadLookupFailure,
-        sawLiveBotRun,
-        sawBotOwnershipWithoutId,
-        matchedBotIds,
-        evidence,
-        options,
-      });
-      return;
-    }
-
-    if (!hadLookupFailure) return;
-
-    if (this.isPositivelyOrdinary(sessionId, tabId, evidence)) {
-      return;
-    }
-
-    throw new RpcUserError(
-      'Bot session ownership could not be verified.',
-      'BOT_POLICY_UNAVAILABLE',
-    );
+    return {
+      sessionId,
+      tabId,
+      candidates,
+      hadBotStoreFailure,
+      hadMetadataFailure,
+      botStoreFailureReasons,
+      sawLinkMatch,
+      sawBotOwnershipWithoutId,
+      sawLiveBotRun,
+      matchedBotIds,
+      evidence,
+    };
   }
 
   private scanRunLink(
@@ -417,6 +543,7 @@ export class BotSessionOwnershipGuard {
     sessionId: string | undefined,
     tabId: string | undefined,
     evidence: readonly CandidateEvidence[],
+    options?: BotOwnershipCheckOptions,
   ): boolean {
     for (const entry of evidence) {
       if (hasAnyBotField(entry.metadata)) return false;
@@ -477,7 +604,7 @@ export class BotSessionOwnershipGuard {
         }
         return true;
       }
-      return false;
+      return this.isStartingOrdinaryTab(sessionId, tabId, tabEntry, options);
     }
 
     if (sessionId) {
@@ -491,5 +618,31 @@ export class BotSessionOwnershipGuard {
     }
 
     return false;
+  }
+
+  private isStartingOrdinaryTab(
+    sessionId: string,
+    tabId: string,
+    tabEntry: CandidateEvidence | undefined,
+    options?: BotOwnershipCheckOptions,
+  ): boolean {
+    if (!options?.allowStartingOrdinaryTab) return false;
+    if (sessionId !== tabId) return false;
+    // Require findMatches so we know whether any other live tab maps A as realSessionId.
+    if (typeof this.sessionLifecycle?.findMatches !== 'function') return false;
+    // A failed metadata lookup leaves metadata undefined; any found metadata
+    // (including unmarked legacy metadata) disqualifies the starting-tab path.
+    if (tabEntry?.metadata !== null && tabEntry?.metadata !== undefined) {
+      return false;
+    }
+    const liveTab = tabEntry?.liveRecords ?? [];
+    if (liveTab.length !== 1) return false;
+    const record = liveTab[0];
+    return (
+      isLiveRecordActive(record) &&
+      record.tabId === tabId &&
+      record.realSessionId === null &&
+      record.config?.botId === undefined
+    );
   }
 }

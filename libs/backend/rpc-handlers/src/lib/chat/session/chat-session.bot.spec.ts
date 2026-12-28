@@ -69,9 +69,14 @@ function makeHarness(
     runtimeOverride?: 'claude-sdk' | 'codex-app-server' | 'provider-session';
     hasAssociation?: boolean;
     associationGet?: IBotSessionAssociation['get'];
+    associationRekey?: IBotSessionAssociation['rekey'];
     liveStream?: boolean;
     sessionActive?: boolean;
     streamBroadcaster?: ChatStreamBroadcaster;
+    omitSetSessionPermissionLevel?: boolean;
+    handoffLifecycle?: {
+      find: (id: string) => { permissionLevel?: string } | undefined;
+    };
   } = {},
 ) {
   const logger = createMockLogger();
@@ -111,7 +116,9 @@ function makeHarness(
     sendMessageToSession,
     setSessionModel: jest.fn().mockResolvedValue(undefined),
     setSessionEffort: jest.fn().mockResolvedValue(undefined),
-    setSessionPermissionLevel,
+    ...(options.omitSetSessionPermissionLevel
+      ? {}
+      : { setSessionPermissionLevel }),
     isSessionActive: jest
       .fn()
       .mockReturnValue(options.sessionActive ?? options.liveStream ?? false),
@@ -126,8 +133,9 @@ function makeHarness(
     }),
     registerChild: jest.fn(),
     markUnresolved: jest.fn(),
-    rekey: jest.fn(() => {
+    rekey: jest.fn((...args: Parameters<IBotSessionAssociation['rekey']>) => {
       callOrder.push('rekey');
+      options.associationRekey?.(...args);
     }),
     rekeyInTransaction: jest.fn(),
     get: jest.fn(options.associationGet ?? (() => null)),
@@ -188,6 +196,12 @@ function makeHarness(
     }),
   };
 
+  const streamBroadcaster = (options.streamBroadcaster ?? {
+    streamEventsToWebview: jest.fn(),
+    isStreaming: jest.fn().mockReturnValue(options.liveStream ?? false),
+  }) as ChatStreamBroadcaster;
+  const driverLock = createFakeDriverLockCoordinator();
+
   const service = new ChatSessionService(
     logger as never,
     { broadcastMessage: jest.fn().mockResolvedValue(undefined) } as never,
@@ -227,10 +241,7 @@ function makeHarness(
       resolveEnhancedPromptsContent: jest.fn().mockResolvedValue(undefined),
     } as never,
     { hasSession: jest.fn().mockReturnValue(false) } as never,
-    (options.streamBroadcaster ?? {
-      streamEventsToWebview: jest.fn(),
-      isStreaming: jest.fn().mockReturnValue(options.liveStream ?? false),
-    }) as never,
+    streamBroadcaster as never,
     {} as never,
     {} as never,
     createMockModelSettings() as never,
@@ -255,12 +266,12 @@ function makeHarness(
     undefined,
     undefined,
     sessionIdResolvedEvents as never,
-    createFakeDriverLockCoordinator() as never,
+    driverLock as never,
     undefined,
     null,
     undefined,
     undefined,
-    undefined,
+    options.handoffLifecycle as never,
     undefined,
     undefined,
     undefined,
@@ -273,6 +284,9 @@ function makeHarness(
 
   return {
     service,
+    logger,
+    driverLock,
+    streamBroadcaster,
     callOrder,
     startChatSession,
     resumeSession,
@@ -283,6 +297,7 @@ function makeHarness(
     emitSessionIdResolved: (payload: {
       tabId?: string;
       realSessionId: string;
+      previousSessionId?: string;
     }) => resolvedListener?.(payload),
   };
 }
@@ -1231,5 +1246,214 @@ describe('ChatSessionService — bot start & continue', () => {
       'tok-fresh-resume',
       'parent-stop',
     );
+  });
+
+  it('P2: ordinary/degraded startSession uses the exact caller tabId with no minted routing identity', async () => {
+    const h = makeHarness();
+    const callerTabId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+    const res = await h.service.startSession({
+      tabId: callerTabId,
+      workspacePath: WORKSPACE,
+      prompt: 'Fresh ordinary prompt',
+    });
+
+    expect(res).toEqual({ success: true });
+    expect(h.startChatSession).toHaveBeenCalledTimes(1);
+    const launchTabId = h.startChatSession.mock.calls[0]?.[0].tabId;
+    expect(launchTabId).toBe(callerTabId);
+    expect(h.driverLock.beginRecordAdmission).toHaveBeenCalledWith(callerTabId);
+    expect(h.driverLock.assertRecordAdmission).toHaveBeenCalledWith(
+      callerTabId,
+    );
+    expect(h.driverLock.endRecordAdmission).toHaveBeenCalledWith(callerTabId);
+    expect(h.streamBroadcaster.streamEventsToWebview).toHaveBeenCalledWith(
+      callerTabId,
+      expect.anything(),
+      callerTabId,
+      undefined,
+    );
+  });
+
+  it('P4: keeps role transfer, old role cleanup, and pendingLineage removal when provenance get or rekey throws during ID resolution', () => {
+    const throwingGet = makeHarness({
+      associationGet: () => {
+        throw new Error('SQLITE_CORRUPT');
+      },
+    });
+    const privGet = throwingGet.service as unknown as {
+      appliedRoles: Map<string, string>;
+      recoveryRoles?: Map<string, { tabId: string; role: string }>;
+      pendingLineage: Map<string, unknown>;
+    };
+    privGet.appliedRoles.set(TAB_ID, 'page');
+    (privGet.recoveryRoles ??= new Map()).set(TAB_ID, {
+      tabId: TAB_ID,
+      role: 'page',
+    });
+    privGet.pendingLineage.set(TAB_ID, {
+      executionRoot: WORKSPACE,
+      roots: [],
+    });
+
+    expect(() =>
+      throwingGet.emitSessionIdResolved({
+        tabId: TAB_ID,
+        realSessionId: SESSION_ID,
+      }),
+    ).not.toThrow();
+    expect(throwingGet.logger.warn).toHaveBeenCalled();
+    expect(throwingGet.association.rekey).not.toHaveBeenCalled();
+    expect(privGet.appliedRoles.get(SESSION_ID)).toBe('page');
+    expect(privGet.appliedRoles.has(TAB_ID)).toBe(false);
+    expect(privGet.recoveryRoles?.has(TAB_ID)).toBe(false);
+    expect(privGet.pendingLineage.has(TAB_ID)).toBe(false);
+
+    const throwingRekey = makeHarness({
+      associationGet: () => ({
+        state: 'active',
+        sessionId: TAB_ID,
+        role: 'root',
+        botId: 'bot-1',
+        workspaceRoot: WORKSPACE,
+        parentSessionId: null,
+        viaAlias: null,
+      }),
+      associationRekey: () => {
+        throw new Error('SQLITE_BUSY');
+      },
+    });
+    const privRekey = throwingRekey.service as unknown as {
+      appliedRoles: Map<string, string>;
+      recoveryRoles?: Map<string, { tabId: string; role: string }>;
+      pendingLineage: Map<string, unknown>;
+    };
+    privRekey.appliedRoles.set(TAB_ID, 'page');
+    (privRekey.recoveryRoles ??= new Map()).set(TAB_ID, {
+      tabId: TAB_ID,
+      role: 'page',
+    });
+    privRekey.pendingLineage.set(TAB_ID, {
+      executionRoot: WORKSPACE,
+      roots: [],
+    });
+
+    expect(() =>
+      throwingRekey.emitSessionIdResolved({
+        tabId: TAB_ID,
+        realSessionId: SESSION_ID,
+      }),
+    ).not.toThrow();
+    expect(throwingRekey.logger.warn).toHaveBeenCalled();
+    expect(throwingRekey.association.rekey).toHaveBeenCalledWith(
+      TAB_ID,
+      SESSION_ID,
+    );
+    expect(privRekey.appliedRoles.get(SESSION_ID)).toBe('page');
+    expect(privRekey.appliedRoles.has(TAB_ID)).toBe(false);
+    expect(privRekey.recoveryRoles?.has(TAB_ID)).toBe(false);
+    expect(privRekey.pendingLineage.has(TAB_ID)).toBe(false);
+  });
+
+  it('P6: fails closed on continueBotSession live permission reset failure or missing setter for ordinary (non-noTools) bot turns', async () => {
+    // 1. Live session (e.g. previously raised to auto-edit), reset to ask rejects with noTools=false -> refused, zero sends.
+    const hReject = makeHarness({ liveStream: true });
+    hReject.setSessionPermissionLevel.mockRejectedValueOnce(
+      new Error('SDK setPermissionMode rejected'),
+    );
+    const rejectedRes = await hReject.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Normal bot turn after live raise',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      permissionLevel: 'ask',
+      noTools: false,
+    });
+    expect(rejectedRes).toMatchObject({
+      success: false,
+      errorCode: 'PROVIDER_SESSION_RUNTIME_FAILED',
+      confirmedNotDelivered: true,
+    });
+    expect(hReject.sendMessageToSession).not.toHaveBeenCalled();
+    expect(hReject.driverLock.abandonDrive).toHaveBeenCalledWith(
+      SESSION_ID,
+      'drive-attempt',
+    );
+    expect(hReject.driverLock.settleDrive).toHaveBeenCalledWith(
+      SESSION_ID,
+      'drive-attempt',
+    );
+
+    // 2. Missing setter when current level cannot be proven equal -> refused with BOT_POLICY_UNAVAILABLE, zero sends.
+    const hMissingUnknown = makeHarness({
+      liveStream: true,
+      omitSetSessionPermissionLevel: true,
+    });
+    const missingUnknownRes = await hMissingUnknown.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Normal bot turn without setter',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      permissionLevel: 'ask',
+      noTools: false,
+    });
+    expect(missingUnknownRes).toMatchObject({
+      success: false,
+      errorCode: 'BOT_POLICY_UNAVAILABLE',
+      confirmedNotDelivered: true,
+    });
+    expect(hMissingUnknown.sendMessageToSession).not.toHaveBeenCalled();
+    expect(hMissingUnknown.driverLock.abandonDrive).toHaveBeenCalledWith(
+      SESSION_ID,
+      'drive-attempt',
+    );
+
+    // 3. Missing setter when live record proves level already matches -> allowed as no-op.
+    const hMissingMatched = makeHarness({
+      liveStream: true,
+      omitSetSessionPermissionLevel: true,
+      handoffLifecycle: {
+        find: (id: string) =>
+          id === SESSION_ID ? { permissionLevel: 'ask' } : undefined,
+      },
+    });
+    const missingMatchedRes = await hMissingMatched.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Normal bot turn with proven matching level',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      permissionLevel: 'ask',
+      noTools: false,
+    });
+    expect(missingMatchedRes).toEqual({ success: true });
+    expect(hMissingMatched.sendMessageToSession).toHaveBeenCalledTimes(1);
+
+    // 4. Successful reset on noTools=false -> succeeds and sends.
+    const hOk = makeHarness({ liveStream: true });
+    const okRes = await hOk.service.continueBotSession({
+      botId: 'bot-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Normal bot turn with working reset',
+      systemPrompt: 'sys',
+      model: 'claude-sonnet-4-5',
+      permissionLevel: 'ask',
+      noTools: false,
+    });
+    expect(okRes).toEqual({ success: true });
+    expect(hOk.setSessionPermissionLevel).toHaveBeenCalledWith(
+      SESSION_ID,
+      'ask',
+    );
+    expect(hOk.sendMessageToSession).toHaveBeenCalledTimes(1);
   });
 });

@@ -6,7 +6,13 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   },
 }));
 
-import type { SdkPermissionHandler } from '@ptah-extension/agent-sdk';
+import type {
+  SdkPermissionHandler,
+  SessionLifecycleManager,
+  SessionMetadata,
+  SessionMetadataStore,
+} from '@ptah-extension/agent-sdk';
+import type { IBotSessionAssociation } from '@ptah-extension/memory-contracts';
 import type {
   BotRunRepository,
   StoredBotSessionLink,
@@ -56,7 +62,14 @@ function botLink(): StoredBotSessionLink {
   };
 }
 
-function buildSuite() {
+function buildSuite(options?: {
+  runRepository?: Pick<BotRunRepository, 'findLinkBySession'> | null;
+  association?: Pick<IBotSessionAssociation, 'get'> | null;
+  metadataStore?: Pick<SessionMetadataStore, 'get'> | null;
+  sessionLifecycle?: Partial<
+    Pick<SessionLifecycleManager, 'findMatches' | 'find'>
+  > | null;
+}) {
   const rpc: MockRpcHandler = createMockRpcHandler();
   const sentry = createMockSentryService();
   const logger = createMockLogger();
@@ -113,12 +126,21 @@ function buildSuite() {
     >
   >;
 
-  const runRepository: Pick<BotRunRepository, 'findLinkBySession'> = {
-    findLinkBySession: jest.fn((id: string) =>
-      id === BOT_SESSION || id === BOT_TAB ? botLink() : null,
-    ),
-  };
-  const guard = new BotSessionOwnershipGuard(runRepository, null, null);
+  const runRepository: Pick<BotRunRepository, 'findLinkBySession'> | null =
+    options && 'runRepository' in options
+      ? (options.runRepository ?? null)
+      : {
+          findLinkBySession: jest.fn((id: string) =>
+            id === BOT_SESSION || id === BOT_TAB ? botLink() : null,
+          ),
+        };
+  const guard = new BotSessionOwnershipGuard(
+    runRepository,
+    options?.association ?? null,
+    options?.metadataStore ?? null,
+    null,
+    options?.sessionLifecycle ?? null,
+  );
 
   const handlers = new ChatRpcHandlers(
     logger as unknown as Logger,
@@ -148,7 +170,7 @@ function buildSuite() {
     return (found[1] as (p: unknown) => Promise<unknown>)(params);
   };
 
-  return { call, session, historyRead, carryOver, followUpQueue };
+  return { call, session, historyRead, carryOver, followUpQueue, logger };
 }
 
 describe('ChatRpcHandlers — bot ownership guard', () => {
@@ -255,5 +277,307 @@ describe('ChatRpcHandlers — bot ownership guard', () => {
         tabId: ORDINARY_TAB,
       }),
     ).resolves.toEqual({ success: true });
+  });
+
+  it('P2: allows fresh chat:start with the caller tabId when link repository throws, while refusing existing metadata, known bot evidence, and uncertain resume', async () => {
+    const LEGACY_TAB = '44444444-5555-4666-8777-888888888888';
+    const h = buildSuite({
+      runRepository: {
+        findLinkBySession: jest.fn(() => {
+          throw new Error('SQLITE_CORRUPT');
+        }),
+      },
+      metadataStore: {
+        get: jest.fn(async (id: string) => {
+          if (id === BOT_SESSION) {
+            return {
+              sessionId: BOT_SESSION,
+              botId: '99999999-aaaa-4bbb-8ccc-dddddddddddd',
+              sessionKind: 'bot',
+            } as SessionMetadata;
+          }
+          if (id === LEGACY_TAB) {
+            return {
+              sessionId: LEGACY_TAB,
+              name: 'Legacy',
+              workspaceId: '/ws',
+              createdAt: 1,
+              lastActiveAt: 2,
+              totalCost: 0,
+              totalTokens: { input: 0, output: 0 },
+            } as SessionMetadata;
+          }
+          if (id === ORDINARY_SESSION) {
+            return {
+              sessionId: ORDINARY_SESSION,
+              name: 'Ordinary',
+              workspaceId: '/ws',
+              createdAt: 1,
+              lastActiveAt: 2,
+              totalCost: 0,
+              totalTokens: { input: 0, output: 0 },
+              sessionKind: 'ordinary',
+            } as SessionMetadata;
+          }
+          return null;
+        }),
+      } as unknown as Pick<SessionMetadataStore, 'get'>,
+    });
+
+    await expect(
+      h.call('chat:start', { tabId: ORDINARY_TAB, prompt: 'hello' }),
+    ).resolves.toEqual({ success: true });
+    expect(h.session.startSession).toHaveBeenCalledTimes(1);
+    expect(h.session.startSession).toHaveBeenCalledWith({
+      tabId: ORDINARY_TAB,
+      prompt: 'hello',
+    });
+    expect(h.logger.warn).toHaveBeenCalled();
+
+    // Existing unmarked metadata on the tab is still refused during degraded bot-store failure.
+    await expect(
+      h.call('chat:start', { tabId: LEGACY_TAB, prompt: 'hello' }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+    expect(h.session.startSession).toHaveBeenCalledTimes(1);
+
+    // Follow-up on the created ordinary session succeeds once ordinary metadata exists.
+    await expect(
+      h.call('chat:continue', {
+        sessionId: ORDINARY_SESSION,
+        tabId: ORDINARY_TAB,
+        prompt: 'follow up',
+      }),
+    ).resolves.toMatchObject({ success: true });
+
+    // Known bot session evidence still refuses even on chat:start.
+    await expect(
+      h.call('chat:start', { tabId: BOT_SESSION, prompt: 'hijack' }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+
+    // Uncertain resume and continue keep failing closed.
+    const UNCERTAIN_SESSION = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    await expect(
+      h.call('chat:resume', {
+        sessionId: UNCERTAIN_SESSION,
+        tabId: ORDINARY_TAB,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+    await expect(
+      h.call('chat:continue', {
+        sessionId: UNCERTAIN_SESSION,
+        tabId: ORDINARY_TAB,
+        prompt: 'follow up',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+    expect(h.session.resumeSession).not.toHaveBeenCalled();
+    expect(h.session.continueSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('P2: allows fresh chat:start with the caller tabId when provenance association throws separately, while keeping bot links and uncertain resume refused', async () => {
+    const h = buildSuite({
+      association: {
+        get: jest.fn(() => {
+          throw new Error('SQLITE_BUSY');
+        }),
+      },
+    });
+
+    await expect(
+      h.call('chat:start', { tabId: ORDINARY_TAB, prompt: 'hello' }),
+    ).resolves.toEqual({ success: true });
+    expect(h.session.startSession).toHaveBeenCalledWith({
+      tabId: ORDINARY_TAB,
+      prompt: 'hello',
+    });
+    expect(h.logger.warn).toHaveBeenCalled();
+
+    await expect(
+      h.call('chat:start', { tabId: BOT_TAB, prompt: 'hijack' }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+
+    await expect(
+      h.call('chat:resume', {
+        sessionId: ORDINARY_SESSION,
+        tabId: ORDINARY_TAB,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+    expect(h.session.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it('U4: allows chat:abort on a starting ordinary tab (sessionId=A, tabId=A, null realSessionId) during bot-store outage while keeping bot/empty/replaced records and resume/continue refused', async () => {
+    let liveRecordsForTab: Array<{
+      tabId: string;
+      realSessionId: string | null;
+      abortController: AbortController;
+      retired: boolean;
+      config: { botId?: string };
+    }> = [
+      {
+        tabId: ORDINARY_TAB,
+        realSessionId: null,
+        abortController: new AbortController(),
+        retired: false,
+        config: {},
+      },
+    ];
+    let linkThrows = true;
+    const assocThrows = true;
+    let metaForTab: SessionMetadata | null = null;
+
+    const h = buildSuite({
+      runRepository: {
+        findLinkBySession: jest.fn(() => {
+          if (linkThrows) throw new Error('SQLITE_CORRUPT');
+          return botLink();
+        }),
+      },
+      association: {
+        get: jest.fn(() => {
+          if (assocThrows) throw new Error('SQLITE_BUSY');
+          return null;
+        }),
+      },
+      metadataStore: {
+        get: jest.fn(async () => metaForTab),
+      } as unknown as Pick<SessionMetadataStore, 'get'>,
+      sessionLifecycle: {
+        findMatches: jest.fn((id: string) =>
+          id === ORDINARY_TAB ? (liveRecordsForTab as never) : [],
+        ),
+      },
+    });
+
+    // (1) Abort with sessionId=A, tabId=A, live ordinary starting record, stores throwing -> dispatched once
+    await expect(
+      h.call('chat:abort', {
+        sessionId: ORDINARY_TAB,
+        tabId: ORDINARY_TAB,
+        source: 'tab-close',
+      }),
+    ).resolves.toEqual({ success: true });
+    expect(h.session.abortSession).toHaveBeenCalledTimes(1);
+    expect(h.session.abortSession).toHaveBeenCalledWith({
+      sessionId: ORDINARY_TAB,
+      tabId: ORDINARY_TAB,
+      source: 'tab-close',
+    });
+
+    // (4) Resume and continue with the same pair during the outage stay refused
+    await expect(
+      h.call('chat:resume', {
+        sessionId: ORDINARY_TAB,
+        tabId: ORDINARY_TAB,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+    await expect(
+      h.call('chat:continue', {
+        sessionId: ORDINARY_TAB,
+        tabId: ORDINARY_TAB,
+        prompt: 'hi',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+    expect(h.session.resumeSession).not.toHaveBeenCalled();
+    expect(h.session.continueSession).not.toHaveBeenCalled();
+
+    // (2a) Live record is a bot record -> refused
+    liveRecordsForTab = [
+      {
+        tabId: ORDINARY_TAB,
+        realSessionId: null,
+        abortController: new AbortController(),
+        retired: false,
+        config: { botId: BOT_TAB },
+      },
+    ];
+    await expect(
+      h.call('chat:abort', {
+        sessionId: ORDINARY_TAB,
+        tabId: ORDINARY_TAB,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+
+    // (2b) Bot metadata exists -> refused
+    liveRecordsForTab = [
+      {
+        tabId: ORDINARY_TAB,
+        realSessionId: null,
+        abortController: new AbortController(),
+        retired: false,
+        config: {},
+      },
+    ];
+    metaForTab = {
+      sessionId: ORDINARY_TAB,
+      botId: BOT_TAB,
+      sessionKind: 'bot',
+    } as SessionMetadata;
+    await expect(
+      h.call('chat:abort', {
+        sessionId: ORDINARY_TAB,
+        tabId: ORDINARY_TAB,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+    metaForTab = null;
+
+    // (2c) Link matches while association throws -> refused
+    linkThrows = false;
+    await expect(
+      h.call('chat:abort', {
+        sessionId: ORDINARY_TAB,
+        tabId: ORDINARY_TAB,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+    linkThrows = true;
+
+    // (3) No live record -> refused with BOT_POLICY_UNAVAILABLE
+    liveRecordsForTab = [];
+    await expect(
+      h.call('chat:abort', {
+        sessionId: ORDINARY_TAB,
+        tabId: ORDINARY_TAB,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+
+    // (5) Replaced / second live record for A -> refused
+    liveRecordsForTab = [
+      {
+        tabId: ORDINARY_TAB,
+        realSessionId: null,
+        abortController: new AbortController(),
+        retired: false,
+        config: {},
+      },
+      {
+        tabId: BOT_TAB,
+        realSessionId: ORDINARY_TAB,
+        abortController: new AbortController(),
+        retired: false,
+        config: {},
+      },
+    ];
+    await expect(
+      h.call('chat:abort', {
+        sessionId: ORDINARY_TAB,
+        tabId: ORDINARY_TAB,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+
+    liveRecordsForTab = [
+      {
+        tabId: ORDINARY_TAB,
+        realSessionId: ORDINARY_SESSION,
+        abortController: new AbortController(),
+        retired: false,
+        config: {},
+      },
+    ];
+    await expect(
+      h.call('chat:abort', {
+        sessionId: ORDINARY_TAB,
+        tabId: ORDINARY_TAB,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+
+    expect(h.session.abortSession).toHaveBeenCalledTimes(1);
   });
 });

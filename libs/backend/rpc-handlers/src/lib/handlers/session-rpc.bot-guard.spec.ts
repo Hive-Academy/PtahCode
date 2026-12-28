@@ -67,24 +67,32 @@ function buildSuite(options?: {
   tombstoned?: boolean;
   runState?: StoredBotRun['state'];
   sessionActive?: boolean;
+  runRepository?: Pick<
+    BotRunRepository,
+    'findLinkBySession' | 'activeOrLatestRun'
+  > | null;
+  metadataMissing?: boolean;
 }) {
   const rpc: MockRpcHandler = createMockRpcHandler();
   const sentry = createMockSentryService();
   const logger = createMockLogger();
 
   const metadataStore = {
-    get: jest.fn(async (id: string) => ({
-      sessionId: id,
-      name: 'Session',
-      workspaceId: WORKSPACE,
-      createdAt: 1,
-      lastActiveAt: 2,
-      totalCost: 0,
-      totalTokens: { input: 0, output: 0 },
-      ...(id === BOT_SESSION
-        ? { botId: BOT_ID, sessionKind: 'bot' as const }
-        : { sessionKind: 'ordinary' as const }),
-    })),
+    get: jest.fn(async (id: string) => {
+      if (options?.metadataMissing) return null;
+      return {
+        sessionId: id,
+        name: 'Session',
+        workspaceId: WORKSPACE,
+        createdAt: 1,
+        lastActiveAt: 2,
+        totalCost: 0,
+        totalTokens: { input: 0, output: 0 },
+        ...(id === BOT_SESSION
+          ? { botId: BOT_ID, sessionKind: 'bot' as const }
+          : { sessionKind: 'ordinary' as const }),
+      };
+    }),
     getForWorkspace: jest.fn().mockResolvedValue([]),
     delete: jest.fn().mockResolvedValue(undefined),
     rename: jest.fn().mockResolvedValue(undefined),
@@ -122,35 +130,38 @@ function buildSuite(options?: {
   const runRepository: Pick<
     BotRunRepository,
     'findLinkBySession' | 'activeOrLatestRun'
-  > = {
-    findLinkBySession: jest.fn((id: string) =>
-      id === BOT_SESSION ? botLink() : null,
-    ),
-    activeOrLatestRun: jest.fn(() => ({
-      id: 'run-1',
-      conversationId: 'conv-1',
-      linkId: 'link-1',
-      botId: BOT_ID,
-      revision: 1,
-      botName: 'Bot',
-      sequence: 1,
-      kind: 'message',
-      trigger: 'manual',
-      source: 'ui',
-      state: options?.runState ?? 'completed',
-      prompt: 'Hi',
-      clientMessageId: 'msg-1',
-      config: null,
-      steersRunId: null,
-      sessionId: BOT_SESSION,
-      hostPid: null,
-      hostStartedAt: null,
-      error: null,
-      queuedAt: 1,
-      startedAt: 2,
-      endedAt: 3,
-    })),
-  };
+  > | null =
+    options && 'runRepository' in options
+      ? (options.runRepository ?? null)
+      : {
+          findLinkBySession: jest.fn((id: string) =>
+            id === BOT_SESSION ? botLink() : null,
+          ),
+          activeOrLatestRun: jest.fn(() => ({
+            id: 'run-1',
+            conversationId: 'conv-1',
+            linkId: 'link-1',
+            botId: BOT_ID,
+            revision: 1,
+            botName: 'Bot',
+            sequence: 1,
+            kind: 'message',
+            trigger: 'manual',
+            source: 'ui',
+            state: options?.runState ?? 'completed',
+            prompt: 'Hi',
+            clientMessageId: 'msg-1',
+            config: null,
+            steersRunId: null,
+            sessionId: BOT_SESSION,
+            hostPid: null,
+            hostStartedAt: null,
+            error: null,
+            queuedAt: 1,
+            startedAt: 2,
+            endedAt: 3,
+          })),
+        };
   const botRepository: BotTombstoneReader = {
     isTombstoned: jest.fn(() => options?.tombstoned ?? false),
   };
@@ -318,5 +329,22 @@ describe('SessionRpcHandlers — bot ownership guard', () => {
       archived.call('session:delete', { sessionId: BOT_SESSION }),
     ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
     expect(archived.metadataStore.delete).not.toHaveBeenCalled();
+  });
+
+  it('P2: still refuses session:delete with BOT_POLICY_UNAVAILABLE when bot store throws for an uncertain session', async () => {
+    const uncertain = buildSuite({
+      metadataMissing: true,
+      runRepository: {
+        findLinkBySession: jest.fn(() => {
+          throw new Error('SQLITE_CORRUPT');
+        }),
+        activeOrLatestRun: jest.fn(() => null),
+      },
+    });
+    await expect(
+      uncertain.call('session:delete', { sessionId: ORDINARY_SESSION }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_POLICY_UNAVAILABLE' });
+    expect(uncertain.purge.beginDelete).not.toHaveBeenCalled();
+    expect(uncertain.metadataStore.delete).not.toHaveBeenCalled();
   });
 });

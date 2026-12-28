@@ -92,8 +92,13 @@ import {
   type MockModelSettings,
   type MockReasoningSettings,
 } from '../../test-utils/mock-settings';
+import {
+  BOT_SESSION_OWNED_MESSAGE,
+  BotSessionOwnershipGuard,
+} from '../bots/bot-session-ownership.guard';
 import { ConfigRpcHandlers } from './config-rpc.handlers';
 import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
+import type { SessionRuntimeControls } from '@ptah-extension/shared';
 
 // ---------------------------------------------------------------------------
 // Narrow mock surfaces — only what the handler touches
@@ -227,6 +232,11 @@ function makeHarness(
      * from an empty object, which is the native Claude CLI shape.
      */
     authEnv?: AuthEnv;
+    runtimeControls?: SessionRuntimeControls | null;
+    botOwnershipGuard?: Pick<
+      BotSessionOwnershipGuard,
+      'assertNotBotOwned'
+    > | null;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -283,10 +293,13 @@ function makeHarness(
     reasoningSettings as unknown as ReasoningSettings,
     pricingProvider,
     lifecycle as unknown as SessionLifecycleManager,
-    null,
+    opts.runtimeControls ?? null,
     opts.scopeResolver ?? null,
     activeAuthView,
     nativePermissions,
+    undefined,
+    undefined,
+    opts.botOwnershipGuard ?? null,
   );
 
   return {
@@ -421,7 +434,6 @@ function resolveClaudeIdFromEnv(model: string, env?: AuthEnv): string {
 
 describe('ConfigRpcHandlers', () => {
   describe('register()', () => {
-
     it('seeds permission handler from saved autopilot config when enabled', () => {
       const h = makeHarness({
         configSeed: {
@@ -2433,5 +2445,243 @@ describe('ConfigRpcHandlers', () => {
       'Permission settings restore failed',
       expect.objectContaining({ message: 'restore failed' }),
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // Bot session ownership guard (P3)
+  // -------------------------------------------------------------------------
+
+  describe('bot session ownership guard (P3)', () => {
+    function makeBotGuard(botSessionIds: readonly string[]) {
+      const botIds = new Set(botSessionIds);
+      return new BotSessionOwnershipGuard(
+        {
+          findLinkBySession: jest.fn((id: string) =>
+            botIds.has(id)
+              ? {
+                  id: `link-${id}`,
+                  conversationId: `conv-${id}`,
+                  tabId: id,
+                  sdkSessionId: id,
+                  role: 'primary',
+                  state: 'active',
+                  handoffSummary: null,
+                  createdAt: 1,
+                  activatedAt: 1,
+                  supersededAt: null,
+                }
+              : null,
+          ),
+        } as unknown as ConstructorParameters<
+          typeof BotSessionOwnershipGuard
+        >[0],
+        null,
+        null,
+      );
+    }
+
+    it('refuses config:model-switch on a bot-owned session with no runtime or persistence calls', async () => {
+      const runtimeControls: SessionRuntimeControls = {
+        setModel: jest.fn(),
+        setPermission: jest.fn(),
+        setEffort: jest.fn(),
+        interrupt: jest.fn(),
+        compact: jest.fn(),
+      };
+      const hWithRuntime = makeHarness({
+        runtimeControls,
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      hWithRuntime.handlers.register();
+
+      const runtimeRes = await hWithRuntime.rpcHandler.handleMessage({
+        method: 'config:model-switch',
+        params: { model: 'claude-opus-4-7', sessionId: 'bot-sess-1' },
+        correlationId: 'corr-model-runtime',
+      });
+
+      expect(runtimeRes).toMatchObject({
+        success: false,
+        errorCode: 'BOT_SESSION_OWNED',
+        error: BOT_SESSION_OWNED_MESSAGE,
+      });
+      expect(runtimeControls.setModel).not.toHaveBeenCalled();
+      expect(
+        hWithRuntime.modelSettings.selectedModel.set,
+      ).not.toHaveBeenCalled();
+      expect(hWithRuntime.sentry.captureException).not.toHaveBeenCalled();
+
+      const hLegacy = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      hLegacy.handlers.register();
+
+      const legacyRes = await hLegacy.rpcHandler.handleMessage({
+        method: 'config:model-switch',
+        params: { model: 'claude-opus-4-7', sessionId: 'bot-sess-1' },
+        correlationId: 'corr-model-legacy',
+      });
+
+      expect(legacyRes).toMatchObject({
+        success: false,
+        errorCode: 'BOT_SESSION_OWNED',
+      });
+      expect(hLegacy.sdkAdapter.setSessionModel).not.toHaveBeenCalled();
+      expect(hLegacy.modelSettings.selectedModel.set).not.toHaveBeenCalled();
+      expect(hLegacy.sentry.captureException).not.toHaveBeenCalled();
+    });
+
+    it('refuses config:effort-set on a bot-owned session with no runtime or persistence calls', async () => {
+      const runtimeControls: SessionRuntimeControls = {
+        setModel: jest.fn(),
+        setPermission: jest.fn(),
+        setEffort: jest.fn(),
+        interrupt: jest.fn(),
+        compact: jest.fn(),
+      };
+      const hWithRuntime = makeHarness({
+        runtimeControls,
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      hWithRuntime.handlers.register();
+
+      const runtimeRes = await hWithRuntime.rpcHandler.handleMessage({
+        method: 'config:effort-set',
+        params: { effort: 'high', sessionId: 'bot-sess-1' },
+        correlationId: 'corr-effort-runtime',
+      });
+
+      expect(runtimeRes).toMatchObject({
+        success: false,
+        errorCode: 'BOT_SESSION_OWNED',
+        error: BOT_SESSION_OWNED_MESSAGE,
+      });
+      expect(runtimeControls.setEffort).not.toHaveBeenCalled();
+      expect(hWithRuntime.reasoningSettings.effort.set).not.toHaveBeenCalled();
+      expect(hWithRuntime.sentry.captureException).not.toHaveBeenCalled();
+
+      const hLegacy = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      hLegacy.handlers.register();
+
+      const legacyRes = await hLegacy.rpcHandler.handleMessage({
+        method: 'config:effort-set',
+        params: { effort: 'high', sessionId: 'bot-sess-1' },
+        correlationId: 'corr-effort-legacy',
+      });
+
+      expect(legacyRes).toMatchObject({
+        success: false,
+        errorCode: 'BOT_SESSION_OWNED',
+      });
+      expect(hLegacy.sdkAdapter.setSessionEffort).not.toHaveBeenCalled();
+      expect(hLegacy.reasoningSettings.effort.set).not.toHaveBeenCalled();
+      expect(hLegacy.sentry.captureException).not.toHaveBeenCalled();
+    });
+
+    it('allows config:model-switch and config:effort-set on an ordinary session', async () => {
+      const h = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      h.handlers.register();
+
+      const modelResult = await call<{ model: string }>(
+        h,
+        'config:model-switch',
+        { model: 'claude-opus-4-7', sessionId: 'ordinary-sess' },
+      );
+      expect(modelResult).toEqual({ model: 'claude-opus-4-7' });
+      expect(h.sdkAdapter.setSessionModel).toHaveBeenCalledWith(
+        'ordinary-sess',
+        'claude-opus-4-7',
+      );
+      expect(h.modelSettings.selectedModel.set).toHaveBeenCalledWith(
+        'claude-opus-4-7',
+        'app',
+      );
+
+      const effortResult = await call<{ effort: string | undefined }>(
+        h,
+        'config:effort-set',
+        { effort: 'high', sessionId: 'ordinary-sess' },
+      );
+      expect(effortResult).toEqual({ effort: 'high' });
+      expect(h.sdkAdapter.setSessionEffort).toHaveBeenCalledWith(
+        'ordinary-sess',
+        'high',
+      );
+      expect(h.reasoningSettings.effort.set).toHaveBeenCalledWith(
+        'high',
+        'app',
+      );
+    });
+
+    it('skips bot-owned active sessions when sessionId is omitted on config:autopilot-toggle', async () => {
+      const h = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      h.sdkAdapter.getActiveSessionIds.mockReturnValue([
+        'bot-sess-1',
+        'ordinary-sess',
+      ] as unknown as ReturnType<SdkAgentAdapter['getActiveSessionIds']>);
+      h.handlers.register();
+
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+      });
+
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledTimes(1);
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledWith(
+        'ordinary-sess',
+        'yolo',
+        'live-only',
+      );
+
+      const hBotOnly = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      hBotOnly.sdkAdapter.getActiveSessionIds.mockReturnValue([
+        'bot-sess-1',
+      ] as unknown as ReturnType<SdkAgentAdapter['getActiveSessionIds']>);
+      hBotOnly.handlers.register();
+
+      await call(hBotOnly, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+      });
+
+      expect(
+        hBotOnly.sdkAdapter.setSessionPermissionLevel,
+      ).not.toHaveBeenCalled();
+      expect(hBotOnly.configManager.set).toHaveBeenCalledWith(
+        'autopilot.enabled',
+        true,
+      );
+    });
+
+    it('preserves explicit permission level changes on a bot-owned session', async () => {
+      const h = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      h.handlers.register();
+
+      const result = await call<{ enabled: boolean; permissionLevel: string }>(
+        h,
+        'config:autopilot-toggle',
+        {
+          enabled: true,
+          permissionLevel: 'yolo',
+          sessionId: 'bot-sess-1',
+        },
+      );
+
+      expect(result).toEqual({ enabled: true, permissionLevel: 'yolo' });
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledWith(
+        'bot-sess-1',
+        'yolo',
+      );
+    });
   });
 });
