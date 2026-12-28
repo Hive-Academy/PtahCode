@@ -151,6 +151,23 @@ existing chat patterns". The mandatory Electron visual check (both themes) appli
   edges above plus the Stop window. It still printed "M3 OPEN" because of those edges. `review-logic-15.md`
   (the stop generation guard): "STOP GUARD OK". No defect that needs a failed write is left open as a normal
   path; the accepted edges are the documented limit.
+- Review-bot findings on `87f57d3052` (`review-triage-3.md`, independent triage; PtahCode Review listed six
+  findings that it did not verify, CodeRabbit one): P2 (a bot-store fault refused every new ordinary chat;
+  major), P3 (a live bot session could get a new model or effort, and an omitted session id could pick a bot
+  session), P4 (an unguarded provenance read skipped the rekey bookkeeping), P5 (bot MCP credentials granted
+  browser and cron approval) and P6 (a failed permission reset let a live bot turn run) are confirmed and
+  fixed with tests. P3 keeps the explicit live permission level by design (plan lines 187-200: the user can
+  raise it; hard denials stay). P2 starts with the caller tab id when no live record, metadata or bot
+  evidence exists for it; resume, continue, delete and fork still fail closed. A tab closed while it starts
+  during the outage is aborted (an abort-only proof). Reviews: `review-logic-16.md` (a minted routing id
+  broke the UI paths; removed), `review-logic-17.md` (the abort of a starting tab; fixed).
+- Follow-ups (minor, not fixed here): P1 (a listed bot session cannot be opened read-only from the ordinary
+  session list; needs an optional history cursor in the shared RPC type and a loader change); CR1 (the
+  migration runner continues when the pre-migration backup fails; the runner is unchanged by this PR and
+  its spec requires it); the P6 partial-adapter edge (a getter that returns undefined or throws on an
+  adapter without a setter); a stale provenance association of a reused historical tab id can be rekeyed at
+  resolution when the stores recover between admission and resolution (needs the old id and exact timing);
+  the Ptah CLI branch of a degraded start; the misleading startup failure text for a zero-event failure.
 - CodeRabbit edges on `cefaa26a23` (all three confirmed, fixed): the rollover kickoff `start` gets a
   flight-owned abort signal; dispatch-time refusals keep the client message id and a retried row that failed
   without a start keeps the draft; a Stop that cancels an acknowledged follow-up during the post-send sync
