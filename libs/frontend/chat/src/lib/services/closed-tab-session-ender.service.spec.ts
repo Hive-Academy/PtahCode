@@ -56,11 +56,14 @@ function makeHarness(initial: ClosedTabEvent | null = null): Harness {
             listeners.add(listener);
             return () => listeners.delete(listener);
           },
+          sessionViewOnClose: TabManagerService.prototype.sessionViewOnClose,
+          conversationRegistry: { findContainingSession },
+          tabSessionBinding: { surfacesFor },
           findTabsBySessionId,
+          tabs: () => [],
+          findBackgroundTabsBySessionId: () => [],
         },
       },
-      { provide: ConversationRegistry, useValue: { findContainingSession } },
-      { provide: TabSessionBinding, useValue: { surfacesFor } },
       { provide: ClaudeRpcService, useValue: { call: rpcCall } },
     ],
   });
@@ -124,6 +127,8 @@ describe('ClosedTabSessionEnderService', () => {
     expect(h.rpcCall).toHaveBeenCalledWith('chat:abort', {
       sessionId: SESSION_B,
       source: 'tab-close',
+      tabId: 't1',
+      stillDisplayed: false,
     });
   });
 
@@ -136,6 +141,8 @@ describe('ClosedTabSessionEnderService', () => {
     expect(h.rpcCall).toHaveBeenCalledWith('chat:abort', {
       sessionId: SESSION_A,
       source: 'tab-close',
+      tabId: 't1',
+      stillDisplayed: false,
     });
     expect(h.findTabsBySessionId).toHaveBeenCalledWith(SESSION_A);
   });
@@ -150,10 +157,14 @@ describe('ClosedTabSessionEnderService', () => {
     expect(h.rpcCall).toHaveBeenNthCalledWith(1, 'chat:abort', {
       sessionId: SESSION_A,
       source: 'tab-close',
+      tabId: 't1',
+      stillDisplayed: false,
     });
     expect(h.rpcCall).toHaveBeenNthCalledWith(2, 'chat:abort', {
       sessionId: SESSION_B,
       source: 'tab-close',
+      tabId: 't2',
+      stillDisplayed: false,
     });
   });
 
@@ -181,12 +192,15 @@ describe('ClosedTabSessionEnderService', () => {
     expect(h.rpcCall).not.toHaveBeenCalled();
   });
 
-  it('kind reset (/clear) sends no RPC', () => {
+  it('kind reset (/clear) releases the previous binding without stopping the session', () => {
     const h = makeHarness();
 
     close(h, { tabId: 't1', kind: 'reset' });
 
-    expect(h.rpcCall).not.toHaveBeenCalled();
+    expect(h.rpcCall).toHaveBeenCalledWith('chat:tab-closed', {
+      tabId: 't1',
+      sessionId: SESSION_A,
+    });
   });
 
   it('sessionId null sends no RPC', () => {
@@ -232,6 +246,8 @@ describe('ClosedTabSessionEnderService', () => {
     expect(h.rpcCall).toHaveBeenCalledWith('chat:abort', {
       sessionId: SESSION_A,
       source: 'tab-close',
+      tabId: 't1',
+      stillDisplayed: false,
     });
   });
 
@@ -274,6 +290,8 @@ describe('ClosedTabSessionEnderService', () => {
     expect(h.rpcCall).toHaveBeenLastCalledWith('chat:abort', {
       sessionId: SESSION_B,
       source: 'tab-close',
+      tabId: 't2',
+      stillDisplayed: false,
     });
   });
 
@@ -306,6 +324,8 @@ describe('ClosedTabSessionEnderService', () => {
     expect(h.rpcCall).toHaveBeenLastCalledWith('chat:abort', {
       sessionId: SESSION_B,
       source: 'tab-close',
+      tabId: 't2',
+      stillDisplayed: false,
     });
   });
 
@@ -329,6 +349,8 @@ describe('ClosedTabSessionEnderService', () => {
     expect(h.rpcCall).toHaveBeenLastCalledWith('chat:abort', {
       sessionId: SESSION_B,
       source: 'tab-close',
+      tabId: 't2',
+      stillDisplayed: false,
     });
   });
 
@@ -412,6 +434,8 @@ describe('ClosedTabSessionEnderService with the real TabManagerService', () => {
     expect(rpcCall).toHaveBeenCalledWith('chat:abort', {
       sessionId: sessClose,
       source: 'tab-close',
+      tabId: closeTab,
+      stillDisplayed: false,
     });
     expect(tabManager.tabs().map((t) => t.id)).toEqual([keepTab]);
   });

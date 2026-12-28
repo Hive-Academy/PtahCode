@@ -1,0 +1,13 @@
+# Decisions — TASK_2026_2524_f5ce
+
+| # | Decision | Evidence | Decided by |
+| - | -------- | -------- | ---------- |
+| 1 | Task type BUGFIX, flow: triage -> file-disjoint codex lanes -> cross-family review -> visual check -> PR. Gate 0.1: lanes enabled, approval mode `lane-review`. | `ptah_agent_list`: codex confirmed room | Orchestrator |
+| 2 | Source rows #21-#24 of TASK_2026_2482_d8c6 are dropped: they lived in a notes-only commit lost in an earlier worktree cleanup. Not rebuilt. | Parent instruction 2026-12-18 | Parent |
+| 3 | Item 17 (estimated reading must not get the "OK" badge): dense rows (`plan-limit-row.component.ts`) show the same muted "Estimated usage" word as the ring row when the OK badge is dropped, so no surface ends up wordless. | Lane B report: dense rows can show an estimated row with no estimate word | Orchestrator |
+| 4 | 13a — user decision 2026-12-18: an API-key usage-only card with apiConnection/spend evidence but temporarily empty cells stays a usage-only card (no fallback to "no source") and shows the empty state "No usage recorded yet". design-spec.md §1 and parity-inventory.md are updated to agree. | Parent message 2026-12-18 | User |
+| 5 | 13b — user decision 2026-12-18: the Analytics ring uses the same `percent` as the bar and the pool ranking; a `limit-reached` window fills the ring to 100%; center text and the "Estimated" cue follow the same value. | Parent message 2026-12-18 | User |
+| 6 | 14a — user decision 2026-12-18: the rail ("Dials", TASK_2026_2492) shows a spend tile for an `available`, windowless API-key owner with real spend evidence, like Analytics. | Parent message 2026-12-18 | User |
+| 7 | 14b — user decision 2026-12-18: one non-retryable message for the missing-API-key state on both surfaces ("API key missing. Add it in Settings."), no Retry button, one shared copy source. | Parent message 2026-12-18 | User |
+| 8 | 19 — user decision 2026-12-18: NOT in scope; stays deferred (stale badge "older than 15 minutes" wording for a provider-marked stale reading needs a new reason field on `LimitRowVm`, a contract change). Remains in TASK_2026_2482_d8c6 decisions.md row 19. | Parent message 2026-12-18 | User |
+| 9 | Review fix round (antigravity `code-logic-review.md`, REVISE: 1 Blocking, 3 Serious, 2 Moderate, 2 Minor): all 8 findings accepted. Finding 1 needs ONE new optional field `emptyState?: 'no-usage'` on `PlanLimitUsageOnlyVm` (additive, optional, no RPC/wire/id change; replaces the brittle `API key · ` string match, and an unavailable spend record no longer shows "No usage recorded yet"). Row 13a (user decision) is unchanged. | `code-logic-review.md` findings 1-8; this task's user decisions do not freeze the VM | Orchestrator |

@@ -31,6 +31,7 @@ import type { LocalModelTranslationProxy } from '../../providers/local/local-mod
 import { OLLAMA_AUTH_TOKEN_PLACEHOLDER } from '../../providers/local';
 import {
   getProviderBaseUrl,
+  stripAnthropicApiVersionSuffix,
   OLLAMA_CLOUD_DIRECT_BASE_URL,
 } from '@ptah-extension/shared';
 import type { AuthEnv } from '@ptah-extension/shared';
@@ -64,7 +65,9 @@ export class LocalNativeStrategy implements IAuthStrategy {
     );
     await this.stopProxyIfRunning(this.lmStudioProxy, 'LM Studio');
     const customUrl = this.config.get<string>(`provider.${providerId}.baseUrl`);
-    const baseUrl = customUrl?.trim() || getProviderBaseUrl(providerId);
+    const baseUrl = stripAnthropicApiVersionSuffix(
+      customUrl?.trim() || getProviderBaseUrl(providerId),
+    );
 
     if (providerId === 'ollama-cloud' && !customUrl?.trim()) {
       const apiKey = (

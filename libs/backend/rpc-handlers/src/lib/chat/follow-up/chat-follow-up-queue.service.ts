@@ -24,6 +24,10 @@
  */
 
 import { inject, injectable } from 'tsyringe';
+import {
+  PLATFORM_TOKENS,
+  type LiveChatSessionResolver,
+} from '@ptah-extension/platform-core';
 import { Logger, RpcUserError, TOKENS } from '@ptah-extension/vscode-core';
 import {
   SDK_TOKENS,
@@ -42,6 +46,7 @@ import type {
 } from '@ptah-extension/shared';
 
 import type { WebviewManager } from '../streaming/chat-stream-broadcaster.service';
+import { UserLaneSubmissionRecorder } from '../session/user-lane-submission-recorder';
 import { CHAT_TOKENS } from '../tokens';
 
 /** How `chat:continue` reports an accepted queued send. */
@@ -81,7 +86,11 @@ export class ChatFollowUpQueueService {
    * another tab restarted the session and took the stream. A tab leaves only
    * when it binds another session or the bound is reached.
    */
-  private readonly tabSessions = new Map<string, string>();
+  private readonly tabSessions = new Map<
+    string,
+    { sessionId: string; resyncRequired?: boolean }
+  >();
+  private readonly providerReplays = new Map<string, { sessionId: string }>();
   private readonly unsubscribe: (() => void) | null;
   private readonly unsubscribeResolved: (() => void) | null;
 
@@ -101,18 +110,31 @@ export class ChatFollowUpQueueService {
     private readonly codexOwner: ((sessionId: string) => string | undefined) | null = null,
     @inject(SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY, { isOptional: true })
     sessionIdResolved: Pick<SessionIdResolvedCallbackRegistry, 'register'> | null = null,
+    @inject(UserLaneSubmissionRecorder, { isOptional: true })
+    private readonly userLaneSubmissions?: Pick<
+      UserLaneSubmissionRecorder,
+      'settleFollowUp'
+    >,
+    @inject(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, { isOptional: true })
+    private readonly liveChatSessions?: LiveChatSessionResolver,
   ) {
     this.unsubscribeResolved =
-      sessionIdResolved?.register(({ tabId, realSessionId, previousSessionId }) => {
-        // A compaction or resume gave the same conversation a new id: every
-        // tab that showed the previous id now shows the new one.
-        if (previousSessionId !== undefined && previousSessionId !== realSessionId) {
-          for (const [boundTab, boundSession] of this.tabSessions) {
-            if (boundSession === previousSessionId) this.tabSessions.set(boundTab, realSessionId);
+      sessionIdResolved?.register(
+        ({ tabId, realSessionId, previousSessionId }) => {
+          // A compaction or resume gave the same conversation a new id: every
+          // tab that showed the previous id now shows the new one.
+          if (
+            previousSessionId !== undefined &&
+            previousSessionId !== realSessionId
+          ) {
+            for (const binding of this.tabSessions.values()) {
+              if (binding.sessionId === previousSessionId)
+                binding.sessionId = realSessionId;
+            }
           }
-        }
-        if (tabId) this.noteTabSession(realSessionId, tabId);
-      }) ?? null;
+          if (tabId) this.noteTabSession(realSessionId, tabId);
+        },
+      ) ?? null;
     this.unsubscribe =
       this.sdkAdapter.onQueuedFollowUpState?.((change) =>
         this.onStateChange(change),
@@ -124,6 +146,7 @@ export class ChatFollowUpQueueService {
     this.unsubscribe?.();
     this.unsubscribeResolved?.();
     this.tabSessions.clear();
+    this.providerReplays.clear();
     this.bindings.clear();
     this.states.clear();
     this.receiptOwners.clear();
@@ -194,7 +217,7 @@ export class ChatFollowUpQueueService {
     this.submissions.delete(sessionId);
     this.adopted.delete(sessionId);
     for (const [tabId, boundSession] of this.tabSessions) {
-      if (boundSession === sessionId) this.tabSessions.delete(tabId);
+      if (boundSession.sessionId === sessionId) this.tabSessions.delete(tabId);
     }
   }
 
@@ -267,13 +290,62 @@ export class ChatFollowUpQueueService {
     return this.abandoned.get(sessionId)?.has(id) === true;
   }
 
-  /**
-   * Throw when `sessionId` is open in a different tab: a live Claude
-   * registration under another tab, or items held for another tab. A session
-   * with neither is unowned and accepted.
-   */
+  providerStreamTab(sessionId: string): string | undefined {
+    const live = this.liveChatSessions?.resolve(sessionId);
+    if (
+      live?.kind === 'resolved' &&
+      live.session.runtime === 'provider-session' &&
+      live.session.sessionId === sessionId
+    )
+      return live.session.tabId;
+    return undefined;
+  }
+
+  // A history resync only repairs the receiving tab. Tie each pending
+  // reload to its binding so reset, retirement and rebind discard it.
+  markProviderOverflow(sessionId: string, owner: string): void {
+    if (this.providerStreamTab(sessionId) !== owner) return;
+    for (const [tab, binding] of this.tabSessions) {
+      if (tab !== owner && binding.sessionId === sessionId)
+        binding.resyncRequired = true;
+    }
+  }
+
+  takeProviderResync(tabId: string): string | undefined {
+    const binding = this.tabSessions.get(tabId);
+    if (!binding?.resyncRequired) return undefined;
+    binding.resyncRequired = false;
+    return binding.sessionId;
+  }
+
+  // Route chunks to the renderer's fence while history is in flight. Only
+  // successful reads promote this temporary view to a follow-up binding.
+  beginProviderReplay(
+    sessionId: string,
+    tabId: string,
+  ): (() => void) | undefined {
+    if (!this.providerStreamTab(sessionId)) return undefined;
+    const replay = { sessionId };
+    this.providerReplays.set(tabId, replay);
+    return () => {
+      if (this.providerReplays.get(tabId) === replay)
+        this.providerReplays.delete(tabId);
+    };
+  }
+
+  isProviderView(sessionId: string, tabId: string): boolean {
+    return (
+      this.providerReplays.get(tabId)?.sessionId === sessionId ||
+      (this.isTabBoundToSession(sessionId, tabId) &&
+        this.providerStreamTab(sessionId) !== undefined)
+    );
+  }
+
   assertTabOwnsSession(sessionId: string, tabId: string): void {
-    const owner = this.ownerTab(sessionId);
+    // Prompt admission can move the stream even after history failed.
+    // The host's current stream tab proves ownership in that case.
+    const providerTab = this.providerStreamTab(sessionId);
+    const owner = providerTab ?? this.ownerTab(sessionId);
     if (owner === undefined || owner === tabId) {
       if (owner !== undefined) this.noteTabSession(sessionId, tabId);
       return;
@@ -282,16 +354,22 @@ export class ChatFollowUpQueueService {
     // session (for example the stream owner restarted a dead record): its
     // queued follow-ups belong to the session, so accept them. The stream
     // stays where it is.
-    if (this.liveIdentity(sessionId) && this.tabSessions.get(tabId) === sessionId) {
+    if (
+      (providerTab !== undefined || this.liveIdentity(sessionId)) &&
+      this.isTabBoundToSession(sessionId, tabId)
+    ) {
       // Refresh the binding so a tab in use is never the oldest one.
       this.noteTabSession(sessionId, tabId);
       return;
     }
-    this.logger.warn('[RPC] follow-up refused: tab is not bound to the session', {
-      sessionId,
-      tabId,
-      ownerTabId: owner,
-    });
+    this.logger.warn(
+      '[RPC] follow-up refused: tab is not bound to the session',
+      {
+        sessionId,
+        tabId,
+        ownerTabId: owner,
+      },
+    );
     throw new RpcUserError(NOT_THIS_TAB_MESSAGE, 'SESSION_NOT_FOUND');
   }
 
@@ -300,8 +378,12 @@ export class ChatFollowUpQueueService {
    * binding replaces the old one. Bounded: the oldest binding leaves first.
    */
   noteTabSession(sessionId: string, tabId: string): void {
+    const binding = this.tabSessions.get(tabId);
     this.tabSessions.delete(tabId);
-    this.tabSessions.set(tabId, sessionId);
+    this.tabSessions.set(
+      tabId,
+      binding?.sessionId === sessionId ? binding : { sessionId },
+    );
     while (this.tabSessions.size > MAX_TAB_BINDINGS) {
       const oldest = this.tabSessions.keys().next().value;
       if (oldest === undefined) break;
@@ -310,7 +392,7 @@ export class ChatFollowUpQueueService {
   }
 
   isTabBoundToSession(sessionId: string, tabId: string): boolean {
-    return this.tabSessions.get(tabId) === sessionId;
+    return this.tabSessions.get(tabId)?.sessionId === sessionId;
   }
 
   /**
@@ -320,7 +402,10 @@ export class ChatFollowUpQueueService {
    * newer session before this notification lands keeps that newer binding.
    */
   clearTabBinding(tabId: string, sessionId: string): void {
-    if (this.tabSessions.get(tabId) === sessionId) this.tabSessions.delete(tabId);
+    if (this.providerReplays.get(tabId)?.sessionId === sessionId)
+      this.providerReplays.delete(tabId);
+    if (this.tabSessions.get(tabId)?.sessionId === sessionId)
+      this.tabSessions.delete(tabId);
   }
 
   /** Capture the actual registration object so replacement under the same id is visible. */
@@ -382,7 +467,12 @@ export class ChatFollowUpQueueService {
     const states = this.states.get(sessionId) ?? new Map<string, QueuedFollowUpStateChange['state']>();
     if (!states.has(clientMessageId)) states.set(clientMessageId, 'delivered');
     this.states.set(sessionId, states);
-    this.unbind(sessionId, clientMessageId);
+    const state = states.get(clientMessageId);
+    this.unbind(
+      sessionId,
+      clientMessageId,
+      state === 'delivered' || state === 'steered' ? true : undefined,
+    );
     this.markTerminal(sessionId, clientMessageId);
   }
 
@@ -433,8 +523,14 @@ export class ChatFollowUpQueueService {
     items.set(clientMessageId, tabId);
   }
 
-  /** Drop a binding whose send failed or whose item left the queue. */
-  unbind(sessionId: string, clientMessageId: string): void {
+  /**
+   * Drop a binding whose send failed or whose item left the queue. `claimed`
+   * says how the item left. Without it the pending reset stays, because an
+   * overlapping call with the same id can own it; the failed call undoes its own.
+   */
+  unbind(sessionId: string, clientMessageId: string, claimed?: boolean): void {
+    if (claimed !== undefined)
+      this.userLaneSubmissions?.settleFollowUp(sessionId, clientMessageId, claimed);
     const items = this.bindings.get(sessionId);
     if (!items) return;
     items.delete(clientMessageId);
@@ -452,9 +548,9 @@ export class ChatFollowUpQueueService {
     );
     if (held) return 'queued';
     const state = this.states.get(sessionId)?.get(clientMessageId);
+    this.unbind(sessionId, clientMessageId);
     if (state !== 'delivered' && state !== 'steered')
       throw new RpcUserError('Follow-up has no queued entry or delivered turn.', 'FOLLOW_UP_ID_CONFLICT');
-    this.unbind(sessionId, clientMessageId);
     return 'admitted';
   }
 
@@ -479,7 +575,7 @@ export class ChatFollowUpQueueService {
       sessionId as SessionId,
       clientMessageId,
     );
-    if (removed) this.unbind(sessionId, clientMessageId);
+    if (removed) this.unbind(sessionId, clientMessageId, false);
     return removed;
   }
 
@@ -500,7 +596,7 @@ export class ChatFollowUpQueueService {
       sessionId as SessionId,
       clientMessageId,
     );
-    if (result.ok && !result.mode) this.unbind(sessionId, clientMessageId);
+    if (result.ok && !result.mode) this.unbind(sessionId, clientMessageId, false);
     return result;
   }
 
@@ -523,7 +619,7 @@ export class ChatFollowUpQueueService {
           item.clientMessageId,
         );
         if (!removed) continue;
-        this.unbind(sessionId, item.clientMessageId);
+        this.unbind(sessionId, item.clientMessageId, false);
         withdrawn.push({ ...item, tabId });
       } catch (error: unknown) {
         // degradation-audit: reported - Stop must still interrupt; an item that could not be withdrawn stays held and the session end fails it.
@@ -549,8 +645,14 @@ export class ChatFollowUpQueueService {
       if (!owners.has(change.clientMessageId)) owners.set(change.clientMessageId, tabId);
       this.receiptOwners.set(sessionId, owners);
     }
-    if (change.state !== 'queued') this.unbind(sessionId, change.clientMessageId);
-    if (change.state !== 'queued') this.markTerminal(sessionId, change.clientMessageId);
+    if (change.state !== 'queued') {
+      this.unbind(
+        sessionId,
+        change.clientMessageId,
+        change.state === 'delivered' || change.state === 'steered',
+      );
+      this.markTerminal(sessionId, change.clientMessageId);
+    }
     // An unbound change still reaches the tab that owns the live session,
     // but that tab never becomes the receipt owner: ownership follows the
     // submitter.

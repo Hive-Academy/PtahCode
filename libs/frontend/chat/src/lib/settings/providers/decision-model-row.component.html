@@ -68,6 +68,13 @@
           (click)="toggle()"
           data-testid="consumer-edit-decision"
         >
+          @if (markProviderId(); as providerId) {
+            <ptah-provider-mark
+              [providerId]="providerId"
+              fallback="Bot"
+              size="sm"
+            />
+          }
           <span
             class="min-w-0 flex-1 truncate text-left"
             data-testid="consumer-summary-decision"
@@ -133,14 +140,49 @@
                   directly. Without a key, requests go through your signed-in
                   local Ollama. Chat and routing share one Ollama Cloud plan.
                 </p>
+              }
+              @if (draft().kind === 'gemini-decision') {
+                <p
+                  class="text-xs text-base-content-muted"
+                  data-testid="decision-gemini-help"
+                >
+                  Uses your Gemini API key and sends routing input off this
+                  machine to Google Gemini API. Manage the key in the Gemini API
+                  connection.
+                </p>
+              }
+              @if (providerSetup(); as setup) {
                 <button
                   type="button"
                   [class]="action"
-                  (click)="setUpOllamaCloud()"
-                  data-testid="decision-cloud-setup"
+                  (click)="setUpProvider(setup.providerId)"
+                  [attr.data-testid]="setup.testId"
                 >
-                  Set up Ollama Cloud
+                  {{ setup.label }}
                 </button>
+              }
+              @if (draft().kind === 'gemini-decision') {
+                <ptah-field
+                  [label]="modelLabel()"
+                  size="sm"
+                  class="min-w-0 flex-1"
+                  ><input
+                    ptahInput
+                    id="decision-fixed-model"
+                    type="text"
+                    tone="mono"
+                    readonly
+                    aria-describedby="decision-model-model-help"
+                    [value]="geminiModel"
+                    data-testid="decision-fixed-model"
+                /></ptah-field>
+                <p
+                  id="decision-model-model-help"
+                  class="text-xs text-base-content-muted"
+                  data-testid="decision-model-help"
+                >
+                  {{ modelHelp() }}
+                </p>
               }
               @if (draft().kind === 'structured') {
                 <label for="decision-model-provider" [class]="label"
@@ -187,7 +229,9 @@
                   (submitted)="save()"
                 />
               }
-              @if (draft().kind !== 'unset') {
+              @if (
+                draft().kind !== 'unset' && draft().kind !== 'gemini-decision'
+              ) {
                 <ptah-field
                   [label]="modelLabel()"
                   size="sm"

@@ -16,7 +16,11 @@ import {
 import type { SessionAgent } from '@ptah-extension/chat';
 import { AgentAvatarComponent, agentStatusText } from '@ptah-extension/chat-ui';
 import { NativeDropdownComponent } from '@ptah-extension/ui';
-import { agentDurationText, agentStatusInk, orderDockAgents } from './dock-overflow';
+import {
+  agentDurationText,
+  agentStatusInk,
+  orderDockAgents,
+} from './dock-overflow';
 
 let nextMenuId = 0;
 
@@ -42,7 +46,7 @@ let nextMenuId = 0;
         #trigger
         trigger
         type="button"
-        class="relative inline-flex h-8 min-w-6 shrink-0 items-center gap-1 rounded-full px-2 text-xs text-base-content hover:bg-base-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+        class="relative inline-flex h-8 min-w-6 shrink-0 items-center gap-1 rounded-full px-2 text-xs text-base-content compact:min-h-11 compact:min-w-11 hover:bg-base-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
         aria-haspopup="menu"
         [attr.aria-expanded]="open()"
         [attr.aria-label]="triggerLabel()"
@@ -86,34 +90,38 @@ let nextMenuId = 0;
         (keydown)="onMenuKeydown($event)"
       >
         @for (agent of orderedAgents(); track agent.key) {
-            <button
-              type="button"
-              role="menuitemradio"
-              class="relative flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-base-content hover:bg-base-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
-              [id]="rowId(agent.key)"
-              [attr.aria-checked]="agent.key === selectedKey()"
-              [attr.aria-label]="rowLabel(agent)"
-              [tabIndex]="rovingKey() === agent.key ? 0 : -1"
-              (click)="choose(agent.key)"
-            >
-              @if (agent.key === selectedKey()) {
-                <span
-                  class="absolute inset-y-1 left-0 w-0.5 rounded-full bg-secondary"
-                  aria-hidden="true"
-                ></span>
-              }
-              <ptah-agent-avatar
-                [kind]="agent.kind"
-                [status]="agent.status"
-                [size]="24"
-                [cliId]="agent.cliId"
-                [providerId]="agent.providerId ?? null"
-                [agentType]="agent.agentType"
-              />
-              <span class="min-w-0 flex-1 truncate">{{ agent.name }}</span>
-              <span class="shrink-0 {{ statusInk(agent.status) }}">{{ agent.status ? statusText(agent.status) : 'queued' }}</span>
-              <span class="shrink-0 tabular-nums text-base-content-muted">{{ durationOf(agent) ?? '—' }}</span>
-            </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            class="relative flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-base-content compact:min-h-11 hover:bg-base-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+            [id]="rowId(agent.key)"
+            [attr.aria-checked]="agent.key === selectedKey()"
+            [attr.aria-label]="rowLabel(agent)"
+            [tabIndex]="rovingKey() === agent.key ? 0 : -1"
+            (click)="choose(agent.key)"
+          >
+            @if (agent.key === selectedKey()) {
+              <span
+                class="absolute inset-y-1 left-0 w-0.5 rounded-full bg-secondary"
+                aria-hidden="true"
+              ></span>
+            }
+            <ptah-agent-avatar
+              [kind]="agent.kind"
+              [status]="agent.status"
+              [size]="24"
+              [cliId]="agent.cliId"
+              [providerId]="agent.providerId ?? null"
+              [agentType]="agent.agentType"
+            />
+            <span class="min-w-0 flex-1 truncate">{{ agent.name }}</span>
+            <span class="shrink-0 {{ statusInk(agent.status) }}">{{
+              agent.status ? statusText(agent.status) : 'queued'
+            }}</span>
+            <span class="shrink-0 tabular-nums text-base-content-muted">{{
+              durationOf(agent) ?? '—'
+            }}</span>
+          </button>
         }
       </div>
     </ptah-native-dropdown>
@@ -138,7 +146,9 @@ export class AgentDockMenuComponent {
 
   protected readonly triggerLabel = computed(() => {
     const hidden = this.hidden();
-    const parts = [`${hidden.length} more ${hidden.length === 1 ? 'agent' : 'agents'}`];
+    const parts = [
+      `${hidden.length} more ${hidden.length === 1 ? 'agent' : 'agents'}`,
+    ];
     const waiting = hidden.filter((agent) => agent.status === 'waiting').length;
     const failed = hidden.filter((agent) => agent.status === 'failed').length;
     if (waiting) parts.push(`${waiting} waiting, needs you`);
@@ -155,7 +165,9 @@ export class AgentDockMenuComponent {
     return null;
   });
 
-  protected readonly orderedAgents = computed(() => orderDockAgents(this.hidden()));
+  protected readonly orderedAgents = computed(() =>
+    orderDockAgents(this.hidden()),
+  );
   protected readonly rovingKey = computed(() => {
     const active = this.activeKey();
     return this.orderedAgents().some((agent) => agent.key === active)
@@ -171,11 +183,14 @@ export class AgentDockMenuComponent {
       if (!key) return;
       // Register the render hook outside the effect's reactive context.
       untracked(() =>
-        afterNextRender(() => {
-          if (this.open() && document.activeElement === document.body) {
-            document.getElementById(this.rowId(key))?.focus();
-          }
-        }, { injector: this.injector }),
+        afterNextRender(
+          () => {
+            if (this.open() && document.activeElement === document.body) {
+              document.getElementById(this.rowId(key))?.focus();
+            }
+          },
+          { injector: this.injector },
+        ),
       );
     });
   }
@@ -281,6 +296,8 @@ export class AgentDockMenuComponent {
   }
 
   private returnFocusToTrigger(): void {
-    afterNextRender(() => this.trigger()?.nativeElement.focus(), { injector: this.injector });
+    afterNextRender(() => this.trigger()?.nativeElement.focus(), {
+      injector: this.injector,
+    });
   }
 }

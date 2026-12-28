@@ -1,6 +1,7 @@
 import { FlexibleConnectedPositionStrategy } from '@angular/cdk/overlay';
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { PtahTooltipDirective } from './tooltip.directive';
 @Component({
   standalone: true,
@@ -165,5 +166,20 @@ it('resets the panel pointer state when the tooltip is hidden over the panel', (
   expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
   button.blur();
   expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  fixture.destroy();
+});
+it('dismiss() closes an open tooltip and reports whether one was open', () => {
+  const fixture = TestBed.createComponent(Host);
+  fixture.detectChanges();
+  const button = fixture.nativeElement.querySelector('button') as HTMLButtonElement;
+  const directive = fixture.debugElement.query(By.directive(PtahTooltipDirective)).injector.get(PtahTooltipDirective);
+  expect(directive.dismiss()).toBe(false);
+  button.focus();
+  fixture.detectChanges();
+  expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
+  expect(directive.dismiss()).toBe(true);
+  expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  expect(button.getAttribute('aria-describedby')).toBe('other');
+  expect(directive.dismiss()).toBe(false);
   fixture.destroy();
 });

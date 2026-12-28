@@ -23,13 +23,23 @@ describe('Electron usage reconciliation composition', () => {
     expect(phase).toContain('REPOSITORY_IDENTITY_BACKFILL_TOKENS.resolver');
     expect(composition).not.toContain('usageReconciliationService.start()');
     expect(composition).not.toContain('setAfterPass');
-    expect(composition).toContain('root.resolve(RepositoryIdentityBackfillService).start()');
-    expect(main).toContain('ElectronDIContainer.stopRepositoryIdentityBackfill()');
+    expect(composition).toContain(
+      'root.resolve(RepositoryIdentityBackfillService).start()',
+    );
+    expect(main).toContain(
+      'ElectronDIContainer.stopRepositoryIdentityBackfill()',
+    );
     expect(composition).not.toContain('UsageReconciliationService');
-    expect(EXPECTED_RESOLVABLE_TOKENS.map(([name]) => name)).not.toContain('USAGE_RECONCILIATION_SERVICE');
+    expect(EXPECTED_RESOLVABLE_TOKENS.map(([name]) => name)).not.toContain(
+      'USAGE_RECONCILIATION_SERVICE',
+    );
   });
 });
-import { REVIEW_CORE_TOKENS, REVIEW_CONTEXT_TOKENS, REVIEW_LANE_TOKENS } from '@ptah-extension/review-core';
+import {
+  REVIEW_CORE_TOKENS,
+  REVIEW_CONTEXT_TOKENS,
+  REVIEW_LANE_TOKENS,
+} from '@ptah-extension/review-core';
 import { REVIEW_GITHUB_TOKENS } from '@ptah-extension/review-github';
 import { SKILL_FILE_WRITER_TOKEN } from '@ptah-extension/skill-synthesis';
 import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
@@ -96,18 +106,31 @@ import { createElectronRpcHostProfile } from '../rpc-host-profile';
 import { registerArtifactNotification } from './phase-3-storage';
 
 it('includes the shared skill services in the Electron composition guard', () => {
-  expect(EXPECTED_RESOLVABLE_TOKENS.some(([, token]) => token === SKILL_FILE_WRITER_TOKEN)).toBe(true);
-  expect(EXPECTED_RESOLVABLE_TOKENS.some(([, token]) => token === LANE_ROUTING_TOKENS.PHASE_DEFINITION_READER)).toBe(true);
+  expect(
+    EXPECTED_RESOLVABLE_TOKENS.some(
+      ([, token]) => token === SKILL_FILE_WRITER_TOKEN,
+    ),
+  ).toBe(true);
+  expect(
+    EXPECTED_RESOLVABLE_TOKENS.some(
+      ([, token]) => token === LANE_ROUTING_TOKENS.PHASE_DEFINITION_READER,
+    ),
+  ).toBe(true);
   for (const token of [
     SKILL_RECOMMENDATION_SERVICE,
     SKILL_PROJECT_GUIDANCE_SERVICE,
     SKILL_SELECTION_SERVICE,
     SKILL_CONSENT_SERVICE,
   ]) {
-    expect(EXPECTED_RESOLVABLE_TOKENS.some(([, registered]) => registered === token)).toBe(true);
+    expect(
+      EXPECTED_RESOLVABLE_TOKENS.some(([, registered]) => registered === token),
+    ).toBe(true);
   }
   const registration = readFileSync(
-    join(__dirname, '../../../../libs/backend/rpc-handlers/src/lib/register-shared-rpc-handlers.ts'),
+    join(
+      __dirname,
+      '../../../../libs/backend/rpc-handlers/src/lib/register-shared-rpc-handlers.ts',
+    ),
     'utf8',
   );
   expect(registration).toContain('registerSkillServices(container)');
@@ -530,10 +553,14 @@ describe('Electron Codex bootstrap composition', () => {
     expect(bootstrap).toContain(
       'container.register(CODEX_RUNTIME_TOKENS.SelectionSnapshot,',
     );
-    const bound = bootstrap.indexOf('await bindElectronCodexChat(container,');
+    const bound = bootstrap.indexOf('await bindElectronCodexChat(');
     // Order: core, Codex, provider sessions, core finish, then the adapter.
-    const coreAt = bootstrap.indexOf('await bindElectronNativeChatCore(container)');
-    const finishAt = bootstrap.indexOf('finishElectronNativeChatCore(nativeChatCore,');
+    const coreAt = bootstrap.indexOf(
+      'await bindElectronNativeChatCore(container)',
+    );
+    const finishAt = bootstrap.indexOf(
+      'finishElectronNativeChatCore(nativeChatCore,',
+    );
     expect(coreAt).toBeGreaterThan(
       bootstrap.indexOf('container.register(TOKENS.WEBVIEW_MANAGER,'),
     );
@@ -565,51 +592,93 @@ describe('Electron review composition', () => {
   it('binds a live publication guard before resolving the publication port', () => {
     const phase = readFileSync(join(__dirname, 'phase-2-libraries.ts'), 'utf8');
     expect(REVIEW_GITHUB_TOKENS.PUBLICATION_GUARD).toBeDefined();
-    expect(phase).toContain('container.register<ReviewPublicationGuard>(REVIEW_GITHUB_TOKENS.PUBLICATION_GUARD,');
-    expect(phase.indexOf('container.register<ReviewPublicationGuard>')).toBeLessThan(
-      phase.indexOf('container.register(REVIEW_CORE_TOKENS.GITHUB'));
+    expect(phase).toContain(
+      'container.register<ReviewPublicationGuard>(REVIEW_GITHUB_TOKENS.PUBLICATION_GUARD,',
+    );
+    expect(
+      phase.indexOf('container.register<ReviewPublicationGuard>'),
+    ).toBeLessThan(
+      phase.indexOf('container.register(REVIEW_CORE_TOKENS.GITHUB'),
+    );
   });
   it('binds each review port and starts its worker before cron', () => {
     const phase = readFileSync(join(__dirname, 'phase-2-libraries.ts'), 'utf8');
     for (const token of [
-      'GITHUB', 'SECRET_PRESENCE', 'ENVIRONMENT', 'ARTIFACT_FILES',
+      'GITHUB',
+      'SECRET_PRESENCE',
+      'ENVIRONMENT',
+      'ARTIFACT_FILES',
     ] as const) {
       expect(REVIEW_CORE_TOKENS[token]).toBeDefined();
-      expect(phase).toContain(`container.register(REVIEW_CORE_TOKENS.${token},`);
+      expect(phase).toContain(
+        `container.register(REVIEW_CORE_TOKENS.${token},`,
+      );
     }
     for (const token of ['COMMAND_RUNNER', 'FILES'] as const) {
       expect(REVIEW_CONTEXT_TOKENS[token]).toBeDefined();
-      expect(phase).toContain(`container.register(REVIEW_CONTEXT_TOKENS.${token},`);
+      expect(phase).toContain(
+        `container.register(REVIEW_CONTEXT_TOKENS.${token},`,
+      );
     }
     for (const token of ['GATEWAY', 'FILES'] as const) {
       expect(REVIEW_LANE_TOKENS[token]).toBeDefined();
-      expect(phase).toContain(`container.register(REVIEW_LANE_TOKENS.${token},`);
+      expect(phase).toContain(
+        `container.register(REVIEW_LANE_TOKENS.${token},`,
+      );
     }
-    const boot = readFileSync(join(__dirname, '../activation/boot-heavy-services.ts'), 'utf8');
-    expect(boot.indexOf('startReviewWorker(container, signal, logger)')).toBeLessThan(
-      boot.indexOf('await startThothCron(container, thoth,'),
+    const boot = readFileSync(
+      join(__dirname, '../activation/boot-heavy-services.ts'),
+      'utf8',
     );
+    expect(
+      boot.indexOf('startReviewWorker(container, signal, logger)'),
+    ).toBeLessThan(boot.indexOf('await startThothCron(container, thoth,'));
   });
 });
 
 describe('Electron review sync schedule composition (TASK_2026_901)', () => {
   it('binds the schedule after the review ports, with a default hook set and a guarded cron lookup', () => {
     const phase = readFileSync(join(__dirname, 'phase-2-libraries.ts'), 'utf8');
-    const hooks = phase.indexOf('container.register<ReviewSyncHooks>(REVIEW_SYNC_TOKENS.HOOKS,');
-    const schedule = phase.indexOf('container.register(REVIEW_SYNC_TOKENS.SCHEDULE,');
-    expect(hooks).toBeGreaterThan(phase.indexOf('container.register(REVIEW_CORE_TOKENS.GITHUB'));
+    const hooks = phase.indexOf(
+      'container.register<ReviewSyncHooks>(REVIEW_SYNC_TOKENS.HOOKS,',
+    );
+    const schedule = phase.indexOf(
+      'container.register(REVIEW_SYNC_TOKENS.SCHEDULE,',
+    );
+    expect(hooks).toBeGreaterThan(
+      phase.indexOf('container.register(REVIEW_CORE_TOKENS.GITHUB'),
+    );
     expect(schedule).toBeGreaterThan(hooks);
     // A failed cron registration must give an unavailable schedule, not a boot error.
-    expect(phase).toContain('provider.isRegistered(CRON_TOKENS.CRON_JOB_STORE, true)');
-    expect(phase).toContain('provider.isRegistered(CRON_TOKENS.CRON_HANDLER_REGISTRY, true)');
-    expect(EXPECTED_RESOLVABLE_TOKENS.some(([name]) => name === 'REVIEW_SYNC_SCHEDULE')).toBe(true);
-    expect(EXPECTED_RESOLVABLE_TOKENS.some(([name]) => name === 'REVIEW_SYNC_HOOKS')).toBe(true);
+    expect(phase).toContain(
+      'provider.isRegistered(CRON_TOKENS.CRON_JOB_STORE, true)',
+    );
+    expect(phase).toContain(
+      'provider.isRegistered(CRON_TOKENS.CRON_HANDLER_REGISTRY, true)',
+    );
+    expect(
+      EXPECTED_RESOLVABLE_TOKENS.some(
+        ([name]) => name === 'REVIEW_SYNC_SCHEDULE',
+      ),
+    ).toBe(true);
+    expect(
+      EXPECTED_RESOLVABLE_TOKENS.some(([name]) => name === 'REVIEW_SYNC_HOOKS'),
+    ).toBe(true);
   });
   it('starts the worker through the schedule and recovers before it binds the job', () => {
-    const worker = readFileSync(join(__dirname, '../activation/review-worker.activation.ts'), 'utf8');
-    expect(worker).toContain('container.resolve<ReviewSyncScheduleService>(REVIEW_SYNC_TOKENS.SCHEDULE)');
-    expect(worker.indexOf('await schedule.recoverStartup(signal)')).toBeGreaterThan(-1);
-    expect(worker.indexOf('await schedule.recoverStartup(signal)')).toBeLessThan(worker.indexOf('schedule.register()'));
+    const worker = readFileSync(
+      join(__dirname, '../activation/review-worker.activation.ts'),
+      'utf8',
+    );
+    expect(worker).toContain(
+      'container.resolve<ReviewSyncScheduleService>(REVIEW_SYNC_TOKENS.SCHEDULE)',
+    );
+    expect(
+      worker.indexOf('await schedule.recoverStartup(signal)'),
+    ).toBeGreaterThan(-1);
+    expect(
+      worker.indexOf('await schedule.recoverStartup(signal)'),
+    ).toBeLessThan(worker.indexOf('schedule.register()'));
     expect(worker).not.toContain('CRON_TOKENS');
   });
 });
@@ -617,11 +686,17 @@ describe('Electron review sync schedule composition (TASK_2026_901)', () => {
 describe('Electron SQLite search worker composition', () => {
   it('binds the worker before resolving memory services and packages its entry', () => {
     const phase = readFileSync(join(__dirname, 'phase-2-libraries.ts'), 'utf8');
-    const project = JSON.parse(readFileSync(join(__dirname, '../../project.json'), 'utf8')) as {
+    const project = JSON.parse(
+      readFileSync(join(__dirname, '../../project.json'), 'utf8'),
+    ) as {
       targets: Record<string, { dependsOn?: string[] }>;
     };
-    expect(phase).toContain('container.register(MEMORY_TOKENS.SQLITE_SEARCH_WORKER, {');
+    expect(phase).toContain(
+      'container.register(MEMORY_TOKENS.SQLITE_SEARCH_WORKER, {',
+    );
     expect(project.targets['build-search-worker']).toBeDefined();
-    expect(project.targets['build']?.dependsOn).toContain('build-search-worker');
+    expect(project.targets['build']?.dependsOn).toContain(
+      'build-search-worker',
+    );
   });
 });

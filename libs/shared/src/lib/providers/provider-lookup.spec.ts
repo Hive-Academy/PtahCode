@@ -54,6 +54,21 @@ describe('getProviderBaseUrl', () => {
 
     expect(getProviderBaseUrl('my-box')).toBe('http://192.168.1.50:8000');
   });
+
+  it('keeps a custom provider that a user already saved as unsloth', () => {
+    const { accepted, rejected } = setCustomProviderEntries([
+      CustomProviderEntrySchema.parse({
+        id: 'unsloth',
+        name: 'My Unsloth',
+        baseUrl: 'http://127.0.0.1:9999',
+        lane: 'openai',
+      }),
+    ]);
+
+    expect(rejected).toEqual([]);
+    expect(accepted).toHaveLength(1);
+    expect(getProviderBaseUrl('unsloth')).toBe('http://127.0.0.1:9999');
+  });
 });
 
 describe('getProviderAuthEnvVar', () => {

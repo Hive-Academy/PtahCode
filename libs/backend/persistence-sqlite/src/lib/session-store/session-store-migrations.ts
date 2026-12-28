@@ -304,6 +304,30 @@ const S0015_USAGE_IMPORT_COVERAGE = `
 ALTER TABLE usage_import_status ADD COLUMN cycle_incomplete INTEGER NOT NULL DEFAULT 0;
 `;
 
+const S0016_FIRST_CALL_METRICS = `
+CREATE TABLE IF NOT EXISTS session_first_call_metrics (
+  id INTEGER PRIMARY KEY,
+  identity_chars INTEGER CHECK (identity_chars BETWEEN 0 AND 9007199254740991),
+  core_chars INTEGER CHECK (core_chars BETWEEN 0 AND 9007199254740991),
+  full_preamble_chars INTEGER CHECK (full_preamble_chars BETWEEN 0 AND 9007199254740991),
+  ui_chars INTEGER CHECK (ui_chars BETWEEN 0 AND 9007199254740991),
+  user_system_chars INTEGER CHECK (user_system_chars BETWEEN 0 AND 9007199254740991),
+  style_chars INTEGER CHECK (style_chars BETWEEN 0 AND 9007199254740991),
+  guidance_chars INTEGER CHECK (guidance_chars BETWEEN 0 AND 9007199254740991),
+  memory_snapshot_chars INTEGER CHECK (memory_snapshot_chars BETWEEN 0 AND 9007199254740991),
+  named_corpus_chars INTEGER CHECK (named_corpus_chars BETWEEN 0 AND 9007199254740991),
+  phase_chars INTEGER CHECK (phase_chars BETWEEN 0 AND 9007199254740991),
+  skills_chars INTEGER CHECK (skills_chars BETWEEN 0 AND 9007199254740991),
+  recall_chars INTEGER CHECK (recall_chars BETWEEN 0 AND 9007199254740991),
+  symbols_chars INTEGER CHECK (symbols_chars BETWEEN 0 AND 9007199254740991),
+  host_system_chars INTEGER CHECK (host_system_chars BETWEEN 0 AND 9007199254740991),
+  sdk_preset_chars INTEGER CHECK (sdk_preset_chars BETWEEN 0 AND 9007199254740991),
+  input_tokens INTEGER CHECK (input_tokens BETWEEN 0 AND 9007199254740991),
+  cache_creation_input_tokens INTEGER CHECK (cache_creation_input_tokens BETWEEN 0 AND 9007199254740991),
+  cache_read_input_tokens INTEGER CHECK (cache_read_input_tokens BETWEEN 0 AND 9007199254740991)
+) STRICT;
+`;
+
 export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 1, name: 'S0001_sessions', sql: S0001_SESSIONS },
   { version: 2, name: 'S0002_session_stats', sql: S0002_SESSION_STATS },
@@ -320,4 +344,5 @@ export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 13, name: 'S0013_usage_live_owner_lookup', sql: S0013_USAGE_LIVE_OWNER_LOOKUP },
   { version: 14, name: 'S0014_usage_turn_accounts', sql: S0014_USAGE_TURN_ACCOUNTS },
   { version: 15, name: 'S0015_usage_import_coverage', sql: S0015_USAGE_IMPORT_COVERAGE },
+  { version: 16, name: 'S0016_first_call_metrics', sql: S0016_FIRST_CALL_METRICS },
 ];

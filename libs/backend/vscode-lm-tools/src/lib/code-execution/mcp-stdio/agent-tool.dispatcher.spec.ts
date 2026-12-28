@@ -215,7 +215,7 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
     spawn.mockRejectedValue(
       new AgentRoleError('role_read_failed', 'cannot read roles'),
     );
-    const args = { task: 'shared failure', cli: 'codex' };
+    const args = { task: 'shared failure', cli: 'codex', pinReason: 'test shared failure' };
     const [first, follower] = await Promise.all([
       dispatcher.dispatch('agent_spawn', request, args),
       dispatcher.dispatch('agent_spawn', request, args),
@@ -252,6 +252,31 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
       isError: true,
       structuredContent: { ptah_code: 'mcp_invalid_tool_args' },
     });
+  });
+
+  it('uses the launching lane for decide, spawn verification and the dispatch mark', async () => {
+    const decide = jest.fn().mockResolvedValue({ taskType: 'FEATURE', depth: 'Full' });
+    const verifyUserPin = jest.fn().mockReturnValue('not-named');
+    const markPrimaryDispatched = jest.fn();
+    const rankForSpawn = jest.fn().mockResolvedValue({
+      kind: 'chosen', executor: { cli: 'cursor' }, alternative: null,
+      facts: { routeId: 'ranked', phaseId: 'spawn', laneId: 'cursor', source: 'ranking',
+        model: 'default', effort: 'medium', decisionModel: null, proposalConfidence: null },
+    });
+    const { logger, spawn } = createHarness();
+    const api = { agent: { spawn }, route: {
+      decide, verifyUserPin, rankForSpawn, markPrimaryDispatched, readSpawnRoutingPolicy: () => 'enforce',
+    } } as unknown as PtahAPI;
+    const dispatcher = new AgentToolDispatcher(api, logger, 'parent-session', 'child-lane');
+    const args = { stage: 'pre-flight', request: 'review the parser' };
+    await dispatcher.dispatch('route_decide', request, args);
+    expect(decide).toHaveBeenCalledWith(args, { sessionKey: 'child-lane', deadlineAtMs: expect.any(Number) });
+    await dispatcher.dispatch('agent_spawn', request, {
+      task: 'review the parser', cli: 'claude', modelTier: 'opus', pinReason: 'the parent named Claude',
+    });
+    expect(verifyUserPin).toHaveBeenCalledWith('child-lane', { cli: 'claude' });
+    expect(markPrimaryDispatched).toHaveBeenCalledWith('ranked', 'spawn', 'child-lane', { cli: 'cursor' });
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ cli: 'cursor', modelTier: undefined }), undefined);
   });
 
   it('serves valid route and outcome calls', async () => {
@@ -339,6 +364,7 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
     const response = await dispatcher.dispatch('agent_spawn', request, {
       task: 'Do the thing',
       cli,
+      pinReason: 'test cli enum acceptance',
     });
 
     expect(toolResult(response).isError).toBeUndefined();
@@ -354,6 +380,7 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
     const response = await dispatcher.dispatch('agent_spawn', request, {
       task: 'Do the thing',
       cli: 'antigravity',
+      pinReason: 'test antigravity acceptance',
     });
 
     expect(toolResult(response).isError).toBeUndefined();
@@ -627,6 +654,7 @@ describe('AgentToolDispatcher — agent_list roles', () => {
       task: 'Review the diff',
       cli: 'antigravity',
       role: 'reviewer',
+      pinReason: 'test role forwarding',
     });
 
     expect(spawn).toHaveBeenCalledWith(

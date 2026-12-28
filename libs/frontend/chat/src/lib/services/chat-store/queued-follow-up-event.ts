@@ -4,6 +4,7 @@ import type {
 } from '@ptah-extension/shared';
 import { rpcUserErrorCodeSchema } from '@ptah-extension/shared';
 import { z } from 'zod';
+import { withoutNarration } from '../chat-voice/voice-narration.service';
 
 const MAX_REASON_LENGTH = 300;
 const queuedStateSchema = z.object({
@@ -47,11 +48,13 @@ export function validSnapshots(
   items: unknown,
 ): readonly QueuedFollowUpSnapshot[] {
   if (!Array.isArray(items)) return [];
-  return items.filter(
-    (item): item is QueuedFollowUpSnapshot =>
-      !!item &&
-      typeof item === 'object' &&
-      isNonEmptyString((item as QueuedFollowUpSnapshot).clientMessageId) &&
-      typeof (item as QueuedFollowUpSnapshot).content === 'string',
-  );
+  return items
+    .filter(
+      (item): item is QueuedFollowUpSnapshot =>
+        !!item &&
+        typeof item === 'object' &&
+        isNonEmptyString((item as QueuedFollowUpSnapshot).clientMessageId) &&
+        typeof (item as QueuedFollowUpSnapshot).content === 'string',
+    )
+    .map((item) => ({ ...item, content: withoutNarration(item.content) }));
 }

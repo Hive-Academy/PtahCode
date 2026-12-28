@@ -2,14 +2,14 @@
 <html lang="en" data-theme="operator">
   <head>
     <meta charset="utf-8" />
-    <title>PtahCode — Your AI dev team. Free and open source.</title>
+    <title>PtahCode — Free, open-source AI coding agent desktop app</title>
     <base href="/" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="PtahCode is a free, MIT-licensed desktop app that runs a team of AI agents on your own machine. Bring any model — open-weight or frontier — and keep your code and keys with you."
+      content="PtahCode is a free, open-source (MIT) AI coding agent desktop app for Windows, macOS and Linux. Run a team of AI agents on your machine with any model."
     />
-    <link rel="canonical" href="https://ptah.live" />
+    <link rel="canonical" href="https://ptah.live/" />
 
     <!-- Open Graph -->
     <meta
@@ -21,8 +21,16 @@
       content="PtahCode is a free, MIT-licensed desktop app that runs a team of AI agents on your own machine. Bring any model — open-weight or frontier — and keep your code and keys with you."
     />
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://ptah.live" />
-    <meta property="og:image" content="/assets/og/ptah-og-2026.png" />
+    <meta property="og:url" content="https://ptah.live/" />
+    <meta property="og:site_name" content="PtahCode" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:image" content="https://ptah.live/assets/og/ptah-og-2026.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="PtahCode desktop app running a team of AI coding agents"
+    />
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
@@ -34,51 +42,103 @@
       name="twitter:description"
       content="PtahCode is a free, MIT-licensed desktop app that runs a team of AI agents on your own machine. Bring any model — open-weight or frontier — and keep your code and keys with you."
     />
-    <meta name="twitter:image" content="/assets/og/ptah-og-2026.png" />
+    <meta name="twitter:image" content="https://ptah.live/assets/og/ptah-og-2026.jpg" />
+    <meta
+      name="twitter:image:alt"
+      content="PtahCode desktop app running a team of AI coding agents"
+    />
 
     <!-- Theme -->
     <meta name="theme-color" content="#08090c" />
 
-    <!-- Structured Data -->
+    <!-- Structured Data: one linked graph (Organization, WebSite, SoftwareApplication, SoftwareSourceCode) -->
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "SoftwareApplication",
-        "name": "PtahCode",
-        "description": "PtahCode is a provider-agnostic, persistent AI coding agent desktop app. It remembers your codebase, learns your workflows, runs on a schedule, and works in parallel across up to nine agents — reachable from Telegram, Discord, and Slack.",
-        "applicationCategory": "DeveloperApplication",
-        "operatingSystem": "Windows, macOS, Linux",
-        "downloadUrl": "https://ptah.live/download",
-        "url": "https://ptah.live",
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "USD",
-          "description": "Free and open source."
-        }
-      }
-    </script>
-    <script type="application/ld+json">
-      {
-        "@context": "https://schema.org",
-        "@type": "Organization",
-        "name": "PtahCode",
-        "url": "https://ptah.live",
-        "logo": "https://ptah.live/assets/icons/ptah-icon.webp",
-        "sameAs": [
-          "https://github.com/Hive-Academy/PtahCode",
-          "https://discord.gg/pZcbrqNRzq",
-          "https://www.reddit.com/r/ptah_coding/",
-          "https://www.linkedin.com/showcase/ptah-coding-orchestra/"
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://ptah.live/#organization",
+            "name": "PtahCode",
+            "alternateName": [
+              "Ptah",
+              "Ptah Coding Orchestra"
+            ],
+            "url": "https://ptah.live/",
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://ptah.live/assets/icons/ptah-icon.webp"
+            },
+            "sameAs": [
+              "https://github.com/Hive-Academy/PtahCode",
+              "https://discord.gg/pZcbrqNRzq",
+              "https://www.reddit.com/r/ptah_coding/",
+              "https://www.linkedin.com/showcase/ptah-coding-orchestra/",
+              "https://www.producthunt.com/p/ptah-the-coding-orchestra"
+            ]
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://ptah.live/#website",
+            "name": "PtahCode",
+            "alternateName": "Ptah",
+            "url": "https://ptah.live/",
+            "inLanguage": "en",
+            "publisher": {
+              "@id": "https://ptah.live/#organization"
+            }
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://ptah.live/#software",
+            "name": "PtahCode",
+            "alternateName": "Ptah",
+            "description": "PtahCode is a free, open-source (MIT) AI coding agent desktop app for Windows, macOS and Linux. It runs a team of AI agents on your own machine: a session rail of up to twenty sessions with nine running at once, local project memory, multi-vendor review, and background work on the coding CLIs you already have installed. Bring Claude, Codex, GitHub Copilot, OpenRouter or local Ollama models.",
+            "applicationCategory": "DeveloperApplication",
+            "applicationSubCategory": "AI coding agent",
+            "operatingSystem": "Windows, macOS, Linux",
+            "url": "https://ptah.live/",
+            "downloadUrl": "https://ptah.live/download",
+            "softwareHelp": {
+              "@type": "CreativeWork",
+              "url": "https://docs.ptah.live/"
+            },
+            "image": "https://ptah.live/assets/og/ptah-og-2026.jpg",
+            "screenshot": "https://ptah.live/assets/live-demo/command-center.jpg",
+            "license": "https://opensource.org/licenses/MIT",
+            "isAccessibleForFree": true,
+            "featureList": [
+              "Session rail with up to twenty sessions per workspace and nine running at once",
+              "Local project memory with keyword and vector search",
+              "Codebase indexing with tree-sitter",
+              "Several model vendors review or debate one decision",
+              "Background work on installed coding CLIs such as Claude Code, Codex and Copilot",
+              "Hand the live chat to Telegram, Discord or Slack",
+              "Voice control with local speech engines",
+              "Bring your own models: Claude, Codex, GitHub Copilot, OpenRouter and Ollama"
+            ],
+            "publisher": {
+              "@id": "https://ptah.live/#organization"
+            },
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD",
+              "description": "Free and open source. No account, no license key, no credit card."
+            }
+          },
+          {
+            "@type": "SoftwareSourceCode",
+            "@id": "https://ptah.live/#source",
+            "name": "PtahCode",
+            "codeRepository": "https://github.com/Hive-Academy/PtahCode",
+            "license": "https://opensource.org/licenses/MIT",
+            "programmingLanguage": "TypeScript",
+            "targetProduct": {
+              "@id": "https://ptah.live/#software"
+            }
+          }
         ]
-      }
-    </script>
-    <script type="application/ld+json">
-      {
-        "@context": "https://schema.org",
-        "@type": "WebSite",
-        "name": "PtahCode",
-        "url": "https://ptah.live"
       }
     </script>
 

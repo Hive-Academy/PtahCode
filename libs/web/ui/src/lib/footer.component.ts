@@ -37,16 +37,16 @@ interface FooterLink {
           <div class="col-span-2 md:col-span-5">
             <div class="flex items-center gap-4 mb-5">
               <img
-                ngSrc="/assets/icons/ptah-icon.webp"
+                ngSrc="/assets/icons/ptah-icon-96.webp"
                 alt="PtahCode logo"
                 width="48"
                 height="48"
                 class="w-12 h-12"
               />
-              <span class="text-xl font-semibold text-amber-500">Ptah</span>
+              <span class="text-xl font-semibold text-amber-500">PtahCode</span>
             </div>
             <p class="text-sm text-ink-400 leading-relaxed max-w-xs mb-3">
-              Ptah is a persistent, multi-agent AI coding desktop app. Choose
+              PtahCode is a persistent, multi-agent AI coding desktop app. Choose
               your model — no lock-in.
             </p>
             <p class="text-xs text-ink-500">Powered by Claude Agent SDK</p>

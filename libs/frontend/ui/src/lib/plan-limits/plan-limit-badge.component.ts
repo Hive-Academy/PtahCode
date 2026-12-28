@@ -110,6 +110,6 @@ export function statusBadgeFor(row: LimitRowVm): LimitBadgeVm | null {
   if (row.stale) return staleBadge(row.updatedTitle);
   if (row.tone === 'err') return atLimitBadge(row.resetRelative, row.resetAbsolute, row.stripes);
   if (row.tone === 'warn') return nearLimitBadge(row.measuredPercent ?? row.percent ?? 0);
-  if (row.tone === 'ok' && !row.dimmed && row.percent !== null) return healthyBadge();
+  if (row.tone === 'ok' && !row.dimmed && row.percent !== null && !row.stripes) return healthyBadge();
   return null;
 }

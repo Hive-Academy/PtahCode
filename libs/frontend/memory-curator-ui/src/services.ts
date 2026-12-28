@@ -22,3 +22,17 @@ export {
 } from './lib/services/vec-embedder-recovery.service';
 export { MemoryRpcService } from './lib/services/memory-rpc.service';
 export { MemoryDiagnosticsRpcService } from './lib/services/memory-diagnostics-rpc.service';
+export { KnowledgeRpcService } from './lib/services/knowledge-rpc.service';
+/**
+ * `KnowledgeStateService` is a `MESSAGE_HANDLERS` entry for the
+ * `knowledge:progress` push, so it is exported here rather than from the
+ * components barrel: a prepare run started before the Memory tab is opened
+ * must not lose its ticks.
+ */
+export {
+  KnowledgeStateService,
+  knowledgeStageLabel,
+  type KnowledgeCommitReceipt,
+  type KnowledgeDeletionReceipt,
+  type KnowledgeLoadState,
+} from './lib/services/knowledge-state.service';

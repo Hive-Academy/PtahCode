@@ -390,13 +390,14 @@ describe('native API connections', () => {
   );
 
   const revision = { expectedRevision: 0 };
-  const save = { ...revision, provider: 'codex', apiKey: SENTINEL, intent: 'store-only' };
-  const remove = { ...revision, providerId: 'codex' };
+  const save = { expectedKeyRevision: 0, provider: 'codex', apiKey: SENTINEL };
+  const remove = { expectedKeyRevision: 0, providerId: 'codex' };
 
-  it('stores only a trimmed nonblank key with an explicit intent', () => {
+  it('stores only a trimmed nonblank key with a key revision', () => {
     expect(AuthSetApiKeySchema.parse({ ...save, apiKey: ' ' + SENTINEL + ' ' })).toEqual(save);
     for (const invalid of [
-      { apiKey: '' }, { apiKey: '  ' }, { expectedRevision: undefined },
+      { apiKey: '' }, { apiKey: '  ' }, { expectedKeyRevision: undefined },
+      { expectedKeyRevision: -1 }, { expectedKeyRevision: 0.5 }, { expectedRevision: 0 },
       { confirmation: 'A' }, { intent: undefined }, { intent: 'store-and-activate' },
       { intent: 'store-and-activate', confirmation: 'B' }, { home: 'override' },
     ]) {
@@ -406,16 +407,19 @@ describe('native API connections', () => {
     }
   });
 
-  it.each(['A', 'F', 'H'])('accepts activation %s with or without saving', confirmation => {
+  it.each(['A', 'F', 'H'])('recognizes legacy activation %s only on the obsolete RPC', confirmation => {
     const activate = { ...revision, confirmation };
     expect(AuthActivateSavedCodexKeySchema.parse(activate)).toEqual(activate);
     const input = { ...save, intent: 'store-and-activate', confirmation };
-    expect(AuthSetApiKeySchema.parse(input)).toEqual(input);
+    expect(AuthSetApiKeySchema.safeParse(input).success).toBe(false);
   });
 
-  it.each(['C', 'D', 'I'])('accepts deletion %s', confirmation => {
-    const input = { ...remove, confirmation };
-    expect(AuthDeleteStoredKeySchema.parse(input)).toEqual(input);
+  it('requires only the key revision for deletion', () => {
+    expect(AuthDeleteStoredKeySchema.parse(remove)).toEqual(remove);
+    for (const expectedKeyRevision of [undefined, -1, 1.5, '0']) {
+      expect(AuthDeleteStoredKeySchema.safeParse({ ...remove, expectedKeyRevision }).success).toBe(false);
+    }
+    expect(AuthDeleteStoredKeySchema.safeParse({ ...remove, confirmation: 'D' }).success).toBe(false);
   });
 
   it('requires E to start using an external account and no confirmation to stop', () => {
@@ -437,7 +441,7 @@ describe('native API connections', () => {
     for (const [schema, input] of [
       [AuthActivateSavedCodexKeySchema, { ...revision, confirmation: 'A' }],
       [AuthSetCodexActiveAccountConsentSchema, { ...revision, use: true, confirmation: 'E' }],
-      [AuthDeleteStoredKeySchema, { ...remove, confirmation: 'I' }],
+      [AuthDeleteStoredKeySchema, remove],
       [CodexLoginParamsSchema, { ...revision, confirmation: 'B' }],
     ] as const) {
       for (const invalid of [

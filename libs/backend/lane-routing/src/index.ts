@@ -65,7 +65,9 @@ export {
   REMINDER_PHASES,
   type RankForSpawnInput,
   type RankForSpawnResult,
+  type RankedReminderRoster,
   type RankReminderInput,
+  type ReminderContext,
   type RouteRef,
 } from './lib/route-spawn.types';
 export {
@@ -84,6 +86,7 @@ export type {
   StructuredDecisionRequest,
 } from './lib/decision-model/structured-decision.port';
 export { registerLaneRoutingServices } from './lib/di/register';
+export { findPackagedConflict } from './lib/matrix/strength-profile';
 export type { PhaseDefinitionReader } from './lib/phase-definition-reader.port';
 export { PhaseDefinitionFileReader } from './lib/phase-definition-file.reader';
 export type {
@@ -95,8 +98,19 @@ export type {
   MatrixViewValue,
 } from './lib/matrix/capability-matrix.store';
 export type { RotationPick, RotationStore } from './lib/ranking/rotation.store';
+export { UserLanePinRegistry, userLaneInventory, type UserLaneIdentity, type UserLaneMessage } from './lib/route/user-lane-pin.registry';
 export type { RotationStateReader } from './lib/route-decide.service';
-export type { RoutePhaseContext, RouteRecordReader } from './lib/route/route-record.registry';
+export {
+  gatePinAttestationKey,
+  type RouteOwnershipStatus,
+  type RoutePhaseContext,
+  type RouteRecordReader,
+  type RouteLaneFallback,
+  type RouteLaneSelector,
+  type SessionPhaseContext,
+  type StoredSessionPhase,
+  type StoredSessionPhasePin,
+} from './lib/route/route-record.registry';
 export { RoutingEvidenceService } from './lib/evidence/routing-evidence.service';
 export type { RoutingBypassReaderPort, RoutingBypassRecorderPort } from './lib/evidence/routing-bypass.port';
 export {
@@ -109,13 +123,23 @@ export {
   BRIEF_DETAILS,
   DEPTHS,
   PHASE_KINDS,
+  PHASE_SHAPES,
+  PIN_REASON_MAX_LENGTH,
+  PhaseHintsSchema,
+  PhaseSchema,
+  PhaseShapeSchema,
+  PinReasonSchema,
   RouteDecideArgsSchema,
   type BriefDetail,
+  type HostPhase,
+  type PhaseHints,
+  type PhaseShape,
   type RouteDecideArgs,
 } from './lib/contracts/route-decide-args.schema';
 export {
   DECIDED_BY,
   DecisionBriefSchema,
+  withIgnoredLanePins,
   FALLBACK_TRIGGERS,
   REFRESH_TRIGGERS,
   RouteDecideWireSchema,
@@ -173,6 +197,7 @@ export type {
   LaneModelListing,
 } from './lib/lane-model-listing.port';
 export type { RouteCandidateSource, RouteLimitEvidence } from './lib/route-candidate-source.port';
+export { selectLimitWindow } from './lib/pipeline/select-limit-window';
 export { HostRoutingSetting } from './lib/scope/host-routing-setting';
 export { RoutingRulesModelCap } from './lib/scope/routing-rules-model-cap';
 export { DEFAULT_SPAWN_ROUTING_POLICY, SpawnRoutingPolicySetting } from './lib/scope/spawn-routing-policy-setting';

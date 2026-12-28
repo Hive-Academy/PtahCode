@@ -1,4 +1,7 @@
+import type { EventEmitter } from 'node:events';
 import type { DependencyContainer } from 'tsyringe';
+import type { AgentProcessInfo } from '@ptah-extension/shared';
+import { PLATFORM_TOKENS, type IPlatformInfo } from '@ptah-extension/platform-core';
 import {
   SDK_TOKENS,
   type SdkAdapterEvents,
@@ -95,6 +98,7 @@ export function startLaneOutcomes(
     });
     audit = undefined;
   }
+  let laneRecorder: LaneOutcomeRecorder | undefined;
   const unsubs: Array<() => void> = [];
   const unsubscribeAll = (): void => {
     for (const unsubscribe of unsubs.splice(0)) {
@@ -121,6 +125,34 @@ export function startLaneOutcomes(
       );
     }
     if (audit) subscribeRoutingBypass(container, audit, logger, unsubs);
+    // The manager may need workspace settings registered after this subscription.
+    // Use the shared host token without depending on cli-agent-runtime.
+    type Manager = { events: EventEmitter; findAgentInfo(id: string): AgentProcessInfo | undefined };
+    let disposed = false;
+    unsubs.push(() => { disposed = true; });
+    container.afterResolution<Manager>(Symbol.for('AgentProcessManager'), (_token, manager) => {
+      if (disposed || Array.isArray(manager) || !manager.events) return;
+      const onStart = (info: Parameters<LaneOutcomeRecorder['recordLaneStart']>[0]) => {
+        try {
+          laneRecorder ??= recorder();
+          laneRecorder.recordLaneStart(info, container.resolve<IPlatformInfo>(PLATFORM_TOKENS.PLATFORM_INFO),
+            () => manager.findAgentInfo(info.agentId)?.status);
+        } catch {
+          logger.warn('Lane start capture unavailable');
+        }
+      };
+      const onSettled = (info: AgentProcessInfo) => laneRecorder?.settleLaneTurn(info);
+      // Admission starts the first capture. SDK handles and continued turns can
+      // arrive through spawned alone. The recorder deduplicates by agent and turn.
+      manager.events.on('agent:lane-run-started', onStart);
+      manager.events.on('agent:spawned', onStart);
+      manager.events.on('agent:turn-settled', onSettled);
+      unsubs.push(() => {
+        manager.events.off('agent:lane-run-started', onStart);
+        manager.events.off('agent:spawned', onStart);
+        manager.events.off('agent:turn-settled', onSettled);
+      });
+    }, { frequency: 'Once' });
     if (
       options.observeSubagentEnded &&
       container.isRegistered(SDK_TOKENS.SDK_ADAPTER_EVENTS)
@@ -142,6 +174,13 @@ export function startLaneOutcomes(
   }
   return async () => {
     unsubscribeAll();
+    if (laneRecorder) {
+      try {
+        await laneRecorder.drainLaneCaptures();
+      } catch {
+        warnDuringShutdown(logger, 'Lane capture drain unavailable');
+      }
+    }
     const drains = await Promise.allSettled([pipeline.dispose(), audit?.drain()]);
     const rejected = drains.find((result) => result.status === 'rejected');
     if (rejected) throw rejected.reason;

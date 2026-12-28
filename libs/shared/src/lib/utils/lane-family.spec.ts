@@ -39,6 +39,10 @@ const table: Row[] = [
 ];
 
 describe('laneFamilyOf', () => {
+  it('excludes both Codex lanes from same-family review', () => {
+    expect(laneFamilyOf({ cli: 'codex-api' })).toBe(laneFamilyOf({ cli: 'codex' }));
+  });
+
   it.each(table)('%s', (_label, input, expected) => {
     expect(laneFamilyOf(input)).toBe(expected);
   });

@@ -318,7 +318,7 @@
                 Sign in
               </button>
             }
-            <ptah-table-row-actions [rowLabel]="row.name">
+            <ptah-table-row-actions [rowLabel]="row.name" [attr.data-focus-key]="laneFocusKey(row.id)">
               <button
                 role="menuitem"
                 type="button"
@@ -465,7 +465,7 @@
               (kindToggled)="toggleInfo(row, $event)"
               (popoverClosed)="infoOpen.set(null)"
               (redetect)="redetect.emit($event)"
-              (codexSettings)="codexSettings.emit()"
+              (codexSettings)="codexSettings.emit(laneFocusKey(row.id))"
               (tiers)="tiers.emit($event)"
               (test)="test.emit(row)"
             >
