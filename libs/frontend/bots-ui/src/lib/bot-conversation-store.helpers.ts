@@ -13,6 +13,240 @@ export interface BotRolloverNotice {
 export const HISTORY_PAGE_SIZE = 25;
 export const ACTIVE_POLL_INTERVAL_MS = 2_000;
 export const IDLE_POLL_INTERVAL_MS = 5_000;
+export const MAX_TRANSCRIPT_RETRY_ATTEMPTS = 5;
+export const MAX_TRANSCRIPT_BACKOFF_POLLS = 4;
+
+export interface TranscriptPageBound {
+  readonly cursor: string;
+  readonly limit: number;
+  readonly minSeq: number;
+  readonly maxSeq: number;
+}
+
+export interface FailedTranscriptRetry {
+  readonly bound: TranscriptPageBound;
+  readonly attempts: number;
+  readonly nextPollTick: number;
+  readonly requestSeq: number;
+}
+
+export interface CompletedTranscriptBound {
+  readonly bound: TranscriptPageBound;
+  readonly requestSeq: number;
+}
+
+/**
+ * Refusal codes that `BotConversationService.message()` raises only after
+ * `findRunByClientMessageId` confirms no run exists for `clientMessageId`,
+ * and that cannot leave a stored row.
+ */
+const POST_LOOKUP_NONEXISTENCE_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  'BOT_ROLLOVER_IN_PROGRESS',
+  'TURN_IN_FLIGHT',
+  'BOT_ACTIVE_WORK',
+  'BOT_SESSION_OWNED',
+]);
+
+/**
+ * Refusal codes that are definitive only when `clientMessageId` has no prior
+ * uncertain submission (validation, authorization, bot state, and config or
+ * runtime checks raised before `findRunByClientMessageId` or before queuing).
+ */
+const DEFINITIVE_SEND_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  'INVALID_PARAMS',
+  'UNAUTHORIZED_WORKSPACE',
+  'PROVIDER_SESSION_UNAVAILABLE',
+  'BOT_NOT_FOUND',
+  'BOT_ARCHIVED',
+  'BOT_DISABLED',
+  'BOT_SCHEMA_UNSUPPORTED',
+  'BOT_SOURCE_INVALID',
+  'BOT_RETENTION_UNAVAILABLE',
+  'BOT_RUNTIME_UNSUPPORTED',
+  'BOT_RESOURCE_MISSING',
+  'BOT_POLICY_UNAVAILABLE',
+  ...POST_LOOKUP_NONEXISTENCE_REFUSAL_CODES,
+]);
+
+export function isConfirmedPostLookupNonExistenceRefusal(
+  errorCode?: string,
+): boolean {
+  return (
+    errorCode !== undefined &&
+    POST_LOOKUP_NONEXISTENCE_REFUSAL_CODES.has(errorCode)
+  );
+}
+
+/**
+ * Retains the deduplication key for outcomes that may leave an accepted/queued
+ * row on the backend (timeouts, unknown RPC errors, revision conflicts, and
+ * persistence failures), and — once a key already has an uncertain attempt —
+ * across refusals raised before the backend's `clientMessageId` lookup or while
+ * re-validating an existing queued run.
+ */
+export function shouldRetainClientMessageId(
+  errorCode?: string,
+  hasUncertainAttempt = false,
+): boolean {
+  if (!errorCode) return true;
+  if (hasUncertainAttempt) {
+    return !POST_LOOKUP_NONEXISTENCE_REFUSAL_CODES.has(errorCode);
+  }
+  return !DEFINITIVE_SEND_REFUSAL_CODES.has(errorCode);
+}
+
+export function hasRunsGap(
+  existing: readonly BotRun[],
+  incoming: readonly BotRun[],
+): boolean {
+  if (existing.length === 0 || incoming.length === 0) return false;
+  const existingIds = new Set(existing.map((run) => run.id));
+  if (incoming.some((run) => existingIds.has(run.id))) return false;
+  const minIncomingSeq = Math.min(...incoming.map((run) => run.sequence));
+  const maxExistingSeq = Math.max(...existing.map((run) => run.sequence));
+  return minIncomingSeq > maxExistingSeq + 1;
+}
+
+export function pickDeeperCursor(
+  a: string | null,
+  b: string | null,
+): string | null {
+  if (a === null || b === null) return null;
+  const numA = Number(a);
+  const numB = Number(b);
+  if (Number.isFinite(numA) && Number.isFinite(numB)) {
+    return numA <= numB ? a : b;
+  }
+  return a;
+}
+
+export interface SuspendedTailCursor {
+  readonly topSeq: number;
+  readonly cursor: string | null;
+}
+
+export function mergeTopRunsPage(
+  current: readonly BotRun[],
+  currentCursor: string | null,
+  suspendedTails: readonly SuspendedTailCursor[],
+  incoming: readonly BotRun[],
+  incomingCursor: string | null,
+): {
+  readonly runs: readonly BotRun[];
+  readonly nextCursor: string | null;
+  readonly suspendedTails: SuspendedTailCursor[];
+} {
+  if (current.length === 0) {
+    return { runs: incoming, nextCursor: incomingCursor, suspendedTails: [] };
+  }
+  if (incoming.length === 0) {
+    return {
+      runs: current,
+      nextCursor: currentCursor,
+      suspendedTails: [...suspendedTails],
+    };
+  }
+  const gap = incomingCursor !== null && hasRunsGap(current, incoming);
+  if (gap) {
+    const maxExistingSeq = Math.max(...current.map((run) => run.sequence));
+    return {
+      runs: mergeRunsNewestFirst(current, incoming),
+      nextCursor: incomingCursor,
+      suspendedTails: [
+        ...suspendedTails,
+        { topSeq: maxExistingSeq, cursor: currentCursor },
+      ],
+    };
+  }
+  return {
+    runs: mergeRunsNewestFirst(current, incoming),
+    nextCursor: pickDeeperCursor(currentCursor, incomingCursor),
+    suspendedTails: [...suspendedTails],
+  };
+}
+
+export function mergeLoadMorePage(
+  current: readonly BotRun[],
+  currentCursor: string | null,
+  suspendedTails: readonly SuspendedTailCursor[],
+  requestedCursor: string,
+  incoming: readonly BotRun[],
+  incomingCursor: string | null,
+): {
+  readonly runs: readonly BotRun[];
+  readonly nextCursor: string | null;
+  readonly suspendedTails: SuspendedTailCursor[];
+} {
+  const runs = mergeRunsNewestFirst(current, incoming);
+  const minLoadedSeq =
+    incoming.length > 0
+      ? Math.min(...incoming.map((run) => run.sequence))
+      : null;
+  const tailIdx = suspendedTails.findIndex(
+    (tail) => tail.cursor === requestedCursor,
+  );
+  if (tailIdx !== -1) {
+    const target = suspendedTails[tailIdx];
+    let tailNextCursor = incomingCursor;
+    const remaining: SuspendedTailCursor[] = [];
+    for (let i = 0; i < suspendedTails.length; i++) {
+      if (i === tailIdx) continue;
+      const other = suspendedTails[i];
+      if (
+        minLoadedSeq !== null &&
+        other.topSeq < target.topSeq &&
+        minLoadedSeq <= other.topSeq + 1
+      ) {
+        tailNextCursor = pickDeeperCursor(tailNextCursor, other.cursor);
+      } else {
+        remaining.push(other);
+      }
+    }
+    remaining.push({ topSeq: target.topSeq, cursor: tailNextCursor });
+    remaining.sort((a, b) => a.topSeq - b.topSeq);
+    return { runs, nextCursor: currentCursor, suspendedTails: remaining };
+  }
+
+  let nextCursor =
+    currentCursor === requestedCursor
+      ? incomingCursor
+      : pickDeeperCursor(currentCursor, incomingCursor);
+  if (minLoadedSeq === null || suspendedTails.length === 0) {
+    return { runs, nextCursor, suspendedTails: [...suspendedTails] };
+  }
+  const requestedSeq = Number(requestedCursor);
+  const remaining: SuspendedTailCursor[] = [];
+  for (const tail of suspendedTails) {
+    const canBridge =
+      (!Number.isFinite(requestedSeq) || tail.topSeq < requestedSeq) &&
+      minLoadedSeq <= tail.topSeq + 1;
+    if (canBridge) {
+      nextCursor = pickDeeperCursor(nextCursor, tail.cursor);
+    } else {
+      remaining.push(tail);
+    }
+  }
+  return { runs, nextCursor, suspendedTails: remaining };
+}
+
+export function computeTranscriptPageBound(
+  runs: readonly BotRun[],
+): TranscriptPageBound | null {
+  if (runs.length === 0) return null;
+  let minSeq = runs[0].sequence;
+  let maxSeq = runs[0].sequence;
+  for (let i = 1; i < runs.length; i++) {
+    const seq = runs[i].sequence;
+    if (seq < minSeq) minSeq = seq;
+    if (seq > maxSeq) maxSeq = seq;
+  }
+  return {
+    cursor: String(maxSeq + 1),
+    limit: runs.length,
+    minSeq,
+    maxSeq,
+  };
+}
 
 export function mergeRunsNewestFirst(
   existing: readonly BotRun[],
@@ -24,9 +258,11 @@ export function mergeRunsNewestFirst(
   return [...byId.values()].sort((a, b) => b.sequence - a.sequence);
 }
 
-export function mergeTranscriptEntries(
+export function mergeTranscriptEntriesWithFreshness(
   existing: ReadonlyMap<string, readonly BotTranscriptEntry[]>,
+  freshness: Map<string, number>,
   incoming: readonly BotTranscriptEntry[],
+  requestSeq: number,
 ): ReadonlyMap<string, readonly BotTranscriptEntry[]> {
   if (incoming.length === 0) return existing;
   const grouped = new Map<string, BotTranscriptEntry[]>();
@@ -38,11 +274,104 @@ export function mergeTranscriptEntries(
     }
     bucket.push(entry);
   }
-  const next = new Map(existing);
+  let next: Map<string, readonly BotTranscriptEntry[]> | null = null;
   for (const [runId, entries] of grouped) {
+    const prevSeq = freshness.get(runId) ?? 0;
+    if (requestSeq < prevSeq) {
+      continue;
+    }
+    freshness.set(runId, requestSeq);
+    next ??= new Map(existing);
     next.set(runId, entries);
   }
-  return next;
+  return next ?? existing;
+}
+
+export function recordFailedTranscriptPage(
+  failedPages: Map<string, FailedTranscriptRetry>,
+  bound: TranscriptPageBound,
+  pollTickCount: number,
+  requestSeq: number,
+  completedBounds?: ReadonlyMap<string, CompletedTranscriptBound>,
+): void {
+  const boundKey = `${bound.cursor}:${bound.limit}`;
+  if (completedBounds) {
+    const exactCompleted = completedBounds.get(boundKey);
+    if (exactCompleted && exactCompleted.requestSeq > requestSeq) {
+      return;
+    }
+    for (const completed of completedBounds.values()) {
+      if (
+        completed.requestSeq > requestSeq &&
+        completed.bound.minSeq <= bound.minSeq &&
+        completed.bound.maxSeq >= bound.maxSeq
+      ) {
+        return;
+      }
+    }
+  }
+  const existing = failedPages.get(boundKey);
+  if (existing && existing.requestSeq > requestSeq) {
+    return;
+  }
+  const attempts = (existing?.attempts ?? 0) + 1;
+  if (attempts >= MAX_TRANSCRIPT_RETRY_ATTEMPTS) {
+    failedPages.set(boundKey, {
+      bound,
+      attempts: MAX_TRANSCRIPT_RETRY_ATTEMPTS,
+      nextPollTick: Number.POSITIVE_INFINITY,
+      requestSeq,
+    });
+    return;
+  }
+  const delayPolls = Math.min(
+    MAX_TRANSCRIPT_BACKOFF_POLLS,
+    2 ** (attempts - 1),
+  );
+  failedPages.set(boundKey, {
+    bound,
+    attempts,
+    nextPollTick: pollTickCount + delayPolls,
+    requestSeq,
+  });
+}
+
+export function clearCoveredTranscriptFailures(
+  failedPages: Map<string, FailedTranscriptRetry>,
+  bound: TranscriptPageBound,
+  requestSeq: number,
+  completedBounds?: Map<string, CompletedTranscriptBound>,
+): void {
+  const boundKey = `${bound.cursor}:${bound.limit}`;
+  if (completedBounds) {
+    const prevCompleted = completedBounds.get(boundKey);
+    if (!prevCompleted || prevCompleted.requestSeq < requestSeq) {
+      completedBounds.set(boundKey, { bound, requestSeq });
+    }
+    for (const [key, entry] of completedBounds) {
+      if (
+        key !== boundKey &&
+        entry.requestSeq <= requestSeq &&
+        bound.minSeq <= entry.bound.minSeq &&
+        bound.maxSeq >= entry.bound.maxSeq
+      ) {
+        completedBounds.delete(key);
+      }
+    }
+  }
+  const exact = failedPages.get(boundKey);
+  if (exact && exact.requestSeq <= requestSeq) {
+    failedPages.delete(boundKey);
+  }
+  for (const [key, entry] of failedPages) {
+    if (
+      entry.requestSeq <= requestSeq &&
+      bound.minSeq <= entry.bound.minSeq &&
+      bound.maxSeq >= entry.bound.maxSeq
+    ) {
+      failedPages.delete(key);
+    }
+  }
 }
 
 export function buildAssistantRepliesByRunId(

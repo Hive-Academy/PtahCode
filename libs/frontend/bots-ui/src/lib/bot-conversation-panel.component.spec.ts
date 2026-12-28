@@ -874,4 +874,608 @@ describe('BotConversationPanelComponent', () => {
     expect(historyReplies[0]).toContain('Current link reply');
     expect(historyReplies[1]).toContain('Previous link reply');
   });
+
+  it('CR-5076076264: resets draft on bot or workspace change even if store already opened the new bot, and ignores late Stop from previous conversation', async () => {
+    const botB: BotSummary = {
+      ...baseBot,
+      id: '00000000-0000-4000-8000-000000000002',
+      name: 'Reviewer',
+    };
+    const convA = makeConversation({
+      phase: 'working',
+      activeRun: makeRun({ state: 'running', endedAt: null }),
+    });
+    const convB = makeConversation({
+      id: '00000000-0000-4000-8000-000000000012',
+      botId: botB.id,
+      botName: botB.name,
+      phase: 'idle',
+      activeRun: null,
+    });
+    const cancelledFromA = makeRun({
+      id: '00000000-0000-4000-8000-000000000199',
+      sequence: 2,
+      state: 'cancelled',
+      prompt: 'Cancelled prompt from A',
+    });
+
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: convA }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: convA }),
+    );
+    const { fixture, root } = await setup();
+
+    const textarea = () => root.querySelector<HTMLTextAreaElement>('textarea');
+    const stopBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-stop-btn"]');
+
+    // Draft typed for A, plus pending Stop whose refresh is still running.
+    const stopRefreshDeferred = deferred<RpcResult<BotsStatusResult>>();
+    stop.mockResolvedValueOnce(
+      new RpcResult<BotsStopResult>(true, {
+        stoppedRunId: convA.activeRun?.id ?? null,
+        cancelled: [cancelledFromA],
+        conversation: makeConversation({ phase: 'idle', activeRun: null }),
+      }),
+    );
+    status.mockReturnValueOnce(stopRefreshDeferred.promise);
+    stopBtn()?.click();
+    await Promise.resolve();
+
+    // Switch to B with the store already opened (as BotsPageComponent.talkToBot does).
+    const store = TestBed.inject(BotConversationStore);
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: convB }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: convB }),
+    );
+    void store.open(botB.id, WORKSPACE);
+    fixture.componentRef.setInput('bot', botB);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // Resolve the late Stop refresh from A; it must not restore A's cancelled text into B.
+    stopRefreshDeferred.resolve(
+      new RpcResult<BotsStatusResult>(true, {
+        conversation: makeConversation({ phase: 'idle', activeRun: null }),
+      }),
+    );
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(textarea()?.value).toBe('');
+
+    // Type a draft in B, then switch workspace root -> draft must reset.
+    const inputEl = textarea();
+    if (!inputEl) throw new Error('Missing textarea');
+    inputEl.value = 'Draft for B';
+    inputEl.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(inputEl.value).toBe('Draft for B');
+
+    const otherWorkspace = '/workspace/other';
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, {
+        conversation: { ...convB, workspaceRoot: otherWorkspace },
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, {
+        conversation: { ...convB, workspaceRoot: otherWorkspace },
+      }),
+    );
+    fixture.componentRef.setInput('workspaceRoot', otherWorkspace);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(textarea()?.value).toBe('');
+  });
+
+  it('CR-5076076277: preserves composer edits made while Send or Steer is pending', async () => {
+    const activeRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000140',
+      state: 'running',
+      endedAt: null,
+    });
+    const workingConv = makeConversation({ phase: 'working', activeRun });
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+
+    const { fixture, root } = await setup();
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea');
+    if (!textarea) throw new Error('Missing textarea');
+    const sendBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]');
+    const steerBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-steer-btn"]');
+
+    // Edit while Send is in flight.
+    textarea.value = 'First message';
+    textarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const sendDeferred = deferred<RpcResult<BotsMessageResult>>();
+    message.mockReturnValueOnce(sendDeferred.promise);
+    sendBtn()?.click();
+    fixture.detectChanges();
+
+    textarea.value = 'Edited while sending';
+    textarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    sendDeferred.resolve(
+      new RpcResult<BotsMessageResult>(true, {
+        run: activeRun,
+        conversation: workingConv,
+      }),
+    );
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(textarea.value).toBe('Edited while sending');
+
+    // Edit while Steer is in flight.
+    const steerDeferred = deferred<RpcResult<BotsMessageResult>>();
+    message.mockReturnValueOnce(steerDeferred.promise);
+    steerBtn()?.click();
+    fixture.detectChanges();
+
+    textarea.value = 'Edited while steering';
+    textarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    steerDeferred.resolve(
+      new RpcResult<BotsMessageResult>(true, {
+        run: activeRun,
+        conversation: workingConv,
+      }),
+    );
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(textarea.value).toBe('Edited while steering');
+  });
+
+  it('CR-5076076269: ignores Enter and modifier+Enter during IME composition', async () => {
+    const activeRun = makeRun({ state: 'running', endedAt: null });
+    const workingConv = makeConversation({ phase: 'working', activeRun });
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+
+    const { fixture, root } = await setup();
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea');
+    if (!textarea) throw new Error('Missing textarea');
+    textarea.value = 'nihon';
+    textarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const plainIme = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      isComposing: true,
+      cancelable: true,
+    });
+    textarea.dispatchEvent(plainIme);
+    const ctrlIme = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      ctrlKey: true,
+      isComposing: true,
+      cancelable: true,
+    });
+    textarea.dispatchEvent(ctrlIme);
+
+    expect(plainIme.defaultPrevented).toBe(false);
+    expect(ctrlIme.defaultPrevented).toBe(false);
+    expect(message).not.toHaveBeenCalled();
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: activeRun,
+        conversation: workingConv,
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    const realEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      isComposing: false,
+      cancelable: true,
+    });
+    textarea.dispatchEvent(realEnter);
+    await fixture.whenStable();
+    expect(realEnter.defaultPrevented).toBe(true);
+    expect(message).toHaveBeenCalledTimes(1);
+  });
+
+  it('CR-5076076295: reuses clientMessageId across uncertain retry in panel and retires it on edit or mode switch', async () => {
+    const activeRun = makeRun({ state: 'running', endedAt: null });
+    const workingConv = makeConversation({ phase: 'working', activeRun });
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    const uuidSpy = jest
+      .spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+      .mockReturnValueOnce('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')
+      .mockReturnValueOnce('cccccccc-cccc-4ccc-8ccc-cccccccccccc');
+
+    const { fixture, root } = await setup();
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea');
+    if (!textarea) throw new Error('Missing textarea');
+    const sendBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]');
+    const steerBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-steer-btn"]');
+
+    textarea.value = 'Retryable draft';
+    textarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    // First send fails with uncertain transport timeout (no errorCode).
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'RPC timeout: bots:message',
+      ),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    sendBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(textarea.value).toBe('Retryable draft');
+
+    // Retry unchanged queue send -> reuses first UUID.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'RPC timeout: bots:message',
+      ),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    sendBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(message.mock.calls[0]?.[0].clientMessageId).toBe(
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    );
+    expect(message.mock.calls[1]?.[0].clientMessageId).toBe(
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    );
+
+    // Switching mode to Steer at same revision allocates a new UUID.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'RPC timeout: bots:message',
+      ),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    steerBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(message.mock.calls[2]?.[0].clientMessageId).toBe(
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    );
+
+    // Editing the draft allocates a new UUID and clears on success.
+    textarea.value = 'Edited retryable draft';
+    textarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: activeRun,
+        conversation: workingConv,
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    sendBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(message.mock.calls[3]?.[0].clientMessageId).toBe(
+      'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    );
+    expect(textarea.value).toBe('');
+    expect(uuidSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('R9 Major 2: preserves draft and clientMessageId in panel across failed Stop and disabled-then-re-enabled cycles', async () => {
+    const activeRun = makeRun({ state: 'running', endedAt: null });
+    const workingConv = makeConversation({ phase: 'working', activeRun });
+    const idleConv = makeConversation({ phase: 'idle', activeRun: null });
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: idleConv }),
+    );
+    const uuidSpy = jest
+      .spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('dddddddd-dddd-4ddd-8ddd-dddddddddddd');
+
+    const { fixture, root } = await setup();
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea');
+    if (!textarea) throw new Error('Missing textarea');
+    const sendBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]');
+    const stopBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-stop-btn"]');
+
+    textarea.value = 'Single execution prompt';
+    textarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    // Send times out after backend accepts; status refreshes to working so Stop is enabled.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'RPC timeout: bots:message',
+      ),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    sendBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(textarea.value).toBe('Single execution prompt');
+    expect(stopBtn()?.disabled).toBe(false);
+
+    // Clicking Stop fails before interruption -> draft and ID survive.
+    stop.mockResolvedValueOnce(
+      new RpcResult<BotsStopResult>(
+        false,
+        undefined,
+        'Stop failed',
+        'BOT_ACTIVE_WORK',
+      ),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    stopBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(textarea.value).toBe('Single execution prompt');
+
+    // Retry hits BOT_DISABLED (preceding lookup), then succeeds when re-enabled -> exact same ID every time.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'Bot is disabled.',
+        'BOT_DISABLED',
+      ),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+    sendBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(textarea.value).toBe('Single execution prompt');
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({ state: 'completed' }),
+        conversation: idleConv,
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+    sendBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(message).toHaveBeenCalledTimes(3);
+    for (let i = 0; i < 3; i++) {
+      expect(message.mock.calls[i]?.[0].clientMessageId).toBe(
+        'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      );
+    }
+    expect(textarea.value).toBe('');
+    expect(uuidSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('R10 Major 2: clears accepted draft in panel even if Stop fails while status refresh is pending', async () => {
+    const activeRun = makeRun({ state: 'running', endedAt: null });
+    const workingConv = makeConversation({ phase: 'working', activeRun });
+    const idleConv = makeConversation({ phase: 'idle', activeRun: null });
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: idleConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+
+    const { fixture, root } = await setup();
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea');
+    if (!textarea) throw new Error('Missing textarea');
+    const sendBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]');
+    const stopBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-stop-btn"]');
+
+    textarea.value = 'Accepted before stop during refresh';
+    textarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const statusEntered = deferred<void>();
+    const statusDeferred = deferred<RpcResult<BotsStatusResult>>();
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: activeRun,
+        conversation: workingConv,
+      }),
+    );
+    status.mockImplementationOnce(() => {
+      statusEntered.resolve();
+      return statusDeferred.promise;
+    });
+
+    sendBtn()?.click();
+    await statusEntered.promise;
+    fixture.detectChanges();
+    expect(stopBtn()?.disabled).toBe(false);
+
+    // Click Stop while send's status refresh is pending; Stop fails before interruption.
+    stop.mockResolvedValueOnce(
+      new RpcResult<BotsStopResult>(
+        false,
+        undefined,
+        'Stop failed before interruption',
+        'BOT_ACTIVE_WORK',
+      ),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    stopBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    statusDeferred.resolve(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // Draft is cleared, so pressing Enter never sends a fresh ID for the accepted draft.
+    expect(textarea.value).toBe('');
+    textarea.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }),
+    );
+    await fixture.whenStable();
+    expect(message).toHaveBeenCalledTimes(1);
+  });
+
+  it('R10 Major 3: preserves draft and sends the same clientMessageId for draft A after Stop stops another run B', async () => {
+    const completedA = makeRun({
+      id: '00000000-0000-4000-8000-000000000161',
+      sequence: 1,
+      state: 'completed',
+      prompt: 'Draft A',
+    });
+    const activeB = makeRun({
+      id: '00000000-0000-4000-8000-000000000162',
+      sequence: 2,
+      state: 'running',
+      prompt: 'Follow-up B',
+      endedAt: null,
+    });
+    const workingBConv = makeConversation({
+      phase: 'working',
+      activeRun: activeB,
+    });
+    const idleConv = makeConversation({ phase: 'idle', activeRun: null });
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: idleConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+
+    const uuidSpy = jest
+      .spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
+      .mockReturnValueOnce('ffffffff-ffff-4fff-8fff-ffffffffffff');
+    try {
+      const { fixture, root } = await setup();
+      const textarea = root.querySelector<HTMLTextAreaElement>('textarea');
+      if (!textarea) throw new Error('Missing textarea');
+      const sendBtn = () =>
+        root.querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]');
+      const stopBtn = () =>
+        root.querySelector<HTMLButtonElement>('[data-testid="bot-stop-btn"]');
+
+      textarea.value = 'Draft A';
+      textarea.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      // A loses ack; status shows follow-up B is running.
+      message.mockResolvedValueOnce(
+        new RpcResult<BotsMessageResult>(
+          false,
+          undefined,
+          'RPC timeout: bots:message',
+        ),
+      );
+      status.mockResolvedValueOnce(
+        new RpcResult<BotsStatusResult>(true, { conversation: workingBConv }),
+      );
+      sendBtn()?.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(textarea.value).toBe('Draft A');
+      expect(stopBtn()?.disabled).toBe(false);
+
+      // Stop B; draft A remains and retries with the exact same clientMessageId.
+      stop.mockResolvedValueOnce(
+        new RpcResult<BotsStopResult>(true, {
+          stoppedRunId: activeB.id,
+          cancelled: [],
+          conversation: idleConv,
+        }),
+      );
+      status.mockResolvedValueOnce(
+        new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+      );
+      stopBtn()?.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(textarea.value).toBe('Draft A');
+
+      message.mockResolvedValueOnce(
+        new RpcResult<BotsMessageResult>(true, {
+          run: completedA,
+          conversation: idleConv,
+        }),
+      );
+      status.mockResolvedValueOnce(
+        new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+      );
+      sendBtn()?.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(message).toHaveBeenCalledTimes(2);
+      expect(message.mock.calls[0]?.[0].clientMessageId).toBe(
+        'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      );
+      expect(message.mock.calls[1]?.[0].clientMessageId).toBe(
+        'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      );
+      expect(textarea.value).toBe('');
+      expect(uuidSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      uuidSpy.mockRestore();
+    }
+  });
 });

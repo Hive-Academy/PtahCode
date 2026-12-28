@@ -779,6 +779,53 @@ describe('BotConversationStore', () => {
     expect(store.conversation()).toEqual(idleConv);
   });
 
+  it('keeps the draft and uses a fresh id on resend when the acknowledged run is already cancelled', async () => {
+    const active = makeRun({ state: 'running', endedAt: null });
+    const workingConv = makeConversation({
+      phase: 'working',
+      activeRun: active,
+    });
+    const cancelledRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000131',
+      sequence: 2,
+      state: 'cancelled',
+      prompt: 'Follow-up',
+      endedAt: 1,
+    });
+
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
+    );
+    status.mockResolvedValue(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    await store.open(BOT_ID, WORKSPACE);
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: cancelledRun,
+        conversation: workingConv,
+      }),
+    );
+    expect(await store.send('Follow-up', 'queue')).toBe(false);
+    const firstId = message.mock.calls[0][0].clientMessageId;
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({
+          id: '00000000-0000-4000-8000-000000000132',
+          sequence: 3,
+          state: 'queued',
+          prompt: 'Follow-up',
+          endedAt: null,
+        }),
+        conversation: workingConv,
+      }),
+    );
+    expect(await store.send('Follow-up', 'queue')).toBe(true);
+    expect(message.mock.calls[1][0].clientMessageId).not.toBe(firstId);
+  });
+
   it('clears local rollingOver on Stop cancellation and ignores stale rollover response (Stop resolves first)', async () => {
     const idleConv = makeConversation({ phase: 'idle', activeRun: null });
     const cancelledConv = makeConversation({
@@ -1078,9 +1125,1582 @@ describe('BotConversationStore', () => {
       botId: BOT_ID,
       workspaceRoot: WORKSPACE,
       cursor: '2',
-      limit: 25,
+      limit: 1,
     });
     expect(store.assistantReplyByRunId().get(newerRun.id)).toBe('Newer answer');
     expect(store.assistantReplyByRunId().get(olderRun.id)).toBe('Older answer');
+  });
+
+  it('CR-5076076285: invalidates in-flight poll on destroy so polling does not restart', async () => {
+    const workingConv = makeConversation({
+      phase: 'working',
+      activeRun: makeRun({ state: 'running', endedAt: null }),
+    });
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    await store.open(BOT_ID, WORKSPACE);
+    status.mockClear();
+
+    const pendingStatus = deferred<RpcResult<BotsStatusResult>>();
+    status.mockReturnValueOnce(pendingStatus.promise);
+
+    // Fire the 2s active poll; status RPC is now in flight.
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect(status).toHaveBeenCalledTimes(1);
+
+    // Destroy store while status RPC is pending, then resolve the RPC.
+    TestBed.resetTestingModule();
+    pendingStatus.resolve(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    status.mockClear();
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it('CR-5076076295: retains clientMessageId across uncertain failures and pre-lookup refusals, retiring only on confirmed disposition', async () => {
+    await store.open(BOT_ID, WORKSPACE);
+    const uuidSpy = jest
+      .spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
+      .mockReturnValueOnce('22222222-2222-4222-8222-222222222222')
+      .mockReturnValueOnce('33333333-3333-4333-8333-333333333333');
+
+    // Uncertain transport failure (no errorCode) retains ID.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'RPC timeout: bots:message',
+      ),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(false);
+    expect(message).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientMessageId: '11111111-1111-4111-8111-111111111111',
+      }),
+    );
+
+    // Retry while disabled receives BOT_DISABLED (raised before id lookup) -> reuses and STILL retains ID.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'Refused',
+        'BOT_DISABLED',
+      ),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(false);
+    expect(message).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientMessageId: '11111111-1111-4111-8111-111111111111',
+      }),
+    );
+
+    // Next attempt after re-enabling sends the exact same ID and retires it on acknowledgement.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({ state: 'running', endedAt: null }),
+        conversation: makeConversation({ phase: 'working' }),
+      }),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(true);
+    expect(message).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientMessageId: '11111111-1111-4111-8111-111111111111',
+      }),
+    );
+
+    // Post-lookup definitive refusal (TURN_IN_FLIGHT) after an uncertain failure retires the ID.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'RPC timeout: bots:message',
+      ),
+    );
+    expect(await store.send('Prompt B', 'if-idle', 2)).toBe(false);
+    expect(message).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientMessageId: '22222222-2222-4222-8222-222222222222',
+      }),
+    );
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'Turn in flight',
+        'TURN_IN_FLIGHT',
+      ),
+    );
+    expect(await store.send('Prompt B', 'if-idle', 2)).toBe(false);
+    expect(message).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientMessageId: '22222222-2222-4222-8222-222222222222',
+      }),
+    );
+
+    // Subsequent send after post-lookup refusal gets a fresh ID.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({ sequence: 2 }),
+        conversation: makeConversation(),
+      }),
+    );
+    expect(await store.send('Prompt B', 'if-idle', 2)).toBe(true);
+    expect(message).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientMessageId: '33333333-3333-4333-8333-333333333333',
+      }),
+    );
+    expect(uuidSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('CR-5076076308: keeps sending() true until status, runs, and transcript refreshes settle', async () => {
+    await store.open(BOT_ID, WORKSPACE);
+    status.mockClear();
+    runs.mockClear();
+    transcript.mockClear();
+
+    const active = makeRun({ state: 'running', endedAt: null });
+    const workingConv = makeConversation({
+      phase: 'working',
+      activeRun: active,
+    });
+    const messageEntered = deferred<void>();
+    const messageDeferred = deferred<RpcResult<BotsMessageResult>>();
+    const statusEntered = deferred<void>();
+    const statusDeferred = deferred<RpcResult<BotsStatusResult>>();
+    const runsEntered = deferred<void>();
+    const runsDeferred = deferred<RpcResult<BotsRunsResult>>();
+    const transcriptEntered = deferred<void>();
+    const transcriptDeferred = deferred<RpcResult<BotsTranscriptResult>>();
+
+    message.mockImplementationOnce(() => {
+      messageEntered.resolve();
+      return messageDeferred.promise;
+    });
+    status.mockImplementationOnce(() => {
+      statusEntered.resolve();
+      return statusDeferred.promise;
+    });
+    runs.mockImplementationOnce(() => {
+      runsEntered.resolve();
+      return runsDeferred.promise;
+    });
+    transcript.mockImplementationOnce(() => {
+      transcriptEntered.resolve();
+      return transcriptDeferred.promise;
+    });
+
+    const sendPromise = store.send('Go', 'queue');
+    await messageEntered.promise;
+    expect(message).toHaveBeenCalledTimes(1);
+    expect(store.sending()).toBe(true);
+
+    messageDeferred.resolve(
+      new RpcResult<BotsMessageResult>(true, {
+        run: active,
+        conversation: workingConv,
+      }),
+    );
+    await statusEntered.promise;
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(store.sending()).toBe(true);
+
+    statusDeferred.resolve(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    await runsEntered.promise;
+    expect(runs).toHaveBeenCalledTimes(1);
+    expect(store.sending()).toBe(true);
+
+    runsDeferred.resolve(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [active],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    await transcriptEntered.promise;
+    expect(transcript).toHaveBeenCalledTimes(1);
+    expect(store.sending()).toBe(true);
+
+    transcriptDeferred.resolve(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [],
+        nextCursor: null,
+      }),
+    );
+    expect(await sendPromise).toBe(true);
+    expect(store.sending()).toBe(false);
+  });
+
+  it('CR-5076076318: preserves gap cursor until pages reconnect and keeps deeper cursor on overlapping refreshes', async () => {
+    const mk = (seq: number) =>
+      makeRun({
+        id: `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`,
+        sequence: seq,
+      });
+
+    // Cached 11..1 with nextCursor: null.
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(11), mk(1)],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    await store.open(BOT_ID, WORKSPACE);
+    expect(store.nextCursor()).toBeNull();
+
+    // Disjoint top refresh returns 40..16 with nextCursor: '16' -> gap detected, keeps '16'.
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(40), mk(16)],
+        links: [makeLink()],
+        nextCursor: '16',
+      }),
+    );
+    await store.refresh();
+    expect(store.nextCursor()).toBe('16');
+    expect(store.hasMoreHistory()).toBe(true);
+
+    // Overlapping refresh returns 41..17 with nextCursor: '17' -> preserves deeper '16'.
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(41), mk(17)],
+        links: [makeLink()],
+        nextCursor: '17',
+      }),
+    );
+    await store.refresh();
+    expect(store.nextCursor()).toBe('16');
+
+    // loadMoreHistory('16') fills 15..12 and reconnects to 11..1 (whose tail cursor was null).
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(15), mk(12)],
+        links: [makeLink()],
+        nextCursor: '12',
+      }),
+    );
+    await store.loadMoreHistory();
+    expect(store.nextCursor()).toBeNull();
+    expect(store.runs().map((r) => r.sequence)).toEqual([
+      41, 40, 17, 16, 15, 12, 11, 1,
+    ]);
+
+    // Overlapping refresh when complete (41..1 cached, nextCursor: null) preserves null.
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(41), mk(17)],
+        links: [makeLink()],
+        nextCursor: '17',
+      }),
+    );
+    await store.refresh();
+    expect(store.nextCursor()).toBeNull();
+  });
+
+  it('CR-5076482428: binds transcript reads to loaded run page upper sequence and length, and skips empty pages', async () => {
+    const mk = (seq: number) =>
+      makeRun({
+        id: `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`,
+        sequence: seq,
+      });
+
+    // Empty runs page skips transcript RPC.
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [],
+        links: [],
+        nextCursor: null,
+      }),
+    );
+    await store.open(BOT_ID, WORKSPACE);
+    expect(transcript).not.toHaveBeenCalled();
+
+    // Non-empty page [25, 1] binds transcript cursor='26', limit=2.
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(25), mk(1)],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    await store.refresh();
+    expect(transcript).toHaveBeenCalledWith({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+      cursor: '26',
+      limit: 2,
+    });
+  });
+
+  it('CR-5076482444: retries failed transcript reads with bounded backoff even when idle run signature is unchanged', async () => {
+    const settled = makeRun({ sequence: 5, state: 'completed' });
+    runs.mockResolvedValue(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [settled],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(
+        false,
+        undefined,
+        'Transcript read failed',
+      ),
+    );
+
+    await store.open(BOT_ID, WORKSPACE);
+    expect(transcript).toHaveBeenCalledTimes(1);
+    expect(store.assistantReplyByRunId().get(settled.id)).toBeUndefined();
+
+    // Poll 1 (5s) retries bound { cursor: '6', limit: 1 } despite unchanged run signature; fails again -> backoff 2 polls.
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(false, undefined, 'Still failing'),
+    );
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(transcript).toHaveBeenCalledTimes(2);
+    expect(transcript).toHaveBeenLastCalledWith({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+      cursor: '6',
+      limit: 1,
+    });
+
+    // Poll 2 (10s) is skipped due to backoff.
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(transcript).toHaveBeenCalledTimes(2);
+
+    // Poll 3 (15s) retries and succeeds -> reply appears and stops retrying.
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: settled.id,
+            role: 'assistant',
+            text: 'Recovered reply',
+            timestamp: 5000,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(transcript).toHaveBeenCalledTimes(3);
+    expect(store.assistantReplyByRunId().get(settled.id)).toBe(
+      'Recovered reply',
+    );
+
+    // Poll 4 (20s) does not retry anymore.
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(transcript).toHaveBeenCalledTimes(3);
+  });
+
+  it('CR-5076482454: defers poll top-runs refresh during loadMoreHistory and replays deferred status change afterward', async () => {
+    const mk = (seq: number, state: BotRun['state'] = 'completed') =>
+      makeRun({
+        id: `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`,
+        sequence: seq,
+        state,
+      });
+    const activeRun = mk(7, 'running');
+    const settledRun = mk(7, 'completed');
+    const topRun = mk(6);
+    const olderRun = mk(5);
+    const workingConv = makeConversation({ phase: 'working', activeRun });
+    const idleConv = makeConversation({ phase: 'idle', activeRun: null });
+
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [activeRun, topRun],
+        links: [makeLink()],
+        nextCursor: '6',
+      }),
+    );
+    await store.open(BOT_ID, WORKSPACE);
+    runs.mockClear();
+    transcript.mockClear();
+
+    const loadMoreDeferred = deferred<RpcResult<BotsRunsResult>>();
+    runs.mockReturnValueOnce(loadMoreDeferred.promise);
+    const loadMorePromise = store.loadMoreHistory();
+    expect(store.loadingHistory()).toBe(true);
+
+    // Active poll at 2s sees working -> idle while loadMoreHistory is pending.
+    // It must NOT call runs() concurrently or invalidate loadMoreHistory.
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect(runs).toHaveBeenCalledTimes(1);
+
+    // Queue responses for: 1) loadMoreHistory transcript, 2) deferred top-runs replay, 3) replay transcript.
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: olderRun.id,
+            role: 'assistant',
+            text: 'Older answer',
+            timestamp: 1000,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [settledRun, topRun],
+        links: [makeLink()],
+        nextCursor: '6',
+      }),
+    );
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: settledRun.id,
+            role: 'assistant',
+            text: 'Settled answer',
+            timestamp: 2000,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+
+    loadMoreDeferred.resolve(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [olderRun],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    await loadMorePromise;
+
+    expect(store.runs().map((r) => r.sequence)).toEqual([7, 6, 5]);
+    expect(store.hasMoreHistory()).toBe(false);
+    expect(store.assistantReplyByRunId().get(olderRun.id)).toBe('Older answer');
+    expect(store.assistantReplyByRunId().get(settledRun.id)).toBe(
+      'Settled answer',
+    );
+  });
+
+  it('Major 3: retains clientMessageId across two rejected claims (BOT_REVISION_CONFLICT) and PERSISTENCE_UNAVAILABLE until acknowledged or definitively refused', async () => {
+    await store.open(BOT_ID, WORKSPACE);
+    const uuidSpy = jest
+      .spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
+      .mockReturnValueOnce('22222222-2222-4222-8222-222222222222')
+      .mockReturnValueOnce('33333333-3333-4333-8333-333333333333');
+
+    // Two consecutive BOT_REVISION_CONFLICT rejections retain the same clientMessageId.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'Revision conflict',
+        'BOT_REVISION_CONFLICT',
+      ),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(false);
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'Revision conflict',
+        'BOT_REVISION_CONFLICT',
+      ),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(false);
+
+    // Persistence failure also retains the ID, then retry succeeds with the exact same ID.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'Persistence unavailable',
+        'PERSISTENCE_UNAVAILABLE',
+      ),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(false);
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({ state: 'running', endedAt: null }),
+        conversation: makeConversation({ phase: 'working' }),
+      }),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(true);
+
+    for (let i = 0; i < 4; i++) {
+      expect(message.mock.calls[i]?.[0].clientMessageId).toBe(
+        '11111111-1111-4111-8111-111111111111',
+      );
+    }
+
+    // Definitive refusals that cannot leave an accepted row retire the ID.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'Turn in flight',
+        'TURN_IN_FLIGHT',
+      ),
+    );
+    expect(await store.send('Prompt B', 'if-idle', 2)).toBe(false);
+    expect(message.mock.calls[4]?.[0].clientMessageId).toBe(
+      '22222222-2222-4222-8222-222222222222',
+    );
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({ sequence: 2 }),
+        conversation: makeConversation(),
+      }),
+    );
+    expect(await store.send('Prompt B', 'if-idle', 2)).toBe(true);
+    expect(message.mock.calls[5]?.[0].clientMessageId).toBe(
+      '33333333-3333-4333-8333-333333333333',
+    );
+    expect(uuidSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('Minor 1: preserves gap cursor in both response orders when an older loadMoreHistory overlaps a newer top runs response', async () => {
+    const mk = (seq: number) =>
+      makeRun({
+        id: `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`,
+        sequence: seq,
+      });
+
+    // Order 1: top refresh starts, loadMore('6') starts, top resolves first (60..36, cursor '36'), then loadMore resolves (5..1, null).
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(30), mk(6)],
+        links: [makeLink()],
+        nextCursor: '6',
+      }),
+    );
+    await store.open(BOT_ID, WORKSPACE);
+
+    const topEntered = deferred<void>();
+    const topDeferred = deferred<RpcResult<BotsRunsResult>>();
+    const loadMoreDeferred = deferred<RpcResult<BotsRunsResult>>();
+    runs
+      .mockImplementationOnce(() => {
+        topEntered.resolve();
+        return topDeferred.promise;
+      })
+      .mockReturnValueOnce(loadMoreDeferred.promise);
+
+    const refreshPromise = store.refresh();
+    await topEntered.promise;
+    const loadMorePromise = store.loadMoreHistory();
+
+    topDeferred.resolve(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(60), mk(36)],
+        links: [makeLink()],
+        nextCursor: '36',
+      }),
+    );
+    await refreshPromise;
+    expect(store.nextCursor()).toBe('36');
+
+    loadMoreDeferred.resolve(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(5), mk(1)],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    await loadMorePromise;
+    expect(store.hasMoreHistory()).toBe(true);
+    expect(store.nextCursor()).toBe('36');
+    expect(store.runs().map((r) => r.sequence)).toEqual([60, 36, 30, 6, 5, 1]);
+
+    // Bridging loadMore('36') fills 35..31 and recovers the null tail of segment 30..1.
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(35), mk(31)],
+        links: [makeLink()],
+        nextCursor: '31',
+      }),
+    );
+    await store.loadMoreHistory();
+    expect(store.nextCursor()).toBeNull();
+    expect(store.runs().map((r) => r.sequence)).toEqual([
+      60, 36, 35, 31, 30, 6, 5, 1,
+    ]);
+
+    // Order 2: top refresh starts, loadMore('6') starts, loadMore resolves first (5..1, null), then top resolves (60..36, cursor '36').
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(30), mk(6)],
+        links: [makeLink()],
+        nextCursor: '6',
+      }),
+    );
+    await store.open(BOT_ID, WORKSPACE);
+
+    const topEntered2 = deferred<void>();
+    const topDeferred2 = deferred<RpcResult<BotsRunsResult>>();
+    const loadMoreDeferred2 = deferred<RpcResult<BotsRunsResult>>();
+    runs
+      .mockImplementationOnce(() => {
+        topEntered2.resolve();
+        return topDeferred2.promise;
+      })
+      .mockReturnValueOnce(loadMoreDeferred2.promise);
+
+    const refreshPromise2 = store.refresh();
+    await topEntered2.promise;
+    const loadMorePromise2 = store.loadMoreHistory();
+
+    loadMoreDeferred2.resolve(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(5), mk(1)],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    await loadMorePromise2;
+    expect(store.nextCursor()).toBeNull();
+
+    topDeferred2.resolve(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(60), mk(36)],
+        links: [makeLink()],
+        nextCursor: '36',
+      }),
+    );
+    await refreshPromise2;
+    expect(store.hasMoreHistory()).toBe(true);
+    expect(store.nextCursor()).toBe('36');
+    expect(store.runs().map((r) => r.sequence)).toEqual([60, 36, 30, 6, 5, 1]);
+
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [mk(35), mk(31)],
+        links: [makeLink()],
+        nextCursor: '31',
+      }),
+    );
+    await store.loadMoreHistory();
+    expect(store.nextCursor()).toBeNull();
+  });
+
+  it('Minor 2: preserves untouched rows and rejects stale overwrites across reversed top, more, and retry transcript responses', async () => {
+    const mk = (seq: number) =>
+      makeRun({
+        id: `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`,
+        sequence: seq,
+      });
+    const run1 = mk(1);
+    const run25 = mk(25);
+    const run26 = mk(26);
+
+    // Case A: delayed top transcript (25..1) resolves after newer top transcript (26..2).
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [run25, run1],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    const firstEntered = deferred<void>();
+    const firstTranscript = deferred<RpcResult<BotsTranscriptResult>>();
+    transcript.mockImplementationOnce(() => {
+      firstEntered.resolve();
+      return firstTranscript.promise;
+    });
+
+    const openPromise = store.open(BOT_ID, WORKSPACE);
+    await firstEntered.promise;
+
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [run26, run25],
+        links: [makeLink()],
+        nextCursor: '2',
+      }),
+    );
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run25.id,
+            role: 'assistant',
+            text: 'Complete 25',
+            timestamp: 2500,
+          },
+          {
+            runId: run26.id,
+            role: 'assistant',
+            text: 'Complete 26',
+            timestamp: 2600,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await store.refresh();
+
+    firstTranscript.resolve(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run1.id,
+            role: 'assistant',
+            text: 'Reply 1',
+            timestamp: 1000,
+          },
+          {
+            runId: run25.id,
+            role: 'assistant',
+            text: 'Partial 25',
+            timestamp: 2400,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await openPromise;
+
+    expect(store.assistantReplyByRunId().get(run1.id)).toBe('Reply 1');
+    expect(store.assistantReplyByRunId().get(run25.id)).toBe('Complete 25');
+    expect(store.assistantReplyByRunId().get(run26.id)).toBe('Complete 26');
+
+    // Case B: delayed retry transcript (for 25..1) resolves after newer top transcript.
+    runs.mockResolvedValue(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [run25, run1],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(false, undefined, 'Transient error'),
+    );
+    await store.open(BOT_ID, WORKSPACE);
+
+    const retryEntered = deferred<void>();
+    const retryDeferred = deferred<RpcResult<BotsTranscriptResult>>();
+    transcript.mockImplementationOnce(() => {
+      retryEntered.resolve();
+      return retryDeferred.promise;
+    });
+    const pollPromise = jest.advanceTimersByTimeAsync(5_000);
+    await retryEntered.promise;
+
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run25.id,
+            role: 'assistant',
+            text: 'Final 25',
+            timestamp: 3000,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await store.refresh();
+
+    retryDeferred.resolve(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run1.id,
+            role: 'assistant',
+            text: 'Retried 1',
+            timestamp: 1500,
+          },
+          {
+            runId: run25.id,
+            role: 'assistant',
+            text: 'Stale partial 25',
+            timestamp: 2000,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await pollPromise;
+
+    expect(store.assistantReplyByRunId().get(run1.id)).toBe('Retried 1');
+    expect(store.assistantReplyByRunId().get(run25.id)).toBe('Final 25');
+
+    // Case C: delayed loadMore transcript (for run1) resolves after newer top transcript overlapping run1.
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [run26, run25],
+        links: [makeLink()],
+        nextCursor: '25',
+      }),
+    );
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run25.id,
+            role: 'assistant',
+            text: 'Top 25',
+            timestamp: 3100,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await store.open(BOT_ID, WORKSPACE);
+
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [run25, run1],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    const moreEntered = deferred<void>();
+    const moreTranscriptDeferred = deferred<RpcResult<BotsTranscriptResult>>();
+    transcript.mockImplementationOnce(() => {
+      moreEntered.resolve();
+      return moreTranscriptDeferred.promise;
+    });
+    const loadMorePromise = store.loadMoreHistory();
+    await moreEntered.promise;
+
+    runs.mockResolvedValueOnce(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [run26, run25],
+        links: [makeLink()],
+        nextCursor: '25',
+      }),
+    );
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run25.id,
+            role: 'assistant',
+            text: 'Newer complete 25',
+            timestamp: 3200,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await store.refresh();
+
+    moreTranscriptDeferred.resolve(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run1.id,
+            role: 'assistant',
+            text: 'More 1',
+            timestamp: 1200,
+          },
+          {
+            runId: run25.id,
+            role: 'assistant',
+            text: 'Stale more 25',
+            timestamp: 2200,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await loadMorePromise;
+
+    expect(store.assistantReplyByRunId().get(run1.id)).toBe('More 1');
+    expect(store.assistantReplyByRunId().get(run25.id)).toBe(
+      'Newer complete 25',
+    );
+  });
+
+  it('Minor 3: shows received entries when transcript returns incomplete=true while keeping bounded retry state until complete', async () => {
+    const run1 = makeRun({
+      id: '00000000-0000-4000-8000-000000000001',
+      sequence: 1,
+      state: 'completed',
+    });
+    const run2 = makeRun({
+      id: '00000000-0000-4000-8000-000000000002',
+      sequence: 2,
+      state: 'completed',
+    });
+    runs.mockResolvedValue(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [run2, run1],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+
+    // Initial open returns partial entries with incomplete: true.
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run1.id,
+            role: 'assistant',
+            text: 'Link 1 reply',
+            timestamp: 1000,
+          },
+        ],
+        nextCursor: null,
+        incomplete: true,
+      }),
+    );
+    await store.open(BOT_ID, WORKSPACE);
+    expect(transcript).toHaveBeenCalledTimes(1);
+    expect(store.assistantReplyByRunId().get(run1.id)).toBe('Link 1 reply');
+    expect(store.assistantReplyByRunId().get(run2.id)).toBeUndefined();
+
+    // Poll 1 (5s): unchanged idle signature still retries and receives incomplete: true -> backs off 2 polls.
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run1.id,
+            role: 'assistant',
+            text: 'Link 1 reply',
+            timestamp: 1000,
+          },
+        ],
+        nextCursor: null,
+        incomplete: true,
+      }),
+    );
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(transcript).toHaveBeenCalledTimes(2);
+
+    // Poll 2 (10s): skipped due to backoff.
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(transcript).toHaveBeenCalledTimes(2);
+
+    // Poll 3 (15s): recovers with complete response -> populates run2 and stops retrying.
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run1.id,
+            role: 'assistant',
+            text: 'Link 1 reply',
+            timestamp: 1000,
+          },
+          {
+            runId: run2.id,
+            role: 'assistant',
+            text: 'Link 2 reply',
+            timestamp: 2000,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(transcript).toHaveBeenCalledTimes(3);
+    expect(store.assistantReplyByRunId().get(run1.id)).toBe('Link 1 reply');
+    expect(store.assistantReplyByRunId().get(run2.id)).toBe('Link 2 reply');
+
+    // Poll 4 (20s): no longer retries.
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(transcript).toHaveBeenCalledTimes(3);
+  });
+
+  it('R9 Major 2: preserves uncertain clientMessageId across failed Stop and superseded responses, then sends the same ID on retry', async () => {
+    const active = makeRun({ state: 'running', endedAt: null });
+    const workingConv = makeConversation({
+      phase: 'working',
+      activeRun: active,
+    });
+    await store.open(BOT_ID, WORKSPACE);
+
+    const uuidSpy = jest
+      .spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
+      .mockReturnValueOnce('22222222-2222-4222-8222-222222222222');
+
+    // Sequence 1: timeout (uncertain) -> status shows working -> Stop fails -> retry reuses same ID.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'RPC timeout: bots:message',
+      ),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    expect(await store.send('Retry after stop failure', 'queue', 1)).toBe(
+      false,
+    );
+    expect(store.phase()).toBe('working');
+
+    stop.mockResolvedValueOnce(
+      new RpcResult<BotsStopResult>(
+        false,
+        undefined,
+        'Stop failed before interruption',
+        'BOT_ACTIVE_WORK',
+      ),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    expect(await store.stop()).toBeNull();
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: active,
+        conversation: workingConv,
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    expect(await store.send('Retry after stop failure', 'queue', 1)).toBe(true);
+    expect(message.mock.calls[0]?.[0].clientMessageId).toBe(
+      '11111111-1111-4111-8111-111111111111',
+    );
+    expect(message.mock.calls[1]?.[0].clientMessageId).toBe(
+      '11111111-1111-4111-8111-111111111111',
+    );
+
+    // Sequence 2: Stop starts while send is still in flight (superseding send), send resolves without ack, Stop fails -> retry reuses same ID.
+    const inFlightSend = deferred<RpcResult<BotsMessageResult>>();
+    message.mockImplementationOnce(() => inFlightSend.promise);
+    const sendPromise = store.send('Superseded by stop', 'queue', 2);
+
+    const stopDeferred = deferred<RpcResult<BotsStopResult>>();
+    stop.mockImplementationOnce(() => stopDeferred.promise);
+    const stopPromise = store.stop();
+
+    inFlightSend.resolve(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'RPC timeout: bots:message',
+      ),
+    );
+    expect(await sendPromise).toBe(false);
+
+    stopDeferred.resolve(
+      new RpcResult<BotsStopResult>(
+        false,
+        undefined,
+        'Stop failed',
+        'BOT_ACTIVE_WORK',
+      ),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    expect(await stopPromise).toBeNull();
+
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: active,
+        conversation: workingConv,
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    expect(await store.send('Superseded by stop', 'queue', 2)).toBe(true);
+    expect(message.mock.calls[2]?.[0].clientMessageId).toBe(
+      '22222222-2222-4222-8222-222222222222',
+    );
+    expect(message.mock.calls[3]?.[0].clientMessageId).toBe(
+      '22222222-2222-4222-8222-222222222222',
+    );
+    expect(uuidSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('R9 Major 2: preserves uncertain clientMessageId across disabled then re-enabled sequence and pre-lookup validation errors', async () => {
+    const completedRun = makeRun({ sequence: 4, state: 'completed' });
+    const idleConv = makeConversation({ phase: 'idle', activeRun: null });
+    await store.open(BOT_ID, WORKSPACE);
+
+    const uuidSpy = jest
+      .spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
+      .mockReturnValueOnce('22222222-2222-4222-8222-222222222222');
+
+    // First send is accepted by backend, then transport times out (uncertain).
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'RPC timeout: bots:message',
+      ),
+    );
+    expect(await store.send('Run once', 'queue', 1)).toBe(false);
+
+    // Bot is disabled -> retry receives BOT_DISABLED (precedes id lookup).
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'Bot is disabled.',
+        'BOT_DISABLED',
+      ),
+    );
+    expect(await store.send('Run once', 'queue', 1)).toBe(false);
+
+    // Another pre-lookup refusal (INVALID_PARAMS) also preserves the uncertain ID.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'Invalid params',
+        'INVALID_PARAMS',
+      ),
+    );
+    expect(await store.send('Run once', 'queue', 1)).toBe(false);
+
+    // Bot is re-enabled -> retry sends the exact same clientMessageId and deduplicates.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: completedRun,
+        conversation: idleConv,
+      }),
+    );
+    expect(await store.send('Run once', 'queue', 1)).toBe(true);
+
+    for (let i = 0; i < 4; i++) {
+      expect(message.mock.calls[i]?.[0].clientMessageId).toBe(
+        '11111111-1111-4111-8111-111111111111',
+      );
+    }
+
+    // Confirmed acknowledgement retired it; next send gets a fresh ID.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: makeRun({ sequence: 5, state: 'completed' }),
+        conversation: idleConv,
+      }),
+    );
+    expect(await store.send('Run once', 'queue', 1)).toBe(true);
+    expect(message.mock.calls[4]?.[0].clientMessageId).toBe(
+      '22222222-2222-4222-8222-222222222222',
+    );
+    expect(uuidSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('R9 Minor 3: ignores stale transcript failures in both response orders and keeps retries bounded', async () => {
+    const run1 = makeRun({
+      id: '00000000-0000-4000-8000-000000000001',
+      sequence: 1,
+      state: 'completed',
+    });
+    runs.mockResolvedValue(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [run1],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+
+    // Order 1: older request starts, newer complete read finishes first, then older fails (and older incomplete).
+    const firstEntered = deferred<void>();
+    const firstDeferred = deferred<RpcResult<BotsTranscriptResult>>();
+    transcript.mockImplementationOnce(() => {
+      firstEntered.resolve();
+      return firstDeferred.promise;
+    });
+    const openPromise = store.open(BOT_ID, WORKSPACE);
+    await firstEntered.promise;
+
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run1.id,
+            role: 'assistant',
+            text: 'Complete reply',
+            timestamp: 2000,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await store.refresh();
+
+    firstDeferred.resolve(
+      new RpcResult<BotsTranscriptResult>(false, undefined, 'Stale failure'),
+    );
+    await openPromise;
+    expect(store.assistantReplyByRunId().get(run1.id)).toBe('Complete reply');
+
+    // Stale failure must NOT recreate a retry.
+    transcript.mockClear();
+    await jest.advanceTimersByTimeAsync(15_000);
+    expect(transcript).not.toHaveBeenCalled();
+
+    // Same order with stale incomplete=true response after newer complete read.
+    const staleIncompleteEntered = deferred<void>();
+    const staleIncompleteDeferred = deferred<RpcResult<BotsTranscriptResult>>();
+    transcript.mockImplementationOnce(() => {
+      staleIncompleteEntered.resolve();
+      return staleIncompleteDeferred.promise;
+    });
+    const refresh1 = store.refresh();
+    await staleIncompleteEntered.promise;
+
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run1.id,
+            role: 'assistant',
+            text: 'Newest complete reply',
+            timestamp: 3000,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await store.refresh();
+
+    staleIncompleteDeferred.resolve(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run1.id,
+            role: 'assistant',
+            text: 'Stale partial',
+            timestamp: 1000,
+          },
+        ],
+        nextCursor: null,
+        incomplete: true,
+      }),
+    );
+    await refresh1;
+    expect(store.assistantReplyByRunId().get(run1.id)).toBe(
+      'Newest complete reply',
+    );
+
+    transcript.mockClear();
+    await jest.advanceTimersByTimeAsync(15_000);
+    expect(transcript).not.toHaveBeenCalled();
+
+    // Order 2: older failure finishes before newer complete read, then a newer failure later remains bounded.
+    const olderFailEntered = deferred<void>();
+    const olderFailDeferred = deferred<RpcResult<BotsTranscriptResult>>();
+    transcript.mockImplementationOnce(() => {
+      olderFailEntered.resolve();
+      return olderFailDeferred.promise;
+    });
+    const refresh2 = store.refresh();
+    await olderFailEntered.promise;
+
+    const newerSuccessEntered = deferred<void>();
+    const newerSuccessDeferred = deferred<RpcResult<BotsTranscriptResult>>();
+    transcript.mockImplementationOnce(() => {
+      newerSuccessEntered.resolve();
+      return newerSuccessDeferred.promise;
+    });
+    const refresh3 = store.refresh();
+    await newerSuccessEntered.promise;
+
+    olderFailDeferred.resolve(
+      new RpcResult<BotsTranscriptResult>(
+        false,
+        undefined,
+        'Older failed first',
+      ),
+    );
+    await refresh2;
+
+    newerSuccessDeferred.resolve(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [
+          {
+            runId: run1.id,
+            role: 'assistant',
+            text: 'Recovered second',
+            timestamp: 4000,
+          },
+        ],
+        nextCursor: null,
+      }),
+    );
+    await refresh3;
+    expect(store.assistantReplyByRunId().get(run1.id)).toBe('Recovered second');
+
+    transcript.mockClear();
+    await jest.advanceTimersByTimeAsync(15_000);
+    expect(transcript).not.toHaveBeenCalled();
+
+    // Newer failure finishes BEFORE older failure: older failure must not bump attempts/backoff, and retries stay bounded.
+    const req1Entered = deferred<void>();
+    const req1Deferred = deferred<RpcResult<BotsTranscriptResult>>();
+    transcript.mockImplementationOnce(() => {
+      req1Entered.resolve();
+      return req1Deferred.promise;
+    });
+    const p1 = store.refresh();
+    await req1Entered.promise;
+
+    transcript.mockResolvedValueOnce(
+      new RpcResult<BotsTranscriptResult>(
+        false,
+        undefined,
+        'Newer failure (attempt 1)',
+      ),
+    );
+    await store.refresh();
+
+    req1Deferred.resolve(
+      new RpcResult<BotsTranscriptResult>(
+        false,
+        undefined,
+        'Older failure resolves second',
+      ),
+    );
+    await p1;
+
+    // If attempts were bumped to 2, Poll 1 (+5s) would be skipped by 2-poll backoff; with attempts=1 it retries at +5s.
+    transcript.mockResolvedValue(
+      new RpcResult<BotsTranscriptResult>(false, undefined, 'Keep failing'),
+    );
+    transcript.mockClear();
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(transcript).toHaveBeenCalledTimes(1);
+
+    // Exhaust remaining bounded retries (up to MAX_TRANSCRIPT_RETRY_ATTEMPTS total failures).
+    await jest.advanceTimersByTimeAsync(120_000);
+    const totalRetries = transcript.mock.calls.length;
+    expect(totalRetries).toBe(4);
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(transcript).toHaveBeenCalledTimes(totalRetries);
+  });
+
+  it('R10 Major 2: returns true once message is acknowledged in the same open conversation even when Stop supersedes refresh', async () => {
+    const active = makeRun({ state: 'running', endedAt: null });
+    const workingConv = makeConversation({
+      phase: 'working',
+      activeRun: active,
+    });
+    await store.open(BOT_ID, WORKSPACE);
+
+    const statusEntered = deferred<void>();
+    const statusDeferred = deferred<RpcResult<BotsStatusResult>>();
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: active,
+        conversation: workingConv,
+      }),
+    );
+    status.mockImplementationOnce(() => {
+      statusEntered.resolve();
+      return statusDeferred.promise;
+    });
+
+    const sendPromise = store.send('Accepted draft', 'queue', 1);
+    await statusEntered.promise;
+    expect(store.conversation()).toEqual(workingConv);
+    expect(store.sending()).toBe(true);
+
+    // Stop starts while send's status refresh is still pending, then fails.
+    stop.mockResolvedValueOnce(
+      new RpcResult<BotsStopResult>(
+        false,
+        undefined,
+        'Stop failed before interruption',
+        'BOT_ACTIVE_WORK',
+      ),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    expect(await store.stop()).toBeNull();
+
+    // Even after Stop superseded refresh, send() returns true for the accepted draft.
+    statusDeferred.resolve(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    expect(await sendPromise).toBe(true);
+    expect(store.sending()).toBe(false);
+
+    // Switching to another open conversation during refresh still returns false.
+    const runsEntered = deferred<void>();
+    const runsDeferred = deferred<RpcResult<BotsRunsResult>>();
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: active,
+        conversation: workingConv,
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    runs.mockImplementationOnce(() => {
+      runsEntered.resolve();
+      return runsDeferred.promise;
+    });
+    const secondSend = store.send('Accepted before bot switch', 'queue', 2);
+    await runsEntered.promise;
+
+    const otherBotId = '00000000-0000-4000-8000-000000000002';
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, {
+        conversation: makeConversation({ botId: otherBotId }),
+      }),
+    );
+    await store.open(otherBotId, WORKSPACE);
+    runsDeferred.resolve(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [active],
+        links: [makeLink()],
+        nextCursor: null,
+      }),
+    );
+    expect(await secondSend).toBe(false);
+  });
+
+  it('R10 Major 3: preserves uncertain clientMessageId for draft A when Stop stops or cancels another run B', async () => {
+    const completedA = makeRun({
+      id: '00000000-0000-4000-8000-000000000151',
+      sequence: 1,
+      state: 'completed',
+      prompt: 'Prompt A',
+    });
+    const activeB = makeRun({
+      id: '00000000-0000-4000-8000-000000000152',
+      sequence: 2,
+      state: 'running',
+      prompt: 'Follow-up B',
+      endedAt: null,
+    });
+    const cancelledC = makeRun({
+      id: '00000000-0000-4000-8000-000000000153',
+      sequence: 3,
+      state: 'cancelled',
+      prompt: 'Queued C',
+      endedAt: 1050,
+    });
+    const workingBConv = makeConversation({
+      phase: 'working',
+      activeRun: activeB,
+      queued: [cancelledC],
+    });
+    const idleConv = makeConversation({
+      phase: 'idle',
+      activeRun: null,
+      queued: [],
+    });
+
+    await store.open(BOT_ID, WORKSPACE);
+    const uuidSpy = jest
+      .spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
+      .mockReturnValueOnce('22222222-2222-4222-8222-222222222222')
+      .mockReturnValueOnce('33333333-3333-4333-8333-333333333333');
+
+    // Draft A loses its acknowledgement; backend completes A and starts queued follow-up B.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'RPC timeout: bots:message',
+      ),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingBConv }),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(false);
+
+    // User stops B (and cancels queued C): Stop proves only B/C's disposition, not A's.
+    stop.mockResolvedValueOnce(
+      new RpcResult<BotsStopResult>(true, {
+        stoppedRunId: activeB.id,
+        cancelled: [cancelledC],
+        conversation: idleConv,
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+    const stopResult = await store.stop();
+    expect(stopResult?.stoppedRunId).toBe(activeB.id);
+
+    // Retrying the unchanged draft of A sends the exact same clientMessageId.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: completedA,
+        conversation: idleConv,
+      }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(true);
+    expect(message).toHaveBeenCalledTimes(2);
+    expect(message.mock.calls[0]?.[0].clientMessageId).toBe(
+      '11111111-1111-4111-8111-111111111111',
+    );
+    expect(message.mock.calls[1]?.[0].clientMessageId).toBe(
+      '11111111-1111-4111-8111-111111111111',
+    );
+
+    // After acknowledgement, the key is retired; a new uncertain send gets a fresh ID,
+    // and opening another bot clears that uncertain key.
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(
+        false,
+        undefined,
+        'RPC timeout: bots:message',
+      ),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(false);
+    expect(message.mock.calls[2]?.[0].clientMessageId).toBe(
+      '22222222-2222-4222-8222-222222222222',
+    );
+
+    const otherBotId = '00000000-0000-4000-8000-000000000002';
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, {
+        conversation: makeConversation({ botId: otherBotId }),
+      }),
+    );
+    await store.open(otherBotId, WORKSPACE);
+    await store.open(BOT_ID, WORKSPACE);
+    message.mockResolvedValueOnce(
+      new RpcResult<BotsMessageResult>(true, {
+        run: completedA,
+        conversation: idleConv,
+      }),
+    );
+    expect(await store.send('Prompt A', 'queue', 1)).toBe(true);
+    expect(message.mock.calls[3]?.[0].clientMessageId).toBe(
+      '33333333-3333-4333-8333-333333333333',
+    );
+    expect(uuidSpy).toHaveBeenCalledTimes(3);
   });
 });

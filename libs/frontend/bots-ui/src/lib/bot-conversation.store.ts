@@ -13,7 +13,6 @@ import type {
   BotMessageMode,
   BotRun,
   BotSessionLink,
-  BotsMessageResult,
   BotsRolloverResult,
   BotsRunsResult,
   BotsStartResult,
@@ -25,18 +24,34 @@ import {
   ACTIVE_POLL_INTERVAL_MS,
   HISTORY_PAGE_SIZE,
   IDLE_POLL_INTERVAL_MS,
+  MAX_TRANSCRIPT_RETRY_ATTEMPTS,
   buildAssistantRepliesByRunId,
+  clearCoveredTranscriptFailures,
   computeRunsSignature,
-  mergeRunsNewestFirst,
-  mergeTranscriptEntries,
+  computeTranscriptPageBound,
+  isConfirmedPostLookupNonExistenceRefusal,
+  mergeLoadMorePage,
+  mergeTopRunsPage,
+  mergeTranscriptEntriesWithFreshness,
+  recordFailedTranscriptPage,
   resolveConversationPollMode,
+  shouldRetainClientMessageId,
   type BotRolloverNotice,
+  type CompletedTranscriptBound,
+  type FailedTranscriptRetry,
+  type SuspendedTailCursor,
+  type TranscriptPageBound,
 } from './bot-conversation-store.helpers';
 import { BotsClient } from './bots-client';
 import { botErrorMessage, type BotFailure } from './bot-error-messages';
 import { safeRpcCall } from './bots-store-helpers';
 
 export type { BotRolloverNotice };
+
+interface DeferredPollRefresh {
+  readonly openToken: number;
+  readonly needsTranscript: boolean;
+}
 
 /**
  * Signal store for a bot conversation in a workspace: start/open, send
@@ -75,11 +90,30 @@ export class BotConversationStore {
   private stopSequence = 0;
   private rolloverSequence = 0;
   private rolloverPreFailure: string | null = null;
-  private historySequence = 0;
+  private topRunsSequence = 0;
+  private loadMoreSequence = 0;
   private transcriptSequence = 0;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollMode: 'none' | 'active' | 'idle' = 'none';
   private pollInFlight = false;
+  private destroyed = false;
+  private pendingClientMessage: {
+    readonly key: string;
+    readonly id: string;
+    readonly uncertain: boolean;
+  } | null = null;
+  private suspendedTails: SuspendedTailCursor[] = [];
+  private deferredPollRefresh: DeferredPollRefresh | null = null;
+  private readonly failedTranscriptPages = new Map<
+    string,
+    FailedTranscriptRetry
+  >();
+  private readonly completedTranscriptBounds = new Map<
+    string,
+    CompletedTranscriptBound
+  >();
+  private readonly transcriptRunFreshness = new Map<string, number>();
+  private pollTickCount = 0;
 
   public readonly botId = this._botId.asReadonly();
   public readonly workspaceRoot = this._workspaceRoot.asReadonly();
@@ -130,7 +164,10 @@ export class BotConversationStore {
   });
 
   public constructor() {
-    this.destroyRef.onDestroy(() => this.stopPolling());
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+      this.clear();
+    });
   }
 
   public start(botId: string, workspaceRoot: string): Promise<boolean> {
@@ -138,14 +175,26 @@ export class BotConversationStore {
   }
 
   public async open(botId: string, workspaceRoot: string): Promise<boolean> {
+    const sameIdentity =
+      this._botId() === botId && this._workspaceRoot() === workspaceRoot;
     const token = ++this.openSequence;
     ++this.mutationSequence;
     ++this.statusSequence;
     ++this.sendSequence;
     ++this.stopSequence;
     ++this.rolloverSequence;
-    ++this.historySequence;
+    ++this.topRunsSequence;
+    ++this.loadMoreSequence;
     ++this.transcriptSequence;
+    if (!sameIdentity) {
+      this.pendingClientMessage = null;
+    }
+    this.suspendedTails = [];
+    this.deferredPollRefresh = null;
+    this.failedTranscriptPages.clear();
+    this.completedTranscriptBounds.clear();
+    this.transcriptRunFreshness.clear();
+    this.pollTickCount = 0;
     this.stopPolling();
 
     this._botId.set(botId);
@@ -187,65 +236,24 @@ export class BotConversationStore {
 
     const mutationToken = this.mutationSequence;
     this._conversation.set(startResult.data.conversation);
-    await this.refreshStatusInternal(token, mutationToken);
-    if (
-      token !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return false;
-    }
-    await this.refreshTopRunsInternal(token);
-    if (
-      token !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return false;
-    }
-    await this.refreshTranscriptInternal(token);
-    if (
-      token !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return false;
-    }
-    this.syncPolling();
-    return true;
+    return this.syncAfterMutation(token, mutationToken);
   }
 
   public async refresh(): Promise<void> {
     const botId = this._botId();
     const workspaceRoot = this._workspaceRoot();
     if (!botId || !workspaceRoot) return;
-    const token = this.openSequence;
-    const mutationToken = this.mutationSequence;
-    const applied = await this.refreshStatusInternal(token, mutationToken);
-    if (
-      !applied ||
-      token !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return;
-    }
-    await this.refreshTopRunsInternal(token);
-    if (
-      token !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return;
-    }
-    await this.refreshTranscriptInternal(token);
-    if (
-      token !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return;
-    }
-    this.syncPolling();
+    await this.syncAfterMutation(
+      this.openSequence,
+      this.mutationSequence,
+      true,
+    );
   }
 
   public async send(
     prompt: string,
     mode: BotMessageMode = 'queue',
+    draftRevision?: number,
   ): Promise<boolean> {
     const botId = this._botId();
     const workspaceRoot = this._workspaceRoot();
@@ -259,10 +267,23 @@ export class BotConversationStore {
     this._cancelledByStop.set([]);
     this._sending.set(true);
 
-    let result: RpcResult<BotsMessageResult>;
+    const dedupKey = `${botId}\0${workspaceRoot}\0${mode}\0${
+      draftRevision !== undefined ? `rev:${draftRevision}` : `prompt:${prompt}`
+    }`;
+    const existingPending =
+      this.pendingClientMessage?.key === dedupKey
+        ? this.pendingClientMessage
+        : null;
+    const clientMessageId = existingPending?.id ?? crypto.randomUUID();
+    const wasUncertain = existingPending?.uncertain ?? false;
+    this.pendingClientMessage = {
+      key: dedupKey,
+      id: clientMessageId,
+      uncertain: wasUncertain,
+    };
+
     try {
-      const clientMessageId = crypto.randomUUID();
-      result = await safeRpcCall(() =>
+      const result = await safeRpcCall(() =>
         this.client.message({
           botId,
           workspaceRoot,
@@ -271,59 +292,61 @@ export class BotConversationStore {
           mode,
         }),
       );
+
+      if (sendToken !== this.sendSequence) {
+        return false;
+      }
+      if (
+        openToken !== this.openSequence ||
+        mutationToken !== this.mutationSequence
+      ) {
+        if (
+          (!result.isSuccess() &&
+            isConfirmedPostLookupNonExistenceRefusal(result.errorCode)) ||
+          (result.isSuccess() && result.data.run.state === 'cancelled')
+        ) {
+          this.retireClientMessageId(clientMessageId);
+        } else {
+          this.markClientMessageUncertain(clientMessageId);
+        }
+        return false;
+      }
+
+      ++this.statusSequence;
+      if (!result.isSuccess()) {
+        if (shouldRetainClientMessageId(result.errorCode, wasUncertain)) {
+          this.markClientMessageUncertain(clientMessageId);
+        } else {
+          this.retireClientMessageId(clientMessageId);
+        }
+        this._error.set({
+          code: result.errorCode,
+          message: botErrorMessage(result.errorCode),
+        });
+        await this.refreshStatusInternal(openToken, mutationToken);
+        if (
+          openToken === this.openSequence &&
+          mutationToken === this.mutationSequence
+        ) {
+          this.syncPolling();
+        }
+        return false;
+      }
+
+      this.retireClientMessageId(clientMessageId);
+      this._conversation.set(result.data.conversation);
+      await this.syncAfterMutation(openToken, mutationToken);
+      // A run that is already cancelled (a Stop cancelled it before this
+      // reply arrived) was not accepted for work: keep the draft so an
+      // explicit resend gets a fresh message id.
+      return (
+        openToken === this.openSequence && result.data.run.state !== 'cancelled'
+      );
     } finally {
       if (openToken === this.openSequence && sendToken === this.sendSequence) {
         this._sending.set(false);
       }
     }
-
-    if (
-      openToken !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return false;
-    }
-
-    ++this.statusSequence;
-    if (!result.isSuccess()) {
-      this._error.set({
-        code: result.errorCode,
-        message: botErrorMessage(result.errorCode),
-      });
-      await this.refreshStatusInternal(openToken, mutationToken);
-      if (
-        openToken === this.openSequence &&
-        mutationToken === this.mutationSequence
-      ) {
-        this.syncPolling();
-      }
-      return false;
-    }
-
-    this._conversation.set(result.data.conversation);
-    await this.refreshStatusInternal(openToken, mutationToken);
-    if (
-      openToken !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return false;
-    }
-    await this.refreshTopRunsInternal(openToken);
-    if (
-      openToken !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return false;
-    }
-    await this.refreshTranscriptInternal(openToken);
-    if (
-      openToken !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return false;
-    }
-    this.syncPolling();
-    return true;
   }
 
   public async stop(): Promise<BotsStopResult | null> {
@@ -386,28 +409,7 @@ export class BotConversationStore {
     this._cancelledByStop.set(result.data.cancelled);
     this.syncPolling();
 
-    await this.refreshStatusInternal(openToken, mutationToken);
-    if (
-      openToken !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return result.data;
-    }
-    await this.refreshTopRunsInternal(openToken);
-    if (
-      openToken !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return result.data;
-    }
-    await this.refreshTranscriptInternal(openToken);
-    if (
-      openToken !== this.openSequence ||
-      mutationToken !== this.mutationSequence
-    ) {
-      return result.data;
-    }
-    this.syncPolling();
+    await this.syncAfterMutation(openToken, mutationToken);
     return result.data;
   }
 
@@ -486,28 +488,7 @@ export class BotConversationStore {
     }
     this.syncPolling();
 
-    await this.refreshStatusInternal(openToken, activeMutation);
-    if (
-      openToken !== this.openSequence ||
-      activeMutation !== this.mutationSequence
-    ) {
-      return result.data;
-    }
-    await this.refreshTopRunsInternal(openToken);
-    if (
-      openToken !== this.openSequence ||
-      activeMutation !== this.mutationSequence
-    ) {
-      return result.data;
-    }
-    await this.refreshTranscriptInternal(openToken);
-    if (
-      openToken !== this.openSequence ||
-      activeMutation !== this.mutationSequence
-    ) {
-      return result.data;
-    }
-    this.syncPolling();
+    await this.syncAfterMutation(openToken, activeMutation);
     return result.data;
   }
 
@@ -518,7 +499,7 @@ export class BotConversationStore {
     if (!botId || !workspaceRoot || !cursor || this._loadingHistory()) return;
 
     const openToken = this.openSequence;
-    const historyToken = ++this.historySequence;
+    const loadMoreToken = ++this.loadMoreSequence;
     this._historyError.set(null);
     this._loadingHistory.set(true);
 
@@ -535,14 +516,14 @@ export class BotConversationStore {
     } finally {
       if (
         openToken === this.openSequence &&
-        historyToken === this.historySequence
+        loadMoreToken === this.loadMoreSequence
       ) {
         this._loadingHistory.set(false);
       }
     }
     if (
       openToken !== this.openSequence ||
-      historyToken !== this.historySequence
+      loadMoreToken !== this.loadMoreSequence
     ) {
       return;
     }
@@ -552,15 +533,27 @@ export class BotConversationStore {
         code: result.errorCode,
         message: botErrorMessage(result.errorCode),
       });
+      await this.replayDeferredPollRefresh(openToken, true);
       return;
     }
 
-    this._runs.update((current) =>
-      mergeRunsNewestFirst(current, result.data.runs),
+    const merged = mergeLoadMorePage(
+      this._runs(),
+      this._nextCursor(),
+      this.suspendedTails,
+      cursor,
+      result.data.runs,
+      result.data.nextCursor,
     );
+    this._runs.set(merged.runs);
     this._links.set(result.data.links);
-    this._nextCursor.set(result.data.nextCursor);
-    await this.refreshTranscriptInternal(openToken, cursor);
+    this._nextCursor.set(merged.nextCursor);
+    this.suspendedTails = merged.suspendedTails;
+    await this.refreshTranscriptInternal(openToken, result.data.runs);
+    if (openToken !== this.openSequence) {
+      return;
+    }
+    await this.replayDeferredPollRefresh(openToken, false);
   }
 
   public dismissError(): void {
@@ -578,8 +571,16 @@ export class BotConversationStore {
     ++this.sendSequence;
     ++this.stopSequence;
     ++this.rolloverSequence;
-    ++this.historySequence;
+    ++this.topRunsSequence;
+    ++this.loadMoreSequence;
     ++this.transcriptSequence;
+    this.pendingClientMessage = null;
+    this.suspendedTails = [];
+    this.deferredPollRefresh = null;
+    this.failedTranscriptPages.clear();
+    this.completedTranscriptBounds.clear();
+    this.transcriptRunFreshness.clear();
+    this.pollTickCount = 0;
     this.stopPolling();
     this._botId.set(null);
     this._workspaceRoot.set(null);
@@ -623,85 +624,219 @@ export class BotConversationStore {
     return true;
   }
 
-  private async refreshTopRunsInternal(openToken: number): Promise<void> {
-    const botId = this._botId();
-    const workspaceRoot = this._workspaceRoot();
-    if (!botId || !workspaceRoot) return;
-    const historyToken = ++this.historySequence;
-    this._loadingHistory.set(true);
-    let result: RpcResult<BotsRunsResult>;
-    try {
-      result = await safeRpcCall(() =>
-        this.client.runs({ botId, workspaceRoot, limit: HISTORY_PAGE_SIZE }),
-      );
-    } finally {
-      if (
-        openToken === this.openSequence &&
-        historyToken === this.historySequence
-      ) {
-        this._loadingHistory.set(false);
-      }
+  private async syncAfterMutation(
+    openToken: number,
+    mutationToken: number,
+    requireStatusApplied = false,
+  ): Promise<boolean> {
+    const applied = await this.refreshStatusInternal(openToken, mutationToken);
+    if (
+      (requireStatusApplied && !applied) ||
+      openToken !== this.openSequence ||
+      mutationToken !== this.mutationSequence
+    ) {
+      return false;
     }
+    const topPage = await this.refreshTopRunsInternal(openToken);
     if (
       openToken !== this.openSequence ||
-      historyToken !== this.historySequence
+      mutationToken !== this.mutationSequence
     ) {
-      return;
+      return false;
+    }
+    if (topPage) {
+      await this.refreshTranscriptInternal(openToken, topPage);
+      if (
+        openToken !== this.openSequence ||
+        mutationToken !== this.mutationSequence
+      ) {
+        return false;
+      }
+    }
+    this.syncPolling();
+    return true;
+  }
+
+  private markClientMessageUncertain(id: string): void {
+    if (
+      this.pendingClientMessage?.id === id &&
+      !this.pendingClientMessage.uncertain
+    ) {
+      this.pendingClientMessage = {
+        ...this.pendingClientMessage,
+        uncertain: true,
+      };
+    }
+  }
+
+  private retireClientMessageId(id: string): void {
+    if (this.pendingClientMessage?.id === id) {
+      this.pendingClientMessage = null;
+    }
+  }
+
+  private async refreshTopRunsInternal(
+    openToken: number,
+  ): Promise<readonly BotRun[] | null> {
+    const botId = this._botId();
+    const workspaceRoot = this._workspaceRoot();
+    if (!botId || !workspaceRoot) return null;
+    const topRunsToken = ++this.topRunsSequence;
+    const result = await safeRpcCall(() =>
+      this.client.runs({ botId, workspaceRoot, limit: HISTORY_PAGE_SIZE }),
+    );
+    if (
+      openToken !== this.openSequence ||
+      topRunsToken !== this.topRunsSequence
+    ) {
+      return null;
     }
     if (!result.isSuccess()) {
       this._historyError.set({
         code: result.errorCode,
         message: botErrorMessage(result.errorCode),
       });
-      return;
+      return null;
     }
     this._historyError.set(null);
-    const wasEmpty = this._runs().length === 0;
-    this._runs.update((current) =>
-      wasEmpty
-        ? result.data.runs
-        : mergeRunsNewestFirst(current, result.data.runs),
+    const merged = mergeTopRunsPage(
+      this._runs(),
+      this._nextCursor(),
+      this.suspendedTails,
+      result.data.runs,
+      result.data.nextCursor,
     );
+    this._runs.set(merged.runs);
+    this._nextCursor.set(merged.nextCursor);
+    this.suspendedTails = merged.suspendedTails;
     this._links.set(result.data.links);
-    if (wasEmpty) {
-      this._nextCursor.set(result.data.nextCursor);
-    }
+    return result.data.runs;
   }
 
   private async refreshTranscriptInternal(
     openToken: number,
-    cursor?: string,
+    runs: readonly BotRun[],
+  ): Promise<void> {
+    const bound = computeTranscriptPageBound(runs);
+    if (!bound) return;
+    await this.fetchTranscriptBound(openToken, bound);
+  }
+
+  private async fetchTranscriptBound(
+    openToken: number,
+    bound: TranscriptPageBound,
   ): Promise<void> {
     const botId = this._botId();
     const workspaceRoot = this._workspaceRoot();
     if (!botId || !workspaceRoot) return;
-    const transcriptToken =
-      cursor === undefined
-        ? ++this.transcriptSequence
-        : this.transcriptSequence;
+    const requestSeq = ++this.transcriptSequence;
     const result: RpcResult<BotsTranscriptResult> = await safeRpcCall(() =>
       this.client.transcript({
         botId,
         workspaceRoot,
-        ...(cursor !== undefined ? { cursor } : {}),
-        limit: HISTORY_PAGE_SIZE,
+        cursor: bound.cursor,
+        limit: bound.limit,
       }),
     );
-    if (
-      openToken !== this.openSequence ||
-      (cursor === undefined && transcriptToken !== this.transcriptSequence)
-    ) {
+    if (openToken !== this.openSequence) {
       return;
     }
     if (!result.isSuccess()) {
+      recordFailedTranscriptPage(
+        this.failedTranscriptPages,
+        bound,
+        this.pollTickCount,
+        requestSeq,
+        this.completedTranscriptBounds,
+      );
       return;
     }
     this._transcriptByRunId.update((current) =>
-      mergeTranscriptEntries(current, result.data.entries),
+      mergeTranscriptEntriesWithFreshness(
+        current,
+        this.transcriptRunFreshness,
+        result.data.entries,
+        requestSeq,
+      ),
+    );
+    if (result.data.incomplete === true) {
+      recordFailedTranscriptPage(
+        this.failedTranscriptPages,
+        bound,
+        this.pollTickCount,
+        requestSeq,
+        this.completedTranscriptBounds,
+      );
+      return;
+    }
+    clearCoveredTranscriptFailures(
+      this.failedTranscriptPages,
+      bound,
+      requestSeq,
+      this.completedTranscriptBounds,
     );
   }
 
+  private async retryDueTranscriptPages(
+    openToken: number,
+    mutationToken: number,
+    currentTick: number,
+  ): Promise<void> {
+    const due = [...this.failedTranscriptPages.values()].filter(
+      (entry) =>
+        entry.attempts < MAX_TRANSCRIPT_RETRY_ATTEMPTS &&
+        entry.nextPollTick <= currentTick,
+    );
+    for (const entry of due) {
+      if (
+        openToken !== this.openSequence ||
+        mutationToken !== this.mutationSequence
+      ) {
+        return;
+      }
+      await this.fetchTranscriptBound(openToken, entry.bound);
+    }
+  }
+
+  private async replayDeferredPollRefresh(
+    openToken: number,
+    preserveHistoryError: boolean,
+  ): Promise<void> {
+    if (
+      this.deferredPollRefresh === null ||
+      this.deferredPollRefresh.openToken !== openToken ||
+      openToken !== this.openSequence
+    ) {
+      return;
+    }
+    const deferred = this.deferredPollRefresh;
+    this.deferredPollRefresh = null;
+    if (preserveHistoryError && !deferred.needsTranscript) {
+      return;
+    }
+    const savedError = preserveHistoryError ? this._historyError() : null;
+    const prevRunsKey = computeRunsSignature(this._runs());
+    const topPage = await this.refreshTopRunsInternal(openToken);
+    if (openToken !== this.openSequence) return;
+    if (preserveHistoryError && savedError && this._historyError() === null) {
+      this._historyError.set(savedError);
+    }
+    if (
+      topPage &&
+      (deferred.needsTranscript ||
+        computeRunsSignature(this._runs()) !== prevRunsKey)
+    ) {
+      await this.refreshTranscriptInternal(openToken, topPage);
+      if (openToken !== this.openSequence) return;
+    }
+    this.syncPolling();
+  }
+
   private syncPolling(): void {
+    if (this.destroyed) {
+      this.stopPolling();
+      return;
+    }
     const targetMode = resolveConversationPollMode(
       this._botId(),
       this._workspaceRoot(),
@@ -736,9 +871,10 @@ export class BotConversationStore {
   }
 
   private async pollTick(): Promise<void> {
-    if (this.pollInFlight) return;
+    if (this.pollInFlight || this.destroyed) return;
     const openToken = this.openSequence;
     const mutationToken = this.mutationSequence;
+    const currentTick = ++this.pollTickCount;
     const prevPhase = this._conversation()?.phase;
     const prevActiveId = this._conversation()?.activeRun?.id ?? null;
     const prevActiveState = this._conversation()?.activeRun?.state ?? null;
@@ -764,27 +900,45 @@ export class BotConversationStore {
         nextActiveId !== prevActiveId ||
         nextActiveState !== prevActiveState;
       if (statusChanged || nextPhase === 'idle') {
-        await this.refreshTopRunsInternal(openToken);
-        if (
-          openToken !== this.openSequence ||
-          mutationToken !== this.mutationSequence
-        ) {
-          return;
-        }
         const settledToIdle = nextPhase === 'idle' && prevPhase !== 'idle';
-        if (
-          settledToIdle ||
-          statusChanged ||
-          computeRunsSignature(this._runs()) !== prevRunsKey
-        ) {
-          await this.refreshTranscriptInternal(openToken);
+        if (this._loadingHistory()) {
+          this.deferredPollRefresh = {
+            openToken,
+            needsTranscript:
+              (this.deferredPollRefresh?.needsTranscript ?? false) ||
+              settledToIdle ||
+              statusChanged,
+          };
+        } else {
+          const topPage = await this.refreshTopRunsInternal(openToken);
           if (
             openToken !== this.openSequence ||
             mutationToken !== this.mutationSequence
           ) {
             return;
           }
+          if (
+            topPage &&
+            (settledToIdle ||
+              statusChanged ||
+              computeRunsSignature(this._runs()) !== prevRunsKey)
+          ) {
+            await this.refreshTranscriptInternal(openToken, topPage);
+            if (
+              openToken !== this.openSequence ||
+              mutationToken !== this.mutationSequence
+            ) {
+              return;
+            }
+          }
         }
+      }
+      await this.retryDueTranscriptPages(openToken, mutationToken, currentTick);
+      if (
+        openToken !== this.openSequence ||
+        mutationToken !== this.mutationSequence
+      ) {
+        return;
       }
       this.syncPolling();
     } finally {

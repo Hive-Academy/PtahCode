@@ -45,6 +45,7 @@ describe('Bots page Talk to bot integration', () => {
   const status = jest.fn();
   const runs = jest.fn();
   const transcript = jest.fn();
+  const message = jest.fn();
   const call = jest.fn();
   const folders = signal([{ path: '/work', name: 'Work' }]);
 
@@ -128,7 +129,7 @@ describe('Bots page Talk to bot integration', () => {
             status,
             runs,
             transcript,
-            message: jest.fn(),
+            message,
             stop: jest.fn(),
             rollover: jest.fn(),
           },
@@ -182,5 +183,173 @@ describe('Bots page Talk to bot integration', () => {
     fixture.detectChanges();
     expect(root.querySelector('ptah-bot-conversation-panel')).toBeNull();
     expect(root.querySelector('ptah-bot-editor')).not.toBeNull();
+  });
+
+  it('CR-5076076353: keeps current view and shows selection error when bots:get fails in talkToBot', async () => {
+    const botB: BotSummary = {
+      ...record,
+      id: '22222222-2222-4222-8222-222222222222',
+      name: 'Second helper',
+    };
+    list.mockResolvedValue(
+      new RpcResult(true, {
+        summaries: [record, botB],
+        unreadable: [],
+        unidentifiedRowCount: 0,
+        archivedCount: 0,
+        executionAvailable: true,
+      }),
+    );
+
+    fixture = TestBed.createComponent(BotsPageComponent);
+    root = fixture.nativeElement;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // Select bot A into Talk mode first.
+    const talkButtons = () =>
+      root.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="row-talk-to-bot"]',
+      );
+    expect(talkButtons()).toHaveLength(2);
+    talkButtons()[0].click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(root.querySelector('ptah-bot-conversation-panel')).not.toBeNull();
+    expect(root.textContent).toContain('User helper');
+    start.mockClear();
+
+    // Clicking Talk on bot B fails bots:get -> must stay on bot A, not call start, and show error.
+    get.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'Bot not found.', 'BOT_NOT_FOUND'),
+    );
+    talkButtons()[1].click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(start).not.toHaveBeenCalled();
+    expect(root.querySelector('ptah-bot-conversation-panel')).not.toBeNull();
+    expect(
+      root.querySelector('#bot-conversation-title')?.textContent,
+    ).toContain('User helper');
+    expect(root.textContent).toContain('This bot no longer exists.');
+
+    // Switch to Edit mode for bot A, then fail bots:get on Talk for bot B -> stays in Edit mode for bot A.
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="bot-edit-btn"]')
+      ?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(root.querySelector('ptah-bot-editor')).not.toBeNull();
+
+    get.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'Bot not found.', 'BOT_NOT_FOUND'),
+    );
+    talkButtons()[1].click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(start).not.toHaveBeenCalled();
+    expect(root.querySelector('ptah-bot-conversation-panel')).toBeNull();
+    expect(root.querySelector('ptah-bot-editor')).not.toBeNull();
+    expect(root.querySelector('#bot-editor-title')?.textContent).toContain(
+      'User helper',
+    );
+    expect(root.textContent).toContain('This bot no longer exists.');
+  });
+
+  it('Major 4: clicking Talk again for the active bot and workspace preserves draft and clientMessageId deduplication', async () => {
+    const uuidSpy = jest
+      .spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
+      .mockReturnValueOnce('22222222-2222-4222-8222-222222222222');
+
+    fixture = TestBed.createComponent(BotsPageComponent);
+    root = fixture.nativeElement;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const talkBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-testid="row-talk-to-bot"]');
+    talkBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(start).toHaveBeenCalledTimes(1);
+
+    const textarea = root.querySelector<HTMLTextAreaElement>('textarea');
+    if (!textarea) throw new Error('Missing conversation textarea');
+    textarea.value = 'Retry after reopening Talk';
+    textarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    message.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'RPC timeout', 'SEND_TIMEOUT'),
+    );
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]')
+      ?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(message).toHaveBeenCalledTimes(1);
+    expect(message.mock.calls[0]?.[0].clientMessageId).toBe(
+      '11111111-1111-4111-8111-111111111111',
+    );
+
+    // Clicking Talk on the same row again must not restart the store or clear deduplication.
+    talkBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(root.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(
+      'Retry after reopening Talk',
+    );
+
+    message.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'RPC timeout', 'SEND_TIMEOUT'),
+    );
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]')
+      ?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(message).toHaveBeenCalledTimes(2);
+    expect(message.mock.calls[1]?.[0].clientMessageId).toBe(
+      '11111111-1111-4111-8111-111111111111',
+    );
+
+    // Leaving Talk for Edit clears the conversation store; returning to Talk allocates a fresh ID.
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="bot-edit-btn"]')
+      ?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    talkBtn()?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(start).toHaveBeenCalledTimes(2);
+    const reopenedTextarea =
+      root.querySelector<HTMLTextAreaElement>('textarea');
+    if (!reopenedTextarea) throw new Error('Missing reopened textarea');
+    reopenedTextarea.value = 'Fresh after edit';
+    reopenedTextarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    message.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'RPC timeout', 'SEND_TIMEOUT'),
+    );
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]')
+      ?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(message).toHaveBeenCalledTimes(3);
+    expect(message.mock.calls[2]?.[0].clientMessageId).toBe(
+      '22222222-2222-4222-8222-222222222222',
+    );
+    expect(uuidSpy).toHaveBeenCalledTimes(2);
   });
 });

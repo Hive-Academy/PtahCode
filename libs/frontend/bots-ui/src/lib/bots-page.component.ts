@@ -152,7 +152,10 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
         </select>
       </label>
     }
-    @if (!store.draft() && store.error(); as error) {
+    @if (
+      (!store.draft() || detailMode() === 'talk') && store.error();
+      as error
+    ) {
       <ptah-alert tone="error" live="assertive">{{ error.message }}</ptah-alert>
     }
     @if (empty()) {
@@ -550,16 +553,20 @@ export class BotsPageComponent {
         await this.store.select(id);
       }
       if (generation !== this.workspaceGeneration) return;
-      const bot =
-        this.store.selected() ??
-        this.store.summaries().find((item) => item.id === id) ??
-        null;
-      if (!bot) return;
+      const bot = this.store.selected();
+      if (bot?.id !== id) return;
       this.detailMode.set('talk');
       this.detailOpen.set(true);
       const root = this.conversationWorkspaceRoot(bot);
       if (root && bot.enabled && bot.archivedAt == null) {
-        void this.conversationStore.open(bot.id, root);
+        const alreadyOpen =
+          this.conversationStore.botId() === bot.id &&
+          this.conversationStore.workspaceRoot() === root &&
+          (this.conversationStore.conversation() !== null ||
+            this.conversationStore.loading());
+        if (!alreadyOpen) {
+          void this.conversationStore.open(bot.id, root);
+        }
       }
     } finally {
       this.navigating.set(false);

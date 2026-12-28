@@ -101,6 +101,10 @@ export class BotConversationPanelComponent {
   protected readonly draft = signal('');
   protected readonly linksOpen = signal(true);
 
+  private lastIdentityKey: string | null = null;
+  private conversationGeneration = 0;
+  private draftRevision = 0;
+
   protected readonly displayName = computed(
     () => this.convStore.conversation()?.botName ?? this.bot()?.name ?? 'Bot',
   );
@@ -259,7 +263,13 @@ export class BotConversationPanelComponent {
       const bot = this.bot();
       const root = this.workspaceRoot().trim();
       const disabled = this.disabledReason();
+      const identityKey = bot && root ? `${bot.id}\0${root}` : null;
       untracked(() => {
+        if (identityKey !== this.lastIdentityKey) {
+          this.lastIdentityKey = identityKey;
+          this.conversationGeneration++;
+          this.setDraft('');
+        }
         if (disabled !== null || !bot || !root) {
           if (
             this.convStore.botId() !== null &&
@@ -280,6 +290,11 @@ export class BotConversationPanelComponent {
     });
   }
 
+  private setDraft(value: string): void {
+    this.draft.set(value);
+    this.draftRevision++;
+  }
+
   protected retryOpen(): void {
     const bot = this.bot();
     const root = this.workspaceRoot().trim();
@@ -290,10 +305,11 @@ export class BotConversationPanelComponent {
   protected onDraftInput(event: Event): void {
     const value =
       event.target instanceof HTMLTextAreaElement ? event.target.value : '';
-    this.draft.set(value);
+    this.setDraft(value);
   }
 
   protected onComposerKeydown(event: KeyboardEvent): void {
+    if (event.isComposing) return;
     if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
     if (event.ctrlKey || event.metaKey) {
       event.preventDefault();
@@ -310,27 +326,44 @@ export class BotConversationPanelComponent {
     }
   }
 
-  protected async onSend(): Promise<void> {
-    if (!this.canSend()) return;
-    const text = this.draft();
-    if (await this.convStore.send(text, 'queue')) {
-      this.draft.set('');
-    }
+  protected onSend(): Promise<void> {
+    return this.submitDraft('queue');
   }
 
-  protected async onSteer(): Promise<void> {
-    if (!this.canSteer()) return;
+  protected onSteer(): Promise<void> {
+    return this.submitDraft('steer');
+  }
+
+  private async submitDraft(mode: 'queue' | 'steer'): Promise<void> {
+    const allowed = mode === 'steer' ? this.canSteer() : this.canSend();
+    if (!allowed) return;
     const text = this.draft();
-    if (await this.convStore.send(text, 'steer')) {
-      this.draft.set('');
+    const revision = this.draftRevision;
+    const generation = this.conversationGeneration;
+    if (await this.convStore.send(text, mode, revision)) {
+      if (
+        this.draftRevision === revision &&
+        this.conversationGeneration === generation
+      ) {
+        this.setDraft('');
+      }
     }
   }
 
   protected async onStop(): Promise<void> {
     if (!this.canStop()) return;
+    const generation = this.conversationGeneration;
     const result = await this.convStore.stop();
-    if (result && result.cancelled.length > 0 && !this.draft().trim()) {
-      this.draft.set(result.cancelled.map((run) => run.prompt).join('\n\n'));
+    if (
+      generation === this.conversationGeneration &&
+      result &&
+      result.cancelled.length > 0 &&
+      this.convStore.botId() === result.conversation.botId &&
+      this.convStore.workspaceRoot() === this.workspaceRoot().trim() &&
+      this.bot()?.id === result.conversation.botId &&
+      !this.draft().trim()
+    ) {
+      this.setDraft(result.cancelled.map((run) => run.prompt).join('\n\n'));
     }
   }
 
