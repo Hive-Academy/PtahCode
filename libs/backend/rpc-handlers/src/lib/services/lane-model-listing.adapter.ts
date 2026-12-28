@@ -9,8 +9,13 @@
 import { createHash } from 'node:crypto';
 import { inject, injectable } from 'tsyringe';
 import {
+  PLATFORM_TOKENS,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
+import {
+  AgentSpawnEnvironment,
   CLI_AGENT_RUNTIME_TOKENS,
-  PTAH_CLI_KEY_PREFIX,
+  readPtahCliLaneKey,
 } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
 import type {
@@ -108,7 +113,22 @@ export class LaneModelListingAdapter implements LaneModelListing {
       IAuthSecretsService,
       'getProviderKey' | 'getCredential'
     >,
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
+    private readonly workspace: Pick<IWorkspaceProvider, 'getConfiguration'>,
   ) {}
+
+  configuredModel(cli: SystemCliType): string | undefined {
+    try {
+      return AgentSpawnEnvironment.configuredModel(this.workspace, cli);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged here; ranking then uses the adapter default.
+      this.logger.debug('[lane-routing] model setting unavailable', {
+        cli,
+        reason: failureReason(error),
+      });
+      return undefined;
+    }
+  }
 
   async list(
     row: CliDetectionResult,
@@ -258,8 +278,7 @@ export class LaneModelListingAdapter implements LaneModelListing {
 
   /**
    * The key this lane sends, resolved the way `ptahCli:listModels` resolves
-   * it: the shared connection key for an `anthropic-api` instance set to use
-   * it, else the instance's own `ptahCli.<id>` slot. A row without a saved
+   * it ({@link readPtahCliLaneKey}). A row without a saved
    * config falls back to the provider's slot. A native connection has no
    * generic slot, so its discovery reads no key.
    */
@@ -268,14 +287,8 @@ export class LaneModelListingAdapter implements LaneModelListing {
     config: PtahCliConfig | undefined,
   ): Promise<string | null> {
     if (isNativeApiProviderId(providerId)) return null;
-    const key = !config
-      ? await this.authSecrets.getProviderKey(providerId)
-      : config.providerId === 'anthropic-api' &&
-          config.credentialSource === 'shared-connection'
-        ? await this.authSecrets.getCredential('apiKey')
-        : await this.authSecrets.getProviderKey(
-            `${PTAH_CLI_KEY_PREFIX}.${config.id}`,
-          );
+    if (config) return readPtahCliLaneKey(this.authSecrets, config);
+    const key = await this.authSecrets.getProviderKey(providerId);
     return key?.trim() ? key : null;
   }
 

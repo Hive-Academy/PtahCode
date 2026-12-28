@@ -158,8 +158,7 @@ function compactIso(): string {
  * Keep-count table keyed by kind — the ONE keep policy. Every rotation call
  * site reads it (`rotate(kind, KEEP_BY_KIND[kind])`); none passes a literal.
  *
- * - `pre-migration: 1` — each copy is a full image of the database (1.28 GB on
- *   a real install), and only the newest one is a useful rollback point.
+ * - `pre-migration: 2` — retain the latest rollback point and its predecessor.
  * - `daily: 3` — three days of daily copies.
  * - `reset: 2` — bounded since TASK_2026_440; it used to be unbounded, so every
  *   user-initiated reset left one more full copy behind forever.
@@ -167,7 +166,7 @@ function compactIso(): string {
  * No kind maps to 0. `rotate(keep <= 0)` stays a no-op for callers.
  */
 const KEEP_BY_KIND: Readonly<Record<BackupKind, number>> = {
-  'pre-migration': 1,
+  'pre-migration': 2,
   daily: 3,
   reset: 2,
 };

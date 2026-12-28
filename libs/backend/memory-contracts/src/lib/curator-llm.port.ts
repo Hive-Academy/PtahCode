@@ -126,6 +126,15 @@ export type CuratorExtraction =
 export interface CuratorCallOptions {
   readonly userInitiated?: boolean;
   /**
+   * Set by the curator service on its model calls after it waited for the
+   * background-work governor outside its queue slot. The adapter passes it on so
+   * the concurrency gate does not hold the call a second time inside the slot (a
+   * governed call may wait up to the governor deferral ceiling per call, and a
+   * pass would hold the single curator queue slot during that wait). Ignored for
+   * `userInitiated` calls: their lane is ungoverned anyway.
+   */
+  readonly governorAdmitted?: boolean;
+  /**
    * The curated session's workspace. The adapter resolves the provider, model
    * and cwd for THIS root — a queued pass can run long after another
    * workspace became active. Absent/`null`: a rootless session, which runs on

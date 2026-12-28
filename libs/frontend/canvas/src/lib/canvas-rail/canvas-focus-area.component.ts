@@ -8,6 +8,8 @@ import {
   output,
 } from '@angular/core';
 import { TabManagerService } from '@ptah-extension/chat';
+import { VoiceOwnerService } from '@ptah-extension/chat-state';
+import { SessionVoiceMarkComponent } from '@ptah-extension/chat-ui';
 import { CanvasRenderMetricsService } from '../canvas-render-metrics.service';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
 import { CanvasLaneTabsComponent } from '../canvas-detail/canvas-lane-tabs.component';
@@ -21,6 +23,7 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
     CanvasFocusHeaderComponent,
     CanvasLaneTabsComponent,
     CanvasLaneViewComponent,
+    SessionVoiceMarkComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block h-full min-h-0 min-w-0' },
@@ -37,20 +40,75 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
     `,
   ],
   template: `
-    <section class="group/pane relative flex h-full min-h-0 flex-col bg-base-100">
+    <section
+      class="group/pane relative flex h-full min-h-0 flex-col bg-base-100"
+    >
       @if (focusedTabId(); as id) {
+        <!-- Compact only. Alone it is a 44 px row; with one pane it floats over the
+             end of the lane tabs row so the header stays one row. In a split the
+             pane controls own that corner, so the row stays. -->
+        <div
+          [class]="
+            splitDisplayed()
+              ? 'hidden shrink-0 justify-end border-b border-surface-border px-2 compact:flex'
+              : 'absolute right-1 top-1 z-20 hidden compact:flex'
+          "
+        >
+          <button
+            #detailsTrigger
+            type="button"
+            data-details-trigger
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-sm text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            [class.px-3]="splitDisplayed()"
+            [attr.title]="splitDisplayed() ? null : 'Session details'"
+            (click)="toggleDetailsRequested.emit(detailsTrigger)"
+          >
+            @if (splitDisplayed()) {
+              Session details
+            } @else {
+              <svg
+                class="h-4 w-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <path d="M15 3v18" />
+              </svg>
+              <span class="sr-only">Session details</span>
+            }
+          </button>
+        </div>
         @if (splitDisplayed()) {
-        <ptah-canvas-focus-header
-          class="absolute right-2 top-2 z-20 rounded bg-base-100 opacity-0 hover:opacity-100 group-hover/pane:opacity-100 focus-within:opacity-100"
-          (closeSplitRequested)="closeSplitRequested.emit(paneId())"
-          (closePaneRequested)="closePaneRequested.emit(paneId())"
-          (swapPanesRequested)="swapPanesRequested.emit(paneId())"
-        />
+          <ptah-canvas-focus-header
+            class="absolute right-2 top-2 z-20 rounded bg-base-100 opacity-0 hover:opacity-100 group-hover/pane:opacity-100 focus-within:opacity-100"
+            (closeSplitRequested)="closeSplitRequested.emit(paneId())"
+            (closePaneRequested)="closePaneRequested.emit(paneId())"
+            (swapPanesRequested)="swapPanesRequested.emit(paneId())"
+          />
+          @if (voice(); as mark) {
+            <!-- Always visible, left of the pane controls that show on hover. -->
+            <ptah-session-voice-mark
+              class="absolute right-10 compact:right-[3.75rem] top-2 z-20 h-7 items-center rounded bg-base-100 px-1.5"
+              [voice]="mark"
+            />
+          }
         }
         <!-- In split, pr-10 keeps the chips clear of the floating pane controls (right-2, 28px). -->
         <ptah-canvas-lane-tabs
-          class="block"
-          [class.pr-10]="splitDisplayed()"
+          [class]="
+            splitDisplayed()
+              ? 'block'
+              : 'block compact:[&>[role=tablist]]:pr-12'
+          "
+          [class.pr-10]="splitDisplayed() && !voice()"
+          [class.pr-20]="splitDisplayed() && voice()"
+          [class.compact:pr-14]="splitDisplayed() && !voice()"
+          [class.compact:pr-32]="splitDisplayed() && voice()"
           [panelId]="panelId()"
           [tabId]="id"
           [laneKey]="detail.laneKeyFor(id)"
@@ -86,9 +144,14 @@ export class CanvasFocusAreaComponent {
   readonly closeSplitRequested = output<'left' | 'right'>();
   readonly closePaneRequested = output<'left' | 'right'>();
   readonly swapPanesRequested = output<'left' | 'right'>();
+  readonly toggleDetailsRequested = output<HTMLElement>();
   readonly tabs = inject(TabManagerService);
   readonly detail = inject(CanvasDetailService);
   private readonly metrics = inject(CanvasRenderMetricsService);
+  private readonly voiceOwner = inject(VoiceOwnerService);
+  protected readonly voice = computed(() =>
+    this.voiceOwner.sessionVoice(this.focusedTabId() ?? ''),
+  );
   readonly tab = computed(
     () =>
       this.tabs.findTabByIdAcrossWorkspaces(this.focusedTabId() ?? '')?.tab ??

@@ -131,11 +131,23 @@ export function buildWorkspaceNamespace(
   };
 }
 
+const SPEC_EXCLUDE = '**/.ptah/specs/**';
+
+/** Matches a `.ptah/specs` path segment, also inside brace alternatives such as `{src,.ptah/specs}`. */
+const EXPLICIT_SPECS_SEGMENT = /(?:^|[/{,])\.ptah\/specs(?:$|[/},])/;
+
+/** Allow explicit searches under .ptah/specs without changing workspace defaults. */
+function searchExcludes(pattern: string): string[] {
+  return EXPLICIT_SPECS_SEGMENT.test(pattern)
+    ? DEFAULT_WORKSPACE_EXCLUDES.filter((exclude) => exclude !== SPEC_EXCLUDE)
+    : [...DEFAULT_WORKSPACE_EXCLUDES];
+}
+
 /**
  * Build file search namespace.
  *
  * `findFiles` is a TRUE filesystem glob — it delegates to
- * `IFileSystemProvider.findFiles()` with `DEFAULT_WORKSPACE_EXCLUDES` and the
+ * `IFileSystemProvider.findFiles()` with pattern-specific excludes and the
  * session root as `cwd`. Results are normalized to workspace-relative paths.
  * Errors propagate to the MCP dispatcher's `isError: true` handler (TASK_2026_299).
  *
@@ -152,7 +164,7 @@ export function buildSearchNamespace(
       const root = resolveRootPerCall(workspaceProvider);
       const absolutePaths = await fileSystemProvider.findFiles(
         pattern,
-        [...DEFAULT_WORKSPACE_EXCLUDES],
+        searchExcludes(pattern),
         limit,
         root,
       );

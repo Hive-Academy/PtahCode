@@ -23,6 +23,7 @@ import {
   type McpGatewayTool,
 } from '@ptah-extension/platform-core';
 import type { MCPRequest, MCPResponse } from '../types';
+import { DESKTOP_TOOL_NAMES } from './desktop-tools';
 import { buildToolDefinitions } from './effective-tool-list';
 import {
   MCP_CALLER_FORBIDDEN_CODE,
@@ -77,9 +78,12 @@ let hostToolNameSet: ReadonlySet<string> | undefined;
  * gateway only for a name outside this set.
  */
 export function hostToolNames(): ReadonlySet<string> {
-  hostToolNameSet ??= new Set(
-    buildToolDefinitions({ hasIDECapabilities: true }).map((tool) => tool.name),
-  );
+  hostToolNameSet ??= new Set([
+    ...buildToolDefinitions({ hasIDECapabilities: true }).map(
+      (tool) => tool.name,
+    ),
+    ...DESKTOP_TOOL_NAMES,
+  ]);
   return hostToolNameSet;
 }
 
@@ -179,12 +183,15 @@ async function listGatewayTools(
     )
     .map((source) => ({
       originalName: source.name,
-      tool: request._callerCli === 'grok'
-        ? { ...source, name: grokToolName(source.name) }
-        : source,
+      tool:
+        request._callerCli === 'grok'
+          ? { ...source, name: grokToolName(source.name) }
+          : source,
     }))
     .filter(({ tool }) => !host.has(tool.name))
-    .sort((a, b) => (a.tool.name < b.tool.name ? -1 : a.tool.name > b.tool.name ? 1 : 0));
+    .sort((a, b) =>
+      a.tool.name < b.tool.name ? -1 : a.tool.name > b.tool.name ? 1 : 0,
+    );
   const names = rememberGatewayNames(gateway, scope, request._callerCli, tools);
   return { tools: tools.map(({ tool }) => tool), names };
 }
@@ -193,7 +200,10 @@ function rememberGatewayNames(
   gateway: IMcpGateway,
   scope: McpGatewayScope,
   callerCli: string | undefined,
-  tools: readonly { readonly tool: McpGatewayTool; readonly originalName: string }[],
+  tools: readonly {
+    readonly tool: McpGatewayTool;
+    readonly originalName: string;
+  }[],
 ): ReadonlyMap<string, string> {
   let byScope = gatewayNamesByScope.get(gateway);
   if (byScope === undefined) {
@@ -202,7 +212,9 @@ function rememberGatewayNames(
   }
   const key = gatewayScopeKey(scope, callerCli);
   byScope.delete(key);
-  const names = new Map(tools.map(({ tool, originalName }) => [tool.name, originalName]));
+  const names = new Map(
+    tools.map(({ tool, originalName }) => [tool.name, originalName]),
+  );
   byScope.set(key, names);
   if (byScope.size > MAX_GATEWAY_SCOPES) {
     const oldest = byScope.keys().next().value;
@@ -312,14 +324,19 @@ export async function routeGatewayCall(
     return {
       jsonrpc: '2.0',
       id: request.id,
-      error: { code: MCP_CALLER_FORBIDDEN_CODE, message: MCP_TOOL_DENIED_MESSAGE },
+      error: {
+        code: MCP_CALLER_FORBIDDEN_CODE,
+        message: MCP_TOOL_DENIED_MESSAGE,
+      },
     };
   }
   const key = gatewayScopeKey(scope, request._callerCli);
   let originalName = gatewayNamesByScope.get(gateway)?.get(key)?.get(name);
   if (originalName === undefined && relist) {
     try {
-      originalName = (await listGatewayTools(gateway, scope, request)).names.get(name);
+      originalName = (
+        await listGatewayTools(gateway, scope, request)
+      ).names.get(name);
     } catch (error) {
       // degradation-audit: reported - logged at warn; the re-list is best
       // effort and the caller gets an explicit "unknown tool" answer.
@@ -330,7 +347,8 @@ export async function routeGatewayCall(
     }
   }
   if (originalName === undefined) return null;
-  if (!isToolPermitted(originalName, context.capability, 'gateway')) return null;
+  if (!isToolPermitted(originalName, context.capability, 'gateway'))
+    return null;
   if (isGatewayPhaseDenied(originalName, request._callerBinding)) {
     return {
       jsonrpc: '2.0',
@@ -359,8 +377,15 @@ export async function routeGatewayCall(
   if (approval?.mode === 'per-call-callback') {
     let outcome: Awaited<ReturnType<typeof approval.prompt>> = 'unavailable';
     try {
-      if (typeof approval.prompt === 'function' && !request._abortSignal?.aborted) {
-        outcome = await approval.prompt(originalName, toolInput, request._abortSignal);
+      if (
+        typeof approval.prompt === 'function' &&
+        !request._abortSignal?.aborted
+      ) {
+        outcome = await approval.prompt(
+          originalName,
+          toolInput,
+          request._abortSignal,
+        );
       }
     } catch {
       context.warn('[MCP] Gateway approval prompt failed', { tool: name });

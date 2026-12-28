@@ -59,6 +59,77 @@ function snapshot(fs: ReturnType<typeof createMockFileSystemProvider>) {
   return out;
 }
 
+describe('TaskDoctorService.proposeTaskRepair', () => {
+  const folder = 'TASK_2026_800';
+
+  it.each(['../outside', 'TASK_1/../TASK_2026_800', 'notes', 'TASK_missing'])(
+    'rejects %s before reading documents',
+    async (name) => {
+      const { fs, doctor } = makeDoctor();
+      await fs.writeFile(specPath(folder, 'context.md'), '# Existing task');
+      await fs.writeFile(specPath('notes', 'context.md'), '# Notes');
+      await expect(doctor.proposeTaskRepair(ROOT, name)).resolves.toBeNull();
+      expect(fs.readFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it('returns null without a specs directory', async () => {
+    const { doctor } = makeDoctor();
+    await expect(doctor.proposeTaskRepair(ROOT, folder)).resolves.toBeNull();
+  });
+
+  it.each(['task.md', 'TASK.MD', 'context.md', 'Context.MD'])(
+    'rejects a directory named %s before reading documents',
+    async (name) => {
+      const { fs, doctor } = makeDoctor();
+      await fs.writeFile(
+        specPath(folder, path.join(name, 'nested.md')),
+        '# Nested',
+      );
+      await expect(doctor.proposeTaskRepair(ROOT, folder)).resolves.toBeNull();
+      expect(fs.readFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['canonical', '---\nstatus: done\ntitle: Finished\n---\n'],
+    ['unparseable YAML', '---\nstatus: [unclosed\n---\n'],
+    [
+      'invalid after BOM removal',
+      '\uFEFF---\nid: TASK_other\nstatus: done\ntitle: Finished\n---\n',
+    ],
+  ])('skips a carrier that is %s', async (_, raw) => {
+    const { fs, doctor } = makeDoctor();
+    await fs.writeFile(specPath(folder, 'task.md'), raw);
+    // Preserve the BOM as read by Electron, bypassing the mock decoder.
+    fs.readFile.mockResolvedValueOnce(raw);
+    await expect(doctor.proposeTaskRepair(ROOT, folder)).resolves.toBeNull();
+  });
+
+  it('ignores hidden residue', async () => {
+    const { fs, doctor } = makeDoctor();
+    await fs.writeFile(specPath(folder, '.harvested.json'), '{}');
+    await expect(doctor.proposeTaskRepair(ROOT, folder)).resolves.toBeNull();
+  });
+
+  it('reads a mixed-case carrier without writing', async () => {
+    const { fs, doctor } = makeDoctor();
+    await fs.writeFile(
+      specPath(folder, 'Task.MD'),
+      '# Finished work\nStatus: done',
+    );
+    fs.writeFile.mockClear();
+    fs.writeFileBytes.mockClear();
+    await expect(doctor.proposeTaskRepair(ROOT, folder)).resolves.toEqual({
+      status: 'done',
+      title: 'Finished work',
+    });
+    expect(fs.writeFile).not.toHaveBeenCalled();
+    expect(fs.writeFileBytes).not.toHaveBeenCalled();
+    expect(fs.delete).not.toHaveBeenCalled();
+  });
+});
+
 describe('TaskDoctorService.plan', () => {
   it('never writes anything', async () => {
     const { fs, doctor } = makeDoctor();
@@ -822,20 +893,26 @@ describe('TaskDoctorService.planCarrierRepairs (0c.1, 0c.5, 0c.6)', () => {
   ];
 
   async function seedAll(fs: ReturnType<typeof createMockFileSystemProvider>) {
-    for (const f of FIXTURES) await fs.writeFile(specPath(f.folder, 'task.md'), f.raw);
+    for (const f of FIXTURES)
+      await fs.writeFile(specPath(f.folder, 'task.md'), f.raw);
     // The mock decodes with a default TextDecoder, which drops a BOM; the
     // Electron provider (`fs.readFile(p, 'utf-8')`) keeps it. Serve the raw
     // bytes so the BOM shapes are tested as they arrive on disk.
-    const rawByPath = new Map(FIXTURES.map((f) => [specPath(f.folder, 'task.md'), f.raw]));
+    const rawByPath = new Map(
+      FIXTURES.map((f) => [specPath(f.folder, 'task.md'), f.raw]),
+    );
     const decode = fs.readFile.getMockImplementation();
-    fs.readFile.mockImplementation(async (p: string) =>
-      rawByPath.get(p) ?? (decode ? decode(p) : ''),
+    fs.readFile.mockImplementation(
+      async (p: string) => rawByPath.get(p) ?? (decode ? decode(p) : ''),
     );
     await fs.writeFile(
       specPath('TASK_2026_800', 'task.md'),
       '---\nid: TASK_2026_800\nstatus: backlog\ntitle: Canonical\n---\nBody\n',
     );
-    await fs.writeFile(specPath('TASK_2026_801', 'task.md'), '---\nstatus: [unclosed\n---\n');
+    await fs.writeFile(
+      specPath('TASK_2026_801', 'task.md'),
+      '---\nstatus: [unclosed\n---\n',
+    );
   }
 
   it('proposes one repair per non-canonical carrier and none for canonical or unparseable YAML', async () => {
@@ -873,10 +950,13 @@ describe('TaskDoctorService.planCarrierRepairs (0c.1, 0c.5, 0c.6)', () => {
       // The proposal's title is the title the repaired carrier carries.
       expect(proposal.title).toBe(fixture.title);
       expect(parsed.task.title).toBe(fixture.title);
-      if (fixture.inferred) expect(proposal.proposedText).toContain('status_inferred: true');
+      if (fixture.inferred)
+        expect(proposal.proposedText).toContain('status_inferred: true');
       if (fixture.defects.includes('no-frontmatter')) {
         // Body bytes follow the new block unchanged (BOM excepted).
-        expect(proposal.proposedText.endsWith(fixture.raw.replace(BOM, ''))).toBe(true);
+        expect(
+          proposal.proposedText.endsWith(fixture.raw.replace(BOM, '')),
+        ).toBe(true);
       }
     },
   );
@@ -889,7 +969,9 @@ describe('TaskDoctorService.planCarrierRepairs (0c.1, 0c.5, 0c.6)', () => {
       (p) => p.folderName === 'TASK_2026_700',
     );
 
-    expect(proposal?.proposedText.startsWith('---\r\nid: "TASK_2026_700"\r\n')).toBe(true);
+    expect(
+      proposal?.proposedText.startsWith('---\r\nid: "TASK_2026_700"\r\n'),
+    ).toBe(true);
   });
 
   it('never writes and never renames a folder (0c.5)', async () => {
@@ -908,13 +990,31 @@ describe('TaskDoctorService.planCarrierRepairs (0c.1, 0c.5, 0c.6)', () => {
 
   it('lists only TASK_* folders: README, registry and plain folders are never findings (#1698 review)', async () => {
     const { fs, doctor } = makeDoctor();
-    await fs.writeFile(path.join(SPECS, 'README.md'), '# Specs\n\n**Status:** draft\n');
+    await fs.writeFile(
+      path.join(SPECS, 'README.md'),
+      '# Specs\n\n**Status:** draft\n',
+    );
     await fs.writeFile(path.join(SPECS, 'registry.md'), '| id | status |\n');
-    await fs.writeFile(specPath('microsoft-store', 'task.md'), '# Store notes\n\n**Status:** in_progress\n');
-    await fs.writeFile(specPath('microsoft-store', 'test-report.md'), '# report\n');
-    await fs.writeFile(specPath('mcp-handshake-fixes', 'task.md'), 'Plain notes.\n\n**Status:** in_review\n');
-    await fs.writeFile(specPath('plain-folder', 'context.md'), '# Not a task\n');
-    await fs.writeFile(specPath('TASK_2026_707', 'task.md'), '# Real task\n\n**Status:** backlog\n');
+    await fs.writeFile(
+      specPath('microsoft-store', 'task.md'),
+      '# Store notes\n\n**Status:** in_progress\n',
+    );
+    await fs.writeFile(
+      specPath('microsoft-store', 'test-report.md'),
+      '# report\n',
+    );
+    await fs.writeFile(
+      specPath('mcp-handshake-fixes', 'task.md'),
+      'Plain notes.\n\n**Status:** in_review\n',
+    );
+    await fs.writeFile(
+      specPath('plain-folder', 'context.md'),
+      '# Not a task\n',
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_707', 'task.md'),
+      '# Real task\n\n**Status:** backlog\n',
+    );
 
     const proposals = await doctor.planCarrierRepairs(ROOT);
     const planned = await doctor.plan(ROOT);
@@ -935,19 +1035,53 @@ describe('TaskDoctorService retirement relations (0e.5, 0e.8, 0e.10)', () => {
     const { fs, doctor } = makeDoctor();
     await fs.writeFile(
       specPath('TASK_2026_800', 'task.md'),
-      ['---', 'id: TASK_2026_800', 'status: cancelled', 'title: Missing target', 'labels: [archived]', 'superseded_by: TASK_2026_404', '---', ''].join('\n'),
+      [
+        '---',
+        'id: TASK_2026_800',
+        'status: cancelled',
+        'title: Missing target',
+        'labels: [archived]',
+        'superseded_by: TASK_2026_404',
+        '---',
+        '',
+      ].join('\n'),
     );
     await fs.writeFile(
       specPath('TASK_2026_801', 'task.md'),
-      ['---', 'id: TASK_2026_801', 'status: cancelled', 'title: Self target', 'labels: [archived]', 'superseded_by: TASK_2026_801', '---', ''].join('\n'),
+      [
+        '---',
+        'id: TASK_2026_801',
+        'status: cancelled',
+        'title: Self target',
+        'labels: [archived]',
+        'superseded_by: TASK_2026_801',
+        '---',
+        '',
+      ].join('\n'),
     );
     await fs.writeFile(
       specPath('TASK_2026_802', 'task.md'),
-      ['---', 'id: TASK_2026_802', 'status: done', 'title: Real successor', '---', ''].join('\n'),
+      [
+        '---',
+        'id: TASK_2026_802',
+        'status: done',
+        'title: Real successor',
+        '---',
+        '',
+      ].join('\n'),
     );
     await fs.writeFile(
       specPath('TASK_2026_803', 'task.md'),
-      ['---', 'id: TASK_2026_803', 'status: cancelled', 'title: Valid target', 'labels: [archived]', 'superseded_by: TASK_2026_802', '---', ''].join('\n'),
+      [
+        '---',
+        'id: TASK_2026_803',
+        'status: cancelled',
+        'title: Valid target',
+        'labels: [archived]',
+        'superseded_by: TASK_2026_802',
+        '---',
+        '',
+      ].join('\n'),
     );
 
     const planned = await doctor.plan(ROOT);
@@ -972,7 +1106,16 @@ describe('TaskDoctorService retirement relations (0e.5, 0e.8, 0e.10)', () => {
     const { fs, doctor } = makeDoctor();
     await fs.writeFile(
       specPath('TASK_2026_810', 'task.md'),
-      ['---', 'id: TASK_2026_810', 'status: cancelled', 'title: Archived target', 'labels: [archived]', 'superseded_by: TASK_2026_812', '---', ''].join('\n'),
+      [
+        '---',
+        'id: TASK_2026_810',
+        'status: cancelled',
+        'title: Archived target',
+        'labels: [archived]',
+        'superseded_by: TASK_2026_812',
+        '---',
+        '',
+      ].join('\n'),
     );
     await fs.writeFile(
       specPath('TASK_2026_811', 'task.md'),
@@ -991,18 +1134,36 @@ describe('TaskDoctorService retirement relations (0e.5, 0e.8, 0e.10)', () => {
     );
     await fs.writeFile(
       specPath('TASK_2026_812', 'task.md'),
-      ['---', 'id: TASK_2026_812', 'status: in_progress', 'title: Successor', '---', ''].join('\n'),
+      [
+        '---',
+        'id: TASK_2026_812',
+        'status: in_progress',
+        'title: Successor',
+        '---',
+        '',
+      ].join('\n'),
     );
     await fs.writeFile(
       specPath('TASK_2026_813', 'task.md'),
-      ['---', 'id: TASK_2026_813', 'status: cancelled', 'title: Points at archived', 'labels: [archived]', 'superseded_by: TASK_2026_810', '---', ''].join('\n'),
+      [
+        '---',
+        'id: TASK_2026_813',
+        'status: cancelled',
+        'title: Points at archived',
+        'labels: [archived]',
+        'superseded_by: TASK_2026_810',
+        '---',
+        '',
+      ].join('\n'),
     );
 
     const planned = await doctor.plan(ROOT);
     expect(planned.ok).toBe(true);
     if (!planned.ok) return;
 
-    const dangling = planned.plan.warnings.filter((w) => w.code.startsWith('dangling_'));
+    const dangling = planned.plan.warnings.filter((w) =>
+      w.code.startsWith('dangling_'),
+    );
     expect(dangling).toEqual([]);
   });
 });

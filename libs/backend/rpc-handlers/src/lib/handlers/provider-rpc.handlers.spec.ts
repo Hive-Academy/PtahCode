@@ -427,10 +427,23 @@ function makeHarness(
     })),
   };
   const getEligibility = jest.fn(async (_workspaceRoot?: string): Promise<BackgroundEligibilityResult> => ({
-    cells: { 'setup-tools': {}, 'setup-tools-off': {}, 'memory-curator': {}, enhancement: {} },
+    cells: {
+      'setup-tools': {},
+      'setup-tools-off': {},
+      'memory-curator': {},
+      enhancement: {},
+      intern: {},
+      'voice-refiner': {},
+    },
     facts: {},
     roleCells: BACKGROUND_ROLE_CELLS,
-    inherited: { setup: null, 'memory-curator': null, enhancement: null },
+    inherited: {
+      setup: null,
+      'memory-curator': null,
+      enhancement: null,
+      intern: null,
+      'voice-refiner': null,
+    },
   }));
   const handlers = new ProviderRpcHandlers(
     logger as unknown as Logger,

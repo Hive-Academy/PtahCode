@@ -1,0 +1,44 @@
+<ptah-section-frame
+  heading="Who owns which data"
+  description="Each record belongs to one part. That part is the one place that may change it."
+  [startOpen]="startOpen()"
+>
+  @if (groups().length === 0) {
+    <p class="empty np-body" data-testid="entities-empty">
+      No records listed yet.
+    </p>
+  } @else {
+    <ul class="owners">
+      @for (group of groups(); track group.key) {
+        <li
+          class="owner"
+          [attr.data-testid]="'owner-' + group.key"
+          [style.--pc]="group.part ? 'var(--proj-' + group.part.color + ')' : null"
+        >
+          <h3 class="owner-head">
+            @if (group.part; as part) {
+              <span class="glyph" aria-hidden="true">{{ part.glyph }}</span>
+              <span class="owner-name">{{ part.name }}</span>
+              <span class="owner-class">{{ group.classLabel }}</span>
+            } @else {
+              <span class="owner-name">Owner not named</span>
+            }
+          </h3>
+          <ul class="records">
+            @for (rec of group.records; track rec.entity.id) {
+              <li class="record" [attr.data-testid]="'record-' + rec.entity.id">
+                <strong class="record-name">{{ rec.entity.name }}</strong>
+                @if (rec.entity.note) {
+                  <span class="record-note">{{ rec.entity.note }}</span>
+                }
+                @if (rec.pointsTo.length > 0) {
+                  <span class="record-note">Points to: {{ rec.pointsTo.join(', ') }}</span>
+                }
+              </li>
+            }
+          </ul>
+        </li>
+      }
+    </ul>
+  }
+</ptah-section-frame>

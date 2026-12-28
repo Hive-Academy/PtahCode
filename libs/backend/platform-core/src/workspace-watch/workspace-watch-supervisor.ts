@@ -408,7 +408,9 @@ export class WorkspaceWatchSupervisor implements IWorkspaceWatcher {
         return;
       case 'notice':
         this.diagnose({
-          level: 'info',
+          // The watch budget is the one notice a developer must act on: past
+          // this point another program's watcher fails with ENOSPC.
+          level: message.code === 'watch-budget-high' ? 'warn' : 'info',
           message: `[WorkspaceWatcher] ${message.code}`,
           detail: {
             root: message.root,

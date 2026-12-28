@@ -21,7 +21,10 @@
 import { computed, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { NativeDrawerComponent, PROVIDER_MODELS_LOADER } from '@ptah-extension/ui';
+import {
+  NativeDrawerComponent,
+  PROVIDER_MODELS_LOADER,
+} from '@ptah-extension/ui';
 import { CliSetupService, VSCodeService } from '@ptah-extension/core';
 import * as shared from '@ptah-extension/shared';
 import type {
@@ -31,7 +34,10 @@ import type {
   AuthVerifyDraftConnectionResult,
   ProbeFailureReason,
 } from '@ptah-extension/shared';
-import { ProviderSetupWizardComponent, type ProviderWizardCommit } from './provider-setup-wizard.component';
+import {
+  ProviderSetupWizardComponent,
+  type ProviderWizardCommit,
+} from './provider-setup-wizard.component';
 import { CliSetupGuideComponent } from './cli-setup/cli-setup-guide.component';
 
 /** Setup-guide service stub: no RPC; `available` mirrors the Electron host. */
@@ -119,7 +125,10 @@ function verifyEcho(): jest.Mock<
 
 function failEcho(
   reason: ProbeFailureReason,
-): jest.Mock<Promise<AuthVerifyDraftConnectionResult>, [AuthVerifyDraftConnectionParams]> {
+): jest.Mock<
+  Promise<AuthVerifyDraftConnectionResult>,
+  [AuthVerifyDraftConnectionParams]
+> {
   return jest.fn((params: AuthVerifyDraftConnectionParams) =>
     Promise.resolve(failedResult(params.probeId, reason)),
   );
@@ -136,16 +145,18 @@ function createComponent(
   ref.setInput(
     'verifyDraftConnection',
     verify ??
-      jest.fn<Promise<AuthVerifyDraftConnectionResult>, [AuthVerifyDraftConnectionParams]>(
-        () => new Promise(() => undefined),
-      ),
+      jest.fn<
+        Promise<AuthVerifyDraftConnectionResult>,
+        [AuthVerifyDraftConnectionParams]
+      >(() => new Promise(() => undefined)),
   );
   ref.setInput(
     'cancelDraftVerification',
     cancel ??
-      jest.fn<Promise<AuthCancelDraftVerificationResult>, [AuthCancelDraftVerificationParams]>(
-        () => Promise.resolve({ cancelled: true }),
-      ),
+      jest.fn<
+        Promise<AuthCancelDraftVerificationResult>,
+        [AuthCancelDraftVerificationParams]
+      >(() => Promise.resolve({ cancelled: true })),
   );
   for (const [key, value] of Object.entries(inputs)) {
     ref.setInput(key, value);
@@ -159,7 +170,9 @@ function root(
 ): HTMLElement {
   const drawer = fixture.debugElement.query(By.directive(NativeDrawerComponent))
     ?.componentInstance as NativeDrawerComponent | undefined;
-  return drawer?.panel()?.nativeElement ?? (fixture.nativeElement as HTMLElement);
+  return (
+    drawer?.panel()?.nativeElement ?? (fixture.nativeElement as HTMLElement)
+  );
 }
 
 function query(
@@ -228,7 +241,9 @@ function expectFloatingControl(
   expect(control).not.toBeNull();
   const field = control?.closest('ptah-field');
   expect(field).not.toBeNull();
-  expect(field?.querySelector('[data-ptah-field]')?.getAttribute('data-appearance')).toBe('floating');
+  expect(
+    field?.querySelector('[data-ptah-field]')?.getAttribute('data-appearance'),
+  ).toBe('floating');
   const label = field?.querySelector('label[for]') as HTMLLabelElement | null;
   expect(label).not.toBeNull();
   expect(label?.textContent?.trim()).toBe(labelText);
@@ -236,19 +251,29 @@ function expectFloatingControl(
   expect(label?.htmlFor).toBe(control?.id);
 }
 
-function expectResolvedLabels(fixture: ComponentFixture<ProviderSetupWizardComponent>): void {
+function expectResolvedLabels(
+  fixture: ComponentFixture<ProviderSetupWizardComponent>,
+): void {
   const container = root(fixture);
-  for (const label of container.querySelectorAll<HTMLLabelElement>('label[for]')) {
+  for (const label of container.querySelectorAll<HTMLLabelElement>(
+    'label[for]',
+  )) {
     expect(label.htmlFor).toBeTruthy();
-    expect(container.querySelectorAll(`[id="${label.htmlFor}"]`)).toHaveLength(1);
+    expect(container.querySelectorAll(`[id="${label.htmlFor}"]`)).toHaveLength(
+      1,
+    );
   }
-  for (const control of container.querySelectorAll<HTMLInputElement>('input:not([type="radio"]):not([type="checkbox"]), select, textarea')) {
+  for (const control of container.querySelectorAll<HTMLInputElement>(
+    'input:not([type="radio"]):not([type="checkbox"]), select, textarea',
+  )) {
     expect(control.closest('ptah-field')).not.toBeNull();
   }
 }
 
 /** Walks: provider → credential (key) → verify (verified) → models → scope. */
-async function reachScope(fixture: ComponentFixture<ProviderSetupWizardComponent>): Promise<void> {
+async function reachScope(
+  fixture: ComponentFixture<ProviderSetupWizardComponent>,
+): Promise<void> {
   selectProvider(fixture, 'requesty');
   click(fixture, 'wizard-continue');
   typeInto(fixture, 'wizard-api-key', 'sk-test-123');
@@ -265,7 +290,9 @@ async function reachScope(fixture: ComponentFixture<ProviderSetupWizardComponent
 describe('ProviderSetupWizardComponent', () => {
   beforeAll(() => {
     // jsdom needs a dialog stub. Native focus behaviour is covered by the Electron scenario.
-    HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+    HTMLDialogElement.prototype.showModal ??= function (
+      this: HTMLDialogElement,
+    ) {
       this.setAttribute('open', '');
     };
     HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
@@ -292,75 +319,125 @@ describe('ProviderSetupWizardComponent', () => {
   });
 
   describe('opening and step machine', () => {
+    it('describes the Pi model source in the desktop picker', () => {
+      const fixture = createComponent({
+        offeredProviderSessionIds: ['ptah-pi'],
+        piSettingsAvailable: true,
+      });
+      expect(root(fixture).textContent).toContain('Choose a model source');
+    });
+
+    it('ignores a Pi deep link without desktop settings', () => {
+      const fixture = createComponent({ deepLinkProviderId: 'ptah-pi' });
+      expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
+    });
+
     it('keeps step direction and panel wrappers for Continue, Back, and a direct jump', () => {
       const fixture = createComponent();
       const element = root(fixture);
       const stage = element.querySelector<HTMLElement>('.ptah-motion-stage');
-      expect(query(fixture, 'wizard-step-provider')?.classList.contains('ptah-motion-panel')).toBe(true);
+      expect(
+        query(fixture, 'wizard-step-provider')?.classList.contains(
+          'ptah-motion-panel',
+        ),
+      ).toBe(true);
 
       selectProvider(fixture, 'requesty');
       click(fixture, 'wizard-continue');
       expect(stage?.getAttribute('data-motion-dir')).toBe('forward');
-      expect(query(fixture, 'wizard-step-credential')?.classList.contains('ptah-motion-panel')).toBe(true);
-      expect(query(fixture, 'wizard-step-credential')?.querySelector('.ptah-motion-stage > .ptah-motion-panel')).not.toBeNull();
-      expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
+      expect(
+        query(fixture, 'wizard-step-credential')?.classList.contains(
+          'ptah-motion-panel',
+        ),
+      ).toBe(true);
+      expect(
+        query(fixture, 'wizard-step-credential')?.querySelector(
+          '.ptah-motion-stage > .ptah-motion-panel',
+        ),
+      ).not.toBeNull();
+      expect(
+        stage?.querySelectorAll(':scope > .ptah-motion-panel'),
+      ).toHaveLength(1);
 
       typeInto(fixture, 'wizard-api-key', 'sk-test-123');
       click(fixture, 'wizard-continue');
-      expect(query(fixture, 'wizard-step-verify')?.classList.contains('ptah-motion-panel')).toBe(true);
+      expect(
+        query(fixture, 'wizard-step-verify')?.classList.contains(
+          'ptah-motion-panel',
+        ),
+      ).toBe(true);
       click(fixture, 'wizard-step-link');
       expect(stage?.getAttribute('data-motion-dir')).toBe('back');
       expect(query(fixture, 'wizard-step-provider')).not.toBeNull();
-      expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
+      expect(
+        stage?.querySelectorAll(':scope > .ptah-motion-panel'),
+      ).toHaveLength(1);
     });
 
     it('settles a rapid Provider to Credential to Provider switch on one backward panel', () => {
       const fixture = createComponent();
-      const stage = root(fixture).querySelector<HTMLElement>('.ptah-motion-stage');
+      const stage =
+        root(fixture).querySelector<HTMLElement>('.ptah-motion-stage');
       selectProvider(fixture, 'requesty');
       click(fixture, 'wizard-continue');
       expect(stage?.getAttribute('data-motion-dir')).toBe('forward');
       click(fixture, 'wizard-back');
       expect(stage?.getAttribute('data-motion-dir')).toBe('back');
-      expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
+      expect(
+        stage?.querySelectorAll(':scope > .ptah-motion-panel'),
+      ).toHaveLength(1);
       expect(query(fixture, 'wizard-step-provider')).not.toBeNull();
     });
 
     it('has no function-valued leave callbacks in the Credential subtree', () => {
       const fixture = createComponent();
       // This fails with the callback-based mode leaves that retained the outer step in Electron.
-      expect(Reflect.has(fixture.componentInstance, 'leaveCredentialModePanel')).toBe(false);
-      expect(Reflect.has(fixture.componentInstance, 'leaveSensitivePanel')).toBe(false);
+      expect(
+        Reflect.has(fixture.componentInstance, 'leaveCredentialModePanel'),
+      ).toBe(false);
+      expect(
+        Reflect.has(fixture.componentInstance, 'leaveSensitivePanel'),
+      ).toBe(false);
     });
 
     it('removes the old Credential step through Continue, Back, Continue with no animations', () => {
       const fixture = createComponent();
-      const stage = root(fixture).querySelector<HTMLElement>(
-        '.ptah-motion-stage',
-      );
+      const stage =
+        root(fixture).querySelector<HTMLElement>('.ptah-motion-stage');
       selectProvider(fixture, 'requesty');
       click(fixture, 'wizard-continue');
       const oldCredential = query(fixture, 'wizard-step-credential');
       if (!oldCredential) throw new Error('missing credential step');
-      Object.defineProperty(oldCredential, 'getAnimations', { value: () => [] });
+      Object.defineProperty(oldCredential, 'getAnimations', {
+        value: () => [],
+      });
 
       click(fixture, 'wizard-back');
       expect(stage?.getAttribute('data-motion-dir')).toBe('back');
       expect(oldCredential.hasAttribute('inert')).toBe(true);
       expect(oldCredential.getAttribute('aria-hidden')).toBe('true');
-      expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
+      expect(
+        stage?.querySelectorAll(':scope > .ptah-motion-panel'),
+      ).toHaveLength(1);
       expect(query(fixture, 'wizard-step-credential')).toBeNull();
 
       click(fixture, 'wizard-continue');
-      expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
+      expect(
+        stage?.querySelectorAll(':scope > .ptah-motion-panel'),
+      ).toHaveLength(1);
       expect(query(fixture, 'wizard-step-provider')).toBeNull();
       expect(query(fixture, 'wizard-step-credential')).not.toBe(oldCredential);
     });
 
     it('opens on the Provider step with five steps and a disabled Continue', () => {
       const fixture = createComponent();
-      expect(query(fixture, 'wizard-title')?.textContent?.trim()).toBe('Connect provider');
-      expect(root(fixture).querySelectorAll('[data-testid="wizard-step-link"]').length).toBe(0);
+      expect(query(fixture, 'wizard-title')?.textContent?.trim()).toBe(
+        'Connect provider',
+      );
+      expect(
+        root(fixture).querySelectorAll('[data-testid="wizard-step-link"]')
+          .length,
+      ).toBe(0);
       const current = root(fixture).querySelector('li[aria-current="step"]');
       expect(current?.textContent).toContain('Provider');
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
@@ -381,18 +458,35 @@ describe('ProviderSetupWizardComponent', () => {
         providersWithDefaults: new Set(['requesty']),
       });
       const fieldset = query(fixture, 'wizard-provider-options');
-      const radios = Array.from(fieldset?.querySelectorAll<HTMLInputElement>('input[type="radio"]') ?? []);
-      expect(radios.slice(-3, -1).map((radio) => radio.value)).toEqual(['anthropic', 'requesty']);
-      expect(radios.every((radio) => radio.name === 'wizard-provider')).toBe(true);
-      expect(radios.at(-1)).toBe(query(fixture, 'wizard-provider-custom-radio'));
-      const requesty = fieldset?.querySelector('[data-provider="requesty"]');
-      expect(requesty?.querySelector('[data-testid="wizard-provider-connected"]')?.textContent).toContain('Connected');
-      expect(requesty?.textContent).toContain('Routed multi-model access via Anthropic-compatible API');
-      expect(requesty?.textContent).toContain('Default models available');
-      expect(fieldset?.querySelectorAll('[data-testid="wizard-provider-connected"]')).toHaveLength(2);
-      expect(query(fixture, 'wizard-provider-custom-option')?.textContent).toContain(
-        'OpenAI- or Anthropic-compatible self-hosted endpoint',
+      const radios = Array.from(
+        fieldset?.querySelectorAll<HTMLInputElement>('input[type="radio"]') ??
+          [],
       );
+      expect(radios.slice(-3, -1).map((radio) => radio.value)).toEqual([
+        'anthropic',
+        'requesty',
+      ]);
+      expect(radios.every((radio) => radio.name === 'wizard-provider')).toBe(
+        true,
+      );
+      expect(radios.at(-1)).toBe(
+        query(fixture, 'wizard-provider-custom-radio'),
+      );
+      const requesty = fieldset?.querySelector('[data-provider="requesty"]');
+      expect(
+        requesty?.querySelector('[data-testid="wizard-provider-connected"]')
+          ?.textContent,
+      ).toContain('Connected');
+      expect(requesty?.textContent).toContain(
+        'Routed multi-model access via Anthropic-compatible API',
+      );
+      expect(requesty?.textContent).toContain('Default models available');
+      expect(
+        fieldset?.querySelectorAll('[data-testid="wizard-provider-connected"]'),
+      ).toHaveLength(2);
+      expect(
+        query(fixture, 'wizard-provider-custom-option')?.textContent,
+      ).toContain('OpenAI- or Anthropic-compatible self-hosted endpoint');
     });
 
     it('emits the row sign-in shortcut immediately with no draft', () => {
@@ -401,12 +495,16 @@ describe('ProviderSetupWizardComponent', () => {
       const stepAction = jest.fn();
       fixture.componentInstance.signInShortcut.subscribe(shortcut);
       fixture.componentInstance.externalActionRequested.subscribe(stepAction);
-      const signIn = root(fixture).querySelector('[data-provider="openai-codex"] button') as HTMLButtonElement;
+      const signIn = root(fixture).querySelector(
+        '[data-provider="openai-codex"] button',
+      ) as HTMLButtonElement;
       expect(signIn.closest('label')).toBeNull();
       signIn.click();
       expect(shortcut).toHaveBeenCalledWith('openai-codex');
       expect(stepAction).not.toHaveBeenCalled();
-      expect(root(fixture).querySelector('input[type="radio"]:checked')).toBeNull();
+      expect(
+        root(fixture).querySelector('input[type="radio"]:checked'),
+      ).toBeNull();
       fixture.detectChanges();
       expect(discardDialog()).toBeNull();
 
@@ -418,14 +516,16 @@ describe('ProviderSetupWizardComponent', () => {
     it.each(['selection', 'search'] as const)(
       'keeps the %s draft until Discard confirms the row sign-in shortcut',
       (draft) => {
-        const fixture = draft === 'selection'
-          ? createComponent({ deepLinkProviderId: 'requesty' })
-          : createComponent();
+        const fixture =
+          draft === 'selection'
+            ? createComponent({ deepLinkProviderId: 'requesty' })
+            : createComponent();
         const shortcut = jest.fn();
         const closed = jest.fn();
         fixture.componentInstance.signInShortcut.subscribe(shortcut);
         fixture.componentInstance.closed.subscribe(closed);
-        if (draft === 'search') typeInto(fixture, 'wizard-provider-search', 'codex');
+        if (draft === 'search')
+          typeInto(fixture, 'wizard-provider-search', 'codex');
         const signIn = root(fixture).querySelector(
           '[data-provider="openai-codex"] button',
         ) as HTMLButtonElement;
@@ -441,11 +541,14 @@ describe('ProviderSetupWizardComponent', () => {
         expect(discardDialog()).toBeNull();
         expect(shortcut).not.toHaveBeenCalled();
         if (draft === 'selection') {
-          expect(root(fixture).querySelector('input[type="radio"]:checked')?.value)
-            .toBe('requesty');
+          expect(
+            root(fixture).querySelector('input[type="radio"]:checked')?.value,
+          ).toBe('requesty');
         } else {
-          expect((query(fixture, 'wizard-provider-search') as HTMLInputElement).value)
-            .toBe('codex');
+          expect(
+            (query(fixture, 'wizard-provider-search') as HTMLInputElement)
+              .value,
+          ).toBe('codex');
         }
 
         signIn.click();
@@ -468,15 +571,22 @@ describe('ProviderSetupWizardComponent', () => {
       retryButton?.focus();
       retryButton?.click();
       expect(retry).toHaveBeenCalledTimes(1);
-      expect(document.activeElement).toBe(query(fixture, 'wizard-provider-search'));
+      expect(document.activeElement).toBe(
+        query(fixture, 'wizard-provider-search'),
+      );
 
       fixture.componentRef.setInput('connectionsStatus', 'loading');
       fixture.detectChanges();
-      expect(query(fixture, 'wizard-provider-loading')?.querySelectorAll('ptah-skeleton')).toHaveLength(4);
+      expect(
+        query(fixture, 'wizard-provider-loading')?.querySelectorAll(
+          'ptah-skeleton',
+        ),
+      ).toHaveLength(4);
       expect(query(fixture, 'wizard-provider-radio')).toBeNull();
-      expect(query(fixture, 'wizard-step-provider')?.querySelector('[role="status"]')?.textContent).toContain(
-        'Checking connected providers…',
-      );
+      expect(
+        query(fixture, 'wizard-step-provider')?.querySelector('[role="status"]')
+          ?.textContent,
+      ).toContain('Checking connected providers…');
 
       fixture.componentRef.setInput('connectionsStatus', 'ready');
       fixture.detectChanges();
@@ -488,19 +598,29 @@ describe('ProviderSetupWizardComponent', () => {
       const antigravity = '[name="wizard-provider"][value="antigravity-cli"]';
       expect(root(createComponent()).querySelector(antigravity)).toBeNull();
       expect(
-        root(createComponent({ offeredProviderSessionIds: ['antigravity-cli', 'copilot-cli'] })).querySelector(antigravity),
+        root(
+          createComponent({
+            offeredProviderSessionIds: ['antigravity-cli', 'copilot-cli'],
+          }),
+        ).querySelector(antigravity),
       ).not.toBeNull();
     });
 
     it('filters provider options and offers Clear search when nothing matches', () => {
       const fixture = createComponent();
       typeInto(fixture, 'wizard-provider-search', 'requesty');
-      expect(root(fixture).querySelectorAll('[data-testid="wizard-provider-radio"]').length).toBe(1);
+      expect(
+        root(fixture).querySelectorAll('[data-testid="wizard-provider-radio"]')
+          .length,
+      ).toBe(1);
       typeInto(fixture, 'wizard-provider-search', 'no-such-provider');
-      expect(query(fixture, 'wizard-provider-no-match')?.textContent).toContain('No providers match');
+      expect(query(fixture, 'wizard-provider-no-match')?.textContent).toContain(
+        'No providers match',
+      );
       click(fixture, 'wizard-clear-search');
       expect(
-        root(fixture).querySelectorAll('[data-testid="wizard-provider-radio"]').length,
+        root(fixture).querySelectorAll('[data-testid="wizard-provider-radio"]')
+          .length,
       ).toBeGreaterThan(1);
     });
 
@@ -512,12 +632,12 @@ describe('ProviderSetupWizardComponent', () => {
       customRadio?.click();
       fixture.detectChanges();
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
-      expect(query(fixture, 'wizard-custom-name-error')?.textContent?.trim()).toBe(
-        'Enter a name for the connection.',
-      );
-      expect(query(fixture, 'wizard-custom-protocol-error')?.textContent?.trim()).toBe(
-        'Choose a compatibility protocol.',
-      );
+      expect(
+        query(fixture, 'wizard-custom-name-error')?.textContent?.trim(),
+      ).toBe('Enter a name for the connection.');
+      expect(
+        query(fixture, 'wizard-custom-protocol-error')?.textContent?.trim(),
+      ).toBe('Choose a compatibility protocol.');
       typeInto(fixture, 'wizard-custom-name', 'My gateway');
       click(fixture, 'wizard-protocol-anthropic');
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
@@ -548,7 +668,9 @@ describe('ProviderSetupWizardComponent', () => {
       expect(links.length).toBeGreaterThanOrEqual(1);
       links[0].click();
       fixture.detectChanges();
-      expect(query(fixture, 'wizard-step-heading')?.textContent?.trim()).toBe('Provider');
+      expect(query(fixture, 'wizard-step-heading')?.textContent?.trim()).toBe(
+        'Provider',
+      );
     });
 
     it('revisits a completed step only when the probe is not in flight', () => {
@@ -557,7 +679,9 @@ describe('ProviderSetupWizardComponent', () => {
       click(fixture, 'wizard-continue');
       click(fixture, 'wizard-step-link');
       fixture.detectChanges();
-      expect(query(fixture, 'wizard-step-heading')?.textContent?.trim()).toBe('Provider');
+      expect(query(fixture, 'wizard-step-heading')?.textContent?.trim()).toBe(
+        'Provider',
+      );
     });
   });
 
@@ -571,10 +695,14 @@ describe('ProviderSetupWizardComponent', () => {
       const toggle = button(fixture, 'wizard-key-visibility');
       expect(toggle?.getAttribute('aria-pressed')).toBe('false');
       expect(toggle?.getAttribute('aria-label')).toBe('Show API key');
-      expect(toggle?.closest('ptah-field')).toBe(keyInput.closest('ptah-field'));
+      expect(toggle?.closest('ptah-field')).toBe(
+        keyInput.closest('ptah-field'),
+      );
       toggle?.click();
       fixture.detectChanges();
-      expect((query(fixture, 'wizard-api-key') as HTMLInputElement).type).toBe('text');
+      expect((query(fixture, 'wizard-api-key') as HTMLInputElement).type).toBe(
+        'text',
+      );
       expect(toggle?.getAttribute('aria-pressed')).toBe('true');
       expect(toggle?.getAttribute('aria-label')).toBe('Show API key');
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
@@ -586,15 +714,18 @@ describe('ProviderSetupWizardComponent', () => {
       const fixture = createComponent();
       selectProvider(fixture, 'requesty');
       click(fixture, 'wizard-continue');
-      expect(query(fixture, 'wizard-credential-error')?.textContent?.trim()).toBe(
-        'Enter an API key to continue.',
-      );
+      expect(
+        query(fixture, 'wizard-credential-error')?.textContent?.trim(),
+      ).toBe('Enter an API key to continue.');
     });
 
     it('B2-1: offers Verify saved key and Replace key, and a stored key needs no re-entry', () => {
       const fixture = createComponent({ existingCredentialPresent: true });
-      selectProvider(fixture, 'requesty'); click(fixture, 'wizard-continue');
-      expect(query(fixture, 'wizard-key-stored')?.textContent?.trim()).toBe('Key saved');
+      selectProvider(fixture, 'requesty');
+      click(fixture, 'wizard-continue');
+      expect(query(fixture, 'wizard-key-stored')?.textContent?.trim()).toBe(
+        'Key saved',
+      );
       expect(button(fixture, 'wizard-verify-stored-key')).not.toBeNull();
       expect(button(fixture, 'wizard-replace-key')).not.toBeNull();
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
@@ -620,13 +751,17 @@ describe('ProviderSetupWizardComponent', () => {
 
     it('reports the in-flight sign-in and offers Cancel sign-in', () => {
       const fixture = createComponent({
-        externalAuth: { signInState: 'in-flight', accountLabel: null, cliInstalled: null },
+        externalAuth: {
+          signInState: 'in-flight',
+          accountLabel: null,
+          cliInstalled: null,
+        },
       });
       selectProvider(fixture, 'openai-codex');
       click(fixture, 'wizard-continue');
-      expect(query(fixture, 'wizard-sign-in-waiting')?.textContent?.trim()).toBe(
-        'Waiting for sign-in…',
-      );
+      expect(
+        query(fixture, 'wizard-sign-in-waiting')?.textContent?.trim(),
+      ).toBe('Waiting for sign-in…');
       const emitted: string[] = [];
       fixture.componentInstance.externalActionRequested.subscribe((action) => {
         emitted.push(action.action);
@@ -637,7 +772,11 @@ describe('ProviderSetupWizardComponent', () => {
 
     it('unlocks the step when the host reports a signed-in account', () => {
       const fixture = createComponent({
-        externalAuth: { signInState: 'signed-in', accountLabel: 'octocat', cliInstalled: null },
+        externalAuth: {
+          signInState: 'signed-in',
+          accountLabel: 'octocat',
+          cliInstalled: null,
+        },
       });
       selectProvider(fixture, 'openai-codex');
       click(fixture, 'wizard-continue');
@@ -648,7 +787,9 @@ describe('ProviderSetupWizardComponent', () => {
     });
 
     it('embeds the setup guide for a signed-out Copilot CLI and keeps Check again', () => {
-      const fixture = createComponent({ offeredProviderSessionIds: ['copilot-cli'] });
+      const fixture = createComponent({
+        offeredProviderSessionIds: ['copilot-cli'],
+      });
       const action = jest.fn();
       fixture.componentInstance.externalActionRequested.subscribe(action);
       selectProvider(fixture, 'copilot-cli');
@@ -660,10 +801,15 @@ describe('ProviderSetupWizardComponent', () => {
       expect(query(fixture, 'wizard-cli-login')).toBeNull();
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
       click(fixture, 'wizard-cli-check');
-      expect(action).toHaveBeenCalledWith({ providerId: 'copilot-cli', action: 'cli-check' });
+      expect(action).toHaveBeenCalledWith({
+        providerId: 'copilot-cli',
+        action: 'cli-check',
+      });
 
       fixture.componentRef.setInput('externalAuth', {
-        signInState: 'signed-in', accountLabel: null, cliInstalled: true,
+        signInState: 'signed-in',
+        accountLabel: null,
+        cliInstalled: true,
       });
       fixture.detectChanges();
       expect(guide(fixture)).toBeNull();
@@ -675,7 +821,11 @@ describe('ProviderSetupWizardComponent', () => {
       (id) => {
         const fixture = createComponent({
           offeredProviderSessionIds: [id],
-          externalAuth: { signInState: 'idle', accountLabel: null, cliInstalled: false },
+          externalAuth: {
+            signInState: 'idle',
+            accountLabel: null,
+            cliInstalled: false,
+          },
         });
         selectProvider(fixture, id);
         click(fixture, 'wizard-continue');
@@ -688,9 +838,16 @@ describe('ProviderSetupWizardComponent', () => {
     it('sets the step intro line in the same type and spacing as the step text below it', () => {
       const fixture = createComponent({
         offeredProviderSessionIds: ['copilot-cli'],
-        externalAuth: { signInState: 'idle', accountLabel: null, cliInstalled: false },
+        externalAuth: {
+          signInState: 'idle',
+          accountLabel: null,
+          cliInstalled: false,
+        },
       });
-      fixture.componentRef.setInput('externalMessage', 'Install the Copilot CLI.');
+      fixture.componentRef.setInput(
+        'externalMessage',
+        'Install the Copilot CLI.',
+      );
       selectProvider(fixture, 'copilot-cli');
       click(fixture, 'wizard-continue');
       const intro = query(fixture, 'wizard-external-message');
@@ -701,7 +858,9 @@ describe('ProviderSetupWizardComponent', () => {
         expect(intro?.classList.contains(cls)).toBe(true);
         expect(below?.classList.contains(cls)).toBe(true);
       }
-      expect(intro?.classList.contains('mt-[var(--ptah-gap-controls)]')).toBe(true);
+      expect(intro?.classList.contains('mt-[var(--ptah-gap-controls)]')).toBe(
+        true,
+      );
     });
 
     it('replaces Open login with the guide for Claude CLI and rechecks through cli-check', () => {
@@ -720,7 +879,11 @@ describe('ProviderSetupWizardComponent', () => {
       expect(emitted).toEqual(['cli-check', 'cli-check']);
 
       const notInstalled = createComponent({
-        externalAuth: { signInState: 'idle', accountLabel: null, cliInstalled: false },
+        externalAuth: {
+          signInState: 'idle',
+          accountLabel: null,
+          cliInstalled: false,
+        },
       });
       selectProvider(notInstalled, 'claude-cli');
       click(notInstalled, 'wizard-continue');
@@ -728,7 +891,11 @@ describe('ProviderSetupWizardComponent', () => {
       expect(guide(notInstalled)?.phase()).toBe('missing');
 
       const installed = createComponent({
-        externalAuth: { signInState: 'signed-in', accountLabel: null, cliInstalled: true },
+        externalAuth: {
+          signInState: 'signed-in',
+          accountLabel: null,
+          cliInstalled: true,
+        },
       });
       selectProvider(installed, 'claude-cli');
       click(installed, 'wizard-continue');
@@ -770,20 +937,26 @@ describe('ProviderSetupWizardComponent', () => {
       // The poll is silent; the user's own "Check again" carries no flag.
       expect(silentFlags).toEqual([true]);
       fixture.componentRef.setInput('externalAuth', {
-        signInState: 'in-flight', accountLabel: null, cliInstalled: null,
+        signInState: 'in-flight',
+        accountLabel: null,
+        cliInstalled: null,
       });
       fixture.detectChanges();
       expect(guide(fixture)).toBe(firstGuide);
       expect(guide(fixture)?.phase()).toBe('signed-out');
       fixture.componentRef.setInput('externalAuth', {
-        signInState: 'idle', accountLabel: null, cliInstalled: true,
+        signInState: 'idle',
+        accountLabel: null,
+        cliInstalled: true,
       });
       fixture.detectChanges();
       await expect(notYet).resolves.toBe(false);
 
       const signedIn = check?.();
       fixture.componentRef.setInput('externalAuth', {
-        signInState: 'signed-in', accountLabel: null, cliInstalled: true,
+        signInState: 'signed-in',
+        accountLabel: null,
+        cliInstalled: true,
       });
       fixture.detectChanges();
       await expect(signedIn).resolves.toBe(true);
@@ -818,9 +991,9 @@ describe('ProviderSetupWizardComponent', () => {
       const fixture = createComponent();
       selectProvider(fixture, 'ollama');
       click(fixture, 'wizard-continue');
-      expect((query(fixture, 'wizard-base-url') as HTMLInputElement).value).toBe(
-        'http://127.0.0.1:11434',
-      );
+      expect(
+        (query(fixture, 'wizard-base-url') as HTMLInputElement).value,
+      ).toBe('http://127.0.0.1:11434');
       typeInto(fixture, 'wizard-base-url', 'not-a-url');
       expect(query(fixture, 'wizard-url-error')?.textContent?.trim()).toBe(
         'Enter an http:// or https:// URL.',
@@ -843,8 +1016,11 @@ describe('ProviderSetupWizardComponent', () => {
       click(fixture, 'wizard-provider-change-keep');
       expect(query(fixture, 'wizard-provider-change-review')).toBeNull();
       expect(
-        (root(fixture).querySelector('input[value="requesty"]') as HTMLInputElement | null)
-          ?.checked,
+        (
+          root(fixture).querySelector(
+            'input[value="requesty"]',
+          ) as HTMLInputElement | null
+        )?.checked,
       ).toBe(true);
     });
 
@@ -857,22 +1033,25 @@ describe('ProviderSetupWizardComponent', () => {
       selectProvider(fixture, 'ollama');
       click(fixture, 'wizard-provider-change-discard');
       expect(
-        (root(fixture).querySelector('input[value="ollama"]') as HTMLInputElement | null)
-          ?.checked,
+        (
+          root(fixture).querySelector(
+            'input[value="ollama"]',
+          ) as HTMLInputElement | null
+        )?.checked,
       ).toBe(true);
       click(fixture, 'wizard-continue');
-      expect((query(fixture, 'wizard-base-url') as HTMLInputElement).value).toBe(
-        'http://127.0.0.1:11434',
-      );
+      expect(
+        (query(fixture, 'wizard-base-url') as HTMLInputElement).value,
+      ).toBe('http://127.0.0.1:11434');
     });
   });
 
   describe('verification', () => {
     it('calls the verify seam with the draft params and never a persisted route', () => {
-      const verify =
-        jest.fn<Promise<AuthVerifyDraftConnectionResult>, [AuthVerifyDraftConnectionParams]>(
-          () => new Promise(() => undefined),
-        );
+      const verify = jest.fn<
+        Promise<AuthVerifyDraftConnectionResult>,
+        [AuthVerifyDraftConnectionParams]
+      >(() => new Promise(() => undefined));
       const fixture = createComponent({}, verify);
       selectProvider(fixture, 'requesty');
       click(fixture, 'wizard-continue');
@@ -883,7 +1062,10 @@ describe('ProviderSetupWizardComponent', () => {
       const params = verify.mock.calls[0][0];
       expect(params.providerId).toBe('requesty');
       expect(params.authMode).toBe('apiKey');
-      expect(params.credential).toEqual({ kind: 'apiKey', value: 'sk-test-123' });
+      expect(params.credential).toEqual({
+        kind: 'apiKey',
+        value: 'sk-test-123',
+      });
       expect(params.timeoutMs).toBe(30000);
       expect(params.baseUrl).toBeUndefined();
       expect(params.probeId).toMatch(/^draft-probe-\d+$/);
@@ -891,43 +1073,70 @@ describe('ProviderSetupWizardComponent', () => {
 
     it('B2-1: verifies the stored key on the host and saves a models-only edit without re-entry', async () => {
       const verify = verifyEcho();
-      const fixture = createComponent({ existingCredentialPresent: true }, verify);
-      selectProvider(fixture, 'requesty'); click(fixture, 'wizard-continue');
+      const fixture = createComponent(
+        { existingCredentialPresent: true },
+        verify,
+      );
+      selectProvider(fixture, 'requesty');
+      click(fixture, 'wizard-continue');
       click(fixture, 'wizard-verify-stored-key');
       expect(verify).toHaveBeenCalledTimes(1);
       const params = verify.mock.calls[0][0] as AuthVerifyDraftConnectionParams;
       // No secret crosses the boundary: the host reads its own stored key.
       expect(params.credential).toEqual({ kind: 'stored' });
-      await Promise.resolve(); await Promise.resolve(); fixture.detectChanges();
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
       expect(query(fixture, 'wizard-verify-success')).not.toBeNull();
-      click(fixture, 'wizard-continue'); click(fixture, 'wizard-continue');
+      click(fixture, 'wizard-continue');
+      click(fixture, 'wizard-continue');
       const commits: ProviderWizardCommit[] = [];
-      fixture.componentInstance.commitRequested.subscribe((commit) => commits.push(commit));
-      expect(query(fixture, 'wizard-review-credential')?.textContent?.trim()).toBe('Saved key (unchanged)');
+      fixture.componentInstance.commitRequested.subscribe((commit) =>
+        commits.push(commit),
+      );
+      expect(
+        query(fixture, 'wizard-review-credential')?.textContent?.trim(),
+      ).toBe('Saved key (unchanged)');
       click(fixture, 'wizard-commit');
-      expect(commits[0]).toMatchObject({ credential: null, existingKeyReused: true, verified: { probeId: params.probeId } });
+      expect(commits[0]).toMatchObject({
+        credential: null,
+        existingKeyReused: true,
+        verified: { probeId: params.probeId },
+      });
     });
 
     it('PR 581: Ollama Cloud (optional key) verifies its stored key without re-entry and sends no URL', async () => {
       const verify = verifyEcho();
-      const fixture = createComponent({ existingCredentialPresent: true }, verify);
-      selectProvider(fixture, 'ollama-cloud'); click(fixture, 'wizard-continue');
+      const fixture = createComponent(
+        { existingCredentialPresent: true },
+        verify,
+      );
+      selectProvider(fixture, 'ollama-cloud');
+      click(fixture, 'wizard-continue');
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
       click(fixture, 'wizard-verify-stored-key');
       const params = verify.mock.calls[0][0] as AuthVerifyDraftConnectionParams;
-      expect(params).toMatchObject({ providerId: 'ollama-cloud', credential: { kind: 'stored' } });
+      expect(params).toMatchObject({
+        providerId: 'ollama-cloud',
+        credential: { kind: 'stored' },
+      });
       // The host binds the stored key to the saved endpoint; no caller URL is sent.
       expect(params.baseUrl).toBeUndefined();
-      await Promise.resolve(); await Promise.resolve(); fixture.detectChanges();
-      click(fixture, 'wizard-continue'); click(fixture, 'wizard-continue');
-      expect(query(fixture, 'wizard-review-credential')?.textContent?.trim()).toBe('Saved key (unchanged)');
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+      click(fixture, 'wizard-continue');
+      click(fixture, 'wizard-continue');
+      expect(
+        query(fixture, 'wizard-review-credential')?.textContent?.trim(),
+      ).toBe('Saved key (unchanged)');
     });
 
     it('does not probe while the user types', () => {
-      const verify =
-        jest.fn<Promise<AuthVerifyDraftConnectionResult>, [AuthVerifyDraftConnectionParams]>(
-          () => new Promise(() => undefined),
-        );
+      const verify = jest.fn<
+        Promise<AuthVerifyDraftConnectionResult>,
+        [AuthVerifyDraftConnectionParams]
+      >(() => new Promise(() => undefined));
       const fixture = createComponent({}, verify);
       selectProvider(fixture, 'requesty');
       click(fixture, 'wizard-continue');
@@ -937,14 +1146,14 @@ describe('ProviderSetupWizardComponent', () => {
 
     it('shows the elapsed time while checking and cancels through the cancel seam', async () => {
       jest.useFakeTimers();
-      const verify =
-        jest.fn<Promise<AuthVerifyDraftConnectionResult>, [AuthVerifyDraftConnectionParams]>(
-          () => new Promise(() => undefined),
-        );
-      const cancel =
-        jest.fn<Promise<AuthCancelDraftVerificationResult>, [AuthCancelDraftVerificationParams]>(
-          () => Promise.resolve({ cancelled: true }),
-        );
+      const verify = jest.fn<
+        Promise<AuthVerifyDraftConnectionResult>,
+        [AuthVerifyDraftConnectionParams]
+      >(() => new Promise(() => undefined));
+      const cancel = jest.fn<
+        Promise<AuthCancelDraftVerificationResult>,
+        [AuthCancelDraftVerificationParams]
+      >(() => Promise.resolve({ cancelled: true }));
       const fixture = createComponent({}, verify, cancel);
       selectProvider(fixture, 'requesty');
       click(fixture, 'wizard-continue');
@@ -956,12 +1165,16 @@ describe('ProviderSetupWizardComponent', () => {
       expect(pulse?.classList).toContain('loading-spinner');
       jest.advanceTimersByTime(2000);
       fixture.detectChanges();
-      expect(query(fixture, 'wizard-verify-elapsed')?.textContent).toContain('2 s elapsed');
+      expect(query(fixture, 'wizard-verify-elapsed')?.textContent).toContain(
+        '2 s elapsed',
+      );
       click(fixture, 'wizard-verify-cancel');
       await jest.advanceTimersByTimeAsync(0);
       fixture.detectChanges();
       expect(cancel).toHaveBeenCalledTimes(1);
-      expect(cancel.mock.calls[0][0].probeId).toBe(verify.mock.calls[0][0].probeId);
+      expect(cancel.mock.calls[0][0].probeId).toBe(
+        verify.mock.calls[0][0].probeId,
+      );
       expect(query(fixture, 'wizard-verify-cancelled')?.textContent).toContain(
         'Connection check cancelled',
       );
@@ -969,12 +1182,14 @@ describe('ProviderSetupWizardComponent', () => {
 
     it('derives elapsed from the wall clock and cancels an active probe on destroy', async () => {
       jest.useFakeTimers({ now: Date.parse('2026-10-30T10:00:00.000Z') });
-      const verify = jest.fn<Promise<AuthVerifyDraftConnectionResult>, [AuthVerifyDraftConnectionParams]>(
-        () => new Promise(() => undefined),
-      );
-      const cancel = jest.fn<Promise<AuthCancelDraftVerificationResult>, [AuthCancelDraftVerificationParams]>(
-        () => Promise.resolve({ cancelled: true }),
-      );
+      const verify = jest.fn<
+        Promise<AuthVerifyDraftConnectionResult>,
+        [AuthVerifyDraftConnectionParams]
+      >(() => new Promise(() => undefined));
+      const cancel = jest.fn<
+        Promise<AuthCancelDraftVerificationResult>,
+        [AuthCancelDraftVerificationParams]
+      >(() => Promise.resolve({ cancelled: true }));
       const fixture = createComponent({}, verify, cancel);
       selectProvider(fixture, 'requesty');
       click(fixture, 'wizard-continue');
@@ -983,20 +1198,26 @@ describe('ProviderSetupWizardComponent', () => {
       click(fixture, 'wizard-verify-start');
       jest.advanceTimersByTime(2_000);
       fixture.detectChanges();
-      expect(query(fixture, 'wizard-verify-elapsed')?.textContent).toContain('2 s elapsed');
+      expect(query(fixture, 'wizard-verify-elapsed')?.textContent).toContain(
+        '2 s elapsed',
+      );
 
       fixture.destroy();
-      expect(cancel).toHaveBeenCalledWith({ probeId: verify.mock.calls[0][0].probeId });
+      expect(cancel).toHaveBeenCalledWith({
+        probeId: verify.mock.calls[0][0].probeId,
+      });
     });
 
     it('clears probe start when verification is invalidated', () => {
       jest.useFakeTimers({ now: Date.parse('2026-10-30T10:00:00.000Z') });
-      const verify = jest.fn<Promise<AuthVerifyDraftConnectionResult>, [AuthVerifyDraftConnectionParams]>(
-        () => new Promise(() => undefined),
-      );
-      const cancel = jest.fn<Promise<AuthCancelDraftVerificationResult>, [AuthCancelDraftVerificationParams]>(
-        () => Promise.resolve({ cancelled: true }),
-      );
+      const verify = jest.fn<
+        Promise<AuthVerifyDraftConnectionResult>,
+        [AuthVerifyDraftConnectionParams]
+      >(() => new Promise(() => undefined));
+      const cancel = jest.fn<
+        Promise<AuthCancelDraftVerificationResult>,
+        [AuthCancelDraftVerificationParams]
+      >(() => Promise.resolve({ cancelled: true }));
       const fixture = createComponent({}, verify, cancel);
       selectProvider(fixture, 'requesty');
       click(fixture, 'wizard-continue');
@@ -1005,47 +1226,51 @@ describe('ProviderSetupWizardComponent', () => {
       click(fixture, 'wizard-verify-start');
       fixture.componentInstance['invalidateVerification']();
       expect(fixture.componentInstance['elapsedSeconds']()).toBeNull();
-      expect(cancel).toHaveBeenCalledWith({ probeId: verify.mock.calls[0][0].probeId });
+      expect(cancel).toHaveBeenCalledWith({
+        probeId: verify.mock.calls[0][0].probeId,
+      });
       fixture.destroy();
     });
 
     it('settles probe to retryable failed state when cancellation dispatch rejects', async () => {
-        jest.useFakeTimers();
-        const verify =
-          jest.fn<Promise<AuthVerifyDraftConnectionResult>, [AuthVerifyDraftConnectionParams]>(
-            () => new Promise(() => undefined),
-          );
-        const cancel =
-          jest.fn<Promise<AuthCancelDraftVerificationResult>, [AuthCancelDraftVerificationParams]>(
-            () => Promise.reject(new Error('RPC cancel failed')),
-          );
-        const fixture = createComponent({}, verify, cancel);
-        selectProvider(fixture, 'requesty');
-        click(fixture, 'wizard-continue');
-        typeInto(fixture, 'wizard-api-key', 'sk-test-123');
-        click(fixture, 'wizard-continue');
-        click(fixture, 'wizard-verify-start');
-        expect(query(fixture, 'wizard-verify-checking')).not.toBeNull();
-        jest.advanceTimersByTime(2000);
-        fixture.detectChanges();
-        expect(query(fixture, 'wizard-verify-elapsed')?.textContent).toContain('2 s elapsed');
+      jest.useFakeTimers();
+      const verify = jest.fn<
+        Promise<AuthVerifyDraftConnectionResult>,
+        [AuthVerifyDraftConnectionParams]
+      >(() => new Promise(() => undefined));
+      const cancel = jest.fn<
+        Promise<AuthCancelDraftVerificationResult>,
+        [AuthCancelDraftVerificationParams]
+      >(() => Promise.reject(new Error('RPC cancel failed')));
+      const fixture = createComponent({}, verify, cancel);
+      selectProvider(fixture, 'requesty');
+      click(fixture, 'wizard-continue');
+      typeInto(fixture, 'wizard-api-key', 'sk-test-123');
+      click(fixture, 'wizard-continue');
+      click(fixture, 'wizard-verify-start');
+      expect(query(fixture, 'wizard-verify-checking')).not.toBeNull();
+      jest.advanceTimersByTime(2000);
+      fixture.detectChanges();
+      expect(query(fixture, 'wizard-verify-elapsed')?.textContent).toContain(
+        '2 s elapsed',
+      );
 
-        click(fixture, 'wizard-verify-cancel');
-        await jest.advanceTimersByTimeAsync(0);
-        fixture.detectChanges();
+      click(fixture, 'wizard-verify-cancel');
+      await jest.advanceTimersByTimeAsync(0);
+      fixture.detectChanges();
 
-        expect(query(fixture, 'wizard-verify-checking')).toBeNull();
-        expect(query(fixture, 'wizard-verify-failure')).not.toBeNull();
-        expect(query(fixture, 'wizard-verify-cancelled')).toBeNull();
+      expect(query(fixture, 'wizard-verify-checking')).toBeNull();
+      expect(query(fixture, 'wizard-verify-failure')).not.toBeNull();
+      expect(query(fixture, 'wizard-verify-cancelled')).toBeNull();
 
-        // A settled probe no longer displays elapsed time.
-        jest.advanceTimersByTime(2000);
-        fixture.detectChanges();
+      // A settled probe no longer displays elapsed time.
+      jest.advanceTimersByTime(2000);
+      fixture.detectChanges();
 
-        // Retry is enabled: clicking retry starts a new probe
-        click(fixture, 'wizard-verify-retry');
-        fixture.detectChanges();
-        expect(verify).toHaveBeenCalledTimes(2);
+      // Retry is enabled: clicking retry starts a new probe
+      click(fixture, 'wizard-verify-retry');
+      fixture.detectChanges();
+      expect(verify).toHaveBeenCalledTimes(2);
     });
 
     it('unlocks Continue on a verified result and shows the checked meta', async () => {
@@ -1062,7 +1287,9 @@ describe('ProviderSetupWizardComponent', () => {
       expect(query(fixture, 'wizard-verify-success')?.textContent).toContain(
         'Connection verified.',
       );
-      expect(query(fixture, 'wizard-verify-meta')?.textContent).toContain('123 ms');
+      expect(query(fixture, 'wizard-verify-meta')?.textContent).toContain(
+        '123 ms',
+      );
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
     });
 
@@ -1081,16 +1308,20 @@ describe('ProviderSetupWizardComponent', () => {
       expect(query(fixture, 'wizard-failure-copy')?.textContent?.trim()).toBe(
         'The provider rejected this credential. Replace it or sign in again.',
       );
-      expect(query(fixture, 'wizard-verify-diagnostics')?.textContent).toContain(
-        'sanitized backend detail',
-      );
+      expect(
+        query(fixture, 'wizard-verify-diagnostics')?.textContent,
+      ).toContain('sanitized backend detail');
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
       // The masked draft is preserved and stays masked.
       const keyInput = query(fixture, 'wizard-edit-credential');
       expect(keyInput).not.toBeNull();
       click(fixture, 'wizard-edit-credential');
-      expect((query(fixture, 'wizard-api-key') as HTMLInputElement).value).toBe('sk-test-123');
-      expect((query(fixture, 'wizard-api-key') as HTMLInputElement).type).toBe('password');
+      expect((query(fixture, 'wizard-api-key') as HTMLInputElement).value).toBe(
+        'sk-test-123',
+      );
+      expect((query(fixture, 'wizard-api-key') as HTMLInputElement).type).toBe(
+        'password',
+      );
     });
 
     it('moves focus to the failure heading so the alert is announced once', async () => {
@@ -1105,7 +1336,9 @@ describe('ProviderSetupWizardComponent', () => {
       fixture.detectChanges();
       // The focus lands in a microtask after the render, so drain it first.
       await Promise.resolve();
-      expect(document.activeElement?.getAttribute('data-testid')).toBe('wizard-failure-heading');
+      expect(document.activeElement?.getAttribute('data-testid')).toBe(
+        'wizard-failure-heading',
+      );
       expect(query(fixture, 'wizard-failure-copy')?.textContent).toContain(
         'Could not reach 127.0.0.1:11434',
       );
@@ -1128,10 +1361,10 @@ describe('ProviderSetupWizardComponent', () => {
     });
 
     it('renders the unclassified copy when the seam rejects, without raw text', async () => {
-      const verify =
-        jest.fn<Promise<AuthVerifyDraftConnectionResult>, [AuthVerifyDraftConnectionParams]>(() =>
-          Promise.reject(new Error('ECONNRESET raw text')),
-        );
+      const verify = jest.fn<
+        Promise<AuthVerifyDraftConnectionResult>,
+        [AuthVerifyDraftConnectionParams]
+      >(() => Promise.reject(new Error('ECONNRESET raw text')));
       const fixture = createComponent({}, verify);
       selectProvider(fixture, 'requesty');
       click(fixture, 'wizard-continue');
@@ -1150,13 +1383,16 @@ describe('ProviderSetupWizardComponent', () => {
     it('discards a late result from a superseded probe', async () => {
       const first = deferred<AuthVerifyDraftConnectionResult>();
       const verify = jest
-        .fn<Promise<AuthVerifyDraftConnectionResult>, [AuthVerifyDraftConnectionParams]>()
+        .fn<
+          Promise<AuthVerifyDraftConnectionResult>,
+          [AuthVerifyDraftConnectionParams]
+        >()
         .mockReturnValueOnce(first.promise)
         .mockImplementation(() => new Promise(() => undefined));
-      const cancel =
-        jest.fn<Promise<AuthCancelDraftVerificationResult>, [AuthCancelDraftVerificationParams]>(
-          () => Promise.resolve({ cancelled: true }),
-        );
+      const cancel = jest.fn<
+        Promise<AuthCancelDraftVerificationResult>,
+        [AuthCancelDraftVerificationParams]
+      >(() => Promise.resolve({ cancelled: true }));
       const fixture = createComponent({}, verify, cancel);
       selectProvider(fixture, 'requesty');
       click(fixture, 'wizard-continue');
@@ -1169,7 +1405,9 @@ describe('ProviderSetupWizardComponent', () => {
       await fixture.whenStable();
       fixture.detectChanges();
       expect(query(fixture, 'wizard-verify-cancelled')).not.toBeNull();
-      const firstProbeId = (verify.mock.calls[0][0] as AuthVerifyDraftConnectionParams).probeId;
+      const firstProbeId = (
+        verify.mock.calls[0][0] as AuthVerifyDraftConnectionParams
+      ).probeId;
       // A retry starts probe 2, then the cancelled probe's result arrives late.
       click(fixture, 'wizard-verify-start');
       first.resolve(verifiedResult(firstProbeId));
@@ -1183,10 +1421,10 @@ describe('ProviderSetupWizardComponent', () => {
 
     it('leaves persisted settings untouched for a verify-then-cancel sequence', async () => {
       const verify = verifyEcho();
-      const cancel =
-        jest.fn<Promise<AuthCancelDraftVerificationResult>, [AuthCancelDraftVerificationParams]>(
-          () => Promise.resolve({ cancelled: true }),
-        );
+      const cancel = jest.fn<
+        Promise<AuthCancelDraftVerificationResult>,
+        [AuthCancelDraftVerificationParams]
+      >(() => Promise.resolve({ cancelled: true }));
       const fixture = createComponent({}, verify, cancel);
       const commits: ProviderWizardCommit[] = [];
       const closings: number[] = [];
@@ -1241,7 +1479,9 @@ describe('ProviderSetupWizardComponent', () => {
       const sources = root(fixture).querySelectorAll(
         '[data-testid="wizard-tier-source"]',
       );
-      expect(sources[0].textContent?.trim()).toBe('Set in this wizard · kimi-k2-model');
+      expect(sources[0].textContent?.trim()).toBe(
+        'Set in this wizard · kimi-k2-model',
+      );
       expect(sources[1].textContent).toContain('Provider default');
       expect(sources[2].textContent).toContain('Provider default');
     });
@@ -1259,14 +1499,18 @@ describe('ProviderSetupWizardComponent', () => {
       fixture.detectChanges();
       click(fixture, 'wizard-continue');
       fixture.detectChanges();
-      const pickers = fixture.debugElement.queryAll(By.css('ptah-provider-model-picker'));
+      const pickers = fixture.debugElement.queryAll(
+        By.css('ptah-provider-model-picker'),
+      );
       pickers[1].componentInstance.selectionChange.emit({
         provider: 'requesty',
         model: 'other-model',
       });
       fixture.detectChanges();
       click(fixture, 'wizard-use-defaults');
-      const sources = root(fixture).querySelectorAll('[data-testid="wizard-tier-source"]');
+      const sources = root(fixture).querySelectorAll(
+        '[data-testid="wizard-tier-source"]',
+      );
       expect(sources[1].textContent).toContain('Provider default');
     });
 
@@ -1285,7 +1529,9 @@ describe('ProviderSetupWizardComponent', () => {
       fixture.detectChanges();
       expect(button(fixture, 'wizard-use-defaults')).toBeNull();
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
-      const pickers = fixture.debugElement.queryAll(By.css('ptah-provider-model-picker'));
+      const pickers = fixture.debugElement.queryAll(
+        By.css('ptah-provider-model-picker'),
+      );
       for (const [index, model] of ['m1', 'm2', 'm3'].entries()) {
         pickers[index].componentInstance.selectionChange.emit({
           provider: 'requesty',
@@ -1306,18 +1552,24 @@ describe('ProviderSetupWizardComponent', () => {
       fixture.componentInstance.commitRequested.subscribe((commit) => {
         commits.push(commit);
       });
-      expect(query(fixture, 'wizard-review-provider')?.textContent?.trim()).toBe('Requesty');
-      expect(query(fixture, 'wizard-review-credential')?.textContent?.trim()).toBe(
-        'Key entered for this setup',
+      expect(
+        query(fixture, 'wizard-review-provider')?.textContent?.trim(),
+      ).toBe('Requesty');
+      expect(
+        query(fixture, 'wizard-review-credential')?.textContent?.trim(),
+      ).toBe('Key entered for this setup');
+      expect(query(fixture, 'wizard-review-probe')?.textContent).toContain(
+        'Verified',
       );
-      expect(query(fixture, 'wizard-review-probe')?.textContent).toContain('Verified');
-      expect(query(fixture, 'wizard-review-tier')?.textContent?.trim()).toContain(
-        'Provider default',
-      );
+      expect(
+        query(fixture, 'wizard-review-tier')?.textContent?.trim(),
+      ).toContain('Provider default');
       click(fixture, 'wizard-activation-use-main-agent');
       click(fixture, 'wizard-commit');
       expect(commits).toHaveLength(1);
-      const probeId = (verify.mock.calls[0][0] as AuthVerifyDraftConnectionParams).probeId;
+      const probeId = (
+        verify.mock.calls[0][0] as AuthVerifyDraftConnectionParams
+      ).probeId;
       expect(commits[0]).toEqual({
         providerId: 'requesty',
         displayName: 'Requesty',
@@ -1348,30 +1600,55 @@ describe('ProviderSetupWizardComponent', () => {
       const verify = verifyEcho();
       const fixture = createComponent({}, verify);
       selectProvider(fixture, 'requesty');
-      fixture.componentRef.setInput('initialSetup', { providerId: 'requesty', baseUrl: null,
-        tiers: { sonnet: 'stored-sonnet', opus: 'stored-opus', haiku: null } });
+      fixture.componentRef.setInput('initialSetup', {
+        providerId: 'requesty',
+        baseUrl: null,
+        tiers: { sonnet: 'stored-sonnet', opus: 'stored-opus', haiku: null },
+      });
       fixture.detectChanges();
       click(fixture, 'wizard-continue');
       typeInto(fixture, 'wizard-api-key', 'sk-test-123');
-      click(fixture, 'wizard-continue'); click(fixture, 'wizard-verify-start');
-      await Promise.resolve(); await Promise.resolve(); fixture.detectChanges();
+      click(fixture, 'wizard-continue');
+      click(fixture, 'wizard-verify-start');
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
       click(fixture, 'wizard-continue');
       const wizard = fixture.componentInstance as unknown as {
-        onTierChange(key: 'everyday' | 'complex' | 'fast', selection: { provider: string; model: string }): void;
+        onTierChange(
+          key: 'everyday' | 'complex' | 'fast',
+          selection: { provider: string; model: string },
+        ): void;
       };
-      wizard.onTierChange('complex', { provider: 'requesty', model: 'edited-opus' });
+      wizard.onTierChange('complex', {
+        provider: 'requesty',
+        model: 'edited-opus',
+      });
       wizard.onTierChange('fast', { provider: 'requesty', model: 'new-haiku' });
       // Changed and then changed back: not an edit.
       wizard.onTierChange('everyday', { provider: 'requesty', model: 'other' });
-      wizard.onTierChange('everyday', { provider: 'requesty', model: 'stored-sonnet' });
+      wizard.onTierChange('everyday', {
+        provider: 'requesty',
+        model: 'stored-sonnet',
+      });
       fixture.detectChanges();
       click(fixture, 'wizard-continue');
       const commits: ProviderWizardCommit[] = [];
-      fixture.componentInstance.commitRequested.subscribe((commit) => commits.push(commit));
+      fixture.componentInstance.commitRequested.subscribe((commit) =>
+        commits.push(commit),
+      );
       click(fixture, 'wizard-commit');
-      expect(commits[0].tierSnapshot).toEqual({ everyday: 'stored-sonnet', complex: 'stored-opus', fast: null });
+      expect(commits[0].tierSnapshot).toEqual({
+        everyday: 'stored-sonnet',
+        complex: 'stored-opus',
+        fast: null,
+      });
       expect(commits[0].editedTiers).toEqual(['complex', 'fast']);
-      expect(commits[0].tiers).toEqual({ everyday: 'stored-sonnet', complex: 'edited-opus', fast: 'new-haiku' });
+      expect(commits[0].tiers).toEqual({
+        everyday: 'stored-sonnet',
+        complex: 'edited-opus',
+        fast: 'new-haiku',
+      });
     });
 
     it('review #3: native Claude auth collects no tiers and keeps SDK defaults', async () => {
@@ -1380,30 +1657,49 @@ describe('ProviderSetupWizardComponent', () => {
       selectProvider(fixture, 'anthropic');
       click(fixture, 'wizard-continue');
       typeInto(fixture, 'wizard-api-key', 'sk-ant-test');
-      click(fixture, 'wizard-continue'); click(fixture, 'wizard-verify-start');
-      await Promise.resolve(); await Promise.resolve(); fixture.detectChanges();
       click(fixture, 'wizard-continue');
-      expect(query(fixture, 'wizard-models-native')?.textContent).toContain('default models');
-      expect(root(fixture).querySelector('ptah-provider-model-picker')).toBeNull();
+      click(fixture, 'wizard-verify-start');
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+      click(fixture, 'wizard-continue');
+      expect(query(fixture, 'wizard-models-native')?.textContent).toContain(
+        'default models',
+      );
+      expect(
+        root(fixture).querySelector('ptah-provider-model-picker'),
+      ).toBeNull();
       // Not blocked by the explicit-model rule even though no provider defaults resolve.
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
       click(fixture, 'wizard-continue');
-      expect(root(fixture).querySelectorAll('[data-testid="wizard-review-tier"]').length).toBe(0);
+      expect(
+        root(fixture).querySelectorAll('[data-testid="wizard-review-tier"]')
+          .length,
+      ).toBe(0);
       const commits: ProviderWizardCommit[] = [];
-      fixture.componentInstance.commitRequested.subscribe((commit) => commits.push(commit));
+      fixture.componentInstance.commitRequested.subscribe((commit) =>
+        commits.push(commit),
+      );
       click(fixture, 'wizard-commit');
-      expect(commits[0]).toMatchObject({ tiers: { everyday: '', complex: '', fast: '' }, editedTiers: [] });
+      expect(commits[0]).toMatchObject({
+        tiers: { everyday: '', complex: '', fast: '' },
+        editedTiers: [],
+      });
     });
 
     it('defaults the activation to connect-only when a main route already exists', async () => {
       const verify = verifyEcho();
       const fixture = createComponent({ mainRouteExists: true }, verify);
       await reachScope(fixture);
-      expect(button(fixture, 'wizard-commit')?.textContent?.trim()).toBe('Connect provider');
+      expect(button(fixture, 'wizard-commit')?.textContent?.trim()).toBe(
+        'Connect provider',
+      );
       const checked = root(fixture).querySelector(
         'input[name="wizard-activation"]:checked',
       );
-      expect(checked?.getAttribute('data-testid')).toBe('wizard-activation-connect-only');
+      expect(checked?.getAttribute('data-testid')).toBe(
+        'wizard-activation-connect-only',
+      );
     });
 
     it('defaults Claude API to connect-only even before a main route is reported', async () => {
@@ -1413,12 +1709,20 @@ describe('ProviderSetupWizardComponent', () => {
       typeInto(fixture, 'wizard-api-key', 'sk-ant-test');
       click(fixture, 'wizard-continue');
       click(fixture, 'wizard-verify-start');
-      await Promise.resolve(); await Promise.resolve(); fixture.detectChanges();
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
       click(fixture, 'wizard-continue');
       click(fixture, 'wizard-continue');
-      const checked = root(fixture).querySelector<HTMLInputElement>('input[name="wizard-activation"]:checked');
-      expect(checked?.getAttribute('data-testid')).toBe('wizard-activation-connect-only');
-      expect(root(fixture).textContent).toContain('The main agent remains unconfigured until you choose a provider.');
+      const checked = root(fixture).querySelector<HTMLInputElement>(
+        'input[name="wizard-activation"]:checked',
+      );
+      expect(checked?.getAttribute('data-testid')).toBe(
+        'wizard-activation-connect-only',
+      );
+      expect(root(fixture).textContent).toContain(
+        'The main agent remains unconfigured until you choose a provider.',
+      );
     });
 
     it('allows Claude API connect only, preserves an explicit choice, and emits that choice', async () => {
@@ -1428,23 +1732,35 @@ describe('ProviderSetupWizardComponent', () => {
       typeInto(fixture, 'wizard-api-key', 'sk-ant-test');
       click(fixture, 'wizard-continue');
       click(fixture, 'wizard-verify-start');
-      await Promise.resolve(); await Promise.resolve(); fixture.detectChanges();
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
       click(fixture, 'wizard-continue');
       click(fixture, 'wizard-continue');
       const container = root(fixture);
-      const connectOnly = container.querySelector<HTMLInputElement>('[data-testid="wizard-activation-connect-only"]');
+      const connectOnly = container.querySelector<HTMLInputElement>(
+        '[data-testid="wizard-activation-connect-only"]',
+      );
       if (!connectOnly) throw new Error('missing connect-only option');
       expect(connectOnly.disabled).toBe(false);
       expect(connectOnly.checked).toBe(true);
-      expect(container.textContent).not.toContain('Connect only is unavailable on this host');
-      const main = container.querySelector<HTMLInputElement>('[data-testid="wizard-activation-use-main-agent"]');
+      expect(container.textContent).not.toContain(
+        'Connect only is unavailable on this host',
+      );
+      const main = container.querySelector<HTMLInputElement>(
+        '[data-testid="wizard-activation-use-main-agent"]',
+      );
       if (!main) throw new Error('missing main-agent option');
-      main.click(); fixture.detectChanges();
+      main.click();
+      fixture.detectChanges();
       expect(main.checked).toBe(true);
-      connectOnly.click(); fixture.detectChanges();
+      connectOnly.click();
+      fixture.detectChanges();
       expect(connectOnly.checked).toBe(true);
       const commits: ProviderWizardCommit[] = [];
-      fixture.componentInstance.commitRequested.subscribe((commit) => commits.push(commit));
+      fixture.componentInstance.commitRequested.subscribe((commit) =>
+        commits.push(commit),
+      );
       click(fixture, 'wizard-commit');
       expect(commits[0].activation).toBe('connect-only');
     });
@@ -1470,14 +1786,23 @@ describe('ProviderSetupWizardComponent', () => {
     it.each([
       { host: 'VS Code', isElectron: false, app: 'VS Code' },
       { host: 'Electron', isElectron: true, app: 'Desktop app' },
-    ])('names the Save to targets for the $host host', async ({ isElectron, app }) => {
-      TestBed.overrideProvider(VSCodeService, { useValue: { isElectron } });
-      const fixture = createComponent({ supportedSaveTargets: ['global', 'app', 'workspace'] }, verifyEcho());
-      await reachScope(fixture);
-      const labels = Array.from(root(fixture).querySelectorAll('[data-testid="wizard-save-to"] label') as NodeListOf<HTMLElement>)
-        .map((label) => label.querySelector('span span')?.textContent?.trim());
-      expect(labels).toEqual(['Global · all apps', app, 'This workspace']);
-    });
+    ])(
+      'names the Save to targets for the $host host',
+      async ({ isElectron, app }) => {
+        TestBed.overrideProvider(VSCodeService, { useValue: { isElectron } });
+        const fixture = createComponent(
+          { supportedSaveTargets: ['global', 'app', 'workspace'] },
+          verifyEcho(),
+        );
+        await reachScope(fixture);
+        const labels = Array.from(
+          root(fixture).querySelectorAll(
+            '[data-testid="wizard-save-to"] label',
+          ) as NodeListOf<HTMLElement>,
+        ).map((label) => label.querySelector('span span')?.textContent?.trim());
+        expect(labels).toEqual(['Global · all apps', app, 'This workspace']);
+      },
+    );
 
     it('lists the affected consumers under Use for main agent', async () => {
       const verify = verifyEcho();
@@ -1487,9 +1812,9 @@ describe('ProviderSetupWizardComponent', () => {
       );
       await reachScope(fixture);
       click(fixture, 'wizard-activation-use-main-agent');
-      expect(query(fixture, 'wizard-affected-consumers')?.textContent).toContain(
-        'background-review, commit-watcher',
-      );
+      expect(
+        query(fixture, 'wizard-affected-consumers')?.textContent,
+      ).toContain('background-review, commit-watcher');
     });
 
     it('shows the saved state, clears the secret, and closes from Done', async () => {
@@ -1508,7 +1833,9 @@ describe('ProviderSetupWizardComponent', () => {
       expect(button(fixture, 'wizard-back')).toBeNull();
       expect(button(fixture, 'wizard-cancel')).toBeNull();
       expect(
-        done?.closest('[drawer-footer]')?.querySelectorAll('button.btn-primary'),
+        done
+          ?.closest('[drawer-footer]')
+          ?.querySelectorAll('button.btn-primary'),
       ).toHaveLength(1);
       const closings: number[] = [];
       fixture.componentInstance.closed.subscribe(() => {
@@ -1541,7 +1868,9 @@ describe('ProviderSetupWizardComponent', () => {
       await reachScope(fixture);
       fixture.componentRef.setInput('commitState', 'saving');
       fixture.detectChanges();
-      expect(button(fixture, 'wizard-commit')?.textContent?.trim()).toBe('Saving connection…');
+      expect(button(fixture, 'wizard-commit')?.textContent?.trim()).toBe(
+        'Saving connection…',
+      );
       expect(button(fixture, 'wizard-commit')?.disabled).toBe(true);
     });
   });
@@ -1568,12 +1897,20 @@ describe('ProviderSetupWizardComponent', () => {
       click(fixture, 'wizard-cancel');
       const dialog = discardDialog();
       expect(dialog).not.toBeNull();
-      expect(dialog?.getAttribute('aria-labelledby')).toBe('wizard-discard-heading');
-      expect(dialog?.querySelector('.modal-box button')).toBe(button(fixture, 'wizard-discard-keep'));
-      expect(button(fixture, 'wizard-discard-confirm')?.classList.contains('btn-error')).toBe(true);
-      expect(query(fixture, 'wizard-discard-heading')?.textContent?.trim()).toBe(
-        'Discard this setup?',
+      expect(dialog?.getAttribute('aria-labelledby')).toBe(
+        'wizard-discard-heading',
       );
+      expect(dialog?.querySelector('.modal-box button')).toBe(
+        button(fixture, 'wizard-discard-keep'),
+      );
+      expect(
+        button(fixture, 'wizard-discard-confirm')?.classList.contains(
+          'btn-error',
+        ),
+      ).toBe(true);
+      expect(
+        query(fixture, 'wizard-discard-heading')?.textContent?.trim(),
+      ).toBe('Discard this setup?');
       expect(closings).toHaveLength(0);
       click(fixture, 'wizard-discard-keep');
       expect(discardDialog()).toBeNull();
@@ -1585,7 +1922,12 @@ describe('ProviderSetupWizardComponent', () => {
       const closed = jest.fn();
       fixture.componentInstance.closed.subscribe(closed);
       const panel = query(fixture, 'native-drawer-panel');
-      const escape = () => new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      const escape = () =>
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
       panel?.dispatchEvent(escape());
       fixture.detectChanges();
 
@@ -1614,7 +1956,10 @@ describe('ProviderSetupWizardComponent', () => {
       fixture.detectChanges();
       fixture.componentRef.setInput('open', true);
       fixture.detectChanges();
-      const keyInput = query(fixture, 'wizard-api-key') as HTMLInputElement | null;
+      const keyInput = query(
+        fixture,
+        'wizard-api-key',
+      ) as HTMLInputElement | null;
       expect(keyInput?.value ?? '').toBe('');
     });
   });
@@ -1622,13 +1967,26 @@ describe('ProviderSetupWizardComponent', () => {
   describe('accessibility', () => {
     it('wires every floating control to a visible field label in each wizard branch', () => {
       const provider = createComponent();
-      expectFloatingControl(provider, 'wizard-provider-search', 'Search providers');
-      expect(query(provider, 'wizard-provider-search')?.closest('ptah-field')?.querySelector('[data-ptah-field]')?.getAttribute('data-size')).toBe('sm');
+      expectFloatingControl(
+        provider,
+        'wizard-provider-search',
+        'Search providers',
+      );
+      expect(
+        query(provider, 'wizard-provider-search')
+          ?.closest('ptah-field')
+          ?.querySelector('[data-ptah-field]')
+          ?.getAttribute('data-size'),
+      ).toBe('sm');
       expectResolvedLabels(provider);
 
       const custom = createComponent();
       click(custom, 'wizard-provider-custom-radio');
-      expectFloatingControl(custom, 'wizard-custom-name', 'Name for this connection');
+      expectFloatingControl(
+        custom,
+        'wizard-custom-name',
+        'Name for this connection',
+      );
       expectResolvedLabels(custom);
       typeInto(custom, 'wizard-custom-name', 'My gateway');
       click(custom, 'wizard-protocol-anthropic');
@@ -1646,7 +2004,8 @@ describe('ProviderSetupWizardComponent', () => {
         const fixture = createComponent();
         selectProvider(fixture, providerId);
         click(fixture, 'wizard-continue');
-        for (const [testId, label] of controls) expectFloatingControl(fixture, testId, label);
+        for (const [testId, label] of controls)
+          expectFloatingControl(fixture, testId, label);
         expectResolvedLabels(fixture);
       }
     });
@@ -1664,7 +2023,11 @@ describe('ProviderSetupWizardComponent', () => {
         selectProvider(fixture, providerId);
         click(fixture, 'wizard-continue');
         expectFloatingControl(fixture, 'wizard-base-url', 'Server URL');
-        expectFloatingControl(fixture, 'wizard-optional-key', 'API key (optional)');
+        expectFloatingControl(
+          fixture,
+          'wizard-optional-key',
+          'API key (optional)',
+        );
         expectResolvedLabels(fixture);
       }
     });
@@ -1679,7 +2042,8 @@ describe('ProviderSetupWizardComponent', () => {
       ) as HTMLButtonElement[];
       // The drawer close and modal backdrop are owned by the shared overlay primitives.
       const wizardButtons = buttons.filter(
-        (element) => element.getAttribute('data-testid') !== 'native-drawer-close' &&
+        (element) =>
+          element.getAttribute('data-testid') !== 'native-drawer-close' &&
           !element.closest('.modal-backdrop'),
       );
       expect(wizardButtons.length).toBeGreaterThan(3);
@@ -1693,7 +2057,9 @@ describe('ProviderSetupWizardComponent', () => {
         }
         if (!isHost) {
           expect(element.className).toContain('focus-visible:outline-2');
-          expect(element.className).toContain('focus-visible:outline-base-content');
+          expect(element.className).toContain(
+            'focus-visible:outline-base-content',
+          );
         }
       }
     });

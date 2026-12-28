@@ -27,9 +27,15 @@ import {
   type ClaudeAmbientStatusView,
   type ProviderAccountsView,
 } from '@ptah-extension/core';
-import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
+import {
+  CONNECTION_DISPLAY_NAMES,
+  PI_UNCONFIGURED_STATUS,
+  PI_ON_STATUS,
+} from '@ptah-extension/shared';
 import type {
   AuthVerifyDraftConnectionResult,
+  PiSettingsAction,
+  PiSettingsResult,
   CodexHomeSnapshot,
   CodexCommandResult,
   ConfigGetScopesResult,
@@ -77,6 +83,14 @@ beforeAll(() => {
 });
 
 /** SettingsComponent provides the loader for every tab; the page itself provides none. */
+const piSettingsRead = new RpcResult(true, {
+  enabled: false,
+  supported: true,
+  sources: [],
+  consent: false,
+  status: 'disabled',
+});
+
 const SHELL_LOADER = {
   provide: PROVIDER_MODELS_LOADER,
   useClass: ProvidersModelsLoader,
@@ -89,6 +103,8 @@ const SHELL_LOADER = {
   template: '<p>Wizard draft stays mounted</p>',
 })
 class WizardStub {
+  readonly piModelSaved = output<void>();
+  readonly piSettingsAvailable = input(false);
   readonly open = input(false);
   readonly deepLinkProviderId = input('');
   readonly offeredProviderSessionIds = input<readonly string[]>([]);
@@ -302,8 +318,12 @@ describe('ProvidersSettingsComponent', () => {
   let state: StateStub;
   let element: HTMLElement;
   const chatHome: CodexHomeSnapshot = {
-    homeAccount: 'chatgpt', installed: true, revision: 4, busy: false,
-    ptahActivated: false, activeAccountConfirmed: false,
+    homeAccount: 'chatgpt',
+    installed: true,
+    revision: 4,
+    busy: false,
+    ptahActivated: false,
+    activeAccountConfirmed: false,
   };
   const authHome = signal<CodexHomeSnapshot | undefined>(undefined);
   const outcome = signal<{ result: CodexCommandResult } | null>(null);
@@ -330,14 +350,27 @@ describe('ProvidersSettingsComponent', () => {
       imports: [ProvidersSettingsComponent],
       providers: [
         { provide: ProvidersSettingsStateService, useValue: state },
-        { provide: AuthStateService, useValue: {
-          codexHome: authHome, codexCommandOutcome: outcome,
-          codexKey: signal(undefined), refreshAuthStatus: async () => true,
-        } },
-        { provide: ClaudeRpcService, useValue: {
-          call: (method: string, ...args: unknown[]) =>
-            (method === 'auth:checkConnection' ? checkRpc : listModels)(method, ...args),
-        } },
+        {
+          provide: AuthStateService,
+          useValue: {
+            codexHome: authHome,
+            codexCommandOutcome: outcome,
+            codexKey: signal(undefined),
+            refreshAuthStatus: async () => true,
+          },
+        },
+        {
+          provide: ClaudeRpcService,
+          useValue: {
+            call: (method: string, ...args: unknown[]) =>
+              method === 'provider:piSettings'
+                ? Promise.resolve(piSettingsRead)
+                : (method === 'auth:checkConnection' ? checkRpc : listModels)(
+                    method,
+                    ...args,
+                  ),
+          },
+        },
         SHELL_LOADER,
         SettingsSaveFeedbackService,
       ],
@@ -411,7 +444,9 @@ describe('ProvidersSettingsComponent', () => {
       await openDrawer('second', opener);
       expect(drawer()).not.toBeNull();
       (
-        document.querySelector('[data-testid="connection-check"]') as HTMLElement
+        document.querySelector(
+          '[data-testid="connection-check"]',
+        ) as HTMLElement
       ).focus();
 
       state.connections.set(ready([connection('first')]));
@@ -600,7 +635,9 @@ describe('ProvidersSettingsComponent', () => {
         ).toBe('Key saved on this machine');
         await openDrawer('first');
         expect(
-          element.querySelector('[data-testid="connection-credential-storage"]'),
+          element.querySelector(
+            '[data-testid="connection-credential-storage"]',
+          ),
         ).toBeNull();
       });
 
@@ -690,7 +727,10 @@ describe('ProvidersSettingsComponent', () => {
         state.route.set(ready(route));
         await render();
         const codexCount = () =>
-          element.querySelector('[data-connection-id="openai-codex"] [data-testid="used-by-count"]')
+          element
+            .querySelector(
+              '[data-connection-id="openai-codex"] [data-testid="used-by-count"]',
+            )
             ?.textContent?.trim();
         expect(codexCount()).toBeUndefined();
         state.orchestration.set(
@@ -705,13 +745,23 @@ describe('ProvidersSettingsComponent', () => {
         expect(
           document.querySelector('[data-used-by="codex-cli"]')?.textContent,
         ).toContain('Codex CLI');
-        state.connections.set(ready([
-          connection('first'), connection('second'),
-          { ...connection('openai-codex'), codexHome: { ...chatHome, homeAccount: 'unknown' as const } },
-        ]));
+        state.connections.set(
+          ready([
+            connection('first'),
+            connection('second'),
+            {
+              ...connection('openai-codex'),
+              codexHome: { ...chatHome, homeAccount: 'unknown' as const },
+            },
+          ]),
+        );
         await render();
         expect(codexCount()).toBeUndefined();
-        expect(document.querySelector('[data-testid="connection-used-by-error"] button')).toBeTruthy();
+        expect(
+          document.querySelector(
+            '[data-testid="connection-used-by-error"] button',
+          ),
+        ).toBeTruthy();
         state.orchestration.set(
           ready({
             detectedClis: [{ cli: 'codex', installed: true }],
@@ -1254,9 +1304,9 @@ describe('ProvidersSettingsComponent', () => {
     );
     input?.click();
     await render();
-    const options = Array.from(document.querySelectorAll('[role="option"]')).map(
-      (option) => option.textContent?.trim(),
-    );
+    const options = Array.from(
+      document.querySelectorAll('[role="option"]'),
+    ).map((option) => option.textContent?.trim());
     expect(options).toContain('Catalogue model [Tool: No]');
   });
 
@@ -1330,15 +1380,30 @@ describe('ProvidersSettingsComponent', () => {
     expect(model()).toBe('Default (chosen by Claude)');
   });
   it('offers the native Copilot card and explains how to migrate a retired selection', async () => {
-    state.route.set(ready({ ...route, driverProviderId: 'github-copilot', ready: false }));
-    state.connections.set(ready([
-      { ...connection('copilot-cli'), name: 'GitHub Copilot', authMode: 'cli', configured: false, hasKey: false },
-    ]));
+    state.route.set(
+      ready({ ...route, driverProviderId: 'github-copilot', ready: false }),
+    );
+    state.connections.set(
+      ready([
+        {
+          ...connection('copilot-cli'),
+          name: 'GitHub Copilot',
+          authMode: 'cli',
+          configured: false,
+          hasKey: false,
+        },
+      ]),
+    );
     await render();
-    expect(document.querySelector('[data-testid="copilot-migration-notice"]')?.textContent)
-      .toContain('Select GitHub Copilot again');
-    expect(document.querySelector('ptah-provider-connection-card[data-connection-id="copilot-cli"]'))
-      .not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="copilot-migration-notice"]')
+        ?.textContent,
+    ).toContain('Select GitHub Copilot again');
+    expect(
+      document.querySelector(
+        'ptah-provider-connection-card[data-connection-id="copilot-cli"]',
+      ),
+    ).not.toBeNull();
     await openWizard();
     expect(wizard().offeredProviderSessionIds()).toEqual(['copilot-cli']);
   });
@@ -1604,7 +1669,9 @@ describe('ProvidersSettingsComponent', () => {
         error: 'Could not load this section. Retry.',
       });
       await render();
-      const region = document.querySelector('[data-testid="main-agent-region"]');
+      const region = document.querySelector(
+        '[data-testid="main-agent-region"]',
+      );
       expect(
         region?.querySelector('[data-read-error="scopes"]')?.textContent,
       ).toContain('Setting sources could not be loaded.');
@@ -1688,7 +1755,9 @@ describe('ProvidersSettingsComponent', () => {
     expect(document.querySelector('[data-read-error="cli-models"]')).toBeNull();
   });
   it('the more-providers route opens a blank wizard and returns focus to Connect provider', async () => {
-    const consumed = jest.fn(() => fixture.componentRef.setInput('focusTarget', null));
+    const consumed = jest.fn(() =>
+      fixture.componentRef.setInput('focusTarget', null),
+    );
     fixture.componentInstance.focusTargetConsumed.subscribe(consumed);
     fixture.componentRef.setInput('focusTarget', 'more-providers');
     await render();
@@ -1765,6 +1834,19 @@ describe('ProvidersSettingsComponent', () => {
       ).toBeNull();
     });
 
+    it('shows only token spend for Codex API even when subscription windows are present', async () => {
+      const windows = [{ label: 'ChatGPT quota', usedPercent: 98 }];
+      state.planAccounts.set([
+        row('openai-codex', 'subscription', true, undefined, { windows }),
+        row('codex-api', 'api', true, spend(), { windows }),
+      ]);
+      await render();
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0].textContent).toContain('Token spend only.');
+      expect(rows()[0].textContent).toContain('1,200 tokens');
+      expect(rows()[0].textContent).not.toMatch(/ChatGPT|quota|98%/);
+    });
+
     it('lists one row per account, keeps the stale sibling, and never shows an owner key', async () => {
       state.connections.set(
         ready([{ ...connection('gemini-api'), name: 'Antigravity (API)' }]),
@@ -1788,9 +1870,13 @@ describe('ProvidersSettingsComponent', () => {
       expect(rows()[0].textContent).toContain('1,200 tokens');
       expect(rows()[1].textContent).toContain('Not active');
       expect(rows()[2].textContent).toContain('Usage data unavailable');
-      expect(rows()[2].textContent).toContain('Codex home total, all keys');
+      expect(rows()[2].textContent).toContain(
+        'Token spend only. No plan limits.',
+      );
       // No Codex API connection is listed, so its row offers no link.
-      expect(rows()[2].querySelector('[data-testid="api-usage-open"]')).toBeNull();
+      expect(
+        rows()[2].querySelector('[data-testid="api-usage-open"]'),
+      ).toBeNull();
       expect(document.body.innerHTML).not.toContain('SENTINEL-key');
       rows()[2]
         .querySelector<HTMLButtonElement>('[data-testid="api-usage-retry"]')
@@ -1886,9 +1972,18 @@ describe('ProvidersSettingsComponent', () => {
       ).toHaveLength(1);
 
       state.planAccounts.set([
-        row('gemini-api', 'SENTINEL-key-one', true, spend({
-          periods: { today: period({ knownCostMicroUsd: 2_500_000 }), '7d': period(), '30d': period() },
-        })),
+        row(
+          'gemini-api',
+          'SENTINEL-key-one',
+          true,
+          spend({
+            periods: {
+              today: period({ knownCostMicroUsd: 2_500_000 }),
+              '7d': period(),
+              '30d': period(),
+            },
+          }),
+        ),
       ]);
       state.planAccountsStatus.set('ready');
       await render();
@@ -1898,7 +1993,14 @@ describe('ProvidersSettingsComponent', () => {
 
     it('shows no pending or failed read for a setup-only API entry', async () => {
       state.connections.set(
-        ready([{ ...connection('gemini-api'), name: 'Antigravity (API)', configured: false, hasKey: false }]),
+        ready([
+          {
+            ...connection('gemini-api'),
+            name: 'Antigravity (API)',
+            configured: false,
+            hasKey: false,
+          },
+        ]),
       );
       for (const status of ['error', 'loading'] as const) {
         state.planAccountsStatus.set(status);
@@ -1962,28 +2064,53 @@ describe('ProvidersSettingsComponent', () => {
       Array.from(
         document.querySelectorAll('ptah-provider-connection-card'),
       ).map((node) => node.getAttribute('data-connection-id'));
-    const cardComponent = (id: string) => fixture.debugElement
-      .query(By.css(`ptah-provider-connection-card[data-connection-id="${id}"]`))
-      .injector.get(ProviderConnectionCardComponent);
+    const cardComponent = (id: string) =>
+      fixture.debugElement
+        .query(
+          By.css(`ptah-provider-connection-card[data-connection-id="${id}"]`),
+        )
+        .injector.get(ProviderConnectionCardComponent);
     const count = () =>
       element
         .querySelector('[data-testid="connections-count"]')
         ?.textContent?.trim();
-    const apiHome = { ...chatHome, homeAccount: 'apiKey', ptahActivated: true } as const;
-    function codexPair(codexHome: CodexHomeSnapshot | undefined, hasKey = true) {
-      state.connections.set(ready([
-        connection('first'),
-        { ...connection('openai-codex'), hasKey: false, codexHome },
-        { ...connection('codex-api'), hasKey, codexHome, keyHint: 'SENTINEL' },
-      ]));
+    const apiHome = {
+      ...chatHome,
+      homeAccount: 'apiKey',
+      ptahActivated: true,
+    } as const;
+    function codexPair(
+      codexHome: CodexHomeSnapshot | undefined,
+      hasKey = true,
+      keyRevision = 0,
+    ) {
+      state.connections.set(
+        ready([
+          connection('first'),
+          { ...connection('openai-codex'), hasKey: false, codexHome },
+          {
+            ...connection('codex-api'),
+            hasKey,
+            codexHome,
+            keyRevision,
+            keyHint: 'SENTINEL',
+          },
+        ]),
+      );
     }
     const apiButton = (id: string) =>
-      card('codex-api')?.querySelector<HTMLButtonElement>(`[data-testid="btn-${id}"]`);
-    const apiState = () => card('codex-api')?.querySelector('[data-state]')?.getAttribute('data-state');
-    const pageState = () => fixture.componentInstance as unknown as {
-      drawerConnection(): ProvidersConnection | null;
-      drawerTab(): string;
-    };
+      card('codex-api')?.querySelector<HTMLButtonElement>(
+        `[data-testid="btn-${id}"]`,
+      );
+    const apiState = () =>
+      card('codex-api')
+        ?.querySelector('[data-state]')
+        ?.getAttribute('data-state');
+    const pageState = () =>
+      fixture.componentInstance as unknown as {
+        drawerConnection(): ProvidersConnection | null;
+        drawerTab(): string;
+      };
 
     function requiredElement<T extends HTMLElement = HTMLElement>(
       selector: string,
@@ -2119,7 +2246,12 @@ describe('ProvidersSettingsComponent', () => {
         element.querySelector('[data-testid="connections-filter-empty"]')
           ?.textContent,
       ).toContain('No connections match');
-      expect(connectionsStops()).toEqual(['catalog-hint', 'connections-filter', 'connect-provider', 'Clear filter']);
+      expect(connectionsStops()).toEqual([
+        'catalog-hint',
+        'connections-filter',
+        'connect-provider',
+        'Clear filter',
+      ]);
       button('Clear filter').click();
       await render();
       expect(grid().children).toHaveLength(5);
@@ -2173,36 +2305,64 @@ describe('ProvidersSettingsComponent', () => {
     );
 
     function connectionsStops(): string[] {
-      const section = requiredElement('[data-testid="providers-connections-card"]');
-      return Array.from(section.querySelectorAll<HTMLElement>('button, input, a[href], [tabindex]'))
-        .filter(node => node.tabIndex >= 0 && !node.matches(':disabled'))
-        .map(node => node.dataset.testid ?? node.textContent?.trim() ?? '');
+      const section = requiredElement(
+        '[data-testid="providers-connections-card"]',
+      );
+      return Array.from(
+        section.querySelectorAll<HTMLElement>(
+          'button, input, a[href], [tabindex]',
+        ),
+      )
+        .filter((node) => node.tabIndex >= 0 && !node.matches(':disabled'))
+        .map(
+          (node) => node.dataset['testid'] ?? node.textContent?.trim() ?? '',
+        );
     }
 
-    it('returns to a focused Save key action after closing Credentials', async () => {
+    it('returns to a focused Add key action after closing Credentials', async () => {
       state.route.set(ready(route));
       codexPair({ ...apiHome, ptahActivated: false }, false);
       await render();
-      const opener = requiredElement<HTMLButtonElement>('[data-testid="btn-save-key"]', card('codex-api'));
+      const opener = requiredElement<HTMLButtonElement>(
+        '[data-testid="btn-add-key"]',
+        card('codex-api'),
+      );
       opener.focus();
       opener.click();
       await render();
       expect(pageState().drawerTab()).toBe('credentials');
-      requiredElement<HTMLButtonElement>('[data-testid="connection-drawer-close"]').click();
+      requiredElement<HTMLButtonElement>(
+        '[data-testid="connection-drawer-close"]',
+      ).click();
       await render();
       expect(document.activeElement).toBe(opener);
     });
 
     it('places Connect Codex before the grouped cards and Retry providers after the header controls', async () => {
       state.connections.set(ready(pair()));
-      fixture.componentRef.setInput('requestedDrawer', { providerId: 'openai-codex', tab: 'credentials' });
+      fixture.componentRef.setInput('requestedDrawer', {
+        providerId: 'openai-codex',
+        tab: 'credentials',
+      });
       await render();
       expect(connectionsStops().slice(0, 5)).toEqual([
-        'catalog-hint', 'connections-filter', 'connect-provider', 'connect-codex', 'provider-card-details-trigger',
+        'catalog-hint',
+        'connections-filter',
+        'connect-provider',
+        'connect-codex',
+        'provider-card-details-trigger',
       ]);
-      state.connections.set({ status: 'error', data: null, error: 'Could not load providers.' });
+      state.connections.set({
+        status: 'error',
+        data: null,
+        error: 'Could not load this section. Retry.',
+      });
       await render();
-      expect(connectionsStops()).toEqual(['connections-filter', 'connect-provider', 'Retry providers']);
+      expect(connectionsStops()).toEqual([
+        'connections-filter',
+        'connect-provider',
+        'Retry providers',
+      ]);
     });
 
     it('focuses the grouped details trigger when a card check starts', async () => {
@@ -2245,7 +2405,6 @@ describe('ProvidersSettingsComponent', () => {
           ['setupRequested', 'openWizard', [id]],
           ['addKeyRequested', 'editKey', [id]],
           ['replaceKeyRequested', 'editKey', [id]],
-          ['activateKeyRequested', 'openCodexKey', []],
           ['saveKeyRequested', 'openDrawer', [id, 'credentials']],
           ['signInRequested', 'externalAction', [id, 'sign-in']],
           ['retryRequested', 'checkFromCard', [id]],
@@ -2298,11 +2457,13 @@ describe('ProvidersSettingsComponent', () => {
           ready([
             ...(state.connections().data ?? []),
             antigravity(),
-            geminiApi({ configured: false, hasKey: false, keyHint: null }),
+            geminiApi({ configured: false, hasKey: false, keyHint: undefined }),
           ]),
         );
         await render();
-        const section = requiredElement('[data-testid="providers-connections-card"]');
+        const section = requiredElement(
+          '[data-testid="providers-connections-card"]',
+        );
         const focusable = 'button, input, a[href], [tabindex]';
         const stops = Array.from(
           section.querySelectorAll<HTMLElement>(focusable),
@@ -2326,7 +2487,7 @@ describe('ProvidersSettingsComponent', () => {
           'gemini-api:btn-add-key',
           'antigravity-cli:provider-card-details-trigger',
           'codex-api:provider-card-details-trigger',
-          hasKey ? 'codex-api:btn-activate-key' : 'codex-api:btn-add-key',
+          hasKey ? 'codex-api:btn-check-connection' : 'codex-api:btn-add-key',
           'openai-codex:provider-card-details-trigger',
           ...(hasKey ? ['openai-codex:sibling-hint-open'] : []),
           'first:provider-card-details-trigger',
@@ -2341,14 +2502,24 @@ describe('ProvidersSettingsComponent', () => {
 
     it('excludes system-only use from O1 and opens Credentials without activating', async () => {
       state.route.set(ready(route));
-      state.orchestration.set(ready({ detectedClis: [{ cli: 'codex', installed: true }], disabledClis: [] }));
+      state.orchestration.set(
+        ready({
+          detectedClis: [{ cli: 'codex', installed: true }],
+          disabledClis: [],
+        }),
+      );
       codexPair(chatHome);
-      const hint = () => card('openai-codex')?.querySelector<HTMLButtonElement>('ptah-sibling-key-hint button');
+      const hint = () =>
+        card('openai-codex')?.querySelector<HTMLButtonElement>(
+          'ptah-sibling-key-hint button',
+        );
       await render();
       expect(hint()).toBeNull();
       state.memory.set(ready({ curatorProvider: 'openai-codex' }));
       await render();
-      expect(hint()?.textContent).toContain(CONNECTION_DISPLAY_NAMES['codex-api']);
+      expect(hint()?.textContent).toContain(
+        CONNECTION_DISPLAY_NAMES['codex-api'],
+      );
       hint()?.click();
       await render();
       expect(pageState().drawerConnection()?.id).toBe('codex-api');
@@ -2367,42 +2538,30 @@ describe('ProvidersSettingsComponent', () => {
       ['busy', { ...chatHome, busy: true }],
       ['using an API account', apiHome],
     ];
-    it.each(unsupportedHintHomes)('suppresses the Codex sibling hint when the home is %s', async (_label, home) => {
-      state.route.set(ready(route));
-      state.memory.set(ready({ curatorProvider: 'openai-codex' }));
-      codexPair(chatHome);
-      await render();
-      const hint = () => card('openai-codex')?.querySelector('[data-testid="sibling-hint-open"]');
-      expect(hint()).not.toBeNull();
-      codexPair(home);
-      await render();
-      expect(hint()).toBeNull();
-    });
+    it.each(unsupportedHintHomes)(
+      'suppresses the Codex sibling hint when the home is %s',
+      async (_label, home) => {
+        state.route.set(ready(route));
+        state.memory.set(ready({ curatorProvider: 'openai-codex' }));
+        codexPair(chatHome);
+        await render();
+        const hint = () =>
+          card('openai-codex')?.querySelector(
+            '[data-testid="sibling-hint-open"]',
+          );
+        expect(hint()).not.toBeNull();
+        codexPair(home);
+        await render();
+        expect(hint()).toBeNull();
+      },
+    );
 
-    it('does not let activation polling replace a drawer opened during the read', async () => {
+    it('routes Add key to Credentials without a home switch', async () => {
       state.route.set(ready(route));
-      codexPair(chatHome);
+      codexPair(apiHome, false);
       await render();
-      let finishRead: () => void = () => undefined;
-      state.refreshConnections.mockImplementationOnce(() => new Promise<void>(resolve => { finishRead = resolve; }));
-      requiredElement<HTMLButtonElement>('[data-testid="btn-activate-key"]', card('codex-api')).click();
-      trigger('first')?.click();
+      apiButton('add-key')?.click();
       await render();
-      expect(pageState().drawerConnection()?.id).toBe('first');
-      finishRead();
-      await render();
-      expect(pageState().drawerConnection()?.id).toBe('first');
-      expect(pageState().drawerTab()).toBe('overview');
-    });
-
-    it.each(['activate-key', 'save-key'] as const)('routes %s to Credentials only', async intent => {
-      state.route.set(ready(route));
-      const activate = intent === 'activate-key';
-      codexPair(activate ? chatHome : { ...apiHome, ptahActivated: false }, activate);
-      await render();
-      apiButton(intent)?.click();
-      await render();
-      if (activate) expect(state.refreshConnections).toHaveBeenCalled();
       expect(pageState().drawerConnection()?.id).toBe('codex-api');
       expect(pageState().drawerTab()).toBe('credentials');
       expect(state.activateConnection).not.toHaveBeenCalled();
@@ -2414,13 +2573,36 @@ describe('ProvidersSettingsComponent', () => {
       codexPair(apiHome);
       await render();
       let complete: (reply: RpcResult<unknown>) => void = () => undefined;
-      checkRpc.mockImplementationOnce(() => new Promise<RpcResult<unknown>>(resolve => { complete = resolve; }));
-      requiredElement<HTMLButtonElement>('[data-testid="btn-check-connection"]', card('codex-api')).click();
+      checkRpc.mockImplementationOnce(
+        () =>
+          new Promise<RpcResult<unknown>>((resolve) => {
+            complete = resolve;
+          }),
+      );
+      requiredElement<HTMLButtonElement>(
+        '[data-testid="btn-check-connection"]',
+        card('codex-api'),
+      ).click();
       await render();
-      expect(checkRpc).toHaveBeenCalledWith('auth:checkConnection', { providerId: 'codex-api' }, { timeout: 35000 });
+      expect(checkRpc).toHaveBeenCalledWith(
+        'auth:checkConnection',
+        { providerId: 'codex-api' },
+        { timeout: 35000 },
+      );
       expect(apiState()).toBe('checking');
-      state.reviewContext.mockReturnValue({ scopeKey: 'other-workspace', activePath: '/other-workspace' });
-      complete(new RpcResult(true, { status: 'verified', reason: null, latencyMs: 1, checkedAt: route.probedAt, codexHome: apiHome }));
+      state.reviewContext.mockReturnValue({
+        scopeKey: 'other-workspace',
+        activePath: '/other-workspace',
+      });
+      complete(
+        new RpcResult(true, {
+          status: 'verified',
+          reason: null,
+          latencyMs: 1,
+          checkedAt: route.probedAt,
+          codexHome: apiHome,
+        }),
+      );
       await render();
       expect(state.refresh).toHaveBeenCalledTimes(1);
       expect(apiState()).toBe('not-checked');
@@ -2431,43 +2613,42 @@ describe('ProvidersSettingsComponent', () => {
       codexPair(apiHome);
       await render();
       checkRpc.mockRejectedValueOnce(new Error('RPC timed out'));
-      requiredElement<HTMLButtonElement>('[data-testid="btn-check-connection"]', card('codex-api')).click();
+      requiredElement<HTMLButtonElement>(
+        '[data-testid="btn-check-connection"]',
+        card('codex-api'),
+      ).click();
       await render();
       expect(state.refresh).toHaveBeenCalledTimes(1);
       expect(apiState()).toBe('not-checked');
       expect(apiButton('check-connection')).toBeDefined();
     });
 
-    it('opens Codex Credentials from activation-failed Retry without starting a probe', async () => {
-      state.route.set(ready(route));
-      codexPair(chatHome);
-      outcome.set({ result: {
-        codexHome: chatHome, activation: 'failed', storage: 'saved', logout: 'unchanged', success: true,
-      } });
-      await render();
-      expect(apiState()).toBe('activation-failed');
-      const focus = jest.spyOn(trigger('codex-api'), 'focus');
-      requiredElement<HTMLButtonElement>('[data-testid="btn-retry"]', card('codex-api')).click();
-      await render();
-      expect(state.refreshConnections).toHaveBeenCalledTimes(1);
-      expect(pageState().drawerConnection()?.id).toBe('codex-api');
-      expect(pageState().drawerTab()).toBe('credentials');
-      expect(checkRpc).not.toHaveBeenCalled();
-      expect(focus).toHaveBeenCalled();
-    });
-
-    it('uses only matching host reply evidence and reconciles after a home switch', async () => {
-      const lastCheck = { status: 'verified', reason: null, latencyMs: 1, checkedAt: route.probedAt } as const;
-      state.route.set(ready({ ...route, providers: [
-        { id: 'codex-api', type: 'apiKey', status: 'connected', lastCheck },
-      ] }));
+    it('keeps a check through a home switch and drops it on key rotation', async () => {
+      const lastCheck = {
+        status: 'verified',
+        reason: null,
+        latencyMs: 1,
+        checkedAt: route.probedAt,
+      } as const;
+      state.route.set(
+        ready({
+          ...route,
+          providers: [
+            { id: 'codex-api', type: 'apiKey', status: 'connected', lastCheck },
+          ],
+        }),
+      );
       codexPair(apiHome);
       await render();
       expect(apiState()).toBe('not-checked');
-      checkRpc.mockResolvedValueOnce(new RpcResult(true, { ...lastCheck, codexHome: apiHome }));
+      checkRpc.mockResolvedValueOnce(new RpcResult(true, lastCheck));
       apiButton('check-connection')?.click();
       await render();
-      expect(checkRpc).toHaveBeenCalledWith('auth:checkConnection', { providerId: 'codex-api' }, expect.anything());
+      expect(checkRpc).toHaveBeenCalledWith(
+        'auth:checkConnection',
+        { providerId: 'codex-api' },
+        expect.anything(),
+      );
       expect(apiState()).toBe('connected');
       expect(card('codex-api')?.textContent).toContain('Pay-as-you-go');
       expect(card('codex-api')?.textContent).not.toContain('API key ·');
@@ -2477,9 +2658,8 @@ describe('ProvidersSettingsComponent', () => {
       codexPair(next);
       await render();
       expect(state.refresh).toHaveBeenCalledTimes(1);
-      expect(apiState()).toBe('not-checked');
-      checkRpc.mockResolvedValueOnce(new RpcResult(true, { ...lastCheck, codexHome: apiHome }));
-      apiButton('check-connection')?.click();
+      expect(apiState()).toBe('connected');
+      codexPair(next, true, 1);
       await render();
       expect(apiState()).toBe('not-checked');
       expect(element.textContent).not.toContain('SENTINEL');
@@ -2487,13 +2667,20 @@ describe('ProvidersSettingsComponent', () => {
 
     it.each(['saving', 'checking', 'key retry', 'Check again'])(
       'keeps existing focus for the %s path which bypasses scheduled card focus',
-      async reason => {
+      async (reason) => {
         state.route.set(ready(route));
         codexPair(chatHome);
-        if (reason === 'saving') state.commit.set({ ...idle, status: 'saving' });
-        if (reason === 'checking') state.connectionCheck.set({ providerId: 'first', status: 'checking' });
+        if (reason === 'saving')
+          state.commit.set({ ...idle, status: 'saving' });
+        if (reason === 'checking')
+          state.connectionCheck.set({
+            providerId: 'first',
+            status: 'checking',
+          });
         await render();
-        const filter = requiredElement<HTMLInputElement>('[data-testid="connections-filter"]');
+        const filter = requiredElement<HTMLInputElement>(
+          '[data-testid="connections-filter"]',
+        );
         filter.focus();
         const card = cardComponent('codex-api');
         if (reason === 'key retry') card.keyRetryRequested.emit();
@@ -2502,32 +2689,46 @@ describe('ProvidersSettingsComponent', () => {
         await render();
         expect(document.activeElement).toBe(filter);
         expect(checkRpc).not.toHaveBeenCalled();
-        expect(state.refreshConnections).toHaveBeenCalledTimes(reason === 'key retry' ? 1 : 0);
-        expect(state.refresh).toHaveBeenCalledTimes(reason === 'Check again' ? 1 : 0);
+        expect(state.refreshConnections).toHaveBeenCalledTimes(
+          reason === 'key retry' ? 1 : 0,
+        );
+        expect(state.refresh).toHaveBeenCalledTimes(
+          reason === 'Check again' ? 1 : 0,
+        );
       },
     );
 
-    it.each(['busy home', 'inactive home'])('schedules Codex card focus without a probe for an inner %s branch', async branch => {
-      state.route.set(ready(route));
-      codexPair({ ...chatHome, busy: branch === 'busy home' });
-      await render();
-      const filter = requiredElement<HTMLInputElement>('[data-testid="connections-filter"]');
-      filter.focus();
-      cardComponent('codex-api').checkConnectionRequested.emit();
-      await render();
-      expect(document.activeElement).toBe(trigger('codex-api'));
-      expect(checkRpc).not.toHaveBeenCalled();
-      expect(state.refresh).toHaveBeenCalledTimes(branch === 'inactive home' ? 1 : 0);
-    });
+    it.each(['busy home', 'inactive home'])(
+      'checks a saved key and schedules card focus even with a %s',
+      async (branch) => {
+        state.route.set(ready(route));
+        codexPair({ ...chatHome, busy: branch === 'busy home' });
+        await render();
+        const filter = requiredElement<HTMLInputElement>(
+          '[data-testid="connections-filter"]',
+        );
+        filter.focus();
+        cardComponent('codex-api').checkConnectionRequested.emit();
+        await render();
+        expect(document.activeElement).toBe(trigger('codex-api'));
+        expect(checkRpc).toHaveBeenCalledTimes(1);
+        expect(state.refresh).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it('drops missing proof and never exposes check errors or unmasked hints', async () => {
       state.route.set(ready(route));
       codexPair(apiHome);
       await render();
-      const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
-      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = jest
+        .spyOn(console, 'error')
+        .mockImplementation(() => undefined);
+      const warn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
       try {
-        checkRpc.mockResolvedValueOnce(new RpcResult(true, { status: 'verified' }))
+        checkRpc
+          .mockResolvedValueOnce(new RpcResult(true, { status: 'verified' }))
           .mockRejectedValueOnce(new Error('SENTINEL'));
         for (let attempt = 0; attempt < 2; attempt++) {
           apiButton('check-connection')?.click();
@@ -2544,45 +2745,37 @@ describe('ProvidersSettingsComponent', () => {
       }
     });
 
-    it('shows only the latest matching command and never infers consent time', async () => {
+    it('ignores obsolete activation and consent evidence', async () => {
       state.route.set(ready(route));
       codexPair(chatHome);
       const result: CodexCommandResult = {
-        codexHome: chatHome, activation: 'failed', storage: 'saved', logout: 'unchanged', success: true,
+        codexHome: chatHome,
+        activation: 'failed',
+        storage: 'saved',
+        logout: 'unchanged',
+        success: true,
       };
       outcome.set({ result });
       await render();
-      expect(apiState()).toBe('activation-failed');
-      outcome.set({ result: { ...result, activation: 'activated', codexHome: apiHome } });
+      expect(apiState()).toBe('not-checked');
+      outcome.set({
+        result: { ...result, activation: 'activated', codexHome: apiHome },
+      });
       codexPair(apiHome);
       await render();
       expect(apiState()).toBe('not-checked');
-      codexPair({ ...apiHome, revision: 6, ptahActivated: false, activeAccountConfirmed: true }, false);
+      codexPair(
+        {
+          ...apiHome,
+          revision: 6,
+          ptahActivated: false,
+          activeAccountConfirmed: true,
+        },
+        false,
+      );
       await render();
-      expect(apiState()).toBe('api-active-confirmed');
+      expect(apiState()).toBe('needs-key');
       expect(card('codex-api')?.textContent).not.toContain('SENTINEL');
-    });
-
-    it('re-reads the home on activation failure and unknown status without logging in', async () => {
-      state.route.set(ready(route));
-      codexPair(chatHome);
-      outcome.set({ result: {
-        codexHome: chatHome, activation: 'failed', storage: 'saved', logout: 'unchanged', success: true,
-      } });
-      await render();
-      expect(apiState()).toBe('activation-failed');
-      state.refreshConnections.mockImplementationOnce(async () => {
-        codexPair({ ...chatHome, revision: 5, homeAccount: 'unknown' });
-      });
-      apiButton('retry')?.click();
-      await render();
-      expect(apiState()).toBe('home-unknown');
-      expect(pageState().drawerConnection()).toBeNull();
-      apiButton('retry')?.click();
-      await render();
-      expect(state.refresh).toHaveBeenCalled();
-      expect(checkRpc).not.toHaveBeenCalled();
-      expect(state.performExternalAuth).not.toHaveBeenCalled();
     });
 
     const hintLink = () =>
@@ -2603,7 +2796,12 @@ describe('ProvidersSettingsComponent', () => {
     };
 
     it.each<
-      [string, Partial<ProvidersConnection>, Partial<ProvidersConnection>, string]
+      [
+        string,
+        Partial<ProvidersConnection>,
+        Partial<ProvidersConnection>,
+        string,
+      ]
     >([
       ['no key', setupOnly, setupOnly, '1 configured'],
       ['one key', {}, setupOnly, '2 configured'],
@@ -2675,9 +2873,7 @@ describe('ProvidersSettingsComponent', () => {
           ?.querySelector('[data-testid="provider-name"]')
           ?.textContent?.trim(),
       ).toBe('API');
-      expect(card('antigravity-cli')?.textContent).toContain(
-        'CLI sign-in',
-      );
+      expect(card('antigravity-cli')?.textContent).toContain('CLI sign-in');
       expect(card('antigravity-cli')?.textContent).not.toContain(KEY_HINT);
     });
 
@@ -2694,23 +2890,33 @@ describe('ProvidersSettingsComponent', () => {
     it.each([
       { id: 'codex-api', fullRead: true, cli: false },
       { id: 'antigravity-cli', fullRead: false, cli: true },
-    ])('routes Check again from $id to its own read path', async ({ id, fullRead, cli }) => {
-      if (fullRead) codexPair(undefined);
-      else state.connections.set(ready(pair()));
-      await render();
-      cardComponent(id).checkAgainRequested.emit();
-      expect(state.refresh).toHaveBeenCalledTimes(fullRead ? 1 : 0);
-      expect(state.refreshConnections).not.toHaveBeenCalled();
-      expect(state.performExternalAuth).toHaveBeenCalledTimes(cli ? 1 : 0);
-      if (cli) expect(state.performExternalAuth).toHaveBeenCalledWith(id, 'cli-check');
-    });
+    ])(
+      'routes Check again from $id to its own read path',
+      async ({ id, fullRead, cli }) => {
+        if (fullRead) codexPair(undefined);
+        else state.connections.set(ready(pair()));
+        await render();
+        cardComponent(id).checkAgainRequested.emit();
+        expect(state.refresh).toHaveBeenCalledTimes(fullRead ? 1 : 0);
+        expect(state.refreshConnections).not.toHaveBeenCalled();
+        expect(state.performExternalAuth).toHaveBeenCalledTimes(cli ? 1 : 0);
+        if (cli)
+          expect(state.performExternalAuth).toHaveBeenCalledWith(
+            id,
+            'cli-check',
+          );
+      },
+    );
 
     it.each([
       { id: 'codex-api', intent: 'addKeyRequested' },
       { id: 'codex-api', intent: 'replaceKeyRequested' },
       { id: 'first', intent: 'addKeyRequested' },
       { id: 'first', intent: 'replaceKeyRequested' },
-    ] satisfies ReadonlyArray<{ id: string; intent: 'addKeyRequested' | 'replaceKeyRequested' }>)(
+    ] satisfies ReadonlyArray<{
+      id: string;
+      intent: 'addKeyRequested' | 'replaceKeyRequested';
+    }>)(
       'routes $intent from $id to the right credential editor',
       async ({ id, intent }) => {
         state.route.set(ready(route));
@@ -2719,7 +2925,8 @@ describe('ProvidersSettingsComponent', () => {
         cardComponent(id)[intent].emit();
         await render();
         if (id === 'codex-api') {
-          const drawer = fixture.debugElement.query(By.directive(ConnectionDetailDrawerComponent))
+          const drawer = fixture.debugElement
+            .query(By.directive(ConnectionDetailDrawerComponent))
             .injector.get(ConnectionDetailDrawerComponent);
           expect(drawer.connection()?.id).toBe(id);
           expect(drawer.initialTab()).toBe('credentials');
@@ -2734,10 +2941,16 @@ describe('ProvidersSettingsComponent', () => {
       codexPair(chatHome, true);
       await render();
       await openWizard();
-      expect([...wizard().connectedProviderIds()]).toEqual(['first']);
-      codexPair({ ...apiHome, ptahActivated: false, activeAccountConfirmed: true }, false);
+      expect([...wizard().connectedProviderIds()]).toEqual([
+        'first',
+        'codex-api',
+      ]);
+      codexPair(
+        { ...apiHome, ptahActivated: false, activeAccountConfirmed: true },
+        false,
+      );
       await render();
-      expect([...wizard().connectedProviderIds()]).toEqual(['first', 'codex-api']);
+      expect([...wizard().connectedProviderIds()]).toEqual(['first']);
     });
 
     it('rereads connections from the unknown-account Credentials Retry without starting sign-in', async () => {
@@ -2746,12 +2959,16 @@ describe('ProvidersSettingsComponent', () => {
       await render();
       trigger('openai-codex').click();
       await render();
-      const credentials = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
-        .find(tab => tab.textContent?.trim() === 'Credentials');
+      const credentials = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.trim() === 'Credentials');
       expect(credentials).toBeDefined();
       credentials?.click();
       await render();
-      requiredElement<HTMLButtonElement>('[data-testid="credentials-codex"] button', document).click();
+      requiredElement<HTMLButtonElement>(
+        '[data-testid="credentials-codex"] button',
+        document,
+      ).click();
       expect(state.refreshConnections).toHaveBeenCalledTimes(1);
       expect(state.performExternalAuth).not.toHaveBeenCalled();
     });
@@ -2769,16 +2986,18 @@ describe('ProvidersSettingsComponent', () => {
       ],
       [
         'a memory curator pin',
-        () =>
-          state.memory.set(ready({ curatorProvider: 'antigravity-cli' })),
+        () => state.memory.set(ready({ curatorProvider: 'antigravity-cli' })),
       ],
-    ])('shows the saved-key hint when %s uses Antigravity (subscription)', async (_l, use) => {
-      state.route.set(ready(route));
-      use();
-      state.connections.set(ready(pair()));
-      await render();
-      expect(hintLink()?.textContent).toContain('Open Antigravity (API)');
-    });
+    ])(
+      'shows the saved-key hint when %s uses Antigravity (subscription)',
+      async (_l, use) => {
+        state.route.set(ready(route));
+        use();
+        state.connections.set(ready(pair()));
+        await render();
+        expect(hintLink()?.textContent).toContain('Open Antigravity (API)');
+      },
+    );
 
     it.each<[string, () => void, Partial<ProvidersConnection>]>([
       ['nothing uses Antigravity (subscription)', () => undefined, {}],
@@ -2804,14 +3023,17 @@ describe('ProvidersSettingsComponent', () => {
         },
         {},
       ],
-    ])('shows no hint when %s', async (_label, use, apiPatch: Partial<ProvidersConnection>) => {
-      state.route.set(ready(route));
-      use();
-      state.connections.set(ready(pair(apiPatch)));
-      await render();
-      expect(card('antigravity-cli')).not.toBeNull();
-      expect(hintLink()).toBeNull();
-    });
+    ])(
+      'shows no hint when %s',
+      async (_label, use, apiPatch: Partial<ProvidersConnection>) => {
+        state.route.set(ready(route));
+        use();
+        state.connections.set(ready(pair(apiPatch)));
+        await render();
+        expect(card('antigravity-cli')).not.toBeNull();
+        expect(hintLink()).toBeNull();
+      },
+    );
 
     it('moves only the main agent and its followers when the main agent switches, and keeps the pinned curator', async () => {
       const users = () => {
@@ -2891,9 +3113,17 @@ describe('ProvidersSettingsComponent', () => {
   it('keeps only configured, usable connections in the Settings list', () => {
     const usable = connection('z-ai');
     expect(settingsProviderConnections([usable])).toEqual([usable]);
-    expect(settingsProviderConnections([{ ...usable, tokenStale: true }])).toEqual([]);
-    expect(settingsProviderConnections([{ ...usable, keyUnreadable: true }])).toEqual([]);
-    expect(settingsProviderConnections([{ ...connection('keyless'), hasKey: false }])).toEqual([]);
+    expect(
+      settingsProviderConnections([{ ...usable, tokenStale: true }]),
+    ).toEqual([]);
+    expect(
+      settingsProviderConnections([{ ...usable, keyUnreadable: true }]),
+    ).toEqual([]);
+    expect(
+      settingsProviderConnections([
+        { ...connection('keyless'), hasKey: false },
+      ]),
+    ).toEqual([]);
   });
 
   it('opens the wizard directly from the header and restores focus on close', async () => {
@@ -2907,7 +3137,9 @@ describe('ProvidersSettingsComponent', () => {
   });
 
   it('derives wizard badges from the displayed connection state, and passes defaults separately', async () => {
-    state.connections.set(ready([connection('first'), connection('unverified')]));
+    state.connections.set(
+      ready([connection('first'), connection('unverified')]),
+    );
     state.route.set(ready(route));
     await render();
     await openWizard();
@@ -2918,8 +3150,14 @@ describe('ProvidersSettingsComponent', () => {
   it('keeps the wizard open for step 2 sign-in and closes it for the row shortcut', async () => {
     await render();
     await openWizard();
-    wizard().externalActionRequested.emit({ providerId: 'openai-codex', action: 'sign-in' });
-    expect(state.performExternalAuth).toHaveBeenLastCalledWith('openai-codex', 'sign-in');
+    wizard().externalActionRequested.emit({
+      providerId: 'openai-codex',
+      action: 'sign-in',
+    });
+    expect(state.performExternalAuth).toHaveBeenLastCalledWith(
+      'openai-codex',
+      'sign-in',
+    );
     await render();
     expect(wizard().open()).toBe(true);
 
@@ -2930,16 +3168,26 @@ describe('ProvidersSettingsComponent', () => {
     expect(state.performExternalAuth).toHaveBeenCalledTimes(1);
 
     state.commit.set(idle);
-    state.connections.set({ status: 'error', data: null, error: 'Could not load this section. Retry.' });
+    state.connections.set({
+      status: 'error',
+      data: null,
+      error: 'Could not load this section. Retry.',
+    });
     await render();
     expect(wizard().connectionsStatus()).toBe('error');
-    const announce = jest.spyOn(TestBed.inject(SettingsSaveFeedbackService), 'announce');
+    const announce = jest.spyOn(
+      TestBed.inject(SettingsSaveFeedbackService),
+      'announce',
+    );
     wizard().retryConnectionsRequested.emit();
     expect(state.refreshConnections).toHaveBeenCalledTimes(1);
     wizard().signInShortcut.emit('openai-codex');
     await render();
     expect(document.querySelector('ptah-provider-setup-wizard')).toBeNull();
-    expect(state.performExternalAuth).toHaveBeenLastCalledWith('openai-codex', 'sign-in');
+    expect(state.performExternalAuth).toHaveBeenLastCalledWith(
+      'openai-codex',
+      'sign-in',
+    );
     expect(announce).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(button('Connect provider'));
   });
@@ -2947,7 +3195,11 @@ describe('ProvidersSettingsComponent', () => {
   it('keeps the wizard request pending through the Connect provider gates and opens after recovery', async () => {
     const loadedScopes = state.scopes();
     const loadedConnections = state.connections();
-    const failed = { status: 'error', data: null, error: 'Could not load this section. Retry.' } as const;
+    const failed = {
+      status: 'error',
+      data: null,
+      error: 'Could not load this section. Retry.',
+    } as const;
     state.commit.set({ ...idle, status: 'saving' });
     state.scopes.set(failed);
     state.connections.set(failed);
@@ -2960,14 +3212,21 @@ describe('ProvidersSettingsComponent', () => {
       expect(connect.disabled).toBe(false);
       expect(connect.getAttribute('aria-disabled')).toBe('true');
       const reasonId = connect.getAttribute('aria-describedby');
-      const text = document.querySelector('#' + reasonId)?.textContent?.replace(/\s+/g, ' ').trim();
+      const text = document
+        .querySelector('#' + reasonId)
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim();
       expect(text).toBe(reason);
       expect(document.querySelector('ptah-provider-setup-wizard')).toBeNull();
       expect(consumed).not.toHaveBeenCalled();
     };
     expect(document.activeElement).toBe(connect);
-    expectBlocked('Providers could not be loaded. Your saved settings have not changed.');
-    expect(document.querySelector('[data-read-error="connections"] [role="alert"]')).not.toBeNull();
+    expectBlocked(
+      'Providers could not be loaded. Your saved settings have not changed.',
+    );
+    expect(
+      document.querySelector('[data-read-error="connections"] [role="alert"]'),
+    ).not.toBeNull();
     button('Retry providers').click();
     expect(state.refreshConnections).toHaveBeenCalledTimes(1);
 
@@ -2976,7 +3235,9 @@ describe('ProvidersSettingsComponent', () => {
     expectBlocked('Loading the provider catalog…');
     state.connections.set(loadedConnections);
     await render();
-    expectBlocked('Setting sources could not be loaded. Your saved settings have not changed.');
+    expectBlocked(
+      'Setting sources could not be loaded. Your saved settings have not changed.',
+    );
     expect(button('Retry setting sources')).not.toBeNull();
     state.scopes.set(unloaded());
     await render();
@@ -2984,7 +3245,9 @@ describe('ProvidersSettingsComponent', () => {
     state.scopes.set(loadedScopes);
     await render();
     expectBlocked('Wait for the current save to finish.');
-    const filter = document.querySelector<HTMLInputElement>('[data-testid="connections-filter"]');
+    const filter = document.querySelector<HTMLInputElement>(
+      '[data-testid="connections-filter"]',
+    );
     filter?.focus();
     connect.click();
     await render();
@@ -3262,7 +3525,9 @@ describe('ProvidersSettingsComponent', () => {
         error: 'Could not load this section. Retry.',
       });
       await render();
-      const filter = element.querySelector<HTMLInputElement>('[data-testid="connections-filter"]');
+      const filter = element.querySelector<HTMLInputElement>(
+        '[data-testid="connections-filter"]',
+      );
       expect(filter).not.toBeNull();
       filter?.focus();
       card('second')
@@ -3359,7 +3624,11 @@ describe('ProvidersSettingsComponent deep links with the real wizard', () => {
         {
           provide: ClaudeRpcService,
           useValue: {
-            call: jest.fn(async () => new RpcResult(true, { models: [] })),
+            call: jest.fn(async (method: string) =>
+              method === 'provider:piSettings'
+                ? piSettingsRead
+                : new RpcResult(true, { models: [] }),
+            ),
           },
         },
         SHELL_LOADER,
@@ -3387,16 +3656,24 @@ describe('ProvidersSettingsComponent deep links with the real wizard', () => {
     );
   }
   function selectedProvider(): string | null {
-    const radio = document.querySelector<HTMLInputElement>('input[name="wizard-provider"]:checked');
+    const radio = document.querySelector<HTMLInputElement>(
+      'input[name="wizard-provider"]:checked',
+    );
     return radio?.value ?? null;
   }
   async function discardWizard() {
     const wizard = realWizard();
     if (!wizard) throw new Error('wizard not open');
     // Cancel with a draft (the selection) asks for review; confirm the discard.
-    document.querySelector<HTMLButtonElement>('[data-testid="wizard-cancel"]')?.click();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="wizard-cancel"]')
+      ?.click();
     await render();
-    document.querySelector<HTMLButtonElement>('[data-testid="wizard-discard-confirm"]')?.click();
+    document
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="wizard-discard-confirm"]',
+      )
+      ?.click();
     await render();
   }
 
@@ -3554,6 +3831,10 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
   async function setup(
     isElectron: boolean,
     claude: ProvidersConnection = claudeCli,
+    isRemoteClient = false,
+    piSettings?: (
+      action: PiSettingsAction,
+    ) => PiSettingsResult | Promise<PiSettingsResult>,
   ) {
     Object.defineProperty(Element.prototype, 'scrollIntoView', {
       writable: true,
@@ -3566,28 +3847,35 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
     state.route.set(ready(route));
     accounts = new AccountsFake();
     ambient = new AmbientFake();
-    await TestBed.configureTestingModule({
+    const module = TestBed.configureTestingModule({
       imports: [ProvidersSettingsComponent],
       providers: [
         { provide: ProvidersSettingsStateService, useValue: state },
         {
           provide: ClaudeRpcService,
           useValue: {
-            call: jest.fn(async () => new RpcResult(true, { models: [] })),
+            call: jest.fn(async (method: string, action: PiSettingsAction) =>
+              method === 'provider:piSettings'
+                ? piSettings
+                  ? new RpcResult(true, await piSettings(action))
+                  : piSettingsRead
+                : new RpcResult(true, { models: [] }),
+            ),
           },
         },
-        { provide: VSCodeService, useValue: { isElectron } },
+        { provide: VSCodeService, useValue: { isElectron, isRemoteClient } },
         { provide: ProviderAccountsStateService, useValue: accounts },
         { provide: ClaudeAmbientStatusService, useValue: ambient },
         SHELL_LOADER,
         SettingsSaveFeedbackService,
       ],
-    })
-      .overrideComponent(ProvidersSettingsComponent, {
+    });
+    if (!piSettings)
+      module.overrideComponent(ProvidersSettingsComponent, {
         remove: { imports: [ProviderSetupWizardComponent] },
         add: { imports: [WizardStub] },
-      })
-      .compileComponents();
+      });
+    await module.compileComponents();
     fixture = TestBed.createComponent(ProvidersSettingsComponent);
     element = document.body;
     await render();
@@ -3644,6 +3932,10 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
   };
   const CODEX_REQUEST: ProvidersSettingsDrawerRequest = {
     providerId: 'openai-codex',
+    tab: 'credentials',
+  };
+  const GEMINI_REQUEST: ProvidersSettingsDrawerRequest = {
+    providerId: 'gemini-api',
     tab: 'credentials',
   };
   const openDrawer = () =>
@@ -3764,10 +4056,307 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
       await requestDrawer(ACCOUNTS_REQUEST);
       expect(openDrawer()).toBeNull();
     });
+
+    it('in Electron, opens the Gemini API drawer on Credentials, consumes after opening, and hides Connect Codex', async () => {
+      await setup(true);
+      const gemini: ProvidersConnection = {
+        ...connection('gemini-api'),
+        name: 'Antigravity (API)',
+        authMode: 'apiKey',
+        hasKey: false,
+      };
+      const consumed = jest.fn(() => {
+        fixture.componentRef.setInput('requestedDrawer', null);
+      });
+      fixture.componentInstance.requestedDrawerConsumed.subscribe(consumed);
+      stateStub.connections.set({ status: 'loading', data: null, error: null });
+      await requestDrawer(GEMINI_REQUEST);
+      expect(openDrawer()).toBeNull();
+
+      stateStub.connections.set(ready([claudeCli, gemini]));
+      await render();
+      expect(openDrawer()?.connection()?.id).toBe('gemini-api');
+      expect(openDrawer()?.initialTab()).toBe('credentials');
+      expect(consumed).toHaveBeenCalledTimes(1);
+      expect(
+        document.querySelector('[data-testid="connect-codex"]'),
+      ).toBeNull();
+
+      await closeDrawerFromFooter();
+      expect(consumed).toHaveBeenCalledTimes(1);
+      expect(openDrawer()).toBeNull();
+    });
+
+    it('in Electron, falls back to Connections and consumes when gemini-api is absent', async () => {
+      await setup(true);
+      const consumed = jest.fn(() => {
+        fixture.componentRef.setInput('requestedDrawer', null);
+      });
+      fixture.componentInstance.requestedDrawerConsumed.subscribe(consumed);
+      stateStub.connections.set(ready([claudeCli]));
+      await requestDrawer(GEMINI_REQUEST);
+      expect(openDrawer()).toBeNull();
+      expect(consumed).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(
+        document.querySelector('[data-focus="connections"]'),
+      );
+      expect(
+        document.querySelector('[data-testid="connect-codex"]'),
+      ).toBeNull();
+    });
+
+    it('does not open the Gemini API drawer on a non-Electron host', async () => {
+      await setup(false);
+      stateStub.connections.set(ready([claudeCli, connection('gemini-api')]));
+      await requestDrawer(GEMINI_REQUEST);
+      expect(openDrawer()).toBeNull();
+    });
   });
+
+  it.each([false, true])(
+    'hides Pi from remote cards and catalog with Electron=%s',
+    async (isElectron) => {
+      await setup(isElectron, claudeCli, true);
+      const pi = connection('ptah-pi');
+      for (const configured of [false, true]) {
+        stateStub.connections.set(ready([claudeCli, { ...pi, configured }]));
+        await render();
+        expect(card(pi.id)).toBeNull();
+        expect(
+          fixture.componentInstance['offeredProviderSessionIds'](),
+        ).not.toContain(pi.id);
+        expect(
+          fixture.componentInstance['catalog']().map((entry) => entry.id),
+        ).not.toContain(pi.id);
+      }
+    },
+  );
+
+  it.each(['Close', 'Escape'])(
+    'refreshes the Pi card after a wizard save and closes with %s',
+    async (dismiss) => {
+      const pi = {
+        ...connection('ptah-pi'),
+        name: 'Pi',
+        authMode: 'cli' as const,
+        configured: false,
+      };
+      const state: PiSettingsResult = {
+        supported: true,
+        status: 'unconfigured',
+        consent: false,
+        sources: [
+          { name: 'Studio', connectionId: 'studio', sourceId: 'unsloth-local' },
+        ],
+      };
+      let finishSave!: () => void;
+      const saving = new Promise<void>((resolve) => (finishSave = resolve));
+      await setup(true, claudeCli, false, (action) => {
+        if (action.action === 'models')
+          return { ...state, models: [{ id: 'local', contextWindow: 8192 }] };
+        if (action.action === 'save') {
+          state.status = 'ready';
+          state.choice = {
+            ...action,
+            outputLimit: 4096,
+            sourceId: 'unsloth-local',
+            promptProfile: 'small',
+            toolProfile: 'coding',
+          };
+          return saving.then(() => state);
+        }
+        return state;
+      });
+      stateStub.connections.set(ready([pi]));
+      stateStub.route.set(
+        ready({
+          ...route,
+          providers: [{ id: pi.id, type: 'cli', status: 'not-installed' }],
+        }),
+      );
+      stateStub.refreshRoute.mockImplementation(async () => {
+        stateStub.route.set(
+          ready({
+            ...route,
+            providers: [{ id: pi.id, type: 'cli', status: 'connected' }],
+          }),
+        );
+        return undefined;
+      });
+      stateStub.refreshConnections.mockImplementation(async () => {
+        stateStub.connections.set(
+          ready([{ ...pi, configured: !!state.choice }]),
+        );
+        return undefined;
+      });
+      await render();
+      expect(card(pi.id)?.textContent).toContain(
+        PI_UNCONFIGURED_STATUS.signInHint,
+      );
+      element
+        .querySelector<HTMLButtonElement>('[data-testid="connect-provider"]')
+        ?.click();
+      await render();
+      element
+        .querySelector<HTMLInputElement>(
+          'input[name="wizard-provider"][value="ptah-pi"]',
+        )
+        ?.click();
+      await render();
+      element
+        .querySelector<HTMLButtonElement>('[data-testid="wizard-continue"]')
+        ?.click();
+      await render();
+      const form = element.querySelector('ptah-pi-settings');
+      if (!form) throw Error('Missing Pi settings');
+      const select = async (index: number, value: string) => {
+        const selects = form.getElementsByTagName('select');
+        for (let i = 0; i < 5 && !selects[index]; i++) await render();
+        const control = selects[index];
+        control.value = value;
+        control.dispatchEvent(new Event('change'));
+        await render();
+      };
+      const clickButton = async (label: string) => {
+        const find = () =>
+          Array.from(element.querySelectorAll('button')).find(
+            (b) => b.textContent?.trim() === label && !b.disabled,
+          );
+        for (let i = 0; i < 5 && !find(); i++) await render();
+        const button = find();
+        if (!button) throw Error('Missing ' + label);
+        button.click();
+      };
+      await select(0, 'studio');
+      await clickButton('Load models');
+      await render();
+      await select(1, 'local');
+      await clickButton('Save Pi model');
+      await render();
+      // The result of a running save must reach the form and the card.
+      const step = element.querySelector<HTMLButtonElement>(
+        '[data-testid="wizard-step-link"]',
+      );
+      expect(step?.disabled).toBe(true);
+      step?.removeAttribute('disabled');
+      step?.click();
+      form.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await render();
+      expect(element.querySelector('ptah-pi-settings')).toBe(form);
+      finishSave();
+      await render();
+      await render();
+      expect(step?.disabled).toBe(false);
+      expect(state.choice?.model).toBe('local');
+      expect(card(pi.id)).not.toBeNull();
+      expect(card(pi.id)?.textContent).not.toContain(
+        PI_UNCONFIGURED_STATUS.signInHint,
+      );
+      expect(stateStub.refreshRoute).toHaveBeenCalled();
+      if (dismiss === 'Close') await clickButton('Close');
+      else
+        form.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      await render();
+      expect(
+        element.querySelector('[data-testid="wizard-discard-heading"]'),
+      ).toBeNull();
+      expect(element.querySelector('ptah-pi-settings')).toBeNull();
+    },
+  );
 
   describe('in Electron', () => {
     beforeEach(() => setup(true));
+    it('does not mount Pi settings on the provider page', async () => {
+      await render();
+      expect(
+        fixture.nativeElement.querySelector('ptah-pi-settings'),
+      ).toBeNull();
+      expect(card('ptah-pi')).toBeNull();
+    });
+
+    it('reads the route again when the first Pi model was saved in the drawer', async () => {
+      const pi = {
+        ...connection('ptah-pi'),
+        name: 'Pi',
+        authMode: 'cli' as const,
+        hasKey: false,
+      };
+      stateStub.connections.set(ready([{ ...pi, configured: false }]));
+      const route = stateStub.route();
+      stateStub.route.set({
+        ...route,
+        data: route.data && {
+          ...route.data,
+          providers: [
+            { ...route.data.providers[0], id: pi.id, status: 'not-installed' },
+          ],
+        },
+      });
+      await render();
+      for (const configured of [false, true]) {
+        stateStub.refreshRoute.mockClear();
+        card(pi.id)
+          ?.querySelector<HTMLButtonElement>(
+            '[data-testid="provider-card-details-trigger"]',
+          )
+          ?.click();
+        await render();
+        stateStub.connections.set(ready([{ ...pi, configured }]));
+        await closeDrawerFromFooter();
+        await render();
+        expect(stateStub.refreshRoute).toHaveBeenCalledTimes(
+          configured ? 1 : 0,
+        );
+      }
+    });
+
+    it('opens the Pi model choice from its card before setup and again after removal', async () => {
+      const pi = {
+        ...connection('ptah-pi'),
+        name: 'Pi',
+        authMode: 'cli' as const,
+        hasKey: false,
+      };
+      const triggers = ['provider-card-details-trigger', 'btn-setup'];
+      for (const row of [
+        PI_UNCONFIGURED_STATUS,
+        PI_ON_STATUS,
+        PI_UNCONFIGURED_STATUS,
+      ]) {
+        const configured =
+          row.installed &&
+          (row.authenticated || 'authenticationCheckedOnOpen' in row);
+        stateStub.connections.set(ready([claudeCli, { ...pi, configured }]));
+        await render();
+        if (configured) continue;
+        expect(card(pi.id)?.textContent).toContain(row.signInHint);
+        expect(element.querySelector('ptah-pi-settings')).toBeNull();
+        card(pi.id)
+          ?.querySelector<HTMLButtonElement>(
+            `[data-testid="${triggers.shift()}"]`,
+          )
+          ?.click();
+        await render();
+        const settings = element.querySelector('ptah-pi-settings');
+        expect(settings).toBeTruthy();
+        expect(settings?.querySelector('[role="switch"]')).toBeNull();
+        stateStub.refreshConnections.mockClear();
+        await closeDrawerFromFooter();
+        expect(stateStub.refreshConnections).toHaveBeenCalledTimes(1);
+      }
+    });
 
     it('P6-A10: the popover "Sign in" closes it and opens the Claude drawer on Accounts; a card open is on Overview again', async () => {
       const reassign = document.querySelector<HTMLButtonElement>(

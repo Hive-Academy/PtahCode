@@ -7,15 +7,18 @@ import {
   OnInit,
   afterNextRender,
   computed,
+  effect,
   inject,
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { ChevronDown, LucideAngularModule, X } from 'lucide-angular';
 import {
   NativePopoverComponent,
+  ProviderMarkComponent,
   PtahBadgeDirective,
   PROVIDER_MODELS_LOADER,
   ProviderModelsNoticeComponent,
@@ -28,12 +31,16 @@ import {
   AppStateManager,
   ClaudeRpcService,
   LoggingService,
+  ProvidersSettingsStateService,
+  type ProvidersConnection,
 } from '@ptah-extension/core';
 import {
+  GEMINI_DECISION_MODEL,
   type AgentSetConfigParams,
   type DecisionModelStatusDto,
 } from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
+import { pairMarkProviderId } from './connection-pairs';
 import { formatProviderDisplayName } from './provider-consumer-rows';
 import {
   DECISION_KIND_OPTIONS,
@@ -114,6 +121,7 @@ type WriteResult = { ok: true } | { ok: false; message: string };
     PtahRichSelectComponent,
     PtahIconButtonDirective,
     NativePopoverComponent,
+    ProviderMarkComponent,
     DecisionModelKeyFieldComponent,
     DecisionModelBaseUrlFieldComponent,
     DecisionModelTimeoutFieldComponent,
@@ -156,6 +164,11 @@ export class DecisionModelRowComponent implements OnInit {
   private readonly loader = inject(PROVIDER_MODELS_LOADER);
   private readonly injector = inject(Injector);
   private readonly appState = inject(AppStateManager);
+  private readonly providersState = inject(ProvidersSettingsStateService, {
+    optional: true,
+  });
+
+  protected readonly geminiModel = GEMINI_DECISION_MODEL;
 
   protected readonly ChevronIcon = ChevronDown;
   protected readonly CloseIcon = X;
@@ -220,7 +233,11 @@ export class DecisionModelRowComponent implements OnInit {
     const selection = this.status()?.selection;
     if (selection?.kind === 'ollama' || selection?.kind === 'ollama-cloud')
       return selection.kind;
-    return selection?.kind === 'structured' ? selection.providerId : '';
+    if (selection?.kind === 'gemini-decision')
+      return pairMarkProviderId('gemini-api') ?? '';
+    return selection?.kind === 'structured'
+      ? (pairMarkProviderId(selection.providerId) ?? selection.providerId)
+      : '';
   });
   private readonly pendingInput = computed(() =>
     decisionModelInput(this.draft()),
@@ -286,6 +303,30 @@ export class DecisionModelRowComponent implements OnInit {
       ? `${base} Undo puts the previous choice back; a key change has no Undo.`
       : `${base} Undo puts the previous choice back.`;
   });
+
+  constructor() {
+    // Reload status after Gemini API key edits complete in the connection drawer
+    // (GeminiApiKeyBlockComponent calls state.refreshConnections() after save/remove).
+    let sawReady = false;
+    let lastGeminiEntry: ProvidersConnection | null = null;
+    effect(() => {
+      const connections = this.providersState?.connections?.();
+      if (!connections || connections.status !== 'ready') return;
+      const next =
+        connections.data?.find((entry) => entry.id === 'gemini-api') ?? null;
+      if (!sawReady) {
+        sawReady = true;
+        lastGeminiEntry = next;
+        return;
+      }
+      if (next === lastGeminiEntry) return;
+      lastGeminiEntry = next;
+      untracked(() => {
+        if (this.status()?.selection.kind === 'gemini-decision')
+          void this.reload();
+      });
+    });
+  }
 
   ngOnInit(): void {
     void this.reload();
@@ -403,10 +444,32 @@ export class DecisionModelRowComponent implements OnInit {
     this.draft.update((draft) => ({ ...draft, baseUrl }));
   }
 
-  /** Ollama Cloud's key is the provider key (D1): the provider wizard sets it up, not this row. */
-  protected setUpOllamaCloud(): void {
+  /**
+   * The provider set-up action for a kind whose key lives in a provider connection. Ollama Cloud's key is the
+   * provider key (D1); Gemini Decision reuses the native Gemini API key managed in the connection drawer.
+   */
+  protected readonly providerSetup = computed(() => {
+    switch (this.draft().kind) {
+      case 'ollama-cloud':
+        return {
+          providerId: 'ollama-cloud',
+          label: 'Set up Ollama Cloud',
+          testId: 'decision-cloud-setup',
+        } as const;
+      case 'gemini-decision':
+        return {
+          providerId: 'gemini-api',
+          label: 'Set up Google Gemini API',
+          testId: 'decision-gemini-setup',
+        } as const;
+      default:
+        return null;
+    }
+  });
+
+  protected setUpProvider(providerId: 'ollama-cloud' | 'gemini-api'): void {
     this.close();
-    this.setupProviderRequested.emit('ollama-cloud');
+    this.setupProviderRequested.emit(providerId);
   }
 
   protected connectProvider(): void {

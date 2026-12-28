@@ -112,8 +112,8 @@ export const MEMORY_TRIGGER_DEFAULTS = {
   maxObservationsPerCurate: 500,
   sessionStart: {
     injectionEnabled: true,
-    observationCount: 10,
-    corpusCount: 5,
+    observationCount: 3,
+    corpusCount: 2,
   },
   curatorProvider: '',
   curatorModel: '',

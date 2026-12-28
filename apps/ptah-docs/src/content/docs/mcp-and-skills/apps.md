@@ -15,11 +15,11 @@ Click the **Apps** tab in the tab bar.
 
 ## Page layout
 
-| Area                    | What it shows                                                        |
-| ----------------------- | -------------------------------------------------------------------- |
-| Conversation column     | The **Apps** heading, the conversation, and the message box          |
-| Divider                 | A handle that changes the width of the conversation column           |
-| App panel               | The apps that the agent built                                        |
+| Area                | What it shows                                               |
+| ------------------- | ----------------------------------------------------------- |
+| Conversation column | The **Apps** heading, the conversation, and the message box |
+| Divider             | A handle that changes the width of the conversation column  |
+| App panel           | The apps that the agent built                               |
 
 When the page is narrow, the columns show one above the other and the divider is hidden.
 
@@ -59,5 +59,6 @@ PtahCode keeps the app panel at a minimum width of 360 pixels. PtahCode saves th
 
 ## Related
 
+- [Spaces](/spaces/)
 - [MCP & Skills](/mcp-and-skills/)
 - [Ptah tools](/mcp-and-skills/ptah-tools/)

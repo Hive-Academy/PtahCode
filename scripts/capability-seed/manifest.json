@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "mode": "legacy",
+  "generatedAt": "2026-11-29",
+  "legacy": {
+    "board": "terminal-bench-4.1",
+    "revision": "legacy-2026-11-29",
+    "reference": "https://www.tbench.ai/leaderboard",
+    "fetchedAt": "2026-11-29",
+    "taskKind": "implement",
+    "rows": [
+      {
+        "modelId": "gpt-6.2-astra",
+        "effort": "max",
+        "asOf": "2026-11-17",
+        "label": "strong"
+      },
+      {
+        "modelId": "gpt-6.2-sol",
+        "effort": "max",
+        "asOf": "2026-11-17",
+        "label": "strong"
+      },
+      {
+        "modelId": "gpt-6.1-sol",
+        "effort": "max",
+        "asOf": "2026-09-29",
+        "label": "strong"
+      },
+      {
+        "modelId": "gpt-6-astra",
+        "effort": "max",
+        "asOf": "2026-09-03",
+        "label": "strong"
+      },
+      {
+        "modelId": "gpt-6.1-terra",
+        "effort": "max",
+        "asOf": "2026-10-26",
+        "label": "strong"
+      },
+      {
+        "modelId": "gpt-6-sol",
+        "effort": "max",
+        "asOf": "2026-09-22",
+        "label": "strong"
+      },
+      {
+        "modelId": "gpt-5.6-sol",
+        "effort": "max",
+        "asOf": "2026-06-26",
+        "label": "good"
+      },
+      {
+        "modelId": "gpt-5.6-terra",
+        "effort": "max",
+        "asOf": "2026-06-26",
+        "label": "good"
+      },
+      {
+        "modelId": "gpt-5.6-luna",
+        "effort": "max",
+        "asOf": "2026-06-26",
+        "label": "weak"
+      },
+      {
+        "modelId": "gpt-6-luna",
+        "effort": "max",
+        "asOf": "2026-09-22",
+        "label": "weak"
+      },
+      {
+        "modelId": "gemini-4-hydrogen",
+        "effort": "high",
+        "asOf": "2026-11-12",
+        "label": "strong"
+      }
+    ]
+  },
+  "gaps": [
+    {
+      "family": "antigravity",
+      "models": [
+        "claude-opus-5-5-medium"
+      ],
+      "reason": "Only the max-effort Opus 5.5 row under Claude Code was found. The installed Antigravity id requires medium effort.",
+      "checkedSources": [
+        "tbench.ai 4.1",
+        "Snorkel 4.1",
+        "Code Arena WebDev"
+      ]
+    },
+    {
+      "family": "kimi-code",
+      "models": [
+        "kimi-for-coding",
+        "kimi-for-coding-highspeed"
+      ],
+      "reason": "No public board row names K2.8 Preview or K2.7 Code HighSpeed.",
+      "checkedSources": [
+        "tbench.ai 4.1",
+        "Snorkel 4.1",
+        "Code Arena WebDev",
+        "Kimi Code docs"
+      ]
+    },
+    {
+      "family": "kimi-code",
+      "models": [
+        "k3.1-pro",
+        "k3"
+      ],
+      "reason": "The live Kimi Code provider ids have not been confirmed.",
+      "checkedSources": [
+        "Kimi Code docs",
+        "tbench.ai 4.1"
+      ]
+    },
+    {
+      "family": "opencode",
+      "models": [],
+      "reason": "Models depend on configured providers. No benchmark row names opencode as harness and no installed id is known.",
+      "checkedSources": [
+        "tbench.ai 4.1",
+        "Snorkel 4.1"
+      ]
+    },
+    {
+      "family": "claude",
+      "models": [
+        "opus",
+        "sonnet",
+        "haiku"
+      ],
+      "reason": "In-process subagent tiers do not identify the model version named by a benchmark row.",
+      "checkedSources": [
+        "tbench.ai 4.1"
+      ]
+    }
+  ]
+}

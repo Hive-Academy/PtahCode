@@ -107,6 +107,53 @@ describe('HarnessWorkspaceContextService.discoverAvailableSkills', () => {
   });
 });
 
+describe('HarnessWorkspaceContextService.discoverAvailableSkills with a folder', () => {
+  it('reads the plugins and disabled skills of the folder it is given, not the active one', () => {
+    const skill = {
+      skillId: 'run-tests',
+      descriptorId: 'ptah-core:run-tests',
+      invocationName: 'run-tests',
+      displayName: 'Run tests',
+      description: 'Runs tests',
+      pluginId: 'ptah-core',
+      sourceId: 'ptah-core',
+      source: 'bundled' as const,
+      invocability: 'invocable' as const,
+    };
+    const resolveCurrentPluginPaths = jest.fn((root?: string) =>
+      root === '/pinned' ? ['/plugins/pinned'] : ['/plugins/active'],
+    );
+    const discoverSkillsForPlugins = jest.fn(
+      (paths: string[], root?: string) =>
+        paths[0] === '/plugins/pinned' && root === '/pinned' ? [skill] : [],
+    );
+    const getDisabledSkillIds = jest.fn((root?: string) =>
+      root === '/pinned' ? ['run-tests'] : [],
+    );
+    const service = new HarnessWorkspaceContextService(
+      createMockLogger() as unknown as Logger,
+      {
+        resolveCurrentPluginPaths,
+        discoverSkillsForPlugins,
+        getDisabledSkillIds,
+      } as unknown as PluginLoaderService,
+      { getWorkspaceRoot: () => '/active' } as unknown as IWorkspaceProvider,
+    );
+
+    expect(service.discoverAvailableSkills('/pinned')).toEqual([
+      expect.objectContaining({
+        id: 'run-tests',
+        invocability: 'not-invocable',
+        isActive: false,
+      }),
+    ]);
+    expect(resolveCurrentPluginPaths).toHaveBeenCalledWith('/pinned');
+    expect(getDisabledSkillIds).toHaveBeenCalledWith('/pinned');
+    // Without a folder the active-folder behavior stays as it was.
+    expect(service.discoverAvailableSkills()).toEqual([]);
+  });
+});
+
 describe('HarnessWorkspaceContextService.isWorkspaceEffectivelyEmpty', () => {
   let root: string;
 

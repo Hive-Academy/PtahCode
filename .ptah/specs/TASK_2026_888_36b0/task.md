@@ -6,7 +6,7 @@ title: Add steer and interrupt to the opencode lane via opencode serve
 description: >-
   Phase 2 of TASK_2026_591_fff5. Phase 1 (queue-next-turn) merged in #658. Steer and
   interrupt through opencode serve has a design-only plan that waits on the user's answers.
-depends_on: [TASK_2026_591_fff5]
+depends_on: []
 created: 2026-11-07T00:00:00.000Z
 updated: 2026-11-07T00:00:00.000Z
 ---

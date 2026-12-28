@@ -21,6 +21,7 @@ const ipcMainHandlers = new Map<string, (...args: unknown[]) => unknown>();
 
 jest.mock('electron', () => {
   return {
+    app: { getPath: () => '/logs' },
     ipcMain: {
       on: (channel: string, listener: (...args: unknown[]) => unknown) => {
         const arr = ipcMainListeners.get(channel) ?? [];
@@ -40,6 +41,19 @@ jest.mock('electron', () => {
   };
 });
 
+jest.mock('node:fs/promises', () => ({
+  ...jest.requireActual('node:fs/promises'),
+  mkdir: jest.fn().mockResolvedValue(undefined),
+  mkdtemp: jest.fn(),
+  rm: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('node:v8', () => ({
+  ...jest.requireActual('node:v8'),
+  writeHeapSnapshot: jest.fn((file: string) => file),
+}));
+
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { writeHeapSnapshot } from 'node:v8';
 import type { DependencyContainer } from 'tsyringe';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
@@ -94,6 +108,48 @@ describe('IpcBridge — diag:cpu-profile duration clamping', () => {
   afterEach(() => {
     bridge.dispose();
     jest.clearAllMocks();
+  });
+
+  it('restricts snapshots to main, serializes capture and releases after failure', async () => {
+    const captureHeap = ipcMainHandlers.get('diag:heap-snapshot');
+    await expect(
+      captureHeap?.({ ...TRUSTED, senderFrame: null }),
+    ).rejects.toThrow('main window');
+    expect(mkdtemp).not.toHaveBeenCalled();
+    jest
+      .mocked(mkdtemp)
+      .mockRejectedValueOnce(new Error('disk full'))
+      .mockResolvedValue('/logs/private');
+    const first = captureHeap?.(TRUSTED);
+    await expect(captureHeap?.(TRUSTED)).rejects.toThrow('already in progress');
+    await expect(first).rejects.toThrow('disk full');
+    await expect(captureHeap?.(TRUSTED)).resolves.toMatchObject({
+      path: path.join('/logs/private', 'main.heapsnapshot'),
+      memoryUsage: { rss: expect.any(Number) },
+      heapStatistics: { heap_size_limit: expect.any(Number) },
+    });
+    expect(writeHeapSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates logs, cleans up a failed write and permits a retry', async () => {
+    const captureHeap = ipcMainHandlers.get('diag:heap-snapshot');
+    jest.mocked(mkdtemp).mockResolvedValue('/logs/private');
+    jest.mocked(writeHeapSnapshot).mockImplementationOnce(() => {
+      throw new Error('write failed');
+    });
+    await expect(captureHeap?.(TRUSTED)).rejects.toThrow('write failed');
+    expect(mkdir).toHaveBeenCalledWith('/logs', { recursive: true });
+    expect(jest.mocked(mkdir).mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(mkdtemp).mock.invocationCallOrder[0],
+    );
+    expect(rm).toHaveBeenCalledWith('/logs/private', {
+      recursive: true,
+      force: true,
+    });
+    await expect(captureHeap?.(TRUSTED)).resolves.toHaveProperty('path');
+    expect(rm).toHaveBeenCalledTimes(1);
+    bridge.dispose();
+    expect(ipcMainHandlers.has('diag:heap-snapshot')).toBe(false);
   });
 
   it('clamps an over-limit durationMs down to 60_000', async () => {

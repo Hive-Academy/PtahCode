@@ -142,6 +142,7 @@ export function classifyToolResult(
   text: string,
   isError: boolean,
   workspaceRoot: string,
+  tool?: string,
 ): ResultClassification {
   const truncation = readTruncation(text, workspaceRoot);
   const retryHint = RETRY_AFTER.exec(text);
@@ -151,7 +152,9 @@ export function classifyToolResult(
       ? 'building'
       : UNAVAILABLE.test(text)
         ? 'unavailable'
-        : UNKNOWN_CENSUS.test(text) || hasUnknownReason(text)
+        : UNKNOWN_CENSUS.test(text) ||
+            // Ranked files use "reasons" for score explanations, without a coverage cap.
+            (tool !== 'ptah_relevance_rank_files' && hasUnknownReason(text))
           ? 'unknown-coverage'
           : null;
   return {
@@ -363,6 +366,7 @@ export class CallRecorder {
       outcome.text,
       outcome.isError,
       this.workspaceRoot,
+      tool,
     );
     return {
       ...base,

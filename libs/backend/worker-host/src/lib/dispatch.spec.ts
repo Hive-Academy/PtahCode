@@ -255,4 +255,64 @@ describe('worker command dispatch', () => {
     expect(stdout).toEqual([]);
     expect(stderr).toEqual(['worker service is not running']);
   });
+
+  it.each([
+    [
+      'locks release --force',
+      ['locks', 'release', 'session-1', '--yes', '--force'],
+      '--force',
+    ],
+    ['status --work', ['status', '--work', 'w1'], '--work'],
+    [
+      'grants revoke --generation',
+      ['grants', 'revoke', 'token-1', '--generation', '1'],
+      '--generation',
+    ],
+    ['pair --force', ['pair', '--force'], '--force'],
+    ['workspace list --work', ['workspace', 'list', '--work', 'w1'], '--work'],
+  ])('rejects work-only flag on %s', async (_label, args, flag) => {
+    const { adminCall } = await import('./commands/admin-client');
+    const { grantsCommand } = await import('./commands/grants');
+    const { requestRelease } = await import('@ptah-extension/platform-core');
+    jest.mocked(adminCall).mockClear();
+    jest.mocked(grantsCommand).mockClear();
+    jest.mocked(requestRelease).mockClear();
+
+    const { io, stdout, stderr } = output();
+    expect(await runWorkerCommand(args as string[], io, paths)).toBe(1);
+    expect(stdout).toEqual([]);
+    expect(stderr).toEqual([expect.stringContaining(flag)]);
+    expect(adminCall).not.toHaveBeenCalled();
+    expect(grantsCommand).not.toHaveBeenCalled();
+    expect(requestRelease).not.toHaveBeenCalled();
+  });
+
+  it('dispatches serve without remoteEngine', async () => {
+    const serveModule = await import('./commands/serve');
+    const serveSpy = jest
+      .spyOn(serveModule, 'serveCommand')
+      .mockResolvedValueOnce(undefined);
+    try {
+      const { io, stdout, stderr } = output();
+      expect(
+        await runWorkerCommand(
+          ['serve', '--port', '41874', '--max-active-turns', '2'],
+          io,
+          paths,
+        ),
+      ).toBe(0);
+      expect(stdout).toEqual([]);
+      expect(stderr).toEqual([]);
+      expect(serveSpy).toHaveBeenCalledTimes(1);
+      const passed = serveSpy.mock.calls[0][0];
+      expect(passed).toMatchObject({
+        paths,
+        port: 41874,
+        maxActiveTurns: 2,
+      });
+      expect(passed.remoteEngine).toBeUndefined();
+    } finally {
+      serveSpy.mockRestore();
+    }
+  });
 });

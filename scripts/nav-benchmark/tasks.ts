@@ -113,15 +113,17 @@ export const NAV_TASKS: readonly NavTask[] = [
     source:
       'claude-bash: grep -n "findUniqueUnboundByCwd" on session-child registry',
     expect: [
-      'findUniqueUnboundByCwd(path: string | undefined): SessionChildRecord | undefined {',
+      'findUniqueUnboundByCwd(',
+      'path: string | undefined',
+      '): SessionChildRecord | undefined {',
       'const key = pathKey(path);',
     ],
     expectFile: REGISTRY,
     strategies: {
-      shell: [sh(`rg -n -A11 'findUniqueUnboundByCwd\\(' ${REGISTRY}`)],
+      shell: [sh(`rg -n -A17 'findUniqueUnboundByCwd\\(' ${REGISTRY}`)],
       before: [
         tool('ptah_ast_analyze', { file: REGISTRY }),
-        sedRange(REGISTRY, 375, 385),
+        sedRange(REGISTRY, 472, 489),
       ],
       after: [
         tool('ptah_read_symbol', {

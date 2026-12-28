@@ -54,6 +54,7 @@ import {
   type TurnMessageSplit,
 } from '../../utils/turn-answer-split.utils';
 import {
+  formatTurnStallNotice,
   summarizeTurnMetrics,
   turnElapsedLabel,
   type TurnContext,
@@ -62,7 +63,15 @@ import {
 import { toUserMessageMarkdown } from '../../utils/user-message-markdown.utils';
 import { TurnDisclosureRowComponent } from '../molecules/turn/turn-disclosure-row.component';
 import { TurnActivityPanelComponent } from '../molecules/turn/turn-activity-panel.component';
+import { KnowledgeUsedStripComponent } from '../molecules/turn/knowledge-used-strip.component';
+import type { KnowledgeInjectionRecord } from '../../services/knowledge-injection.store';
 import { SESSION_EMBED_CHROME } from '../../tokens/session-embed-chrome.token';
+import { SESSION_CONTEXT } from '../../tokens/session-context.token';
+import {
+  PROJECT_PAGE_HOST_AVAILABLE,
+  usesProjectPage,
+} from '../../services/project-question-cards';
+import { TabManagerService } from '@ptah-extension/chat-state';
 
 /** Rail clamp height for assistant prose (design-spec §1: 16 lines, 20 rem). */
 const RAIL_CLAMP_REM = 20;
@@ -76,7 +85,10 @@ function railClampPx(): number {
   return RAIL_CLAMP_REM * (Number.isFinite(root) && root > 0 ? root : 16);
 }
 
-import { PtahIconButtonDirective, PtahBadgeDirective } from '@ptah-extension/ui';
+import {
+  PtahIconButtonDirective,
+  PtahBadgeDirective,
+} from '@ptah-extension/ui';
 /** The disclosure toggle of a turn, emitted for the transcript's per-turn flag. */
 export interface TurnLogToggle {
   readonly turnId: string;
@@ -136,6 +148,7 @@ function turnHasActivityData(turn: TurnContext): boolean {
     AgentAvatarComponent,
     ReportResponseButtonComponent,
     TurnDisclosureRowComponent,
+    KnowledgeUsedStripComponent,
     TurnActivityPanelComponent,
     LucideAngularModule,
     PtahIconButtonDirective,
@@ -166,16 +179,26 @@ export class MessageBubbleComponent {
    */
   private readonly vscode = inject(VSCodeService);
   private readonly chatStore = inject(ChatStore);
+  private readonly tabManager = inject(TabManagerService);
+  private readonly pageHostAvailable = inject(PROJECT_PAGE_HOST_AVAILABLE);
+  /** Tab of a canvas tile; absent (or null) in the main panel. */
+  private readonly sessionContext = inject(SESSION_CONTEXT, { optional: true });
 
   readonly message = input.required<ExecutionChatMessage>();
   protected readonly interruptedLabel = computed(() => {
     switch (this.message().stopCause) {
-      case 'user-stop': return 'Stopped by you';
-      case 'parent-steer': return 'Stopped by parent session';
-      case 'runtime-cap': return 'Runtime cap reached';
-      case 'host-stop': return 'Stopped by host';
-      case 'send-now': return 'Interrupted to send your queued message';
-      default: return this.message().isInterrupted ? 'Response interrupted' : null;
+      case 'user-stop':
+        return 'Stopped by you';
+      case 'parent-steer':
+        return 'Stopped by parent session';
+      case 'runtime-cap':
+        return 'Runtime cap reached';
+      case 'host-stop':
+        return 'Stopped by host';
+      case 'send-now':
+        return 'Interrupted to send your queued message';
+      default:
+        return this.message().isInterrupted ? 'Response interrupted' : null;
     }
   });
   /** Lane hosts route permissions to their owning session. Main chat keeps its store path. */
@@ -215,6 +238,13 @@ export class MessageBubbleComponent {
    * without a disclosure row or `Show activity`.
    */
   readonly turn = input<TurnContext | null>(null);
+
+  /**
+   * What the host injected into this turn from the user's own knowledge
+   * (U9 limit 5). Passed in rather than read from a store, so the bubble stays
+   * presentational and a transcript without knowledge pays nothing.
+   */
+  readonly knowledgeInjections = input<readonly KnowledgeInjectionRecord[]>([]);
 
   /** The tab's density preference (design-spec §3.8). */
   readonly viewMode = input<'full' | 'compact'>('full');
@@ -389,22 +419,72 @@ export class MessageBubbleComponent {
       : `turn-log-${turn.turnId}-${turn.index}`;
   });
 
+  /** `aria-controls` target of the Knowledge used strip. */
+  protected readonly knowledgePanelId = computed(
+    () => `turn-knowledge-${this.turn()?.turnId ?? this.message().id}`,
+  );
+
   /** `aria-controls` target of `Show activity`. */
   protected readonly panelId = computed(
     () => `turn-activity-${this.turn()?.turnId ?? this.message().id}`,
   );
 
-  /** The user's per-turn choice, else open only while streaming in `full`. */
+  /**
+   * True in a New Project wizard tab: its tool lines stay behind the
+   * disclosure row, because the project page shows the progress.
+   */
+  protected readonly wizardTab = computed((): boolean => {
+    const tabId = this.sessionContext?.() ?? this.tabManager.activeTabId();
+    if (!tabId) return false;
+    return usesProjectPage(
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab,
+      this.pageHostAvailable(),
+    );
+  });
+
+  /**
+   * The user's per-turn choice, else open only while streaming in `full`
+   * (never in a wizard tab, which starts collapsed).
+   */
   protected readonly logExpanded = computed(
-    () => this.logOpen() ?? (this.isStreaming() && this.viewMode() === 'full'),
+    () =>
+      this.logOpen() ??
+      (!this.wizardTab() && this.isStreaming() && this.viewMode() === 'full'),
   );
 
-  /** Disclosure row: first message of a turn with any non-text row. */
+  /** Disclosure row: first message of a turn with any non-text row, or active Antigravity generating turn. */
   protected readonly disclosureLabel = computed((): TurnElapsedLabel | null => {
     const turn = this.turn();
-    if (!turn || !turn.isFirstAssistant || !turn.hasActivity) return null;
-    return turnElapsedLabel(turn, this.turnLive(), this.now());
+    const generating = turn?.generatingStatus;
+    if (!turn || !turn.isFirstAssistant) return null;
+    if (!turn.hasActivity && !generating) return null;
+    const label = generating
+      ? turnElapsedLabel(turn, true, this.now(), {
+          verb: generating.backgroundWorking
+            ? 'Working in background'
+            : 'Working',
+          primaryStartTs: generating.startedAt,
+        })
+      : turnElapsedLabel(turn, this.turnLive(), this.now());
+    if (!this.wizardTab()) return label;
+    const steps = this.turnCounts().tools;
+    const count = `${steps} ${steps === 1 ? 'step' : 'steps'}`;
+    return {
+      live: label.live,
+      text: label.live
+        ? `Working: updating the project page - ${count}`
+        : `Done: ${count}`,
+    };
   });
+
+  /** Advisory stall warning shown on the active Antigravity generating row. */
+  protected readonly disclosureExtraMeta = computed((): readonly string[] =>
+    formatTurnStallNotice(this.turn()?.generatingStatus?.stallNotice),
+  );
+
+  protected readonly disclosureMetaTone = computed<'muted' | 'warning'>(() =>
+    this.turn()?.generatingStatus?.stallNotice ? 'warning' : 'muted',
+  );
 
   /** Count meta of the disclosure row, summed over the turn (B-4). */
   protected readonly turnCounts = computed(() => {
@@ -423,8 +503,15 @@ export class MessageBubbleComponent {
 
   /** Action row: last message of a settled turn (§3.6). */
   protected readonly showActions = computed(
-    () => this.isLastOfTurn() && !this.turnLive() && !this.isStreaming() &&
-      !(this.message().isInterrupted && !this.message().streamingState && !this.message().rawContent),
+    () =>
+      this.isLastOfTurn() &&
+      !this.turnLive() &&
+      !this.isStreaming() &&
+      !(
+        this.message().isInterrupted &&
+        !this.message().streamingState &&
+        !this.message().rawContent
+      ),
   );
 
   /** `Show activity` is hidden when every panel item is unknown (§3.11). */

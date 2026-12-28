@@ -12,7 +12,7 @@ function roundPercent(
   return floorRatio(200 * numerator + denominator, 2 * denominator);
 }
 
-/** `round(100 * ((left/leftDen + right/rightDen) / 2))`. */
+/** Round once, with three parts approval to one delivery. */
 function roundMean(
   leftNum: number,
   leftDen: number,
@@ -25,7 +25,7 @@ function roundMean(
   if (left === undefined || right === undefined || denom === undefined) {
     return undefined;
   }
-  return floorRatio(left + right + denom, 2 * denom);
+  return floorRatio(left + 3 * right + 2 * denom, 4 * denom);
 }
 
 /** `100 * count * otherDenominator`, or undefined when the product is unsafe. */
