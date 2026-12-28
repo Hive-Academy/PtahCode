@@ -1,5 +1,5 @@
 /**
- * Visual check for TASK_2026_2651: a `ptah-ui` stats block reads "not run" for
+ * Visual check for TASK_2026_2651: a `ptah-ui` stats block reads "not detected" for
  * `$tests.*` in a turn without tests, and keeps a real 0 when a test run failed.
  * History is replayed through `chat:resume`; all data is invented.
  *
@@ -218,7 +218,7 @@ async function measure(block: Locator): Promise<unknown> {
 }
 
 for (const spec of [
-  { suffix: '', expected: 'not run', label: 'NOTESTS', failed: false },
+  { suffix: '', expected: 'not detected', label: 'NOTESTS', failed: false },
   { suffix: '-failed', expected: '0', label: 'FAILEDTEST', failed: true },
 ]) {
   test(`captures the tests tile reading ${spec.expected}`, async ({

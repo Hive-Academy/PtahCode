@@ -158,12 +158,13 @@ function scalarValue(
       const source = snapshot === null ? null : snapshot.tests;
       if (source === null || source.kind !== 'available')
         return source?.kind ?? 'unavailable';
-      // `total` counts test runs, so 0 is true for a turn that ran no tests.
-      // The outcome counts have no result to show then: "0 passed" or
-      // "0 failed" would read as one, so they say "not run" instead.
-      if (binding.field === 'total') return source.summary.total;
-      if (source.runs.length === 0) return 'not run';
+      // The host only sees the test commands that it detects, so with no
+      // detected run it cannot say that no tests ran, and "0" would read as
+      // a result. Every tests scalar says "not detected" then.
+      if (source.runs.length === 0) return 'not detected';
       switch (binding.field) {
+        case 'total':
+          return source.summary.total;
         case 'passed':
           return source.summary.passed;
         case 'failed':
@@ -467,7 +468,7 @@ function emptyMessage(
     case 'diff':
       return 'No files changed this turn';
     case 'tests':
-      return 'No tests ran this turn';
+      return 'No test run detected this turn';
     case 'agents':
       return scope === 'session'
         ? 'No agents in this session'

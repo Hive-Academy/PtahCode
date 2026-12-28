@@ -148,7 +148,7 @@ describe('resolvePtahUi', () => {
     },
   };
 
-  it('keeps $tests.total at a true 0 when the turn ran no tests', () => {
+  it('shows $tests.total as "not detected" when no test run was detected', () => {
     const result = resolvePtahUi(
       convertPtahUi(
         {
@@ -165,10 +165,12 @@ describe('resolvePtahUi', () => {
       ),
       noTests,
     );
-    expect(surfaceOf(result).components[0]).toMatchObject({ value: 0 });
+    expect(surfaceOf(result).components[0]).toMatchObject({
+      value: 'not detected',
+    });
   });
 
-  it('shows "not run" in every form of a block when the turn ran no tests', () => {
+  it('shows "not detected" in every form of a block with no detected test run', () => {
     const result = renderPtahUiBlock(
       [
         'stats',
@@ -185,11 +187,13 @@ describe('resolvePtahUi', () => {
     const components = surfaceOf(result.content).components;
     const stats = components.filter((c) => c.kind === 'stat');
     expect(stats.map((c) => (c as { value: unknown }).value)).toEqual([
-      0,
-      'not run',
-      'not run',
+      'not detected',
+      'not detected',
+      'not detected',
     ]);
-    expect(JSON.stringify(components)).toContain('No tests ran this turn');
+    expect(JSON.stringify(components)).toContain(
+      'No test run detected this turn',
+    );
 
     const text = renderSurfaceText({
       surfaceId: 'surface',
@@ -198,14 +202,14 @@ describe('resolvePtahUi', () => {
       selection: null,
       lastSubmit: null,
     });
-    expect(text).toContain('Passed: not run');
-    expect(text).toContain('Failed: not run');
-    expect(text).toContain('No tests ran this turn');
-    expect(text).not.toMatch(/Passed: 0|Failed: 0/);
+    expect(text).toContain('Passed: not detected');
+    expect(text).toContain('Failed: not detected');
+    expect(text).toContain('No test run detected this turn');
+    expect(text).not.toMatch(/Tests: 0|Passed: 0|Failed: 0/);
   });
 
   it.each(['passed', 'failed', 'unknown'] as const)(
-    'renders $tests.%s as "not run" when the turn ran no tests',
+    'renders $tests.%s as "not detected" with no detected test run',
     (field) => {
       const result = resolvePtahUi(
         convertPtahUi(
@@ -222,7 +226,7 @@ describe('resolvePtahUi', () => {
         noTests,
       );
       expect(surfaceOf(result).components[0]).toMatchObject({
-        value: 'not run',
+        value: 'not detected',
       });
     },
   );
