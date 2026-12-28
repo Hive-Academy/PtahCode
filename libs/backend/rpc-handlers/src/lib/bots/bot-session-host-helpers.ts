@@ -181,6 +181,7 @@ export function classifyTurnOutcome(state: SessionTurnState): {
   }
   if (
     state.terminalReason === 'aborted_streaming' ||
+    state.terminalReason === 'aborted_tools' ||
     state.stopCause !== undefined
   ) {
     return {

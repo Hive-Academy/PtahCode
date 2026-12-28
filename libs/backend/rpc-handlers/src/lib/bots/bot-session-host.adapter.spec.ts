@@ -406,6 +406,133 @@ describe('BotSessionHostAdapter', () => {
     ]);
   });
 
+  it('classifies aborted_tools without stopCause as interrupted across both event sources while preserving user-stop, completed, and failed outcomes', () => {
+    const h = createHarness();
+    const events: BotHostEvent[] = [];
+    const unsub = h.adapter.subscribe((e) => events.push(e));
+
+    // 1) streamBroadcaster.onTurnState: aborted_tools without stopCause -> interrupted
+    h.emitTurnState('tab-1', 'sdk-stream-abort', {
+      phase: 'idle',
+      revision: 1,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'aborted_tools',
+      timestamp: 10,
+    });
+
+    // 2) turnStateRegistry.onGeneratingChange: aborted_tools without stopCause -> interrupted
+    h.setGenerating(['sdk-reg-abort']);
+    h.setGenerating([], {
+      id: 'sdk-reg-abort',
+      state: {
+        phase: 'idle',
+        revision: 1,
+        backgroundTasks: [],
+        sessionCrons: [],
+        terminalReason: 'aborted_tools',
+        timestamp: 20,
+      },
+    });
+
+    // 3) streamBroadcaster.onTurnState: aborted_tools with user-stop -> stopped
+    h.emitTurnState('tab-2', 'sdk-stream-stop', {
+      phase: 'idle',
+      revision: 1,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'aborted_tools',
+      stopCause: 'user-stop',
+      timestamp: 30,
+    });
+
+    // 4) turnStateRegistry.onGeneratingChange: aborted_tools with user-stop -> stopped
+    h.setGenerating(['sdk-reg-stop']);
+    h.setGenerating([], {
+      id: 'sdk-reg-stop',
+      state: {
+        phase: 'idle',
+        revision: 1,
+        backgroundTasks: [],
+        sessionCrons: [],
+        terminalReason: 'aborted_tools',
+        stopCause: 'user-stop',
+        timestamp: 40,
+      },
+    });
+
+    // 5) Normal completion stays completed
+    h.emitTurnState('tab-3', 'sdk-completed', {
+      phase: 'idle',
+      revision: 1,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'completed',
+      timestamp: 50,
+    });
+
+    // 6) Failed phase stays failed (even if stopCause or aborted_tools is present)
+    h.emitTurnState('tab-4', 'sdk-failed', {
+      phase: 'failed',
+      revision: 1,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'aborted_tools',
+      stopCause: 'user-stop',
+      error: 'server_error',
+      timestamp: 60,
+    });
+
+    unsub();
+
+    expect(events).toEqual([
+      {
+        type: 'turn-settled',
+        tabId: 'tab-1',
+        sessionId: 'sdk-stream-abort',
+        outcome: 'interrupted',
+        errorCode: 'SESSION_ENDED',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'turn-settled',
+        sessionId: 'sdk-reg-abort',
+        outcome: 'interrupted',
+        errorCode: 'SESSION_ENDED',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'turn-settled',
+        tabId: 'tab-2',
+        sessionId: 'sdk-stream-stop',
+        outcome: 'stopped',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'turn-settled',
+        sessionId: 'sdk-reg-stop',
+        outcome: 'stopped',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'turn-settled',
+        tabId: 'tab-3',
+        sessionId: 'sdk-completed',
+        outcome: 'completed',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'turn-settled',
+        tabId: 'tab-4',
+        sessionId: 'sdk-failed',
+        outcome: 'failed',
+        errorCode: 'PROVIDER_SESSION_RUNTIME_FAILED',
+        error: 'server_error',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+    ]);
+  });
+
   it('summarizes by sending a prompt, waiting for turn settlement, and reading full text from history', async () => {
     const h = createHarness();
     (h.deps.chatSession.continueBotSession as jest.Mock).mockImplementation(
