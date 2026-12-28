@@ -100,6 +100,10 @@ import { RemoteAccessToastComponent } from '../../settings/advanced/remote-acces
 import { NotificationFocusCoordinator } from '../../services/notification-focus-coordinator.service';
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
 import { CommandCenterVoiceIndicatorComponent } from './command-center-voice-indicator.component';
+import {
+  CompactGitBridge,
+  type CompactGitOpenOptions,
+} from '../../services/change-set/change-set-actions.service';
 import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
 import { CompactTopBarComponent } from './shell/compact-top-bar.component';
 import { NavigationDrawerComponent } from './shell/navigation-drawer.component';
@@ -994,7 +998,14 @@ export class ElectronShellComponent {
   protected readonly breakpoints = inject(LayoutBreakpointService);
   protected readonly navDrawer = inject(NavigationDrawerService);
   protected readonly compactGitOpen = signal(false);
+  private readonly compactGitBridge = inject(CompactGitBridge);
   private compactGitOpener: HTMLElement | null = null;
+  /**
+   * Counts the moments that make a pending compact git request stale: Back, a
+   * view or surface change, and leaving compact mode. A request that began
+   * before such a moment must not open the sheet when its import settles.
+   */
+  private compactGitEpoch = 0;
 
   protected onCompactNotificationPanelChange(open: boolean): void {
     this.notificationPanelOpen.set(open);
@@ -1049,6 +1060,8 @@ export class ElectronShellComponent {
   });
   protected readonly appState = inject(AppStateManager);
   private readonly surfaceRouter = inject(SurfaceRouterService);
+  /** The surface the compact effect last handled; see {@link isLeavingSurface}. */
+  private lastCompactSurfaceKey = this.compactSurfaceKey();
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
@@ -1113,6 +1126,13 @@ export class ElectronShellComponent {
     if (routerSub) {
       this.destroyRef.onDestroy(() => routerSub.unsubscribe());
     }
+    const unregisterCompactGit = this.compactGitBridge.register({
+      isOpen: () => this.compactGitOpen(),
+      open: (options) => this.openCompactGitFromAction(options),
+      close: () => this.closeCompactGit(),
+      epoch: () => this.compactGitEpoch,
+    });
+    this.destroyRef.onDestroy(unregisterCompactGit);
     effect(() => {
       const bell = this.notificationCenter();
       if (!bell) return;
@@ -1170,19 +1190,21 @@ export class ElectronShellComponent {
         !this.breakpoints.isCompact() ||
         !this.layout.hasWorkspaceFolders?.()
       ) {
+        this.compactGitEpoch += 1;
         this.compactGitOpen.set(false);
         this.compactGitOpener = null;
       }
     });
 
-    let lastCompactSurfaceKey = `${this.appState.currentView()}|${this.appState.openConfigurationSurface() ?? ''}`;
     effect(() => {
-      const nextKey = `${this.appState.currentView()}|${this.appState.openConfigurationSurface() ?? ''}`;
-      if (nextKey === lastCompactSurfaceKey) return;
-      lastCompactSurfaceKey = nextKey;
+      const nextKey = this.compactSurfaceKey();
+      if (nextKey === this.lastCompactSurfaceKey) return;
+      this.lastCompactSurfaceKey = nextKey;
       if (this.breakpoints.isCompact()) {
         untracked(() => {
+          this.compactGitEpoch += 1;
           this.compactGitOpen.set(false);
+          this.compactGitOpener = null;
           if (this.navDrawer.isOpen()) {
             this.navDrawer.close({ restoreFocus: false });
           }
@@ -1228,22 +1250,72 @@ export class ElectronShellComponent {
     });
   }
 
-  protected openCompactGit(): void {
-    if (!this.layout.hasWorkspaceFolders?.()) return;
-    this.beginShellNavigation();
+  protected openCompactGit(options?: CompactGitOpenOptions): boolean {
+    if (!this.breakpoints.isCompact()) return false;
+    if (!this.layout.hasWorkspaceFolders?.()) return false;
+    // Not a stale moment: bump only the id so overlapping requests stay valid.
+    this.shellNavigationId += 1;
     if (this.navDrawer.isOpen()) {
       this.navDrawer.close({ restoreFocus: false });
+    }
+    if (this.compactGitOpen()) {
+      return true;
     }
     const moreBtn = this.document.querySelector<HTMLElement>(
       '[data-testid="compact-more-menu-button"]',
     );
+    const detailsTrigger = options?.returnToDetailsTrigger
+      ? this.document.querySelector<HTMLElement>('[data-details-trigger]')
+      : null;
     const active = this.document.activeElement;
+    const activeOpener =
+      active instanceof HTMLElement && active !== this.document.body
+        ? active
+        : null;
     this.compactGitOpener =
-      moreBtn ?? (active instanceof HTMLElement ? active : null);
+      (detailsTrigger?.isConnected ? detailsTrigger : null) ??
+      (options?.opener?.isConnected ? options.opener : null) ??
+      (options ? activeOpener : null) ??
+      moreBtn ??
+      activeOpener;
     this.compactGitOpen.set(true);
-    afterNextRender(() => this.compactGitBackBtn()?.nativeElement.focus(), {
-      injector: this.injector,
-    });
+    afterNextRender(
+      () => {
+        if (this.compactGitOpen()) {
+          this.compactGitBackBtn()?.nativeElement.focus();
+        }
+      },
+      { injector: this.injector },
+    );
+    return true;
+  }
+
+  private compactSurfaceKey(): string {
+    return `${this.appState.currentView()}|${this.appState.openConfigurationSurface() ?? ''}`;
+  }
+
+  /**
+   * Whether the user is already on the way to another surface. Some callers
+   * (the More menu's Settings, Marketplace and Thoth) navigate through
+   * `AppStateManager` without {@link beginShellNavigation}, so the epoch does
+   * not move until the surface effect runs. A late compact git request must not
+   * open over that destination.
+   */
+  private isLeavingSurface(): boolean {
+    const pending = this.surfaceRouter.pendingSurface();
+    return (
+      (pending !== null && pending !== this.appState.currentView()) ||
+      this.compactSurfaceKey() !== this.lastCompactSurfaceKey
+    );
+  }
+
+  private openCompactGitFromAction(options?: CompactGitOpenOptions): boolean {
+    if (this.isLeavingSurface()) {
+      // Marks the refused request as stale, so its caller shows no error.
+      this.compactGitEpoch += 1;
+      return false;
+    }
+    return this.openCompactGit(options ?? {});
   }
 
   protected onCompactGitEscape(event: Event): void {
@@ -1316,6 +1388,7 @@ export class ElectronShellComponent {
   }
 
   protected closeCompactGit(): void {
+    this.compactGitEpoch += 1;
     if (!this.compactGitOpen()) return;
     const opener = this.compactGitOpener;
     this.compactGitOpener = null;
@@ -1476,6 +1549,9 @@ export class ElectronShellComponent {
 
   /** Claims the navigation: bumps {@link shellNavigationId} and returns it. */
   private beginShellNavigation(): number {
+    // Every user navigation also makes a pending compact git request stale,
+    // before the async route or the surface effect can notice the change.
+    this.compactGitEpoch += 1;
     return ++this.shellNavigationId;
   }
   /** Runs that need input plus terminal runs not opened yet; drives the badge. */

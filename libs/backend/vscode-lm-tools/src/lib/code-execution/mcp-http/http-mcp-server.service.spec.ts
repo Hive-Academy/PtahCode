@@ -887,19 +887,53 @@ describe('CodeExecutionMCP — MCP gateway wiring', () => {
     };
   }
 
-  it('registers exactly the buildToolDefinitions names at start', async () => {
-    const { buildToolDefinitions } = jest.requireActual<
-      typeof import('../mcp-core/effective-tool-list')
-    >('../mcp-core/effective-tool-list');
+  it('registers the shared hostToolNames set at start', async () => {
+    const { hostToolNames } = jest.requireActual<
+      typeof import('../mcp-core/gateway-tool-bridge')
+    >('../mcp-core/gateway-tool-bridge');
+    const { DESKTOP_TOOL_NAMES } = jest.requireActual<
+      typeof import('../mcp-core/desktop-tools')
+    >('../mcp-core/desktop-tools');
     const { gateway } = buildGateway();
     const { service } = build({ gateway });
 
     await service.start();
 
+    const expected = [...hostToolNames()];
+    for (const name of DESKTOP_TOOL_NAMES) {
+      expect(expected).toContain(name);
+    }
     expect(gateway.registerHostToolNames).toHaveBeenCalledTimes(1);
-    expect(gateway.registerHostToolNames).toHaveBeenCalledWith(
-      buildToolDefinitions({ hasIDECapabilities: true }).map((t) => t.name),
-    );
+    expect(gateway.registerHostToolNames).toHaveBeenCalledWith(expected);
+  });
+
+  it('forwards desktopControl.enabled as a strict boolean into dispatch dependencies', async () => {
+    for (const [overrideValue, expected] of [
+      [undefined, false],
+      [false, false],
+      ['true', false],
+      [1, false],
+      [true, true],
+    ] as const) {
+      startHttpServer.mockClear();
+      handleMCPRequest.mockClear();
+      const { service } = build({
+        configOverrides:
+          overrideValue === undefined
+            ? {}
+            : { 'ptah.desktopControl.enabled': overrideValue },
+      });
+      await service.start();
+      const config = startHttpServer.mock.calls[0][0];
+      await config.onMCPRequest({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/list',
+      });
+      const deps = handleMCPRequest.mock.calls[0][1];
+      expect(deps.desktopControlEnabled).toBe(expected);
+      await service.stop();
+    }
   });
 
   it('passes the gateway into the dispatcher and a hub into the server', async () => {

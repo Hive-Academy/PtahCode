@@ -15,7 +15,11 @@ import {
 } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { VoiceOwnerService } from '@ptah-extension/chat-state';
-import { LoggingService, type AttentionItem } from '@ptah-extension/core';
+import {
+  LoggingService,
+  LAYOUT_BREAKPOINT_QUERIES,
+  type AttentionItem,
+} from '@ptah-extension/core';
 import { By } from '@angular/platform-browser';
 import {
   ChatStore,
@@ -2232,5 +2236,132 @@ describe('CanvasRailCardComponent', () => {
     expect(source).toMatch(
       /\[placement\]="\s*breakpoints\?\.isCompact\(\)\s*\?\s*'bottom-end'\s*:\s*'right-start'\s*"/,
     );
+  });
+
+  it('omits Open beside from the compact overlay menu so initial focus and arrow navigation skip it while keeping it on desktop', async () => {
+    const prevMatchMedia = window.matchMedia;
+    let compact = true;
+    Object.defineProperty(window, 'matchMedia', {
+      value: jest.fn((query: string) => ({
+        matches:
+          query === LAYOUT_BREAKPOINT_QUERIES.compact
+            ? compact
+            : query === LAYOUT_BREAKPOINT_QUERIES.expanded
+              ? !compact
+              : false,
+        media: query,
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+      })),
+      configurable: true,
+    });
+    try {
+      const compactFixture = mount();
+      const overlayContainer =
+        TestBed.inject(OverlayContainer).getContainerElement();
+      await openMenu(compactFixture);
+      expect(
+        overlayContainer.querySelector('[data-action="open-beside"]'),
+      ).toBeNull();
+      const compactItems = [
+        ...overlayContainer.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ];
+      expect(compactItems.map((el) => el.getAttribute('data-action'))).toEqual([
+        'rename',
+        'move-up',
+        'move-down',
+        'toggle-view',
+        'hand-off',
+        'close-session',
+      ]);
+      expect(document.activeElement).toBe(compactItems[0]);
+
+      const menuEl =
+        overlayContainer.querySelector<HTMLElement>('[role="menu"]');
+      expect(menuEl).not.toBeNull();
+      menuEl?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+      );
+      expect(document.activeElement).toBe(compactItems[1]);
+      menuEl?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }),
+      );
+      expect(document.activeElement).toBe(compactItems[0]);
+      compactFixture.destroy();
+      TestBed.resetTestingModule();
+
+      compact = false;
+      TestBed.configureTestingModule({
+        imports: [CanvasRailCardComponent],
+        providers: [
+          {
+            provide: TabManagerService,
+            useValue: {
+              findTabByIdAcrossWorkspaces: () => ({
+                tab: {
+                  id: 'a',
+                  title: 'Alpha',
+                  claudeSessionId: sessionId,
+                  workflow,
+                  viewMode: viewMode(),
+                  ...tabOrigins,
+                },
+              }),
+              activeTabId,
+              toggleTabViewMode,
+            },
+          },
+          {
+            provide: CanvasStore,
+            useValue: {
+              focusTile,
+              isSessionRunning: (id: string) => id === 'a' && running(),
+            },
+          },
+          {
+            provide: ChatStore,
+            useValue: {
+              abortWithConfirmation,
+              organizationAvailable: () => true,
+            },
+          },
+          { provide: SessionOrganizationCache, useValue: { organizationFor } },
+          { provide: LoggingService, useValue: { error: logError } },
+          { provide: CanvasDetailService, useValue: { open } },
+          {
+            provide: SessionOrganizerService,
+            useValue: {
+              available,
+              rowFor,
+              open: organizeOpen,
+              openForSession,
+              close: organizeClose,
+            },
+          },
+          { provide: SessionRowActionsService, useValue: { rename } },
+        ],
+      });
+      TestBed.overrideComponent(CanvasRailCardComponent, {
+        remove: {
+          imports: [CompactSessionCardComponent, SendToMessagingComponent],
+        },
+        add: { imports: [CardStub, HandOffStub] },
+      });
+      const desktopFixture = mount();
+      await openMenu(desktopFixture);
+      const desktopOverlay =
+        TestBed.inject(OverlayContainer).getContainerElement();
+      const firstDesktop = desktopOverlay.querySelector<HTMLElement>(
+        '[data-action="open-beside"]',
+      );
+      expect(firstDesktop).not.toBeNull();
+      expect(document.activeElement).toBe(firstDesktop);
+      desktopFixture.destroy();
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        value: prevMatchMedia,
+        configurable: true,
+      });
+    }
   });
 });

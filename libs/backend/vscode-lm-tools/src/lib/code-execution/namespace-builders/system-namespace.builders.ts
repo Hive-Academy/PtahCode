@@ -10,7 +10,11 @@ import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
  */
 
 import * as path from 'path';
-import { OUTCOME_TASK_KINDS, SYSTEM_CLI_TYPES, type McpToolProfile } from '@ptah-extension/shared';
+import {
+  OUTCOME_TASK_KINDS,
+  SYSTEM_CLI_TYPES,
+  type McpToolProfile,
+} from '@ptah-extension/shared';
 import {
   DASHBOARD_LIMITS,
   describeDashboardLimits,
@@ -66,6 +70,7 @@ CRON: ptah.cron.* (scheduled jobs: list, get, create, update, toggle, delete, ru
 SESSION: ptah.session.* (child sessions: start, send, status, read, stop, close, clearFinished, handoff)
 ROUTE: ptah.route.* (decide which agent or model should take a task)
 BROWSER: ptah.browser.* (navigate, evaluate, type, record in a browser page)
+DESKTOP: ptah.desktop (screen capture and input; use ptah_desktop_* MCP tools, unavailable in execute_code)
 SKILL: ptah.skill.* (list and describe promoted skills)
 WEBSEARCH: ptah.webSearch (grounded web search)
 SESSION ORGANIZATION: ptah.sessionOrganization.* (link the calling session to a task)
@@ -675,6 +680,15 @@ WHEN TO USE:
 
 Every method returns { error } instead of throwing when the service is unavailable or args
 are invalid - always check for .error before using the result.`,
+
+  desktop: `ptah.desktop - Desktop Control (MCP tools only)
+
+Use the ptah_desktop_* MCP tools (ptah_desktop_capabilities, ptah_desktop_list_monitors,
+ptah_desktop_capture_screen, ptah_desktop_capture_region, ptah_desktop_move_pointer,
+ptah_desktop_click, ptah_desktop_scroll, ptah_desktop_drag, ptah_desktop_press_keys,
+ptah_desktop_type_text).
+
+ptah.desktop does not work in execute_code.`,
 };
 
 /**

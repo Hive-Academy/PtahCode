@@ -1,14 +1,20 @@
 import {
+  afterNextRender,
   ChangeDetectionStrategy,
   Component,
   computed,
   DestroyRef,
   ElementRef,
   inject,
+  Injector,
   signal,
 } from '@angular/core';
 import { LucideAngularModule, X } from 'lucide-angular';
-import { ElectronLayoutService, VSCodeService } from '@ptah-extension/core';
+import {
+  ElectronLayoutService,
+  LayoutBreakpointService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import { ElectronResizeHandleComponent } from '@ptah-extension/chat-ui';
 import { AppsSessionService } from '../services/apps-session.service';
 import { AppsFocusMemoryDirective } from './apps-focus-memory.directive';
@@ -42,10 +48,9 @@ import {
  * (`--apps-conversation-width`), the `apps-split-handle-slot` splitter, and
  * the surface panel. The page is an `apps-page` inline-size container: below
  * `APPS_STACK_BELOW_WIDTH` (606px, where both column minimums no longer fit
- * side by side) the columns stack vertically and the splitter is hidden. The
- * container query is the ONLY stacking decision: the splitter stays in the
- * DOM and CSS hides it, so the grid and the splitter can never disagree (R10
- * visual review, Serious #2 and #3; supersedes the prototype's 480px).
+ * side by side) the columns stack vertically and the splitter is hidden.
+ * Compact shows one pane at a time while keeping the app panel mounted.
+ * The splitter stays in the DOM and CSS hides it at narrow widths.
  *
  * Splitter (Batch 20): the width lives in `ElectronLayoutService`
  * (`appsSplitWidth`, persisted with the other Electron panel widths). The
@@ -70,8 +75,8 @@ const SPLIT_KEY_DIRECTION: Readonly<Record<string, -1 | 1 | undefined>> = {
 };
 
 /**
- * The page stylesheet. Its `@container apps-page` rule is the single stacking
- * decision (exported so a spec can pin it: jest strips component styles).
+ * The page stylesheet. Its `@container apps-page` rule stacks medium layouts;
+ * the compact media query selects one pane regardless of container width.
  */
 export const APPS_PAGE_STYLES = `
   :host {
@@ -121,7 +126,21 @@ export const APPS_PAGE_STYLES = `
       min-height: 480px;
     }
   }
+  @media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
+    :host { padding: 12px; box-sizing: border-box; }
+    .apps-layout { display: flex; overflow: hidden; }
+    .apps-conversation, .apps-surface { flex: 1 1 auto; min-width: 0; min-height: 0; }
+    .apps-conversation { max-height: none; border-right: none; border-bottom: none; }
+    .apps-layout:not(.apps-compact-surface-open) .apps-surface,
+    .apps-layout.apps-compact-surface-open .apps-conversation { display: none; }
+    .apps-split-handle-slot { display: none; }
+  }
 `;
+
+function isSurfaceFocusKey(key: string | null): boolean {
+  if (key === null) return false;
+  return key.startsWith('apps:switcher:') || !key.startsWith('apps:');
+}
 
 @Component({
   selector: 'ptah-apps-page',
@@ -146,7 +165,10 @@ export const APPS_PAGE_STYLES = `
   template: `
     <div
       class="apps-layout bg-base-100 text-base-content"
-      [style.--apps-conversation-width]="splitWidth() + 'px'"
+      [class.apps-compact-surface-open]="isCompact() && compactSurfaceOpen()"
+      [style.--apps-conversation-width]="
+        isCompact() ? null : splitWidth() + 'px'
+      "
     >
       <section
         id="apps-conversation-column"
@@ -154,7 +176,7 @@ export const APPS_PAGE_STYLES = `
         aria-labelledby="apps-page-title"
       >
         <header
-          class="flex items-center justify-between gap-2 px-3 py-2 border-b border-base-300 shrink-0"
+          class="flex items-center justify-between gap-2 px-3 py-2 border-b border-base-300 shrink-0 compact:flex-wrap"
         >
           <div class="min-w-0">
             <h1 id="apps-page-title" class="text-sm font-semibold">Apps</h1>
@@ -162,7 +184,22 @@ export const APPS_PAGE_STYLES = `
               Conversation for this page only. The coding chat is unaffected.
             </p>
           </div>
-          <div class="flex shrink-0 items-center gap-1">
+          <div
+            class="flex shrink-0 items-center gap-1 compact:w-full compact:flex-wrap"
+          >
+            @if (isCompact()) {
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                data-testid="apps-open-surface"
+                data-apps-focus-key="apps:open-surface"
+                (click)="openSurface()"
+              >
+                Open app
+              </button>
+            }
             @if (canManageSpaceConnections) {
               <button
                 type="button"
@@ -248,7 +285,7 @@ export const APPS_PAGE_STYLES = `
           <textarea
             ptahTextarea
             size="md"
-            class="w-full text-sm resize-none"
+            class="w-full text-sm resize-none compact:text-base"
             rows="2"
             placeholder="Ask for a dashboard, a form, or a change…"
             aria-label="Message the Apps conversation"
@@ -305,9 +342,9 @@ export const APPS_PAGE_STYLES = `
         aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight"
         data-apps-focus-key="apps:splitter"
         data-testid="apps-split-handle-slot"
-        [attr.aria-valuenow]="splitWidth()"
+        [attr.aria-valuenow]="isCompact() ? null : splitWidth()"
         [attr.aria-valuemin]="splitMinWidth"
-        [attr.aria-valuemax]="splitMaxWidth()"
+        [attr.aria-valuemax]="isCompact() ? null : splitMaxWidth()"
         (keydown)="onSplitKeydown($event)"
         (keyup)="onSplitKeyup($event)"
         (blur)="commitKeyResize()"
@@ -321,13 +358,16 @@ export const APPS_PAGE_STYLES = `
         />
       </div>
 
-      <ptah-apps-surface-panel class="apps-surface" />
+      <ptah-apps-surface-panel
+        class="apps-surface"
+        (compactBack)="closeSurface()"
+      />
     </div>
 
     @if (canManageSpaceConnections && connectionsOpen()) {
       <div
         role="presentation"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 compact:p-0"
         data-testid="space-connections-backdrop"
         (click)="closeConnectionsDialog()"
         (keydown)="onConnectionsDialogKeydown($event)"
@@ -343,6 +383,16 @@ export const APPS_PAGE_STYLES = `
 export class AppsPageComponent {
   protected readonly session = inject(AppsSessionService);
   private readonly layout = inject(ElectronLayoutService);
+  protected readonly isCompact = inject(LayoutBreakpointService).isCompact;
+  /**
+   * A remembered focus inside the surface pane (a tab, or a surface control
+   * keyed `surfaceId:nodeId:control`) reopens that pane, so focus can return.
+   * The page's own controls use `apps:` keys other than `apps:switcher:`.
+   */
+  protected readonly compactSurfaceOpen = signal(
+    isSurfaceFocusKey(this.session.lastFocusKey()),
+  );
+  private readonly injector = inject(Injector);
   private readonly vscode = inject(VSCodeService, { optional: true });
   private readonly host =
     inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
@@ -353,6 +403,24 @@ export class AppsPageComponent {
   );
   protected readonly connectionsOpen = signal(false);
   private connectionsTriggerEl: HTMLElement | null = null;
+
+  protected openSurface(): void {
+    this.compactSurfaceOpen.set(true);
+    this.focusAfterRender('[data-testid="apps-back-to-conversation"]');
+  }
+
+  protected closeSurface(): void {
+    this.compactSurfaceOpen.set(false);
+    this.focusAfterRender('[data-testid="apps-open-surface"]');
+  }
+
+  /** The destination is visible only after the pane class renders. */
+  private focusAfterRender(selector: string): void {
+    afterNextRender(
+      () => this.host.querySelector<HTMLElement>(selector)?.focus(),
+      { injector: this.injector },
+    );
+  }
 
   protected openConnectionsDialog(): void {
     const active = this.host.ownerDocument?.activeElement;
@@ -497,6 +565,7 @@ export class AppsPageComponent {
    * the starting width, plus the shown and stored widths at the start.
    */
   protected onSplitPointerDown(event: MouseEvent): void {
+    if (this.isCompact()) return;
     const startShown = this.splitWidth();
     const offset =
       event.clientX - this.host.getBoundingClientRect().left - startShown;
@@ -514,6 +583,7 @@ export class AppsPageComponent {
    * while a wider stored width is shown clamped) never overwrites it.
    */
   protected onSplitDragMoved(pointerX: number): void {
+    if (this.isCompact()) return;
     const drag = this.drag;
     if (drag === null) return;
     const left = this.host.getBoundingClientRect().left;
@@ -532,6 +602,10 @@ export class AppsPageComponent {
     const drag = this.drag;
     if (drag === null) return;
     this.drag = null;
+    if (this.isCompact()) {
+      this.layout.setAppsSplitWidth(drag.startStored);
+      return;
+    }
     if (this.layout.appsSplitWidth() !== drag.startStored)
       this.layout.commitAppsSplitWidth();
   }
@@ -542,6 +616,7 @@ export class AppsPageComponent {
    * so it never overwrites a wider stored preference shown clamped.
    */
   protected onSplitKeydown(event: KeyboardEvent): void {
+    if (this.isCompact()) return;
     const direction = SPLIT_KEY_DIRECTION[event.key];
     if (direction === undefined) return;
     event.preventDefault();
@@ -565,6 +640,10 @@ export class AppsPageComponent {
     const start = this.keyRunStartStored;
     if (start === null) return;
     this.keyRunStartStored = null;
+    if (this.isCompact()) {
+      this.layout.setAppsSplitWidth(start);
+      return;
+    }
     if (this.layout.appsSplitWidth() !== start)
       this.layout.commitAppsSplitWidth();
   }

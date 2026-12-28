@@ -7,6 +7,7 @@ import type { MCPToolDefinition } from '../types';
 import type { McpCaller } from './mcp-caller';
 import {
   isCronWriteDenied,
+  isDesktopControlDenied,
   isToolPermitted,
   nativeToolKind,
 } from './mcp-caller-policy';
@@ -82,6 +83,7 @@ import {
   buildSurfaceGetStateTool,
   buildSurfaceUpdateTool,
 } from './surface-tools';
+import { buildDesktopTools, isDesktopGroupEnabled } from './desktop-tools';
 import {
   buildSpaceGetStateTool,
   buildSpaceNavigateTool,
@@ -108,6 +110,7 @@ import { buildLaneUsageTool } from './tools/lane-usage.tool';
 export interface EffectiveToolListDependencies {
   readonly hasIDECapabilities?: boolean;
   readonly disabledMcpNamespaces?: readonly string[];
+  readonly desktopControlEnabled?: boolean;
 }
 
 /** Ordered definitions visible to the exact caller and phase credential. */
@@ -124,6 +127,7 @@ export function composeEffectiveToolList(
         isToolPermitted(tool.name, capability) &&
         // Listed means callable: `tools/call` rejects these with the same test.
         !isCronWriteDenied(tool.name, binding) &&
+        !isDesktopControlDenied(tool.name, binding) &&
         (!isSpaceTool(tool.name) ||
           (profile === 'apps' &&
             binding?.kind === 'session' &&
@@ -257,6 +261,7 @@ export function buildToolDefinitions(
           buildBrowserRecordStopTool(),
         ]
       : []),
+    ...(isDesktopGroupEnabled(deps) ? buildDesktopTools() : []),
     ...(!disabled.has('harness')
       ? [
           buildHarnessSearchSkillsTool(),

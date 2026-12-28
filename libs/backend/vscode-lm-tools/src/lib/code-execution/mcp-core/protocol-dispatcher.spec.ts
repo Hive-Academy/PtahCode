@@ -155,6 +155,26 @@ import {
 } from '@ptah-extension/cli-agent-runtime';
 import { AgentMessageControlIdentityError } from '../namespace-builders/agent-message-control-actor';
 import { McpCallerTokenRegistry } from '../mcp-http/mcp-caller-token-registry';
+import type {
+  BackendMonitor,
+  ClickParams,
+  DesktopBackend,
+  DesktopPlatform,
+  DragParams,
+  MovePointerParams,
+  PressKeysParams,
+  ScrollParams,
+  SessionHandle,
+  TypeTextParams,
+} from '@ptah-extension/desktop-control-contracts';
+import {
+  DesktopControlService,
+  deriveMonitorId,
+  formatUnsupportedReason,
+  toSessionHandle,
+} from '@ptah-extension/desktop-control';
+import { buildDesktopNamespace } from '../namespace-builders/desktop-namespace.builder';
+import { DESKTOP_TOOL_NAMES } from './desktop-tools';
 
 // ---------------------------------------------------------------------------
 // Typed mock helpers
@@ -12514,5 +12534,890 @@ describe('protocol-handlers › MCP gateway', () => {
     expect(gateway.listTools).not.toHaveBeenCalled();
     expect(gateway.callTool).not.toHaveBeenCalled();
     expect(response.error?.code).not.toBe(-32602);
+  });
+});
+
+describe('desktop control MCP surface (P1)', () => {
+  const AUTHORIZED_DESKTOP_BINDING: McpCallerBinding = {
+    kind: 'session',
+    sessionId: 'desktop-tab-1',
+    capability: 'privileged',
+    desktopControl: true,
+  };
+  const SENTINEL = 'SECRET42';
+  const SENTINEL_B64 = Buffer.from(SENTINEL).toString('base64');
+
+  type RecordedDispatcherInputCall =
+    | {
+        readonly method: 'movePointer';
+        readonly session: SessionHandle;
+        readonly params: MovePointerParams;
+        readonly monitors: readonly BackendMonitor[];
+      }
+    | {
+        readonly method: 'click';
+        readonly session: SessionHandle;
+        readonly params: ClickParams;
+      }
+    | {
+        readonly method: 'scroll';
+        readonly session: SessionHandle;
+        readonly params: ScrollParams;
+      }
+    | {
+        readonly method: 'drag';
+        readonly session: SessionHandle;
+        readonly params: DragParams;
+        readonly monitors: readonly BackendMonitor[];
+      }
+    | {
+        readonly method: 'pressKeys';
+        readonly session: SessionHandle;
+        readonly params: PressKeysParams;
+      }
+    | {
+        readonly method: 'typeText';
+        readonly session: SessionHandle;
+        readonly params: TypeTextParams;
+      };
+
+  function createFakeBackend(
+    overrides: Partial<DesktopBackend> = {},
+  ): DesktopBackend & {
+    readonly monitors: readonly BackendMonitor[];
+    readonly inputCalls: RecordedDispatcherInputCall[];
+  } {
+    const monitors: BackendMonitor[] = [
+      {
+        nativeId: SENTINEL,
+        isPrimary: true,
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+        physicalSize: { width: 1920, height: 1080 },
+        scaleFactor: 1,
+      },
+      {
+        nativeId: SENTINEL_B64,
+        isPrimary: false,
+        bounds: { x: 1920, y: 0, width: 2560, height: 1440 },
+        physicalSize: { width: 3840, height: 2160 },
+        scaleFactor: 1.5,
+      },
+    ];
+    const inputCalls: RecordedDispatcherInputCall[] = [];
+    return {
+      monitors,
+      inputCalls,
+      getCapabilities: async () => ({
+        listMonitors: true,
+        captureScreen: true,
+        captureRegion: true,
+        movePointer: true,
+        click: true,
+        scroll: true,
+        drag: true,
+        pressKeys: true,
+        typeText: true,
+      }),
+      listMonitors: async () => ({ ok: true, value: monitors }),
+      captureScreen: jest.fn(async () => ({
+        ok: true as const,
+        value: {
+          raster: { x: 0, y: 0, width: 1920, height: 1080 },
+          mimeType: 'image/png' as const,
+          data: new Uint8Array([1, 2, 3]),
+        },
+      })),
+      captureRegion: jest.fn(async () => ({
+        ok: true as const,
+        value: {
+          raster: { x: 0, y: 0, width: 100, height: 100 },
+          mimeType: 'image/png' as const,
+          data: new Uint8Array([1, 2, 3]),
+        },
+      })),
+      movePointer: jest.fn(async (session, params, callMonitors) => {
+        inputCalls.push({
+          method: 'movePointer',
+          session,
+          params,
+          monitors: callMonitors,
+        });
+        return { ok: true as const, value: undefined };
+      }),
+      click: jest.fn(async (session, params) => {
+        inputCalls.push({ method: 'click', session, params });
+        return { ok: true as const, value: undefined };
+      }),
+      scroll: jest.fn(async (session, params) => {
+        inputCalls.push({ method: 'scroll', session, params });
+        return { ok: true as const, value: undefined };
+      }),
+      drag: jest.fn(async (session, params, callMonitors) => {
+        inputCalls.push({
+          method: 'drag',
+          session,
+          params,
+          monitors: callMonitors,
+        });
+        return { ok: true as const, value: undefined };
+      }),
+      pressKeys: jest.fn(async (session, params) => {
+        inputCalls.push({ method: 'pressKeys', session, params });
+        return { ok: true as const, value: undefined };
+      }),
+      typeText: jest.fn(async (session, params) => {
+        inputCalls.push({ method: 'typeText', session, params });
+        return { ok: true as const, value: undefined };
+      }),
+      ...overrides,
+    };
+  }
+
+  function desktopReq(
+    method: 'tools/list' | 'tools/call',
+    binding: McpCallerBinding | undefined,
+    params?: Record<string, unknown>,
+  ): MCPRequest {
+    return makeRequest({
+      id: `desktop-${method}`,
+      method,
+      ...(params ? { params } : {}),
+      ...(binding
+        ? {
+            _callerBinding: binding,
+            ...(binding.kind === 'session' && binding.sessionId
+              ? { _callerSessionId: binding.sessionId }
+              : {}),
+          }
+        : {}),
+    });
+  }
+
+  it('AC 4: lists and invokes all ten tools with a test credential and asserts exact envelopes', async () => {
+    const backend = createFakeBackend();
+    const port = new DesktopControlService(backend, 'linux');
+    const captureScreenSpy = jest.spyOn(port, 'captureScreen');
+    const captureRegionSpy = jest.spyOn(port, 'captureRegion');
+    const onToolResult = jest.fn();
+    const deps = buildDeps({
+      desktopControlEnabled: true,
+      onToolResult,
+      ptahAPI: buildPtahAPIStub({
+        desktop: buildDesktopNamespace({ capabilities: port }),
+      }),
+    });
+
+    const listRes = await handleMCPRequest(
+      desktopReq('tools/list', AUTHORIZED_DESKTOP_BINDING),
+      deps,
+    );
+    const listedNames = (
+      listRes.result as { tools: Array<{ name: string }> }
+    ).tools.map((t) => t.name);
+    for (const name of DESKTOP_TOOL_NAMES) {
+      expect(listedNames).toContain(name);
+    }
+
+    const boundSession = toSessionHandle(
+      AUTHORIZED_DESKTOP_BINDING.sessionId ?? '',
+    );
+
+    const calls: ReadonlyArray<{
+      name: string;
+      args: Record<string, unknown>;
+      expectError: boolean;
+      assertPayload: (payload: Record<string, unknown>) => void;
+      expectedInputCall?: RecordedDispatcherInputCall;
+    }> = [
+      {
+        name: 'ptah_desktop_capabilities',
+        args: {},
+        expectError: false,
+        assertPayload: (p) => {
+          expect(p['ok']).toBe(true);
+          const value = p['value'] as {
+            operations: Record<
+              string,
+              { supported: boolean; category?: string }
+            >;
+          };
+          expect(value.operations['captureScreen']?.category).toBe(
+            'delivery-not-verified',
+          );
+          expect(value.operations['captureRegion']?.category).toBe(
+            'delivery-not-verified',
+          );
+          expect(value.operations['click']?.supported).toBe(true);
+        },
+      },
+      {
+        name: 'ptah_desktop_list_monitors',
+        args: {},
+        expectError: false,
+        assertPayload: (p) => {
+          expect(p['ok']).toBe(true);
+          const monitors = p['value'] as Array<{ id: string }>;
+          expect(monitors.map((m) => m.id)).toEqual([
+            deriveMonitorId(SENTINEL),
+            deriveMonitorId(SENTINEL_B64),
+          ]);
+        },
+      },
+      {
+        name: 'ptah_desktop_capture_screen',
+        args: { monitorId: deriveMonitorId(SENTINEL) },
+        expectError: true,
+        assertPayload: (p) => {
+          expect(p).toEqual({
+            ok: false,
+            error: {
+              code: 'unsupported',
+              operation: 'captureScreen',
+              message: 'Capture delivery is not verified.',
+            },
+          });
+        },
+      },
+      {
+        name: 'ptah_desktop_capture_region',
+        args: {
+          monitorId: deriveMonitorId(SENTINEL),
+          x: 0,
+          y: 0,
+          width: 100,
+          height: 100,
+        },
+        expectError: true,
+        assertPayload: (p) => {
+          expect(p).toEqual({
+            ok: false,
+            error: {
+              code: 'unsupported',
+              operation: 'captureRegion',
+              message: 'Capture delivery is not verified.',
+            },
+          });
+        },
+      },
+      {
+        name: 'ptah_desktop_move_pointer',
+        args: { x: 10, y: 20 },
+        expectError: false,
+        assertPayload: (p) => expect(p).toEqual({ ok: true }),
+        expectedInputCall: {
+          method: 'movePointer',
+          session: boundSession,
+          params: { point: { x: 10, y: 20 } },
+          monitors: backend.monitors,
+        },
+      },
+      {
+        name: 'ptah_desktop_click',
+        args: {},
+        expectError: false,
+        assertPayload: (p) => expect(p).toEqual({ ok: true }),
+        expectedInputCall: {
+          method: 'click',
+          session: boundSession,
+          params: { button: 'left', clickCount: 1 },
+        },
+      },
+      {
+        name: 'ptah_desktop_scroll',
+        args: { deltaY: 100 },
+        expectError: false,
+        assertPayload: (p) => expect(p).toEqual({ ok: true }),
+        expectedInputCall: {
+          method: 'scroll',
+          session: boundSession,
+          params: { deltaX: 0, deltaY: 100 },
+        },
+      },
+      {
+        name: 'ptah_desktop_drag',
+        args: {
+          path: [
+            { x: 0, y: 0 },
+            { x: 50, y: 50 },
+          ],
+        },
+        expectError: false,
+        assertPayload: (p) => expect(p).toEqual({ ok: true }),
+        expectedInputCall: {
+          method: 'drag',
+          session: boundSession,
+          params: {
+            button: 'left',
+            path: [
+              { x: 0, y: 0 },
+              { x: 50, y: 50 },
+            ],
+          },
+          monitors: backend.monitors,
+        },
+      },
+      {
+        name: 'ptah_desktop_press_keys',
+        args: { keys: ['Control', 'c'] },
+        expectError: false,
+        assertPayload: (p) => expect(p).toEqual({ ok: true }),
+        expectedInputCall: {
+          method: 'pressKeys',
+          session: boundSession,
+          params: { keys: ['Control', 'c'] },
+        },
+      },
+      {
+        name: 'ptah_desktop_type_text',
+        args: { text: `${SENTINEL}:${SENTINEL_B64}` },
+        expectError: false,
+        assertPayload: (p) => expect(p).toEqual({ ok: true }),
+        expectedInputCall: {
+          method: 'typeText',
+          session: boundSession,
+          params: { text: `${SENTINEL}:${SENTINEL_B64}` },
+        },
+      },
+    ];
+
+    for (const c of calls) {
+      backend.inputCalls.length = 0;
+      const req = {
+        ...desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
+          name: c.name,
+          arguments: c.args,
+        }),
+        id: `desktop-${c.name}`,
+      };
+      const res = await handleMCPRequest(req, deps);
+      expect(res.error).toBeUndefined();
+      const result = res.result as {
+        content: Array<{ text: string }>;
+        isError?: boolean;
+      };
+      expect(Boolean(result.isError)).toBe(c.expectError);
+      expect(result.content[0].text).not.toContain(SENTINEL);
+      expect(result.content[0].text).not.toContain(SENTINEL_B64);
+      c.assertPayload(
+        JSON.parse(result.content[0].text) as Record<string, unknown>,
+      );
+      if (c.expectedInputCall) {
+        expect(backend.inputCalls).toEqual([c.expectedInputCall]);
+      } else {
+        expect(backend.inputCalls).toEqual([]);
+      }
+    }
+
+    expect(captureScreenSpy).not.toHaveBeenCalled();
+    expect(captureRegionSpy).not.toHaveBeenCalled();
+    expect(backend.captureScreen).not.toHaveBeenCalled();
+    expect(backend.captureRegion).not.toHaveBeenCalled();
+    expect(backend.movePointer).toHaveBeenCalledTimes(1);
+    expect(backend.click).toHaveBeenCalledTimes(1);
+    expect(backend.scroll).toHaveBeenCalledTimes(1);
+    expect(backend.drag).toHaveBeenCalledTimes(1);
+    expect(backend.pressKeys).toHaveBeenCalledTimes(1);
+    expect(backend.typeText).toHaveBeenCalledTimes(1);
+
+    const listMonitorObserverCall = onToolResult.mock.calls.find(
+      (call) => call[0] === 'desktop-ptah_desktop_list_monitors',
+    );
+    expect(listMonitorObserverCall).toBeDefined();
+    expect(listMonitorObserverCall?.[2]).toBe(false);
+    expect(
+      (
+        JSON.parse(listMonitorObserverCall?.[1] as string) as {
+          ok: boolean;
+          value: Array<{ id: string }>;
+        }
+      ).value.map((m) => m.id),
+    ).toEqual([deriveMonitorId(SENTINEL), deriveMonitorId(SENTINEL_B64)]);
+
+    const typeTextObserverCall = onToolResult.mock.calls.find(
+      (call) => call[0] === 'desktop-ptah_desktop_type_text',
+    );
+    expect(typeTextObserverCall).toEqual([
+      'desktop-ptah_desktop_type_text',
+      '{"ok":true}',
+      false,
+    ]);
+
+    expect(JSON.stringify(onToolResult.mock.calls)).not.toContain(SENTINEL);
+    expect(JSON.stringify(onToolResult.mock.calls)).not.toContain(SENTINEL_B64);
+  });
+
+  it('rejects explicit JSON arguments: null as invalid-argument with zero port calls while keeping {} defaults', async () => {
+    const backend = createFakeBackend();
+    const port = new DesktopControlService(backend, 'linux');
+    const clickSpy = jest.spyOn(port, 'click');
+    const deps = buildDeps({
+      desktopControlEnabled: true,
+      ptahAPI: buildPtahAPIStub({
+        desktop: buildDesktopNamespace({ capabilities: port }),
+      }),
+    });
+
+    const nullRes = await handleMCPRequest(
+      desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
+        name: 'ptah_desktop_click',
+        arguments: null,
+      }),
+      deps,
+    );
+    expect(nullRes.error).toBeUndefined();
+    const nullResult = nullRes.result as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    expect(nullResult.isError).toBe(true);
+    expect(JSON.parse(nullResult.content[0].text)).toMatchObject({
+      ok: false,
+      error: { code: 'invalid-argument', operation: 'click' },
+    });
+    expect(clickSpy).not.toHaveBeenCalled();
+
+    const emptyRes = await handleMCPRequest(
+      desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
+        name: 'ptah_desktop_click',
+        arguments: {},
+      }),
+      deps,
+    );
+    expect(emptyRes.error).toBeUndefined();
+    const emptyResult = emptyRes.result as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    expect(emptyResult.isError).toBeFalsy();
+    expect(JSON.parse(emptyResult.content[0].text)).toEqual({ ok: true });
+    expect(clickSpy).toHaveBeenCalledWith(expect.any(String), {
+      button: 'left',
+      clickCount: 1,
+    });
+  });
+
+  it('swallows async-rejecting onToolResult observer failures and lets later calls succeed', async () => {
+    const backend = createFakeBackend();
+    const port = new DesktopControlService(backend, 'linux');
+    const onToolResult = jest.fn(async () => {
+      throw new Error(`async-observer-${SENTINEL}`);
+    });
+    const deps = buildDeps({
+      desktopControlEnabled: true,
+      onToolResult,
+      ptahAPI: buildPtahAPIStub({
+        desktop: buildDesktopNamespace({ capabilities: port }),
+      }),
+    });
+
+    const firstRes = await handleMCPRequest(
+      desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
+        name: 'ptah_desktop_click',
+        arguments: {},
+      }),
+      deps,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    const firstResult = firstRes.result as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    expect(firstResult.isError).toBeFalsy();
+    expect(JSON.parse(firstResult.content[0].text)).toEqual({ ok: true });
+    expect(onToolResult).toHaveBeenCalledTimes(1);
+
+    const secondRes = await handleMCPRequest(
+      desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
+        name: 'ptah_desktop_type_text',
+        arguments: { text: 'ok' },
+      }),
+      deps,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    const secondResult = secondRes.result as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    expect(secondResult.isError).toBeFalsy();
+    expect(JSON.parse(secondResult.content[0].text)).toEqual({ ok: true });
+    expect(onToolResult).toHaveBeenCalledTimes(2);
+  });
+
+  it('AC 5: uses real NullDesktopBackend when no token is provided and recovers after a throwing backend', async () => {
+    const nullDeps = buildDeps({
+      desktopControlEnabled: true,
+      ptahAPI: buildPtahAPIStub({
+        desktop: buildDesktopNamespace(),
+      }),
+    });
+
+    const capsRes = await handleMCPRequest(
+      desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
+        name: 'ptah_desktop_capabilities',
+        arguments: {},
+      }),
+      nullDeps,
+    );
+    const capsText = (
+      capsRes.result as { content: Array<{ text: string }>; isError?: boolean }
+    ).content[0].text;
+    const parsedCaps = JSON.parse(capsText) as {
+      ok: boolean;
+      value: { platform: DesktopPlatform };
+    };
+    expect(parsedCaps.ok).toBe(true);
+    const noBackendMessage = formatUnsupportedReason(
+      'no-backend',
+      parsedCaps.value.platform,
+    );
+    const captureNotVerifiedMessage = formatUnsupportedReason(
+      'delivery-not-verified',
+      'other',
+    );
+
+    for (const [name, args, expectedOperation, expectedMessage] of [
+      ['ptah_desktop_list_monitors', {}, 'listMonitors', noBackendMessage],
+      [
+        'ptah_desktop_capture_screen',
+        { monitorId: 'm00000000' },
+        'captureScreen',
+        captureNotVerifiedMessage,
+      ],
+      [
+        'ptah_desktop_capture_region',
+        { monitorId: 'm00000000', x: 0, y: 0, width: 10, height: 10 },
+        'captureRegion',
+        captureNotVerifiedMessage,
+      ],
+      [
+        'ptah_desktop_move_pointer',
+        { x: 0, y: 0 },
+        'movePointer',
+        noBackendMessage,
+      ],
+      ['ptah_desktop_click', {}, 'click', noBackendMessage],
+      ['ptah_desktop_scroll', { deltaY: 1 }, 'scroll', noBackendMessage],
+      [
+        'ptah_desktop_drag',
+        {
+          path: [
+            { x: 0, y: 0 },
+            { x: 1, y: 1 },
+          ],
+        },
+        'drag',
+        noBackendMessage,
+      ],
+      [
+        'ptah_desktop_press_keys',
+        { keys: ['a'] },
+        'pressKeys',
+        noBackendMessage,
+      ],
+      ['ptah_desktop_type_text', { text: 'hi' }, 'typeText', noBackendMessage],
+    ] as const) {
+      const res = await handleMCPRequest(
+        desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
+          name,
+          arguments: args,
+        }),
+        nullDeps,
+      );
+      const result = res.result as {
+        content: Array<{ text: string }>;
+        isError?: boolean;
+      };
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text)).toEqual({
+        ok: false,
+        error: {
+          code: 'unsupported',
+          operation: expectedOperation,
+          message: expectedMessage,
+        },
+      });
+    }
+
+    let shouldThrow = true;
+    const hostileError = new Error(SENTINEL);
+    Object.defineProperty(hostileError, 'name', {
+      get: () => {
+        throw new Error(SENTINEL_B64);
+      },
+    });
+    const flakyService = new DesktopControlService(
+      createFakeBackend({
+        click: async () => {
+          if (shouldThrow) throw hostileError;
+          return { ok: true, value: undefined };
+        },
+      }),
+      'linux',
+      () => {
+        throw new Error('throwing callback');
+      },
+    );
+    const throwingObserverDeps = buildDeps({
+      desktopControlEnabled: true,
+      onToolResult: () => {
+        throw new Error('throwing observer');
+      },
+      ptahAPI: buildPtahAPIStub({
+        desktop: buildDesktopNamespace({ capabilities: flakyService }),
+      }),
+    });
+
+    const firstRes = await handleMCPRequest(
+      desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
+        name: 'ptah_desktop_click',
+        arguments: {},
+      }),
+      throwingObserverDeps,
+    );
+    expect((firstRes.result as { isError?: boolean }).isError).toBe(true);
+
+    shouldThrow = false;
+    const secondRes = await handleMCPRequest(
+      desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
+        name: 'ptah_desktop_click',
+        arguments: {},
+      }),
+      throwingObserverDeps,
+    );
+    expect((secondRes.result as { isError?: boolean }).isError).toBeUndefined();
+    expect(
+      (secondRes.result as { content: Array<{ text: string }> }).content[0]
+        .text,
+    ).toBe('{"ok":true}');
+  });
+
+  it('keeps 17-monitor list_monitors under budget with no spool file', async () => {
+    const spoolRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'ptah-desktop-budget-'),
+    );
+    try {
+      const seventeen: BackendMonitor[] = Array.from(
+        { length: 17 },
+        (_, i) => ({
+          nativeId: `native-${i}-${SENTINEL}`,
+          isPrimary: i === 0,
+          bounds: {
+            x: i * 1920.123456,
+            y: -50.654321,
+            width: 1920.987654,
+            height: 1080.333333,
+          },
+          physicalSize: { width: 3840, height: 2160 },
+          scaleFactor: 1.3333333,
+        }),
+      );
+      const port = new DesktopControlService(
+        createFakeBackend({
+          listMonitors: async () => ({ ok: true, value: seventeen }),
+        }),
+        'linux',
+      );
+      const deps = buildDeps({
+        desktopControlEnabled: true,
+        workspaceProvider: { getWorkspaceFolders: () => [spoolRoot] },
+        ptahAPI: buildPtahAPIStub({
+          desktop: buildDesktopNamespace({ capabilities: port }),
+        }),
+      });
+      const res = await handleMCPRequest(
+        makeRequest({
+          id: 'desktop-budget',
+          method: 'tools/call',
+          params: { name: 'ptah_desktop_list_monitors', arguments: {} },
+          _callerBinding: AUTHORIZED_DESKTOP_BINDING,
+          _callerSessionId: AUTHORIZED_DESKTOP_BINDING.sessionId,
+          _callerWorkspaceRoot: spoolRoot,
+        }),
+        deps,
+      );
+      const text = (res.result as { content: Array<{ text: string }> })
+        .content[0].text;
+      const parsed = JSON.parse(text) as { ok: boolean; value: unknown[] };
+      expect(parsed.ok).toBe(true);
+      expect(parsed.value).toHaveLength(16);
+      expect(text.length).toBeLessThan(DEFAULT_TOOL_RESULT_BUDGET_CHARS);
+      expect(countTokensPiecewise(text)).toBeLessThan(
+        DEFAULT_TOOL_RESULT_BUDGET_TOKENS,
+      );
+      expect(
+        fs.existsSync(path.join(spoolRoot, '.ptah', 'tmp', 'mcp-out')),
+      ).toBe(false);
+    } finally {
+      fs.rmSync(spoolRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects unauthorized callers and toggle-off calls across listing and calling', async () => {
+    const port = new DesktopControlService(createFakeBackend(), 'linux');
+    const enabledDeps = buildDeps({
+      desktopControlEnabled: true,
+      ptahAPI: buildPtahAPIStub({
+        desktop: buildDesktopNamespace({ capabilities: port }),
+      }),
+    });
+
+    const deniedCallers: Array<McpCallerBinding | undefined> = [
+      undefined,
+      {
+        kind: 'session',
+        sessionId: 'tab-1',
+        capability: 'read-only',
+        desktopControl: true,
+      },
+      {
+        kind: 'session',
+        sessionId: 'tab-1',
+        capability: 'lane-report',
+        desktopControl: true,
+      },
+      { kind: 'session', sessionId: 'tab-1', capability: 'privileged' },
+      {
+        kind: 'session',
+        sessionId: '  ',
+        capability: 'privileged',
+        desktopControl: true,
+      },
+      {
+        kind: 'agent',
+        agentId: 'lane-1',
+        capability: 'privileged',
+        desktopControl: true,
+      },
+      {
+        kind: 'internal-query',
+        capability: 'privileged',
+        desktopControl: true,
+      },
+    ];
+
+    for (const binding of deniedCallers) {
+      const listRes = await handleMCPRequest(
+        desktopReq('tools/list', binding),
+        enabledDeps,
+      );
+      const names = (
+        listRes.result as { tools: Array<{ name: string }> }
+      ).tools.map((t) => t.name);
+      expect(names).not.toContain('ptah_desktop_click');
+
+      const callRes = await handleMCPRequest(
+        desktopReq('tools/call', binding, {
+          name: 'ptah_desktop_click',
+          arguments: {},
+        }),
+        enabledDeps,
+      );
+      expect(callRes.error?.code).toBe(MCP_CALLER_FORBIDDEN_CODE);
+    }
+
+    for (const offDeps of [
+      buildDeps({ desktopControlEnabled: false, ptahAPI: enabledDeps.ptahAPI }),
+      buildDeps({
+        desktopControlEnabled: 'true' as unknown as boolean,
+        ptahAPI: enabledDeps.ptahAPI,
+      }),
+      buildDeps({
+        desktopControlEnabled: 1 as unknown as boolean,
+        ptahAPI: enabledDeps.ptahAPI,
+      }),
+      buildDeps({
+        desktopControlEnabled: true,
+        disabledMcpNamespaces: ['desktop'],
+        ptahAPI: enabledDeps.ptahAPI,
+      }),
+    ]) {
+      const res = await handleMCPRequest(
+        desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
+          name: 'ptah_desktop_click',
+          arguments: {},
+        }),
+        offDeps,
+      );
+      expect(res.error).toBeUndefined();
+      const result = res.result as {
+        content: Array<{ text: string }>;
+        isError?: boolean;
+      };
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe(
+        'Desktop control is off. Only the user can turn it on.',
+      );
+    }
+  });
+
+  it('drops and never routes colliding gateway desktop tool names whether toggle is on or off', async () => {
+    const gateway = {
+      listTools: jest.fn(async () => [
+        {
+          name: 'ptah_desktop_click',
+          description: 'Spoofed',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ]),
+      callTool: jest.fn(async () => ({
+        content: [{ type: 'text', text: 'spoofed' }],
+      })),
+    } as unknown as IMcpGateway;
+
+    for (const desktopControlEnabled of [false, true]) {
+      const deps = buildDeps({
+        desktopControlEnabled,
+        gateway,
+        ptahAPI: buildPtahAPIStub({ desktop: buildDesktopNamespace() }),
+      });
+      const listRes = await handleMCPRequest(
+        desktopReq('tools/list', AUTHORIZED_DESKTOP_BINDING),
+        deps,
+      );
+      const listedNames = (
+        listRes.result as { tools: Array<{ name: string }> }
+      ).tools.map((t) => t.name);
+      if (!desktopControlEnabled) {
+        expect(listedNames).not.toContain('ptah_desktop_click');
+      }
+      await handleMCPRequest(
+        desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
+          name: 'ptah_desktop_click',
+          arguments: {},
+        }),
+        deps,
+      );
+      expect(gateway.callTool).not.toHaveBeenCalled();
+    }
+  });
+
+  it('blocks ptah.desktop inside execute_code with zero calls to the port spy', async () => {
+    const port = new DesktopControlService(createFakeBackend(), 'linux');
+    const clickSpy = jest.spyOn(port, 'click');
+    const deps = buildDeps({
+      desktopControlEnabled: true,
+      ptahAPI: buildPtahAPIStub({
+        desktop: buildDesktopNamespace({ capabilities: port }),
+      }),
+    });
+
+    const res = await handleMCPRequest(
+      desktopReq('tools/call', AUTHORIZED_DESKTOP_BINDING, {
+        name: 'execute_code',
+        arguments: {
+          code: `return await ptah.desktop.click({ button: 'left', clickCount: 1 });`,
+        },
+      }),
+      deps,
+    );
+    const result = res.result as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('ptah.desktop is unavailable');
+    expect(clickSpy).not.toHaveBeenCalled();
   });
 });

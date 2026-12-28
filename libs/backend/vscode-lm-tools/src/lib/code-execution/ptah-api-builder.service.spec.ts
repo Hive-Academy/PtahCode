@@ -244,7 +244,11 @@ import {
   normalizeWorkspaceRoot,
 } from '@ptah-extension/platform-core';
 import { WebSearchService } from './services/web-search.service';
-import { PtahAPIBuilder } from './ptah-api-builder.service';
+import {
+  DESKTOP_CAPABILITIES_TOKEN,
+  PtahAPIBuilder,
+} from './ptah-api-builder.service';
+import { buildDesktopNamespace } from './namespace-builders';
 import { describeApi, executeCode } from './mcp-core/code-execution.engine';
 import { runWithMcpRequestContext } from './mcp-core/mcp-request-context';
 import type { DiagnosticsCacheInvalidator } from '../diagnostics/diagnostics-cache-invalidator.service';
@@ -381,8 +385,8 @@ describe('PtahAPIBuilder harness proposal wiring', () => {
       undefined,
       PLATFORM_ROOT,
     );
-    // Three for the proposals, one for the host of the real browser profiles.
-    expect(resolve).toHaveBeenCalledTimes(4);
+    // Three for the proposals, one for the host of the real browser profiles, one for desktop capabilities.
+    expect(resolve).toHaveBeenCalledTimes(5);
     expect(resolve).toHaveBeenCalledWith(
       PLATFORM_TOKENS.HARNESS_PROPOSAL_STORE,
     );
@@ -658,30 +662,55 @@ describe('PtahAPIBuilder harness proposal wiring', () => {
     }
   });
 
-  it.each([false, true])('binds route verification when the recording capability is %s', (recording) => {
-    const marker = Symbol.for('LaneRoutingUserPinRecording');
-    const agents = [{ id: 'pc-local', name: 'Local Helper' }];
-    const registry = new UserLanePinRegistry();
-    registry.noteUserMessage({ tabId: 'tab', sessionId: 'sdk', text: 'Use Local Helper or Gemini' }, userLaneInventory(agents));
-    const provider = makeRawWorkspaceProvider();
-    jest.spyOn(provider, 'getConfiguration').mockImplementation((section, key, fallback) =>
-      section === 'ptah' && key === 'ptahCliAgents' ? agents : fallback);
-    const isRegistered = jest.fn((token: symbol, recursive?: boolean) =>
-      recursive === true && (token === LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY || (recording && token === marker)));
-    const builder = buildTestBuilder(provider, makeSessionManager());
-    Object.assign(builder, { container: { isRegistered, resolve: () => registry } });
-    const { route } = builder.build();
-    expect(isRegistered).toHaveBeenCalledWith(marker, true);
-    if (!recording) {
-      expect(route).not.toHaveProperty('verifyUserPin');
-      return;
-    }
-    expect(route.verifyUserPin?.('sdk', { ptahCliId: 'pc-local' })).toBe('named');
-    expect(route.verifyUserPin?.('sdk', { cli: 'antigravity' })).toBe('named');
-    expect(route.verifyUserPin?.('child', { cli: 'antigravity' })).toBe('not-named');
-    expect(route.verifyUserPin?.(undefined, { ptahCliId: 'pc-local' })).toBe('not-named');
-    expect(route.verifyUserPin?.('sdk', { cli: 'pc-local' })).toBe('not-named');
-  });
+  it.each([false, true])(
+    'binds route verification when the recording capability is %s',
+    (recording) => {
+      const marker = Symbol.for('LaneRoutingUserPinRecording');
+      const agents = [{ id: 'pc-local', name: 'Local Helper' }];
+      const registry = new UserLanePinRegistry();
+      registry.noteUserMessage(
+        { tabId: 'tab', sessionId: 'sdk', text: 'Use Local Helper or Gemini' },
+        userLaneInventory(agents),
+      );
+      const provider = makeRawWorkspaceProvider();
+      jest
+        .spyOn(provider, 'getConfiguration')
+        .mockImplementation((section, key, fallback) =>
+          section === 'ptah' && key === 'ptahCliAgents' ? agents : fallback,
+        );
+      const isRegistered = jest.fn(
+        (token: symbol, recursive?: boolean) =>
+          recursive === true &&
+          (token === LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY ||
+            (recording && token === marker)),
+      );
+      const builder = buildTestBuilder(provider, makeSessionManager());
+      Object.assign(builder, {
+        container: { isRegistered, resolve: () => registry },
+      });
+      const { route } = builder.build();
+      expect(isRegistered).toHaveBeenCalledWith(marker, true);
+      if (!recording) {
+        expect(route).not.toHaveProperty('verifyUserPin');
+        return;
+      }
+      expect(route.verifyUserPin?.('sdk', { ptahCliId: 'pc-local' })).toBe(
+        'named',
+      );
+      expect(route.verifyUserPin?.('sdk', { cli: 'antigravity' })).toBe(
+        'named',
+      );
+      expect(route.verifyUserPin?.('child', { cli: 'antigravity' })).toBe(
+        'not-named',
+      );
+      expect(route.verifyUserPin?.(undefined, { ptahCliId: 'pc-local' })).toBe(
+        'not-named',
+      );
+      expect(route.verifyUserPin?.('sdk', { cli: 'pc-local' })).toBe(
+        'not-named',
+      );
+    },
+  );
 
   it('passes the live native thread to the route child-session check', async () => {
     const spawner = { canStart: jest.fn().mockReturnValue({ ok: true }) };
@@ -2706,6 +2735,47 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
       await expect(lookUp(lookup, TAB_ID)).rejects.toThrow(
         'sqlite connection closed',
       );
+    });
+  });
+
+  describe('DESKTOP_CAPABILITIES_TOKEN container resolution', () => {
+    afterEach(() => {
+      jest.clearAllMocks();
+    });
+
+    it('passes undefined when DESKTOP_CAPABILITIES_TOKEN is not registered and resolves it when registered', () => {
+      const builderNoToken = buildTestBuilder(
+        makeRawWorkspaceProvider(),
+        makeSessionManager(),
+      );
+      builderNoToken.build();
+      expect(jest.mocked(buildDesktopNamespace)).toHaveBeenCalledWith({
+        capabilities: undefined,
+      });
+
+      const fakeCapabilities = { getCapabilities: jest.fn() };
+      const isRegistered = jest.fn(
+        (token: symbol, recursive?: boolean) =>
+          recursive === true && token === DESKTOP_CAPABILITIES_TOKEN,
+      );
+      const resolve = jest.fn(() => fakeCapabilities);
+      const builderWithToken = buildTestBuilder(
+        makeRawWorkspaceProvider(),
+        makeSessionManager(),
+      );
+      Object.assign(builderWithToken, {
+        container: { isRegistered, resolve },
+      });
+      builderWithToken.build();
+
+      expect(isRegistered).toHaveBeenCalledWith(
+        DESKTOP_CAPABILITIES_TOKEN,
+        true,
+      );
+      expect(resolve).toHaveBeenCalledWith(DESKTOP_CAPABILITIES_TOKEN);
+      expect(jest.mocked(buildDesktopNamespace)).toHaveBeenLastCalledWith({
+        capabilities: fakeCapabilities,
+      });
     });
   });
 });

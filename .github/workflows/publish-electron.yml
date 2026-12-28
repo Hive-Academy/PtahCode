@@ -9,7 +9,8 @@
 #   * macOS (.dmg/.zip) and Linux (.AppImage/.deb) keep publishing to the
 #     GitHub Release. macOS is signed with a Developer ID certificate and
 #     notarized when the five macOS signing secrets are set (see the
-#     "Prepare macOS signing and notarization" step); otherwise it is unsigned.
+#     "Prepare macOS signing and notarization" step); otherwise it gets only an
+#     ad-hoc signature.
 #     Linux is unsigned.
 #
 # Workflow:
@@ -240,7 +241,10 @@ jobs:
     # The macOS leg runs in the mac-release environment. Its five signing
     # secrets live there, and a reviewer must approve each run. Windows and
     # Linux use no environment, so they start without approval.
-    environment: ${{ matrix.environment }}
+    # A dry run from another branch cannot use mac-release, whose branch rule
+    # allows release/electron only. It then signs macOS ad hoc, so the whole
+    # build is still tested before a release merge. A publish always uses it.
+    environment: ${{ (needs.prepare.outputs.release_mode == 'publish' || github.ref == 'refs/heads/release/electron') && matrix.environment || '' }}
     # macOS gets extra time: notarization waits for Apple's queue.
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 50 }}
     strategy:
@@ -338,6 +342,10 @@ jobs:
         run: npm run manifest:check
 
       - name: Build Electron app
+        env:
+          # The production renderer needs more than 2 GB, which is the default
+          # heap limit of the 7 GB macOS runner.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npx nx build ptah-electron
 
       # Pre-pack guard: refuses to publish if the platform's sqlite-vec
@@ -347,6 +355,10 @@ jobs:
         run: npx nx validate-deps ptah-electron
 
       - name: Copy renderer
+        env:
+          # The production renderer needs more than 2 GB, which is the default
+          # heap limit of the 7 GB macOS runner.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npx nx copy-renderer ptah-electron
 
       # CRITICAL: compile better-sqlite3 for the Electron ABI before packaging.
@@ -402,9 +414,12 @@ jobs:
       # entitlements) and notarizes it with the App Store Connect API key.
       # The secrets are environment secrets of mac-release, not repository
       # secrets, so only this leg can read them.
-      # None set -> the build stays unsigned (forks, accounts without Apple
-      # membership). Some set -> fail: a signed but not notarized app is still
-      # blocked by Gatekeeper, so a half configuration must never ship.
+      # None set -> the build gets only an ad-hoc signature (dry runs, forks,
+      # accounts without Apple membership): no certificate and no notarization,
+      # but codesign runs with the same options and entitlements, so a dry run
+      # finds a wrong signing configuration. Some set -> fail: a signed but not
+      # notarized app is still blocked by Gatekeeper, so a half configuration
+      # must never ship.
       - name: Prepare macOS signing and notarization
         id: mac-sign
         if: runner.os == 'macOS'
@@ -421,7 +436,7 @@ jobs:
           missing=()
           for n in "${names[@]}"; do [ -z "${!n:-}" ] && missing+=("$n"); done
           if [ "${#missing[@]}" -eq "${#names[@]}" ]; then
-            echo "::notice::macOS signing secrets are not set; the macOS build stays unsigned and is not notarized."
+            echo "::notice::macOS signing secrets are not set; the macOS build gets an ad-hoc signature and is not notarized."
             echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -454,7 +469,7 @@ jobs:
       # Windows builds win-unpacked (--dir) below and packs the Store appx from it.
       - name: Package for platform
         if: runner.os != 'Windows'
-        run: npx electron-builder --config electron-builder.yml --project dist/apps/ptah-electron --publish never ${{ matrix.build-args }}
+        run: npx electron-builder --config electron-builder.yml --project dist/apps/ptah-electron --publish never ${{ matrix.build-args }} ${{ steps.mac-sign.outputs.signed == 'false' && '-c.mac.identity=-' || '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # tree-sitter 0.21.x binding.gyp forces C++17, but Electron V8 headers require C++20
@@ -497,12 +512,14 @@ jobs:
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-pi.js
 
-      # Prove the signed build passes Gatekeeper before it can be released:
-      # valid Developer ID signature, accepted by spctl, notarization ticket
-      # stapled to the .app.
+      # Every macOS build: valid signature with the microphone entitlement.
+      # Signed builds also prove that they pass Gatekeeper before release:
+      # accepted by spctl, notarization ticket stapled to the .app.
       - name: Verify macOS signature and notarization
-        if: runner.os == 'macOS' && steps.mac-sign.outputs.signed == 'true'
+        if: runner.os == 'macOS'
         shell: bash
+        env:
+          SIGNED: ${{ steps.mac-sign.outputs.signed }}
         run: |
           set -euo pipefail
           apps=(dist/release/mac*/*.app)
@@ -512,6 +529,15 @@ jobs:
           fi
           app="${apps[0]}"
           codesign --verify --deep --strict --verbose=2 "$app"
+          entitlements="$(codesign --display --entitlements - --xml "$app")"
+          case "$entitlements" in
+            *com.apple.security.device.audio-input*) ;;
+            *) echo "::error::The signed app has no audio-input entitlement."; exit 1 ;;
+          esac
+          if [ "$SIGNED" = "false" ]; then
+            echo "Ad-hoc signature: Gatekeeper and notarization checks skipped."
+            exit 0
+          fi
           spctl --assess --type execute --verbose=4 "$app"
           xcrun stapler validate "$app"
 

@@ -176,9 +176,11 @@ mac:
   gatekeeperAssess: false
   # Hardened runtime needs the audio-input entitlement for the microphone, and
   # macOS needs the usage string to show its permission prompt. Both are
-  # required for voice input in a signed build.
-  entitlements: assets/entitlements.mac.plist
-  entitlementsInherit: assets/entitlements.mac.plist
+  # required for voice input in a signed build. electron-builder gives these
+  # paths to codesign as they are, so they are relative to the repository root,
+  # where every packaging command runs, and not to the --project folder.
+  entitlements: apps/ptah-electron/src/assets/entitlements.mac.plist
+  entitlementsInherit: apps/ptah-electron/src/assets/entitlements.mac.plist
   extendInfo:
     NSMicrophoneUsageDescription: Ptah uses the microphone for voice input, only while you talk to it.
   target:

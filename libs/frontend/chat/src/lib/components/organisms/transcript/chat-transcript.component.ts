@@ -72,7 +72,10 @@ import {
   PtahUiLiveWindow,
 } from '@ptah-extension/chat-ui';
 import { ChangeSetStore } from '../../../services/change-set/change-set.store';
-import { ChangeSetActionsService } from '../../../services/change-set/change-set-actions.service';
+import {
+  ChangeSetActionsService,
+  StaleReviewRequestError,
+} from '../../../services/change-set/change-set-actions.service';
 import {
   anchorChangeSets,
   NO_CHANGE_SET_ANCHORS,
@@ -312,6 +315,8 @@ export class ChatTranscriptComponent {
   private readonly vscodeService = inject(VSCodeService);
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
+  private pendingChangeSetOpener: HTMLElement | null = null;
   private readonly _tabManager = inject(TabManagerService);
   private readonly _queuedFollowUps = inject(QueuedFollowUpStore);
   private readonly _treeBuilder = inject(ExecutionTreeBuilderService);
@@ -1263,26 +1268,74 @@ export class ChatTranscriptComponent {
   }
 
   protected onTurnSummaryReview(summary: TurnSummaryModel): void {
-    if (summary.files !== null) this.onChangeSetReview(summary.files.changeSet);
+    if (summary.files !== null) {
+      this.onChangeSetReview(
+        summary.files.changeSet,
+        this.consumeChangeSetOpener(),
+      );
+    } else {
+      this.pendingChangeSetOpener = null;
+    }
   }
 
   protected onTurnSummaryOpenFile(
     summary: TurnSummaryModel,
     path: string,
   ): void {
-    if (summary.files !== null)
-      this.onChangeSetOpenFile(summary.files.changeSet, path);
+    if (summary.files !== null) {
+      this.onChangeSetOpenFile(
+        summary.files.changeSet,
+        path,
+        this.consumeChangeSetOpener(),
+      );
+    } else {
+      this.pendingChangeSetOpener = null;
+    }
   }
 
-  protected onChangeSetReview(changeSet: TurnChangeSet): void {
+  private consumeChangeSetOpener(): HTMLElement | null {
+    const captured = this.pendingChangeSetOpener;
+    this.pendingChangeSetOpener = null;
+    if (captured?.isConnected) return captured;
+    const active = this.hostRef.nativeElement.ownerDocument.activeElement;
+    return active instanceof HTMLElement &&
+      this.hostRef.nativeElement.contains(active)
+      ? active
+      : null;
+  }
+
+  /**
+   * Whether the user still sees this transcript. A retained transcript stays
+   * mounted after a session or lane switch, so being alive is not enough.
+   */
+  private readonly isOnScreen = (): boolean =>
+    !this.destroyRef.destroyed && this.workActive();
+
+  protected onChangeSetReview(
+    changeSet: TurnChangeSet,
+    opener?: HTMLElement | null,
+  ): void {
     void this.runChangeSetAction(changeSet, () =>
-      this.changeSetActions.review(changeSet),
+      this.changeSetActions.review(
+        changeSet,
+        opener ?? undefined,
+        this.isOnScreen,
+      ),
     );
   }
 
-  protected onChangeSetOpenFile(changeSet: TurnChangeSet, path: string): void {
+  protected onChangeSetOpenFile(
+    changeSet: TurnChangeSet,
+    path: string,
+    opener?: HTMLElement | null,
+  ): void {
     void this.runChangeSetAction(changeSet, () =>
-      this.changeSetActions.openFile(changeSet, path),
+      this.changeSetActions.openFile(
+        changeSet,
+        path,
+        opener ?? undefined,
+        this.isOnScreen,
+      ),
     );
   }
 
@@ -1299,12 +1352,15 @@ export class ChatTranscriptComponent {
     try {
       await action();
     } catch (error: unknown) {
-      this.setChangeSetError(
-        key,
-        error instanceof Error && error.message
-          ? error.message
-          : 'The review action failed.',
-      );
+      // A stale request is the user moving on, not a failure to report.
+      if (!(error instanceof StaleReviewRequestError)) {
+        this.setChangeSetError(
+          key,
+          error instanceof Error && error.message
+            ? error.message
+            : 'The review action failed.',
+        );
+      }
     }
   }
 
@@ -1319,6 +1375,20 @@ export class ChatTranscriptComponent {
   }
 
   constructor() {
+    const hostEl = this.hostRef.nativeElement;
+    const onCaptureClick = (event: Event) => {
+      const target = event.target;
+      this.pendingChangeSetOpener =
+        target instanceof Element
+          ? target.closest<HTMLElement>(
+              '[data-testid="turn-summary-review-all"], [data-testid="turn-summary-file-action"]',
+            )
+          : null;
+    };
+    hostEl.addEventListener('click', onCaptureClick, { capture: true });
+    this.destroyRef.onDestroy(() =>
+      hostEl.removeEventListener('click', onCaptureClick, { capture: true }),
+    );
     // A pane that became active before its history was ready enters later.
     // Restore its offset then, so the entrance notification still fires and
     // the previous pane stops covering it. Same-pass activation is handled by

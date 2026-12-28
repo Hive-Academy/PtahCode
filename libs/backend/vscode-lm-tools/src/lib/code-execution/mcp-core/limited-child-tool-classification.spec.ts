@@ -5,7 +5,8 @@ import {
   limitedChildPtahToolClass,
 } from '@ptah-extension/agent-sdk';
 import { buildToolDefinitions } from './effective-tool-list';
-import { toolClass } from './mcp-caller-policy';
+import { DESKTOP_TOOL_NAMES } from './desktop-tools';
+import { isDesktopControlDenied, toolClass } from './mcp-caller-policy';
 import { MCP_MVP_TOOL_NAMES } from '../mcp-stdio/tool-builders';
 
 const prefix = 'mcp__ptah__';
@@ -69,6 +70,20 @@ describe('limited child Ptah tool classification', () => {
       'ptah_agent_report',
     ]) {
       expect(limitedChildPtahToolClass(prefix + name)).toBe('free');
+    }
+  });
+
+  it('classifies desktop tools as desktop-control and leaves limitedChildPtahToolClass undefined', () => {
+    for (const name of DESKTOP_TOOL_NAMES) {
+      expect(toolClass(name)).toBe('desktop-control');
+      expect(limitedChildPtahToolClass(prefix + name)).toBeUndefined();
+      expect(
+        isDesktopControlDenied(name, {
+          kind: 'agent',
+          agentId: 'child-1',
+          capability: 'privileged',
+        }),
+      ).toBe(true);
     }
   });
 });

@@ -10,7 +10,10 @@ import { GITHUB_SETUP_TOKENS } from './github-setup-composition';
 import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import { SPACE_STATE_SERVICE } from '@ptah-extension/vscode-lm-tools';
+import {
+  DESKTOP_CAPABILITIES_TOKEN,
+  SPACE_STATE_SERVICE,
+} from '@ptah-extension/vscode-lm-tools';
 import {
   LANE_SPEND_LEDGER,
   LANE_SPEND_READER,
@@ -105,6 +108,7 @@ export const EXPECTED_RESOLVABLE = [
 export const EXPECTED_RESOLVABLE_TOKENS = [
   ['SPACE_HOST', PLATFORM_TOKENS.SPACE_HOST],
   ['SPACE_STATE_SERVICE', SPACE_STATE_SERVICE],
+  ['DESKTOP_CAPABILITIES', DESKTOP_CAPABILITIES_TOKEN],
   ['BOTS_RPC_HANDLERS', BotsRpcHandlers],
   ['BOT_REPOSITORY', PERSISTENCE_TOKENS.BOT_REPOSITORY],
   ['BOT_APPLICATION', BOTS_TOKENS.APPLICATION],

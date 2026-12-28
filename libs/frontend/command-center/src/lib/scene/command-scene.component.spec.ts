@@ -398,6 +398,62 @@ describe('CommandSceneComponent', () => {
     fixture.destroy();
   });
 
+  it('tracks compact stage heights and clears the scene when the band fills it', async () => {
+    const snapshots = jest.spyOn(CommandSceneRenderer.prototype, 'setSnapshot');
+    const fixture = await create();
+    const stage = fixture.nativeElement.querySelector(
+      '[aria-label="Command Center scene"]',
+    ) as HTMLElement;
+    const canvas = fixture.nativeElement.querySelector(
+      'canvas',
+    ) as HTMLCanvasElement;
+    expect(fixture.componentInstance.layout().nodes[0].radius).toBeGreaterThan(
+      0,
+    );
+    expect(stage.classList.contains('compact:min-h-0')).toBe(true);
+    expect(getComputedStyle(fixture.nativeElement).display).toBe('block');
+
+    let height = 210;
+    Object.defineProperty(stage, 'clientHeight', {
+      configurable: true,
+      get: () => height,
+    });
+    const notifyResize = () => {
+      onResize(
+        [{ target: stage } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      fixture.detectChanges();
+    };
+    notifyResize();
+    await fixture.whenStable();
+    expect(canvas.height).toBe(210);
+    expect(canvas.style.visibility).toBe('');
+    expect(snapshots).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sceneRect: { x: 0, y: 82, width: 800, height: 66 },
+      }),
+    );
+    expect(
+      fixture.componentInstance
+        .layout()
+        .nodes.every((node) => Number.isFinite(node.radius) && node.radius > 0),
+    ).toBe(true);
+
+    height = 64;
+    notifyResize();
+    await fixture.whenStable();
+    expect(canvas.height).toBe(64);
+    expect(canvas.style.visibility).toBe('hidden');
+    expect(snapshots).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sceneRect: { x: 0, y: 64, width: 800, height: 0 },
+      }),
+    );
+    expect(fixture.componentInstance.layout().nodes).toEqual([]);
+    fixture.destroy();
+  });
+
   it('initializes and tears down when ResizeObserver is unavailable', async () => {
     const observer = globalThis.ResizeObserver;
     Object.defineProperty(globalThis, 'ResizeObserver', {
