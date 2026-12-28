@@ -34,6 +34,7 @@ import {
   formatUnsupportedReason,
   normalizePlatform,
 } from './messages';
+import { deriveMonitorId } from './monitor-id';
 import {
   DESKTOP_OPERATIONS,
   MAX_MONITORS,
@@ -277,7 +278,7 @@ function isValidSession(session: SessionHandle): boolean {
 /**
  * Host-neutral capability-checked facade over a `DesktopBackend`.
  * Validates sessions, arguments, monitor lists, bounds, and backend responses,
- * issues opaque monitor IDs (`m0`..`m15`), and never throws or exposes backend text.
+ * issues stable hashed monitor IDs (`m` + 8 hex digits), and never throws or exposes backend text.
  */
 export class DesktopControlService implements DesktopControlPort {
   private readonly platform: DesktopPlatform;
@@ -359,8 +360,8 @@ export class DesktopControlService implements DesktopControlPort {
     );
     if (!monitorsResult.ok) return monitorsResult;
 
-    const infos: MonitorInfo[] = monitorsResult.value.map((monitor, index) => ({
-      id: `m${index}`,
+    const infos: MonitorInfo[] = monitorsResult.value.map((monitor) => ({
+      id: deriveMonitorId(monitor.nativeId),
       isPrimary: monitor.isPrimary,
       bounds: { ...monitor.bounds },
       physicalSize: { ...monitor.physicalSize },
@@ -390,16 +391,13 @@ export class DesktopControlService implements DesktopControlPort {
     );
     if (!monitorsResult.ok) return monitorsResult;
 
-    const resolved = this.resolveMonitorById(monitorsResult.value, monitorId);
-    if (!resolved) {
+    const monitor = this.resolveMonitorById(monitorsResult.value, monitorId);
+    if (!monitor) {
       return fail('monitor-not-found', 'captureScreen');
     }
 
-    return this.executeCapture(
-      'captureScreen',
-      resolved.index,
-      resolved.monitor,
-      () => this.backend.captureScreen(session, resolved.monitor),
+    return this.executeCapture('captureScreen', monitorId, monitor, () =>
+      this.backend.captureScreen(session, monitor),
     );
   }
 
@@ -427,25 +425,16 @@ export class DesktopControlService implements DesktopControlPort {
     );
     if (!monitorsResult.ok) return monitorsResult;
 
-    const resolved = this.resolveMonitorById(monitorsResult.value, monitorId);
-    if (!resolved) {
+    const monitor = this.resolveMonitorById(monitorsResult.value, monitorId);
+    if (!monitor) {
       return fail('monitor-not-found', 'captureRegion');
     }
-    if (
-      !isRectInside(
-        resolved.monitor.bounds,
-        region,
-        resolved.monitor.scaleFactor,
-      )
-    ) {
+    if (!isRectInside(monitor.bounds, region, monitor.scaleFactor)) {
       return fail('out-of-bounds', 'captureRegion');
     }
 
-    return this.executeCapture(
-      'captureRegion',
-      resolved.index,
-      resolved.monitor,
-      () => this.backend.captureRegion(session, resolved.monitor, region),
+    return this.executeCapture('captureRegion', monitorId, monitor, () =>
+      this.backend.captureRegion(session, monitor, region),
     );
   }
 
@@ -677,17 +666,13 @@ export class DesktopControlService implements DesktopControlPort {
   private resolveMonitorById(
     monitors: readonly BackendMonitor[],
     monitorId: string,
-  ): { readonly index: number; readonly monitor: BackendMonitor } | undefined {
-    const index = Number(monitorId.slice(1));
-    if (
-      !Number.isInteger(index) ||
-      index < 0 ||
-      index >= monitors.length ||
-      monitorId !== `m${index}`
-    ) {
-      return undefined;
+  ): BackendMonitor | undefined {
+    for (const monitor of monitors) {
+      if (deriveMonitorId(monitor.nativeId) === monitorId) {
+        return monitor;
+      }
     }
-    return { index, monitor: monitors[index] };
+    return undefined;
   }
 
   private async readValidatedMonitors(
@@ -707,16 +692,23 @@ export class DesktopControlService implements DesktopControlPort {
       }
 
       const copied: BackendMonitor[] = [];
-      const seenIds = new Set<string>();
+      const seenNativeIds = new Set<string>();
+      const seenPublicIds = new Set<string>();
       let primaryCount = 0;
 
       for (const rawMonitor of normalized.value) {
         const monitor = validateAndCopyMonitor(rawMonitor);
-        if (!monitor || seenIds.has(monitor.nativeId)) {
+        if (!monitor || seenNativeIds.has(monitor.nativeId)) {
           this.notifyFailure(operation);
           return fail('backend-failure', operation);
         }
-        seenIds.add(monitor.nativeId);
+        const publicId = deriveMonitorId(monitor.nativeId);
+        if (seenPublicIds.has(publicId)) {
+          this.notifyFailure(operation);
+          return fail('backend-failure', operation);
+        }
+        seenNativeIds.add(monitor.nativeId);
+        seenPublicIds.add(publicId);
         if (monitor.isPrimary) {
           primaryCount += 1;
         }
@@ -737,7 +729,7 @@ export class DesktopControlService implements DesktopControlPort {
 
   private async executeCapture(
     operation: 'captureScreen' | 'captureRegion',
-    monitorIndex: number,
+    monitorId: string,
     monitor: BackendMonitor,
     call: () => Promise<BackendResult<BackendCapture>>,
   ): Promise<Result<CaptureResult>> {
@@ -757,7 +749,7 @@ export class DesktopControlService implements DesktopControlPort {
       return {
         ok: true,
         value: {
-          monitorId: `m${monitorIndex}`,
+          monitorId,
           monitorOrigin: {
             x: monitor.bounds.x,
             y: monitor.bounds.y,

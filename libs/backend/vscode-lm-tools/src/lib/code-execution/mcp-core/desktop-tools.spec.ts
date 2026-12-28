@@ -110,7 +110,11 @@ describe('desktop-tools', () => {
       ?.inputSchema.properties as {
       monitorId?: { pattern?: string };
     };
-    expect(captureScreenProps.monitorId?.pattern).toBe('^m[0-9]{1,2}$');
+    expect(captureScreenProps.monitorId?.pattern).toBe('^m[0-9a-f]{8}$');
+
+    for (const tool of tools) {
+      expect(tool.description).not.toMatch(/\bm0\b|\bm15\b/);
+    }
 
     expect(byName.get(DESKTOP_TYPE_TEXT_TOOL_NAME)?.description).toContain(
       'Typed text is recorded in session history.',
@@ -125,19 +129,31 @@ describe('desktop-tools', () => {
     expect(DesktopListMonitorsInputSchema.safeParse({}).success).toBe(true);
 
     expect(
-      DesktopCaptureScreenInputSchema.safeParse({ monitorId: 'm0' }).success,
-    ).toBe(true);
-    expect(
-      DesktopCaptureScreenInputSchema.safeParse({ monitorId: 'm15' }).success,
-    ).toBe(true);
-    expect(
-      DesktopCaptureScreenInputSchema.safeParse({ monitorId: 'SECRET42' })
+      DesktopCaptureScreenInputSchema.safeParse({ monitorId: 'm00000000' })
         .success,
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      DesktopCaptureScreenInputSchema.safeParse({ monitorId: 'mfe31c937' })
+        .success,
+    ).toBe(true);
+    for (const invalidId of [
+      'm0',
+      'm15',
+      'm0000000',
+      'm000000000',
+      'm0000000g',
+      'M00000000',
+      'SECRET42',
+    ]) {
+      expect(
+        DesktopCaptureScreenInputSchema.safeParse({ monitorId: invalidId })
+          .success,
+      ).toBe(false);
+    }
 
     expect(
       DesktopCaptureRegionInputSchema.safeParse({
-        monitorId: 'm0',
+        monitorId: 'mfe31c937',
         x: -100,
         y: 0,
         width: 100,
@@ -146,7 +162,7 @@ describe('desktop-tools', () => {
     ).toBe(true);
     expect(
       DesktopCaptureRegionInputSchema.safeParse({
-        monitorId: 'm0',
+        monitorId: 'mfe31c937',
         x: 0,
         y: 0,
         width: 0,

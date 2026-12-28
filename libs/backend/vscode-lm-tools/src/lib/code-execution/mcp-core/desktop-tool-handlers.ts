@@ -509,11 +509,13 @@ async function dispatchDesktopOperation(
         return fixedErrorReply('backend-failure', operation);
       }
       const formatted: MonitorInfo[] = [];
+      const seenIds = new Set<string>();
       for (const rawMonitor of result['value'].slice(0, MAX_MONITORS)) {
         const monitor = copyAndFormatMonitor(rawMonitor);
-        if (!monitor) {
+        if (!monitor || seenIds.has(monitor.id)) {
           return fixedErrorReply('backend-failure', operation);
         }
+        seenIds.add(monitor.id);
         formatted.push(monitor);
       }
       return valueSuccessReply(formatted);

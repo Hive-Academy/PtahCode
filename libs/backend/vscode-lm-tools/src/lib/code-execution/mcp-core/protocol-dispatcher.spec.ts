@@ -169,6 +169,7 @@ import type {
 } from '@ptah-extension/desktop-control-contracts';
 import {
   DesktopControlService,
+  deriveMonitorId,
   formatUnsupportedReason,
   toSessionHandle,
 } from '@ptah-extension/desktop-control';
@@ -12756,12 +12757,15 @@ describe('desktop control MCP surface (P1)', () => {
         assertPayload: (p) => {
           expect(p['ok']).toBe(true);
           const monitors = p['value'] as Array<{ id: string }>;
-          expect(monitors.map((m) => m.id)).toEqual(['m0', 'm1']);
+          expect(monitors.map((m) => m.id)).toEqual([
+            deriveMonitorId(SENTINEL),
+            deriveMonitorId(SENTINEL_B64),
+          ]);
         },
       },
       {
         name: 'ptah_desktop_capture_screen',
-        args: { monitorId: 'm0' },
+        args: { monitorId: deriveMonitorId(SENTINEL) },
         expectError: true,
         assertPayload: (p) => {
           expect(p).toEqual({
@@ -12776,7 +12780,13 @@ describe('desktop control MCP surface (P1)', () => {
       },
       {
         name: 'ptah_desktop_capture_region',
-        args: { monitorId: 'm0', x: 0, y: 0, width: 100, height: 100 },
+        args: {
+          monitorId: deriveMonitorId(SENTINEL),
+          x: 0,
+          y: 0,
+          width: 100,
+          height: 100,
+        },
         expectError: true,
         assertPayload: (p) => {
           expect(p).toEqual({
@@ -12921,7 +12931,7 @@ describe('desktop control MCP surface (P1)', () => {
           value: Array<{ id: string }>;
         }
       ).value.map((m) => m.id),
-    ).toEqual(['m0', 'm1']);
+    ).toEqual([deriveMonitorId(SENTINEL), deriveMonitorId(SENTINEL_B64)]);
 
     const typeTextObserverCall = onToolResult.mock.calls.find(
       (call) => call[0] === 'desktop-ptah_desktop_type_text',
@@ -13071,13 +13081,13 @@ describe('desktop control MCP surface (P1)', () => {
       ['ptah_desktop_list_monitors', {}, 'listMonitors', noBackendMessage],
       [
         'ptah_desktop_capture_screen',
-        { monitorId: 'm0' },
+        { monitorId: 'm00000000' },
         'captureScreen',
         captureNotVerifiedMessage,
       ],
       [
         'ptah_desktop_capture_region',
-        { monitorId: 'm0', x: 0, y: 0, width: 10, height: 10 },
+        { monitorId: 'm00000000', x: 0, y: 0, width: 10, height: 10 },
         'captureRegion',
         captureNotVerifiedMessage,
       ],

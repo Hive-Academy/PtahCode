@@ -39,7 +39,7 @@ const MonitorIdSchema = z
   .string()
   .regex(MONITOR_ID_PATTERN)
   .describe(
-    'Host-issued monitor id (e.g. m0, m1) from ptah_desktop_list_monitors.',
+    'Host-issued monitor id (m followed by 8 lowercase hex digits) from ptah_desktop_list_monitors.',
   );
 
 const PointerButtonSchema = z.enum(['left', 'middle', 'right']);
@@ -190,7 +190,7 @@ export function buildDesktopTools(): MCPToolDefinition[] {
     {
       name: DESKTOP_LIST_MONITORS_TOOL_NAME,
       description:
-        'List connected monitors with host-issued ids (m0..m15), logical bounds, physical sizes, and scale factors. ' +
+        'List connected monitors with host-issued ids (m followed by 8 lowercase hex digits), logical bounds, physical sizes, and scale factors. ' +
         COORDINATE_SPACE_NOTE,
       inputSchema: inputSchema(DesktopListMonitorsInputSchema),
       annotations: READ_ONLY_ANNOTATIONS,

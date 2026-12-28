@@ -7,6 +7,7 @@ import {
   DESKTOP_OPERATIONS,
   DesktopControlService,
   NullDesktopBackend,
+  deriveMonitorId,
   formatUnsupportedReason,
   toSessionHandle,
 } from '@ptah-extension/desktop-control';
@@ -35,6 +36,8 @@ import { countTokensPiecewise } from '@ptah-extension/tool-output-reducers';
 
 const SENTINEL = 'SECRET42';
 const SENTINEL_B64 = Buffer.from(SENTINEL).toString('base64');
+const SENTINEL_MONITOR_ID = deriveMonitorId(SENTINEL);
+const SENTINEL_B64_MONITOR_ID = deriveMonitorId(SENTINEL_B64);
 
 function createHealthyBackend(
   overrides: Partial<DesktopBackend> = {},
@@ -110,7 +113,7 @@ describe('desktop-tool-handlers', () => {
 
     const screenReply = await handleDesktopToolCall(
       DESKTOP_CAPTURE_SCREEN_TOOL_NAME,
-      { monitorId: 'm0' },
+      { monitorId: SENTINEL_MONITOR_ID },
       session,
       service,
     );
@@ -126,7 +129,13 @@ describe('desktop-tool-handlers', () => {
 
     const regionReply = await handleDesktopToolCall(
       DESKTOP_CAPTURE_REGION_TOOL_NAME,
-      { monitorId: 'm0', x: 0, y: 0, width: 100, height: 100 },
+      {
+        monitorId: SENTINEL_MONITOR_ID,
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 100,
+      },
       session,
       service,
     );
@@ -144,6 +153,21 @@ describe('desktop-tool-handlers', () => {
     expect(spyRegion).not.toHaveBeenCalled();
     expect(backend.captureScreen).not.toHaveBeenCalled();
     expect(backend.captureRegion).not.toHaveBeenCalled();
+
+    const legacyIdReply = await handleDesktopToolCall(
+      DESKTOP_CAPTURE_SCREEN_TOOL_NAME,
+      { monitorId: 'm0' },
+      session,
+      service,
+    );
+    expect(legacyIdReply.isError).toBe(true);
+    expect(JSON.parse(legacyIdReply.text)).toMatchObject({
+      ok: false,
+      error: {
+        code: 'invalid-argument',
+        operation: 'captureScreen',
+      },
+    });
   });
 
   it('reports captureScreen and captureRegion as delivery-not-verified in ptah_desktop_capabilities', async () => {
@@ -233,7 +257,10 @@ describe('desktop-tool-handlers', () => {
       ok: boolean;
       value: Array<{ id: string }>;
     };
-    expect(twoParsed.value.map((m) => m.id)).toEqual(['m0', 'm1']);
+    expect(twoParsed.value.map((m) => m.id)).toEqual([
+      SENTINEL_MONITOR_ID,
+      SENTINEL_B64_MONITOR_ID,
+    ]);
 
     const seventeenMonitors: BackendMonitor[] = Array.from(
       { length: 17 },
@@ -530,7 +557,7 @@ describe('desktop-tool-handlers', () => {
         ok: true,
         value: [
           {
-            id: 'm0',
+            id: 'm00000000',
             isPrimary: true,
             bounds: { x: 0, y: 0, width: 1920, height: 1080 },
             physicalSize: { width: 0.1, height: 1080 },

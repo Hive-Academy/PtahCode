@@ -17,8 +17,8 @@ export const DESKTOP_OPERATIONS: readonly DesktopOperation[] = Object.keys(
   DESKTOP_OPERATION_TABLE,
 ) as DesktopOperation[];
 
-/** Syntax pattern for host-issued monitor identifiers (`m0`..`m15`). */
-export const MONITOR_ID_PATTERN = /^m[0-9]{1,2}$/;
+/** Syntax pattern for host-issued monitor identifiers (`m` + 8 lowercase hex digits). */
+export const MONITOR_ID_PATTERN = /^m[0-9a-f]{8}$/;
 
 /** Maximum number of monitors exposed by the host per list call. */
 export const MAX_MONITORS = 16;

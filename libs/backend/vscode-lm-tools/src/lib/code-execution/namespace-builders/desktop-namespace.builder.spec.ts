@@ -9,6 +9,7 @@ import {
   DESKTOP_OPERATIONS,
   DesktopControlService,
   NullDesktopBackend,
+  deriveMonitorId,
   toSessionHandle,
 } from '@ptah-extension/desktop-control';
 import { buildDesktopNamespace } from './desktop-namespace.builder';
@@ -50,9 +51,10 @@ describe('buildDesktopNamespace', () => {
   });
 
   it('delegates every DesktopControlPort method to the provided capabilities instance', async () => {
+    const displayId = deriveMonitorId('display-1');
     const monitors: MonitorInfo[] = [
       {
-        id: 'm0',
+        id: displayId,
         isPrimary: true,
         bounds: { x: 0, y: 0, width: 1920, height: 1080 },
         physicalSize: { width: 1920, height: 1080 },
@@ -125,16 +127,18 @@ describe('buildDesktopNamespace', () => {
       await ns.listMonitors(session);
     expect(listed).toEqual({ ok: true, value: monitors });
 
-    expect(await ns.captureScreen(session, { monitorId: 'm0' })).toMatchObject({
+    expect(
+      await ns.captureScreen(session, { monitorId: displayId }),
+    ).toMatchObject({
       ok: true,
-      value: { monitorId: 'm0' },
+      value: { monitorId: displayId },
     });
     expect(
       await ns.captureRegion(session, {
-        monitorId: 'm0',
+        monitorId: displayId,
         region: { x: 0, y: 0, width: 100, height: 100 },
       }),
-    ).toMatchObject({ ok: true, value: { monitorId: 'm0' } });
+    ).toMatchObject({ ok: true, value: { monitorId: displayId } });
     expect(await ns.movePointer(session, { point: { x: 10, y: 20 } })).toEqual({
       ok: true,
       value: undefined,

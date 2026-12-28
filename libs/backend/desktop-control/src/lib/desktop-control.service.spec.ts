@@ -17,11 +17,14 @@ import type {
 import { capturePixelToLogical } from './coordinates';
 import { DesktopControlService } from './desktop-control.service';
 import { formatUnsupportedReason } from './messages';
+import { deriveMonitorId } from './monitor-id';
 import { DESKTOP_OPERATIONS } from './operations';
 import { toSessionHandle } from './session-handle';
 
 const SENTINEL = 'SECRET42';
 const SENTINEL_B64 = Buffer.from(SENTINEL).toString('base64');
+const SENTINEL_MONITOR_ID = deriveMonitorId(SENTINEL);
+const SENTINEL_B64_MONITOR_ID = deriveMonitorId(SENTINEL_B64);
 
 function allSupportedCapabilities(): Readonly<
   Record<DesktopOperation, BackendCapability>
@@ -246,15 +249,18 @@ describe('DesktopControlService', () => {
       const listRes = await service.listMonitors(session);
       expect(listRes.ok).toBe(true);
       if (listRes.ok) {
-        expect(listRes.value.map((m) => m.id)).toEqual(['m0', 'm1']);
+        expect(listRes.value.map((m) => m.id)).toEqual([
+          SENTINEL_MONITOR_ID,
+          SENTINEL_B64_MONITOR_ID,
+        ]);
       }
 
       const screenRes = await service.captureScreen(session, {
-        monitorId: 'm1',
+        monitorId: SENTINEL_B64_MONITOR_ID,
       });
       expect(screenRes.ok).toBe(true);
       if (screenRes.ok) {
-        expect(screenRes.value.monitorId).toBe('m1');
+        expect(screenRes.value.monitorId).toBe(SENTINEL_B64_MONITOR_ID);
         expect(screenRes.value.monitorOrigin).toEqual({ x: 1000, y: 0 });
         expect(screenRes.value.scaleFactor).toBe(1.5);
         expect(screenRes.value.raster).toEqual({
@@ -267,12 +273,12 @@ describe('DesktopControlService', () => {
       }
 
       const regionRes = await service.captureRegion(session, {
-        monitorId: 'm0',
+        monitorId: SENTINEL_MONITOR_ID,
         region: { x: 1, y: 0, width: 2, height: 2 },
       });
       expect(regionRes.ok).toBe(true);
       if (regionRes.ok) {
-        expect(regionRes.value.monitorId).toBe('m0');
+        expect(regionRes.value.monitorId).toBe(SENTINEL_MONITOR_ID);
         expect(regionRes.value.monitorOrigin).toEqual({ x: 0, y: 0 });
         expect(regionRes.value.mimeType).toBe('image/jpeg');
       }
@@ -387,7 +393,9 @@ describe('DesktopControlService', () => {
         },
       });
       const service = new DesktopControlService(backend, 'win32');
-      const res = await service.captureScreen(session, { monitorId: 'm0' });
+      const res = await service.captureScreen(session, {
+        monitorId: SENTINEL_MONITOR_ID,
+      });
       sharedBytes[0] = 99;
       expect(res.ok).toBe(true);
       if (res.ok) {
@@ -434,7 +442,7 @@ describe('DesktopControlService', () => {
       }
 
       const captureRes = await service.captureScreen(session, {
-        monitorId: 'm0',
+        monitorId: SENTINEL_MONITOR_ID,
       });
       expect(captureRes.ok).toBe(false);
       if (!captureRes.ok) {
@@ -548,9 +556,13 @@ describe('DesktopControlService', () => {
 
       const invalidCases = await Promise.all([
         service.captureScreen(session, { monitorId: SENTINEL }),
+        service.captureScreen(session, { monitorId: 'm0' }),
         service.captureScreen(session, { monitorId: 'm100' }),
+        service.captureScreen(session, { monitorId: 'm1234567' }),
+        service.captureScreen(session, { monitorId: 'm1234567g' }),
+        service.captureScreen(session, { monitorId: 'M12345678' }),
         service.captureRegion(session, {
-          monitorId: 'm0',
+          monitorId: SENTINEL_MONITOR_ID,
           region: { x: 0, y: 0, width: 0, height: 10 },
         }),
         service.movePointer(session, { point: { x: Number.NaN, y: 0 } }),
@@ -582,7 +594,7 @@ describe('DesktopControlService', () => {
       const service = new DesktopControlService(backend, 'linux');
 
       const regionOut = await service.captureRegion(session, {
-        monitorId: 'm0',
+        monitorId: SENTINEL_MONITOR_ID,
         region: { x: 900, y: 0, width: 200, height: 100 },
       });
       const moveOut = await service.movePointer(session, {
@@ -643,13 +655,14 @@ describe('DesktopControlService', () => {
         scaleFactor: scaledMonitor.scaleFactor,
       };
 
+      const scaledMonitorId = deriveMonitorId(scaledMonitor.nativeId);
       // Right edge final pixel (1919, 0)
       const rightEdgeStart = capturePixelToLogical(fullCapture, {
         x: 1919,
         y: 0,
       });
       const rightAccepted = await service.captureRegion(session, {
-        monitorId: 'm0',
+        monitorId: scaledMonitorId,
         region: {
           x: rightEdgeStart.x,
           y: rightEdgeStart.y,
@@ -665,7 +678,7 @@ describe('DesktopControlService', () => {
         y: 1079,
       });
       const bottomAccepted = await service.captureRegion(session, {
-        monitorId: 'm0',
+        monitorId: scaledMonitorId,
         region: {
           x: bottomEdgeStart.x,
           y: bottomEdgeStart.y,
@@ -712,7 +725,7 @@ describe('DesktopControlService', () => {
         },
       ]) {
         const res = await service.captureRegion(session, {
-          monitorId: 'm0',
+          monitorId: scaledMonitorId,
           region: outRegion,
         });
         expect(res.ok).toBe(false);
@@ -726,7 +739,8 @@ describe('DesktopControlService', () => {
   });
 
   describe('host-issued monitor IDs, 16-monitor cap, and sentinel isolation', () => {
-    it('strips nativeId and extra properties, resolves m1, and returns monitor-not-found after shrink', async () => {
+    it('strips nativeId and extra properties, keeps stable IDs across reorder, and returns monitor-not-found after removal', async () => {
+      const observedFailures: DesktopOperation[] = [];
       let currentMonitors: readonly BackendMonitor[] = [
         {
           ...makeBackendMonitor(SENTINEL, true, 0),
@@ -739,7 +753,9 @@ describe('DesktopControlService', () => {
           return { ok: true, value: currentMonitors };
         },
       });
-      const service = new DesktopControlService(backend, 'linux');
+      const service = new DesktopControlService(backend, 'linux', (op) => {
+        observedFailures.push(op);
+      });
 
       const listed = await service.listMonitors(session);
       expect(listed.ok).toBe(true);
@@ -747,28 +763,70 @@ describe('DesktopControlService', () => {
       expect(serialized).not.toContain(SENTINEL);
       expect(serialized).not.toContain(SENTINEL_B64);
       expect(serialized).not.toContain('name');
+      expect(serialized).not.toContain('secretExtra');
       if (listed.ok) {
-        expect(listed.value.map((m) => m.id)).toEqual(['m0', 'm1']);
+        expect(listed.value.map((m) => m.id)).toEqual([
+          SENTINEL_MONITOR_ID,
+          SENTINEL_B64_MONITOR_ID,
+        ]);
       }
 
       const captured = await service.captureScreen(session, {
-        monitorId: 'm1',
+        monitorId: SENTINEL_B64_MONITOR_ID,
       });
       expect(captured.ok).toBe(true);
       expect(backend.lastCapturedNativeId).toBe(SENTINEL_B64);
+      expect(JSON.stringify(captured)).not.toContain(SENTINEL);
+      expect(JSON.stringify(captured)).not.toContain(SENTINEL_B64);
       if (captured.ok) {
-        expect(captured.value.monitorId).toBe('m1');
+        expect(captured.value.monitorId).toBe(SENTINEL_B64_MONITOR_ID);
       }
 
-      // Shrink list to 1 monitor; m1 must now report monitor-not-found.
+      // Reorder backend monitors between calls: same public id must address the same display.
+      currentMonitors = [
+        makeBackendMonitor(SENTINEL_B64, false, 1000),
+        makeBackendMonitor(SENTINEL, true, 0),
+      ];
+      const reorderedList = await service.listMonitors(session);
+      expect(reorderedList.ok).toBe(true);
+      if (reorderedList.ok) {
+        expect(reorderedList.value.map((m) => m.id)).toEqual([
+          SENTINEL_B64_MONITOR_ID,
+          SENTINEL_MONITOR_ID,
+        ]);
+      }
+      const reorderedCapture = await service.captureScreen(session, {
+        monitorId: SENTINEL_B64_MONITOR_ID,
+      });
+      expect(reorderedCapture.ok).toBe(true);
+      expect(backend.lastCapturedNativeId).toBe(SENTINEL_B64);
+      if (reorderedCapture.ok) {
+        expect(reorderedCapture.value.monitorId).toBe(SENTINEL_B64_MONITOR_ID);
+      }
+      const reorderedPrimaryRegion = await service.captureRegion(session, {
+        monitorId: SENTINEL_MONITOR_ID,
+        region: { x: 1, y: 0, width: 2, height: 2 },
+      });
+      expect(reorderedPrimaryRegion.ok).toBe(true);
+      expect(backend.lastCapturedNativeId).toBe(SENTINEL);
+      if (reorderedPrimaryRegion.ok) {
+        expect(reorderedPrimaryRegion.value.monitorId).toBe(
+          SENTINEL_MONITOR_ID,
+        );
+      }
+
+      // Remove SENTINEL_B64 monitor; its id must now report monitor-not-found.
       currentMonitors = [makeBackendMonitor(SENTINEL, true, 0)];
       const missing = await service.captureScreen(session, {
-        monitorId: 'm1',
+        monitorId: SENTINEL_B64_MONITOR_ID,
       });
       expect(missing.ok).toBe(false);
       if (!missing.ok) {
         expect(missing.error.code).toBe('monitor-not-found');
+        expect(JSON.stringify(missing)).not.toContain(SENTINEL);
+        expect(JSON.stringify(missing)).not.toContain(SENTINEL_B64);
       }
+      expect(observedFailures).toEqual([]);
     });
 
     it('caps monitors at 16 and validates primary uniqueness before the cut', async () => {
@@ -794,14 +852,14 @@ describe('DesktopControlService', () => {
       expect(capped.ok).toBe(true);
       if (capped.ok) {
         expect(capped.value).toHaveLength(16);
-        expect(capped.value[0].id).toBe('m0');
-        expect(capped.value[15].id).toBe('m15');
+        expect(capped.value[0].id).toBe(deriveMonitorId('native-0'));
+        expect(capped.value[15].id).toBe(deriveMonitorId('native-16'));
         expect(capped.value[15].isPrimary).toBe(true);
         expect(capped.value.filter((m) => m.isPrimary)).toHaveLength(1);
       }
 
       const overCap = await service.captureScreen(session, {
-        monitorId: 'm16',
+        monitorId: deriveMonitorId('native-15'),
       });
       expect(overCap.ok).toBe(false);
       if (!overCap.ok) {
@@ -832,9 +890,12 @@ describe('DesktopControlService', () => {
       expect(listed.ok).toBe(true);
       if (listed.ok) {
         expect(listed.value).toHaveLength(16);
-        expect(listed.value.map((m) => m.id)).toEqual(
-          Array.from({ length: 16 }, (_, i) => `m${i}`),
-        );
+        expect(listed.value.map((m) => m.id)).toEqual([
+          ...Array.from({ length: 15 }, (_, i) =>
+            deriveMonitorId(`native-${i}`),
+          ),
+          deriveMonitorId('native-17'),
+        ]);
         expect(listed.value.map((m) => m.bounds.x)).toEqual([
           ...Array.from({ length: 15 }, (_, i) => i * 1000),
           17_000,
@@ -844,13 +905,13 @@ describe('DesktopControlService', () => {
       }
 
       const primaryCapture = await service.captureScreen(session, {
-        monitorId: 'm15',
+        monitorId: deriveMonitorId('native-17'),
       });
       expect(primaryCapture.ok).toBe(true);
       expect(backend.lastCapturedNativeId).toBe('native-17');
 
       const overCap = await service.captureScreen(session, {
-        monitorId: 'm16',
+        monitorId: deriveMonitorId('native-15'),
       });
       expect(overCap.ok).toBe(false);
       if (!overCap.ok) {
@@ -943,7 +1004,7 @@ describe('DesktopControlService', () => {
 
       mode = 'bad-raster';
       const rasterRes = await service.captureScreen(session, {
-        monitorId: 'm0',
+        monitorId: SENTINEL_MONITOR_ID,
       });
       expect(rasterRes.ok).toBe(false);
       if (!rasterRes.ok) {
@@ -960,12 +1021,16 @@ describe('DesktopControlService', () => {
       });
     });
 
-    it('rejects duplicate nativeId, zero primary monitors, and oversized monitors as backend-failure', async () => {
+    it('rejects duplicate nativeId, hash collisions, zero primary monitors, and oversized monitors as backend-failure', async () => {
       const badMonitorLists: BackendMonitor[][] = [
         [],
         [
-          makeBackendMonitor('dup', true, 0),
-          makeBackendMonitor('dup', false, 1000),
+          makeBackendMonitor(SENTINEL, true, 0),
+          makeBackendMonitor(SENTINEL, false, 1000),
+        ],
+        [
+          makeBackendMonitor('costarring', true, 0),
+          makeBackendMonitor('liquid', false, 1000),
         ],
         [
           makeBackendMonitor('a', false, 0),
@@ -983,17 +1048,27 @@ describe('DesktopControlService', () => {
       ];
 
       for (const monitors of badMonitorLists) {
+        const observed: DesktopOperation[] = [];
         const backend = createFakeBackend({
           async listMonitors() {
             return { ok: true, value: monitors };
           },
         });
-        const service = new DesktopControlService(backend, 'linux');
+        const service = new DesktopControlService(backend, 'linux', (op) => {
+          observed.push(op);
+        });
         const res = await service.listMonitors(session);
         expect(res.ok).toBe(false);
         if (!res.ok) {
           expect(res.error.code).toBe('backend-failure');
+          expect(res.error.message).toBe(
+            'Desktop control backend operation failed.',
+          );
+          expect(res.error.message).not.toContain(SENTINEL);
+          expect(res.error.message).not.toContain('costarring');
+          expect(res.error.message).not.toContain('liquid');
         }
+        expect(observed).toEqual(['listMonitors']);
       }
     });
 
@@ -1020,12 +1095,13 @@ describe('DesktopControlService', () => {
         });
         const service = new DesktopControlService(backend, 'linux');
 
+        const fractionalPhysId = deriveMonitorId('fractional-phys');
         const listRes = await service.listMonitors(session);
         const screenRes = await service.captureScreen(session, {
-          monitorId: 'm0',
+          monitorId: fractionalPhysId,
         });
         const regionRes = await service.captureRegion(session, {
-          monitorId: 'm0',
+          monitorId: fractionalPhysId,
           region: {
             x: 0,
             y: 0,
@@ -1146,7 +1222,7 @@ describe('DesktopControlService', () => {
 
       // A getter written in the literal stays enumerable and reaches the service.
       const badRegionParams = {
-        monitorId: 'm0',
+        monitorId: SENTINEL_MONITOR_ID,
         get region(): LogicalRect {
           throw new Error(`arg-getter-${SENTINEL}`);
         },
@@ -1168,14 +1244,15 @@ describe('DesktopControlService', () => {
           op: 'captureScreen',
           runBad: () =>
             service.captureScreen(session, throwingObject('monitorId')),
-          runHealthy: () => service.captureScreen(session, { monitorId: 'm0' }),
+          runHealthy: () =>
+            service.captureScreen(session, { monitorId: SENTINEL_MONITOR_ID }),
         },
         {
           op: 'captureRegion',
           runBad: () => service.captureRegion(session, badRegionParams),
           runHealthy: () =>
             service.captureRegion(session, {
-              monitorId: 'm0',
+              monitorId: SENTINEL_MONITOR_ID,
               region: { x: 0, y: 0, width: 10, height: 10 },
             }),
         },

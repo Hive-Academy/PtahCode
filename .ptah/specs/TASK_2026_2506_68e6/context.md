@@ -55,4 +55,3 @@ Parent epic: TASK_2026_2505_6fb7. Requirements: `task-description.md` in this fo
 - Redact `ptah_desktop_type_text` input before it enters live, replay and curation history events (decision 16).
 - Grant `desktopControl` only on a positive main-interactive-tab marker, with consent (decisions 9, 10).
 - Prove that SDK persistence and replay never keep a capture image, then set `DESKTOP_CAPTURE_DELIVERY_VERIFIED` (decision 13).
-- Monitor ids follow list position: a reordered monitor list can point an old id at another monitor. P3 must pair ids with a monitor-set revision.

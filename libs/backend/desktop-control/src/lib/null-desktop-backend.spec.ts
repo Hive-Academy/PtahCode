@@ -82,9 +82,9 @@ describe('NullDesktopBackend', () => {
 
         const results = await Promise.all([
           service.listMonitors(session),
-          service.captureScreen(session, { monitorId: 'm0' }),
+          service.captureScreen(session, { monitorId: 'm00000000' }),
           service.captureRegion(session, {
-            monitorId: 'm0',
+            monitorId: 'm00000000',
             region: { x: 0, y: 0, width: 10, height: 10 },
           }),
           service.movePointer(session, { point: { x: 1, y: 1 } }),

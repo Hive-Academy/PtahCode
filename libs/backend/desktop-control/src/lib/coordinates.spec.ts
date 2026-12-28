@@ -12,6 +12,8 @@ import {
   toMonitorPhysical,
 } from './coordinates';
 
+import { deriveMonitorId } from './monitor-id';
+
 function makeMonitor(
   id: string,
   isPrimary: boolean,
@@ -30,26 +32,31 @@ function makeMonitor(
 }
 
 describe('coordinates', () => {
+  const m0 = deriveMonitorId('primary');
+  const m1 = deriveMonitorId('left');
+  const m2 = deriveMonitorId('right');
+  const m3 = deriveMonitorId('top');
+
   const primary = makeMonitor(
-    'm0',
+    m0,
     true,
     { x: 0, y: 0, width: 1920, height: 1080 },
     1,
   );
   const leftHiDpi = makeMonitor(
-    'm1',
+    m1,
     false,
     { x: -1280, y: -200, width: 1280, height: 720 },
     1.5,
   );
   const rightScaled125 = makeMonitor(
-    'm2',
+    m2,
     false,
     { x: 1920, y: 0, width: 1600, height: 900 },
     1.25,
   );
   const topRetina = makeMonitor(
-    'm3',
+    m3,
     false,
     { x: 0, y: -900, width: 1440, height: 900 },
     2,
@@ -59,11 +66,11 @@ describe('coordinates', () => {
     const monitors = [primary, leftHiDpi, rightScaled125, topRetina];
 
     it('includes top-left corner and excludes bottom-right half-open edge', () => {
-      expect(monitorAt(monitors, { x: 0, y: 0 })?.id).toBe('m0');
-      expect(monitorAt(monitors, { x: 1919, y: 1079 })?.id).toBe('m0');
-      expect(monitorAt(monitors, { x: 1919.99, y: 1079.99 })?.id).toBe('m0');
+      expect(monitorAt(monitors, { x: 0, y: 0 })?.id).toBe(m0);
+      expect(monitorAt(monitors, { x: 1919, y: 1079 })?.id).toBe(m0);
+      expect(monitorAt(monitors, { x: 1919.99, y: 1079.99 })?.id).toBe(m0);
       // At x = 1920, half-open primary [0, 1920) ends and right monitor [1920, 3520) starts.
-      expect(monitorAt(monitors, { x: 1920, y: 0 })?.id).toBe('m2');
+      expect(monitorAt(monitors, { x: 1920, y: 0 })?.id).toBe(m2);
       // Beyond primary bottom edge (y = 1080) is outside.
       expect(monitorAt(monitors, { x: 100, y: 1080 })).toBeUndefined();
       // Right monitor right edge (1920 + 1600 = 3520) is outside.
@@ -71,12 +78,12 @@ describe('coordinates', () => {
     });
 
     it('handles negative coordinates across left and top monitors', () => {
-      expect(monitorAt(monitors, { x: -1280, y: -200 })?.id).toBe('m1');
-      expect(monitorAt(monitors, { x: -1, y: 519 })?.id).toBe('m1');
+      expect(monitorAt(monitors, { x: -1280, y: -200 })?.id).toBe(m1);
+      expect(monitorAt(monitors, { x: -1, y: 519 })?.id).toBe(m1);
       expect(monitorAt(monitors, { x: -1281, y: 0 })).toBeUndefined();
-      expect(monitorAt(monitors, { x: 0, y: -900 })?.id).toBe('m3');
-      expect(monitorAt(monitors, { x: 1439, y: -1 })?.id).toBe('m3');
-      expect(monitorAt(monitors, { x: 0, y: 520 })?.id).toBe('m0');
+      expect(monitorAt(monitors, { x: 0, y: -900 })?.id).toBe(m3);
+      expect(monitorAt(monitors, { x: 1439, y: -1 })?.id).toBe(m3);
+      expect(monitorAt(monitors, { x: 0, y: 520 })?.id).toBe(m0);
     });
 
     it('returns undefined for non-finite coordinates', () => {
@@ -287,7 +294,7 @@ describe('coordinates', () => {
 
     it('handles fractional region start at scale 1.5 and x = 1 using capturePixelToLogical', () => {
       const monitor15 = makeMonitor(
-        'm0',
+        m0,
         true,
         { x: 0, y: 0, width: 1000, height: 1000 },
         1.5,
@@ -319,7 +326,7 @@ describe('coordinates', () => {
     it('handles a clipped last pixel at physicalSize edge using capturePixelToLogical', () => {
       // Logical width 1000 at scale 1.5 would be 1500 px, clipped by 1 px to 1499.
       const clippedMonitor = makeMonitor(
-        'm1',
+        m1,
         false,
         { x: -1000, y: 0, width: 1000, height: 1000 },
         1.5,
@@ -371,7 +378,7 @@ describe('coordinates', () => {
     ])(
       'preserves exact pixel and rectangle edge round trips at $name',
       ({ bounds, scaleFactor, raster }) => {
-        const monitor = makeMonitor('m1', false, bounds, scaleFactor);
+        const monitor = makeMonitor(m1, false, bounds, scaleFactor);
         const capture: Pick<
           CaptureResult,
           'monitorOrigin' | 'raster' | 'scaleFactor'
@@ -411,9 +418,9 @@ describe('coordinates', () => {
   describe('rebaseToPrimary', () => {
     it('shifts all monitors so primary top-left becomes (0, 0)', () => {
       const input = [
-        makeMonitor('m0', false, { x: 0, y: 0, width: 1920, height: 1080 }, 1),
+        makeMonitor(m0, false, { x: 0, y: 0, width: 1920, height: 1080 }, 1),
         makeMonitor(
-          'm1',
+          m1,
           true,
           { x: 1920, y: 100, width: 2560, height: 1440 },
           1.25,

@@ -15,6 +15,7 @@ export {
   getErrorMessage,
   normalizePlatform,
 } from './lib/messages';
+export { deriveMonitorId } from './lib/monitor-id';
 export { NullDesktopBackend } from './lib/null-desktop-backend';
 export {
   DESKTOP_OPERATIONS,

@@ -48,10 +48,10 @@ async function invokeDesktopOperation(
     case 'listMonitors':
       return port.listMonitors(session);
     case 'captureScreen':
-      return port.captureScreen(session, { monitorId: 'm0' });
+      return port.captureScreen(session, { monitorId: 'm00000000' });
     case 'captureRegion':
       return port.captureRegion(session, {
-        monitorId: 'm0',
+        monitorId: 'm00000000',
         region: { x: 0, y: 0, width: 10, height: 10 },
       });
     case 'movePointer':
