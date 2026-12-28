@@ -269,6 +269,11 @@ export interface HarnessConfigProposedPayload {
   readonly revision?: import('../rpc/rpc-harness-proposal.types').HarnessProposalRevision;
 }
 
+/** Payload for MESSAGE_TYPES.HARNESS_SKILL_DRAFTS_CHANGED ('harness:skill-drafts-changed'). */
+export interface HarnessSkillDraftsChangedPayload {
+  readonly draftId: string;
+}
+
 /**
  * Payload for MESSAGE_TYPES.DASHBOARD_SPEC_PROPOSED ('dashboard:spec-proposed').
  *
@@ -507,6 +512,7 @@ export interface MessagePayloadMap {
   'harness:open-workflow': HarnessOpenWorkflowPayload;
   'setup-generation:open': SetupGenerationOpenPayload;
   'harness:config-proposed': HarnessConfigProposedPayload;
+  'harness:skill-drafts-changed': HarnessSkillDraftsChangedPayload;
   'dashboard:spec-proposed': DashboardSpecProposedPayload;
   'space:teardown': {
     readonly host: string;

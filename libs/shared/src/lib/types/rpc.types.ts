@@ -805,6 +805,12 @@ import type {
   HarnessSearchSkillsResponse,
   HarnessCreateSkillParams,
   HarnessCreateSkillResponse,
+  HarnessSkillDraftListParams,
+  HarnessSkillDraftListResponse,
+  HarnessSkillDraftAcceptParams,
+  HarnessSkillDraftAcceptResponse,
+  HarnessSkillDraftDiscardParams,
+  HarnessSkillDraftDiscardResponse,
   HarnessDiscoverMcpParams,
   HarnessDiscoverMcpResponse,
   HarnessGeneratePromptParams,
@@ -2629,6 +2635,18 @@ export interface RpcMethodRegistry
     params: HarnessCreateSkillParams;
     result: HarnessCreateSkillResponse;
   };
+  'harness:skill-drafts-list': {
+    params: HarnessSkillDraftListParams;
+    result: HarnessSkillDraftListResponse;
+  };
+  'harness:skill-draft-accept': {
+    params: HarnessSkillDraftAcceptParams;
+    result: HarnessSkillDraftAcceptResponse;
+  };
+  'harness:skill-draft-discard': {
+    params: HarnessSkillDraftDiscardParams;
+    result: HarnessSkillDraftDiscardResponse;
+  };
   'harness:discover-mcp': {
     params: HarnessDiscoverMcpParams;
     result: HarnessDiscoverMcpResponse;
@@ -4337,6 +4355,9 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'harness:suggest-config': true,
   'harness:search-skills': true,
   'harness:create-skill': true,
+  'harness:skill-drafts-list': true,
+  'harness:skill-draft-accept': true,
+  'harness:skill-draft-discard': true,
   'harness:discover-mcp': true,
   'harness:generate-prompt': true,
   'harness:generate-claude-md': true,

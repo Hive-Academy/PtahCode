@@ -10,10 +10,6 @@
  * Pattern: namespace-builders/json-namespace.builder.ts
  */
 
-import * as path from 'path';
-import { existsSync } from 'fs';
-import { mkdir, readFile, writeFile } from 'fs/promises';
-import { resolvePtahHomeDir } from '@ptah-extension/platform-core';
 import { z } from 'zod';
 import {
   HarnessConfigUpdatesSchema,
@@ -21,7 +17,6 @@ import {
 } from '@ptah-extension/shared/schemas';
 import {
   HARNESS_DEFAULT_MCP_TARGETS,
-  HARNESS_PLUGIN_ID_PREFIX,
   MCP_STDIO_APPROVAL_DENIED_COPY,
   MCP_STDIO_APPROVAL_PENDING_COPY,
   MESSAGE_TYPES,
@@ -29,7 +24,6 @@ import {
   classifyMcpScope,
   isCapabilityPolicyUnknownError,
   mcpApprovalKindCopy,
-  workspacePluginsDir,
   type CapabilityScope,
   type HarnessConfig,
   type HarnessConfigProposedPayload,
@@ -45,6 +39,14 @@ import {
   listHarnessInstalledMcpServers,
   type HarnessInstalledMcpServer,
 } from './harness-installed-mcp-servers';
+import {
+  SkillDraftStore,
+  assertNoSkillDestinationConflict,
+  canonicalizeWorkspaceRoot,
+  renderHarnessSkillMarkdown,
+  sanitizeSkillSlug,
+  validateAllowedTools,
+} from './skill-drafts';
 
 class HarnessConfigUpdatesError extends Error {
   override name = 'HarnessConfigUpdatesError';
@@ -448,8 +450,8 @@ export interface HarnessNamespaceDependencies {
    * workspace layer.
    */
   getPolicyWorkspaceRoot: () => string | undefined;
-  /** Project the newly written source into native skill directories. */
-  reconcileCreatedSkill?: (workspaceRoot: string, skillId: string, sourceDir: string) => Promise<void>;
+  /** Optional override for the skill draft store (tests inject temp dirs). */
+  skillDraftStore?: SkillDraftStore;
   getCallerSdkSessionId: () => string | undefined;
   getProposingTurnStartedAt: (
     sessionId: string,
@@ -470,6 +472,15 @@ export interface HarnessNamespaceDependencies {
   };
 }
 
+export interface HarnessCreateSkillDraftResult {
+  status: 'pending-review';
+  draftId: string;
+  skillId: string;
+  scope: HarnessSkillScope;
+  destination: 'all projects on this computer' | 'this workspace';
+  message: string;
+}
+
 /**
  * Harness namespace shape exposed on ptah.harness
  */
@@ -485,12 +496,7 @@ export interface HarnessNamespace {
     content: string,
     allowedTools?: string[],
     scope?: HarnessSkillScope,
-  ): Promise<{
-    skillId: string;
-    skillPath: string;
-    scope: HarnessSkillScope;
-    pluginId: string;
-  }>;
+  ): Promise<HarnessCreateSkillDraftResult>;
   searchMcpRegistry(
     query: string,
     limit?: number,
@@ -567,7 +573,7 @@ export function buildHarnessNamespace(
     mcpInstaller,
     getWorkspaceRoot,
     getPolicyWorkspaceRoot,
-    reconcileCreatedSkill,
+    skillDraftStore,
     getCallerSdkSessionId,
     getProposingTurnStartedAt,
     saveProposal,
@@ -773,8 +779,8 @@ export function buildHarnessNamespace(
       content: string,
       allowedTools?: string[],
       scope?: HarnessSkillScope,
-    ) {
-      const sanitizedName = sanitizeName(name);
+    ): Promise<HarnessCreateSkillDraftResult> {
+      const sanitizedName = sanitizeSkillSlug(name);
 
       if (sanitizedName.length === 0 || sanitizedName === 'unnamed') {
         throw new Error(
@@ -783,127 +789,67 @@ export function buildHarnessNamespace(
       }
 
       const resolvedScope = resolveHarnessScope(scope);
-
-      const pluginId = `${HARNESS_PLUGIN_ID_PREFIX}${sanitizedName}`;
-      const userPluginsDir = path.join(resolvePtahHomeDir(), 'plugins');
-      // The policy root, not getWorkspaceRoot(): that one falls back to the
-      // home folder, which would make "no folder open" look like a workspace
-      // and write a "workspace" skill into ~/.ptah/plugins.
       const policyWorkspaceRoot = getPolicyWorkspaceRoot();
-      const workspacePluginsDirPath = workspacePluginsDir(policyWorkspaceRoot);
+      const canonicalWorkspaceRoot =
+        policyWorkspaceRoot !== undefined
+          ? await canonicalizeWorkspaceRoot(policyWorkspaceRoot)
+          : undefined;
+      const validatedTools = validateAllowedTools(allowedTools);
+      const resolved = assertNoSkillDestinationConflict({
+        name,
+        skillId: sanitizedName,
+        scope: resolvedScope,
+        workspaceRoot: canonicalWorkspaceRoot,
+      });
 
-      if (resolvedScope === 'workspace' && workspacePluginsDirPath === null) {
-        throw new Error(
-          'Cannot create a workspace-scoped skill: no workspace folder is open. ' +
-            `Open a folder and retry, ${NO_WORKSPACE_USER_HINT}`,
-        );
-      }
-
-      const targetPluginsDir =
-        resolvedScope === 'workspace'
-          ? (workspacePluginsDirPath as string)
-          : userPluginsDir;
-
-      const pluginDir = path.join(targetPluginsDir, pluginId);
-      const skillDir = path.join(pluginDir, 'skills', sanitizedName);
-      const skillMdPath = path.join(skillDir, 'SKILL.md');
-
-      // A slug taken in the OTHER scope is refused rather than shadowed. Both
-      // roots produce the same plugin id, and the loader resolves that clash
-      // workspace-wins — so writing the second copy would silently stop the
-      // first from loading, in the other direction than whoever ran this
-      // expects.
-      const otherPluginsDir =
-        resolvedScope === 'workspace'
-          ? userPluginsDir
-          : workspacePluginsDirPath;
-      if (otherPluginsDir !== null) {
-        const clashPath = path.join(
-          otherPluginsDir,
-          pluginId,
-          'skills',
-          sanitizedName,
-          'SKILL.md',
-        );
-        if (existsSync(clashPath)) {
-          throw new Error(
-            `Skill "${name}" already exists in the ${resolvedScope === 'workspace' ? 'user' : 'workspace'} scope at ${clashPath}. ` +
-              'Both scopes produce the plugin id ' +
-              `"${pluginId}", and the workspace copy would shadow the user-global one. ` +
-              'Pick a different name, or edit the existing skill.',
-          );
-        }
-      }
-
-      const escapedName = name.replace(/"/g, '\\"');
-      const escapedDesc = description
-        .replace(/"/g, '\\"')
-        .replace(/\n/g, '\\n');
-
-      const toolsSection =
-        allowedTools && allowedTools.length > 0
-          ? `\nallowed_tools:\n${allowedTools.map((t) => `  - ${t}`).join('\n')}`
-          : '';
-
-      const skillContent = [
-        '---',
-        `name: "${escapedName}"`,
-        `description: "${escapedDesc}"`,
-        `source: harness${toolsSection}`,
-        '---',
-        '',
+      const skillContent = renderHarnessSkillMarkdown({
+        name,
+        description,
         content,
-        '',
-      ].join('\n');
+        allowedTools: validatedTools,
+      });
 
-      const assertIdenticalSource = async (): Promise<void> => {
-        if (await readFile(skillMdPath, 'utf8') !== skillContent) {
-          throw new Error(
-            `Skill "${name}" already exists at ${skillMdPath}. Use a different name or delete the existing skill first.`,
-          );
-        }
-      };
-      if (existsSync(skillMdPath)) {
-        await assertIdenticalSource();
-      } else {
-        await mkdir(skillDir, { recursive: true });
-        try {
-          await writeFile(skillMdPath, skillContent, { encoding: 'utf8', flag: 'wx' });
-        } catch (error: unknown) {
-          if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
-            throw error;
-          }
-          // A concurrent identical create may continue; different content stays untouched.
-          await assertIdenticalSource();
-        }
-      }
+      const store = skillDraftStore ?? new SkillDraftStore({ logger });
+      const { draft, replacedDraftIds } = await store.saveWithReplaced({
+        skillId: sanitizedName,
+        name,
+        description,
+        allowedTools: validatedTools,
+        scope: resolvedScope,
+        workspaceRoot:
+          resolvedScope === 'workspace'
+            ? (canonicalWorkspaceRoot as string)
+            : null,
+        destinationPath: resolved.skillMdPath,
+        pluginId: resolved.pluginId,
+        content: skillContent,
+        sessionId: getCallerSdkSessionId() ?? null,
+      });
 
-      // The Marketplace installer reconciles after writing its source. Do the
-      // same here: a health refresh is read-only and cannot publish this skill.
-      if (policyWorkspaceRoot && reconcileCreatedSkill) {
-        try {
-          await reconcileCreatedSkill(policyWorkspaceRoot, sanitizedName, skillDir);
-        } catch (error: unknown) {
-          throw new Error(
-            `Skill source was created at ${skillMdPath}, but native skill projection failed: ${error instanceof Error ? error.message : String(error)}`,
-            { cause: error },
-          );
-        }
+      for (const removedId of replacedDraftIds) {
+        broadcast(MESSAGE_TYPES.HARNESS_SKILL_DRAFTS_CHANGED, {
+          draftId: removedId,
+        });
       }
+      broadcast(MESSAGE_TYPES.HARNESS_SKILL_DRAFTS_CHANGED, {
+        draftId: draft.draftId,
+      });
 
       logger.info(
-        `[Harness] Created ${resolvedScope}-scoped skill "${name}" at ${skillMdPath}`,
+        `[Harness] Saved ${resolvedScope}-scoped skill draft "${name}" (${draft.draftId}) for user review`,
       );
 
-      // `scope` is echoed on the result because the two write to different
-      // roots and the caller cannot otherwise tell which it got — a default
-      // that went user-global is what made an agent believe it had scoped a
-      // project-specific skill to one project.
       return {
+        status: 'pending-review',
+        draftId: draft.draftId,
         skillId: sanitizedName,
-        skillPath: skillMdPath,
         scope: resolvedScope,
-        pluginId,
+        destination:
+          resolvedScope === 'user'
+            ? 'all projects on this computer'
+            : 'this workspace',
+        message:
+          'Skill draft saved. It is not installed and no session can load it until the user reviews and accepts it in Ptah Skills. Do not wait, do not retry, and do not write the skill file yourself. Continue your work and tell the user that a skill draft waits for review.',
       };
     },
 
@@ -958,7 +904,9 @@ export function buildHarnessNamespace(
       return listHarnessInstalledMcpServers({
         workspaceRoot: getWorkspaceRoot(),
         logger,
-        ...(listInstalled === undefined ? {} : { installer: { listInstalled } }),
+        ...(listInstalled === undefined
+          ? {}
+          : { installer: { listInstalled } }),
       });
     },
 

@@ -1,0 +1,905 @@
+/**
+ * Pending skill draft store & source writer for agent-created skills.
+ *
+ * Agent calls to `ptah_harness_create_skill` / `ptah.harness.createSkill` do NOT
+ * write SKILL.md directly. Instead they save a draft JSON under
+ * `<resolvePtahHomeDir()>/skill-drafts/<draftId>.json` where no skill/plugin
+ * discovery reads it. Only the desktop-only `harness:skill-draft-accept` RPC
+ * writes the SKILL.md source after hash verification and conflict checks.
+ */
+
+import { createHash, randomUUID } from 'crypto';
+import { existsSync } from 'fs';
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  unlink,
+  writeFile,
+} from 'fs/promises';
+import * as path from 'path';
+import { z } from 'zod';
+import { resolvePtahHomeDir } from '@ptah-extension/platform-core';
+import {
+  HARNESS_PLUGIN_ID_PREFIX,
+  workspacePluginsDir,
+  type HarnessSkillDraftScope,
+} from '@ptah-extension/shared';
+
+export const MAX_SKILL_DRAFT_CONTENT_BYTES = 64 * 1024;
+export const MAX_SKILL_DRAFTS_PER_SESSION = 5;
+export const MAX_SKILL_DRAFTS_TOTAL = 20;
+export const TOO_MANY_SKILL_DRAFTS_MESSAGE =
+  'Too many skill drafts wait for review. Ask the user to review or discard them in Ptah Skills first.';
+
+const NO_WORKSPACE_USER_HINT =
+  "or pass scope: 'user' to install for every workspace";
+
+const ALLOWED_TOOL_NAME_RE = new RegExp('^[A-Za-z0-9_.:*()/ -]{1,128}$');
+const SAFE_DRAFT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const SKILL_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export interface SkillDraftProposer {
+  kind: 'agent';
+  sessionId: string | null;
+}
+
+export interface SkillDraftRecord {
+  draftId: string;
+  skillId: string;
+  name: string;
+  description: string;
+  allowedTools: string[];
+  scope: HarnessSkillDraftScope;
+  workspaceRoot: string | null;
+  destinationPath: string;
+  pluginId: string;
+  content: string;
+  proposedBy: SkillDraftProposer;
+  createdAt: string;
+  contentHash: string;
+}
+
+export interface SaveSkillDraftInput {
+  skillId: string;
+  name: string;
+  description: string;
+  allowedTools: string[];
+  scope: HarnessSkillDraftScope;
+  workspaceRoot: string | null;
+  destinationPath: string;
+  pluginId: string;
+  content: string;
+  sessionId: string | null;
+}
+
+export interface ResolvedSkillDestination {
+  pluginId: string;
+  targetPluginsDir: string;
+  pluginDir: string;
+  skillDir: string;
+  skillMdPath: string;
+  otherPluginsDir: string | null;
+  otherSkillMdPath: string | null;
+}
+
+export interface SkillDestinationConflictOptions {
+  ptahHomeDir?: string;
+  errorPrefix?: string;
+}
+
+export interface WriteHarnessSkillSourceResult {
+  pluginId: string;
+  pluginDir: string;
+  skillDir: string;
+  skillMdPath: string;
+}
+
+export interface SkillDraftStoreLogger {
+  warn(message: string, meta?: unknown): void;
+}
+
+export interface SkillDraftStoreOptions {
+  draftsDir?: string;
+  logger?: SkillDraftStoreLogger;
+}
+
+const SkillDraftRecordSchema = z
+  .object({
+    draftId: z.string().regex(SAFE_DRAFT_ID_RE),
+    skillId: z.string().min(1).max(256).regex(SKILL_SLUG_RE),
+    name: z.string().min(1),
+    description: z.string(),
+    allowedTools: z.array(z.string()),
+    scope: z.enum(['workspace', 'user']),
+    workspaceRoot: z.string().min(1).nullable(),
+    destinationPath: z.string().min(1),
+    pluginId: z.string().min(1),
+    content: z
+      .string()
+      .refine(
+        (value) =>
+          Buffer.byteLength(value, 'utf8') <= MAX_SKILL_DRAFT_CONTENT_BYTES,
+        'Draft content exceeds 64 KB limit',
+      ),
+    proposedBy: z.object({
+      kind: z.literal('agent'),
+      sessionId: z.string().nullable(),
+    }),
+    createdAt: z.string().min(1),
+    contentHash: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .refine(
+    (record) =>
+      record.scope === 'workspace'
+        ? record.workspaceRoot !== null
+        : record.workspaceRoot === null,
+    'workspaceRoot presence must match scope',
+  )
+  .refine(
+    (record) =>
+      record.pluginId === `${HARNESS_PLUGIN_ID_PREFIX}${record.skillId}`,
+    'pluginId must match HARNESS_PLUGIN_ID_PREFIX + skillId',
+  );
+
+function isErrnoCode(error: unknown, code: string): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as NodeJS.ErrnoException).code === code
+  );
+}
+
+function normalizePathForComparison(targetPath: string): string {
+  const normalized = path.normalize(targetPath).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+export function sameCanonicalWorkspacePath(a: string, b: string): boolean {
+  return normalizePathForComparison(a) === normalizePathForComparison(b);
+}
+
+export async function canonicalizeWorkspaceRoot(
+  workspaceRoot: string,
+): Promise<string> {
+  try {
+    return await realpath(workspaceRoot);
+  } catch {
+    return path.normalize(workspaceRoot).replace(/[\\/]+$/, '');
+  }
+}
+
+/**
+ * Sanitize a skill name for use as a directory/file identifier.
+ * Lowercases, removes non-alphanumeric except hyphens, replaces spaces with hyphens.
+ */
+export function sanitizeSkillSlug(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '') || 'unnamed'
+  );
+}
+
+/**
+ * Validate `allowedTools` entries so newlines or YAML syntax in a tool name cannot
+ * enter skill frontmatter.
+ */
+export function validateAllowedTools(
+  allowedTools?: readonly string[],
+): string[] {
+  if (allowedTools === undefined) {
+    return [];
+  }
+  if (!Array.isArray(allowedTools)) {
+    throw new Error('Invalid allowedTools: expected an array of tool names');
+  }
+  const validated: string[] = [];
+  for (const tool of allowedTools) {
+    if (
+      typeof tool !== 'string' ||
+      /[\r\n]/.test(tool) ||
+      tool.trim().length === 0 ||
+      !ALLOWED_TOOL_NAME_RE.test(tool)
+    ) {
+      throw new Error(
+        `Invalid allowedTools entry ${JSON.stringify(tool)}: must be 1-128 characters matching /^[A-Za-z0-9_.:*()\\-/ ]+$/ with no newlines`,
+      );
+    }
+    validated.push(tool);
+  }
+  return validated;
+}
+
+function escapeYamlDoubleQuoted(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+}
+
+/**
+ * Render the exact SKILL.md bytes for a harness-authored skill.
+ */
+export function renderHarnessSkillMarkdown(input: {
+  name: string;
+  description: string;
+  content: string;
+  allowedTools?: readonly string[];
+}): string {
+  const escapedName = escapeYamlDoubleQuoted(input.name);
+  const escapedDesc = escapeYamlDoubleQuoted(input.description);
+  const validatedTools = validateAllowedTools(input.allowedTools);
+  const toolsSection =
+    validatedTools.length > 0
+      ? `\nallowed_tools:\n${validatedTools.map((t) => `  - "${escapeYamlDoubleQuoted(t)}"`).join('\n')}`
+      : '';
+
+  return [
+    '---',
+    `name: "${escapedName}"`,
+    `description: "${escapedDesc}"`,
+    `source: harness${toolsSection}`,
+    '---',
+    '',
+    input.content,
+    '',
+  ].join('\n');
+}
+
+/**
+ * Resolve both the target plugin/SKILL.md paths and the opposite-scope clash
+ * path for a harness skill.
+ */
+export function resolveSkillDestination(input: {
+  skillId: string;
+  scope: HarnessSkillDraftScope;
+  workspaceRoot: string | null | undefined;
+  ptahHomeDir?: string;
+}): ResolvedSkillDestination {
+  const pluginId = `${HARNESS_PLUGIN_ID_PREFIX}${input.skillId}`;
+  const userPluginsDir = path.join(
+    input.ptahHomeDir ?? resolvePtahHomeDir(),
+    'plugins',
+  );
+  const workspacePluginsDirPath = workspacePluginsDir(input.workspaceRoot);
+
+  if (input.scope === 'workspace' && workspacePluginsDirPath === null) {
+    throw new Error(
+      'Cannot create a workspace-scoped skill: no workspace folder is open. ' +
+        `Open a folder and retry, ${NO_WORKSPACE_USER_HINT}`,
+    );
+  }
+
+  const targetPluginsDir =
+    input.scope === 'workspace'
+      ? (workspacePluginsDirPath as string)
+      : userPluginsDir;
+  const pluginDir = path.join(targetPluginsDir, pluginId);
+  const skillDir = path.join(pluginDir, 'skills', input.skillId);
+  const skillMdPath = path.join(skillDir, 'SKILL.md');
+
+  const otherPluginsDir =
+    input.scope === 'workspace' ? userPluginsDir : workspacePluginsDirPath;
+  const otherSkillMdPath =
+    otherPluginsDir !== null
+      ? path.join(
+          otherPluginsDir,
+          pluginId,
+          'skills',
+          input.skillId,
+          'SKILL.md',
+        )
+      : null;
+
+  return {
+    pluginId,
+    targetPluginsDir,
+    pluginDir,
+    skillDir,
+    skillMdPath,
+    otherPluginsDir,
+    otherSkillMdPath,
+  };
+}
+
+/**
+ * Assert that neither the target scope nor the opposite scope already has a
+ * SKILL.md for this harness plugin id. Never overwrites existing skills.
+ */
+export function assertNoSkillDestinationConflict(
+  input: {
+    name: string;
+    skillId: string;
+    scope: HarnessSkillDraftScope;
+    workspaceRoot: string | null | undefined;
+  },
+  options: SkillDestinationConflictOptions = {},
+): ResolvedSkillDestination {
+  const resolved = resolveSkillDestination({
+    skillId: input.skillId,
+    scope: input.scope,
+    workspaceRoot: input.workspaceRoot,
+    ptahHomeDir: options.ptahHomeDir,
+  });
+
+  const prefix = options.errorPrefix ? `${options.errorPrefix} ` : '';
+  const otherScopeName = input.scope === 'workspace' ? 'user' : 'workspace';
+
+  if (
+    resolved.otherSkillMdPath !== null &&
+    existsSync(resolved.otherSkillMdPath)
+  ) {
+    if (options.errorPrefix) {
+      throw new Error(
+        `${prefix}Skill "${input.name}" already exists in the ${otherScopeName} scope at ${resolved.otherSkillMdPath}. ` +
+          `Both scopes share plugin id "${resolved.pluginId}", and existing skills are never overwritten.`,
+      );
+    }
+    throw new Error(
+      `Skill "${input.name}" already exists in the ${otherScopeName} scope at ${resolved.otherSkillMdPath}. ` +
+        'Both scopes produce the plugin id ' +
+        `"${resolved.pluginId}", and the workspace copy would shadow the user-global one. ` +
+        'Pick a different name, or edit the existing skill.',
+    );
+  }
+
+  if (existsSync(resolved.skillMdPath)) {
+    if (options.errorPrefix) {
+      throw new Error(
+        `${prefix}Skill "${input.name}" already exists at ${resolved.skillMdPath}. Existing skills are never overwritten.`,
+      );
+    }
+    throw new Error(
+      `Skill "${input.name}" already exists at ${resolved.skillMdPath}. Use a different name or delete the existing skill first.`,
+    );
+  }
+
+  return resolved;
+}
+
+/**
+ * Compute whether a pending draft conflicts with an existing skill on disk.
+ */
+export function checkSkillDraftConflict(
+  draft: Pick<
+    SkillDraftRecord,
+    'skillId' | 'scope' | 'workspaceRoot' | 'destinationPath'
+  >,
+  currentWorkspaceRoot: string | null | undefined,
+  ptahHomeDir?: string,
+): 'none' | 'exists' | 'exists-other-scope' {
+  if (existsSync(draft.destinationPath)) {
+    return 'exists';
+  }
+  const effectiveWorkspaceRoot =
+    draft.scope === 'workspace' ? draft.workspaceRoot : currentWorkspaceRoot;
+  const resolved = resolveSkillDestination({
+    skillId: draft.skillId,
+    scope: draft.scope,
+    workspaceRoot: effectiveWorkspaceRoot,
+    ptahHomeDir,
+  });
+  if (
+    resolved.otherSkillMdPath !== null &&
+    existsSync(resolved.otherSkillMdPath)
+  ) {
+    return 'exists-other-scope';
+  }
+  return 'none';
+}
+
+function isPathInside(parentDir: string, candidatePath: string): boolean {
+  const rel = path.relative(
+    normalizePathForComparison(parentDir),
+    normalizePathForComparison(candidatePath),
+  );
+  return (
+    rel.length > 0 &&
+    rel !== '..' &&
+    !rel.startsWith(`..${path.sep}`) &&
+    !rel.startsWith('../') &&
+    !path.isAbsolute(rel)
+  );
+}
+
+async function assertExistingNotSymlinkedDir(
+  dirPath: string,
+): Promise<boolean> {
+  try {
+    const stats = await lstat(dirPath);
+    if (stats.isSymbolicLink()) {
+      throw new Error(
+        `SKILL_DRAFT_CHANGED: Refusing to write skill into symlinked folder "${dirPath}".`,
+      );
+    }
+    if (!stats.isDirectory()) {
+      throw new Error(
+        `SKILL_DRAFT_CHANGED: Expected directory at "${dirPath}", found non-directory.`,
+      );
+    }
+    return true;
+  } catch (error: unknown) {
+    if (isErrnoCode(error, 'ENOENT')) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function assertSafeSkillWriteAncestors(
+  resolved: ResolvedSkillDestination,
+  scope: HarnessSkillDraftScope,
+): Promise<void> {
+  if (scope === 'workspace') {
+    await assertExistingNotSymlinkedDir(
+      path.dirname(resolved.targetPluginsDir),
+    );
+  }
+
+  const chain = [
+    resolved.targetPluginsDir,
+    resolved.pluginDir,
+    path.dirname(resolved.skillDir),
+    resolved.skillDir,
+  ];
+
+  const existingDirs: string[] = [];
+  for (const dirPath of chain) {
+    if (await assertExistingNotSymlinkedDir(dirPath)) {
+      existingDirs.push(dirPath);
+    }
+  }
+
+  if (existingDirs.includes(resolved.targetPluginsDir)) {
+    const pluginsReal = await realpath(resolved.targetPluginsDir);
+    for (const dirPath of existingDirs) {
+      if (dirPath === resolved.targetPluginsDir) {
+        continue;
+      }
+      const dirReal = await realpath(dirPath);
+      if (!isPathInside(pluginsReal, dirReal)) {
+        throw new Error(
+          `SKILL_DRAFT_CHANGED: Resolved folder "${dirReal}" is outside target plugins directory "${pluginsReal}".`,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Write an accepted skill draft to its resolved SKILL.md destination.
+ * Re-checks both scopes before writing, never overwrites, and uses exclusive
+ * creation (`wx`).
+ */
+export async function writeHarnessSkillSource(
+  draft: SkillDraftRecord,
+  options: {
+    currentWorkspaceRoot?: string | null;
+    ptahHomeDir?: string;
+  } = {},
+): Promise<WriteHarnessSkillSourceResult> {
+  if (
+    !SKILL_SLUG_RE.test(draft.skillId) ||
+    draft.pluginId !== `${HARNESS_PLUGIN_ID_PREFIX}${draft.skillId}`
+  ) {
+    throw new Error(
+      `SKILL_DRAFT_CHANGED: Draft skillId "${draft.skillId}" or pluginId "${draft.pluginId}" is invalid.`,
+    );
+  }
+
+  const effectiveWorkspaceRoot =
+    draft.scope === 'workspace'
+      ? draft.workspaceRoot
+      : (options.currentWorkspaceRoot ?? null);
+
+  const resolved = assertNoSkillDestinationConflict(
+    {
+      name: draft.name,
+      skillId: draft.skillId,
+      scope: draft.scope,
+      workspaceRoot: effectiveWorkspaceRoot,
+    },
+    {
+      ptahHomeDir: options.ptahHomeDir,
+      errorPrefix: 'SKILL_EXISTS:',
+    },
+  );
+
+  if (
+    !isPathInside(
+      path.resolve(resolved.targetPluginsDir),
+      path.resolve(resolved.skillMdPath),
+    )
+  ) {
+    throw new Error(
+      `SKILL_DRAFT_CHANGED: Resolved skill path "${resolved.skillMdPath}" is outside target plugins directory "${resolved.targetPluginsDir}".`,
+    );
+  }
+
+  if (
+    !sameCanonicalWorkspacePath(draft.destinationPath, resolved.skillMdPath)
+  ) {
+    throw new Error(
+      `SKILL_DRAFT_CHANGED: Draft destination "${draft.destinationPath}" does not match expected path "${resolved.skillMdPath}".`,
+    );
+  }
+
+  await assertSafeSkillWriteAncestors(resolved, draft.scope);
+  await mkdir(resolved.skillDir, { recursive: true });
+  await assertSafeSkillWriteAncestors(resolved, draft.scope);
+
+  const pluginsReal = await realpath(resolved.targetPluginsDir);
+  const skillDirReal = await realpath(resolved.skillDir);
+  if (!isPathInside(pluginsReal, skillDirReal)) {
+    throw new Error(
+      `SKILL_DRAFT_CHANGED: Resolved skill folder "${skillDirReal}" is outside target plugins directory "${pluginsReal}".`,
+    );
+  }
+
+  try {
+    await writeFile(resolved.skillMdPath, draft.content, {
+      encoding: 'utf8',
+      flag: 'wx',
+    });
+  } catch (error: unknown) {
+    if (isErrnoCode(error, 'EEXIST')) {
+      throw new Error(
+        `SKILL_EXISTS: Skill "${draft.name}" already exists at ${resolved.skillMdPath}. Existing skills are never overwritten.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+
+  return {
+    pluginId: resolved.pluginId,
+    pluginDir: resolved.pluginDir,
+    skillDir: resolved.skillDir,
+    skillMdPath: resolved.skillMdPath,
+  };
+}
+
+export function computeSkillDraftContentHash(input: {
+  scope: HarnessSkillDraftScope;
+  workspaceRoot: string | null;
+  destinationPath: string;
+  skillId: string;
+  name: string;
+  description: string;
+  allowedTools: string[];
+  content: string;
+}): string {
+  const canonical = JSON.stringify({
+    v: 2,
+    scope: input.scope,
+    workspaceRoot: input.workspaceRoot,
+    destinationPath: input.destinationPath,
+    skillId: input.skillId,
+    name: input.name,
+    description: input.description,
+    allowedTools: input.allowedTools,
+    content: input.content,
+  });
+  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+export function verifySkillDraftHash(draft: SkillDraftRecord): boolean {
+  return (
+    computeSkillDraftContentHash({
+      scope: draft.scope,
+      workspaceRoot: draft.workspaceRoot,
+      destinationPath: draft.destinationPath,
+      skillId: draft.skillId,
+      name: draft.name,
+      description: draft.description,
+      allowedTools: draft.allowedTools,
+      content: draft.content,
+    }) === draft.contentHash
+  );
+}
+
+const draftsDirLocks = new Map<string, Promise<void>>();
+
+async function withDraftsDirLock<T>(
+  draftsDir: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const key = normalizePathForComparison(path.resolve(draftsDir));
+  const prev = draftsDirLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(
+    () => gate,
+    () => gate,
+  );
+  draftsDirLocks.set(key, tail);
+
+  try {
+    await prev;
+    return await fn();
+  } finally {
+    release();
+    if (draftsDirLocks.get(key) === tail) {
+      draftsDirLocks.delete(key);
+    }
+  }
+}
+
+export class SkillDraftStore {
+  private readonly explicitDraftsDir?: string;
+  private readonly logger?: SkillDraftStoreLogger;
+
+  constructor(options: SkillDraftStoreOptions = {}) {
+    this.explicitDraftsDir = options.draftsDir;
+    this.logger = options.logger;
+  }
+
+  getDraftsDir(): string {
+    return (
+      this.explicitDraftsDir ?? path.join(resolvePtahHomeDir(), 'skill-drafts')
+    );
+  }
+
+  verifyHash(draft: SkillDraftRecord): boolean {
+    return verifySkillDraftHash(draft);
+  }
+
+  async save(input: SaveSkillDraftInput): Promise<SkillDraftRecord> {
+    const { draft } = await this.saveWithReplaced(input);
+    return draft;
+  }
+
+  async saveWithReplaced(
+    input: SaveSkillDraftInput,
+  ): Promise<{ draft: SkillDraftRecord; replacedDraftIds: string[] }> {
+    const contentBytes = Buffer.byteLength(input.content, 'utf8');
+    if (contentBytes > MAX_SKILL_DRAFT_CONTENT_BYTES) {
+      throw new Error(
+        `Skill draft content exceeds the 64 KB limit (${contentBytes} bytes).`,
+      );
+    }
+
+    const draftsDir = this.getDraftsDir();
+    return withDraftsDirLock(draftsDir, async () => {
+      const canonicalWorkspaceRoot =
+        input.scope === 'workspace' && input.workspaceRoot !== null
+          ? await canonicalizeWorkspaceRoot(input.workspaceRoot)
+          : null;
+
+      const contentHash = computeSkillDraftContentHash({
+        scope: input.scope,
+        workspaceRoot: canonicalWorkspaceRoot,
+        destinationPath: input.destinationPath,
+        skillId: input.skillId,
+        name: input.name,
+        description: input.description,
+        allowedTools: input.allowedTools,
+        content: input.content,
+      });
+
+      const existing = await this.readAllDrafts();
+      const isSameSlot = (record: SkillDraftRecord): boolean =>
+        record.scope === input.scope &&
+        record.skillId === input.skillId &&
+        ((record.workspaceRoot === null && canonicalWorkspaceRoot === null) ||
+          (record.workspaceRoot !== null &&
+            canonicalWorkspaceRoot !== null &&
+            sameCanonicalWorkspacePath(
+              record.workspaceRoot,
+              canonicalWorkspaceRoot,
+            )));
+
+      const identical = existing.find(
+        (record) => isSameSlot(record) && record.contentHash === contentHash,
+      );
+      if (identical) {
+        return { draft: identical, replacedDraftIds: [] };
+      }
+
+      const superseded = existing.filter(isSameSlot);
+      const supersededIds = new Set(superseded.map((record) => record.draftId));
+      const remaining = existing.filter(
+        (record) => !supersededIds.has(record.draftId),
+      );
+
+      const sessionCount = remaining.filter(
+        (record) => record.proposedBy.sessionId === input.sessionId,
+      ).length;
+      if (sessionCount >= MAX_SKILL_DRAFTS_PER_SESSION) {
+        throw new Error(TOO_MANY_SKILL_DRAFTS_MESSAGE);
+      }
+
+      if (remaining.length >= MAX_SKILL_DRAFTS_TOTAL) {
+        throw new Error(TOO_MANY_SKILL_DRAFTS_MESSAGE);
+      }
+
+      const replacedDraftIds: string[] = [];
+      for (const older of superseded) {
+        if (await this.discardUnlocked(older.draftId)) {
+          replacedDraftIds.push(older.draftId);
+        }
+      }
+
+      const draft: SkillDraftRecord = {
+        draftId: randomUUID(),
+        skillId: input.skillId,
+        name: input.name,
+        description: input.description,
+        allowedTools: [...input.allowedTools],
+        scope: input.scope,
+        workspaceRoot: canonicalWorkspaceRoot,
+        destinationPath: input.destinationPath,
+        pluginId: input.pluginId,
+        content: input.content,
+        proposedBy: { kind: 'agent', sessionId: input.sessionId },
+        createdAt: new Date().toISOString(),
+        contentHash,
+      };
+
+      await mkdir(draftsDir, { recursive: true, mode: 0o700 });
+
+      const finalPath = path.join(draftsDir, `${draft.draftId}.json`);
+      const tempPath = path.join(
+        draftsDir,
+        `.tmp-${draft.draftId}-${randomUUID()}.json`,
+      );
+
+      try {
+        await writeFile(tempPath, JSON.stringify(draft, null, 2), {
+          encoding: 'utf8',
+          mode: 0o600,
+        });
+        await rename(tempPath, finalPath);
+      } catch (error: unknown) {
+        await unlink(tempPath).catch(() => undefined);
+        throw error;
+      }
+
+      return { draft, replacedDraftIds };
+    });
+  }
+
+  async list(workspaceRoot?: string | null): Promise<SkillDraftRecord[]> {
+    const drafts = await this.readAllDrafts();
+    const trimmedRoot = workspaceRoot?.trim() ?? '';
+    const canonicalFilter =
+      trimmedRoot.length > 0
+        ? await canonicalizeWorkspaceRoot(trimmedRoot)
+        : null;
+
+    const filtered = drafts.filter((draft) => {
+      if (draft.scope === 'user') {
+        return true;
+      }
+      if (canonicalFilter === null || draft.workspaceRoot === null) {
+        return false;
+      }
+      return sameCanonicalWorkspacePath(draft.workspaceRoot, canonicalFilter);
+    });
+
+    return filtered.sort((a, b) => {
+      if (a.createdAt !== b.createdAt) {
+        return a.createdAt > b.createdAt ? -1 : 1;
+      }
+      return a.draftId.localeCompare(b.draftId);
+    });
+  }
+
+  async get(draftId: string): Promise<SkillDraftRecord | null> {
+    if (!SAFE_DRAFT_ID_RE.test(draftId)) {
+      return null;
+    }
+    const filePath = path.join(this.getDraftsDir(), `${draftId}.json`);
+    return this.readDraftFile(filePath, `${draftId}.json`);
+  }
+
+  async discard(draftId: string): Promise<boolean> {
+    if (!SAFE_DRAFT_ID_RE.test(draftId)) {
+      return false;
+    }
+    return withDraftsDirLock(this.getDraftsDir(), () =>
+      this.discardUnlocked(draftId),
+    );
+  }
+
+  private async discardUnlocked(draftId: string): Promise<boolean> {
+    if (!SAFE_DRAFT_ID_RE.test(draftId)) {
+      return false;
+    }
+    const filePath = path.join(this.getDraftsDir(), `${draftId}.json`);
+    try {
+      await unlink(filePath);
+      return true;
+    } catch (error: unknown) {
+      if (isErrnoCode(error, 'ENOENT')) {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  private async readAllDrafts(): Promise<SkillDraftRecord[]> {
+    const draftsDir = this.getDraftsDir();
+    let entries: string[];
+    try {
+      entries = await readdir(draftsDir);
+    } catch (error: unknown) {
+      if (isErrnoCode(error, 'ENOENT')) {
+        return [];
+      }
+      throw error;
+    }
+
+    const drafts: SkillDraftRecord[] = [];
+    for (const entry of entries) {
+      if (!entry.endsWith('.json') || entry.startsWith('.')) {
+        continue;
+      }
+      const parsed = await this.readDraftFile(
+        path.join(draftsDir, entry),
+        entry,
+      );
+      if (parsed !== null) {
+        drafts.push(parsed);
+      }
+    }
+    return drafts;
+  }
+
+  private async readDraftFile(
+    filePath: string,
+    fileName: string,
+  ): Promise<SkillDraftRecord | null> {
+    let raw: string;
+    try {
+      raw = await readFile(filePath, 'utf8');
+    } catch (error: unknown) {
+      if (isErrnoCode(error, 'ENOENT')) {
+        return null;
+      }
+      this.logger?.warn(
+        `[SkillDraftStore] Failed to read draft file ${fileName}`,
+        {
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return null;
+    }
+
+    let json: unknown;
+    try {
+      json = JSON.parse(raw);
+    } catch (error: unknown) {
+      this.logger?.warn(
+        `[SkillDraftStore] Skipping malformed JSON draft file ${fileName}`,
+        {
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return null;
+    }
+
+    const parsed = SkillDraftRecordSchema.safeParse(json);
+    if (!parsed.success) {
+      this.logger?.warn(
+        `[SkillDraftStore] Skipping invalid draft schema in ${fileName}`,
+        {
+          issues: parsed.error.issues.map((issue) => issue.message),
+        },
+      );
+      return null;
+    }
+
+    return parsed.data as SkillDraftRecord;
+  }
+}
