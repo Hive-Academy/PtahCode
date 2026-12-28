@@ -14,10 +14,10 @@ export const MAX_ERROR_TEXT = 500;
 /** Shorter values are too common to redact without mangling the text. */
 const MIN_REDACTED_LENGTH = 4;
 
-const AUTHORIZATION_HEADER_SOURCE =
-  '(^|[^A-Za-z0-9])((?:proxy-)?authorization)(["\']?[ \\t]*[:=][ \\t]*["\']?)[^"\'\\r\\n,;]+';
-const BEARER_CREDENTIAL_SOURCE =
-  '(^|[^A-Za-z0-9])(Bearer)[ \\t]+[^\\s"\',;)\\]}]+';
+const QUOTED_VALUE_SOURCE = '"[^"\\r\\n]*"?|\'[^\'\\r\\n]*\'?';
+const ESCAPED_QUOTED_VALUE_SOURCE = '\\\\"(?:[^"\\r\\n\\\\]|\\\\.)*\\\\"';
+const AUTHORIZATION_HEADER_SOURCE = `(^|[^A-Za-z0-9])((?:proxy-)?authorization)(["']?[ \\t]*[:=][ \\t]*["']?)(?:[^"'\\r\\n,;]|(?<=[ \\t:=])(?:${QUOTED_VALUE_SOURCE}))+`;
+const BEARER_CREDENTIAL_SOURCE = `(^|[^A-Za-z0-9])(Bearer)[ \\t]+(?:${ESCAPED_QUOTED_VALUE_SOURCE}|${QUOTED_VALUE_SOURCE}|[^\\s"',;)\\]}]+)`;
 const AUTHORIZATION_HEADER_TEST = new RegExp(AUTHORIZATION_HEADER_SOURCE, 'i');
 const AUTHORIZATION_HEADER_REPLACE = new RegExp(
   AUTHORIZATION_HEADER_SOURCE,
@@ -120,6 +120,7 @@ function isMissingStructuredContentError(
 
 export interface MismatchErrorTarget {
   readonly exposed: string;
+  readonly aliasSafe: boolean;
   readonly server: string;
   readonly upstreamTool: string;
   readonly endpoint: GatewayEndpoint;
@@ -129,8 +130,9 @@ export interface MismatchErrorTarget {
 /**
  * The redacted, bounded tool error for a connector that broke its own output
  * contract, or `undefined` for any other error. Omits the exposed alias when
- * the original upstream tool (or server) matches an endpoint redaction rule,
- * because sanitization or truncation can leave transformed secrets unmasked.
+ * the route was built from a sensitive identifier or when the current
+ * upstream tool or server matches an endpoint redaction rule, because
+ * sanitization or truncation can leave transformed secrets unmasked.
  */
 export function missingStructuredContentErrorText(
   error: unknown,
@@ -140,16 +142,27 @@ export function missingStructuredContentErrorText(
     return undefined;
   }
   const maskExposed =
+    !target.aliasSafe ||
     hasGatewaySecret(target.upstreamTool, target.endpoint, target.key) ||
     hasGatewaySecret(target.server, target.endpoint, target.key);
   const subject = maskExposed ? 'Tool call' : target.exposed;
-  const raw =
-    `${subject} failed: ${target.server} declared an output schema for ` +
-    `${target.upstreamTool} but returned no structuredContent. The connector ` +
+  const safeServer = redactGatewayText(
+    target.server,
+    target.endpoint,
+    target.key,
+  );
+  const safeTool = redactGatewayText(
+    target.upstreamTool,
+    target.endpoint,
+    target.key,
+  );
+  const composed =
+    `${subject} failed: ${safeServer} declared an output schema for ` +
+    `${safeTool} but returned no structuredContent. The connector ` +
     `must return structuredContent that matches its schema (or drop the ` +
-    `output schema). Update or report the ${target.server} connector; Ptah ` +
+    `output schema). Update or report the ${safeServer} connector; Ptah ` +
     `keeps output-schema validation.`;
-  return redactGatewayText(raw, target.endpoint, target.key);
+  return boundErrorText(composed);
 }
 
 function stdioSecretsFromSpec(
@@ -180,7 +193,7 @@ function endpointSecrets(
   return { serverSecrets, stdioSecrets: stdioSecretsFromSpec(endpoint) };
 }
 
-function hasGatewaySecret(
+export function hasGatewaySecret(
   text: string,
   endpoint: GatewayEndpoint,
   key: string,
@@ -196,8 +209,8 @@ function hasGatewaySecret(
 
 function maskBearerCredentials(text: string): string {
   return text
-    .replace(AUTHORIZATION_HEADER_REPLACE, '$1$2$3<redacted>')
-    .replace(BEARER_CREDENTIAL_REPLACE, '$1$2 <redacted>');
+    .replace(BEARER_CREDENTIAL_REPLACE, '$1$2 <redacted>')
+    .replace(AUTHORIZATION_HEADER_REPLACE, '$1$2$3<redacted>');
 }
 
 function maskUrlSecrets(text: string): string {
@@ -243,6 +256,17 @@ export function redactGatewayText(
   return boundErrorText(maskBearerCredentials(out));
 }
 
+function replaceStdioSecrets(
+  text: string,
+  spec: Pick<StdioServerSpec, 'command' | 'args' | 'env'>,
+): string {
+  let out = text;
+  for (const value of stdioSecretsFromSpec(spec)) {
+    out = out.split(value).join('<redacted>');
+  }
+  return out;
+}
+
 /**
  * Redact a stdio server's command, arguments, env values and bearer
  * credentials from diagnostic text and bound it to {@link MAX_ERROR_TEXT}.
@@ -251,11 +275,7 @@ export function redactStdioText(
   text: string,
   spec: Pick<StdioServerSpec, 'command' | 'args' | 'env'>,
 ): string {
-  let out = text;
-  for (const value of stdioSecretsFromSpec(spec)) {
-    out = out.split(value).join('<redacted>');
-  }
-  return boundErrorText(maskBearerCredentials(out));
+  return boundErrorText(maskBearerCredentials(replaceStdioSecrets(text, spec)));
 }
 
 export function errorText(error: unknown): string {
@@ -279,7 +299,9 @@ export function stdioErrorName(
   spec: Pick<StdioServerSpec, 'command' | 'args' | 'env'>,
 ): string {
   const raw = error instanceof Error ? error.name : typeof error;
-  return redactStdioText(maskUrlSecrets(raw), spec);
+  return boundErrorText(
+    maskBearerCredentials(maskUrlSecrets(replaceStdioSecrets(raw, spec))),
+  );
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

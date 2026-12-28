@@ -6,7 +6,7 @@
  */
 
 import type { McpGatewayTool } from '@ptah-extension/platform-core';
-import { redactGatewayText } from './gateway-call-result';
+import { hasGatewaySecret, redactGatewayText } from './gateway-call-result';
 import { assignGatewayToolNames } from './gateway-tool-naming';
 import type { GatewayEndpoint, GatewaySourcesLogger } from './server-sources';
 import type { UpstreamTool } from './upstream-client';
@@ -15,6 +15,7 @@ import type { UpstreamTool } from './upstream-client';
 export interface GatewayToolRoute {
   readonly key: string;
   readonly upstreamName: string;
+  readonly aliasSafe: boolean;
 }
 
 export interface GatewayToolListInput {
@@ -49,6 +50,9 @@ export function buildGatewayToolList(input: GatewayToolListInput): {
       continue;
     }
     const display = endpoint.serverName;
+    const serverAliasSafe =
+      !hasGatewaySecret(display, endpoint, endpoint.key) &&
+      !hasGatewaySecret(endpoint.baseAlias, endpoint, endpoint.key);
     const names = assignGatewayToolNames(
       alias,
       listed.map(({ name }) => name),
@@ -63,7 +67,13 @@ export function buildGatewayToolList(input: GatewayToolListInput): {
         });
         continue;
       }
-      routes.set(name, { key: endpoint.key, upstreamName: tool.name });
+      routes.set(name, {
+        key: endpoint.key,
+        upstreamName: tool.name,
+        aliasSafe:
+          serverAliasSafe &&
+          !hasGatewaySecret(tool.name, endpoint, endpoint.key),
+      });
       const text = tool.description ?? tool.title ?? '';
       tools.push({
         name,

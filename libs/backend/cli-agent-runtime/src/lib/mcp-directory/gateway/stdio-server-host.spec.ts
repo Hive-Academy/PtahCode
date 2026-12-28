@@ -503,5 +503,42 @@ describe('StdioServerHost', () => {
       expect(JSON.stringify(h.logs)).not.toContain(SECRET);
       await h.host.dispose();
     });
+
+    it('masks literal spec URL arguments before rewriting queries when close rejects', async () => {
+      const secretArg = 'https://example.com/token/STDIO-PATH-SECRET?x=1';
+      const h = harness();
+      const client = h.host.createClient(
+        h.options({
+          serverName: `srv-${secretArg}`,
+          spec: { ...SPEC, args: ['server.js', secretArg] },
+        }),
+      );
+      await client.connect();
+      const closeSpy = jest
+        .spyOn(InMemoryTransport.prototype, 'close')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('close failed'), {
+            name: `Oops:${secretArg}:https://other.example.com/p?k=QUERY_SECRET`,
+          }),
+        );
+      try {
+        await client.close();
+      } finally {
+        closeSpy.mockRestore();
+      }
+
+      expect(h.logs).toContainEqual([
+        'MCP gateway could not close a stdio transport',
+        {
+          server: 'srv-<redacted>',
+          error: 'Oops:<redacted>:https://other.example.com/p?<redacted>',
+        },
+      ]);
+      const logged = JSON.stringify(h.logs);
+      expect(logged).not.toContain('STDIO-PATH-SECRET');
+      expect(logged).not.toContain('QUERY_SECRET');
+      expect(logged).not.toContain('example.com/token');
+      await h.host.dispose();
+    });
   });
 });

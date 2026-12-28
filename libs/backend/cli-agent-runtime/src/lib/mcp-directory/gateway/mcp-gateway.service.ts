@@ -352,6 +352,7 @@ export class McpGateway implements IMcpGateway {
       // Connector output-schema breach: keep validation, make it actionable.
       const mismatch = missingStructuredContentErrorText(error, {
         exposed: bare,
+        aliasSafe: route.aliasSafe,
         server: display,
         upstreamTool: route.upstreamName,
         endpoint: state.endpoint,

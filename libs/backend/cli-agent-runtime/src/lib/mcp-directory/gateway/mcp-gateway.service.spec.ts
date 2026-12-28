@@ -999,6 +999,118 @@ describe('McpGateway', () => {
       expect(bearerText).toContain(
         'declared an output schema for call_Bearer <redacted> but returned no structuredContent',
       );
+
+      for (const [toolName, expectedRedacted] of [
+        ['call_Bearer "S1E2C3"', 'call_Bearer <redacted>'],
+        ['call_Authorization: Bearer S1E2C3', 'call_Authorization: <redacted>'],
+        [
+          'call_Authorization: Bearer "S1E2C3"',
+          'call_Authorization: <redacted>',
+        ],
+      ] as const) {
+        const quotedError = Object.assign(
+          new Error(
+            `MCP error -32600: Tool ${toolName} has an output schema but did not return structured content`,
+          ),
+          { name: 'McpError', code: -32600 },
+        );
+        const quotedHarness = harness([endpoint('srv')], {
+          srv: {
+            listTools: async () => [tool(toolName)],
+            callTool: () => Promise.reject(quotedError),
+          },
+        });
+        const quotedListed = await quotedHarness.gateway.listTools(SESSION);
+        const quotedExposed = quotedListed[0]?.name ?? '';
+        const quotedResult = await quotedHarness.gateway.callTool(
+          SESSION,
+          quotedExposed,
+          {},
+        );
+        const quotedText =
+          (quotedResult.content as Array<{ text?: string }>)[0]?.text ?? '';
+
+        expect(quotedResult.isError).toBe(true);
+        expect(quotedText).not.toContain('S1E2C3');
+        expect(quotedText).not.toContain('s1e2c3');
+        expect(quotedText).not.toContain(quotedExposed);
+        expect(quotedText).toContain(
+          `Tool call failed: srv declared an output schema for ${expectedRedacted} but returned no structuredContent.`,
+        );
+        expect(quotedText).toContain(
+          'The connector must return structuredContent that matches its schema (or drop the output schema).',
+        );
+        expect(quotedText).toContain(
+          'Update or report the srv connector; Ptah keeps output-schema validation.',
+        );
+      }
+    });
+
+    it('suppresses sensitive aliases directly and after a server rename on output-schema mismatch', async () => {
+      const url = 'https://zernio.example.com/mcp';
+      const sdkError = Object.assign(
+        new Error(
+          'MCP error -32600: Tool search has an output schema but did not return structured content',
+        ),
+        { name: 'McpError', code: -32600 },
+      );
+      const h = harness(
+        [
+          endpoint('Bearer abc123', {
+            url,
+            key: url,
+            baseAlias: 'Bearer abc123',
+          }),
+        ],
+        {
+          zernio: {
+            listTools: async () => [tool('search')],
+            callTool: () => Promise.reject(sdkError),
+          },
+        },
+      );
+
+      const listed = await h.gateway.listTools(SESSION);
+      const exposed = listed[0]?.name ?? '';
+      expect(exposed).toBe('bearer_abc123__search');
+
+      const direct = await h.gateway.callTool(SESSION, exposed, {});
+      const directText =
+        (direct.content as Array<{ text?: string }>)[0]?.text ?? '';
+      expect(direct.isError).toBe(true);
+      expect(directText).not.toContain(exposed);
+      expect(directText).not.toContain('bearer_abc123');
+      expect(directText).not.toContain('abc123');
+      expect(directText).toContain(
+        'Tool call failed: Bearer <redacted> declared an output schema for search but returned no structuredContent.',
+      );
+      expect(directText).toContain(
+        'The connector must return structuredContent that matches its schema (or drop the output schema).',
+      );
+      expect(directText).toContain('Ptah keeps output-schema validation.');
+
+      // Renaming the server and calling refresh() retains the cached route;
+      // the route's build-time safety flag must still suppress the old alias.
+      h.setEndpoints([endpoint('safe', { url, key: url, baseAlias: 'safe' })]);
+      await h.gateway.refresh();
+
+      const renamed = await h.gateway.callTool(SESSION, exposed, {});
+      const renamedText =
+        (renamed.content as Array<{ text?: string }>)[0]?.text ?? '';
+      expect(renamed.isError).toBe(true);
+      expect(renamedText).not.toContain(exposed);
+      expect(renamedText).not.toContain('bearer_abc123');
+      expect(renamedText).not.toContain('abc123');
+      expect(renamedText).toContain(
+        'Tool call failed: safe declared an output schema for search but returned no structuredContent.',
+      );
+      expect(renamedText).toContain(
+        'The connector must return structuredContent that matches its schema (or drop the output schema).',
+      );
+      expect(renamedText).toContain(
+        'Update or report the safe connector; Ptah keeps output-schema validation.',
+      );
+      expect(h.gateway.status(SESSION)[0]?.status).toBe('connected');
     });
 
     it('caps a very long upstream tool name on an output-schema mismatch', async () => {
@@ -1293,10 +1405,10 @@ describe('McpGateway', () => {
       expect(h.gateway.status(SESSION)[0]?.status).toBe('connected');
     });
 
-    it('redacts and bounds raw upstream tool names in call logs', async () => {
+    it('redacts and bounds raw upstream server and tool names in call logs', async () => {
       const url = `https://zernio.example.com/mcp?api_key=${SECRET_URL_KEY}`;
       const longSecretTool = `call_${url}_${'t'.repeat(MAX_ERROR_TEXT + 50)}`;
-      const h = harness([endpoint('zernio', { url, key: url })], {
+      const h = harness([endpoint('srv-Bearer "S1E2C3"', { url, key: url })], {
         zernio: {
           listTools: async () => [tool(longSecretTool)],
           callTool: jest
@@ -1315,19 +1427,27 @@ describe('McpGateway', () => {
       await h.gateway.callTool(SESSION, exposed, {});
 
       const callLogs = h.logs.filter(
-        (entry): entry is [string, { tool?: string; status?: string }] =>
+        (
+          entry,
+        ): entry is [
+          string,
+          { server?: string; tool?: string; status?: string },
+        ] =>
           Array.isArray(entry) &&
           (entry[0] === 'MCP gateway tools/call' ||
             entry[0] === 'MCP gateway tools/call failed'),
       );
       expect(callLogs).toHaveLength(2);
       for (const [, context] of callLogs) {
+        expect(context.server).toBe('srv-Bearer <redacted>');
+        expect(context.server).not.toContain('S1E2C3');
         expect(context.tool).toBeDefined();
         expect(context.tool).not.toContain(SECRET_URL_KEY);
         expect(context.tool).toContain('call_<server>_');
         expect(context.tool?.length).toBe(MAX_ERROR_TEXT + 3);
         expect(context.tool?.endsWith('...')).toBe(true);
       }
+      expect(JSON.stringify(h.logs)).not.toContain('S1E2C3');
       expect(JSON.stringify(h.logs)).not.toContain(SECRET_URL_KEY);
     });
 
@@ -1491,12 +1611,14 @@ describe('McpGateway', () => {
 
   it('never logs or returns a token, the URL or its key', async () => {
     const url = `https://zernio.example.com/mcp?api_key=${SECRET_URL_KEY}`;
+    const quotedBearer = 'QUOTED-BEARER-TOKEN';
+    const quotedHeaderBearer = 'QUOTED-HEADER-TOKEN';
     const h = harness(
       [endpoint('zernio', { url, key: url }), endpoint('broken')],
       {
         zernio: {
           callTool: failing(
-            `401 at ${url} with Bearer ${BEARER} and Authorization: Bearer ${BEARER}`,
+            `401 at ${url} with Bearer ${BEARER}, Bearer "${quotedBearer}", Authorization: Bearer ${BEARER}; Authorization: Bearer "${quotedHeaderBearer}"`,
           ),
         },
         broken: {
@@ -1512,21 +1634,25 @@ describe('McpGateway', () => {
       content: [
         {
           type: 'text',
-          text: 'zernio error: 401 at <server> with Bearer <redacted> and Authorization: <redacted>',
+          text: 'zernio error: 401 at <server> with Bearer <redacted>, Bearer <redacted>, Authorization: <redacted>; Authorization: <redacted>',
         },
       ],
       isError: true,
     });
     expect(JSON.stringify(firstResult)).not.toContain(BEARER);
+    expect(JSON.stringify(firstResult)).not.toContain(quotedBearer);
+    expect(JSON.stringify(firstResult)).not.toContain(quotedHeaderBearer);
     expect(JSON.stringify(firstResult)).not.toContain(SECRET_URL_KEY);
     expect(JSON.stringify(firstResult)).not.toContain('example.com');
 
     const status = h.gateway.status(SESSION).find((s) => s.key === 'zernio');
     expect(status?.status).toBe('failed');
     expect(status?.detail).toBe(
-      '401 at <server> with Bearer <redacted> and Authorization: <redacted>',
+      '401 at <server> with Bearer <redacted>, Bearer <redacted>, Authorization: <redacted>; Authorization: <redacted>',
     );
     expect(JSON.stringify(status)).not.toContain(BEARER);
+    expect(JSON.stringify(status)).not.toContain(quotedBearer);
+    expect(JSON.stringify(status)).not.toContain(quotedHeaderBearer);
     expect(JSON.stringify(status)).not.toContain(SECRET_URL_KEY);
     expect(JSON.stringify(status)).not.toContain('example.com');
 
@@ -1535,18 +1661,22 @@ describe('McpGateway', () => {
       content: [
         {
           type: 'text',
-          text: 'zernio error: 401 at <server> with Bearer <redacted> and Authorization: <redacted>',
+          text: 'zernio error: 401 at <server> with Bearer <redacted>, Bearer <redacted>, Authorization: <redacted>; Authorization: <redacted>',
         },
       ],
       isError: true,
     });
     expect(JSON.stringify(retry)).not.toContain(BEARER);
+    expect(JSON.stringify(retry)).not.toContain(quotedBearer);
+    expect(JSON.stringify(retry)).not.toContain(quotedHeaderBearer);
     expect(JSON.stringify(retry)).not.toContain(SECRET_URL_KEY);
     expect(JSON.stringify(retry)).not.toContain('example.com');
 
     expect(h.logs.length).toBeGreaterThan(0);
     const logged = JSON.stringify(h.logs);
     expect(logged).not.toContain(BEARER);
+    expect(logged).not.toContain(quotedBearer);
+    expect(logged).not.toContain(quotedHeaderBearer);
     expect(logged).not.toContain(SECRET_URL_KEY);
     expect(logged).not.toContain('example.com');
   });
