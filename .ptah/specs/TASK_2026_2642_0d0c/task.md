@@ -1,12 +1,12 @@
 ---
 id: TASK_2026_2642_0d0c
-status: in_progress
+status: in_review
 type: FEATURE
 title: 'Bots phase 2b: conversation, run history and delegation'
 depends_on:
   - TASK_2026_2391_c203
 created: '2026-12-28T10:21:52.532Z'
-updated: '2026-12-28T12:24:38.269Z'
+updated: '2026-12-28T13:33:37.659Z'
 description: >-
   Top-level bot start/resume, immutable run references with resolved
   configuration, queue/steer/stop, manual rollover, run history, minimal

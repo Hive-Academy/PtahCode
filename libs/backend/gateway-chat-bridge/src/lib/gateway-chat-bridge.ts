@@ -488,6 +488,7 @@ export class GatewayChatBridge {
           tabId: guardTabId,
         });
       } catch (error: unknown) {
+        // degradation-audit: reported — logged and the sender gets a refusal reply
         const errorCode =
           error instanceof Error && 'errorCode' in error
             ? (error as { errorCode?: unknown }).errorCode

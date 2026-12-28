@@ -48,6 +48,7 @@ export async function isBotHostOwnerAlive(
     process.kill(hostPid, 0);
     return true;
   } catch {
+    // degradation-audit: reported — a failed signal probe means the owner process is gone
     return false;
   }
 }

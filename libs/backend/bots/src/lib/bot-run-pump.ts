@@ -618,6 +618,7 @@ export class BotRunPump {
     try {
       return await this.deps.sessionHost.interruptTurn(sessionId);
     } catch (error: unknown) {
+      // degradation-audit: reported — logged; false tells the caller the interrupt is unconfirmed
       logInternalBotFailure(
         this.deps.logger,
         'Failed to interrupt turn',
@@ -634,6 +635,7 @@ export class BotRunPump {
       }
       return await this.deps.sessionHost.interruptTurn(tabId);
     } catch (error: unknown) {
+      // degradation-audit: reported — logged; false tells the caller the retirement is unconfirmed
       logInternalBotFailure(
         this.deps.logger,
         'Failed to retire unbound session during stop',

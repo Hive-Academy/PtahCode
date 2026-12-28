@@ -305,6 +305,7 @@ export async function checkBotHostProcessAlive(input: {
   try {
     process.kill(pid, 0);
   } catch (error: unknown) {
+    // degradation-audit: reported — only ESRCH means the process is gone; other errors fall to the next probe
     if (error instanceof Error && 'code' in error && error.code === 'ESRCH') {
       return false;
     }

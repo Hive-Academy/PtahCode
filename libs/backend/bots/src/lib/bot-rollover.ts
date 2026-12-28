@@ -1066,6 +1066,7 @@ export class BotRolloverCoordinator {
     try {
       return await this.deps.sessionHost.interruptTurn(sessionId);
     } catch (error: unknown) {
+      // degradation-audit: reported — logged; false tells the caller the interrupt is unconfirmed
       logInternalBotFailure(
         this.deps.logger,
         'Failed to interrupt summary turn during rollover stop',
@@ -1080,6 +1081,7 @@ export class BotRolloverCoordinator {
       await this.deps.sessionHost.end(sessionId);
       return true;
     } catch (error: unknown) {
+      // degradation-audit: reported — logged; false tells the caller the cleanup is unconfirmed
       logInternalBotFailure(
         this.deps.logger,
         'Failed to end session during rollover cleanup',

@@ -313,6 +313,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
       );
       return true;
     } catch (error: unknown) {
+      // degradation-audit: reported — logged; false tells the caller the retirement failed
       this.deps.logger.warn(
         '[BotSessionHostAdapter] Failed to retire unbound bot session',
         {
@@ -448,6 +449,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
         conv.rolloverOwnerStartedAt,
       );
     } catch (error: unknown) {
+      // degradation-audit: reported — logged; false tells the caller the owner liveness is unknown
       this.deps.logger.warn(
         '[BotSessionHostAdapter] Failed to probe rollover owner liveness',
         {
