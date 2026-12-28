@@ -26,8 +26,15 @@ import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
  *
  * See: https://antigravity.google/docs/cli/reference
  */
-import { prewarmAntigravityCliUsage, type NativeApiKeyAccess, type ProviderOwnerResolver } from '@ptah-extension/auth-providers';
-import type { CliDetectionResult, GeminiConnectionId } from '@ptah-extension/shared';
+import {
+  prewarmAntigravityCliUsage,
+  type NativeApiKeyAccess,
+  type ProviderOwnerResolver,
+} from '@ptah-extension/auth-providers';
+import type {
+  CliDetectionResult,
+  GeminiConnectionId,
+} from '@ptah-extension/shared';
 import { closestLiveModel, isGeminiConnectionId } from '@ptah-extension/shared';
 import type {
   CliAdapterManifest,
@@ -59,6 +66,7 @@ import {
   withAgyConptyNoiseFilter,
   type AntigravityAcpSeam,
 } from './antigravity-acp-lane';
+import { laneAcpBaseEnv } from './provider-session/lane-acp-spawn';
 import {
   acpProfileEfforts,
   createProviderSessionLaneHandle,
@@ -71,7 +79,9 @@ const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type AgyEffort = (typeof AGY_EFFORTS)[number];
 
 function isAgyEffort(value: string | undefined): value is AgyEffort {
-  return value !== undefined && (AGY_EFFORTS as readonly string[]).includes(value);
+  return (
+    value !== undefined && (AGY_EFFORTS as readonly string[]).includes(value)
+  );
 }
 
 const AGY_EFFORT_SUFFIX = /-(?:low|medium|high|xhigh|max)$/;
@@ -100,7 +110,11 @@ const AGY_MODEL_IDS_RETRY_MS = 60_000;
 
 /** What one `agy models` run produced. */
 type AgyModelsProbe =
-  | { readonly kind: 'output'; readonly stdout: string; readonly exitCode: number | null }
+  | {
+      readonly kind: 'output';
+      readonly stdout: string;
+      readonly exitCode: number | null;
+    }
   | { readonly kind: 'timeout' }
   | { readonly kind: 'error'; readonly code: string | undefined };
 
@@ -153,7 +167,13 @@ export function parseAgyModels(stdout: string): CliModelInfo[] {
  * Effort variants tried, in order, when a replacement base is not itself live
  * and no chosen effort is: a middle effort first.
  */
-const AGY_DEFAULT_EFFORT_ORDER: readonly AgyEffort[] = ['medium', 'high', 'low', 'xhigh', 'max'];
+const AGY_DEFAULT_EFFORT_ORDER: readonly AgyEffort[] = [
+  'medium',
+  'high',
+  'low',
+  'xhigh',
+  'max',
+];
 
 /**
  * The value of the ACP `model` option. A model saved from the
@@ -179,7 +199,9 @@ export function agyModelId(
   if (!liveIds || liveIds.size === 0 || liveIds.has(modelId)) return modelId;
   const savedEffort = AGY_EFFORT_SUFFIX.exec(modelId)?.[0].slice(1);
   const chosenEffort = isAgyEffort(savedEffort) ? savedEffort : effort;
-  const bases = [...new Set([...liveIds].map((id) => id.replace(AGY_EFFORT_SUFFIX, '')))];
+  const bases = [
+    ...new Set([...liveIds].map((id) => id.replace(AGY_EFFORT_SUFFIX, ''))),
+  ];
   const base = closestLiveModel(modelId.replace(AGY_EFFORT_SUFFIX, ''), bases);
   if (base === null) return modelId;
   const candidates = [
@@ -218,7 +240,10 @@ export class AntigravityCliAdapter implements CliAdapter {
   /** Binaries whose unreadable version was already logged at warn (later reads log at debug). */
   private readonly unreadableVersionWarned = new Set<string>();
   /** Lanes spawned before a binary's first probe settles share it. */
-  private readonly acpProbesInFlight = new Map<string, Promise<boolean | undefined>>();
+  private readonly acpProbesInFlight = new Map<
+    string,
+    Promise<boolean | undefined>
+  >();
   /** The version string the floor check last read, per binary, for the upgrade message. */
   private readonly versionByBinary = new Map<string, string>();
   /**
@@ -252,8 +277,15 @@ export class AntigravityCliAdapter implements CliAdapter {
     private readonly spawner?: IProcessSpawner,
     private readonly logger?: Logger,
     private readonly acp: AntigravityAcpSeam = {},
-    private readonly nativeKeys?: Pick<NativeApiKeyAccess, 'revision' | 'forLaunch'>,
-    private readonly owners?: Pick<ProviderOwnerResolver, 'ownerForCredential'>,
+    private readonly nativeKeys?: Pick<
+      NativeApiKeyAccess,
+      'revision' | 'forLaunch'
+    >,
+    private readonly owners?: Pick<
+      ProviderOwnerResolver,
+      'ownerForCredential'
+    > &
+      Partial<Pick<ProviderOwnerResolver, 'ownerForAntigravityAcpLaunch'>>,
   ) {}
 
   // Version and model probes share the installation, never the launch credential.
@@ -410,7 +442,9 @@ export class AntigravityCliAdapter implements CliAdapter {
     // the `agy /usage` run too.
     const prewarm = new AbortController();
     const api = nativeConnectionId === 'gemini-api';
-    const revision = api ? this.nativeKeys?.revision(nativeConnectionId) : undefined;
+    const revision = api
+      ? this.nativeKeys?.revision(nativeConnectionId)
+      : undefined;
     if (!api) prewarmAntigravityCliUsage(this.logger, prewarm.signal);
     this.logger?.info('[AntigravityCliAdapter] lane runs on agy acp', {
       agentId: options.agentId,
@@ -422,23 +456,40 @@ export class AntigravityCliAdapter implements CliAdapter {
             options.model,
             await this.currentModelIds(binary),
             this.logger,
-            isAgyEffort(options.reasoningEffort) ? options.reasoningEffort : undefined,
+            isAgyEffort(options.reasoningEffort)
+              ? options.reasoningEffort
+              : undefined,
           )
         : undefined;
-      const credential = revision === undefined
-        ? undefined
-        : await this.nativeKeys?.forLaunch(nativeConnectionId, revision);
+      const credential =
+        revision === undefined
+          ? undefined
+          : await this.nativeKeys?.forLaunch(nativeConnectionId, revision);
       if (api && !credential) {
-        throw new Error(`${CONNECTION_DISPLAY_NAMES['gemini-api']} requires a saved, current API key.`);
+        throw new Error(
+          `${CONNECTION_DISPLAY_NAMES['gemini-api']} requires a saved, current API key.`,
+        );
       }
       let launchOwner: SdkHandle['launchOwner'];
       if (credential) {
         try {
-          launchOwner = this.owners?.ownerForCredential('gemini-api', credential.apiKey);
+          launchOwner = this.owners?.ownerForCredential(
+            'gemini-api',
+            credential.apiKey,
+          );
         } catch {
           // A resolver failure may quote its input. Keep it out of spawn errors.
-          throw new Error(`${CONNECTION_DISPLAY_NAMES['gemini-api']} credential identity unavailable.`);
+          throw new Error(
+            `${CONNECTION_DISPLAY_NAMES['gemini-api']} credential identity unavailable.`,
+          );
         }
+      } else if (!api) {
+        launchOwner = this.owners?.ownerForAntigravityAcpLaunch?.(
+          laneAcpBaseEnv(),
+          undefined,
+          process.platform,
+          options.agentId,
+        );
       }
       const sessionOptions = {
         ...options,
@@ -461,7 +512,13 @@ export class AntigravityCliAdapter implements CliAdapter {
             : undefined,
         logger: this.logger,
       });
-      if (launchOwner?.providerId === 'gemini-api' && launchOwner.identityKind === 'credential') {
+      if (
+        api
+          ? launchOwner?.providerId === 'gemini-api' &&
+            launchOwner.identityKind === 'credential'
+          : launchOwner?.providerId === 'antigravity' &&
+            launchOwner.identityKind !== 'credential'
+      ) {
         Object.assign(handle, { launchOwner });
       }
     } catch (error: unknown) {
@@ -502,10 +559,14 @@ export class AntigravityCliAdapter implements CliAdapter {
   private async readModels(binary: string): Promise<CliModelInfo[]> {
     const probe = await this.probeModels(binary, AGY_MODELS_PROBE_TIMEOUT_MS);
     if (probe.kind === 'timeout') {
-      throw Object.assign(new Error('agy models timed out'), { code: 'ETIMEDOUT' });
+      throw Object.assign(new Error('agy models timed out'), {
+        code: 'ETIMEDOUT',
+      });
     }
     if (probe.kind === 'error') {
-      throw Object.assign(new Error('agy models could not start'), { code: probe.code });
+      throw Object.assign(new Error('agy models could not start'), {
+        code: probe.code,
+      });
     }
     // Only a clean exit is a complete answer. A signal-terminated probe closes
     // with a `null` code and may have printed part of the list.
@@ -518,7 +579,10 @@ export class AntigravityCliAdapter implements CliAdapter {
     }
     const models = parseAgyModels(stripAnsiCodes(probe.stdout));
     if (models.length > 0) {
-      this.lastModelIds.set(binary, { ids: new Set(models.map((m) => m.id)), at: this.now() });
+      this.lastModelIds.set(binary, {
+        ids: new Set(models.map((m) => m.id)),
+        at: this.now(),
+      });
     } else {
       // A clean empty answer replaces an earlier list: spawns must not keep
       // deriving their model from ids the binary no longer reports.
@@ -561,9 +625,12 @@ export class AntigravityCliAdapter implements CliAdapter {
         .catch((error: unknown) => {
           // degradation-audit: reported - logged at warn; without live ids the model passes as chosen and agy validates it
           this.modelIdsMissedAt.set(binary, this.now());
-          this.logger?.warn('[AntigravityCliAdapter] agy models probe failed; the model passes as chosen', {
-            error: error instanceof Error ? error.message : String(error),
-          });
+          this.logger?.warn(
+            '[AntigravityCliAdapter] agy models probe failed; the model passes as chosen',
+            {
+              error: error instanceof Error ? error.message : String(error),
+            },
+          );
           return null;
         })
         .finally(() => {
@@ -580,11 +647,17 @@ export class AntigravityCliAdapter implements CliAdapter {
    * Separate from probeCliVersion because we need the full multi-line
    * stdout, not just the first line.
    */
-  private probeModels(binary: string, timeoutMs: number): Promise<AgyModelsProbe> {
+  private probeModels(
+    binary: string,
+    timeoutMs: number,
+  ): Promise<AgyModelsProbe> {
     return new Promise((resolve) => {
       let stdout = '';
       let childClosed = false;
-      const child = spawnCli(binary, ['models'], { spawner: this.probeSpawner, detached: true });
+      const child = spawnCli(binary, ['models'], {
+        spawner: this.probeSpawner,
+        detached: true,
+      });
       const timer = setTimeout(() => {
         void child.whenSpawned.then((pid) => {
           if (pid && !childClosed && !child.killed) {
@@ -603,12 +676,19 @@ export class AntigravityCliAdapter implements CliAdapter {
       child.on('close', (code: number | null) => {
         childClosed = true;
         clearTimeout(timer);
-        resolve({ kind: 'output', stdout: stdout.trim(), exitCode: code ?? null });
+        resolve({
+          kind: 'output',
+          stdout: stdout.trim(),
+          exitCode: code ?? null,
+        });
       });
       child.on('error', (error: Error) => {
         clearTimeout(timer);
         const code = (error as { code?: unknown }).code;
-        resolve({ kind: 'error', code: typeof code === 'string' ? code : undefined });
+        resolve({
+          kind: 'error',
+          code: typeof code === 'string' ? code : undefined,
+        });
       });
     });
   }
@@ -623,9 +703,13 @@ export class AntigravityCliAdapter implements CliAdapter {
     const { nativeConnectionId = 'antigravity-cli' } = options;
     if (
       !isGeminiConnectionId(nativeConnectionId) ||
-      (nativeConnectionId === 'gemini-api' && !Object.hasOwn(options, 'nativeConnectionId')) ||
-      'credentialKind' in options || 'apiKeyEnv' in options ||
-      'env' in options || 'apiKey' in options || 'GEMINI_API_KEY' in options
+      (nativeConnectionId === 'gemini-api' &&
+        !Object.hasOwn(options, 'nativeConnectionId')) ||
+      'credentialKind' in options ||
+      'apiKeyEnv' in options ||
+      'env' in options ||
+      'apiKey' in options ||
+      'GEMINI_API_KEY' in options
     ) {
       throw new Error('Unsupported agy connection or credential override.');
     }

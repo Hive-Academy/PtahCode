@@ -12,12 +12,130 @@
  * quota child's environment, its credential check and the CLI-store owner key
  * cannot disagree about the profile they are talking about.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 
 function pathApi(platform: NodeJS.Platform): typeof posix {
   return platform === 'win32' ? win32 : posix;
+}
+
+/** Env variables that override where Antigravity or XDG stores profile state. */
+export const ANTIGRAVITY_PROFILE_OVERRIDE_VARS: ReadonlySet<string> = new Set([
+  'antigravity_home',
+  'xdg_config_home',
+  'xdg_data_home',
+  'xdg_cache_home',
+  'xdg_state_home',
+]);
+
+function isMissingFsError(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+}
+
+function isSymbolicLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve symlinks on existing path prefixes while keeping any nonexistent
+ * trailing segments. Walks segment-by-segment before `..` collapses so a
+ * symlinked directory cannot hide a `..` escape, and rejects dangling symlinks.
+ */
+function resolveThroughLinks(
+  target: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const api = pathApi(platform);
+  if (!api.isAbsolute(target)) return undefined;
+  const root = api.parse(target).root;
+  let current: string;
+  try {
+    current = realpathSync.native(root);
+  } catch {
+    return undefined;
+  }
+  const splitPattern = platform === 'win32' ? /[\\/]+/ : /\/+/;
+  const rest = target.slice(root.length);
+  let missing = false;
+  for (const segment of rest.split(splitPattern)) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      current = api.dirname(current);
+      if (missing) {
+        try {
+          current = realpathSync.native(current);
+          missing = false;
+        } catch (error: unknown) {
+          if (!isMissingFsError(error)) return undefined;
+          if (isSymbolicLink(current)) return undefined;
+        }
+      }
+      continue;
+    }
+    const next = api.join(current, segment);
+    if (missing) {
+      current = next;
+      continue;
+    }
+    try {
+      current = realpathSync.native(next);
+    } catch (error: unknown) {
+      if (!isMissingFsError(error)) return undefined;
+      if (isSymbolicLink(next)) return undefined;
+      missing = true;
+      current = next;
+    }
+  }
+  return current;
+}
+
+function lexicallyInsideHome(
+  api: typeof posix,
+  home: string,
+  candidate: string,
+  platform: NodeJS.Platform,
+): boolean {
+  const fold = (value: string): string =>
+    platform === 'win32' ? value.toLowerCase() : value;
+  const relative = api.relative(
+    api.resolve(fold(home)),
+    api.resolve(fold(candidate)),
+  );
+  // `..config` is an ordinary descendant name; only the parent itself
+  // (`..`), a parent-prefixed path (`..\x` / `../x`) or another absolute
+  // path leaves the home.
+  return (
+    relative === '' ||
+    (relative !== '..' &&
+      !relative.startsWith(`..${api.sep}`) &&
+      !api.isAbsolute(relative))
+  );
+}
+
+/**
+ * True when `candidate` is `home` or lies inside it (case-insensitive on
+ * Windows). On the host platform, resolves symlinks including existing
+ * ancestors of nonexistent targets so symlink escapes are rejected.
+ */
+export function isPathInsideHome(
+  home: string,
+  candidate: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const api = pathApi(platform);
+  if (!api.isAbsolute(candidate)) return false;
+  if (!lexicallyInsideHome(api, home, candidate, platform)) return false;
+  if (platform !== process.platform) return true;
+  const resolvedHome = resolveThroughLinks(api.resolve(home), platform);
+  const resolvedCandidate = resolveThroughLinks(candidate, platform);
+  if (resolvedHome === undefined || resolvedCandidate === undefined)
+    return false;
+  return lexicallyInsideHome(api, resolvedHome, resolvedCandidate, platform);
 }
 
 /** A HOME value a Windows process can actually use: a drive letter or UNC. */
@@ -88,7 +206,52 @@ export function antigravityAccountEvidence(
   if (!env['HOME']?.trim() && !env['USERPROFILE']?.trim()) return 'unknown';
   const api = pathApi(platform);
   const profile = antigravityProfileDir(env, platform);
-  return ANTIGRAVITY_ACCOUNT_FILES.some((parts) => exists(api.join(profile, ...parts)))
+  return ANTIGRAVITY_ACCOUNT_FILES.some((parts) =>
+    exists(api.join(profile, ...parts)),
+  )
     ? 'present'
     : 'absent';
+}
+
+/**
+ * The home directory an unchanged `agy acp` process resolves without
+ * `antigravityCliEnv` pinning: `USERPROFILE` on Windows, `HOME` elsewhere.
+ */
+export function antigravityAcpLaunchHome(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (platform === 'win32') return env['USERPROFILE']?.trim() || undefined;
+  return env['HOME']?.trim() || undefined;
+}
+
+/**
+ * The verified profile directory an unchanged `agy acp` launch uses, or
+ * `null` when the runtime cannot establish it (missing home, override outside
+ * the launch home, or no local account material so `agy` may use the shared
+ * OS keyring).
+ */
+export function antigravityAcpLaunchProfileDir(
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (path: string) => boolean = existsSync,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const home = antigravityAcpLaunchHome(env, platform);
+  if (!home) return null;
+  for (const [name, value] of Object.entries(env)) {
+    if (
+      ANTIGRAVITY_PROFILE_OVERRIDE_VARS.has(name.toLowerCase()) &&
+      value?.trim() &&
+      !isPathInsideHome(home, value, platform)
+    ) {
+      return null;
+    }
+  }
+  const api = pathApi(platform);
+  const profile = api.join(home, '.gemini');
+  return ANTIGRAVITY_ACCOUNT_FILES.some((parts) =>
+    exists(api.join(profile, ...parts)),
+  )
+    ? profile
+    : null;
 }

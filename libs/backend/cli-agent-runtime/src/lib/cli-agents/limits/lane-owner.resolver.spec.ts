@@ -58,9 +58,15 @@ describe('LaneOwnerResolver', () => {
     const historic = resolver.ownerForLane('codex', undefined, 'codex-api');
     const spendKey = resolver.codexApiSpendOwnerKey();
     const replacement = ref('codex-api', 'credential', 'aaaaaaaaaaaaaaaa');
-    expect(resolver.ownerForLane('codex-api', undefined, undefined, replacement)).toEqual(historic);
-    await expect(resolver.resolveOwnerForLane('codex-api')).resolves.toEqual(historic);
-    await expect(resolver.resolveOwnerForLane('codex', undefined, 'codex-api')).resolves.toEqual(historic);
+    expect(
+      resolver.ownerForLane('codex-api', undefined, undefined, replacement),
+    ).toEqual(historic);
+    await expect(resolver.resolveOwnerForLane('codex-api')).resolves.toEqual(
+      historic,
+    );
+    await expect(
+      resolver.resolveOwnerForLane('codex', undefined, 'codex-api'),
+    ).resolves.toEqual(historic);
     expect(resolver.codexApiSpendOwnerKey()).toBe(spendKey);
     expect(owners.ownerForCodexApiHome).toHaveBeenCalledTimes(4);
     expect(owners.resolveCodexHomeOwner).not.toHaveBeenCalled();
@@ -90,12 +96,15 @@ describe('LaneOwnerResolver', () => {
     expect(owners.ownerForCliStore).not.toHaveBeenCalled();
   });
 
-  it.each(['grok', 'kimi'] as const)('uses the %s CLI-store owner for lane usage', (cli) => {
-    const { resolver, owners } = createResolver();
+  it.each(['grok', 'kimi'] as const)(
+    'uses the %s CLI-store owner for lane usage',
+    (cli) => {
+      const { resolver, owners } = createResolver();
 
-    expect(resolver.ownerForLane(cli)).toEqual(ref(cli, 'cli-store'));
-    expect(owners.ownerForCliStore).toHaveBeenCalledWith(cli);
-  });
+      expect(resolver.ownerForLane(cli)).toEqual(ref(cli, 'cli-store'));
+      expect(owners.ownerForCliStore).toHaveBeenCalledWith(cli);
+    },
+  );
 
   it('reads the Codex account before answering a lookup', async () => {
     const { resolver, owners } = createResolver();
@@ -145,10 +154,49 @@ describe('LaneOwnerResolver', () => {
     expect(owners.ownerForCliStore).not.toHaveBeenCalled();
   });
 
+  it('uses the verified launchOwner for antigravity-cli ACP lanes', () => {
+    const { resolver, owners } = createResolver();
+    const launchOwner = ref('antigravity', 'unknown', 'fedcba9876543210');
+
+    expect(
+      resolver.ownerForLane(
+        'antigravity',
+        'gemini-4-neon-high',
+        'antigravity-cli',
+        launchOwner,
+      ),
+    ).toEqual(launchOwner);
+    expect(owners.ownerForAntigravity).not.toHaveBeenCalled();
+
+    // A Gemini API credential owner cannot be passed off as an antigravity-cli owner.
+    const apiOwner = ref('gemini-api', 'credential');
+    expect(
+      resolver.ownerForLane(
+        'antigravity',
+        'gemini-4-neon-high',
+        'antigravity-cli',
+        apiOwner,
+      ),
+    ).toEqual(ref('antigravity', 'account'));
+  });
+
+  it('prefers ownerForAntigravityAcpLaunch over ownerForAntigravity when no launchOwner is attached', () => {
+    const { resolver, owners } = createResolver();
+    const acpOwner = ref('antigravity', 'unknown', '1111222233334444');
+    owners.ownerForAntigravityAcpLaunch = jest.fn(() => acpOwner);
+
+    expect(
+      resolver.ownerForLane('antigravity', undefined, 'antigravity-cli'),
+    ).toEqual(acpOwner);
+    expect(owners.ownerForAntigravityAcpLaunch).toHaveBeenCalledTimes(1);
+    expect(owners.ownerForAntigravity).not.toHaveBeenCalled();
+  });
+
   it('keeps the Copilot owner unknown without a credential lookup', () => {
     const { resolver, owners } = createResolver();
     expect(resolver.ownerForLane('copilot')).toMatchObject({
-      providerId: 'copilot-cli', identityKind: 'unknown',
+      providerId: 'copilot-cli',
+      identityKind: 'unknown',
     });
     expect(owners.ownerForCliStore).not.toHaveBeenCalled();
   });

@@ -276,19 +276,22 @@ describe('ProviderOwnerResolver', () => {
       resetSharedAmbientEnvSeedForTests();
     });
 
-    it.each(['anthropic', 'claude-cli'])('uses the direct API credential for the %s key owner', async (providerId) => {
-      delete process.env['ANTHROPIC_API_KEY'];
-      resetSharedAmbientEnvSeedForTests();
-      const { resolver, getProviderKey, getCredential } = harness({
-        apiKeyCredential: SECRET,
-      });
-      const stored = await resolver.ownerForProviderKey(providerId);
-      expect(getCredential).toHaveBeenCalledWith('apiKey');
-      expect(getProviderKey).not.toHaveBeenCalledWith(providerId);
-      expect(stored.identityKind).toBe('credential');
-      expect(stored.key).toBe(credentialOwnerKey('anthropic', SECRET));
-      expectRestorable(stored);
-    });
+    it.each(['anthropic', 'claude-cli'])(
+      'uses the direct API credential for the %s key owner',
+      async (providerId) => {
+        delete process.env['ANTHROPIC_API_KEY'];
+        resetSharedAmbientEnvSeedForTests();
+        const { resolver, getProviderKey, getCredential } = harness({
+          apiKeyCredential: SECRET,
+        });
+        const stored = await resolver.ownerForProviderKey(providerId);
+        expect(getCredential).toHaveBeenCalledWith('apiKey');
+        expect(getProviderKey).not.toHaveBeenCalledWith(providerId);
+        expect(stored.identityKind).toBe('credential');
+        expect(stored.key).toBe(credentialOwnerKey('anthropic', SECRET));
+        expectRestorable(stored);
+      },
+    );
 
     it('gives a different stored key a different owner', async () => {
       delete process.env['ANTHROPIC_API_KEY'];
@@ -500,7 +503,12 @@ describe('ProviderOwnerResolver', () => {
   it('uses the same home material for Codex snapshots and the legacy API ledger', () => {
     const { resolver, codexHome } = harness();
     const other = resolve('other-codex-home');
-    for (const home of [undefined, codexHome.path, codexHome.path + '/.', other]) {
+    for (const home of [
+      undefined,
+      codexHome.path,
+      codexHome.path + '/.',
+      other,
+    ]) {
       const material = home === other ? other : codexHome.path;
       const api = resolver.ownerForCodexApiHome(home);
       expectRestorable(api);
@@ -510,8 +518,12 @@ describe('ProviderOwnerResolver', () => {
       expect(spend).toBe(resolver.ownerForCodexHome(home).key);
       expect(spend).not.toBe(api.key);
     }
-    expect(resolver.codexApiSpendOwnerKey(other)).not.toBe(resolver.codexApiSpendOwnerKey());
-    expect(resolver.ownerForCodexApiHome(other)).not.toEqual(resolver.ownerForCodexApiHome());
+    expect(resolver.codexApiSpendOwnerKey(other)).not.toBe(
+      resolver.codexApiSpendOwnerKey(),
+    );
+    expect(resolver.ownerForCodexApiHome(other)).not.toEqual(
+      resolver.ownerForCodexApiHome(),
+    );
   });
 
   it('keeps API spend independent of cached ChatGPT identity and key replacement', async () => {
@@ -519,7 +531,10 @@ describe('ProviderOwnerResolver', () => {
     const h = harness({
       codexOwnerKey: known,
       keys: { codex: 'sentinel-codex-first' },
-      route: { providerId: 'codex-api', routeKind: 'proxy' } as SessionQuotaRoute,
+      route: {
+        providerId: 'codex-api',
+        routeKind: 'proxy',
+      } as SessionQuotaRoute,
     });
     const current = jest.spyOn(h.codexAccountUsage, 'currentOwnerKey');
     const api = h.resolver.ownerForCodexApiHome();
@@ -527,7 +542,9 @@ describe('ProviderOwnerResolver', () => {
     expect(spend).toBe(unknownOwnerKey('openai-codex', h.codexHome.path));
     expect(spend).not.toBe(known);
     expect(api.providerId).toBe('codex-api');
-    await expect(h.resolver.ownerForProviderKey('codex-api')).resolves.toEqual(api);
+    await expect(h.resolver.ownerForProviderKey('codex-api')).resolves.toEqual(
+      api,
+    );
     await expect(h.resolver.ownerForSession('session-1')).resolves.toEqual(api);
     for (const key of ['sentinel-codex-first', 'sentinel-codex-second']) {
       expect(h.resolver.ownerForCredential('codex-api', key)).toEqual(api);
@@ -536,9 +553,13 @@ describe('ProviderOwnerResolver', () => {
     expect(current).not.toHaveBeenCalled();
     expect(h.codexAccountUsage.getAccountUsage).not.toHaveBeenCalled();
     expect(h.resolver.ownerForCodexHome().key).toBe(known);
-    await expect(h.resolver.ownerForProviderKey('openai-codex')).resolves.toMatchObject({ key: known });
+    await expect(
+      h.resolver.ownerForProviderKey('openai-codex'),
+    ).resolves.toMatchObject({ key: known });
     expect(h.getProviderKey).not.toHaveBeenCalled();
-    expect(JSON.stringify({ api, spend, logger: h.logger })).not.toContain('sentinel-codex');
+    expect(JSON.stringify({ api, spend, logger: h.logger })).not.toContain(
+      'sentinel-codex',
+    );
   });
 
   it('reads Codex account usage before resolving its discovery owner', async () => {
@@ -575,7 +596,10 @@ describe('ProviderOwnerResolver', () => {
       // The Antigravity profile follows the effective home, so an isolated
       // profile cannot be attributed the developer's CLI store (issue #1795).
       expect(antigravity.key).toBe(
-        cliStoreOwnerKey('antigravity', join(resolve('isolated-home'), '.gemini')),
+        cliStoreOwnerKey(
+          'antigravity',
+          join(resolve('isolated-home'), '.gemini'),
+        ),
       );
       const grok = resolver.ownerForCliStore('grok');
       expect(grok.key).toBe(cliStoreOwnerKey('grok', resolve('grok-home')));
@@ -746,6 +770,55 @@ describe('ProviderOwnerResolver', () => {
         ]),
       ).not.toContain(email);
     });
+
+    it('attributes Windows ACP launches to USERPROFILE rather than a HOME override', () => {
+      const { resolver } = harness();
+      const previousHome = process.env['HOME'];
+      const previousUserProfile = process.env['USERPROFILE'];
+      process.env['HOME'] = 'C:\\isolated';
+      process.env['USERPROFILE'] = 'C:\\Users\\dev';
+      try {
+        const launch = resolver.ownerForAntigravityAcpLaunch(
+          { HOME: 'C:\\isolated', USERPROFILE: 'C:\\Users\\dev' },
+          (path) => path === 'C:\\Users\\dev\\.gemini\\google_accounts.json',
+          'win32',
+        );
+        expect(launch.providerId).toBe('antigravity');
+        expect(launch.identityKind).toBe('cli-store');
+        expect(launch.key).not.toBe(
+          cliStoreOwnerKey('antigravity', 'C:\\isolated\\.gemini'),
+        );
+      } finally {
+        if (previousHome === undefined) delete process.env['HOME'];
+        else process.env['HOME'] = previousHome;
+        if (previousUserProfile === undefined)
+          delete process.env['USERPROFILE'];
+        else process.env['USERPROFILE'] = previousUserProfile;
+      }
+    });
+
+    it('marks ACP launches unverified when the launch profile lacks account files or has external overrides', () => {
+      const { resolver } = harness();
+      const unverifiedEmpty = resolver.ownerForAntigravityAcpLaunch(
+        { HOME: '/isolated' },
+        () => false,
+        'linux',
+        'agent-1',
+      );
+      expect(unverifiedEmpty.providerId).toBe('antigravity');
+      expect(unverifiedEmpty.identityKind).toBe('unknown');
+
+      const unverifiedExternal = resolver.ownerForAntigravityAcpLaunch(
+        { HOME: '/isolated', ANTIGRAVITY_HOME: '/shared/.gemini' },
+        () => true,
+        'linux',
+        'agent-2',
+      );
+      expect(unverifiedExternal.providerId).toBe('antigravity');
+      expect(unverifiedExternal.identityKind).toBe('unknown');
+
+      expect(unverifiedEmpty.key).not.toBe(unverifiedExternal.key);
+    });
   });
 
   describe('ownerForSession', () => {
@@ -786,17 +859,20 @@ describe('ProviderOwnerResolver', () => {
       expectRestorable(owner);
     });
 
-    it.each(['anthropic', 'claude-cli'])('keeps the owner prefix for an unresolved %s route', async (providerId) => {
-      const { resolver } = harness({
-        route: { providerId, routeKind: 'unknown' },
-      });
-      const owner = await resolver.ownerForSession('s1');
-      expect(owner.key).toBe(unknownOwnerKey('anthropic', 'session:s1'));
-      expect(resolver.detailsFor(owner)).toMatchObject({
-        unknownReason: 'unresolved-route',
-        nativeClaudeRoute: true,
-      });
-    });
+    it.each(['anthropic', 'claude-cli'])(
+      'keeps the owner prefix for an unresolved %s route',
+      async (providerId) => {
+        const { resolver } = harness({
+          route: { providerId, routeKind: 'unknown' },
+        });
+        const owner = await resolver.ownerForSession('s1');
+        expect(owner.key).toBe(unknownOwnerKey('anthropic', 'session:s1'));
+        expect(resolver.detailsFor(owner)).toMatchObject({
+          unknownReason: 'unresolved-route',
+          nativeClaudeRoute: true,
+        });
+      },
+    );
 
     it('direct-key: the dedicated apiKey credential, not a provider-key slot', async () => {
       const { resolver, getProviderKey, getCredential } = harness({

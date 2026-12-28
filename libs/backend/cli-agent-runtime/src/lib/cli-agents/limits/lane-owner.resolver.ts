@@ -38,13 +38,31 @@ import {
   type ProviderOwnerResolver,
 } from '@ptah-extension/auth-providers';
 import type { ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
-import type { CliType, CodexConnectionId, GeminiConnectionId, QuotaOwnerRef } from '@ptah-extension/shared';
+import type {
+  CliType,
+  CodexConnectionId,
+  GeminiConnectionId,
+  QuotaOwnerRef,
+} from '@ptah-extension/shared';
 import { parseQuotaOwnerRef } from '@ptah-extension/agent-sdk';
 import { namedSourceMaterial } from './plan-owner-read';
 
 /** Never substitute the current slot or a CLI store for a launch credential. */
-export function geminiLaunchOwner(owner?: QuotaOwnerRef): QuotaOwnerRef | undefined {
-  return owner?.providerId === 'gemini-api' && owner.identityKind === 'credential'
+export function geminiLaunchOwner(
+  owner?: QuotaOwnerRef,
+): QuotaOwnerRef | undefined {
+  return owner?.providerId === 'gemini-api' &&
+    owner.identityKind === 'credential'
+    ? parseQuotaOwnerRef(owner)
+    : undefined;
+}
+
+/** Launch owner established for an Antigravity subscription ACP lane. */
+export function antigravityLaunchOwner(
+  owner?: QuotaOwnerRef,
+): QuotaOwnerRef | undefined {
+  return owner?.providerId === 'antigravity' &&
+    owner.identityKind !== 'credential'
     ? parseQuotaOwnerRef(owner)
     : undefined;
 }
@@ -61,7 +79,8 @@ export type LaneOwnerSource = Pick<
   | 'ownerForAntigravity'
   | 'ownerForClaudeAccount'
   | 'ownerForPtahCli'
->;
+> &
+  Partial<Pick<ProviderOwnerResolver, 'ownerForAntigravityAcpLaunch'>>;
 
 /** The CLI has not supplied an account or a verified credential-store scope. */
 export function copilotLaneOwner(): QuotaOwnerRef {
@@ -153,7 +172,9 @@ export class LaneOwnerResolver {
         case 'antigravity':
           return nativeConnectionId === 'gemini-api'
             ? geminiLaunchOwner(launchOwner)
-            : this.owners.ownerForAntigravity();
+            : (antigravityLaunchOwner(launchOwner) ??
+                this.owners.ownerForAntigravityAcpLaunch?.() ??
+                this.owners.ownerForAntigravity());
         case 'copilot':
           return copilotLaneOwner();
         case 'grok':

@@ -7,7 +7,10 @@
  */
 import 'reflect-metadata';
 import { EventEmitter } from 'events';
-import { NativeApiKeyAccess, prewarmAntigravityCliUsage } from '@ptah-extension/auth-providers';
+import {
+  NativeApiKeyAccess,
+  prewarmAntigravityCliUsage,
+} from '@ptah-extension/auth-providers';
 import { existsSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -25,7 +28,10 @@ import {
 import type { IProcessSpawner } from '@ptah-extension/platform-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { FlatStreamEventUnion, CliOutputSegment } from '@ptah-extension/shared';
+import type {
+  FlatStreamEventUnion,
+  CliOutputSegment,
+} from '@ptah-extension/shared';
 import type { CliCommandOptions, SdkHandle } from './cli-adapter.interface';
 
 const mockSpawnCli = jest.fn();
@@ -33,7 +39,8 @@ const mockResolveCliPath = jest.fn();
 const mockProbeCliVersion = jest.fn();
 
 jest.mock('@ptah-extension/auth-providers', () => ({
-  NativeApiKeyAccess: jest.requireActual('@ptah-extension/auth-providers').NativeApiKeyAccess,
+  NativeApiKeyAccess: jest.requireActual('@ptah-extension/auth-providers')
+    .NativeApiKeyAccess,
   prewarmAntigravityCliUsage: jest.fn(),
 }));
 
@@ -43,7 +50,9 @@ jest.mock('./provider-session/provider-session-lane-handle', () => {
   const actual = jest.requireActual<
     typeof import('./provider-session/provider-session-lane-handle')
   >('./provider-session/provider-session-lane-handle');
-  mockCreateLaneHandle.mockImplementation(actual.createProviderSessionLaneHandle);
+  mockCreateLaneHandle.mockImplementation(
+    actual.createProviderSessionLaneHandle,
+  );
   return {
     ...actual,
     createProviderSessionLaneHandle: (
@@ -121,12 +130,14 @@ const fakeSpawner: IProcessSpawner = {
   },
 };
 
-const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+const settle = (): Promise<void> =>
+  new Promise((resolve) => setImmediate(resolve));
 
 /** How many `agy models` probes were spawned. */
 function modelProbeCount(): number {
-  return mockSpawnCli.mock.calls.filter(([, args]) => (args as string[])[0] === 'models')
-    .length;
+  return mockSpawnCli.mock.calls.filter(
+    ([, args]) => (args as string[])[0] === 'models',
+  ).length;
 }
 
 /** The `model` value the lane sent in `session/set_config_option`. */
@@ -134,7 +145,8 @@ function sentModel(agent: FakeAcpAgent): unknown {
   const config = agent.received.find(
     (message) =>
       message.method === 'session/set_config_option' &&
-      (message.params as { configId?: unknown } | undefined)?.configId === 'model',
+      (message.params as { configId?: unknown } | undefined)?.configId ===
+        'model',
   );
   return (config?.params as { value?: unknown } | undefined)?.value;
 }
@@ -182,8 +194,13 @@ describe('AntigravityCliAdapter — detection', () => {
     await adapter.detect();
     const probes: IProcessSpawner = mockProbeCliVersion.mock.calls[0][3];
     probes.spawnProcess({
-      command: 'agy', args: ['--version'],
-      env: { PATH: '/bin', GEMINI_API_KEY: 'sentinel', Gemini_Api_Key: 'sentinel' },
+      command: 'agy',
+      args: ['--version'],
+      env: {
+        PATH: '/bin',
+        GEMINI_API_KEY: 'sentinel',
+        Gemini_Api_Key: 'sentinel',
+      },
     });
     expect(spawnProcess.mock.calls[0][0].env).toEqual({ PATH: '/bin' });
   });
@@ -201,10 +218,16 @@ describe('AntigravityCliAdapter — detection', () => {
   it('rejects a lane with the upgrade message from the version detection read', async () => {
     mockProbeCliVersion.mockResolvedValue('1.4.2');
     const transportFactory = jest.fn();
-    const adapter = new AntigravityCliAdapter(fakeSpawner, undefined, { transportFactory });
+    const adapter = new AntigravityCliAdapter(fakeSpawner, undefined, {
+      transportFactory,
+    });
     await adapter.detect();
     await expect(
-      adapter.runSdk({ task: 'x', workingDirectory: '/proj', binaryPath: '/usr/local/bin/agy' }),
+      adapter.runSdk({
+        task: 'x',
+        workingDirectory: '/proj',
+        binaryPath: '/usr/local/bin/agy',
+      }),
     ).rejects.toThrow(
       'Antigravity lanes need agy 1.5.1 or later (installed: 1.4.2). Update agy and try again.',
     );
@@ -214,9 +237,13 @@ describe('AntigravityCliAdapter — detection', () => {
   });
 
   it('reports the freshly read version after agy is upgraded in place', async () => {
-    mockProbeCliVersion.mockResolvedValueOnce('1.5.0').mockResolvedValueOnce('1.5.2');
+    mockProbeCliVersion
+      .mockResolvedValueOnce('1.5.0')
+      .mockResolvedValueOnce('1.5.2');
     const transportFactory = jest.fn();
-    const adapter = new AntigravityCliAdapter(fakeSpawner, undefined, { transportFactory });
+    const adapter = new AntigravityCliAdapter(fakeSpawner, undefined, {
+      transportFactory,
+    });
     await expect(adapter.detect()).resolves.toMatchObject({
       installed: true,
       version: '1.5.0',
@@ -231,7 +258,9 @@ describe('AntigravityCliAdapter — detection', () => {
   it('does not read --version a second time when the detection read is unreadable', async () => {
     mockProbeCliVersion.mockResolvedValue(undefined);
     const transportFactory = jest.fn();
-    const adapter = new AntigravityCliAdapter(fakeSpawner, undefined, { transportFactory });
+    const adapter = new AntigravityCliAdapter(fakeSpawner, undefined, {
+      transportFactory,
+    });
     await expect(adapter.detect()).resolves.toMatchObject({ installed: true });
     // One read: a timed-out read is not run again inside the same detection.
     expect(mockProbeCliVersion).toHaveBeenCalledTimes(1);
@@ -239,21 +268,33 @@ describe('AntigravityCliAdapter — detection', () => {
     // The next lane request still retries the read.
     mockProbeCliVersion.mockResolvedValue('1.4.2');
     await expect(
-      adapter.runSdk({ task: 'x', workingDirectory: '/proj', binaryPath: '/usr/local/bin/agy' }),
+      adapter.runSdk({
+        task: 'x',
+        workingDirectory: '/proj',
+        binaryPath: '/usr/local/bin/agy',
+      }),
     ).rejects.toThrow('(installed: 1.4.2)');
     expect(mockProbeCliVersion).toHaveBeenCalledTimes(2);
     expect(transportFactory).not.toHaveBeenCalled();
   });
 
   it('drops a cached floor pass when detection reads a downgraded agy', async () => {
-    mockProbeCliVersion.mockResolvedValueOnce('1.5.13').mockResolvedValue('1.4.2');
+    mockProbeCliVersion
+      .mockResolvedValueOnce('1.5.13')
+      .mockResolvedValue('1.4.2');
     const transportFactory = jest.fn();
-    const adapter = new AntigravityCliAdapter(fakeSpawner, undefined, { transportFactory });
+    const adapter = new AntigravityCliAdapter(fakeSpawner, undefined, {
+      transportFactory,
+    });
     await adapter.detect();
     await adapter.detect();
     expect(mockProbeCliVersion).toHaveBeenCalledTimes(2);
     await expect(
-      adapter.runSdk({ task: 'x', workingDirectory: '/proj', binaryPath: '/usr/local/bin/agy' }),
+      adapter.runSdk({
+        task: 'x',
+        workingDirectory: '/proj',
+        binaryPath: '/usr/local/bin/agy',
+      }),
     ).rejects.toThrow(
       'Antigravity lanes need agy 1.5.1 or later (installed: 1.4.2). Update agy and try again.',
     );
@@ -274,7 +315,8 @@ describe('AntigravityCliAdapter — ACP lane', () => {
     jest.clearAllMocks();
     servedModels = AGY_MODELS_STDOUT;
     mockSpawnCli.mockImplementation((_binary: string, args: string[]) => {
-      if (args[0] !== 'models') throw new Error(`unexpected spawn: ${args.join(' ')}`);
+      if (args[0] !== 'models')
+        throw new Error(`unexpected spawn: ${args.join(' ')}`);
       return printingChild(servedModels);
     });
     home = mkdtempSync(join(tmpdir(), 'ptah-agy-acp-'));
@@ -322,38 +364,57 @@ describe('AntigravityCliAdapter — ACP lane', () => {
     const agents: FakeAcpAgent[] = [];
     const transports: FakeAcpTransport[] = [];
     const spawns: AcpSpawnOptions[] = [];
-    const adapter = new AntigravityCliAdapter(undefined, setup.logger, {
-      probe: async () => true,
-      transportFactory: (spawnOptions) => {
-        spawns.push(spawnOptions);
-        const agent = createFakeAcpAgent();
-        let prompts = 0;
-        agents.push(agent);
-        live.push(agent);
-        agent.handle('session/new', () => ({ result: recordedResult(fixture, 'session/new') }));
-        agent.handle('session/set_config_option', () => ({
-          result: recordedResult(fixture, 'session/set_config_option'),
-        }));
-        agent.handle('session/prompt', async (params, fake) => {
-          const nth = prompts++;
-          for (const { update, meta } of recordedUpdatesDuring(fixture, 'session/prompt', nth)) {
-            await fake.sessionUpdate(String(params['sessionId']), update, meta);
-          }
-          return prompt(nth) === 'hold'
-            ? { hold: true }
-            : { result: recordedResult(fixture, 'session/prompt', nth) };
-        });
-        setup.script?.(agent);
-        const transport = createFakeAcpTransport(agent);
-        transports.push(transport);
-        return transport;
+    const adapter = new AntigravityCliAdapter(
+      undefined,
+      setup.logger,
+      {
+        probe: async () => true,
+        transportFactory: (spawnOptions) => {
+          spawns.push(spawnOptions);
+          const agent = createFakeAcpAgent();
+          let prompts = 0;
+          agents.push(agent);
+          live.push(agent);
+          agent.handle('session/new', () => ({
+            result: recordedResult(fixture, 'session/new'),
+          }));
+          agent.handle('session/set_config_option', () => ({
+            result: recordedResult(fixture, 'session/set_config_option'),
+          }));
+          agent.handle('session/prompt', async (params, fake) => {
+            const nth = prompts++;
+            for (const { update, meta } of recordedUpdatesDuring(
+              fixture,
+              'session/prompt',
+              nth,
+            )) {
+              await fake.sessionUpdate(
+                String(params['sessionId']),
+                update,
+                meta,
+              );
+            }
+            return prompt(nth) === 'hold'
+              ? { hold: true }
+              : { result: recordedResult(fixture, 'session/prompt', nth) };
+          });
+          setup.script?.(agent);
+          const transport = createFakeAcpTransport(agent);
+          transports.push(transport);
+          return transport;
+        },
+        ...setup.seam,
       },
-      ...setup.seam,
-    }, setup.nativeKeys, setup.owners);
+      setup.nativeKeys,
+      setup.owners,
+    );
     return { adapter, agents, transports, spawns };
   }
 
-  async function runLane(rig: Rig, options: Partial<CliCommandOptions> = {}): Promise<Lane> {
+  async function runLane(
+    rig: Rig,
+    options: Partial<CliCommandOptions> = {},
+  ): Promise<Lane> {
     const nth = rig.agents.length;
     const handle = await rig.adapter.runSdk({
       task: 'Call the ptah_echo_token MCP tool',
@@ -388,7 +449,10 @@ describe('AntigravityCliAdapter — ACP lane', () => {
   }
 
   /** Run one lane to its first `done`, then stop it; returns the model it sent. */
-  async function finishLane(rig: Rig, options: Partial<CliCommandOptions> = {}): Promise<unknown> {
+  async function finishLane(
+    rig: Rig,
+    options: Partial<CliCommandOptions> = {},
+  ): Promise<unknown> {
     const lane = await runLane(rig, options);
     await lane.handle.done;
     lane.handle.abort.abort();
@@ -401,7 +465,9 @@ describe('AntigravityCliAdapter — ACP lane', () => {
     }));
 
   it('drops the Windows ConPTY noise from agy stderr and keeps every other line', async () => {
-    const lane = await startLane(TOOL_USE, () => 'hold', { mcpPort: undefined });
+    const lane = await startLane(TOOL_USE, () => 'hold', {
+      mcpPort: undefined,
+    });
     await settle();
     const lines = [
       'Error: conpty_console_list_agent.js:12',
@@ -433,7 +499,9 @@ describe('AntigravityCliAdapter — ACP lane', () => {
     function keyAccess(value: string | undefined) {
       const getProviderKey = jest.fn(async () => value);
       const nativeKeys = new NativeApiKeyAccess({
-        getProviderKey, setProviderKey: jest.fn(), deleteProviderKey: jest.fn(),
+        getProviderKey,
+        setProviderKey: jest.fn(),
+        deleteProviderKey: jest.fn(),
       });
       return { nativeKeys, getProviderKey };
     }
@@ -464,12 +532,47 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       },
     );
 
+    it('attaches the ACP launch owner for antigravity-cli when owners are provided', async () => {
+      const launchOwner = {
+        key: 'antigravity#unknown:0123456789abcdef',
+        providerId: 'antigravity',
+        identityKind: 'unknown',
+        label: 'Antigravity (owner unknown)',
+      } as const;
+      const ownerForAntigravityAcpLaunch = jest.fn(() => launchOwner);
+      const rig = laneRig(TOOL_USE, () => 'result', {
+        owners: { ownerForCredential: jest.fn(), ownerForAntigravityAcpLaunch },
+        script: (agent) => {
+          agent.handle('initialize', () => ({
+            result: recordedResult(TOOL_USE, 'initialize'),
+          }));
+          agent.handle('authenticate', () => ({ result: {} }));
+        },
+      });
+      const lane = await runLane(rig, {
+        nativeConnectionId: 'antigravity-cli',
+        agentId: 'lane-42',
+      });
+      await expect(lane.handle.done).resolves.toBe(0);
+      lane.handle.abort.abort();
+      expect(ownerForAntigravityAcpLaunch).toHaveBeenCalledTimes(1);
+      expect(ownerForAntigravityAcpLaunch).toHaveBeenCalledWith(
+        expect.any(Object),
+        undefined,
+        process.platform,
+        'lane-42',
+      );
+      expect(lane.handle.launchOwner).toEqual(launchOwner);
+    });
+
     it('puts the stored antigravity key only in the gemini-api child env', async () => {
       const { nativeKeys, getProviderKey } = keyAccess(`  ${sentinel}  `);
       const logger = createMockLogger();
       const owner = {
-        key: 'gemini-api#credential:0123456789abcdef', providerId: 'gemini-api',
-        identityKind: 'credential', label: 'Gemini API',
+        key: 'gemini-api#credential:0123456789abcdef',
+        providerId: 'gemini-api',
+        identityKind: 'credential',
+        label: 'Gemini API',
       } as const;
       const ownerForCredential = jest.fn(() => owner);
       const rig = laneRig(TOOL_USE, () => 'result', {
@@ -477,7 +580,9 @@ describe('AntigravityCliAdapter — ACP lane', () => {
         owners: { ownerForCredential },
         logger: logger as unknown as Logger,
         script: (agent) => {
-          agent.handle('initialize', () => ({ result: recordedResult(TOOL_USE, 'initialize') }));
+          agent.handle('initialize', () => ({
+            result: recordedResult(TOOL_USE, 'initialize'),
+          }));
           agent.handle('authenticate', () => ({ result: {} }));
         },
       });
@@ -495,18 +600,35 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       expect(lane.spawn().env['GEMINI_API_KEY']).toBe(sentinel);
       expect(JSON.stringify(rig.spawns).split(sentinel)).toHaveLength(2);
       expect(lane.agent().received[1]).toMatchObject({
-        method: 'authenticate', params: { methodId: 'gemini-api-key' },
+        method: 'authenticate',
+        params: { methodId: 'gemini-api-key' },
       });
-      const logs = Object.values(logger).filter(jest.isMockFunction).map((fn) => fn.mock.calls);
-      expect(JSON.stringify([logs, lane.agent().received, lane.segments, lane.stream])).not.toContain(sentinel);
+      const logs = Object.values(logger)
+        .filter(jest.isMockFunction)
+        .map((fn) => fn.mock.calls);
+      expect(
+        JSON.stringify([
+          logs,
+          lane.agent().received,
+          lane.segments,
+          lane.stream,
+        ]),
+      ).not.toContain(sentinel);
     });
 
     it('keeps resolver errors out of spawn failures', async () => {
       const { nativeKeys } = keyAccess(sentinel);
       const rig = laneRig(TOOL_USE, () => 'result', {
-        nativeKeys, owners: { ownerForCredential: () => { throw new Error(sentinel); } },
+        nativeKeys,
+        owners: {
+          ownerForCredential: () => {
+            throw new Error(sentinel);
+          },
+        },
       });
-      await expect(runLane(rig, { nativeConnectionId: 'gemini-api' })).rejects.toThrow(
+      await expect(
+        runLane(rig, { nativeConnectionId: 'gemini-api' }),
+      ).rejects.toThrow(
         /^Antigravity \(API\) credential identity unavailable\.$/,
       );
       expect(rig.spawns).toHaveLength(0);
@@ -516,7 +638,9 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       const { nativeKeys, getProviderKey } = keyAccess(sentinel);
       getProviderKey.mockRejectedValueOnce(new Error(sentinel));
       const rig = laneRig(TOOL_USE, () => 'result', { nativeKeys });
-      await expect(runLane(rig, { nativeConnectionId: 'gemini-api' })).rejects.toThrow(
+      await expect(
+        runLane(rig, { nativeConnectionId: 'gemini-api' }),
+      ).rejects.toThrow(
         /^Antigravity \(API\) requires a saved, current API key\.$/,
       );
       expect(rig.spawns).toHaveLength(0);
@@ -528,9 +652,9 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       ['no key reader', undefined],
     ] as const)('refuses gemini-api with %s', async (_label, nativeKeys) => {
       const rig = laneRig(TOOL_USE, () => 'result', { nativeKeys });
-      await expect(runLane(rig, { nativeConnectionId: 'gemini-api' })).rejects.toThrow(
-        'Antigravity (API) requires a saved, current API key.',
-      );
+      await expect(
+        runLane(rig, { nativeConnectionId: 'gemini-api' }),
+      ).rejects.toThrow('Antigravity (API) requires a saved, current API key.');
       expect(rig.spawns).toHaveLength(0);
       expect(prewarmAntigravityCliUsage).not.toHaveBeenCalled();
     });
@@ -541,15 +665,20 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       { credentialKind: 'api-key' },
       { apiKeyEnv: { GEMINI_API_KEY: sentinel } },
       { env: { GEMINI_API_KEY: sentinel } },
-    ])('rejects conflicting or untrusted options before launch %#', async (override) => {
-      const { nativeKeys, getProviderKey } = keyAccess(sentinel);
-      const rig = laneRig(TOOL_USE, () => 'result', { nativeKeys });
-      await expect(runLane(rig, override as Partial<CliCommandOptions>)).rejects.toThrow(
-        /^Unsupported agy connection or credential override\.$/,
-      );
-      expect(getProviderKey).not.toHaveBeenCalled();
-      expect(rig.spawns).toHaveLength(0);
-    });
+    ])(
+      'rejects conflicting or untrusted options before launch %#',
+      async (override) => {
+        const { nativeKeys, getProviderKey } = keyAccess(sentinel);
+        const rig = laneRig(TOOL_USE, () => 'result', { nativeKeys });
+        await expect(
+          runLane(rig, override as Partial<CliCommandOptions>),
+        ).rejects.toThrow(
+          /^Unsupported agy connection or credential override\.$/,
+        );
+        expect(getProviderKey).not.toHaveBeenCalled();
+        expect(rig.spawns).toHaveLength(0);
+      },
+    );
   });
 
   describe('version floor', () => {
@@ -571,7 +700,9 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       expect(mockProbeCliVersion.mock.calls[0][0]).toBe('agy');
       // The only other spawn is the `agy models` read; the beforeEach mock
       // throws on any other argv (`--help`, `--print`, stream-json flags).
-      for (const [, args] of mockSpawnCli.mock.calls as Array<[string, string[]]>) {
+      for (const [, args] of mockSpawnCli.mock.calls as Array<
+        [string, string[]]
+      >) {
         expect(args).toEqual(['models']);
       }
 
@@ -620,14 +751,17 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       expect(rig.spawns).toHaveLength(2);
       // Detection polls: only the first unreadable read per binary warns.
       const unreadable = (calls: unknown[][]): number =>
-        calls.filter(([message]) => String(message).includes('could not read the agy version'))
-          .length;
+        calls.filter(([message]) =>
+          String(message).includes('could not read the agy version'),
+        ).length;
       expect(unreadable(logger.warn.mock.calls)).toBe(1);
       expect(unreadable(logger.debug.mock.calls)).toBe(1);
     });
 
     it('lets the next lane run once agy is upgraded in place after a below-floor answer', async () => {
-      mockProbeCliVersion.mockResolvedValueOnce('1.5.0').mockResolvedValue('1.5.2');
+      mockProbeCliVersion
+        .mockResolvedValueOnce('1.5.0')
+        .mockResolvedValue('1.5.2');
       const rig = laneRig(TOOL_USE, () => 'result', { seam: production });
       await expect(runLane(rig, { mcpPort: undefined })).rejects.toThrow(
         'Antigravity lanes need agy 1.5.1 or later (installed: 1.5.0). Update agy and try again.',
@@ -668,23 +802,38 @@ describe('AntigravityCliAdapter — ACP lane', () => {
   });
 
   it('a session that never opens fails the lane with one ACP error and no stream-json spawn', async () => {
-    const lane = await startLane(TOOL_USE, () => 'result', { mcpPort: undefined }, {
-      script: failInitialize,
-    });
+    const lane = await startLane(
+      TOOL_USE,
+      () => 'result',
+      { mcpPort: undefined },
+      {
+        script: failInitialize,
+      },
+    );
     await expect(lane.handle.done).resolves.toBe(1);
     lane.handle.abort.abort();
-    expect(lane.segments.filter((segment) => segment.type === 'error')).toHaveLength(1);
+    expect(
+      lane.segments.filter((segment) => segment.type === 'error'),
+    ).toHaveLength(1);
     expect(rigSpawnArgs()).toEqual([['models']]);
   });
 
   /** Every `spawnCli` argv: only `agy models` reads are allowed on an ACP lane. */
   function rigSpawnArgs(): string[][] {
-    return (mockSpawnCli.mock.calls as Array<[string, string[]]>).map(([, args]) => args);
+    return (mockSpawnCli.mock.calls as Array<[string, string[]]>).map(
+      ([, args]) => args,
+    );
   }
 
   it('an unknown resume id starts a new session with one info', async () => {
-    const notFound = (): { error: { code: number; message: string; data: string } } => ({
-      error: { code: -32002, message: 'Resource not found', data: 'no such session' },
+    const notFound = (): {
+      error: { code: number; message: string; data: string };
+    } => ({
+      error: {
+        code: -32002,
+        message: 'Resource not found',
+        data: 'no such session',
+      },
     });
     const lane = await startLane(
       TOOL_USE,
@@ -707,11 +856,15 @@ describe('AntigravityCliAdapter — ACP lane', () => {
         /^could not resume stream-json-conversation-7: .*; started a new session$/,
       ),
     ]);
-    expect(lane.agent().received.some((message) => message.method === 'session/new')).toBe(true);
+    expect(
+      lane.agent().received.some((message) => message.method === 'session/new'),
+    ).toBe(true);
     expect(lane.handle.getSessionId?.()).toBe(
       String(recordedResult(TOOL_USE, 'session/new')['sessionId']),
     );
-    expect(lane.segments.filter((segment) => segment.type === 'error')).toEqual([]);
+    expect(lane.segments.filter((segment) => segment.type === 'error')).toEqual(
+      [],
+    );
   });
 
   it('runs the task on agy acp with Ptah MCP as an http entry and no mcp_config.json write', async () => {
@@ -724,38 +877,55 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       '--add-dir',
       join(home, 'work'),
     ]);
-    const created = lane.agent().received.find((message) => message.method === 'session/new');
+    const created = lane
+      .agent()
+      .received.find((message) => message.method === 'session/new');
     expect((created?.params as Record<string, unknown>)['mcpServers']).toEqual([
       {
         type: 'http',
         // Not `ptah`: agy also loads the persistent `ptah` entry of its shared
         // mcp_config.json, which has no lane bearer.
         name: 'ptah_lane',
-        url: expect.stringMatching(/^http:\/\/localhost:51820\/agent\/agent-1\/workspace\//),
+        url: expect.stringMatching(
+          /^http:\/\/localhost:51820\/agent\/agent-1\/workspace\//,
+        ),
         headers: [{ name: 'Authorization', value: 'Bearer lane-token' }],
       },
     ]);
-    expect(existsSync(join(home, '.gemini', 'config', 'mcp_config.json'))).toBe(false);
-    expect(existsSync(join(home, '.gemini', 'antigravity-cli', 'settings.json'))).toBe(false);
+    expect(existsSync(join(home, '.gemini', 'config', 'mcp_config.json'))).toBe(
+      false,
+    );
+    expect(
+      existsSync(join(home, '.gemini', 'antigravity-cli', 'settings.json')),
+    ).toBe(false);
     expect(prewarmAntigravityCliUsage).toHaveBeenCalled();
 
     expect(
       lane.segments.some(
-        (segment) => segment.type === 'tool-call' && /ptah_echo_token/.test(segment.toolName ?? ''),
+        (segment) =>
+          segment.type === 'tool-call' &&
+          /ptah_echo_token/.test(segment.toolName ?? ''),
       ),
     ).toBe(true);
     expect(lane.stream.map((event) => event.eventType)).toEqual(
-      expect.arrayContaining(['message_start', 'tool_start', 'tool_result', 'text_delta']),
+      expect.arrayContaining([
+        'message_start',
+        'tool_start',
+        'tool_result',
+        'text_delta',
+      ]),
     );
     expect(lane.handle.getSessionId?.()).toBe(
       String(recordedResult(TOOL_USE, 'session/new')['sessionId']),
     );
     // agy's protocol usage carries no model: the lane's model is the actual one.
-    expect(lane.segments.find((segment) => segment.usage)?.usage).toMatchObject({
-      model: 'gemini-3.8-flash-low',
-      inputTokens: 12618,
-      outputTokens: 37,
-    });
+    expect(lane.segments.find((segment) => segment.usage)?.usage).toMatchObject(
+      {
+        model: 'gemini-3.8-flash-low',
+        inputTokens: 12618,
+        outputTokens: 37,
+      },
+    );
     expect(
       lane.stream.find((event) => event.eventType === 'message_complete'),
     ).toMatchObject({ model: 'gemini-3.8-flash-low' });
@@ -782,12 +952,16 @@ describe('AntigravityCliAdapter — ACP lane', () => {
     mockCreateLaneHandle.mockImplementationOnce(() => {
       throw new Error('lane handle refused');
     });
-    await expect(startLane(TOOL_USE, () => 'result')).rejects.toThrow('lane handle refused');
+    await expect(startLane(TOOL_USE, () => 'result')).rejects.toThrow(
+      'lane handle refused',
+    );
     expect(prewarmSignal().aborted).toBe(true);
   });
 
   it('sends a retired saved id as a live id of the closest base', async () => {
-    const lane = await startLane(TOOL_USE, () => 'result', { model: 'claude-sonnet-4-6' });
+    const lane = await startLane(TOOL_USE, () => 'result', {
+      model: 'claude-sonnet-4-6',
+    });
     await lane.handle.done;
     // Only an id `agy models` lists is derived: the pinned output has no bare
     // `claude-sonnet-5-5`, so the middle effort variant is sent (the full id
@@ -798,7 +972,9 @@ describe('AntigravityCliAdapter — ACP lane', () => {
 
   it('sends the saved id unchanged when agy lists no models', async () => {
     servedModels = '';
-    const lane = await startLane(TOOL_USE, () => 'result', { model: 'claude-sonnet-4-6' });
+    const lane = await startLane(TOOL_USE, () => 'result', {
+      model: 'claude-sonnet-4-6',
+    });
     await lane.handle.done;
     expect(sentModel(lane.agent())).toBe('claude-sonnet-4-6');
     lane.handle.abort.abort();
@@ -809,7 +985,9 @@ describe('AntigravityCliAdapter — ACP lane', () => {
 
     it('replaces a retired saved id with a live variant of the closest base, from `id<TAB>name`', async () => {
       const logger = createMockLogger();
-      const rig = laneRig(TOOL_USE, () => 'result', { logger: logger as unknown as Logger });
+      const rig = laneRig(TOOL_USE, () => 'result', {
+        logger: logger as unknown as Logger,
+      });
       const model = await finishLane(rig, {
         ...noMcp,
         model: 'claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)',
@@ -823,15 +1001,19 @@ describe('AntigravityCliAdapter — ACP lane', () => {
 
     it('keeps the effort of a retired saved id when the closest base lists it', async () => {
       const rig = laneRig(TOOL_USE, () => 'result');
-      expect(await finishLane(rig, { ...noMcp, model: 'claude-sonnet-4-6-high' })).toBe(
-        'claude-sonnet-5-5-high',
-      );
+      expect(
+        await finishLane(rig, { ...noMcp, model: 'claude-sonnet-4-6-high' }),
+      ).toBe('claude-sonnet-5-5-high');
     });
 
     it('applies the chosen effort to a retired id through its closest live base', async () => {
       const rig = laneRig(TOOL_USE, () => 'result');
       expect(
-        await finishLane(rig, { ...noMcp, model: 'claude-opus-4-8', reasoningEffort: 'high' }),
+        await finishLane(rig, {
+          ...noMcp,
+          model: 'claude-opus-4-8',
+          reasoningEffort: 'high',
+        }),
       ).toBe('claude-opus-5-5-high');
     });
 
@@ -855,10 +1037,13 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       }
 
       // The same binary reuses the listing's ids; the other one probes.
-      const probes = (mockSpawnCli.mock.calls as Array<[string, string[]]>).filter(
-        ([, args]) => args[0] === 'models',
-      );
-      expect(probes.map(([binary]) => binary)).toEqual(['/usr/local/bin/agy', '/opt/other/agy']);
+      const probes = (
+        mockSpawnCli.mock.calls as Array<[string, string[]]>
+      ).filter(([, args]) => args[0] === 'models');
+      expect(probes.map(([binary]) => binary)).toEqual([
+        '/usr/local/bin/agy',
+        '/opt/other/agy',
+      ]);
     });
 
     it('a clean empty refresh drops the earlier ids for the next spawn', async () => {
@@ -897,7 +1082,9 @@ describe('AntigravityCliAdapter — ACP lane', () => {
 
     it('re-probes once the last ids are older than 10 minutes', async () => {
       const clock = { now: 1_000_000 };
-      const rig = laneRig(TOOL_USE, () => 'result', { seam: { now: () => clock.now } });
+      const rig = laneRig(TOOL_USE, () => 'result', {
+        seam: { now: () => clock.now },
+      });
       await finishLane(rig, { ...noMcp, model: 'claude-sonnet-5-5-low' });
       clock.now += 10 * 60_000 - 1;
       await finishLane(rig, { ...noMcp, model: 'claude-sonnet-5-5-low' });
@@ -910,21 +1097,31 @@ describe('AntigravityCliAdapter — ACP lane', () => {
     it('does not probe `agy models` when no model is chosen', async () => {
       const rig = laneRig(TOOL_USE, () => 'result');
       expect(
-        await finishLane(rig, { ...noMcp, model: undefined, reasoningEffort: 'high' }),
+        await finishLane(rig, {
+          ...noMcp,
+          model: undefined,
+          reasoningEffort: 'high',
+        }),
       ).toBeUndefined();
       expect(modelProbeCount()).toBe(0);
     });
   });
 
   it('interrupts mid-turn on the same process and continues the session', async () => {
-    const lane = await startLane(CANCEL, (nth) => (nth === 1 ? 'hold' : 'result'), {
-      mcpPort: undefined,
-      mcpToken: undefined,
-    });
+    const lane = await startLane(
+      CANCEL,
+      (nth) => (nth === 1 ? 'hold' : 'result'),
+      {
+        mcpPort: undefined,
+        mcpToken: undefined,
+      },
+    );
     await expect(lane.handle.done).resolves.toBe(0);
     expect(lane.handle.supportsInterrupt?.()).toBe(true);
 
-    const long = await (lane.handle.continue as NonNullable<SdkHandle['continue']>)('run ping');
+    const long = await (
+      lane.handle.continue as NonNullable<SdkHandle['continue']>
+    )('run ping');
     for (let wait = 0; wait < 50; wait++) {
       if (lane.segments.some((segment) => segment.type === 'tool-call')) break;
       await settle();
@@ -934,22 +1131,31 @@ describe('AntigravityCliAdapter — ACP lane', () => {
     expect(lane.transport().killCount).toBe(0);
 
     const before = lane.stream.length;
-    const next = await (lane.handle.continue as NonNullable<SdkHandle['continue']>)(
-      'Reply with exactly AFTER-INTERRUPT',
-    );
+    const next = await (
+      lane.handle.continue as NonNullable<SdkHandle['continue']>
+    )('Reply with exactly AFTER-INTERRUPT');
     await expect(next.done).resolves.toBe(0);
     // The cancelled turn left its tool open; the next turn projects afresh.
     const after = lane.stream.slice(before);
-    expect(after[0]).toMatchObject({ eventType: 'message_start', role: 'assistant' });
-    expect(after.find((event) => event.eventType === 'text_delta')).toMatchObject({
+    expect(after[0]).toMatchObject({
+      eventType: 'message_start',
+      role: 'assistant',
+    });
+    expect(
+      after.find((event) => event.eventType === 'text_delta'),
+    ).toMatchObject({
       delta: 'AFTER-INTERRUPT',
       blockIndex: 0,
     });
-    expect(after.some((event) => event.eventType === 'tool_result')).toBe(false);
+    expect(after.some((event) => event.eventType === 'tool_result')).toBe(
+      false,
+    );
     expect(new Set(after.map((event) => event.messageId)).size).toBe(1);
     expect(
       lane.segments.some(
-        (segment) => segment.type === 'text' && segment.content.includes('AFTER-INTERRUPT'),
+        (segment) =>
+          segment.type === 'text' &&
+          segment.content.includes('AFTER-INTERRUPT'),
       ),
     ).toBe(true);
     expect(lane.handle.getPid?.()).toBe(4242);
@@ -962,26 +1168,40 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
     ];
 
-    const EXEC_CALL = { toolCallId: 'call-1', title: 'run_command rm -rf build', kind: 'execute' };
+    const EXEC_CALL = {
+      toolCallId: 'call-1',
+      title: 'run_command rm -rf build',
+      kind: 'execute',
+    };
 
     async function answerFor(
       options: Partial<CliCommandOptions>,
       toolCall: Record<string, unknown> = EXEC_CALL,
-    ): Promise<{ answer: unknown; args: readonly string[]; output: string; infos: string[] }> {
+    ): Promise<{
+      answer: unknown;
+      args: readonly string[];
+      output: string;
+      infos: string[];
+    }> {
       let answer: unknown;
       const chunks: string[] = [];
-      const lane = await startLane(TOOL_USE, () => 'result', { mcpPort: undefined, ...options }, {
-        script: (agent) =>
-          agent.handle('session/prompt', async (params, fake) => {
-            const reply = await fake.request('session/request_permission', {
-              sessionId: params['sessionId'],
-              toolCall,
-              options: PERMISSION_OPTIONS,
-            });
-            answer = reply.result;
-            return { result: { stopReason: 'end_turn' } };
-          }),
-      });
+      const lane = await startLane(
+        TOOL_USE,
+        () => 'result',
+        { mcpPort: undefined, ...options },
+        {
+          script: (agent) =>
+            agent.handle('session/prompt', async (params, fake) => {
+              const reply = await fake.request('session/request_permission', {
+                sessionId: params['sessionId'],
+                toolCall,
+                options: PERMISSION_OPTIONS,
+              });
+              answer = reply.result;
+              return { result: { stopReason: 'end_turn' } };
+            }),
+        },
+      );
       lane.handle.onOutput((chunk) => chunks.push(chunk));
       await lane.handle.done;
       lane.handle.abort.abort();
@@ -990,16 +1210,25 @@ describe('AntigravityCliAdapter — ACP lane', () => {
         args: lane.spawn().args,
         output: chunks.join(''),
         infos: lane.segments
-          .filter((segment) => segment.type === 'info' && !segment.turnTelemetry)
+          .filter(
+            (segment) => segment.type === 'info' && !segment.turnTelemetry,
+          )
           .map((segment) => segment.content),
       };
     }
 
     const ALLOW = { outcome: { outcome: 'selected', optionId: 'allow' } };
     const REJECT = { outcome: { outcome: 'selected', optionId: 'reject' } };
-    const MODE_CASES: ReadonlyArray<[string, Record<string, unknown>, unknown, unknown]> = [
+    const MODE_CASES: ReadonlyArray<
+      [string, Record<string, unknown>, unknown, unknown]
+    > = [
       // label, toolCall, plan answer, auto-edit answer
-      ['read-only', { toolCallId: 'c', kind: 'read', title: 'Read README.md' }, ALLOW, ALLOW],
+      [
+        'read-only',
+        { toolCallId: 'c', kind: 'read', title: 'Read README.md' },
+        ALLOW,
+        ALLOW,
+      ],
       [
         'ptah_lane MCP',
         {
@@ -1011,22 +1240,37 @@ describe('AntigravityCliAdapter — ACP lane', () => {
         ALLOW,
         ALLOW,
       ],
-      ['edit', { toolCallId: 'c', kind: 'edit', title: 'Edit src/a.ts' }, REJECT, ALLOW],
+      [
+        'edit',
+        { toolCallId: 'c', kind: 'edit', title: 'Edit src/a.ts' },
+        REJECT,
+        ALLOW,
+      ],
       ['exec', EXEC_CALL, REJECT, REJECT],
     ];
 
-    it.each(MODE_CASES)('%s request: plan and auto-edit answers (live F1)', async (_label, toolCall, plan, autoEdit) => {
-      expect((await answerFor({ permission: 'plan' }, toolCall)).answer).toEqual(plan);
-      expect((await answerFor({ permission: 'auto-edit' }, toolCall)).answer).toEqual(autoEdit);
-    });
+    it.each(MODE_CASES)(
+      '%s request: plan and auto-edit answers (live F1)',
+      async (_label, toolCall, plan, autoEdit) => {
+        expect(
+          (await answerFor({ permission: 'plan' }, toolCall)).answer,
+        ).toEqual(plan);
+        expect(
+          (await answerFor({ permission: 'auto-edit' }, toolCall)).answer,
+        ).toEqual(autoEdit);
+      },
+    );
 
     it.each(MODE_CASES)('%s request: yolo grants', async (_label, toolCall) => {
-      expect((await answerFor({ permission: 'yolo' }, toolCall)).answer).toEqual(ALLOW);
+      expect(
+        (await answerFor({ permission: 'yolo' }, toolCall)).answer,
+      ).toEqual(ALLOW);
     });
 
     it('shows a refusal in the lane output and segments, naming the tool and mode', async () => {
       const { output, infos } = await answerFor({ permission: 'plan' });
-      const line = 'Refused permission for run_command rm -rf build in plan mode: auto-approve is off';
+      const line =
+        'Refused permission for run_command rm -rf build in plan mode: auto-approve is off';
       expect(infos).toContain(line);
       expect(output).toContain(`[Antigravity] ${line}`);
     });
@@ -1036,13 +1280,17 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       async (permission) => {
         const { answer, args } = await answerFor({ permission });
         expect(args).toEqual(['acp', '--add-dir', join(home, 'work')]);
-        expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'reject' } });
+        expect(answer).toEqual({
+          outcome: { outcome: 'selected', optionId: 'reject' },
+        });
       },
     );
 
     it('refuses when auto-approve is off', async () => {
       const { answer } = await answerFor({ autoApprove: false });
-      expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'reject' } });
+      expect(answer).toEqual({
+        outcome: { outcome: 'selected', optionId: 'reject' },
+      });
     });
 
     it.each([
@@ -1050,19 +1298,31 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       ['unattended default', {}],
     ])('grants on a %s lane', async (_label, options) => {
       const { answer, args } = await answerFor(options);
-      expect(args).toEqual(['acp', '--dangerously-skip-permissions', '--add-dir', join(home, 'work')]);
-      expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
+      expect(args).toEqual([
+        'acp',
+        '--dangerously-skip-permissions',
+        '--add-dir',
+        join(home, 'work'),
+      ]);
+      expect(answer).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      });
     });
   });
 
   describe('ACP quota and rate-limit errors keep their wording', () => {
     async function failedLane(data: unknown): Promise<string[]> {
-      const lane = await startLane(TOOL_USE, () => 'result', { mcpPort: undefined }, {
-        script: (agent) =>
-          agent.handle('session/prompt', () => ({
-            error: { code: -32603, message: 'Internal error', data },
-          })),
-      });
+      const lane = await startLane(
+        TOOL_USE,
+        () => 'result',
+        { mcpPort: undefined },
+        {
+          script: (agent) =>
+            agent.handle('session/prompt', () => ({
+              error: { code: -32603, message: 'Internal error', data },
+            })),
+        },
+      );
       await expect(lane.handle.done).resolves.toBe(1);
       lane.handle.abort.abort();
       return lane.segments
@@ -1071,25 +1331,49 @@ describe('AntigravityCliAdapter — ACP lane', () => {
     }
 
     it('projects the observed quota notice sent as an agent message before end_turn', async () => {
-      const wording = '\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h26m56s.\n';
-      const lane = await startLane(TOOL_USE, () => 'result', { mcpPort: undefined }, {
-        script: (agent) => agent.handle('session/prompt', async (params, fake) => {
-          await fake.sessionUpdate(String(params['sessionId']), { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: wording } });
-          return { result: { stopReason: 'end_turn' } };
-        }),
-      });
+      const wording =
+        '\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h26m56s.\n';
+      const lane = await startLane(
+        TOOL_USE,
+        () => 'result',
+        { mcpPort: undefined },
+        {
+          script: (agent) =>
+            agent.handle('session/prompt', async (params, fake) => {
+              await fake.sessionUpdate(String(params['sessionId']), {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: wording },
+              });
+              return { result: { stopReason: 'end_turn' } };
+            }),
+        },
+      );
       await expect(lane.handle.done).resolves.toBe(0);
       expect(lane.segments).toContainEqual({ type: 'text', content: wording });
-      expect(classifyLaneLimit({ cliOrProvider: 'antigravity', texts: [wording], observedAt: 0 })).toMatchObject({ failureKind: 'quota', resetsAt: (123 * 3600 + 26 * 60 + 56) * 1000 });
+      expect(
+        classifyLaneLimit({
+          cliOrProvider: 'antigravity',
+          texts: [wording],
+          observedAt: 0,
+        }),
+      ).toMatchObject({
+        failureKind: 'quota',
+        resetsAt: (123 * 3600 + 26 * 60 + 56) * 1000,
+      });
       lane.handle.abort.abort();
     });
 
     it('keeps the RESOURCE_EXHAUSTED wording, so the quota classifier reads it', async () => {
-      const wording = 'Error 429 RESOURCE_EXHAUSTED: quota exceeded, reset after 144h24m50s.';
+      const wording =
+        'Error 429 RESOURCE_EXHAUSTED: quota exceeded, reset after 144h24m50s.';
       const errors = await failedLane({ message: wording });
       expect(errors).toEqual([expect.stringContaining(wording)]);
       const observedAt = Date.UTC(2026, 10, 21);
-      const viaAcp = classifyLaneLimit({ cliOrProvider: 'antigravity', texts: errors, observedAt });
+      const viaAcp = classifyLaneLimit({
+        cliOrProvider: 'antigravity',
+        texts: errors,
+        observedAt,
+      });
       const fromWording = classifyLaneLimit({
         cliOrProvider: 'antigravity',
         texts: [wording],
@@ -1104,14 +1388,18 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       const errors = await failedLane(wording);
       expect(matchesApiRateLimit(errors)).toBe(true);
       expect(
-        classifyLaneLimit({ cliOrProvider: 'antigravity', texts: errors, observedAt: 0 }),
+        classifyLaneLimit({
+          cliOrProvider: 'antigravity',
+          texts: errors,
+          observedAt: 0,
+        }),
       ).toBeNull();
     });
   });
 
   it('refuses the ask permission on a lane (no approval route)', async () => {
-    await expect(startLane(TOOL_USE, () => 'result', { permission: 'ask' })).rejects.toThrow(
-      /approval route/,
-    );
+    await expect(
+      startLane(TOOL_USE, () => 'result', { permission: 'ask' }),
+    ).rejects.toThrow(/approval route/);
   });
 });
