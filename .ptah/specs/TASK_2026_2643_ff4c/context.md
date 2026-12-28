@@ -24,3 +24,14 @@ Measured at 390 px: header 143 px -> 99 px, composer 227 px -> 177 px, status ro
 
 ## Audit of other mobile screens (390 px, dark)
 Settings, Tasks, Marketplace, Reviews, Thoth, Dashboard. See the PR body for the list.
+
+## Follow-ups (accepted by the orchestrator, not fixed in PR #2083)
+- Peer dialog focus restore drops the text selection: the caret goes to the end of the message.
+- Focus restore always goes to the message field, even if the user was on the picker or an action
+  button. Fix idea: store the focused control and the selection range in `PeerSessionSendState`.
+- `test (shard 2/4)` (`ptah-electron:test`) died once with no output on head `952ad5e445` and passed on the
+  next head. Not investigated further. Watch for a repeat.
+
+## Merge gate
+`git-real-git (macos-latest)` must pass on the exact merge head. It was cancelled twice on
+`57c9a60cc1` ("job was not acquired by Runner", macOS capacity).
