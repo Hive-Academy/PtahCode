@@ -189,18 +189,34 @@ export class BotConversationService {
     };
     this.pump.rememberTarget(target);
 
-    const existing = this.deps.runRepository.findRunByClientMessageId(
+    let existing = this.deps.runRepository.findRunByClientMessageId(
       snapshot.conversation.id,
       params.clientMessageId,
     );
-    if (existing) {
+    if (existing && this.pump.isPendingSteerRejection(existing.id)) {
+      await this.pump.resolvePendingSteerRejection(target, existing.id);
+      existing =
+        this.deps.runRepository.findRunByClientMessageId(
+          snapshot.conversation.id,
+          params.clientMessageId,
+        ) ?? existing;
+    }
+    if (
+      existing &&
+      !(
+        existing.state === 'queued' &&
+        (params.mode === 'steer' ||
+          (snapshot.activeRun === null &&
+            snapshot.conversation.rolloverToken === null))
+      )
+    ) {
       return {
         run: toBotRun(existing),
         conversation: this.buildConversation(snapshot, bot),
       };
     }
 
-    if (params.mode === 'if-idle') {
+    if (!existing && params.mode === 'if-idle') {
       if (snapshot.conversation.rolloverToken !== null) {
         throw new BotDomainError(
           'BOT_ROLLOVER_IN_PROGRESS',
@@ -250,7 +266,12 @@ export class BotConversationService {
         throw mapBusyReasonToDomainError(enqueued.reason);
       }
       run = enqueued.run;
-      if (enqueued.created) {
+      if (
+        enqueued.created ||
+        (run.state === 'queued' &&
+          snapshot.activeRun === null &&
+          snapshot.conversation.rolloverToken === null)
+      ) {
         await this.pump.dispatchNext(target, { propagateConfigError: true });
         run =
           this.deps.runRepository.findRunByClientMessageId(
@@ -468,11 +489,12 @@ export class BotConversationService {
       if (!run || (run.state !== 'starting' && run.state !== 'running')) return;
       if (event.runId !== undefined && event.runId !== run.id) return;
 
-      const state = this.pump.isSteering(run.id)
-        ? 'steered'
-        : this.pump.isStopping(run.id)
-          ? 'stopped'
-          : event.outcome;
+      const state =
+        this.pump.isSteering(run.id) && event.outcome === 'interrupted'
+          ? 'steered'
+          : this.pump.isStopping(run.id)
+            ? 'stopped'
+            : event.outcome;
       let persistedError: string | null = null;
       if (state === 'failed' || state === 'interrupted') {
         if (event.error !== undefined) {

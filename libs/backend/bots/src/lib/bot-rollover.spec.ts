@@ -1035,4 +1035,116 @@ describe('BotRolloverCoordinator', () => {
       h2.cleanup();
     }
   });
+
+  it('N1 residue: keeps terminally acknowledged cleanup when release write throws once and retries release on Stop without repeating retirement', async () => {
+    const { bot, conv } = setupActiveConversation(stores);
+    const queued = stores.runRepo.enqueue({
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Queued during rollover release failure',
+    });
+    if (queued.status !== 'enqueued') throw new Error('Expected queued run');
+
+    // 1. Late terminal acknowledgement hits failRollover error -> Stop retries release without calling end again.
+    const h1 = createHarness(stores, {
+      summarizeTimeoutMs: 15,
+      summarize: () => new Promise(() => undefined),
+    });
+    (h1.host.interruptTurn as jest.Mock).mockResolvedValueOnce(false);
+    (h1.host.end as jest.Mock).mockRejectedValueOnce(
+      new Error('Transient end failure'),
+    );
+    const origFailRollover = stores.runRepo.failRollover.bind(stores.runRepo);
+    const failRolloverSpy = jest
+      .spyOn(stores.runRepo, 'failRollover')
+      .mockImplementationOnce(() => {
+        throw new Error('SQLITE_BUSY');
+      });
+
+    try {
+      const res = await h1.coordinator.rollover(bot.id, ROOT);
+      expect(res.outcome).toBe('kept');
+      const midSnap = stores.runRepo.findConversation(bot.id, ROOT);
+      const summaryRunId = midSnap?.activeRun?.id;
+      if (!summaryRunId) throw new Error('Expected unsettled summary run');
+
+      h1.emit({
+        type: 'turn-settled',
+        sessionId: 'sdk-old',
+        runId: summaryRunId,
+        outcome: 'interrupted',
+        errorCode: 'SESSION_ENDED',
+      });
+      await new Promise((r) => setTimeout(r, 15));
+
+      // Token must still be held, cleanup must stay in-flight, and queue must NOT resume yet.
+      expect(failRolloverSpy).toHaveBeenCalledTimes(1);
+      expect(
+        stores.runRepo.findConversation(bot.id, ROOT)?.conversation
+          .rolloverToken,
+      ).not.toBeNull();
+      expect(h1.coordinator.hasInFlight(conv.id)).toBe(true);
+      expect(h1.onQueueReady).not.toHaveBeenCalled();
+
+      (h1.host.end as jest.Mock).mockClear();
+      await h1.coordinator.cancel(conv.id, 'Stopped by user.');
+
+      // Stop retried release without repeating retirement and cleared token/in-flight tracking.
+      expect(h1.host.end).not.toHaveBeenCalled();
+      expect(failRolloverSpy).toHaveBeenCalledTimes(2);
+      expect(
+        stores.runRepo.findConversation(bot.id, ROOT)?.conversation
+          .rolloverToken,
+      ).toBeNull();
+      expect(h1.coordinator.hasInFlight(conv.id)).toBe(false);
+      expect(h1.onQueueReady).not.toHaveBeenCalled();
+    } finally {
+      failRolloverSpy.mockImplementation(origFailRollover);
+      failRolloverSpy.mockRestore();
+      h1.cleanup();
+    }
+
+    // 2. Immediate failFlight after terminally acknowledged summary fails failRollover once -> Stop retries release without end.
+    const h2 = createHarness(stores, {
+      start: async () => ({
+        started: false,
+        code: 'PROVIDER_SESSION_UNAVAILABLE',
+        reason: 'Kickoff failed',
+      }),
+    });
+    const origFail2 = stores.runRepo.failRollover.bind(stores.runRepo);
+    const failRolloverSpy2 = jest
+      .spyOn(stores.runRepo, 'failRollover')
+      .mockImplementationOnce(() => {
+        throw new Error('SQLITE_BUSY');
+      });
+
+    try {
+      const res = await h2.coordinator.rollover(bot.id, ROOT);
+      expect(res.outcome).toBe('kept');
+      expect(
+        stores.runRepo.findConversation(bot.id, ROOT)?.conversation
+          .rolloverToken,
+      ).not.toBeNull();
+      expect(h2.coordinator.hasInFlight(conv.id)).toBe(true);
+      expect(h2.onQueueReady).not.toHaveBeenCalled();
+
+      (h2.host.end as jest.Mock).mockClear();
+      await h2.coordinator.cancel(conv.id, 'Stopped by user.');
+
+      expect(h2.host.end).not.toHaveBeenCalled();
+      expect(failRolloverSpy2).toHaveBeenCalledTimes(2);
+      expect(
+        stores.runRepo.findConversation(bot.id, ROOT)?.conversation
+          .rolloverToken,
+      ).toBeNull();
+      expect(h2.coordinator.hasInFlight(conv.id)).toBe(false);
+      expect(h2.onQueueReady).not.toHaveBeenCalled();
+    } finally {
+      failRolloverSpy2.mockImplementation(origFail2);
+      failRolloverSpy2.mockRestore();
+      h2.cleanup();
+    }
+  });
 });

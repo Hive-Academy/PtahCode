@@ -12,6 +12,7 @@ import type {
   BotSessionHostPort,
   BotWorkspaceAuthorizationPort,
 } from './bot-ports';
+import { runBotReconcile } from './bot-reconcile';
 import { BotRunConfigResolver } from './bot-run-config';
 import { BotRunPump, type BotPumpTarget } from './bot-run-pump';
 
@@ -878,5 +879,507 @@ describe('BotRunPump', () => {
       .runs.find((r) => r.id === queuedRun.id);
     expect(storedRun?.state).toBe('starting');
     expect(storedRun?.hostPid).toBe(222);
+  });
+
+  it('M3: reserves steering run durably before interrupt and fails reservation on interrupt failure without leaving an orphan queued row', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    const first = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Active run',
+    });
+    const ordinary = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Ordinary queued before steer',
+    });
+    await pump.dispatchNext(target);
+
+    const failSteerClientId = randomUUID();
+    let queuedDuringInterrupt: string[] = [];
+    (host.interruptTurn as jest.Mock).mockImplementationOnce(async () => {
+      const mid = stores.runRepo.findConversation(bot.id, ROOT);
+      queuedDuringInterrupt = mid?.queued.map((r) => r.id) ?? [];
+      return false;
+    });
+
+    await expect(
+      pump.steer({
+        target,
+        clientMessageId: failSteerClientId,
+        source: 'ui',
+        prompt: 'Reserved then cancelled on interrupt fail',
+      }),
+    ).rejects.toMatchObject({ code: 'BOT_ACTIVE_WORK' });
+
+    // Steering run was durably reserved ahead of ordinary BEFORE interruptTurn ran.
+    const reservedRow = stores.runRepo.findRunByClientMessageId(
+      conv.id,
+      failSteerClientId,
+    );
+    expect(reservedRow).not.toBeNull();
+    expect(queuedDuringInterrupt).toEqual([reservedRow?.id, ordinary.id]);
+
+    // Interrupt failure transitioned reservation out of queued with no orphan queued row.
+    expect(reservedRow?.state).toBe('failed');
+    expect(reservedRow?.error).toBe('BOT_ACTIVE_WORK');
+    const afterFail = stores.runRepo.findConversation(bot.id, ROOT);
+    expect(afterFail?.activeRun?.id).toBe(first.id);
+    expect(afterFail?.queued.map((r) => r.id)).toEqual([ordinary.id]);
+  });
+
+  it('M3: recovers reserved steer after crash before interrupt via reconcile, dispatches once ahead of ordinary follow-ups, and deduplicates retry', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, sent, interrupted } = createFakeHost();
+    host.isProcessAlive = jest.fn(async (pid) => pid !== 999_999);
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 555, startedAt: 2000 }),
+    });
+
+    // Dead host started first run, ordinary follow-up was queued, then steer was reserved before crash.
+    const deadRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Dead host turn',
+    });
+    const claimedDead = stores.runRepo.claimNext({
+      conversationId: conv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: bot.name,
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'ask',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+        },
+      },
+      hostPid: 999_999,
+      hostStartedAt: 1000,
+      initialTabId: 'tab-dead-host',
+    });
+    if (claimedDead.status !== 'claimed') throw new Error('Expected claim');
+    stores.runRepo.bindSession(claimedDead.link.tabId, 'sdk-dead-host');
+    stores.runRepo.markRunning(deadRun.id);
+
+    const ordinary = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Ordinary queued before steer',
+    });
+    const steerClientId = randomUUID();
+    const reservedSteer = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: steerClientId,
+      mode: 'queue',
+      source: 'ui',
+      prompt: 'Crash-reserved steer',
+      steersRunId: deadRun.id,
+    });
+
+    // Reconcile settles deadRun as interrupted while keeping reservedSteer as queue head.
+    const rec = await runBotReconcile({
+      runRepository: stores.runRepo,
+      sessionHost: host,
+      hostIdentity: { pid: 555, startedAt: 2000 },
+      isDispatching: () => false,
+      hasInFlightRollover: () => false,
+    });
+    expect(rec.interruptedRuns).toBe(1);
+
+    // Duplicate clientMessageId retry dispatches reservedSteer exactly once ahead of ordinary without interrupting.
+    const retried = await pump.steer({
+      target,
+      clientMessageId: steerClientId,
+      source: 'ui',
+      prompt: 'Crash-reserved steer',
+    });
+    expect(retried.id).toBe(reservedSteer.id);
+    expect(retried.state).toBe('running');
+    expect(interrupted).toHaveLength(0);
+    expect(sent.map((s) => s.runId)).toEqual([reservedSteer.id]);
+    expect(
+      stores.runRepo.findConversation(bot.id, ROOT)?.queued.map((r) => r.id),
+    ).toEqual([ordinary.id]);
+
+    // Second duplicate retry returns same run without double-enqueue or double-dispatch.
+    const secondRetry = await pump.steer({
+      target,
+      clientMessageId: steerClientId,
+      source: 'ui',
+      prompt: 'Crash-reserved steer',
+    });
+    expect(secondRetry.id).toBe(reservedSteer.id);
+    expect(sent).toHaveLength(1);
+    expect(interrupted).toHaveLength(0);
+  });
+
+  it('M3: dispatches reserved steer as an ordinary follow-up when target run ended completed', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, sent } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    const first = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'First run',
+    });
+    await pump.dispatchNext(target);
+
+    const ordinary = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Ordinary queued earlier',
+    });
+    const steerReservation = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Steer reservation on naturally completed run',
+      steersRunId: first.id,
+    });
+
+    stores.runRepo.settleRun({ runId: first.id, state: 'completed' });
+    await runBotReconcile({
+      runRepository: stores.runRepo,
+      sessionHost: host,
+      hostIdentity: { pid: 123, startedAt: 1000 },
+      isDispatching: () => false,
+      hasInFlightRollover: () => false,
+    });
+
+    await pump.dispatchNext(target);
+    expect(sent.map((s) => s.runId)).toEqual([ordinary.id]);
+    stores.runRepo.settleRun({ runId: ordinary.id, state: 'completed' });
+
+    await pump.dispatchNext(target);
+    expect(sent.map((s) => s.runId)).toEqual([
+      ordinary.id,
+      steerReservation.id,
+    ]);
+  });
+
+  it('Major 1: retries one-shot failQueuedRun failure immediately and commits steer rejection', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, sent } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    const first = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'First active run',
+    });
+    await pump.dispatchNext(target);
+
+    (host.interruptTurn as jest.Mock).mockResolvedValueOnce(false);
+    const origFailQueued = stores.runRepo.failQueuedRun.bind(stores.runRepo);
+    const failSpy = jest
+      .spyOn(stores.runRepo, 'failQueuedRun')
+      .mockImplementationOnce(() => {
+        throw new Error('SQLITE_BUSY');
+      });
+
+    const steerClientId = randomUUID();
+    try {
+      await expect(
+        pump.steer({
+          target,
+          clientMessageId: steerClientId,
+          source: 'ui',
+          prompt: 'Should reject on immediate retry',
+        }),
+      ).rejects.toMatchObject({ code: 'BOT_ACTIVE_WORK' });
+
+      expect(failSpy).toHaveBeenCalledTimes(2);
+      const rejected = stores.runRepo.findRunByClientMessageId(
+        conv.id,
+        steerClientId,
+      );
+      expect(rejected?.state).toBe('failed');
+      expect(rejected?.error).toBe('BOT_ACTIVE_WORK');
+
+      // Target completes normally and duplicate retry arrives -> rejected prompt never runs.
+      stores.runRepo.settleRun({ runId: first.id, state: 'completed' });
+      await pump.dispatchNext(target);
+      const retried = await pump.steer({
+        target,
+        clientMessageId: steerClientId,
+        source: 'ui',
+        prompt: 'Should reject on immediate retry',
+      });
+      expect(retried.state).toBe('failed');
+      expect(sent).toHaveLength(0);
+    } finally {
+      failSpy.mockImplementation(origFailQueued);
+      failSpy.mockRestore();
+    }
+  });
+
+  it('Major 1: keeps steer reservation ineligible when immediate failQueuedRun retries fail, commits on dispatchNext, and blocks duplicate retry', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, sent } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    const first = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Active run',
+    });
+    const ordinary = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Ordinary follow-up',
+    });
+    await pump.dispatchNext(target);
+
+    (host.interruptTurn as jest.Mock).mockResolvedValueOnce(false);
+    let failWrites = true;
+    const origFailQueued = stores.runRepo.failQueuedRun.bind(stores.runRepo);
+    const failSpy = jest
+      .spyOn(stores.runRepo, 'failQueuedRun')
+      .mockImplementation((runId, errorCode) => {
+        if (failWrites) {
+          throw new Error('SQLITE_BUSY');
+        }
+        return origFailQueued(runId, errorCode);
+      });
+
+    const steerClientId = randomUUID();
+    try {
+      await expect(
+        pump.steer({
+          target,
+          clientMessageId: steerClientId,
+          source: 'ui',
+          prompt: 'Rejected steer whose write failed',
+        }),
+      ).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+
+      const reserved = stores.runRepo.findRunByClientMessageId(
+        conv.id,
+        steerClientId,
+      );
+      if (!reserved) throw new Error('Expected reserved steer row');
+      // Still queued on disk until retry succeeds, but ineligible in pump memory.
+      expect(reserved.state).toBe('queued');
+      expect(pump.isPendingSteerRejection(reserved.id)).toBe(true);
+
+      // SQLite recovers before target completes normally.
+      failWrites = false;
+      stores.runRepo.settleRun({ runId: first.id, state: 'completed' });
+      await pump.dispatchNext(target);
+
+      const committed = stores.runRepo.findRunByClientMessageId(
+        conv.id,
+        steerClientId,
+      );
+      expect(committed?.state).toBe('failed');
+      expect(committed?.error).toBe('BOT_ACTIVE_WORK');
+      expect(pump.isPendingSteerRejection(reserved.id)).toBe(false);
+      // Only the ordinary follow-up was sent; rejected steer prompt was never sent.
+      expect(sent.map((s) => s.runId)).toEqual([ordinary.id]);
+
+      // Duplicate clientMessageId retry must not re-enqueue or send the rejected steer.
+      const duplicate = await pump.steer({
+        target,
+        clientMessageId: steerClientId,
+        source: 'ui',
+        prompt: 'Rejected steer whose write failed',
+      });
+      expect(duplicate.id).toBe(reserved.id);
+      expect(duplicate.state).toBe('failed');
+      expect(sent.map((s) => s.runId)).toEqual([ordinary.id]);
+    } finally {
+      failSpy.mockImplementation(origFailQueued);
+      failSpy.mockRestore();
+    }
+  });
+
+  it('Major 1: skips pending-rejection steer and dispatches later eligible work even if failQueuedRun keeps failing', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+    const target: BotPumpTarget = {
+      conversationId: conv.id,
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    };
+
+    const { host, sent } = createFakeHost();
+    const auth: BotWorkspaceAuthorizationPort = { authorize: async () => ROOT };
+    const pump = new BotRunPump({
+      runRepository: stores.runRepo,
+      configResolver: new BotRunConfigResolver(stores.botRepo, auth, host),
+      sessionHost: host,
+      newId: stores.newId,
+      hostIdentity: () => ({ pid: 123, startedAt: 1000 }),
+    });
+
+    const first = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Active run',
+    });
+    await pump.dispatchNext(target);
+
+    (host.interruptTurn as jest.Mock).mockResolvedValueOnce(false);
+    const origFailQueued = stores.runRepo.failQueuedRun.bind(stores.runRepo);
+    const failSpy = jest
+      .spyOn(stores.runRepo, 'failQueuedRun')
+      .mockImplementation(() => {
+        throw new Error('SQLITE_BUSY');
+      });
+
+    const steerClientId = randomUUID();
+    try {
+      await expect(
+        pump.steer({
+          target,
+          clientMessageId: steerClientId,
+          source: 'ui',
+          prompt: 'Unpersisted rejected steer',
+        }),
+      ).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+
+      const ordinaryAfter = enqueueOrThrow(stores.runRepo, {
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'Ordinary run queued after rejected steer',
+      });
+
+      // Even if target settles as interrupted (which would rank steer ahead of ordinary),
+      // pending-rejection steer must be skipped and ordinaryAfter claimed via expectedRunId.
+      stores.runRepo.settleRun({ runId: first.id, state: 'interrupted' });
+      await pump.dispatchNext(target);
+
+      expect(sent.map((s) => s.runId)).toEqual([ordinaryAfter.id]);
+
+      // Duplicate steer retry while failQueuedRun still fails surfaces persistence uncertainty.
+      await expect(
+        pump.steer({
+          target,
+          clientMessageId: steerClientId,
+          source: 'ui',
+          prompt: 'Unpersisted rejected steer',
+        }),
+      ).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+      expect(sent.map((s) => s.runId)).toEqual([ordinaryAfter.id]);
+    } finally {
+      failSpy.mockImplementation(origFailQueued);
+      failSpy.mockRestore();
+    }
   });
 });

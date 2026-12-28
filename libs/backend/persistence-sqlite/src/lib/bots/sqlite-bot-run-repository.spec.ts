@@ -1838,4 +1838,173 @@ describe('SqliteBotRunRepository', () => {
         .run(head.id),
     ).toThrow(/immutable/);
   });
+
+  it('orders reserved steering run ahead of earlier ordinary follow-ups before settle and after interrupted/steered, and as FIFO when target ended normally', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+
+    const r1 = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'active run',
+      }),
+    ).run;
+    const claimed1 = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 100,
+        hostStartedAt: 1000,
+        initialTabId: 'tab-steer-order',
+      }),
+    );
+
+    const ordinary = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'ordinary queued before steer',
+      }),
+    ).run;
+
+    // Reserve steering run BEFORE settling r1.
+    const reservedSteer = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'reserved steer',
+        steersRunId: r1.id,
+      }),
+    ).run;
+
+    // Queue ordering already places reservedSteer ahead of ordinary while r1 is active.
+    const whileActiveSnap = assertDefined(
+      store.runRepo.findConversation(bot.id, '/workspace'),
+    );
+    expect(whileActiveSnap.queued.map((r) => r.id)).toEqual([
+      reservedSteer.id,
+      ordinary.id,
+    ]);
+
+    // Competing host cannot claim anything while r1 is active.
+    expect(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 200,
+        hostStartedAt: 2000,
+        linkId: claimed1.link.id,
+      }),
+    ).toEqual({ status: 'lost-claim', reason: 'active-work' });
+
+    // Recovery settles r1 as interrupted -> reservedSteer still wins over ordinary.
+    store.runRepo.settleRun({
+      runId: r1.id,
+      state: 'interrupted',
+      error: 'HOST_RESTARTED',
+    });
+    const claimedAfterReconcile = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 200,
+        hostStartedAt: 2000,
+        linkId: claimed1.link.id,
+      }),
+    );
+    expect(claimedAfterReconcile.run.id).toBe(reservedSteer.id);
+    store.runRepo.settleRun({
+      runId: reservedSteer.id,
+      state: 'completed',
+    });
+
+    // When target run settled for a reason other than steered/interrupted (completed/failed/stopped),
+    // the steering run is demoted to ordinary FIFO order without being lost.
+    const claimedOrdinary = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 200,
+        hostStartedAt: 2000,
+        linkId: claimed1.link.id,
+      }),
+    );
+    expect(claimedOrdinary.run.id).toBe(ordinary.id);
+
+    const followBefore = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'follow-up before completed target',
+      }),
+    ).run;
+    const staleSteer = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'steer targeting naturally completed run',
+        steersRunId: claimedOrdinary.run.id,
+      }),
+    ).run;
+    store.runRepo.settleRun({
+      runId: claimedOrdinary.run.id,
+      state: 'completed',
+    });
+
+    const afterCompletedSnap = assertDefined(
+      store.runRepo.findConversation(bot.id, '/workspace'),
+    );
+    expect(afterCompletedSnap.queued.map((r) => r.id)).toEqual([
+      followBefore.id,
+      staleSteer.id,
+    ]);
+    const claimedFollow = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 200,
+        hostStartedAt: 2000,
+        linkId: claimed1.link.id,
+      }),
+    );
+    expect(claimedFollow.run.id).toBe(followBefore.id);
+    store.runRepo.settleRun({ runId: followBefore.id, state: 'completed' });
+
+    const claimedStaleSteer = expectClaimed(
+      store.runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: 1,
+        botRevision: 1,
+        botName: bot.name,
+        config: makeConfig(),
+        hostPid: 200,
+        hostStartedAt: 2000,
+        linkId: claimed1.link.id,
+      }),
+    );
+    expect(claimedStaleSteer.run.id).toBe(staleSteer.id);
+  });
 });

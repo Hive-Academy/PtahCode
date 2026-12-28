@@ -81,9 +81,11 @@ export interface PendingRolloverCleanup {
   readonly oldSessionId: string;
   readonly oldTabId: string;
   readonly summaryRunId: string | null;
+  readonly kickoffRunId: string | null;
   reason: string;
   stopRequested: boolean;
   acknowledgedByEvent: boolean;
+  lastErrorCode: string | null;
   inProgress: Promise<boolean> | null;
 }
 

@@ -39,8 +39,11 @@ export const SQL_BIND_LINK_SESSION =
 export const SQL_RUN_BY_ID = `${RUN_SELECT} WHERE r.id = ?`;
 export const SQL_RUN_BY_CLIENT_MSG = `${RUN_SELECT} WHERE r.conversation_id = ? AND r.client_message_id = ?`;
 export const SQL_RUN_BY_ID_AND_CONV = `${RUN_SELECT} WHERE r.id = ? AND r.conversation_id = ?`;
-export const SQL_NEXT_QUEUED_RUN = `${RUN_SELECT} WHERE r.conversation_id = ? AND r.state = 'queued' ORDER BY CASE WHEN r.steers_run_id IS NOT NULL THEN 0 ELSE 1 END, r.sequence ASC LIMIT 1`;
-export const SQL_QUEUED_RUNS = `${RUN_SELECT} WHERE r.conversation_id = ? AND r.state = 'queued' ORDER BY CASE WHEN r.steers_run_id IS NOT NULL THEN 0 ELSE 1 END, r.sequence ASC`;
+const STEER_PRIORITY_ORDER =
+  "CASE WHEN r.steers_run_id IS NOT NULL AND EXISTS (SELECT 1 FROM bot_runs target WHERE target.id = r.steers_run_id AND target.state IN ('starting', 'running', 'steered', 'interrupted')) THEN 0 ELSE 1 END, r.sequence ASC";
+
+export const SQL_NEXT_QUEUED_RUN = `${RUN_SELECT} WHERE r.conversation_id = ? AND r.state = 'queued' ORDER BY ${STEER_PRIORITY_ORDER} LIMIT 1`;
+export const SQL_QUEUED_RUNS = `${RUN_SELECT} WHERE r.conversation_id = ? AND r.state = 'queued' ORDER BY ${STEER_PRIORITY_ORDER}`;
 export const SQL_QUEUED_RUNS_FIFO = `${RUN_SELECT} WHERE r.conversation_id = ? AND r.state = 'queued' ORDER BY r.sequence ASC`;
 export const SQL_ACTIVE_RUN_FOR_CONV = `${RUN_SELECT} WHERE r.conversation_id = ? AND r.state IN ('starting', 'running') LIMIT 1`;
 export const SQL_LIST_RUNS = `${RUN_SELECT} WHERE r.conversation_id = ? ORDER BY r.sequence DESC LIMIT ?`;

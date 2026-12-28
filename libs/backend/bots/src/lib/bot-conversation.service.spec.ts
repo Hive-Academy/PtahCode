@@ -1605,4 +1605,473 @@ describe('BotConversationService', () => {
       service.dispose();
     }
   });
+
+  it('M3: crash after steering reservation recovers on duplicate clientMessageId retry via service.message without double-enqueue or double-interrupt', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const conv = stores.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: ROOT,
+    }).conversation;
+
+    const deadRun = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Dead host active turn',
+    });
+    const claimed = stores.runRepo.claimNext({
+      conversationId: conv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: bot.name,
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'ask',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+        },
+      },
+      hostPid: 999_999,
+      hostStartedAt: 1000,
+      initialTabId: 'tab-dead-steer',
+    });
+    if (claimed.status !== 'claimed') throw new Error('Expected claim');
+    stores.runRepo.bindSession(claimed.link.tabId, 'sdk-dead-steer');
+    stores.runRepo.markRunning(deadRun.id);
+
+    const ordinary = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: randomUUID(),
+      source: 'ui',
+      prompt: 'Ordinary follow-up before steer',
+    });
+    const steerClientId = randomUUID();
+    const reservedSteer = enqueueOrThrow(stores.runRepo, {
+      conversationId: conv.id,
+      clientMessageId: steerClientId,
+      mode: 'queue',
+      source: 'ui',
+      prompt: 'Reserved steer before crash',
+      steersRunId: deadRun.id,
+    });
+
+    const { host, sent } = createFakeHost({
+      processAlive: (pid) => pid !== 999_999,
+    });
+    const service = createService(stores, host);
+    try {
+      const retried = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Reserved steer before crash',
+        clientMessageId: steerClientId,
+        mode: 'steer',
+      });
+      expect(retried.run.id).toBe(reservedSteer.id);
+      expect(retried.run.state).toBe('running');
+      expect(host.interruptTurn).not.toHaveBeenCalled();
+      expect(sent.map((s) => s.runId)).toEqual([reservedSteer.id]);
+      expect(retried.conversation.queued.map((r) => r.id)).toEqual([
+        ordinary.id,
+      ]);
+      expect(
+        stores.runRepo
+          .listRuns({ conversationId: conv.id })
+          .runs.filter((r) => r.clientMessageId === steerClientId),
+      ).toHaveLength(1);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('N1 residue: service.stop retries failed rollover release without repeating retirement and cancels queued runs only after release succeeds', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, emit } = createFakeHost();
+    (host.start as jest.Mock)
+      .mockImplementationOnce(async (input) => ({
+        started: true as const,
+        sessionId: `sdk-${input.tabId}`,
+      }))
+      .mockResolvedValueOnce({
+        started: false,
+        code: 'PROVIDER_SESSION_UNAVAILABLE',
+        reason: 'Kickoff failed',
+      });
+
+    const service = createService(stores, host);
+    const origFailRollover = stores.runRepo.failRollover.bind(stores.runRepo);
+    const failRolloverSpy = jest
+      .spyOn(stores.runRepo, 'failRollover')
+      .mockImplementationOnce(() => {
+        throw new Error('SQLITE_BUSY');
+      });
+
+    try {
+      const m1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Initial turn',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const sessionId = m1.conversation.activeLink?.sessionId;
+      if (!sessionId) throw new Error('Expected session');
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: m1.run.id,
+        outcome: 'completed',
+      });
+
+      const queued = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Queued before rollover',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      // Complete m1 first? Actually queued ran because m1 already settled; start a new active run?
+      // Wait: queued became active when m1 settled, so settle queued first to make conversation idle,
+      // then enqueue a queued run during rollover.
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: queued.run.id,
+        outcome: 'completed',
+      });
+
+      const rolloverPromise = service.rollover({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      const duringRollover = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Queued during rollover',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+
+      const rolled = await rolloverPromise;
+      expect(rolled.outcome).toBe('kept');
+      expect(
+        stores.runRepo.findConversation(bot.id, ROOT)?.conversation
+          .rolloverToken,
+      ).not.toBeNull();
+      expect(
+        stores.runRepo.findConversation(bot.id, ROOT)?.queued.map((r) => r.id),
+      ).toEqual([duringRollover.run.id]);
+
+      (host.end as jest.Mock).mockClear();
+      const stopped = await service.stop({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(host.end).not.toHaveBeenCalled();
+      expect(failRolloverSpy).toHaveBeenCalledTimes(2);
+      expect(
+        stores.runRepo.findConversation(bot.id, ROOT)?.conversation
+          .rolloverToken,
+      ).toBeNull();
+      expect(stopped.cancelled.map((r) => r.id)).toEqual([
+        duringRollover.run.id,
+      ]);
+      expect(stopped.conversation.phase).toBe('idle');
+    } finally {
+      failRolloverSpy.mockImplementation(origFailRollover);
+      failRolloverSpy.mockRestore();
+      service.dispose();
+    }
+  });
+
+  it('Major 1: service.message does not dispatch a failed steer after failQueuedRun write failure, commits rejection on completion, and handles duplicate retry', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, emit, started, sent } = createFakeHost();
+    const service = createService(stores, host);
+    const origFailQueued = stores.runRepo.failQueuedRun.bind(stores.runRepo);
+    let failWrites = true;
+    const failSpy = jest
+      .spyOn(stores.runRepo, 'failQueuedRun')
+      .mockImplementation((runId, errorCode) => {
+        if (failWrites) {
+          throw new Error('SQLITE_BUSY');
+        }
+        return origFailQueued(runId, errorCode);
+      });
+
+    try {
+      const m1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Active turn',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const sessionId = m1.conversation.activeLink?.sessionId;
+      if (!sessionId) throw new Error('Expected session');
+
+      (host.interruptTurn as jest.Mock).mockResolvedValueOnce(false);
+      const steerClientId = randomUUID();
+      await expect(
+        service.message({
+          botId: bot.id,
+          workspaceRoot: ROOT,
+          prompt: 'Rejected steer prompt',
+          clientMessageId: steerClientId,
+          mode: 'steer',
+        }),
+      ).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+
+      failWrites = false;
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: m1.run.id,
+        outcome: 'completed',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      const retry = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Rejected steer prompt',
+        clientMessageId: steerClientId,
+        mode: 'steer',
+      });
+      expect(retry.run.state).toBe('failed');
+      expect(retry.run.error).toBe('BOT_ACTIVE_WORK');
+      expect(started.map((s) => s.prompt)).toEqual(['Active turn']);
+      expect(sent).toHaveLength(0);
+    } finally {
+      failSpy.mockImplementation(origFailQueued);
+      failSpy.mockRestore();
+      service.dispose();
+    }
+  });
+
+  it('Major 2: preserves natural completed outcome when completion arrives before deferred interrupt resolves false and runs older follow-up first', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, emit, started, sent } = createFakeHost();
+    const service = createService(stores, host);
+
+    try {
+      const m1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'First active turn',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const sessionId = m1.conversation.activeLink?.sessionId;
+      if (!sessionId) throw new Error('Expected session');
+
+      const olderFollowUp = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Older ordinary follow-up',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+
+      let resolveInterrupt: ((value: boolean) => void) | undefined;
+      (host.interruptTurn as jest.Mock).mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveInterrupt = resolve;
+          }),
+      );
+
+      const steerPromise = service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Steering message',
+        clientMessageId: randomUUID(),
+        mode: 'steer',
+      });
+
+      // Wait until interruptTurn has been invoked and is pending.
+      for (let i = 0; i < 20 && !resolveInterrupt; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      expect(resolveInterrupt).toBeDefined();
+
+      // Natural completion arrives while interruptTurn is still pending.
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: m1.run.id,
+        outcome: 'completed',
+      });
+
+      resolveInterrupt?.(false);
+      const steerResult = await steerPromise;
+
+      const history = stores.runRepo.listRuns({
+        conversationId: m1.conversation.id,
+      }).runs;
+      const targetRow = history.find((r) => r.id === m1.run.id);
+      expect(targetRow?.state).toBe('completed');
+      expect(targetRow?.error).toBeNull();
+
+      // Older ordinary follow-up runs BEFORE the steering run.
+      expect(started.map((s) => s.runId)).toEqual([m1.run.id]);
+      expect(sent.map((s) => s.runId)).toEqual([olderFollowUp.run.id]);
+      expect(steerResult.conversation.activeRun?.id).toBe(olderFollowUp.run.id);
+      expect(steerResult.conversation.queued.map((r) => r.id)).toEqual([
+        steerResult.run.id,
+      ]);
+
+      // Once older follow-up completes, steering run executes next.
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: olderFollowUp.run.id,
+        outcome: 'completed',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(sent.map((s) => s.runId)).toEqual([
+        olderFollowUp.run.id,
+        steerResult.run.id,
+      ]);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('Major 2: preserves natural failed outcome during deferred interrupt and runs older follow-up first, while recording steered when interrupted arrives', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, emit, started, sent } = createFakeHost();
+    const service = createService(stores, host);
+
+    try {
+      const m1 = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Turn that fails naturally',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+      const sessionId = m1.conversation.activeLink?.sessionId;
+      if (!sessionId) throw new Error('Expected session');
+
+      const olderFollowUp = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Older follow-up after failure',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+
+      let resolveInterrupt: ((value: boolean) => void) | undefined;
+      (host.interruptTurn as jest.Mock).mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveInterrupt = resolve;
+          }),
+      );
+
+      const steerPromise = service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Steer during failing turn',
+        clientMessageId: randomUUID(),
+        mode: 'steer',
+      });
+      for (let i = 0; i < 20 && !resolveInterrupt; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: m1.run.id,
+        outcome: 'failed',
+        errorCode: 'PROVIDER_SESSION_RUNTIME_FAILED',
+      });
+      resolveInterrupt?.(false);
+      const steerResult = await steerPromise;
+
+      const afterFailure = stores.runRepo
+        .listRuns({ conversationId: m1.conversation.id })
+        .runs.find((r) => r.id === m1.run.id);
+      expect(afterFailure?.state).toBe('failed');
+      expect(afterFailure?.error).toBe('PROVIDER_SESSION_RUNTIME_FAILED');
+      expect(started.map((s) => s.runId)).toEqual([m1.run.id]);
+      expect(sent.map((s) => s.runId)).toEqual([olderFollowUp.run.id]);
+
+      // Complete olderFollowUp so steerResult becomes active, then verify real interrupt ack sets steered.
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: olderFollowUp.run.id,
+        outcome: 'completed',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(sent.map((s) => s.runId)).toEqual([
+        olderFollowUp.run.id,
+        steerResult.run.id,
+      ]);
+
+      const queuedBeforeAck = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Ordinary while steerResult active',
+        clientMessageId: randomUUID(),
+        mode: 'queue',
+      });
+
+      let resolveAckInterrupt: ((value: boolean) => void) | undefined;
+      (host.interruptTurn as jest.Mock).mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveAckInterrupt = resolve;
+          }),
+      );
+      const winningSteerPromise = service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Winning steer',
+        clientMessageId: randomUUID(),
+        mode: 'steer',
+      });
+      for (let i = 0; i < 20 && !resolveAckInterrupt; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: steerResult.run.id,
+        outcome: 'interrupted',
+        errorCode: 'SESSION_ENDED',
+      });
+      resolveAckInterrupt?.(true);
+      const winningSteer = await winningSteerPromise;
+
+      const steeredRow = stores.runRepo
+        .listRuns({ conversationId: m1.conversation.id })
+        .runs.find((r) => r.id === steerResult.run.id);
+      expect(steeredRow?.state).toBe('steered');
+      expect(steeredRow?.error).toBeNull();
+      expect(winningSteer.conversation.activeRun?.id).toBe(winningSteer.run.id);
+      expect(winningSteer.conversation.queued.map((r) => r.id)).toEqual([
+        queuedBeforeAck.run.id,
+      ]);
+    } finally {
+      service.dispose();
+    }
+  });
 });

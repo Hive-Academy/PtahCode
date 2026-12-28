@@ -514,12 +514,16 @@ export class BotRolloverCoordinator {
     for (const cleanup of [...this.pendingCleanups.values()]) {
       if (!matchesSummaryHostEvent(event, cleanup)) continue;
       cleanup.acknowledgedByEvent = true;
+      const eventErrorCode =
+        event.errorCode ??
+        (event.type === 'session-ended' ? 'SESSION_ENDED' : null);
+      if (eventErrorCode !== null) {
+        cleanup.lastErrorCode = eventErrorCode;
+      }
       if (cleanup.inProgress === null) {
         this.completePendingCleanup(cleanup, {
           fromBackgroundEvent: true,
-          errorCode:
-            event.errorCode ??
-            (event.type === 'session-ended' ? 'SESSION_ENDED' : null),
+          errorCode: cleanup.lastErrorCode,
         });
       }
       return true;
@@ -550,8 +554,12 @@ export class BotRolloverCoordinator {
       if (pending) {
         pending.stopRequested = true;
         throw new BotDomainError(
-          'BOT_ACTIVE_WORK',
-          'Failed to interrupt the active turn.',
+          pending.acknowledgedByEvent
+            ? 'PERSISTENCE_UNAVAILABLE'
+            : 'BOT_ACTIVE_WORK',
+          pending.acknowledgedByEvent
+            ? 'Failed to release rollover ownership.'
+            : 'Failed to interrupt the active turn.',
         );
       }
       return;
@@ -564,8 +572,12 @@ export class BotRolloverCoordinator {
     const confirmed = await this.retryPendingCleanup(pending);
     if (!confirmed) {
       throw new BotDomainError(
-        'BOT_ACTIVE_WORK',
-        'Failed to interrupt the active turn.',
+        pending.acknowledgedByEvent
+          ? 'PERSISTENCE_UNAVAILABLE'
+          : 'BOT_ACTIVE_WORK',
+        pending.acknowledgedByEvent
+          ? 'Failed to release rollover ownership.'
+          : 'Failed to interrupt the active turn.',
       );
     }
   }
@@ -793,9 +805,17 @@ export class BotRolloverCoordinator {
       );
     }
 
-    if (summaryTerminatedOrRetired) {
-      this.failRolloverSafely(flight.conversationId, flight.token, cleanReason);
-    } else {
+    const tokenReleased = summaryTerminatedOrRetired
+      ? this.tryReleaseRolloverToken(
+          flight.conversationId,
+          bot.id,
+          workspaceRoot,
+          flight.token,
+          cleanReason,
+        )
+      : false;
+
+    if (!tokenReleased) {
       this.pendingCleanups.set(flight.conversationId, {
         conversationId: flight.conversationId,
         botId: bot.id,
@@ -804,9 +824,14 @@ export class BotRolloverCoordinator {
         oldSessionId: flight.oldSessionId,
         oldTabId: flight.oldTabId,
         summaryRunId: flight.summaryRunId,
+        kickoffRunId: flight.kickoffRunId,
         reason: cleanReason,
         stopRequested: flight.skipPumpOnStop,
-        acknowledgedByEvent: false,
+        acknowledgedByEvent: summaryTerminatedOrRetired,
+        lastErrorCode:
+          terminalState === 'stopped'
+            ? null
+            : 'PROVIDER_SESSION_RUNTIME_FAILED',
         inProgress: null,
       });
     }
@@ -814,11 +839,7 @@ export class BotRolloverCoordinator {
     if (flight.candidateSessionId !== null) {
       await this.safeEndSession(flight.candidateSessionId);
     }
-    if (
-      summaryTerminatedOrRetired &&
-      !flight.skipPumpOnStop &&
-      !this.disposed
-    ) {
+    if (tokenReleased && !flight.skipPumpOnStop && !this.disposed) {
       await this.deps.onQueueReady(
         flight.conversationId,
         bot.id,
@@ -907,23 +928,42 @@ export class BotRolloverCoordinator {
     };
   }
 
-  private failRolloverSafely(
+  private tryReleaseRolloverToken(
     conversationId: string,
+    botId: string,
+    workspaceRoot: string,
     token: string,
     reason: string,
-  ): void {
+  ): boolean {
     try {
       this.deps.runRepository.failRollover(conversationId, token, reason);
+      return true;
     } catch (error: unknown) {
-      if (!(
-        error instanceof BotRunRepositoryError && error.code === 'conflict'
-      )) {
+      // degradation-audit: reported — logged; false keeps cleanup pending until release succeeds or token changes
+      if (error instanceof BotRunRepositoryError && error.code === 'conflict') {
+        return true;
+      }
+      logInternalBotFailure(
+        this.deps.logger,
+        'Failed to record rollover failure',
+        error,
+      );
+      try {
+        const snapshot = this.deps.runRepository.findConversation(
+          botId,
+          workspaceRoot,
+        );
+        if (!snapshot || snapshot.conversation.rolloverToken !== token) {
+          return true;
+        }
+      } catch (rereadError: unknown) {
         logInternalBotFailure(
           this.deps.logger,
-          'Failed to record rollover failure',
-          error,
+          'Failed to reread conversation after rollover release failure',
+          rereadError,
         );
       }
+      return false;
     }
   }
 
@@ -934,15 +974,17 @@ export class BotRolloverCoordinator {
       return cleanup.inProgress;
     }
     const attempt = (async () => {
-      const retired = await this.safeEndSession(cleanup.oldSessionId);
-      const confirmed = retired || cleanup.acknowledgedByEvent;
+      const confirmed = cleanup.acknowledgedByEvent
+        ? true
+        : await this.safeEndSession(cleanup.oldSessionId);
       if (confirmed) {
-        this.completePendingCleanup(cleanup, {
+        cleanup.acknowledgedByEvent = true;
+        return this.completePendingCleanup(cleanup, {
           fromBackgroundEvent: false,
-          errorCode: null,
+          errorCode: cleanup.lastErrorCode,
         });
       }
-      return confirmed;
+      return false;
     })();
     cleanup.inProgress = attempt;
     try {
@@ -960,18 +1002,29 @@ export class BotRolloverCoordinator {
       readonly fromBackgroundEvent: boolean;
       readonly errorCode: string | null;
     },
-  ): void {
+  ): boolean {
     if (this.pendingCleanups.get(cleanup.conversationId) !== cleanup) {
-      return;
+      return true;
     }
-    this.pendingCleanups.delete(cleanup.conversationId);
 
-    const snapshot = this.deps.runRepository.findConversation(
-      cleanup.botId,
-      cleanup.workspaceRoot,
-    );
+    let snapshot: BotConversationSnapshot | null;
+    try {
+      snapshot = this.deps.runRepository.findConversation(
+        cleanup.botId,
+        cleanup.workspaceRoot,
+      );
+    } catch (error: unknown) {
+      // degradation-audit: reported — logged; false keeps cleanup pending until conversation read and release succeed
+      logInternalBotFailure(
+        this.deps.logger,
+        'Failed to read conversation during rollover cleanup',
+        error,
+      );
+      return false;
+    }
     if (!snapshot || snapshot.conversation.rolloverToken !== cleanup.token) {
-      return;
+      this.pendingCleanups.delete(cleanup.conversationId);
+      return true;
     }
 
     if (cleanup.summaryRunId !== null) {
@@ -984,15 +1037,31 @@ export class BotRolloverCoordinator {
           : (options.errorCode ?? 'PROVIDER_SESSION_RUNTIME_FAILED'),
       );
     }
+    if (cleanup.kickoffRunId !== null) {
+      const terminalState = cleanup.stopRequested ? 'stopped' : 'failed';
+      this.settleRunSafely(
+        cleanup.kickoffRunId,
+        terminalState,
+        terminalState === 'stopped'
+          ? null
+          : (options.errorCode ?? 'PROVIDER_SESSION_RUNTIME_FAILED'),
+      );
+    }
 
-    this.failRolloverSafely(
+    const released = this.tryReleaseRolloverToken(
       cleanup.conversationId,
+      cleanup.botId,
+      cleanup.workspaceRoot,
       cleanup.token,
       cleanup.reason,
     );
+    if (!released) {
+      return false;
+    }
+    this.pendingCleanups.delete(cleanup.conversationId);
 
     if (!options.fromBackgroundEvent || this.disposed) {
-      return;
+      return true;
     }
     if (cleanup.stopRequested) {
       try {
@@ -1004,7 +1073,7 @@ export class BotRolloverCoordinator {
           error,
         );
       }
-      return;
+      return true;
     }
     void this.deps
       .onQueueReady(
@@ -1019,6 +1088,7 @@ export class BotRolloverCoordinator {
           error,
         );
       });
+    return true;
   }
 
   private markRunningIfStillStarting(runId: string): void {

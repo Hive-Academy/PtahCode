@@ -108,17 +108,21 @@ existing chat patterns". The mandatory Electron visual check (both themes) appli
 
 - Second independent review (codex): `review-logic-2.md`, CHANGES REQUIRED: 2 blockers (B1 summary not
   tool-free, B2 kickoff on a revoked policy), majors M1-M6, one minor. Fix lanes G1 (B1, B2, M1, M2, M4),
-  G2 (one availability predicate), G3 (UI M5, M6) fixed them. Third review: `review-logic-3.md`.
-- Accepted follow-up, not fixed in this PR: **M3** steering has no durable intent. A crash between
-  interrupting the active turn and inserting the steering run drops the steer, and a second host on the
-  same database can claim a queued follow-up in that gap. Steering is best effort in phase 2b: the user can
-  send the message again. A durable reservation (client id and target run reserved before the interrupt,
-  settled on acknowledgement, resolved during recovery) belongs to phase 3 with multi-host dispatch.
+  G2 (one availability predicate), G3 (UI M5, M6) fixed them.
+- Third and fourth review (`review-logic-3.md`, `review-logic-4.md`): N1-N4 in the rollover failure paths.
+  Lane G4 fixed N2, N3, N4 and most of N1.
+- Orchestrator decision: M3 (durable steering intent) and the N1 residue are fixed in this PR, not deferred.
+  Lane G5: the steering run is reserved durably before the interrupt; an unconfirmed interrupt fails the
+  reservation; reconcile dispatches an orphaned reservation; the owner token release is retried by Stop.
+  `review-logic-5.md` found two majors (a rejected steer could still run; natural completion during an
+  interrupt was settled as steered). Lane G6 fixed both. `review-logic-6.md`: APPROVED.
+- Disputed, no change: `review-logic-5.md` Major 3 (successive steers can delay ordinary queued work).
+  Steering is an explicit user action with priority over queued follow-ups; the queued work runs when the
+  user stops steering.
+- Known limit: a steer rejection whose failure write cannot commit stays rejected for the process
+  lifetime only. After a restart it looks like a crash after reservation and reconcile dispatches it
+  (at-least-once for an uncertain outcome).
 - Visual check: opt-in shot spec `apps/ptah-electron-e2e/src/design-preview/bots-conversation.shot.ts`
   (real bot CRUD, mocked conversation RPC), 7 states in both Ptah Glass themes. PNGs stay local and
   git-ignored under `.ptah/specs/TASK_2026_2642_0d0c/screens/`.
 - The "Talk to bot" design is not approved; it is built from existing chat patterns.
-- Fourth review (`review-logic-4.md`, only N1-N4): N2, N3, N4 fixed. N1 has one open residue, accepted as a
-  follow-up: after a rollover summary is terminally acknowledged, a failed SQLite write while the owner token is
-  released is logged and not retried by Stop; the owner token then stays until the process restarts and
-  reconcile clears it. It needs two faults at once (a stuck summary and a failing local write).
