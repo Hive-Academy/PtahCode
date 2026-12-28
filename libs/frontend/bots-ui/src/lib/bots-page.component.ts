@@ -14,7 +14,11 @@ import {
   ElectronLayoutService,
   WORKSPACE_COORDINATOR,
 } from '@ptah-extension/core';
-import type { BotSummary, InstalledSkill } from '@ptah-extension/shared';
+import type {
+  BotRecord,
+  BotSummary,
+  InstalledSkill,
+} from '@ptah-extension/shared';
 import {
   PROVIDER_MODELS_LOADER,
   PtahAlertComponent,
@@ -28,6 +32,8 @@ import {
   PtahStatePanelComponent,
 } from '@ptah-extension/ui';
 import { LucideAngularModule, Search } from 'lucide-angular';
+import { BotConversationPanelComponent } from './bot-conversation-panel.component';
+import { BotConversationStore } from './bot-conversation.store';
 import { BotEditorComponent } from './bot-editor.component';
 import { BotListRowComponent } from './bot-list-row.component';
 import { BotsStore } from './bots.store';
@@ -39,6 +45,7 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     LucideAngularModule,
+    BotConversationPanelComponent,
     BotEditorComponent,
     BotListRowComponent,
     PtahAlertComponent,
@@ -53,6 +60,7 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
   ],
   providers: [
     BotsStore,
+    BotConversationStore,
     { provide: PROVIDER_MODELS_LOADER, useClass: BotsProviderModelsLoader },
   ],
   styleUrl: './bots-page.css',
@@ -114,13 +122,15 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
         on the host computer.
       </ptah-alert>
     }
-    <ptah-alert tone="info" title="Bots cannot start yet" [compact]="true">
-      @if (store.canCreate() && store.canUpdate()) {
-        You can create and edit bots now.
-      }
-      Starting a bot, and triggers such as schedules and messages, come in later
-      updates.
-    </ptah-alert>
+    @if (!store.canTalk()) {
+      <ptah-alert tone="info" title="Bots cannot start yet" [compact]="true">
+        @if (store.canCreate() && store.canUpdate()) {
+          You can create and edit bots now.
+        }
+        Starting a bot, and triggers such as schedules and messages, come in
+        later updates.
+      </ptah-alert>
+    }
     @if (workspaceNotice()) {
       <p role="status" aria-live="polite">{{ workspaceNotice() }}</p>
     }
@@ -229,9 +239,11 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
                 <ptah-bot-list-row
                   [bot]="bot"
                   [selected]="store.selected()?.id === bot.id"
+                  [executionAvailable]="store.canTalk()"
                   [lastEdit]="lastEdit(bot)"
                   [avatar]="avatarFor(bot)"
                   (selectedBot)="selectBot($event)"
+                  (talkToBot)="talkToBot($event)"
                   (avatarNeeded)="requestAvatar(bot, $event)"
                   (avatarRetry)="requestAvatar(bot, $event, true)"
                 />
@@ -271,13 +283,23 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
           </div>
         </div>
         <div detail>
-          <ptah-bot-editor
-            [installedSkills]="installedSkills()"
-            [knownToolIds]="knownToolIds()"
-            [catalogLoaded]="catalogLoaded()"
-            [catalogLoading]="catalogLoading()"
-            [catalogFailed]="catalogFailed()"
-          />
+          @if (detailMode() === 'talk' && conversationBot(); as activeBot) {
+            <ptah-bot-conversation-panel
+              [bot]="activeBot"
+              [workspaceRoot]="conversationWorkspaceRoot(activeBot)"
+              [executionAvailable]="store.canTalk()"
+              (editBot)="openEditorFromTalk()"
+            />
+          } @else {
+            <ptah-bot-editor
+              [installedSkills]="installedSkills()"
+              [knownToolIds]="knownToolIds()"
+              [catalogLoaded]="catalogLoaded()"
+              [catalogLoading]="catalogLoading()"
+              [catalogFailed]="catalogFailed()"
+              (talkRequested)="talkToBot($event)"
+            />
+          }
         </div>
         <ptah-state-panel
           class="selection-prompt"
@@ -293,6 +315,7 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
 export class BotsPageComponent {
   protected readonly searchIcon = Search;
   protected readonly store = inject(BotsStore);
+  protected readonly conversationStore = inject(BotConversationStore);
   private readonly rpc = inject(ClaudeRpcService);
   private readonly layout = inject(ElectronLayoutService);
   private readonly coordinator = inject(WORKSPACE_COORDINATOR);
@@ -306,6 +329,10 @@ export class BotsPageComponent {
     source: this.hasDraft,
     computation: () => false,
   });
+  protected readonly detailMode = signal<'edit' | 'talk'>('edit');
+  protected readonly conversationBot = computed<BotRecord | BotSummary | null>(
+    () => this.store.selected(),
+  );
   protected readonly workspaceNotice = signal('');
   protected readonly firstLoading = computed(
     () => this.store.loading() && this.store.list() === null,
@@ -391,6 +418,8 @@ export class BotsPageComponent {
           const dirty = this.store.dirty();
           this.store.clearList();
           this.store.clearSelection();
+          this.conversationStore.clear();
+          this.detailMode.set('edit');
           this.detailOpen.set(false);
           this.workspaceNotice.set(
             dirty
@@ -497,9 +526,54 @@ export class BotsPageComponent {
     if (confirmed) this.store.discard();
     return confirmed;
   }
+  protected conversationWorkspaceRoot(bot: BotRecord | BotSummary): string {
+    if (bot.scope.kind === 'workspace') return bot.scope.workspaceRoot;
+    return (
+      this.layout.activeWorkspace()?.path ??
+      this.store.workspaceRoots()[0] ??
+      ''
+    );
+  }
+  protected async talkToBot(id: string): Promise<void> {
+    if (this.busy() || !this.store.canTalk()) return;
+    this.workspaceNotice.set('');
+    this.navigating.set(true);
+    const generation = this.workspaceGeneration;
+    try {
+      if (
+        !(await this.leaveDraft()) ||
+        generation !== this.workspaceGeneration
+      ) {
+        return;
+      }
+      if (id !== this.store.selected()?.id) {
+        await this.store.select(id);
+      }
+      if (generation !== this.workspaceGeneration) return;
+      const bot =
+        this.store.selected() ??
+        this.store.summaries().find((item) => item.id === id) ??
+        null;
+      if (!bot) return;
+      this.detailMode.set('talk');
+      this.detailOpen.set(true);
+      const root = this.conversationWorkspaceRoot(bot);
+      if (root && bot.enabled && bot.archivedAt == null) {
+        void this.conversationStore.open(bot.id, root);
+      }
+    } finally {
+      this.navigating.set(false);
+    }
+  }
+  protected openEditorFromTalk(): void {
+    this.conversationStore.clear();
+    this.detailMode.set('edit');
+  }
   protected async selectBot(id: string): Promise<void> {
     if (this.busy()) return;
     this.workspaceNotice.set('');
+    this.conversationStore.clear();
+    this.detailMode.set('edit');
     if (id === this.store.selected()?.id) {
       this.detailOpen.set(true);
       return;
@@ -521,6 +595,8 @@ export class BotsPageComponent {
   protected async newBot(): Promise<void> {
     if (this.busy() || !this.store.canCreate()) return;
     this.workspaceNotice.set('');
+    this.conversationStore.clear();
+    this.detailMode.set('edit');
     this.navigating.set(true);
     const generation = this.workspaceGeneration;
     try {
@@ -548,8 +624,14 @@ export class BotsPageComponent {
     this.navigating.set(true);
     const generation = this.workspaceGeneration;
     try {
-      if ((await this.leaveDraft()) && generation === this.workspaceGeneration)
+      if (
+        (await this.leaveDraft()) &&
+        generation === this.workspaceGeneration
+      ) {
+        this.conversationStore.clear();
+        this.detailMode.set('edit');
         this.detailOpen.set(false);
+      }
     } finally {
       this.navigating.set(false);
     }

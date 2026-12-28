@@ -482,6 +482,30 @@ describe('Bot editor', () => {
     expect(store.draft()?.definition.avatar).toBeUndefined();
     expect(uploadAvatar).toHaveBeenCalledTimes(1);
   });
+  it('shows Talk to bot button only when executionAvailable is true and bot is enabled and emits talkRequested', async () => {
+    const fixture = await setup({ ...record, enabled: true });
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="editor-talk-to-bot"]'),
+    ).toBeNull();
+
+    get.mockResolvedValue(
+      new RpcResult(true, {
+        record: { ...record, enabled: true },
+        diagnostics: [],
+        executionAvailable: true,
+      }),
+    );
+    await store.select(record.id);
+    fixture.detectChanges();
+    const talkBtn = fixture.nativeElement.querySelector(
+      '[data-testid="editor-talk-to-bot"]',
+    ) as HTMLButtonElement | null;
+    expect(talkBtn).not.toBeNull();
+    const requested = jest.fn();
+    fixture.componentInstance.talkRequested.subscribe(requested);
+    talkBtn?.click();
+    expect(requested).toHaveBeenCalledWith(record.id);
+  });
 });
 
 describe('Bot save bar', () => {

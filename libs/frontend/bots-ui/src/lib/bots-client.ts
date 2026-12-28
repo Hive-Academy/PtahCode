@@ -3,11 +3,18 @@ import { ClaudeRpcService, type RpcResult } from '@ptah-extension/core';
 import type {
   BotAvatarGetResult,
   BotAvatarUploadResult,
+  BotsConversationRpcMethods,
   BotsDeleteResult,
   BotsGetResult,
   BotsListResult,
+  BotsMessageResult,
   BotsPreviewImportResult,
+  BotsRolloverResult,
   BotsRpcMethods,
+  BotsRunsResult,
+  BotsStartResult,
+  BotsStatusResult,
+  BotsStopResult,
   BotsWriteResult,
 } from '@ptah-extension/shared';
 
@@ -81,5 +88,41 @@ export class BotsClient {
     params: BotsRpcMethods['bots:get-avatar']['params'],
   ): Promise<RpcResult<BotAvatarGetResult>> {
     return this.rpc.call('bots:get-avatar', params);
+  }
+
+  public start(
+    params: BotsConversationRpcMethods['bots:start']['params'],
+  ): Promise<RpcResult<BotsStartResult>> {
+    return this.rpc.call('bots:start', params);
+  }
+
+  public message(
+    params: BotsConversationRpcMethods['bots:message']['params'],
+  ): Promise<RpcResult<BotsMessageResult>> {
+    return this.rpc.call('bots:message', params);
+  }
+
+  public stop(
+    params: BotsConversationRpcMethods['bots:stop']['params'],
+  ): Promise<RpcResult<BotsStopResult>> {
+    return this.rpc.call('bots:stop', params);
+  }
+
+  public status(
+    params: BotsConversationRpcMethods['bots:status']['params'],
+  ): Promise<RpcResult<BotsStatusResult>> {
+    return this.rpc.call('bots:status', params);
+  }
+
+  public rollover(
+    params: BotsConversationRpcMethods['bots:rollover']['params'],
+  ): Promise<RpcResult<BotsRolloverResult>> {
+    return this.rpc.call('bots:rollover', params);
+  }
+
+  public runs(
+    params: BotsConversationRpcMethods['bots:runs']['params'],
+  ): Promise<RpcResult<BotsRunsResult>> {
+    return this.rpc.call('bots:runs', params);
   }
 }

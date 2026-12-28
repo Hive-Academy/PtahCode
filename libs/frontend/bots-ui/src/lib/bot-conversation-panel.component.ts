@@ -1,0 +1,365 @@
+/* Design not approved; built from existing chat patterns. */
+
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
+import type {
+  BotConversationPhase,
+  BotRecord,
+  BotRunState,
+  BotSessionLinkState,
+  BotSummary,
+} from '@ptah-extension/shared';
+import {
+  PtahAlertComponent,
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahDisclosureComponent,
+  PtahSkeletonComponent,
+  PtahStatePanelComponent,
+  PtahStatusComponent,
+  PtahTextareaDirective,
+  type PtahAlertTone,
+  type PtahStatus,
+} from '@ptah-extension/ui';
+import {
+  ArrowRightLeft,
+  Clock,
+  LucideAngularModule,
+  Send,
+  Square,
+  Zap,
+} from 'lucide-angular';
+import { BotConversationStore } from './bot-conversation.store';
+import { botRunErrorMessage } from './bot-error-messages';
+
+let nextPanelId = 0;
+
+const RUN_STATUS_MAP: Readonly<Record<BotRunState, PtahStatus>> = {
+  queued: 'queued',
+  starting: 'running',
+  running: 'running',
+  completed: 'completed',
+  failed: 'failed',
+  stopped: 'offline',
+  steered: 'completed',
+  interrupted: 'warning',
+  cancelled: 'offline',
+};
+
+const LINK_STATUS_MAP: Readonly<Record<BotSessionLinkState, PtahStatus>> = {
+  candidate: 'pending',
+  active: 'online',
+  superseded: 'completed',
+  failed: 'failed',
+};
+
+function capitalize(value: string): string {
+  return value ? value[0].toUpperCase() + value.slice(1) : '';
+}
+
+@Component({
+  selector: 'ptah-bot-conversation-panel',
+  standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [
+    LucideAngularModule,
+    PtahAlertComponent,
+    PtahBadgeDirective,
+    PtahButtonDirective,
+    PtahDisclosureComponent,
+    PtahSkeletonComponent,
+    PtahStatePanelComponent,
+    PtahStatusComponent,
+    PtahTextareaDirective,
+  ],
+  styleUrl: './bot-conversation-panel.css',
+  templateUrl: './bot-conversation-panel.component.html',
+})
+export class BotConversationPanelComponent {
+  protected readonly convStore = inject(BotConversationStore);
+  protected readonly sendIcon = Send;
+  protected readonly steerIcon = Zap;
+  protected readonly stopIcon = Square;
+  protected readonly clockIcon = Clock;
+  protected readonly rolloverIcon = ArrowRightLeft;
+
+  public readonly bot = input<BotSummary | BotRecord | null>(null);
+  public readonly workspaceRoot = input<string>('');
+  public readonly executionAvailable = input<boolean>(false);
+  public readonly editBot = output<void>();
+
+  protected readonly composerId = `bot-conversation-input-${++nextPanelId}`;
+  protected readonly draft = signal('');
+  protected readonly linksOpen = signal(true);
+
+  protected readonly displayName = computed(
+    () => this.convStore.conversation()?.botName ?? this.bot()?.name ?? 'Bot',
+  );
+  protected readonly displayRevision = computed(
+    () =>
+      this.convStore.conversation()?.currentRevision ??
+      this.bot()?.revision ??
+      0,
+  );
+  protected readonly disabledReason = computed<string | null>(() => {
+    if (!this.executionAvailable()) {
+      return 'Bot execution is not available on this host or client.';
+    }
+    const bot = this.bot();
+    if (!bot) return 'Select a bot to talk to it.';
+    if (bot.archivedAt != null) {
+      return 'This bot is archived. Restore it before talking to it.';
+    }
+    if (!bot.enabled) {
+      return 'This bot is disabled. Enable it before talking to it.';
+    }
+    if (!this.workspaceRoot().trim()) {
+      return 'Open a workspace folder before talking to this bot.';
+    }
+    return null;
+  });
+
+  protected readonly displayedPhase = computed<BotConversationPhase | null>(
+    () =>
+      this.convStore.rollingOver() ? 'rolling-over' : this.convStore.phase(),
+  );
+
+  protected readonly phaseStatus = computed<PtahStatus>(() => {
+    const phase = this.displayedPhase();
+    if (phase === 'working') return 'running';
+    if (phase === 'rolling-over') return 'needs-review';
+    return 'pending';
+  });
+
+  protected readonly phaseLabel = computed(() => {
+    const phase = this.displayedPhase();
+    if (phase === 'working') return 'Working';
+    if (phase === 'rolling-over') return 'Rolling over';
+    return 'Idle';
+  });
+
+  protected readonly isWorking = computed(
+    () =>
+      this.convStore.phase() === 'working' ||
+      this.convStore.activeRun() !== null,
+  );
+
+  protected readonly composerDisabled = computed(
+    () =>
+      this.disabledReason() !== null ||
+      this.convStore.conversation() === null ||
+      this.convStore.loading() ||
+      this.displayedPhase() === 'rolling-over',
+  );
+
+  protected readonly canSend = computed(
+    () =>
+      !this.composerDisabled() &&
+      !this.convStore.sending() &&
+      this.draft().trim().length > 0,
+  );
+
+  protected readonly canSteer = computed(
+    () =>
+      this.isWorking() &&
+      !this.composerDisabled() &&
+      !this.convStore.sending() &&
+      this.draft().trim().length > 0,
+  );
+
+  protected readonly canStop = computed(() => {
+    if (this.disabledReason() !== null || this.convStore.stopping()) {
+      return false;
+    }
+    const conv = this.convStore.conversation();
+    if (!conv) return false;
+    return (
+      this.convStore.rollingOver() ||
+      conv.phase === 'working' ||
+      conv.phase === 'rolling-over' ||
+      conv.activeRun !== null ||
+      conv.queued.length > 0
+    );
+  });
+
+  protected readonly canRollover = computed(() => {
+    if (this.disabledReason() !== null || this.convStore.busy()) return false;
+    const conv = this.convStore.conversation();
+    return (
+      conv !== null &&
+      conv.phase === 'idle' &&
+      conv.activeRun === null &&
+      conv.activeLink !== null &&
+      conv.activeLink.sessionId !== null
+    );
+  });
+
+  protected readonly rolloverNotice = computed<{
+    tone: PtahAlertTone;
+    message: string;
+  } | null>(() => {
+    const notice = this.convStore.rolloverNotice();
+    if (notice) {
+      return {
+        tone: notice.outcome === 'rolled-over' ? 'success' : 'warning',
+        message: notice.message,
+      };
+    }
+    const persistedFailure = this.convStore.conversation()?.lastRolloverFailure;
+    if (persistedFailure) {
+      return {
+        tone: 'warning',
+        message: persistedFailure,
+      };
+    }
+    return null;
+  });
+
+  protected readonly isEmptyConversation = computed(
+    () =>
+      this.disabledReason() === null &&
+      this.convStore.conversation() !== null &&
+      this.convStore.activeRun() === null &&
+      this.convStore.queuedRuns().length === 0 &&
+      this.convStore.historyRuns().length === 0,
+  );
+
+  protected readonly composerPlaceholder = computed(() => {
+    if (this.disabledReason()) return 'Conversation is disabled.';
+    if (this.displayedPhase() === 'rolling-over') {
+      return 'Rolling over to a fresh session…';
+    }
+    return this.isWorking()
+      ? 'Queue a follow-up or steer the active turn…'
+      : 'Send a message to this bot…';
+  });
+
+  protected readonly composerHint = computed(() =>
+    this.isWorking()
+      ? 'Enter queues a message · Ctrl/Cmd+Enter steers now'
+      : 'Enter sends · Shift+Enter adds a newline',
+  );
+
+  protected readonly linksSummary = computed(() => {
+    const count = this.convStore.links().length;
+    return `${count} ${count === 1 ? 'link' : 'links'}`;
+  });
+
+  public constructor() {
+    effect(() => {
+      const bot = this.bot();
+      const root = this.workspaceRoot().trim();
+      const disabled = this.disabledReason();
+      untracked(() => {
+        if (disabled !== null || !bot || !root) {
+          if (
+            this.convStore.botId() !== null &&
+            (!bot || this.convStore.botId() !== bot.id || !root)
+          ) {
+            this.convStore.clear();
+          }
+          return;
+        }
+        if (
+          this.convStore.botId() === bot.id &&
+          this.convStore.workspaceRoot() === root
+        ) {
+          return;
+        }
+        void this.convStore.open(bot.id, root);
+      });
+    });
+  }
+
+  protected retryOpen(): void {
+    const bot = this.bot();
+    const root = this.workspaceRoot().trim();
+    if (!bot || !root || this.disabledReason() !== null) return;
+    void this.convStore.open(bot.id, root);
+  }
+
+  protected onDraftInput(event: Event): void {
+    const value =
+      event.target instanceof HTMLTextAreaElement ? event.target.value : '';
+    this.draft.set(value);
+  }
+
+  protected onComposerKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      if (this.isWorking() && this.canSteer()) {
+        void this.onSteer();
+      } else if (this.canSend()) {
+        void this.onSend();
+      }
+      return;
+    }
+    event.preventDefault();
+    if (this.canSend()) {
+      void this.onSend();
+    }
+  }
+
+  protected async onSend(): Promise<void> {
+    if (!this.canSend()) return;
+    const text = this.draft();
+    if (await this.convStore.send(text, 'queue')) {
+      this.draft.set('');
+    }
+  }
+
+  protected async onSteer(): Promise<void> {
+    if (!this.canSteer()) return;
+    const text = this.draft();
+    if (await this.convStore.send(text, 'steer')) {
+      this.draft.set('');
+    }
+  }
+
+  protected async onStop(): Promise<void> {
+    if (!this.canStop()) return;
+    const result = await this.convStore.stop();
+    if (result && result.cancelled.length > 0 && !this.draft().trim()) {
+      this.draft.set(result.cancelled.map((run) => run.prompt).join('\n\n'));
+    }
+  }
+
+  protected onRollover(): void {
+    if (!this.canRollover()) return;
+    void this.convStore.rollover();
+  }
+
+  protected onLoadMore(): void {
+    void this.convStore.loadMoreHistory();
+  }
+
+  protected runStatus(state: BotRunState): PtahStatus {
+    return RUN_STATUS_MAP[state];
+  }
+
+  protected runStateLabel(state: BotRunState): string {
+    return capitalize(state);
+  }
+
+  protected linkStatus(state: BotSessionLinkState): PtahStatus {
+    return LINK_STATUS_MAP[state];
+  }
+
+  protected linkStateLabel(state: BotSessionLinkState): string {
+    return capitalize(state);
+  }
+
+  protected runErrorText(error: string | null): string | null {
+    return botRunErrorMessage(error);
+  }
+}

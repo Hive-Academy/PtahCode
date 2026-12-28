@@ -1,0 +1,392 @@
+<article aria-labelledby="bot-conversation-title" class="flex flex-col gap-4 pt-1 pb-6">
+  <header class="flex flex-wrap items-center gap-3 pb-3 border-b border-base-300">
+    <div class="flex flex-wrap items-center gap-2 min-w-0">
+      <h2 id="bot-conversation-title" class="text-lg font-semibold truncate">
+        {{ displayName() }}
+      </h2>
+      <span ptahBadge tone="neutral">Revision {{ displayRevision() }}</span>
+      <ptah-status
+        data-testid="bot-phase-chip"
+        [status]="phaseStatus()"
+        [label]="phaseLabel()"
+      />
+    </div>
+    <div class="ml-auto flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        ptahButton
+        variant="secondary"
+        size="sm"
+        data-testid="bot-rollover-btn"
+        [disabled]="!canRollover()"
+        [attr.aria-label]="'Rollover session for ' + displayName()"
+        (click)="onRollover()"
+      >
+        <lucide-icon [img]="rolloverIcon" [size]="14" aria-hidden="true" />
+        {{ convStore.rollingOver() ? 'Rolling over…' : 'Rollover' }}
+      </button>
+      <button
+        type="button"
+        ptahButton
+        variant="ghost"
+        size="sm"
+        data-testid="bot-edit-btn"
+        (click)="editBot.emit()"
+      >
+        Edit bot
+      </button>
+    </div>
+  </header>
+
+  @if (disabledReason(); as reason) {
+    <ptah-alert
+      tone="warning"
+      title="Conversation disabled"
+      live="polite"
+      data-testid="bot-conversation-disabled"
+    >
+      {{ reason }}
+    </ptah-alert>
+  }
+
+  @if (convStore.rolloverPrompt(); as prompt) {
+    <ptah-alert
+      tone="warning"
+      title="Context limit reached"
+      live="polite"
+      data-testid="bot-rollover-prompt"
+    >
+      This session has used {{ prompt.usedTokens.toLocaleString() }} of
+      {{ prompt.limitTokens.toLocaleString() }} tokens. Roll over to a fresh
+      session link to continue with a handoff summary.
+      <button
+        alertAction
+        type="button"
+        ptahButton
+        variant="primary"
+        size="sm"
+        [disabled]="!canRollover()"
+        (click)="onRollover()"
+      >
+        Rollover now
+      </button>
+    </ptah-alert>
+  }
+
+  @if (rolloverNotice(); as notice) {
+    <ptah-alert
+      [tone]="notice.tone"
+      title="Session rollover"
+      [compact]="true"
+      live="polite"
+      data-testid="bot-rollover-notice"
+    >
+      {{ notice.message }}
+    </ptah-alert>
+  }
+
+  @if (convStore.error(); as err) {
+    <ptah-alert
+      tone="error"
+      title="Could not complete bot request"
+      live="assertive"
+      data-testid="bot-conversation-error"
+    >
+      {{ err.message }}
+      @if (!convStore.conversation() && !disabledReason()) {
+        <button
+          alertAction
+          type="button"
+          ptahButton
+          variant="ghost"
+          size="sm"
+          (click)="retryOpen()"
+        >
+          Retry
+        </button>
+      } @else {
+        <button
+          alertAction
+          type="button"
+          ptahButton
+          variant="ghost"
+          size="sm"
+          (click)="convStore.dismissError()"
+        >
+          Dismiss
+        </button>
+      }
+    </ptah-alert>
+  }
+
+  @if (convStore.cancelledByStop().length > 0) {
+    <ptah-alert
+      tone="info"
+      title="Cancelled queued messages"
+      [compact]="true"
+      live="polite"
+      data-testid="bot-cancelled-by-stop"
+    >
+      Stopped and cancelled {{ convStore.cancelledByStop().length }} queued
+      {{ convStore.cancelledByStop().length === 1 ? 'message' : 'messages' }}.
+      <button
+        alertAction
+        type="button"
+        ptahButton
+        variant="ghost"
+        size="sm"
+        (click)="convStore.dismissCancelledByStop()"
+      >
+        Dismiss
+      </button>
+    </ptah-alert>
+  }
+
+  @if (convStore.loading() && !convStore.conversation()) {
+    <div role="status" aria-label="Loading conversation">
+      <ptah-skeleton [lines]="4" />
+    </div>
+  } @else {
+    @if (convStore.activeRun(); as active) {
+      <section aria-label="Active run">
+        <article class="panel-surface panel-surface--raised p-3" data-testid="bot-active-run">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="font-mono muted">#{{ active.sequence }}</span>
+            <ptah-status
+              [status]="runStatus(active.state)"
+              [label]="runStateLabel(active.state)"
+            />
+            @if (active.revision !== null) {
+              <span ptahBadge tone="neutral">Rev {{ active.revision }}</span>
+            }
+            @if (active.steersRunId) {
+              <span ptahBadge tone="info">Steer</span>
+            }
+          </div>
+          <p class="mt-2 text-sm whitespace-pre-wrap break-words">
+            {{ active.prompt }}
+          </p>
+          @if (runErrorText(active.error); as errText) {
+            <p class="mt-1 text-xs text-error" role="alert">{{ errText }}</p>
+          }
+        </article>
+      </section>
+    }
+
+    @if (convStore.queuedRuns().length > 0) {
+      <section
+        aria-label="Queued messages"
+        class="flex flex-col gap-2"
+        data-testid="bot-queued-list"
+      >
+        <h3 class="text-xs font-semibold uppercase tracking-wide muted">
+          Queued ({{ convStore.queuedRuns().length }})
+        </h3>
+        <ul class="flex flex-col gap-2">
+          @for (item of convStore.queuedRuns(); track item.id) {
+            <li class="queued-card border border-dashed border-primary/50 bg-primary/5 px-3 py-2.5 text-sm" data-testid="bot-queued-item">
+              <div class="flex items-center gap-2 text-xs muted">
+                <lucide-icon [img]="clockIcon" [size]="13" aria-hidden="true" />
+                <span class="font-medium">Queued</span>
+                <span aria-hidden="true">·</span>
+                <span class="font-mono">#{{ item.sequence }}</span>
+                @if (item.steersRunId) {
+                  <span ptahBadge tone="info" size="xs">Steer</span>
+                }
+              </div>
+              <p class="mt-1 whitespace-pre-wrap break-words">
+                {{ item.prompt }}
+              </p>
+            </li>
+          }
+        </ul>
+        <p class="text-xs muted" data-testid="queued-cancel-note">
+          Stop cancels queued messages and returns their text.
+        </p>
+      </section>
+    }
+
+    @if (isEmptyConversation()) {
+      <ptah-state-panel
+        state="empty"
+        density="compact"
+        title="No runs yet"
+        body="Send a message below to start a turn with this bot."
+      />
+    }
+
+    <section aria-label="Message composer" class="panel-surface panel-surface--raised flex flex-col gap-2 p-3">
+      <label [for]="composerId" class="sr-only">
+        Message {{ displayName() }}
+      </label>
+      <textarea
+        ptahTextarea
+        class="w-full min-w-0 resize-y"
+        [id]="composerId"
+        rows="3"
+        [value]="draft()"
+        [disabled]="composerDisabled()"
+        [placeholder]="composerPlaceholder()"
+        (input)="onDraftInput($event)"
+        (keydown)="onComposerKeydown($event)"
+      ></textarea>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs muted">{{ composerHint() }}</span>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            ptahButton
+            variant="danger"
+            size="sm"
+            data-testid="bot-stop-btn"
+            [disabled]="!canStop()"
+            [attr.aria-label]="'Stop ' + displayName()"
+            (click)="onStop()"
+          >
+            <lucide-icon [img]="stopIcon" [size]="14" aria-hidden="true" />
+            {{ convStore.stopping() ? 'Stopping…' : 'Stop' }}
+          </button>
+          @if (isWorking()) {
+            <button
+              type="button"
+              ptahButton
+              variant="secondary"
+              size="sm"
+              data-testid="bot-steer-btn"
+              [disabled]="!canSteer()"
+              title="Interrupt current turn and send immediately"
+              (click)="onSteer()"
+            >
+              <lucide-icon [img]="steerIcon" [size]="14" aria-hidden="true" />
+              Steer
+            </button>
+          }
+          <button
+            type="button"
+            ptahButton
+            variant="primary"
+            size="sm"
+            data-testid="bot-send-btn"
+            [disabled]="!canSend()"
+            (click)="onSend()"
+          >
+            <lucide-icon [img]="sendIcon" [size]="14" aria-hidden="true" />
+            {{ isWorking() ? 'Send (queue)' : 'Send' }}
+          </button>
+        </div>
+      </div>
+    </section>
+
+    @if (convStore.historyRuns().length > 0 || convStore.links().length > 0 || convStore.historyError()) {
+      <section
+        aria-label="History"
+        class="flex flex-col gap-3 pt-3 border-t border-base-300"
+        data-testid="bot-history-section"
+      >
+        @if (convStore.historyError(); as histErr) {
+          <ptah-alert tone="error" [compact]="true" live="assertive">
+            {{ histErr.message }}
+          </ptah-alert>
+        }
+
+        @if (convStore.historyRuns().length > 0) {
+          <div class="flex flex-col gap-2">
+            <h3 class="text-sm font-semibold">Run history</h3>
+            <ul class="flex flex-col gap-2">
+              @for (run of convStore.historyRuns(); track run.id) {
+                <li class="panel-surface flex flex-col gap-1 p-3" data-testid="bot-history-run">
+                  <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <span class="font-mono muted">#{{ run.sequence }}</span>
+                    <ptah-status
+                      [status]="runStatus(run.state)"
+                      [label]="runStateLabel(run.state)"
+                    />
+                    <span ptahBadge tone="neutral">{{ run.kind }}</span>
+                    @if (run.revision !== null) {
+                      <span ptahBadge tone="neutral">
+                        Rev {{ run.revision }}
+                      </span>
+                    }
+                  </div>
+                  <p class="text-sm whitespace-pre-wrap break-words">
+                    {{ run.prompt }}
+                  </p>
+                  @if (runErrorText(run.error); as errText) {
+                    <p
+                      class="text-xs text-error"
+                      role="note"
+                      data-testid="bot-history-run-error"
+                    >
+                      {{ errText }}
+                    </p>
+                  }
+                </li>
+              }
+            </ul>
+            @if (convStore.hasMoreHistory()) {
+              <div>
+                <button
+                  type="button"
+                  ptahButton
+                  variant="ghost"
+                  size="sm"
+                  data-testid="bot-load-more-runs"
+                  [disabled]="convStore.loadingHistory()"
+                  (click)="onLoadMore()"
+                >
+                  {{
+                    convStore.loadingHistory()
+                      ? 'Loading…'
+                      : 'Load older runs'
+                  }}
+                </button>
+              </div>
+            }
+          </div>
+        }
+
+        @if (convStore.links().length > 0) {
+          <ptah-disclosure
+            label="Session links"
+            [description]="linksSummary()"
+            [open]="linksOpen()"
+            (openChange)="linksOpen.set($event)"
+            data-testid="bot-session-links"
+          >
+            <ul class="flex flex-col gap-2 mt-2">
+              @for (link of convStore.links(); track link.id) {
+                <li
+                  class="panel-surface flex flex-col gap-1 p-3 text-xs"
+                  data-testid="bot-session-link"
+                >
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-semibold">
+                      Session #{{ link.ordinal }}
+                    </span>
+                    <ptah-status
+                      [status]="linkStatus(link.state)"
+                      [label]="linkStateLabel(link.state)"
+                    />
+                    <span class="font-mono muted">{{ link.tabId }}</span>
+                  </div>
+                  @if (link.state === 'superseded') {
+                    <p class="muted">Superseded by newer session.</p>
+                  }
+                  @if (link.failure; as reason) {
+                    <p
+                      class="text-error"
+                      role="note"
+                      data-testid="bot-session-link-failure"
+                    >
+                      {{ reason }}
+                    </p>
+                  }
+                </li>
+              }
+            </ul>
+          </ptah-disclosure>
+        }
+      </section>
+    }
+  }
+</article>

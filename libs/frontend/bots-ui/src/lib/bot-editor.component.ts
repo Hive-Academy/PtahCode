@@ -9,6 +9,7 @@ import {
   inject,
   input,
   linkedSignal,
+  output,
   untracked,
   viewChild,
 } from '@angular/core';
@@ -98,6 +99,18 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
         >
         @if (!isNew()) {
           <span class="text-xs font-mono">Revision {{ draft.revision }}</span>
+          @if (store.canTalk() && !archived() && draft.enabled) {
+            <button
+              type="button"
+              ptahButton
+              variant="primary"
+              size="sm"
+              data-testid="editor-talk-to-bot"
+              (click)="requestTalk()"
+            >
+              Talk to bot
+            </button>
+          }
           <label
             class="ml-auto flex items-center gap-2"
             title="Applies at once. Does not save other edits."
@@ -313,6 +326,7 @@ export class BotEditorComponent {
   public readonly catalogLoaded = input(false);
   public readonly catalogLoading = input(false);
   public readonly catalogFailed = input(false);
+  public readonly talkRequested = output<string>();
   private readonly editor = viewChild<ElementRef<HTMLElement>>('editor');
   private readonly menuTrigger =
     viewChild<ElementRef<HTMLButtonElement>>('menuTrigger');
@@ -517,5 +531,9 @@ export class BotEditorComponent {
     this.removing.set(false);
     if (intent.kind === 'archive') void this.store.archive();
     else void this.store.delete(intent.retention);
+  }
+  protected requestTalk(): void {
+    const id = this.store.selected()?.id;
+    if (id) this.talkRequested.emit(id);
   }
 }
