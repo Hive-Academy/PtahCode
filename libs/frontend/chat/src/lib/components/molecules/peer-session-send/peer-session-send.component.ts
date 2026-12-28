@@ -212,7 +212,14 @@ export class PeerSessionSendComponent {
     if (this.state.focusTriggerPending) return this.tryFocusTrigger();
     if (!this.state.isOpen() || !this.state.focusInDialog) return true;
     const active = this.document.activeElement;
-    if (active && active !== this.document.body) {
+    // The trigger that opened the dialog by keyboard still holds focus when
+    // the host did not move (desktop, or an unfolded composer): the dialog is
+    // not reachable from it, so focus goes on into the dialog.
+    const onOpeningTrigger =
+      this.state.openedByKeyboard &&
+      active?.getAttribute('data-testid') === 'peer-session-send-trigger' &&
+      this.host.nativeElement.contains(active);
+    if (active && active !== this.document.body && !onOpeningTrigger) {
       // Focus is already inside the dialog (keep it), or the user moved on.
       if (!this.host.nativeElement.contains(active)) {
         this.state.focusInDialog = false;
