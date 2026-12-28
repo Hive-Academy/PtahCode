@@ -11,6 +11,7 @@ import type {
   BotSummary,
   BotsListResult,
 } from '@ptah-extension/shared';
+import { BotConversationStore } from './bot-conversation.store';
 import { BotsClient } from './bots-client';
 import { BotsPageComponent } from './bots-page.component';
 
@@ -511,5 +512,135 @@ describe('Bots page Talk to bot integration', () => {
     await fixture.whenStable();
     fixture.detectChanges();
     expect(root.querySelector('[data-testid="editor-talk-to-bot"]')).toBeNull();
+  });
+  describe('active work of a disabled bot', () => {
+    const activeRun = {
+      id: '00000000-0000-4000-8000-000000000181',
+      sequence: 1,
+      kind: 'message' as const,
+      source: 'ui' as const,
+      state: 'running' as const,
+      prompt: 'Long running task',
+      botName: record.name,
+      revision: record.revision,
+      config: null,
+      steersRunId: null,
+      sessionId: 'sdk-1',
+      error: null,
+      queuedAt: 1000,
+      startedAt: 1001,
+      endedAt: null,
+    };
+    const convOf = (phase: 'working' | 'idle') => ({
+      id: '00000000-0000-4000-8000-000000000010',
+      botId: record.id,
+      botName: record.name,
+      workspaceRoot: '/work',
+      phase,
+      currentRevision: record.revision,
+      activeRun: phase === 'working' ? activeRun : null,
+      queued: [],
+      activeLink: null,
+      rolloverPrompt: null,
+      lastRolloverFailure: null,
+    });
+    const editorTalk = () =>
+      root.querySelector<HTMLButtonElement>(
+        '[data-testid="editor-talk-to-bot"]',
+      );
+    const settle = async () => {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+
+    /** Talk, send a long run, open the editor and disable the bot. */
+    const startRunThenDisable = async () => {
+      fixture = TestBed.createComponent(BotsPageComponent);
+      root = fixture.nativeElement;
+      fixture.detectChanges();
+      await settle();
+      root
+        .querySelector<HTMLButtonElement>('[data-testid="row-talk-to-bot"]')
+        ?.click();
+      await settle();
+      const textarea = root.querySelector<HTMLTextAreaElement>('textarea');
+      if (!textarea) throw new Error('Missing textarea');
+      textarea.value = 'Long running task';
+      textarea.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      message.mockResolvedValueOnce(
+        new RpcResult(true, {
+          run: activeRun,
+          conversation: convOf('working'),
+        }),
+      );
+      status.mockResolvedValue(
+        new RpcResult(true, { conversation: convOf('working') }),
+      );
+      root
+        .querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]')
+        ?.click();
+      await settle();
+      root
+        .querySelector<HTMLButtonElement>('[data-testid="bot-edit-btn"]')
+        ?.click();
+      await settle();
+      setEnabled.mockResolvedValueOnce(
+        new RpcResult(true, {
+          record: { ...record, revision: 2, enabled: false },
+          diagnostics: [],
+        }),
+      );
+      const toggle = root.querySelector<HTMLInputElement>('[role="switch"]');
+      if (!toggle) throw new Error('Missing Enabled switch');
+      toggle.checked = false;
+      toggle.dispatchEvent(new Event('change'));
+      await settle();
+    };
+
+    it('keeps Talk and Stop after Back and selecting the same bot (narrow layout)', async () => {
+      await startRunThenDisable();
+      expect(editorTalk()).not.toBeNull();
+      editorTalk()?.click();
+      await settle();
+      expect(
+        root.querySelector<HTMLButtonElement>('[data-testid="bot-stop-btn"]')
+          ?.disabled,
+      ).toBe(false);
+
+      const back = Array.from(root.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Back to bots'),
+      );
+      if (!back) throw new Error('Missing Back button');
+      back.click();
+      await settle();
+      root.querySelector<HTMLButtonElement>('button.bot-row')?.click();
+      await settle();
+
+      expect(editorTalk()).not.toBeNull();
+      editorTalk()?.click();
+      await settle();
+      expect(
+        root.querySelector<HTMLButtonElement>('[data-testid="bot-stop-btn"]')
+          ?.disabled,
+      ).toBe(false);
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops the conversation that is held outside the Talk view when its work ends', async () => {
+      await startRunThenDisable();
+      expect(editorTalk()).not.toBeNull();
+      const convStore = fixture.debugElement.injector.get(BotConversationStore);
+      expect(convStore.botId()).toBe(record.id);
+
+      status.mockResolvedValue(
+        new RpcResult(true, { conversation: convOf('idle') }),
+      );
+      await convStore.refresh();
+      fixture.detectChanges();
+
+      expect(convStore.botId()).toBeNull();
+      expect(editorTalk()).toBeNull();
+    });
   });
 });

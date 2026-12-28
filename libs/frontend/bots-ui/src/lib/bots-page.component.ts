@@ -34,6 +34,7 @@ import {
 import { LucideAngularModule, Search } from 'lucide-angular';
 import { BotConversationPanelComponent } from './bot-conversation-panel.component';
 import { BotConversationStore } from './bot-conversation.store';
+import { conversationHasActiveWork } from './bot-conversation-store.helpers';
 import { BotEditorComponent } from './bot-editor.component';
 import { BotListRowComponent } from './bot-list-row.component';
 import { BotsStore } from './bots.store';
@@ -411,6 +412,20 @@ export class BotsPageComponent {
   private workspaceGeneration = 0;
 
   public constructor() {
+    // A conversation that is held outside the Talk view (Back, Edit, a disabled
+    // bot) lives only while it has active work. Then it is dropped, so that
+    // its polling ends.
+    effect(() => {
+      const conversation = this.conversationStore.conversation();
+      const rollingOver = this.conversationStore.rollingOver();
+      const busy = this.conversationStore.busy();
+      if (this.detailMode() === 'talk' || conversation === null || busy) {
+        return;
+      }
+      if (!conversationHasActiveWork(conversation, rollingOver)) {
+        untracked(() => this.conversationStore.clear());
+      }
+    });
     effect(() => {
       const roots = this.layout.workspaceFolders().map((folder) => folder.path);
       const active = this.layout.activeWorkspace()?.path ?? '';
@@ -573,14 +588,9 @@ export class BotsPageComponent {
     }
   }
   private conversationHasActiveWork(): boolean {
-    const conv = this.conversationStore.conversation();
-    return (
-      conv !== null &&
-      (this.conversationStore.rollingOver() ||
-        conv.phase === 'working' ||
-        conv.phase === 'rolling-over' ||
-        conv.activeRun !== null ||
-        conv.queued.length > 0)
+    return conversationHasActiveWork(
+      this.conversationStore.conversation(),
+      this.conversationStore.rollingOver(),
     );
   }
   protected openEditorFromTalk(): void {
@@ -657,7 +667,11 @@ export class BotsPageComponent {
         (await this.leaveDraft()) &&
         generation === this.workspaceGeneration
       ) {
-        this.conversationStore.clear();
+        // Active work stays reachable: a disabled bot offers Talk (and so
+        // Stop) only while the store holds its conversation.
+        if (!this.conversationHasActiveWork()) {
+          this.conversationStore.clear();
+        }
         this.detailMode.set('edit');
         this.detailOpen.set(false);
       }

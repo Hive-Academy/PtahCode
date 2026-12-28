@@ -194,7 +194,15 @@ export class BotConversationPanelComponent {
     const bot = this.bot();
     const root = this.workspaceRoot().trim();
     const conv = this.convStore.conversation();
-    if (!conv || !bot || conv.botId !== bot.id || conv.workspaceRoot !== root) {
+    // The store keeps the folder that this panel opened. The conversation can
+    // carry another spelling of it (the repository matches Windows paths
+    // without case), so compare the store target and not `conv.workspaceRoot`.
+    if (
+      !conv ||
+      !bot ||
+      this.convStore.botId() !== bot.id ||
+      this.convStore.workspaceRoot() !== root
+    ) {
       return false;
     }
     return (

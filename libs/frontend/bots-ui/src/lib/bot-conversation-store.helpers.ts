@@ -478,3 +478,18 @@ export function resolveConversationPollMode(
   }
   return 'idle';
 }
+
+/** True while a conversation has a run in flight, queued work or a rollover. */
+export function conversationHasActiveWork(
+  conversation: BotConversation | null,
+  rollingOver: boolean,
+): boolean {
+  return (
+    conversation !== null &&
+    (rollingOver ||
+      conversation.phase === 'working' ||
+      conversation.phase === 'rolling-over' ||
+      conversation.activeRun !== null ||
+      conversation.queued.length > 0)
+  );
+}

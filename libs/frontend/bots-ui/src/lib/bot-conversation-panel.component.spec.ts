@@ -1602,4 +1602,39 @@ describe('BotConversationPanelComponent', () => {
         ?.disabled,
     ).toBe(true);
   });
+  it('keeps Stop reachable when the conversation was created with another spelling of the folder', async () => {
+    // The repository finds the conversation by a lower-cased key on Windows
+    // and returns the spelling of its creation.
+    const created = 'D:\\Proj\\x';
+    const opened = 'd:\\proj\\x';
+    const activeRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000181',
+      sequence: 1,
+      state: 'running',
+      prompt: 'Active work',
+      endedAt: null,
+    });
+    const workingConv = makeConversation({
+      phase: 'working',
+      activeRun,
+      workspaceRoot: created,
+    });
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
+    );
+    status.mockResolvedValue(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+
+    const { root } = await setup({ workspaceRoot: opened });
+
+    expect(start).toHaveBeenCalledWith({
+      botId: BOT_ID,
+      workspaceRoot: opened,
+    });
+    expect(
+      root.querySelector<HTMLButtonElement>('[data-testid="bot-stop-btn"]')
+        ?.disabled,
+    ).toBe(false);
+  });
 });
