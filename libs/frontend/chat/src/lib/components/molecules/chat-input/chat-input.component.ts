@@ -47,6 +47,7 @@ import {
   SESSION_VISIBLE,
 } from '../../../tokens/session-context.token';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
+import { PeerSessionSendState } from '../peer-session-send/peer-session-send-state';
 import { ComposerActivityDirective } from '../../../directives/composer-activity.directive';
 import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directive';
 import {
@@ -175,6 +176,10 @@ function folderName(root: string): string {
     ComposerCompactStore,
     ComposerAttachmentsService,
     ComposerInputController,
+    // One owner for the peer dialog draft: the peer-send control is rendered
+    // in the status line, the card strip or the folded bar, and each move
+    // creates a new control that reads this same state.
+    PeerSessionSendState,
   ],
   template: `
     <div
@@ -321,7 +326,7 @@ function folderName(root: string): string {
                       }}</span>
                     </span>
                   }
-                  @if (layoutCompact()) {
+                  @if (layoutCompact() && !isCompact()) {
                     <div class="flex items-center gap-0.5 min-w-0">
                       <ptah-mcp-status-chip
                         [sessionId]="tabSessionId()"
@@ -625,6 +630,23 @@ function folderName(root: string): string {
                     aria-hidden="true"
                   />
                 </button>
+              }
+              <!-- Folded on a phone: the card, and the MCP and peer-send
+                   controls in its top strip, are inert. The bar carries the
+                   same two controls, so they stay reachable (one row, no
+                   status row). The peer draft lives in PeerSessionSendState. -->
+              @if (layoutCompact() && isCompact()) {
+                <div
+                  compactAction
+                  class="flex flex-shrink-0 items-center gap-0.5"
+                  data-testid="composer-compact-status-controls"
+                >
+                  <ptah-mcp-status-chip
+                    [sessionId]="tabSessionId()"
+                    [tabId]="mcpTabId()"
+                  />
+                  <ptah-peer-session-send />
+                </div>
               }
             </ptah-composer-compact-bar>
           </div>

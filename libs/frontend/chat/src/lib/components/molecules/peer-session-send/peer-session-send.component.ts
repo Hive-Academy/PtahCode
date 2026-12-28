@@ -3,7 +3,6 @@ import {
   Component,
   computed,
   inject,
-  signal,
 } from '@angular/core';
 import { LucideAngularModule, MessageSquare } from 'lucide-angular';
 import type {
@@ -15,6 +14,7 @@ import { PeerSessionFacade } from '@ptah-extension/core';
 import { ChatStore } from '../../../services/chat.store';
 import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
 import { PeerSessionSendDialogComponent } from './peer-session-send-dialog.component';
+import { PeerSessionSendState } from './peer-session-send-state';
 
 /**
  * PeerSessionSendComponent — smart orchestrator molecule providing the
@@ -90,11 +90,19 @@ export class PeerSessionSendComponent {
 
   readonly MessageSquareIcon = MessageSquare;
 
-  private readonly _isOpen = signal(false);
-  private readonly _selectedSessionId = signal<string | null>(null);
-  private readonly _message = signal('');
-  private readonly _lastResult = signal<PeerSessionSendResult | null>(null);
-  private readonly _sendError = signal<string | null>(null);
+  /**
+   * One owner for the draft: the host's provided state when it has one, so a
+   * host that moves this component keeps the dialog and its message.
+   */
+  private readonly state =
+    inject(PeerSessionSendState, { optional: true }) ??
+    new PeerSessionSendState();
+
+  private readonly _isOpen = this.state.isOpen;
+  private readonly _selectedSessionId = this.state.selectedSessionId;
+  private readonly _message = this.state.message;
+  private readonly _lastResult = this.state.lastResult;
+  private readonly _sendError = this.state.sendError;
 
   readonly isOpen = this._isOpen.asReadonly();
   readonly selectedSessionId = this._selectedSessionId.asReadonly();

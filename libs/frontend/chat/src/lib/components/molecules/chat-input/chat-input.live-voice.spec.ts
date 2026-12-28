@@ -890,5 +890,29 @@ describe('ChatInputComponent live voice', () => {
         ),
       ).toBe(true);
     });
+
+    it('keeps MCP and peer send reachable in the folded bar, not in the inert card strip', async () => {
+      configure();
+      TestBed.overrideProvider(LayoutBreakpointService, {
+        useValue: { isCompact: signal(true) },
+      });
+      await create();
+      expect(stripChips()).not.toBeNull();
+      await toggle();
+      session().loop.cancelDraft();
+      tabs.tabs.set([
+        { id: 'a', status: 'streaming' },
+        { id: 'b', status: 'loaded' },
+      ]);
+      await settle();
+      expect(byId('chat-composer-full')?.hasAttribute('inert')).toBe(true);
+      const bar = byId('composer-compact-bar');
+      expect(bar?.querySelector('ptah-mcp-status-chip')).not.toBeNull();
+      expect(bar?.querySelector('ptah-peer-session-send')).not.toBeNull();
+      expect(stripChips()).toBeNull();
+      expect(
+        byId('composer-top-strip')?.querySelector('ptah-peer-session-send'),
+      ).toBeNull();
+    });
   });
 });

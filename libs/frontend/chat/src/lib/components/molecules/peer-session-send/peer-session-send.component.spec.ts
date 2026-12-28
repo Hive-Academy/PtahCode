@@ -10,6 +10,7 @@ import { TabManagerService } from '@ptah-extension/chat-state';
 import { PeerSessionFacade } from '@ptah-extension/core';
 import { ChatStore } from '../../../services/chat.store';
 import { PeerSessionSendComponent } from './peer-session-send.component';
+import { PeerSessionSendState } from './peer-session-send-state';
 
 describe('PeerSessionSendComponent', () => {
   let fixture: ComponentFixture<PeerSessionSendComponent>;
@@ -251,6 +252,41 @@ describe('PeerSessionSendComponent', () => {
         const match = forbiddenPattern.exec(withoutComments);
         expect(match).toBeNull();
       }
+    });
+  });
+
+  describe('shared draft state (host moves the control)', () => {
+    it('keeps the open dialog, target and message when a new instance replaces the old one', () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        imports: [PeerSessionSendComponent],
+        providers: [
+          { provide: PeerSessionFacade, useValue: mockFacade },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: ChatStore, useValue: mockChatStore },
+          PeerSessionSendState,
+        ],
+      });
+
+      const first = TestBed.createComponent(PeerSessionSendComponent);
+      first.detectChanges();
+      first.componentInstance.open();
+      first.componentInstance.onSessionSelected(mockReachableSession);
+      first.componentInstance.onMessageChange('draft for the peer');
+      first.destroy();
+
+      const second = TestBed.createComponent(PeerSessionSendComponent);
+      second.detectChanges();
+      expect(second.componentInstance.isOpen()).toBe(true);
+      expect(second.componentInstance.selectedSessionId()).toBe(
+        mockReachableSession.sessionId,
+      );
+      expect(second.componentInstance.message()).toBe('draft for the peer');
+    });
+
+    it('starts closed and empty for a host that provides no state', () => {
+      expect(component.isOpen()).toBe(false);
+      expect(component.message()).toBe('');
     });
   });
 });
