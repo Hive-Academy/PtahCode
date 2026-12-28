@@ -198,3 +198,35 @@ existing chat patterns". The mandatory Electron visual check (both themes) appli
   id; spec added) and covered by the inner-loop checks, not by a fifth independent review.
 - Visual check repeated on the final state: 7 states x 2 themes (ptah-glass, ptah-glass-light),
   no overflow, no soft errors (conversation RPCs mocked).
+
+## CodeRabbit findings on 152afda134 (last fix round)
+
+- Fixed, with a test each (the new tests fail without the fix):
+  1. Transcript reader (`bot-transcript-reader.ts`): a page above 200 entries is cut at a run boundary
+     and `nextCursor` continues at the oldest kept run; one run above the cap returns its newest 200
+     entries and `incomplete: true`. The store (`fetchTranscriptBound`) follows `nextCursor` inside the
+     bound, one page per run at most, with a strict cursor decrease. 25 runs x 9 messages and
+     11 runs x 101 entries load completely.
+  2. `continueBotSession` refuses a bot send when the live model or effort cannot be applied
+     (`applyBotLiveTurnSettings`, `abandonDrive`, `confirmedNotDelivered: true`). A synchronous setter
+     throw is inside the race, so no orphan deadline remains. Ordinary chat stays best effort.
+  3. Stop stays available for a disabled bot with active work (same bot and workspace only); the editor
+     keeps Talk for a disabled bot while the store holds its active conversation, also after the bot
+     is selected again in the roster. Send, Steer and Rollover stay blocked.
+- Refuted: the summary-only teardown without a retirement fence cannot happen inside one host
+  (`summaryOnlyBotSessions` is set only by the rollover summary cold resume with `noTools`; the summary
+  run is always the latest run of the link, so the pump fences before the next claim).
+- Accepted edge (`review-logic-18.md`, row 4): a second host process on the same database (CLI or
+  extension, Electron has a single-instance lock) can claim a run after a failed kickoff and then fail
+  the driver lock; the first host then tears the live summary session down without a fence and the new
+  row is settled `interrupted`. Needs a failed kickoff plus a second host in the same window. Follow-up:
+  fence the summary-only teardown in the host adapter.
+- Accepted edge: selecting another bot clears the conversation of a disabled bot with active work; the
+  work continues and the user can enable the bot and press Stop. A status lookup that reopens the
+  conversation without `bots:start` is a follow-up.
+- Review `review-logic-18.md` (read the abort-only change of the earlier round too: no defect). Its
+  preview finding (the opt-in screenshot cannot reach its last scene) is refuted: the scene ran in both
+  themes (2 passed). The shot spec now goes through an idle conversation before the refusal scene
+  and adds `panel-disabled-active-stop`.
+- Visual check (Electron, both themes): disabled bot with an active run shows the notice, an enabled
+  Stop and a disabled Steer and Send.

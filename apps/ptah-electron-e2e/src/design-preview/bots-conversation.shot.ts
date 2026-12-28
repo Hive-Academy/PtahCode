@@ -187,6 +187,13 @@ for (const appearance of ['ptah-glass', 'ptah-glass-light']) {
       await expect(panel.getByTestId('bot-queued-item')).toHaveCount(1);
       await capture('panel-queued');
 
+      // An active conversation now survives Talk -> Edit -> Talk, so go
+      // through an idle one first: the refusal needs a fresh bots:start.
+      await scene('empty');
+      await reopen();
+      await expect(panel.getByTestId('bot-queued-item')).toHaveCount(0, {
+        timeout: 15_000,
+      });
       await scene('refusal');
       await reopen();
       await expect(panel.getByTestId('bot-conversation-error')).toContainText(
@@ -201,6 +208,33 @@ for (const appearance of ['ptah-glass', 'ptah-glass-light']) {
       );
       await expect(panel.getByTestId('bot-rollover-btn')).toBeEnabled();
       await capture('panel-rollover-banner');
+
+      // A run that is still active when the bot is disabled keeps Stop
+      // available; send, steer and rollover stay blocked by the reason.
+      await scene('working');
+      await reopen();
+      await expect(panel.getByTestId('bot-active-run')).toBeVisible();
+      await panel.getByTestId('bot-edit-btn').click();
+      const enabledSwitch = editor.getByRole('switch', {
+        name: 'Enabled',
+        exact: true,
+      });
+      await enabledSwitch.uncheck();
+      await expect(enabledSwitch).not.toBeChecked();
+      await expect(surface.getByTestId('editor-talk-to-bot')).toBeVisible();
+      await surface.getByTestId('editor-talk-to-bot').click();
+      await expect(
+        panel.getByTestId('bot-conversation-disabled'),
+      ).toContainText('This bot is disabled');
+      await expect(panel.getByTestId('bot-active-run')).toBeVisible();
+      await expect(panel.getByTestId('bot-stop-btn')).toBeEnabled();
+      await expect(panel.getByTestId('bot-send-btn')).toBeDisabled();
+      await capture('panel-disabled-active-stop');
+      await panel.getByTestId('bot-edit-btn').click();
+      await enabledSwitch.check();
+      await expect(enabledSwitch).toBeChecked();
+      await surface.getByTestId('editor-talk-to-bot').click();
+      await expect(panel).toBeVisible();
 
       // Disable for real while the roster row is still the stale enabled
       // summary, then talk to it: the panel loads the disabled record.
