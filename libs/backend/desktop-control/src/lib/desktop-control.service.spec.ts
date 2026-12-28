@@ -796,6 +796,8 @@ describe('DesktopControlService', () => {
         expect(capped.value).toHaveLength(16);
         expect(capped.value[0].id).toBe('m0');
         expect(capped.value[15].id).toBe('m15');
+        expect(capped.value[15].isPrimary).toBe(true);
+        expect(capped.value.filter((m) => m.isPrimary)).toHaveLength(1);
       }
 
       const overCap = await service.captureScreen(session, {
@@ -811,6 +813,61 @@ describe('DesktopControlService', () => {
       expect(invalidPrimaries.ok).toBe(false);
       if (!invalidPrimaries.ok) {
         expect(invalidPrimaries.error.code).toBe('backend-failure');
+      }
+    });
+
+    it('keeps the 18th primary monitor in original order when cutting 20 monitors to 16', async () => {
+      const twentyWithPrimaryAt18th: BackendMonitor[] = Array.from(
+        { length: 20 },
+        (_, i) => makeBackendMonitor(`native-${i}`, i === 17, i * 1000),
+      );
+      const backend = createFakeBackend({
+        async listMonitors() {
+          return { ok: true, value: twentyWithPrimaryAt18th };
+        },
+      });
+      const service = new DesktopControlService(backend, 'linux');
+
+      const listed = await service.listMonitors(session);
+      expect(listed.ok).toBe(true);
+      if (listed.ok) {
+        expect(listed.value).toHaveLength(16);
+        expect(listed.value.map((m) => m.id)).toEqual(
+          Array.from({ length: 16 }, (_, i) => `m${i}`),
+        );
+        expect(listed.value.map((m) => m.bounds.x)).toEqual([
+          ...Array.from({ length: 15 }, (_, i) => i * 1000),
+          17_000,
+        ]);
+        expect(listed.value.filter((m) => m.isPrimary)).toHaveLength(1);
+        expect(listed.value[15].isPrimary).toBe(true);
+      }
+
+      const primaryCapture = await service.captureScreen(session, {
+        monitorId: 'm15',
+      });
+      expect(primaryCapture.ok).toBe(true);
+      expect(backend.lastCapturedNativeId).toBe('native-17');
+
+      const overCap = await service.captureScreen(session, {
+        monitorId: 'm16',
+      });
+      expect(overCap.ok).toBe(false);
+      if (!overCap.ok) {
+        expect(overCap.error.code).toBe('monitor-not-found');
+      }
+
+      const onPrimary = await service.movePointer(session, {
+        point: { x: 17_010, y: 10 },
+      });
+      expect(onPrimary.ok).toBe(true);
+
+      const onDropped16th = await service.movePointer(session, {
+        point: { x: 15_010, y: 10 },
+      });
+      expect(onDropped16th.ok).toBe(false);
+      if (!onDropped16th.ok) {
+        expect(onDropped16th.error.code).toBe('out-of-bounds');
       }
     });
   });
@@ -1071,6 +1128,112 @@ describe('DesktopControlService', () => {
         ok: true,
         value: undefined,
       });
+    });
+
+    it('returns fixed invalid-argument without rejecting when argument getters throw on all eight parameterized methods', async () => {
+      const backend = createFakeBackend();
+      const service = new DesktopControlService(backend, 'linux');
+
+      const throwingObject = <T>(key: string): T => {
+        const obj: Record<string, unknown> = {};
+        Object.defineProperty(obj, key, {
+          get() {
+            throw new Error(`arg-getter-${SENTINEL}`);
+          },
+        });
+        return obj as T;
+      };
+
+      const badRegionParams = {
+        monitorId: 'm0',
+        ...throwingObject<{ region: LogicalRect }>('region'),
+      };
+      const badDragNested = {
+        button: 'left' as const,
+        path: [throwingObject<{ x: number; y: number }>('x'), { x: 20, y: 20 }],
+      };
+
+      const invalidCases: Array<{
+        op: Exclude<DesktopOperation, 'listMonitors'>;
+        runBad: () => Promise<{
+          ok: boolean;
+          error?: { code: string; operation: string; message: string };
+        }>;
+        runHealthy: () => Promise<{ ok: boolean }>;
+      }> = [
+        {
+          op: 'captureScreen',
+          runBad: () =>
+            service.captureScreen(session, throwingObject('monitorId')),
+          runHealthy: () => service.captureScreen(session, { monitorId: 'm0' }),
+        },
+        {
+          op: 'captureRegion',
+          runBad: () => service.captureRegion(session, badRegionParams),
+          runHealthy: () =>
+            service.captureRegion(session, {
+              monitorId: 'm0',
+              region: { x: 0, y: 0, width: 10, height: 10 },
+            }),
+        },
+        {
+          op: 'movePointer',
+          runBad: () => service.movePointer(session, throwingObject('point')),
+          runHealthy: () =>
+            service.movePointer(session, { point: { x: 10, y: 10 } }),
+        },
+        {
+          op: 'click',
+          runBad: () => service.click(session, throwingObject('button')),
+          runHealthy: () =>
+            service.click(session, { button: 'left', clickCount: 1 }),
+        },
+        {
+          op: 'scroll',
+          runBad: () => service.scroll(session, throwingObject('deltaX')),
+          runHealthy: () => service.scroll(session, { deltaX: 0, deltaY: -10 }),
+        },
+        {
+          op: 'drag',
+          runBad: () => service.drag(session, badDragNested),
+          runHealthy: () =>
+            service.drag(session, {
+              button: 'left',
+              path: [
+                { x: 10, y: 10 },
+                { x: 20, y: 20 },
+              ],
+            }),
+        },
+        {
+          op: 'pressKeys',
+          runBad: () => service.pressKeys(session, throwingObject('keys')),
+          runHealthy: () => service.pressKeys(session, { keys: ['Enter'] }),
+        },
+        {
+          op: 'typeText',
+          runBad: () => service.typeText(session, throwingObject('text')),
+          runHealthy: () => service.typeText(session, { text: 'healthy' }),
+        },
+      ];
+
+      for (const testCase of invalidCases) {
+        const badRes = await testCase.runBad();
+        expect(badRes.ok).toBe(false);
+        if (!badRes.ok && badRes.error) {
+          expect(badRes.error.code).toBe('invalid-argument');
+          expect(badRes.error.operation).toBe(testCase.op);
+          expect(badRes.error.message).not.toContain(SENTINEL);
+          expect(badRes.error.message).toBe(
+            'Invalid arguments for desktop control operation.',
+          );
+        }
+        expect(backend.calls[testCase.op]).toBe(0);
+
+        const healthyRes = await testCase.runHealthy();
+        expect(healthyRes.ok).toBe(true);
+        expect(backend.calls[testCase.op]).toBe(1);
+      }
     });
   });
 });

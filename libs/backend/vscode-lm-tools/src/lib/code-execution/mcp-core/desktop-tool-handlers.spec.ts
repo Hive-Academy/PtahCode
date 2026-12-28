@@ -478,4 +478,81 @@ describe('desktop-tool-handlers', () => {
       clickCount: 1,
     });
   });
+
+  it('rejects monitors whose rounded dimensions, scale factor, or coordinates become non-positive or non-finite', async () => {
+    const baseMonitor: BackendMonitor = {
+      nativeId: 'm-bad',
+      isPrimary: true,
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      physicalSize: { width: 1920, height: 1080 },
+      scaleFactor: 1,
+    };
+
+    const badServiceMonitors: BackendMonitor[] = [
+      { ...baseMonitor, bounds: { x: 0, y: 0, width: 0.0001, height: 1080 } },
+      { ...baseMonitor, bounds: { x: 0, y: 0, width: 1920, height: 0.0001 } },
+      { ...baseMonitor, scaleFactor: 0.0001 },
+      { ...baseMonitor, bounds: { x: 1e308, y: 0, width: 1920, height: 1080 } },
+      {
+        ...baseMonitor,
+        bounds: { x: 0, y: -1e308, width: 1920, height: 1080 },
+      },
+      { ...baseMonitor, scaleFactor: 1e308 },
+    ];
+
+    for (const monitor of badServiceMonitors) {
+      const service = new DesktopControlService(
+        createHealthyBackend({
+          listMonitors: async () => ({ ok: true, value: [monitor] }),
+        }),
+        'linux',
+      );
+      const reply = await handleDesktopToolCall(
+        DESKTOP_LIST_MONITORS_TOOL_NAME,
+        {},
+        session,
+        service,
+      );
+      expect(reply.isError).toBe(true);
+      expect(JSON.parse(reply.text)).toEqual({
+        ok: false,
+        error: {
+          code: 'backend-failure',
+          operation: 'listMonitors',
+          message: 'Desktop control backend operation failed.',
+        },
+      });
+    }
+
+    const tinyPhysicalPort: DesktopControlPort = {
+      ...buildDesktopNamespace(),
+      listMonitors: async () => ({
+        ok: true,
+        value: [
+          {
+            id: 'm0',
+            isPrimary: true,
+            bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+            physicalSize: { width: 0.1, height: 1080 },
+            scaleFactor: 1,
+          },
+        ],
+      }),
+    };
+    const tinyPhysicalReply = await handleDesktopToolCall(
+      DESKTOP_LIST_MONITORS_TOOL_NAME,
+      {},
+      session,
+      tinyPhysicalPort,
+    );
+    expect(tinyPhysicalReply.isError).toBe(true);
+    expect(JSON.parse(tinyPhysicalReply.text)).toEqual({
+      ok: false,
+      error: {
+        code: 'backend-failure',
+        operation: 'listMonitors',
+        message: 'Desktop control backend operation failed.',
+      },
+    });
+  });
 });

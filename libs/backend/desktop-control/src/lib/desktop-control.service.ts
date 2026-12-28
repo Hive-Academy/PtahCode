@@ -242,6 +242,34 @@ function fail<T>(
   };
 }
 
+function parseArgs<T>(
+  operation: DesktopOperation,
+  reader: () => T | undefined,
+): Result<T> {
+  try {
+    const parsed = reader();
+    if (parsed === undefined) {
+      return fail('invalid-argument', operation);
+    }
+    return { ok: true, value: parsed };
+  } catch {
+    return fail('invalid-argument', operation);
+  }
+}
+
+function capMonitorsKeepingPrimary(
+  monitors: readonly BackendMonitor[],
+): readonly BackendMonitor[] {
+  if (monitors.length <= MAX_MONITORS) {
+    return monitors;
+  }
+  const primaryIndex = monitors.findIndex((monitor) => monitor.isPrimary);
+  if (primaryIndex < 0 || primaryIndex < MAX_MONITORS) {
+    return monitors.slice(0, MAX_MONITORS);
+  }
+  return [...monitors.slice(0, MAX_MONITORS - 1), monitors[primaryIndex]];
+}
+
 function isValidSession(session: SessionHandle): boolean {
   return typeof session === 'string' && session.trim().length > 0;
 }
@@ -348,10 +376,13 @@ export class DesktopControlService implements DesktopControlPort {
     const preflightError = await this.checkPreflight('captureScreen', session);
     if (preflightError) return { ok: false, error: preflightError };
 
-    if (!isRecord(params) || !this.isValidMonitorId(params['monitorId'])) {
-      return fail('invalid-argument', 'captureScreen');
-    }
-    const monitorId = params['monitorId'];
+    const parsed = parseArgs('captureScreen', () => {
+      if (!isRecord(params)) return undefined;
+      const monitorId = params['monitorId'];
+      return this.isValidMonitorId(monitorId) ? monitorId : undefined;
+    });
+    if (!parsed.ok) return parsed;
+    const monitorId = parsed.value;
 
     const monitorsResult = await this.readValidatedMonitors(
       session,
@@ -379,14 +410,16 @@ export class DesktopControlService implements DesktopControlPort {
     const preflightError = await this.checkPreflight('captureRegion', session);
     if (preflightError) return { ok: false, error: preflightError };
 
-    if (!isRecord(params) || !this.isValidMonitorId(params['monitorId'])) {
-      return fail('invalid-argument', 'captureRegion');
-    }
-    const region = copyLogicalRect(params['region']);
-    if (!region) {
-      return fail('invalid-argument', 'captureRegion');
-    }
-    const monitorId = params['monitorId'];
+    const parsed = parseArgs('captureRegion', () => {
+      if (!isRecord(params)) return undefined;
+      const monitorId = params['monitorId'];
+      if (!this.isValidMonitorId(monitorId)) return undefined;
+      const region = copyLogicalRect(params['region']);
+      if (!region) return undefined;
+      return { monitorId, region };
+    });
+    if (!parsed.ok) return parsed;
+    const { monitorId, region } = parsed.value;
 
     const monitorsResult = await this.readValidatedMonitors(
       session,
@@ -423,13 +456,12 @@ export class DesktopControlService implements DesktopControlPort {
     const preflightError = await this.checkPreflight('movePointer', session);
     if (preflightError) return { ok: false, error: preflightError };
 
-    if (!isRecord(params)) {
-      return fail('invalid-argument', 'movePointer');
-    }
-    const point = copyLogicalPoint(params['point']);
-    if (!point) {
-      return fail('invalid-argument', 'movePointer');
-    }
+    const parsed = parseArgs('movePointer', () => {
+      if (!isRecord(params)) return undefined;
+      return copyLogicalPoint(params['point']);
+    });
+    if (!parsed.ok) return parsed;
+    const point = parsed.value;
 
     const monitorsResult = await this.readValidatedMonitors(
       session,
@@ -453,26 +485,25 @@ export class DesktopControlService implements DesktopControlPort {
     const preflightError = await this.checkPreflight('click', session);
     if (preflightError) return { ok: false, error: preflightError };
 
-    if (!isRecord(params)) {
-      return fail('invalid-argument', 'click');
-    }
-    const button = params['button'];
-    const clickCount = params['clickCount'];
-    if (
-      !VALID_POINTER_BUTTONS.has(button as PointerButton) ||
-      typeof clickCount !== 'number' ||
-      !Number.isInteger(clickCount) ||
-      clickCount < 1 ||
-      clickCount > 3
-    ) {
-      return fail('invalid-argument', 'click');
-    }
+    const parsed = parseArgs('click', () => {
+      if (!isRecord(params)) return undefined;
+      const button = params['button'];
+      const clickCount = params['clickCount'];
+      if (
+        !VALID_POINTER_BUTTONS.has(button as PointerButton) ||
+        typeof clickCount !== 'number' ||
+        !Number.isInteger(clickCount) ||
+        clickCount < 1 ||
+        clickCount > 3
+      ) {
+        return undefined;
+      }
+      return { button: button as PointerButton, clickCount };
+    });
+    if (!parsed.ok) return parsed;
 
     return this.executeVoid('click', () =>
-      this.backend.click(session, {
-        button: button as PointerButton,
-        clickCount,
-      }),
+      this.backend.click(session, parsed.value),
     );
   }
 
@@ -483,23 +514,25 @@ export class DesktopControlService implements DesktopControlPort {
     const preflightError = await this.checkPreflight('scroll', session);
     if (preflightError) return { ok: false, error: preflightError };
 
-    if (!isRecord(params)) {
-      return fail('invalid-argument', 'scroll');
-    }
-    const deltaX = params['deltaX'];
-    const deltaY = params['deltaY'];
-    if (
-      !isFiniteNumber(deltaX) ||
-      !isFiniteNumber(deltaY) ||
-      Math.abs(deltaX) > MAX_SCROLL_DELTA ||
-      Math.abs(deltaY) > MAX_SCROLL_DELTA ||
-      (deltaX === 0 && deltaY === 0)
-    ) {
-      return fail('invalid-argument', 'scroll');
-    }
+    const parsed = parseArgs('scroll', () => {
+      if (!isRecord(params)) return undefined;
+      const deltaX = params['deltaX'];
+      const deltaY = params['deltaY'];
+      if (
+        !isFiniteNumber(deltaX) ||
+        !isFiniteNumber(deltaY) ||
+        Math.abs(deltaX) > MAX_SCROLL_DELTA ||
+        Math.abs(deltaY) > MAX_SCROLL_DELTA ||
+        (deltaX === 0 && deltaY === 0)
+      ) {
+        return undefined;
+      }
+      return { deltaX, deltaY };
+    });
+    if (!parsed.ok) return parsed;
 
     return this.executeVoid('scroll', () =>
-      this.backend.scroll(session, { deltaX, deltaY }),
+      this.backend.scroll(session, parsed.value),
     );
   }
 
@@ -510,44 +543,42 @@ export class DesktopControlService implements DesktopControlPort {
     const preflightError = await this.checkPreflight('drag', session);
     if (preflightError) return { ok: false, error: preflightError };
 
-    if (!isRecord(params)) {
-      return fail('invalid-argument', 'drag');
-    }
-    const button = params['button'];
-    const rawPath = params['path'];
-    if (
-      !VALID_POINTER_BUTTONS.has(button as PointerButton) ||
-      !Array.isArray(rawPath) ||
-      rawPath.length < MIN_DRAG_POINTS ||
-      rawPath.length > MAX_DRAG_POINTS
-    ) {
-      return fail('invalid-argument', 'drag');
-    }
-
-    const path: LogicalPoint[] = [];
-    for (const rawPoint of rawPath) {
-      const point = copyLogicalPoint(rawPoint);
-      if (!point) {
-        return fail('invalid-argument', 'drag');
+    const parsed = parseArgs('drag', () => {
+      if (!isRecord(params)) return undefined;
+      const button = params['button'];
+      const rawPath = params['path'];
+      if (
+        !VALID_POINTER_BUTTONS.has(button as PointerButton) ||
+        !Array.isArray(rawPath) ||
+        rawPath.length < MIN_DRAG_POINTS ||
+        rawPath.length > MAX_DRAG_POINTS
+      ) {
+        return undefined;
       }
-      path.push(point);
-    }
+
+      const path: LogicalPoint[] = [];
+      for (const rawPoint of rawPath) {
+        const point = copyLogicalPoint(rawPoint);
+        if (!point) {
+          return undefined;
+        }
+        path.push(point);
+      }
+      return { button: button as PointerButton, path };
+    });
+    if (!parsed.ok) return parsed;
 
     const monitorsResult = await this.readValidatedMonitors(session, 'drag');
     if (!monitorsResult.ok) return monitorsResult;
 
-    for (const point of path) {
+    for (const point of parsed.value.path) {
       if (!monitorAt(monitorsResult.value, point)) {
         return fail('out-of-bounds', 'drag');
       }
     }
 
     return this.executeVoid('drag', () =>
-      this.backend.drag(
-        session,
-        { button: button as PointerButton, path },
-        monitorsResult.value,
-      ),
+      this.backend.drag(session, parsed.value, monitorsResult.value),
     );
   }
 
@@ -558,35 +589,37 @@ export class DesktopControlService implements DesktopControlPort {
     const preflightError = await this.checkPreflight('pressKeys', session);
     if (preflightError) return { ok: false, error: preflightError };
 
-    if (!isRecord(params)) {
-      return fail('invalid-argument', 'pressKeys');
-    }
-    const rawKeys = params['keys'];
-    if (
-      !Array.isArray(rawKeys) ||
-      rawKeys.length < MIN_KEYS ||
-      rawKeys.length > MAX_KEYS
-    ) {
-      return fail('invalid-argument', 'pressKeys');
-    }
-
-    const keys: string[] = [];
-    const seen = new Set<string>();
-    for (const rawKey of rawKeys) {
+    const parsed = parseArgs('pressKeys', () => {
+      if (!isRecord(params)) return undefined;
+      const rawKeys = params['keys'];
       if (
-        typeof rawKey !== 'string' ||
-        rawKey.length === 0 ||
-        rawKey.length > MAX_KEY_LENGTH ||
-        seen.has(rawKey)
+        !Array.isArray(rawKeys) ||
+        rawKeys.length < MIN_KEYS ||
+        rawKeys.length > MAX_KEYS
       ) {
-        return fail('invalid-argument', 'pressKeys');
+        return undefined;
       }
-      seen.add(rawKey);
-      keys.push(rawKey);
-    }
+
+      const keys: string[] = [];
+      const seen = new Set<string>();
+      for (const rawKey of rawKeys) {
+        if (
+          typeof rawKey !== 'string' ||
+          rawKey.length === 0 ||
+          rawKey.length > MAX_KEY_LENGTH ||
+          seen.has(rawKey)
+        ) {
+          return undefined;
+        }
+        seen.add(rawKey);
+        keys.push(rawKey);
+      }
+      return { keys };
+    });
+    if (!parsed.ok) return parsed;
 
     return this.executeVoid('pressKeys', () =>
-      this.backend.pressKeys(session, { keys }),
+      this.backend.pressKeys(session, parsed.value),
     );
   }
 
@@ -597,21 +630,23 @@ export class DesktopControlService implements DesktopControlPort {
     const preflightError = await this.checkPreflight('typeText', session);
     if (preflightError) return { ok: false, error: preflightError };
 
-    if (!isRecord(params)) {
-      return fail('invalid-argument', 'typeText');
-    }
-    const text = params['text'];
-    if (
-      typeof text !== 'string' ||
-      text.length === 0 ||
-      text.length > MAX_TEXT_LENGTH ||
-      text.includes('\0')
-    ) {
-      return fail('invalid-argument', 'typeText');
-    }
+    const parsed = parseArgs('typeText', () => {
+      if (!isRecord(params)) return undefined;
+      const text = params['text'];
+      if (
+        typeof text !== 'string' ||
+        text.length === 0 ||
+        text.length > MAX_TEXT_LENGTH ||
+        text.includes('\0')
+      ) {
+        return undefined;
+      }
+      return { text };
+    });
+    if (!parsed.ok) return parsed;
 
     return this.executeVoid('typeText', () =>
-      this.backend.typeText(session, { text }),
+      this.backend.typeText(session, parsed.value),
     );
   }
 
@@ -693,7 +728,7 @@ export class DesktopControlService implements DesktopControlPort {
         return fail('backend-failure', operation);
       }
 
-      return { ok: true, value: copied.slice(0, MAX_MONITORS) };
+      return { ok: true, value: capMonitorsKeepingPrimary(copied) };
     } catch {
       this.notifyFailure(operation);
       return fail('backend-failure', operation);
@@ -784,6 +819,8 @@ export class DesktopControlService implements DesktopControlPort {
     const observe = this.onBackendFailure;
     if (!observe) return;
     try {
+      // degradation-audit: optional-capability - the failure observer is best
+      // effort and its own failure must never change the port answer.
       void Promise.resolve(observe(operation)).catch(() => undefined);
     } catch {
       // Never let an observer/logger failure escape the port.

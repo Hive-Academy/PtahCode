@@ -336,20 +336,45 @@ function copyAndFormatMonitor(raw: unknown): MonitorInfo | undefined {
   ) {
     return undefined;
   }
+  const roundedX = round3(bx);
+  const roundedY = round3(by);
+  const roundedWidth = round3(bw);
+  const roundedHeight = round3(bh);
+  const roundedPhysicalWidth = Math.round(pw);
+  const roundedPhysicalHeight = Math.round(ph);
+  const roundedScaleFactor = round3(scaleFactor);
+
+  if (
+    !Number.isFinite(roundedX) ||
+    !Number.isFinite(roundedY) ||
+    !Number.isFinite(roundedWidth) ||
+    !Number.isFinite(roundedHeight) ||
+    !Number.isFinite(roundedPhysicalWidth) ||
+    !Number.isFinite(roundedPhysicalHeight) ||
+    !Number.isFinite(roundedScaleFactor) ||
+    roundedWidth <= 0 ||
+    roundedHeight <= 0 ||
+    roundedPhysicalWidth <= 0 ||
+    roundedPhysicalHeight <= 0 ||
+    roundedScaleFactor <= 0
+  ) {
+    return undefined;
+  }
+
   return {
     id,
     isPrimary,
     bounds: {
-      x: round3(bx),
-      y: round3(by),
-      width: round3(bw),
-      height: round3(bh),
+      x: roundedX,
+      y: roundedY,
+      width: roundedWidth,
+      height: roundedHeight,
     },
     physicalSize: {
-      width: Math.round(pw),
-      height: Math.round(ph),
+      width: roundedPhysicalWidth,
+      height: roundedPhysicalHeight,
     },
-    scaleFactor: round3(scaleFactor),
+    scaleFactor: roundedScaleFactor,
   };
 }
 

@@ -5181,6 +5181,8 @@ function budgetOutputChannel(logger: Logger): IOutputChannel {
  */
 function runObserver(observe: () => unknown): void {
   try {
+    // degradation-audit: optional-capability - an async observer rejection
+    // must not replace the response it observes.
     void Promise.resolve(observe()).catch(() => undefined);
   } catch (error: unknown) {
     // Dropped on purpose: the observer failed, the tool result did not, and
