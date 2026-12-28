@@ -950,7 +950,9 @@ describe('ChatInputComponent live voice', () => {
       const messageField = () =>
         byId<HTMLTextAreaElement>('peer-session-message-input');
 
-      async function foldAndOpenPeerDialog(): Promise<void> {
+      async function foldAndOpenPeerDialog(
+        how: 'plain' | 'keyboard' | 'pointer' = 'plain',
+      ): Promise<void> {
         layoutCompact.set(true);
         configure({ realPeer: true });
         TestBed.overrideProvider(LayoutBreakpointService, {
@@ -982,7 +984,18 @@ describe('ChatInputComponent live voice', () => {
           '[data-testid="peer-session-send-trigger"]',
         );
         expect(trigger).toBeTruthy();
-        trigger?.click();
+        if (how === 'keyboard') {
+          // Enter on a focused button is a click with no pointer detail.
+          trigger?.focus();
+          expect(document.activeElement).toBe(trigger);
+          trigger?.click();
+        } else if (how === 'pointer') {
+          trigger?.dispatchEvent(
+            new MouseEvent('click', { bubbles: true, detail: 1 }),
+          );
+        } else {
+          trigger?.click();
+        }
         await settle();
       }
 
@@ -1021,8 +1034,45 @@ describe('ChatInputComponent live voice', () => {
         expectUsableDialogIn(byId('composer-top-strip'));
       });
 
+      it('keeps keyboard focus after the unfold: into the message field, and back to the trigger on Escape', async () => {
+        await foldAndOpenPeerDialog('keyboard');
+        const dialog = query('[data-testid="peer-session-send-dialog"]');
+        expect(dialogs().length).toBe(1);
+        // The unfold replaced the focused trigger: focus is in the dialog.
+        expect(document.activeElement).toBe(messageField());
+        expect(dialog?.contains(document.activeElement)).toBe(true);
+
+        messageField()!.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        await settle();
+        expect(dialogs().length).toBe(0);
+        // Keyboard focus is back on the visible trigger. The composer holds
+        // focus, so it stays unfolded around it (not inert).
+        const active = document.activeElement as HTMLElement | null;
+        expect(active?.getAttribute('data-testid')).toBe(
+          'peer-session-send-trigger',
+        );
+        expect(active?.closest('[inert]')).toBeNull();
+      });
+
+      it('opens from a pointer or touch tap without moving focus into the dialog (no phone keyboard)', async () => {
+        await foldAndOpenPeerDialog('pointer');
+        expect(dialogs().length).toBe(1);
+        expect(document.activeElement).not.toBe(messageField());
+        expect(
+          query('[data-testid="peer-session-send-dialog"]')?.contains(
+            document.activeElement,
+          ),
+        ).toBe(false);
+      });
+
       it('folds the composer again once the dialog closes', async () => {
-        await foldAndOpenPeerDialog();
+        await foldAndOpenPeerDialog('pointer');
         expect(byId('chat-composer-full')?.hasAttribute('inert')).toBe(false);
         byId('peer-session-cancel-btn')?.click();
         await settle();

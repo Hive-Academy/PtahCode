@@ -9,7 +9,14 @@ import type {
   PeerSessionRow,
   PeerSessionSendResult,
 } from '@ptah-extension/shared';
-import { PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirective, PtahFieldComponent, PtahTextareaDirective, PtahBadgeDirective } from '@ptah-extension/ui';
+import {
+  PeerSessionPickerComponent,
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+  PtahFieldComponent,
+  PtahTextareaDirective,
+  PtahBadgeDirective,
+} from '@ptah-extension/ui';
 
 /**
  * PeerSessionSendDialogComponent — presentational modal dialog for composing
@@ -34,10 +41,21 @@ import { PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirectiv
   selector: 'ptah-peer-session-send-dialog',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [PtahBadgeDirective, PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirective, PtahFieldComponent, PtahTextareaDirective],
+  imports: [
+    PtahBadgeDirective,
+    PeerSessionPickerComponent,
+    PtahButtonDirective,
+    PtahIconButtonDirective,
+    PtahFieldComponent,
+    PtahTextareaDirective,
+  ],
   template: `
     @if (isOpen()) {
-      <dialog class="modal modal-open" data-testid="peer-session-send-dialog">
+      <dialog
+        class="modal modal-open"
+        data-testid="peer-session-send-dialog"
+        (keydown.escape)="onEscape($event)"
+      >
         <div class="modal-box max-w-lg">
           <div
             class="flex items-center justify-between pb-3 border-b border-base-300"
@@ -50,7 +68,9 @@ import { PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirectiv
             </h3>
             <button
               type="button"
-              ptahIconButton size="xs" label="Close dialog"
+              ptahIconButton
+              size="xs"
+              label="Close dialog"
               (click)="onClose()"
               [disabled]="isSending()"
               data-testid="peer-session-dialog-close-btn"
@@ -81,7 +101,15 @@ import { PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirectiv
               >
                 <span>Workspace: {{ target.workspaceLabel }}</span>
                 <span
-                  ptahBadge size="xs" [tone]="target.reachability === 'reachable' ? 'ok' : target.reachability === 'unreachable' ? 'err' : 'neutral'"
+                  ptahBadge
+                  size="xs"
+                  [tone]="
+                    target.reachability === 'reachable'
+                      ? 'ok'
+                      : target.reachability === 'unreachable'
+                        ? 'err'
+                        : 'neutral'
+                  "
                 >
                   {{ target.reachability }}
                 </span>
@@ -92,7 +120,8 @@ import { PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirectiv
             <ptah-field label="Message" appearance="stacked">
               <textarea
                 id="peer-session-message-input"
-                ptahTextarea class="w-full h-24 text-sm resize-none"
+                ptahTextarea
+                class="w-full h-24 text-sm resize-none"
                 placeholder="Type a message or instruction for the peer session..."
                 [value]="message()"
                 (input)="onMessageInput($event)"
@@ -115,8 +144,8 @@ import { PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirectiv
                 class="list-disc list-inside space-y-0.5 text-base-content-muted"
               >
                 <li data-testid="peer-cost-consumes-turn">
-                  <strong>Consumes a turn:</strong> Sending this message consumes
-                  a turn in this session.
+                  <strong>Consumes a turn:</strong> Sending this message
+                  consumes a turn in this session.
                 </li>
                 <li data-testid="peer-cost-model-may-decline">
                   <strong>Model-mediated:</strong> The model executes the send
@@ -151,14 +180,18 @@ import { PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirectiv
                   </span>
                   @if (res.outcome === 'accepted') {
                     <span
-                      class="font-medium" ptahBadge tone="info"
+                      class="font-medium"
+                      ptahBadge
+                      tone="info"
                       data-testid="peer-session-outcome"
                     >
                       Accepted
                     </span>
                   } @else {
                     <span
-                      class="font-medium" ptahBadge tone="err"
+                      class="font-medium"
+                      ptahBadge
+                      tone="err"
                       data-testid="peer-session-outcome"
                     >
                       Refused
@@ -217,7 +250,8 @@ import { PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirectiv
             @if (sendResult()) {
               <button
                 type="button"
-                ptahButton variant="ghost"
+                ptahButton
+                variant="ghost"
                 (click)="resetOutcome.emit()"
                 data-testid="peer-session-reset-btn"
               >
@@ -225,7 +259,8 @@ import { PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirectiv
               </button>
               <button
                 type="button"
-                ptahButton variant="primary"
+                ptahButton
+                variant="primary"
                 (click)="onClose()"
                 data-testid="peer-session-done-btn"
               >
@@ -234,7 +269,8 @@ import { PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirectiv
             } @else {
               <button
                 type="button"
-                ptahButton variant="ghost"
+                ptahButton
+                variant="ghost"
                 (click)="onClose()"
                 [disabled]="isSending()"
                 data-testid="peer-session-cancel-btn"
@@ -243,7 +279,8 @@ import { PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirectiv
               </button>
               <button
                 type="button"
-                ptahButton variant="primary"
+                ptahButton
+                variant="primary"
                 [disabled]="isActionDisabled()"
                 (click)="sendRequested.emit()"
                 data-testid="peer-session-submit-btn"
@@ -311,6 +348,12 @@ export class PeerSessionSendDialogComponent {
   protected onMessageInput(event: Event): void {
     const target = event.target as HTMLTextAreaElement | null;
     this.messageChange.emit(target?.value ?? '');
+  }
+
+  /** Escape closes the dialog; the composer behind it does not see the key. */
+  protected onEscape(event: Event): void {
+    event.stopPropagation();
+    this.onClose();
   }
 
   protected onClose(): void {
