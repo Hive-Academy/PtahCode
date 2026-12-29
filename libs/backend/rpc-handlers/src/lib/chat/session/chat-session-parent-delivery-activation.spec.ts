@@ -314,6 +314,8 @@ function harness(options?: {
           logger,
           metadataStore,
           chatSession: service,
+          // An ordinary session: the required ownership guard admits it.
+          botOwnershipGuard: { assertNotBotOwned: async () => undefined },
           authorizeSessionAccess: async () => ({ workspaceId: '/work' }),
           beginMessagingPurge: async () => {
             expect(followUpQueue.stopGeneration(sessionId)).toBeGreaterThan(0);

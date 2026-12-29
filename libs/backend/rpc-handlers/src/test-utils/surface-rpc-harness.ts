@@ -23,7 +23,10 @@ import type {
   SurfaceEnvelope,
   SurfaceUpdatedPayload,
 } from '@ptah-extension/shared';
-import { SURFACE_ACTIONS, SURFACE_CATALOG_VERSION } from '@ptah-extension/shared/mcp-apps-contracts/surface';
+import {
+  SURFACE_ACTIONS,
+  SURFACE_CATALOG_VERSION,
+} from '@ptah-extension/shared/mcp-apps-contracts/surface';
 
 import { SurfaceSubmitTurnService } from '../lib/chat/session/surface-submit-turn.service';
 import type { ChatStreamBroadcaster } from '../lib/chat/streaming/chat-stream-broadcaster.service';
@@ -199,6 +202,8 @@ export function setupSurfaceRpc({
     lifecycle,
     broadcaster,
     dispatchDeadlineMs === undefined ? undefined : { dispatchDeadlineMs },
+    undefined,
+    { assertNotBotOwned: jest.fn(async () => undefined) },
   );
 
   const rpc = new RpcHandler(logger, undefined, undefined);

@@ -89,29 +89,47 @@ describe('SubagentMessageDispatcher.stopSubagent — Fix 3', () => {
       parent_tool_use_id: null,
       message: {
         role: 'user',
-        content: [{
-          type: 'tool_result', tool_use_id: 'task-tool', is_error: true,
-          content: "The user doesn't want to take this action right now. STOP.",
-        }],
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'task-tool',
+            is_error: true,
+            content:
+              "The user doesn't want to take this action right now. STOP.",
+          },
+        ],
       },
     } as SDKMessage);
-    expect(guard.observe(session, {
-      type: 'result', subtype: 'success', session_id: 'sess-1',
-    } as SDKMessage)).toBeUndefined();
+    expect(
+      guard.observe(session, {
+        type: 'result',
+        subtype: 'success',
+        session_id: 'sess-1',
+      } as SDKMessage),
+    ).toBeUndefined();
   });
 
-  it.each([false, true])('records the host stop before stopTask (recording throws: %s)', async (throws) => {
-    const query = { stopTask: jest.fn().mockResolvedValue(undefined) };
-    const lifecycle = makeLifecycleWithQuery(query);
-    const record = jest.mocked(lifecycle.recordSubagentStop).mockImplementation(() => {
-      if (throws) throw new Error('Recorder failed');
-    });
+  it.each([false, true])(
+    'records the host stop before stopTask (recording throws: %s)',
+    async (throws) => {
+      const query = { stopTask: jest.fn().mockResolvedValue(undefined) };
+      const lifecycle = makeLifecycleWithQuery(query);
+      const record = jest
+        .mocked(lifecycle.recordSubagentStop)
+        .mockImplementation(() => {
+          if (throws) throw new Error('Recorder failed');
+        });
 
-    await expect(buildDispatcher(lifecycle).stopSubagent('sess-1', 'task-x')).resolves.toBeUndefined();
-    expect(record).toHaveBeenCalledWith({ query });
-    expect(query.stopTask).toHaveBeenCalledWith('task-x');
-    expect(record.mock.invocationCallOrder[0]).toBeLessThan(query.stopTask.mock.invocationCallOrder[0]);
-  });
+      await expect(
+        buildDispatcher(lifecycle).stopSubagent('sess-1', 'task-x'),
+      ).resolves.toBeUndefined();
+      expect(record).toHaveBeenCalledWith({ query });
+      expect(query.stopTask).toHaveBeenCalledWith('task-x');
+      expect(record.mock.invocationCallOrder[0]).toBeLessThan(
+        query.stopTask.mock.invocationCallOrder[0],
+      );
+    },
+  );
 
   it('throws RpcUserError(TASK_NOT_FOUND) when stopTask rejects', async () => {
     const query = {
@@ -156,11 +174,17 @@ describe('SubagentMessageDispatcher.sendToSubagent — Fix 3', () => {
   it('records human steering before sending directly to the SDK', async () => {
     const query = {
       streamInput: jest.fn(async () => {
-        expect(lifecycle.recordSubagentSteering).toHaveBeenCalledWith({ query });
+        expect(lifecycle.recordSubagentSteering).toHaveBeenCalledWith({
+          query,
+        });
       }),
     };
     const lifecycle = makeLifecycleWithQuery(query);
-    await buildDispatcher(lifecycle).sendToSubagent('sess-2', 'tool-use-abc', 'hello');
+    await buildDispatcher(lifecycle).sendToSubagent(
+      'sess-2',
+      'tool-use-abc',
+      'hello',
+    );
   });
 
   it('throws RpcUserError(SESSION_ENDED) when streamInput rejects', async () => {
@@ -383,7 +407,11 @@ describe('SubagentMessageDispatcher.pushParentMessage', () => {
     await dispatcher.pushParentMessage('sess-peer', 'handoff', origin);
 
     expect(consumed).toEqual([
-      expect.objectContaining({ origin, priority: 'later', parent_tool_use_id: null }),
+      expect.objectContaining({
+        origin,
+        priority: 'later',
+        parent_tool_use_id: null,
+      }),
     ]);
   });
 
@@ -594,5 +622,45 @@ describe('SubagentMessageDispatcher.backgroundTask', () => {
     expect(err).toBeInstanceOf(RpcUserError);
     expect((err as RpcUserError).errorCode).toBe('SESSION_ENDED');
     expect((err as RpcUserError).message).toContain('session already done');
+  });
+});
+
+describe('SubagentMessageDispatcher — bot sessions', () => {
+  function makeBotLifecycle(streamInput: jest.Mock): SessionLifecycleManager {
+    return {
+      find: jest.fn().mockReturnValue({
+        query: { streamInput },
+        tabId: 'tab-bot',
+        realSessionId: 'sess-bot',
+        config: { botId: 'bot-1' },
+      }),
+      recordSubagentSteering: jest.fn(),
+    } as unknown as SessionLifecycleManager;
+  }
+
+  it('refuses a steer into a bot session with a coded BOT_SESSION_OWNED error', async () => {
+    const streamInput = jest.fn();
+    const dispatcher = buildDispatcher(makeBotLifecycle(streamInput));
+
+    const result = dispatcher.sendToSubagent('sess-bot', 'toolu_1', 'steer');
+
+    await expect(result).rejects.toBeInstanceOf(RpcUserError);
+    await expect(result).rejects.toMatchObject({
+      errorCode: 'BOT_SESSION_OWNED',
+    });
+    expect(streamInput).not.toHaveBeenCalled();
+  });
+
+  it('refuses a parent message into a bot session with a coded BOT_SESSION_OWNED error', async () => {
+    const streamInput = jest.fn();
+    const dispatcher = buildDispatcher(makeBotLifecycle(streamInput));
+
+    const result = dispatcher.pushParentMessage('sess-bot', 'handoff');
+
+    await expect(result).rejects.toBeInstanceOf(RpcUserError);
+    await expect(result).rejects.toMatchObject({
+      errorCode: 'BOT_SESSION_OWNED',
+    });
+    expect(streamInput).not.toHaveBeenCalled();
   });
 });

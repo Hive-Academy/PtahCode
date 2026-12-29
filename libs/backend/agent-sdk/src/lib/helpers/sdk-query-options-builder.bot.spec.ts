@@ -1033,5 +1033,46 @@ describe('SdkQueryOptionsBuilder — bot policy & memory wiring', () => {
     it('exports MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER usage safely when absent', () => {
       expect(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER).toBeDefined();
     });
+
+    it('returns botSession metadata for active bot sessions and omits it for ordinary sessions', async () => {
+      const { builder } = makeBuilder({
+        botRunPolicies: activeProvider(makePolicy()),
+      });
+      const botResult = await builder.build({
+        userMessageStream: emptyStream(),
+        abortController: new AbortController(),
+        sessionId: TAB_ID,
+        sessionConfig: {
+          model: 'claude-sonnet-4',
+          projectPath: WORKSPACE,
+          tabId: TAB_ID,
+          botId: BOT_ID,
+        },
+      });
+      expect(botResult.botSession).toEqual({
+        botId: BOT_ID,
+        runId: 'run-1',
+        getBotLookupIds: expect.any(Function),
+      });
+      expect(botResult.botSession?.getBotLookupIds()).toEqual({
+        routingId: TAB_ID,
+        sessionId: TAB_ID,
+      });
+
+      const { builder: ordinaryBuilder } = makeBuilder({
+        botRunPolicies: { lookup: jest.fn(() => ({ kind: 'none' })) },
+      });
+      const ordinaryResult = await ordinaryBuilder.build({
+        userMessageStream: emptyStream(),
+        abortController: new AbortController(),
+        sessionId: TAB_ID,
+        sessionConfig: {
+          model: 'claude-sonnet-4',
+          projectPath: WORKSPACE,
+          tabId: TAB_ID,
+        },
+      });
+      expect(ordinaryResult.botSession).toBeUndefined();
+    });
   });
 });

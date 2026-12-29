@@ -10,10 +10,13 @@ import {
   type SDKMessageOrigin,
 } from '../../types/sdk-types/claude-sdk.types';
 import type { SessionEndCause } from '../session-end-callback-registry';
+import { readBotId } from './bot-send-admission';
 import type { SessionRecord } from './session-registry.service';
 
-const CANCELLATION_PREFIX = "The user doesn't want to take this action right now";
-const RUNNING_CANCELLATION_PREFIX = "The user doesn't want to proceed with this tool use.";
+const CANCELLATION_PREFIX =
+  "The user doesn't want to take this action right now";
+const RUNNING_CANCELLATION_PREFIX =
+  "The user doesn't want to proceed with this tool use.";
 const RUNNING_CANCELLATION_CORRECTION = 'No permission prompt was involved';
 const HOURLY_LIMIT = 2;
 const HOST_HOURLY_LIMIT = 10;
@@ -31,11 +34,17 @@ const STDERR_SCAN_LIMIT = 2000;
 const STDERR_REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
   // Header values that can hold a scheme and several secrets: drop the rest of the line.
   // Prefixed (HTTP_COOKIE, X-Authorization) and JSON-quoted keys included.
-  [/(?<![\w-])([\w-]*(?:cookie|authorization))(["']?\s*[:=]\s*)[^\r\n]*/gi, '$1$2[redacted]'],
+  [
+    /(?<![\w-])([\w-]*(?:cookie|authorization))(["']?\s*[:=]\s*)[^\r\n]*/gi,
+    '$1$2[redacted]',
+  ],
   // URL userinfo (scheme://user:password@host).
   [/(:\/\/)[^\s/@:]+:[^\s/@]+@/g, '$1[redacted]@'],
   // Known credential shapes.
-  [/\b(?:sk-[\w-]{10,}|AIza[\w-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/g, '[redacted]'],
+  [
+    /\b(?:sk-[\w-]{10,}|AIza[\w-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/g,
+    '[redacted]',
+  ],
   // Escaped JSON (\"api_key\": \"...): escape levels cannot be told apart
   // reliably, so drop the rest of the line.
   [
@@ -65,7 +74,13 @@ const RUNNING_CANCELLATION_CHECK =
   ' Before running a cancelled call again, check whether it completed partly or fully, or started work that is still running.';
 
 export type HostStopCause = TurnStopCause | SessionEndCause | 'human-steer';
-export type PermissionDisposition = 'allow' | 'user-deny' | 'policy-deny' | 'host-cancel' | 'hook-deny' | 'unknown';
+export type PermissionDisposition =
+  | 'allow'
+  | 'user-deny'
+  | 'policy-deny'
+  | 'host-cancel'
+  | 'hook-deny'
+  | 'unknown';
 /** Which SDK control callback consulted Ptah about a tool call. */
 export type PermissionCallbackKind = 'can-use-tool' | 'pre-tool-use';
 
@@ -81,7 +96,17 @@ interface CallbackTiming {
   repliedAt?: number;
 }
 
-type QueryIdentity = Pick<SessionRecord, 'tabId' | 'realSessionId' | 'yieldSequence'>;
+type QueryIdentity = Pick<
+  SessionRecord,
+  'tabId' | 'realSessionId' | 'yieldSequence'
+> & {
+  readonly bot?: SessionRecord['bot'];
+  readonly config?: Pick<SessionRecord['config'], 'botId'>;
+};
+
+function isBotMarkedQuery(query: QueryIdentity): boolean {
+  return query.bot !== undefined || readBotId(query.config) !== undefined;
+}
 type CancellationShape = 'A' | 'B';
 
 interface TurnIdentity {
@@ -151,13 +176,16 @@ interface QueryState {
 function sanitizeStderrLine(line: string): string {
   // Cut before matching, then drop the token the cut split, so a long secret
   // cut mid-value cannot escape a pattern that needs its end.
-  let redacted = line.length > STDERR_SCAN_LIMIT
-    ? line.slice(0, STDERR_SCAN_LIMIT).replace(/\S*$/, '[cut]')
-    : line;
+  let redacted =
+    line.length > STDERR_SCAN_LIMIT
+      ? line.slice(0, STDERR_SCAN_LIMIT).replace(/\S*$/, '[cut]')
+      : line;
   for (const [pattern, replacement] of STDERR_REDACTIONS) {
     redacted = redacted.replace(pattern, replacement);
   }
-  return redacted.length > STDERR_LINE_LIMIT ? redacted.slice(0, STDERR_LINE_LIMIT) + '…' : redacted;
+  return redacted.length > STDERR_LINE_LIMIT
+    ? redacted.slice(0, STDERR_LINE_LIMIT) + '…'
+    : redacted;
 }
 
 export interface ContinuationAdmission {
@@ -169,15 +197,26 @@ export interface ContinuationAdmission {
   yielded(): void;
 }
 
-export function isHostTurn(trigger?: SDKMessageOrigin['kind'] | 'query-init'): boolean {
-  return trigger === 'task-notification' || trigger === 'peer' || trigger === 'coordinator';
+export function isHostTurn(
+  trigger?: SDKMessageOrigin['kind'] | 'query-init',
+): boolean {
+  return (
+    trigger === 'task-notification' ||
+    trigger === 'peer' ||
+    trigger === 'coordinator'
+  );
 }
 
 function toolSignature(name: string, input: unknown): string {
   const serialized = JSON.stringify([name, input], (_key, value: unknown) => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      return value;
     const record = value as Record<string, unknown>;
-    return Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]));
+    return Object.fromEntries(
+      Object.keys(record)
+        .sort()
+        .map((key) => [key, record[key]]),
+    );
   });
   return createHash('sha256').update(serialized).digest('base64url');
 }
@@ -201,12 +240,16 @@ function cancellationShape(text: unknown): CancellationShape | undefined {
   if (
     text.startsWith(RUNNING_CANCELLATION_PREFIX) &&
     text.includes(RUNNING_CANCELLATION_CORRECTION)
-  ) return 'B';
+  )
+    return 'B';
   return undefined;
 }
 
 // Recording must never prevent a host action.
-export function recordAbortSafely<T>(logger: Pick<Logger, 'debug'>, record: () => T): T | undefined {
+export function recordAbortSafely<T>(
+  logger: Pick<Logger, 'debug'>,
+  record: () => T,
+): T | undefined {
   try {
     return record();
   } catch {
@@ -214,7 +257,9 @@ export function recordAbortSafely<T>(logger: Pick<Logger, 'debug'>, record: () =
     // diagnostic evidence; a failed record is logged and must never prevent
     // the host action itself.
     try {
-      logger.debug('[SessionLifecycle] Failed to record host interrupt or abort');
+      logger.debug(
+        '[SessionLifecycle] Failed to record host interrupt or abort',
+      );
     } catch {
       // Logging is best effort.
     }
@@ -253,14 +298,22 @@ export class FalseCancellationGuard {
     // that arrive after a turn boundary or a subsequent teardown interrupt.
     if (stopCause === 'host-shutdown') state.hostShutdown ??= record;
     // A deliberate human or host stop owns what happens next: no redelivery.
-    if (stopCause === 'host-shutdown' || stopCause === 'user-stop' ||
-        stopCause === 'send-now' || stopCause === 'human-steer') {
+    if (
+      stopCause === 'host-shutdown' ||
+      stopCause === 'user-stop' ||
+      stopCause === 'send-now' ||
+      stopCause === 'human-steer'
+    ) {
       state.undelivered = undefined;
     }
     // An escalation still targets the operation's original turn even if it closed.
     if (turn.id === target.turnId) {
       turn.active = true;
-      if (stopCause === 'user-stop' || stopCause === 'send-now' || stopCause === 'human-steer') {
+      if (
+        stopCause === 'user-stop' ||
+        stopCause === 'send-now' ||
+        stopCause === 'human-steer'
+      ) {
         turn.humanStop = record;
       } else if (stopCause === 'internal-abort') {
         turn.hostAbort = record;
@@ -278,15 +331,23 @@ export class FalseCancellationGuard {
     operation: AbortDiagnostic | undefined,
     outcome: 'acknowledged' | 'timeout' | 'failed',
   ): void {
-    if (operation) this.log('Host interrupt outcome', { ...operation, outcome });
+    if (operation)
+      this.log('Host interrupt outcome', { ...operation, outcome });
   }
 
   recentAborts(query: QueryIdentity): readonly AbortDiagnostic[] {
     return this.queries.get(query)?.diagnostics.slice() ?? [];
   }
 
-  recordLateResult(query: QueryIdentity, sessionId: string, turnSequence: number | null): void {
-    const operation = this.queries.get(query)?.diagnostics.slice().reverse()
+  recordLateResult(
+    query: QueryIdentity,
+    sessionId: string,
+    turnSequence: number | null,
+  ): void {
+    const operation = this.queries
+      .get(query)
+      ?.diagnostics.slice()
+      .reverse()
       .find((entry) => entry.turnSequence === turnSequence);
     this.log('Cancellation result classified', {
       ...operation,
@@ -333,13 +394,17 @@ export class FalseCancellationGuard {
         turn.active = true;
         turn.hostCloses.set(toolUseId, answer);
       }
-      this.log('Permission callback disposition', {
-        ...identity,
-        ...answer,
-        toolUseIds: [toolUseId],
-        callback,
-        elapsedMs: repliedAt - receivedAt,
-      }, 'debug');
+      this.log(
+        'Permission callback disposition',
+        {
+          ...identity,
+          ...answer,
+          toolUseIds: [toolUseId],
+          callback,
+          elapsedMs: repliedAt - receivedAt,
+        },
+        'debug',
+      );
     };
   }
 
@@ -351,9 +416,10 @@ export class FalseCancellationGuard {
     const lines = (state.stderrPartial + data).split(/\r?\n/);
     const partial = lines.pop() ?? '';
     // Bounded: beyond the scan limit nothing more of the line is kept.
-    state.stderrPartial = partial.length > STDERR_SCAN_LIMIT
-      ? partial.slice(0, STDERR_SCAN_LIMIT + 1)
-      : partial;
+    state.stderrPartial =
+      partial.length > STDERR_SCAN_LIMIT
+        ? partial.slice(0, STDERR_SCAN_LIMIT + 1)
+        : partial;
     for (const line of lines) {
       if (!line.trim()) continue;
       state.stderrTail.push(sanitizeStderrLine(line));
@@ -368,11 +434,18 @@ export class FalseCancellationGuard {
    * output, at most once. The stream-exit teardown calls this so the host can
    * resume the session and deliver it again.
    */
-  takeUndeliveredContinuation(query: QueryIdentity): UndeliveredContinuation | undefined {
+  takeUndeliveredContinuation(
+    query: QueryIdentity,
+  ): UndeliveredContinuation | undefined {
     const state = this.queries.get(query);
     const undelivered = state?.undelivered;
     if (state) state.undelivered = undefined;
-    return undelivered && { text: undelivered.text, yieldedAt: undelivered.yieldedAt };
+    return (
+      undelivered && {
+        text: undelivered.text,
+        yieldedAt: undelivered.yieldedAt,
+      }
+    );
   }
 
   trackPermissionStop(query: QueryIdentity): () => boolean {
@@ -394,7 +467,10 @@ export class FalseCancellationGuard {
     return this.queries.get(query)?.turn.active ?? false;
   }
 
-  recordHostTurn(query: QueryIdentity, trigger: SDKMessageOrigin['kind']): void {
+  recordHostTurn(
+    query: QueryIdentity,
+    trigger: SDKMessageOrigin['kind'],
+  ): void {
     this.state(query).turn = { ...newTurn(), trigger };
   }
 
@@ -412,9 +488,11 @@ export class FalseCancellationGuard {
       state.undelivered = undefined;
     } else if (message.type === 'result') {
       const uuid = (message as { uuid?: string }).uuid;
-      if (uuid === undefined || uuid !== state.undelivered?.afterResult) state.undelivered = undefined;
+      if (uuid === undefined || uuid !== state.undelivered?.afterResult)
+        state.undelivered = undefined;
     }
-    if (message.type === 'result') return this.finishTurn(query, state, message, reportBackstop);
+    if (message.type === 'result')
+      return this.finishTurn(query, state, message, reportBackstop);
 
     if (message.type === 'system') {
       if (message.subtype === 'task_notification') {
@@ -424,21 +502,37 @@ export class FalseCancellationGuard {
           turn.notificationPending = true;
         }
       } else if (message.subtype === 'init') turn.trigger ??= 'query-init';
-    } else if (message.type === 'assistant' && !message.parent_tool_use_id &&
-               Array.isArray(message.message?.content)) {
+    } else if (
+      message.type === 'assistant' &&
+      !message.parent_tool_use_id &&
+      Array.isArray(message.message?.content)
+    ) {
       for (const block of message.message.content) {
         if (block.type === 'tool_use') {
           turn.active = true;
           turn.activeToolIds.add(block.id);
-          turn.toolSignatures.set(block.id, toolSignature(block.name, block.input));
+          turn.toolSignatures.set(
+            block.id,
+            toolSignature(block.name, block.input),
+          );
         }
       }
-    } else if (message.type === 'user' && !message.parent_tool_use_id && !isReplayMessage(message)) {
+    } else if (
+      message.type === 'user' &&
+      !message.parent_tool_use_id &&
+      !isReplayMessage(message)
+    ) {
       const blocks = message.message?.content;
-      if (message.origin?.kind === 'task-notification' && turn.trigger !== 'human') {
+      if (
+        message.origin?.kind === 'task-notification' &&
+        turn.trigger !== 'human'
+      ) {
         turn.trigger = 'task-notification';
-      } else if (message.origin?.kind === 'human' &&
-                 (!Array.isArray(blocks) || !blocks.some((block) => block.type === 'tool_result'))) {
+      } else if (
+        message.origin?.kind === 'human' &&
+        (!Array.isArray(blocks) ||
+          !blocks.some((block) => block.type === 'tool_result'))
+      ) {
         turn.trigger = 'human';
       }
       if (!Array.isArray(blocks)) return;
@@ -447,12 +541,17 @@ export class FalseCancellationGuard {
         const { content, tool_use_id: toolUseId } = block;
         turn.activeToolIds.delete(toolUseId);
         if (block.is_error !== true) {
-          const recovery = this.hostRecoveries.get(this.identity(query, turn).sessionId);
+          const recovery = this.hostRecoveries.get(
+            this.identity(query, turn).sessionId,
+          );
           if (recovery) {
             recovery.lastSignature = undefined;
             recovery.consecutive = 0;
             const cutoff = this.now() - HOUR_MS;
-            if (recovery.times.filter((time) => time > cutoff).length < HOST_HOURLY_LIMIT) {
+            if (
+              recovery.times.filter((time) => time > cutoff).length <
+              HOST_HOURLY_LIMIT
+            ) {
               recovery.reported = false;
             }
           }
@@ -460,15 +559,22 @@ export class FalseCancellationGuard {
         }
         turn.active = true;
         const text = Array.isArray(content)
-          ? content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n')
+          ? content
+              .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+              .join('\n')
           : content;
         const shape = cancellationShape(text);
         if (shape) {
-          if (shape === 'A' && state.hostShutdown) attributeHostShutdownToolResult(block);
+          if (shape === 'A' && state.hostShutdown)
+            attributeHostShutdownToolResult(block);
           if (turn.candidates.has(toolUseId)) continue;
           turn.candidates.set(toolUseId, shape);
-          const cause = turn.humanStop ?? turn.deliberateStop ?? turn.userDeny ??
-            turn.hostAbort ?? turn.hostCloses.get(toolUseId);
+          const cause =
+            turn.humanStop ??
+            turn.deliberateStop ??
+            turn.userDeny ??
+            turn.hostAbort ??
+            turn.hostCloses.get(toolUseId);
           this.log('Cancellation shape recognized', {
             ...this.identity(query, turn),
             toolUseIds: [toolUseId],
@@ -478,11 +584,15 @@ export class FalseCancellationGuard {
           });
         } else {
           turn.otherToolError = true;
-          this.log('Tool result classified', {
-            ...this.identity(query, turn),
-            toolUseIds: [toolUseId],
-            classification: 'other-tool-error',
-          }, 'debug');
+          this.log(
+            'Tool result classified',
+            {
+              ...this.identity(query, turn),
+              toolUseIds: [toolUseId],
+              classification: 'other-tool-error',
+            },
+            'debug',
+          );
         }
       }
     }
@@ -499,25 +609,39 @@ export class FalseCancellationGuard {
     // The SDK can repeat a terminal result. An empty window has no ownership
     // to retire, and replacing it would invalidate the just-queued recovery.
     if (!turn.active && !turn.trigger) return undefined;
-    const nextTurn = state.turn = newTurn();
+    const nextTurn = (state.turn = newTurn());
     state.finishedNativeTurn =
-      turn.trigger === 'task-notification' && message.subtype === 'success' && !message.is_error
+      turn.trigger === 'task-notification' &&
+      message.subtype === 'success' &&
+      !message.is_error
         ? turn
         : undefined;
     if (turn.notificationPending) nextTurn.trigger = 'task-notification';
     if (!turn.candidates.size) return;
 
     const toolUseIds = [...turn.candidates.keys()];
-    const hostCause = turn.hostAbort ?? toolUseIds.map((id) => turn.hostCloses.get(id)).find(Boolean);
+    const hostCause =
+      turn.hostAbort ??
+      toolUseIds.map((id) => turn.hostCloses.get(id)).find(Boolean);
     const shutdown = toolUseIds.some((id) => turn.candidates.get(id) === 'A')
       ? state.hostShutdown
       : undefined;
-    const cause = shutdown ?? turn.humanStop ?? turn.deliberateStop ?? turn.userDeny ?? hostCause;
+    const cause =
+      shutdown ??
+      turn.humanStop ??
+      turn.deliberateStop ??
+      turn.userDeny ??
+      hostCause;
     const diagnostic = {
       ...this.identity(query, turn),
       toolUseIds,
       origin: cause?.origin,
-      stopCause: (shutdown ?? turn.humanStop ?? turn.deliberateStop ?? turn.hostAbort)?.stopCause,
+      stopCause: (
+        shutdown ??
+        turn.humanStop ??
+        turn.deliberateStop ??
+        turn.hostAbort
+      )?.stopCause,
       operationId: cause?.operationId,
     };
     let classification = hostCause ? 'host-attributed' : 'ambiguous';
@@ -526,7 +650,8 @@ export class FalseCancellationGuard {
     else if (turn.deliberateStop) classification = 'deliberate-stop';
     else if (turn.userDeny) classification = 'user-deny';
     else if (turn.humanSteering) classification = 'human-steering';
-    else if (message.subtype !== 'success' || message.is_error === true) classification = 'failed-result';
+    else if (message.subtype !== 'success' || message.is_error === true)
+      classification = 'failed-result';
     else if (turn.otherToolError) classification = 'other-tool-error';
     this.log('Cancellation result classified', {
       ...diagnostic,
@@ -536,24 +661,38 @@ export class FalseCancellationGuard {
         ? this.cancellationEvidence(state, toolUseIds)
         : {}),
     });
-    if (state.hostShutdown || (classification !== 'host-attributed' && classification !== 'ambiguous')) return;
+    if (
+      state.hostShutdown ||
+      isBotMarkedQuery(query) ||
+      (classification !== 'host-attributed' && classification !== 'ambiguous')
+    )
+      return;
 
     const { humanInputCount } = state;
     const isNativeNotification = () => nextTurn.trigger === 'task-notification';
     const isCurrent = () =>
       !state.hostShutdown &&
       (state.turn === nextTurn ||
-        (state.finishedNativeTurn === nextTurn && !state.turn.trigger && !state.turn.active)) &&
+        (state.finishedNativeTurn === nextTurn &&
+          !state.turn.trigger &&
+          !state.turn.active)) &&
       (nextTurn.trigger === undefined || isNativeNotification()) &&
       (isNativeNotification() || nextTurn.activeToolIds.size === 0) &&
       nextTurn.candidates.size === 0 &&
       state.humanInputCount === humanInputCount &&
-      !nextTurn.humanStop && !nextTurn.deliberateStop && !nextTurn.userDeny && !turn.userDeny;
+      !nextTurn.humanStop &&
+      !nextTurn.deliberateStop &&
+      !nextTurn.userDeny &&
+      !turn.userDeny;
     const veto: ContinuationAdmission['veto'] = (reason) =>
       this.log('Cancellation queue veto', { ...diagnostic, reason });
     let consumed = false;
-    const stoppedWhileRunning = toolUseIds.some((id) => turn.candidates.get(id) === 'B');
-    const text = FALSE_CANCELLATION_CONTINUATION + (stoppedWhileRunning ? RUNNING_CANCELLATION_CHECK : '');
+    const stoppedWhileRunning = toolUseIds.some(
+      (id) => turn.candidates.get(id) === 'B',
+    );
+    const text =
+      FALSE_CANCELLATION_CONTINUATION +
+      (stoppedWhileRunning ? RUNNING_CANCELLATION_CHECK : '');
     return {
       text,
       isCurrent,
@@ -565,14 +704,29 @@ export class FalseCancellationGuard {
           return false;
         }
         consumed = true;
-        const hostOrigin = hostCause?.origin ?? (isNativeNotification() ? 'task-notification' :
-          isHostTurn(trigger) ? trigger : undefined);
+        const hostOrigin =
+          hostCause?.origin ??
+          (isNativeNotification()
+            ? 'task-notification'
+            : isHostTurn(trigger)
+              ? trigger
+              : undefined);
         if (hostOrigin) {
-          const signatures = toolUseIds.map((id) => turn.toolSignatures.get(id));
+          const signatures = toolUseIds.map((id) =>
+            turn.toolSignatures.get(id),
+          );
           const signature = signatures.every((value) => value !== undefined)
-            ? JSON.stringify([hostOrigin, diagnostic.stopCause, signatures.sort()])
+            ? JSON.stringify([
+                hostOrigin,
+                diagnostic.stopCause,
+                signatures.sort(),
+              ])
             : undefined;
-          return this.reserveHostRecovery({ ...diagnostic, origin: hostOrigin }, signature, reportBackstop);
+          return this.reserveHostRecovery(
+            { ...diagnostic, origin: hostOrigin },
+            signature,
+            reportBackstop,
+          );
         }
         if (!this.reserveContinuation(message.session_id)) {
           this.log('Cancellation quota veto', diagnostic);
@@ -597,7 +751,10 @@ export class FalseCancellationGuard {
    * cancelled call ever reached a Ptah control callback and how long the
    * answer took, the time since the last callback, and the CLI's last stderr.
    */
-  private cancellationEvidence(state: QueryState, toolUseIds: readonly string[]): object {
+  private cancellationEvidence(
+    state: QueryState,
+    toolUseIds: readonly string[],
+  ): object {
     const now = this.now();
     return {
       callbacks: toolUseIds.map((toolUseId) => {
@@ -613,7 +770,8 @@ export class FalseCancellationGuard {
             : { replied: false }),
         };
       }),
-      msSinceLastCallback: state.lastCallbackAt === undefined ? null : now - state.lastCallbackAt,
+      msSinceLastCallback:
+        state.lastCallbackAt === undefined ? null : now - state.lastCallbackAt,
       // The unterminated last line counts too: the CLI may have died mid-line.
       cliStderrTail: (state.stderrPartial.trim()
         ? [...state.stderrTail, sanitizeStderrLine(state.stderrPartial)]
@@ -631,7 +789,11 @@ export class FalseCancellationGuard {
     };
   }
 
-  private log(event: string, fields: object, level: 'info' | 'debug' = 'info'): void {
+  private log(
+    event: string,
+    fields: object,
+    level: 'info' | 'debug' = 'info',
+  ): void {
     try {
       this.logger[level]('[SessionLifecycle] ' + event, fields);
     } catch {
@@ -662,7 +824,8 @@ export class FalseCancellationGuard {
       const last = times.at(-1);
       if (last !== undefined && last <= cutoff) this.continuations.delete(id);
     }
-    const times = this.continuations.get(sessionId)?.filter((time) => time > cutoff) ?? [];
+    const times =
+      this.continuations.get(sessionId)?.filter((time) => time > cutoff) ?? [];
     if (times.length >= HOURLY_LIMIT) return false;
     times.push(now);
     this.continuations.set(sessionId, times);
@@ -677,20 +840,30 @@ export class FalseCancellationGuard {
     const now = this.now();
     const cutoff = now - HOUR_MS;
     const recovery = this.hostRecoveries.get(diagnostic.sessionId) ?? {
-      times: [], consecutive: 0, reported: false,
+      times: [],
+      consecutive: 0,
+      reported: false,
     };
     this.hostRecoveries.set(diagnostic.sessionId, recovery);
     recovery.times = recovery.times.filter((time) => time > cutoff);
-    const consecutive = signature !== undefined && recovery.lastSignature === signature
-      ? recovery.consecutive
-      : 0;
-    const limit = consecutive >= HOST_REPEAT_LIMIT ? 'consecutive' :
-      recovery.times.length >= HOST_HOURLY_LIMIT ? 'hourly' : undefined;
+    const consecutive =
+      signature !== undefined && recovery.lastSignature === signature
+        ? recovery.consecutive
+        : 0;
+    const limit =
+      consecutive >= HOST_REPEAT_LIMIT
+        ? 'consecutive'
+        : recovery.times.length >= HOST_HOURLY_LIMIT
+          ? 'hourly'
+          : undefined;
     if (limit) {
       if (!recovery.reported) {
         recovery.reported = true;
         this.log('Host cancellation recovery stopped', {
-          ...diagnostic, limit, consecutive, recoveriesInHour: recovery.times.length,
+          ...diagnostic,
+          limit,
+          consecutive,
+          recoveriesInHour: recovery.times.length,
         });
         reportBackstop?.(BACKSTOP_MESSAGE);
       }

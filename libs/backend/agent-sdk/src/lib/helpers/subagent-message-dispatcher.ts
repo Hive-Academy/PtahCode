@@ -33,8 +33,13 @@ import type {
   SDKUserMessage,
   SessionLifecycleManager,
 } from './session-lifecycle-manager';
+import { getSessionBotMarker } from './session-lifecycle/bot-send-admission';
 import { recordAbortSafely } from './session-lifecycle/false-cancellation-guard';
 import type { SDKMessageOrigin } from '../types/sdk-types/claude-sdk.types';
+
+/** Shown when a host sender targets a session that only the bot service drives. */
+const BOT_SESSION_REFUSED_MESSAGE =
+  'This session belongs to a bot conversation and cannot be modified from ordinary chat.';
 
 /** DI token for SubagentMessageDispatcher */
 export const SUBAGENT_DISPATCHER_TOKEN = Symbol.for(
@@ -164,6 +169,9 @@ export class SubagentMessageDispatcher {
         'SESSION_NOT_FOUND',
       );
     }
+    if (getSessionBotMarker(session)) {
+      throw new RpcUserError(BOT_SESSION_REFUSED_MESSAGE, 'BOT_SESSION_OWNED');
+    }
 
     if (!session.query) {
       throw new RpcUserError(
@@ -224,6 +232,9 @@ export class SubagentMessageDispatcher {
         `Session '${sessionId}' is not active — cannot deliver message`,
         'SESSION_NOT_FOUND',
       );
+    }
+    if (getSessionBotMarker(session)) {
+      throw new RpcUserError(BOT_SESSION_REFUSED_MESSAGE, 'BOT_SESSION_OWNED');
     }
     this.logger.debug('[SubagentMessageDispatcher] pushParentMessage', {
       sessionId,
@@ -333,7 +344,9 @@ export class SubagentMessageDispatcher {
         ]);
       } catch (error: unknown) {
         // The transport can still accept a timed-out push and echo its UUID.
-        if (!(error instanceof RpcUserError && error.errorCode === 'SEND_TIMEOUT')) {
+        if (!(
+          error instanceof RpcUserError && error.errorCode === 'SEND_TIMEOUT'
+        )) {
           pending?.delete(uuid);
         }
         // The timeout above is already a typed RpcUserError — re-wrapping it as
@@ -386,7 +399,9 @@ export class SubagentMessageDispatcher {
     });
 
     try {
-      recordAbortSafely(this.logger, () => this.sessionLifecycle.recordSubagentStop(session));
+      recordAbortSafely(this.logger, () =>
+        this.sessionLifecycle.recordSubagentStop(session),
+      );
       await session.query.stopTask(taskId);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);

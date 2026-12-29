@@ -42,6 +42,7 @@ import { ChatCarryOverService } from './session/chat-carry-over.service';
 import { ChildChatSessionHostAdapter } from './session/child-chat-session-host.adapter';
 import { SessionMcpStatusRegistry } from './session/session-mcp-status.registry';
 import { SurfaceSubmitTurnService } from './session/surface-submit-turn.service';
+import { BOT_SESSION_OWNERSHIP_GUARD_TOKEN } from '../bots/bot-session-ownership.guard';
 import { ChatFollowUpQueueService } from './follow-up/chat-follow-up-queue.service';
 
 describe('registerChatServices child setting router', () => {
@@ -274,6 +275,7 @@ describe('registerChatServices — SurfaceSubmitTurnService', () => {
     c.register(TOKENS.AGENT_ADAPTER, { useValue: {} });
     c.register(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { useValue: {} });
     c.register(CHAT_TOKENS.STREAM_BROADCASTER, { useValue: {} });
+    c.register(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, { useValue: {} });
 
     const first = c.resolve(CHAT_TOKENS.SURFACE_SUBMIT_TURN);
 

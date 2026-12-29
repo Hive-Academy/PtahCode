@@ -72,6 +72,7 @@ export class IdleCompactionService implements IdleCompactionSignals {
   }
   private lastInactiveConfig: string | null = null;
   private readonly nativeAnthropicSessions = new Set<string>();
+  private readonly botSessions = new Set<string>();
   private readonly signals$ = new Subject<KeyedSignal>();
   private readonly aliases = new Map<string, string>();
   private readonly keys = new Map<string, Set<string>>();
@@ -172,7 +173,13 @@ export class IdleCompactionService implements IdleCompactionSignals {
             return step;
           } catch (error: unknown) {
             releaseSignalFailed = item.signal.type === 'session-released';
-            safeWarn(this.logger, 'signal-failed', item.signal.sessionId, undefined, error);
+            safeWarn(
+              this.logger,
+              'signal-failed',
+              item.signal.sessionId,
+              undefined,
+              error,
+            );
             return {
               signal: item.signal,
               state: previous.state,
@@ -194,12 +201,19 @@ export class IdleCompactionService implements IdleCompactionSignals {
         latest = step.state;
         if (step.signal.type === 'session-bound') {
           nativeAnthropic = step.signal.nativeAnthropic === true;
-          if (nativeAnthropic) this.nativeAnthropicSessions.add(step.state.sessionId);
+          if (nativeAnthropic)
+            this.nativeAnthropicSessions.add(step.state.sessionId);
           else this.nativeAnthropicSessions.delete(step.state.sessionId);
+          if (step.signal.isBotSession === true)
+            this.botSessions.add(step.state.sessionId);
+          else this.botSessions.delete(step.state.sessionId);
         }
         if (latest.attempt?.kind === 'pending') pending = latest.attempt;
         this.projectCache(step, nativeAnthropic);
-        if (step.state.attempt?.kind === 'pending' && step.signal.type === 'turn-context') {
+        if (
+          step.state.attempt?.kind === 'pending' &&
+          step.signal.type === 'turn-context'
+        ) {
           this.safeInfo('[IdleCompactionService] armed', {
             sessionId: step.state.sessionId,
             attemptId: step.state.attempt.attemptId,
@@ -211,10 +225,16 @@ export class IdleCompactionService implements IdleCompactionSignals {
             this.nativeAnthropicSessions.delete(step.signal.sessionId);
             this.nativeAnthropicSessions.add(step.state.sessionId);
           }
+          if (this.botSessions.delete(step.signal.sessionId)) {
+            this.botSessions.add(step.state.sessionId);
+          }
         }
         if (step.signal.type === 'session-released') {
           this.nativeAnthropicSessions.delete(step.state.sessionId);
-          this.safeInfo('[IdleCompactionService] released', { sessionId: step.state.sessionId });
+          this.botSessions.delete(step.state.sessionId);
+          this.safeInfo('[IdleCompactionService] released', {
+            sessionId: step.state.sessionId,
+          });
         }
         this.runEffects(step);
       }),
@@ -318,23 +338,40 @@ export class IdleCompactionService implements IdleCompactionSignals {
         } else if (request && request.cacheAnchorAt != null) {
           const read = request.cacheReadTokens ?? 0;
           const write = request.cacheWriteTokens ?? 0;
-          const ttl = write > 0 ? (request.cacheWriteTtl ?? null) : read > 0 ? retained : null;
+          const ttl =
+            write > 0
+              ? (request.cacheWriteTtl ?? null)
+              : read > 0
+                ? retained
+                : null;
           const nextRetained = write > 0 ? ttl : retained;
           const anchor = request.cacheAnchorAt;
           const duration = ttl === '1h' ? 3_600_000 : 300_000;
-          const expiresAt = anchor === null || anchor === undefined ? NaN : anchor + duration;
-          const estimate = ttl && anchor !== null && anchor !== undefined &&
-            Number.isFinite(anchor) && anchor >= 0 &&
+          const expiresAt =
+            anchor === null || anchor === undefined ? NaN : anchor + duration;
+          const estimate =
+            ttl &&
+            anchor !== null &&
+            anchor !== undefined &&
+            Number.isFinite(anchor) &&
+            anchor >= 0 &&
             Number.isSafeInteger(expiresAt)
-            ? { ttl, lastRequestAt: anchor, expiresAt }
-            : null;
+              ? { ttl, lastRequestAt: anchor, expiresAt }
+              : null;
           owner.setCacheEstimate(sessionId, runToken, estimate, nextRetained);
         }
       } else if (step.signal.type === 'session-bound' && !nativeAnthropic) {
         owner.setCacheEstimate(sessionId, runToken, null, null);
-      } else if (step.signal.type === 'compact-boundary' ||
-        step.signal.type === 'post-compact') {
-        owner.setCacheEstimate(sessionId, runToken, null, owner.getCacheTtl(sessionId, runToken));
+      } else if (
+        step.signal.type === 'compact-boundary' ||
+        step.signal.type === 'post-compact'
+      ) {
+        owner.setCacheEstimate(
+          sessionId,
+          runToken,
+          null,
+          owner.getCacheTtl(sessionId, runToken),
+        );
       }
       owner.setIdleCompactAt(
         sessionId,
@@ -383,7 +420,13 @@ export class IdleCompactionService implements IdleCompactionSignals {
             break;
         }
       } catch (error: unknown) {
-        safeWarn(this.logger, 'signal-failed', step.state.sessionId, undefined, error);
+        safeWarn(
+          this.logger,
+          'signal-failed',
+          step.state.sessionId,
+          undefined,
+          error,
+        );
       }
     }
   }
@@ -400,16 +443,26 @@ export class IdleCompactionService implements IdleCompactionSignals {
       const config = this.config.getConfig();
       const idleConfig = this.config.getIdleCompactionConfig();
       const effectiveSdkWindow = resolveAutoCompactControl({
-        enabled: config.enabled, windowTokens: config.contextTokenThreshold,
-        envWindow: config.envWindow, modelClass: this.nativeAnthropicSessions.has(current.sessionId) ? 'claude' : 'proxied',
+        enabled: config.enabled,
+        windowTokens: config.contextTokenThreshold,
+        envWindow: config.envWindow,
+        modelClass: this.nativeAnthropicSessions.has(current.sessionId)
+          ? 'claude'
+          : 'proxied',
       }).effectiveWindow;
-      const inactiveKey = effectiveSdkWindow !== null && idleConfig.minTokens >= effectiveSdkWindow
-        ? `${idleConfig.minTokens}:${effectiveSdkWindow}` : null;
+      const inactiveKey =
+        effectiveSdkWindow !== null &&
+        idleConfig.minTokens >= effectiveSdkWindow
+          ? `${idleConfig.minTokens}:${effectiveSdkWindow}`
+          : null;
       if (inactiveKey !== this.lastInactiveConfig) {
         this.lastInactiveConfig = inactiveKey;
-        if (inactiveKey !== null) this.safeInfo('[IdleCompactionService] idle gate inactive', {
-          reason: 'min-at-sdk-window', minTokens: idleConfig.minTokens, effectiveSdkWindow,
-        });
+        if (inactiveKey !== null)
+          this.safeInfo('[IdleCompactionService] idle gate inactive', {
+            reason: 'min-at-sdk-window',
+            minTokens: idleConfig.minTokens,
+            effectiveSdkWindow,
+          });
       }
       refusal =
         !pending || pending.attemptId !== effect.attemptId
@@ -423,17 +476,29 @@ export class IdleCompactionService implements IdleCompactionSignals {
                 minTokens: idleConfig.minTokens,
                 effectiveSdkWindow,
               },
+              isBotSession:
+                this.botSessions.has(current.sessionId) ||
+                this.sender.isBotSession?.(current.sessionId) === true,
               coordinatorState: (id) => this.coordinator.getState(id),
               coordinatorClaim: (id) => this.coordinator.getIdleClaim(id),
               turnPhase: (id) => this.turns.get(id)?.phase,
             });
     } catch (error: unknown) {
       refusal = 'lookup-failed';
-      safeWarn(this.logger, 'lookup-failed', current.sessionId, undefined, error);
+      safeWarn(
+        this.logger,
+        'lookup-failed',
+        current.sessionId,
+        undefined,
+        error,
+      );
     }
     if (refusal) {
       if (refusal !== 'min-at-sdk-window')
-        this.safeInfo('[IdleCompactionService] fire skipped', { sessionId: current.sessionId, reason: refusal });
+        this.safeInfo('[IdleCompactionService] fire skipped', {
+          sessionId: current.sessionId,
+          reason: refusal,
+        });
       this.enqueue({
         type: 'fire-skipped',
         sessionId: current.sessionId,
@@ -443,7 +508,10 @@ export class IdleCompactionService implements IdleCompactionSignals {
       return EMPTY;
     }
     const sessionId = current.sessionId;
-    this.safeInfo('[IdleCompactionService] firing', { sessionId, attemptId: effect.attemptId });
+    this.safeInfo('[IdleCompactionService] firing', {
+      sessionId,
+      attemptId: effect.attemptId,
+    });
     const beforeEnqueue = (): void => {
       const attempt = state().attempt;
       if (
@@ -550,7 +618,13 @@ export class IdleCompactionService implements IdleCompactionSignals {
             safeWarn(this.logger, 'rekey-collision', next.sessionId, next.toId);
           }
         } catch (error: unknown) {
-          safeWarn(this.logger, 'signal-failed', next.sessionId, undefined, error);
+          safeWarn(
+            this.logger,
+            'signal-failed',
+            next.sessionId,
+            undefined,
+            error,
+          );
         }
       }
     } finally {
@@ -558,8 +632,19 @@ export class IdleCompactionService implements IdleCompactionSignals {
     }
   }
 
-  sessionBound(sessionId: string, runToken: string, nativeAnthropic?: boolean): void {
-    this.enqueue({ type: 'session-bound', sessionId, runToken, nativeAnthropic });
+  sessionBound(
+    sessionId: string,
+    runToken: string,
+    nativeAnthropic?: boolean,
+    isBotSession?: boolean,
+  ): void {
+    this.enqueue({
+      type: 'session-bound',
+      sessionId,
+      runToken,
+      nativeAnthropic,
+      ...(isBotSession !== undefined ? { isBotSession } : {}),
+    });
   }
   requestStarted(sessionId: string): void {
     this.enqueue({ type: 'request-started', sessionId });
@@ -617,5 +702,6 @@ export class IdleCompactionService implements IdleCompactionSignals {
     this.currentIds.clear();
     this.notices.clear();
     this.nativeAnthropicSessions.clear();
+    this.botSessions.clear();
   }
 }
