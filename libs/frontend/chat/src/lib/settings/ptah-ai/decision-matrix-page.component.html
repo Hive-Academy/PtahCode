@@ -129,6 +129,10 @@
 <div class="routing-grid">
   <section class="ptah-card routing-controls" data-glass-surface="content" aria-labelledby="routing-controls-heading">
     <header class="section-heading"><h2 id="routing-controls-heading">Routing controls</h2></header>
+      @if (!canChangeRouting()) {
+        <ptah-desktop-only-notice class="mb-[var(--ptah-gap-controls)]" text="See and change these in the desktop app."
+          data-testid="routing-controls-desktop-only" />
+      }
     <ptah-host-routing-setting (modelConfiguredChange)="routingModelConfigured.set($event)"
       (routingBadgeChange)="routingBadge.set($event)" />
     <ptah-performance-routing-setting />

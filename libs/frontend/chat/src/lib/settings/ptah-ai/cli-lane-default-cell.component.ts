@@ -1,3 +1,4 @@
+import { VSCodeService } from '@ptah-extension/core';
 import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import {
   LANE_PERMISSION_LABELS,
@@ -8,6 +9,7 @@ import {
   Component,
   ElementRef,
   computed,
+  inject,
   input,
   output,
   signal,
@@ -122,11 +124,12 @@ let nextTitleId = 0;
     <!-- Icon-only reset: the tooltip and the accessible name carry the value it resets to. -->
     <ng-template #resetControl>
       <button
+        class="compact:!min-h-11 compact:!min-w-11"
         type="button"
         ptahIconButton
         size="xs"
         [label]="'Reset to default (' + resetDescription() + ')'"
-        [disabled]="disabled() || pending() !== null"
+        [disabled]="disabled() || pending() !== null || remoteResetBlocked()"
         data-testid="cli-lane-default-reset"
         (click)="requestReset()"
       >
@@ -150,6 +153,7 @@ let nextTitleId = 0;
           (closed)="resetOpen.set(false)"
         >
           <button
+            class="compact:!min-h-11 compact:!min-w-11"
             trigger
             type="button"
             ptahIconButton
@@ -167,10 +171,13 @@ let nextTitleId = 0;
           @if (resetOpen()) {
             <div content class="p-[var(--ptah-gap-controls)]">
               <button
+                class="compact:!min-h-11 compact:!min-w-11"
                 type="button"
                 ptahButton
                 variant="ghost"
-                [disabled]="disabled() || pending() !== null"
+                [disabled]="
+                  disabled() || pending() !== null || remoteResetBlocked()
+                "
                 (click)="requestReset()"
               >
                 Reset to default ({{ resetDescription() }})
@@ -183,7 +190,7 @@ let nextTitleId = 0;
         @if (permissions().length) {
           <ptah-select
             #permissionSelect
-            class="w-full min-w-0"
+            class="compact:!min-h-11 compact:!min-w-11 compact:!text-base w-full min-w-0"
             size="sm"
             [label]="name() + ' permission default'"
             [title]="permissionLabel()"
@@ -201,7 +208,7 @@ let nextTitleId = 0;
             ptahFieldTrigger
             type="button"
             disabled
-            class="text-base-content-muted"
+            class="compact:!min-h-11 compact:!min-w-11 text-base-content-muted"
             [title]="reason()"
           >
             Unavailable
@@ -217,7 +224,7 @@ let nextTitleId = 0;
         @if (networks().length) {
           <ptah-select
             #networkSelect
-            class="w-full min-w-0"
+            class="compact:!min-h-11 compact:!min-w-11 compact:!text-base w-full min-w-0"
             size="sm"
             [label]="name() + ' network default'"
             [title]="networkLabel()"
@@ -235,7 +242,7 @@ let nextTitleId = 0;
             ptahFieldTrigger
             type="button"
             disabled
-            class="text-base-content-muted"
+            class="compact:!min-h-11 compact:!min-w-11 text-base-content-muted"
             [title]="reason()"
           >
             Unavailable
@@ -260,6 +267,7 @@ let nextTitleId = 0;
         (closed)="defaultsOpen.set(false)"
       >
         <button
+          class="compact:!min-h-11 compact:!min-w-11"
           trigger
           #defaultsButton
           type="button"
@@ -279,7 +287,7 @@ let nextTitleId = 0;
               @if (permissions().length) {
                 <ptah-select
                   #permissionSelect
-                  class="w-full min-w-0"
+                  class="compact:!min-h-11 compact:!min-w-11 compact:!text-base w-full min-w-0"
                   size="sm"
                   [label]="name() + ' permission default'"
                   [title]="permissionLabel()"
@@ -311,7 +319,7 @@ let nextTitleId = 0;
               @if (networks().length) {
                 <ptah-select
                   #networkSelect
-                  class="w-full min-w-0"
+                  class="compact:!min-h-11 compact:!min-w-11 compact:!text-base w-full min-w-0"
                   size="sm"
                   [label]="name() + ' network default'"
                   [title]="networkLabel()"
@@ -343,13 +351,18 @@ let nextTitleId = 0;
             }
             @if (saved()) {
               <button
+                class="compact:!min-h-11 compact:!min-w-11"
                 type="button"
                 ptahButton
                 variant="ghost"
                 size="sm"
                 data-testid="cli-lane-default-reset"
-                [attr.aria-label]="'Reset to default (' + resetDescription() + ')'"
-                [disabled]="disabled() || pending() !== null"
+                [attr.aria-label]="
+                  'Reset to default (' + resetDescription() + ')'
+                "
+                [disabled]="
+                  disabled() || pending() !== null || remoteResetBlocked()
+                "
                 (click)="requestReset()"
               >
                 Reset
@@ -367,8 +380,8 @@ let nextTitleId = 0;
         }
         @if (showCaption() && cli() === 'codex') {
           <span
-            >Same setting as Codex sandbox in Providers › {{ names['openai-codex'] }} ›
-            Credentials.</span
+            >Same setting as Codex sandbox in Providers ›
+            {{ names['openai-codex'] }} › Credentials.</span
           >
         }
         @if (showCaption()) {
@@ -389,6 +402,7 @@ let nextTitleId = 0;
             (closed)="resetOpen.set(false)"
           >
             <button
+              class="compact:!min-h-11 compact:!min-w-11"
               trigger
               type="button"
               ptahButton
@@ -402,10 +416,13 @@ let nextTitleId = 0;
             @if (resetOpen()) {
               <div content class="p-[var(--ptah-gap-controls)]">
                 <button
+                  class="compact:!min-h-11 compact:!min-w-11"
                   type="button"
                   ptahButton
                   variant="ghost"
-                  [disabled]="disabled() || pending() !== null"
+                  [disabled]="
+                    disabled() || pending() !== null || remoteResetBlocked()
+                  "
                   (click)="requestReset()"
                 >
                   Reset to default ({{ resetDescription() }})
@@ -431,7 +448,7 @@ let nextTitleId = 0;
             @if (layout() === 'compact') {
               <ptah-select
                 #permissionSelect
-                class="w-full min-w-0"
+                class="compact:!min-h-11 compact:!min-w-11 compact:!text-base w-full min-w-0"
                 size="sm"
                 [label]="name() + ' permission default'"
                 [title]="permissionLabel()"
@@ -454,7 +471,7 @@ let nextTitleId = 0;
               <ptah-field label="Permission" class="min-w-0"
                 ><ptah-select
                   #permissionSelect
-                  class="w-full min-w-0"
+                  class="compact:!min-h-11 compact:!min-w-11 compact:!text-base w-full min-w-0"
                   size="sm"
                   [label]="name() + ' permission default'"
                   [title]="permissionLabel()"
@@ -486,16 +503,19 @@ let nextTitleId = 0;
               class="text-xs text-base-content-muted"
               tabindex="0"
               [title]="reason()"
-              >Unavailable@if (showReason()) {<span class="defaults-reason">
-                  — {{ reason() }}</span>
-              } @else {<span class="sr-only">{{ reason() }}</span>}</span
-            >
+              >Unavailable
+              @if (showReason()) {
+                <span class="defaults-reason"> — {{ reason() }}</span>
+              } @else {
+                <span class="sr-only">{{ reason() }}</span>
+              }
+            </span>
           }
           @if (field() !== 'permission' && networks().length) {
             @if (layout() === 'compact') {
               <ptah-select
                 #networkSelect
-                class="w-full min-w-0"
+                class="compact:!min-h-11 compact:!min-w-11 compact:!text-base w-full min-w-0"
                 size="sm"
                 [label]="name() + ' network default'"
                 [title]="networkLabel()"
@@ -512,7 +532,7 @@ let nextTitleId = 0;
               <ptah-field label="Network" class="min-w-0"
                 ><ptah-select
                   #networkSelect
-                  class="w-full min-w-0"
+                  class="compact:!min-h-11 compact:!min-w-11 compact:!text-base w-full min-w-0"
                   size="sm"
                   [label]="name() + ' network default'"
                   [title]="networkLabel()"
@@ -531,15 +551,22 @@ let nextTitleId = 0;
               class="text-xs text-base-content-muted"
               tabindex="0"
               [title]="reason()"
-              >Unavailable@if (showReason()) {<span class="defaults-reason">
-                  — {{ reason() }}</span>
-              } @else {<span class="sr-only">{{ reason() }}</span>}</span
-            >
+              >Unavailable
+              @if (showReason()) {
+                <span class="defaults-reason"> — {{ reason() }}</span>
+              } @else {
+                <span class="sr-only">{{ reason() }}</span>
+              }
+            </span>
           }
         </div>
       </div>
     }
-    @if (cli() === 'antigravity' && field() === 'permission' && layout() === 'compact') {
+    @if (
+      cli() === 'antigravity' &&
+      field() === 'permission' &&
+      layout() === 'compact'
+    ) {
       <ptah-native-popover
         [isOpen]="payerOpen()"
         placement="bottom-end"
@@ -549,23 +576,46 @@ let nextTitleId = 0;
         (closed)="payerOpen.set(false)"
       >
         <button
-          trigger type="button" ptahButton variant="outline" size="xs"
+          class="compact:!min-h-11 compact:!min-w-11"
+          trigger
+          type="button"
+          ptahButton
+          variant="outline"
+          size="xs"
           [disabled]="disabled()"
           [attr.aria-expanded]="payerOpen()"
-          aria-label="Run payer for {{ names['antigravity-cli'] }} or {{ names['gemini-api'] }}"
+          aria-label="Run payer for {{ names['antigravity-cli'] }} or {{
+            names['gemini-api']
+          }}"
           (click)="copyStatus.set(''); payerOpen.set(!payerOpen())"
-        >Run payer</button>
+        >
+          Run payer
+        </button>
         @if (payerOpen()) {
           <div content class="defaults-menu text-xs whitespace-normal">
-            <p>Copy the payer arguments for one run. {{ names['antigravity-cli'] }} is the default.</p>
-            @for (choice of payerChoices; track choice.args.nativeConnectionId) {
+            <p>
+              Copy the payer arguments for one run.
+              {{ names['antigravity-cli'] }} is the default.
+            </p>
+            @for (
+              choice of payerChoices;
+              track choice.args.nativeConnectionId
+            ) {
               <button
-                type="button" ptahButton variant="outline" size="xs"
+                class="compact:!min-h-11 compact:!min-w-11"
+                type="button"
+                ptahButton
+                variant="outline"
+                size="xs"
                 [attr.aria-label]="'Copy spawn arguments for ' + choice.label"
                 (click)="copyPayer(choice)"
-              >{{ choice.label }}</button>
+              >
+                {{ choice.label }}
+              </button>
             }
-            <span role="status" class="select-text [overflow-wrap:anywhere]">{{ copyStatus() }}</span>
+            <span role="status" class="select-text [overflow-wrap:anywhere]">{{
+              copyStatus()
+            }}</span>
           </div>
         }
       </ptah-native-popover>
@@ -596,10 +646,18 @@ let nextTitleId = 0;
           modal-footer
           class="mt-[var(--ptah-gap-group)] flex flex-wrap justify-end gap-[var(--ptah-gap-controls)]"
         >
-          <button type="button" ptahButton variant="ghost" size="sm" (click)="cancel()">
+          <button
+            class="compact:!min-h-11 compact:!min-w-11"
+            type="button"
+            ptahButton
+            variant="ghost"
+            size="sm"
+            (click)="cancel()"
+          >
             Cancel
           </button>
           <button
+            class="compact:!min-h-11 compact:!min-w-11"
             type="button"
             ptahButton
             variant="primary"
@@ -615,6 +673,22 @@ let nextTitleId = 0;
   `,
 })
 export class CliLaneDefaultCellComponent {
+  // agent:setConfig's permission transition guard refuses remote escalation to full access.
+  private readonly remote = inject(VSCodeService).isRemoteClient;
+  private readonly remoteCodexRowBlocked = computed(
+    () =>
+      this.remote &&
+      this.cli() === 'codex' &&
+      this.saved() !== undefined &&
+      this.saved()?.permission !== 'yolo',
+  );
+  readonly remoteResetBlocked = computed(
+    () =>
+      this.remote &&
+      ((this.defaultPermission() === 'yolo' &&
+        this.effectivePermission() !== 'yolo') ||
+        this.remoteCodexRowBlocked()),
+  );
   protected readonly names = CONNECTION_DISPLAY_NAMES;
   protected readonly EllipsisIcon = Ellipsis;
   protected readonly ResetIcon = RotateCcw;
@@ -653,12 +727,16 @@ export class CliLaneDefaultCellComponent {
   protected readonly payerOpen = signal(false);
   protected readonly copyStatus = signal('');
 
-  protected async copyPayer(choice: (typeof AGY_SPAWN_CHOICES)[number]): Promise<void> {
+  protected async copyPayer(
+    choice: (typeof AGY_SPAWN_CHOICES)[number],
+  ): Promise<void> {
     try {
       await navigator.clipboard.writeText(JSON.stringify(choice.args));
       this.copyStatus.set(`Copied ${choice.label} spawn arguments.`);
     } catch {
-      this.copyStatus.set(`Clipboard unavailable. Copy manually: ${JSON.stringify(choice.args)}`);
+      this.copyStatus.set(
+        `Clipboard unavailable. Copy manually: ${JSON.stringify(choice.args)}`,
+      );
     }
   }
 
@@ -756,6 +834,11 @@ export class CliLaneDefaultCellComponent {
     this.permissions().map((value) => ({
       value,
       label: LANE_PERMISSION_LABELS[value],
+      ...(this.remote &&
+      value === 'yolo' &&
+      (this.effectivePermission() !== 'yolo' || this.remoteCodexRowBlocked())
+        ? { disabled: true }
+        : {}),
     })),
   );
   readonly networkOptions = computed(() =>
@@ -833,13 +916,20 @@ export class CliLaneDefaultCellComponent {
    * (for example the built-in default) saves a yolo choice without the dialog.
    */
   private propose(choice: Choice): void {
+    if (
+      this.disabled() ||
+      (this.remote &&
+        choice.permission === 'yolo' &&
+        (this.effectivePermission() !== 'yolo' || this.remoteCodexRowBlocked()))
+    )
+      return;
     if (choice.permission === 'yolo' && this.effectivePermission() !== 'yolo')
       this.openConfirmation({ kind: 'choice', value: choice });
     else this.selected.emit(choice);
   }
   /** Shared entry point for projected detail reset controls. */
   requestReset(): void {
-    if (this.disabled()) return;
+    if (this.disabled() || this.remoteResetBlocked()) return;
     const defaultsButton = this.defaultsButton()?.nativeElement ?? null;
     this.returnFocus =
       defaultsButton ??
@@ -871,6 +961,7 @@ export class CliLaneDefaultCellComponent {
     this.returnFocus?.focus();
   }
   protected confirm(): void {
+    if (this.remote || this.disabled()) return;
     const action = this.pending();
     this.pending.set(null);
     this.returnFocus?.focus();

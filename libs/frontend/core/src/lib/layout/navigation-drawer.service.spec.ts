@@ -46,9 +46,7 @@ function createFakeMatchMedia(initialCompact: boolean) {
   return {
     matchMedia,
     setBreakpoint: (bp: 'compact' | 'medium' | 'expanded') => {
-      lists
-        .get(LAYOUT_BREAKPOINT_QUERIES.compact)
-        ?.dispatch(bp === 'compact');
+      lists.get(LAYOUT_BREAKPOINT_QUERIES.compact)?.dispatch(bp === 'compact');
       lists.get(LAYOUT_BREAKPOINT_QUERIES.medium)?.dispatch(bp === 'medium');
       lists
         .get(LAYOUT_BREAKPOINT_QUERIES.expanded)
@@ -198,6 +196,53 @@ describe('NavigationDrawerService', () => {
       TestBed.flushEffects();
 
       expect(breakpoints.isMedium()).toBe(true);
+      expect(service.isOpen()).toBe(false);
+      expect(focusSpy).not.toHaveBeenCalled();
+      opener.remove();
+    } finally {
+      win.matchMedia = prev;
+    }
+  });
+
+  it('closes automatically without restoring focus when leaving medium for expanded or compact', () => {
+    const fake = createFakeMatchMedia(false);
+    fake.setBreakpoint('medium');
+    const win = window as unknown as { matchMedia?: typeof window.matchMedia };
+    const prev = win.matchMedia;
+    win.matchMedia = fake.matchMedia as unknown as typeof window.matchMedia;
+
+    try {
+      TestBed.configureTestingModule({
+        providers: [LayoutBreakpointService, NavigationDrawerService],
+      });
+      const breakpoints = TestBed.inject(LayoutBreakpointService);
+      const service = TestBed.inject(NavigationDrawerService);
+      const doc = TestBed.inject(DOCUMENT);
+
+      const opener = doc.createElement('button');
+      doc.body.appendChild(opener);
+      const focusSpy = jest.spyOn(opener, 'focus');
+
+      expect(breakpoints.isMedium()).toBe(true);
+      service.open(opener);
+      expect(service.isOpen()).toBe(true);
+
+      fake.setBreakpoint('expanded');
+      TestBed.flushEffects();
+
+      expect(breakpoints.isExpanded()).toBe(true);
+      expect(service.isOpen()).toBe(false);
+      expect(focusSpy).not.toHaveBeenCalled();
+
+      fake.setBreakpoint('medium');
+      TestBed.flushEffects();
+      service.open(opener);
+      expect(service.isOpen()).toBe(true);
+
+      fake.setBreakpoint('compact');
+      TestBed.flushEffects();
+
+      expect(breakpoints.isCompact()).toBe(true);
       expect(service.isOpen()).toBe(false);
       expect(focusSpy).not.toHaveBeenCalled();
       opener.remove();
