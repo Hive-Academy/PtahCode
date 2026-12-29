@@ -22,8 +22,8 @@ export const VISUAL_REPORTS_FORM_TABLE = `| Order | The answer is… | Form |
 | 3 | a yes-or-no or one-fact answer, an explanation, code, or a question back | plain text, 1-4 sentences |
 | 4 | an explicit request for a report, dashboard, audit or overview page | page |
 | 5 | more than 3 sections, more than 20 rows, more than 6 phases, more than 3 options, or images | page |
-| 6 | a status of at most 12 items, a verdict, a comparison of 2-3 options, a plan of at most 6 phases, a decision, test or CI results, a recap, changed files, usage | one block |
-| 7 | the same status that changes during long work | panel (\`display <id>\`) |`;
+| 6 | the same status that changes during long work | panel (\`display <id>\`) |
+| 7 | a status of at most 12 items, a verdict, a comparison of 2-3 options, a plan of at most 6 phases, a decision, test or CI results, a recap, changed files, usage | one block |`;
 
 const HEAD = `# Visual reports
 
@@ -37,7 +37,7 @@ Use the first row that matches.
 
 const FORM_RULES = `
 
-- A yes-or-no or one-fact answer has 1 or 2 sentences. "Should I merge?" asks for a verdict: row 6.
+- A yes-or-no or one-fact answer has 1 or 2 sentences. "Should I merge?" asks for a verdict: row 7.
 - A panel answer still starts with the result line, and states each risk in the message. Send the whole block again with the same id at each milestone.
 - If \`ptah_artifact_publish\` is not available, use the text form for a page answer.
 - A new publish is a new page. Publish a page again only when its data changed or the user asks. Otherwise point to the earlier page.

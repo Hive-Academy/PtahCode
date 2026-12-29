@@ -17,8 +17,8 @@ Use the first row that fits. The "Visual reports" switch text carries the same t
 | 3 | a yes-or-no or one-fact answer, an explanation, code, or a question back | plain text, 1-4 sentences |
 | 4 | an explicit request for a report, dashboard, audit or overview page | page |
 | 5 | more than 3 sections, more than 20 rows, more than 6 phases, more than 3 options, or images | page |
-| 6 | a status of at most 12 items, a verdict, a comparison of 2-3 options, a plan of at most 6 phases, a decision, test or CI results, a recap, changed files, usage | one block |
-| 7 | the same status that changes during long work | panel (`display <id>`) |
+| 6 | the same status that changes during long work | panel (`display <id>`) |
+| 7 | a status of at most 12 items, a verdict, a comparison of 2-3 options, a plan of at most 6 phases, a decision, test or CI results, a recap, changed files, usage | one block |
 
 A page is one attractive self-contained HTML artifact, published with `ptah_artifact_publish`. Do not answer a page request with `ptah-ui` blocks alone. Before a page, also load a design or data-visualization skill when one is available (`frontend-design`, `dataviz`). Gather verified data, publish the page, then describe it in one sentence in chat.
 

@@ -162,8 +162,8 @@ The hint, the hook, the skill, the switch text and the mock-up all use this tabl
 | 3 | a yes-or-no or one-fact answer, an explanation, code, or a question back | plain text, 1-4 sentences |
 | 4 | an explicit request for a report, dashboard, audit or overview page | page |
 | 5 | more than 3 sections, more than 20 rows, more than 6 phases, more than 3 options, or images | page |
-| 6 | a status of at most 12 items, a verdict, a comparison of 2-3 options, a plan of at most 6 phases, a decision, test or CI results, a recap, changed files, usage | one block |
-| 7 | the same status that changes during long work | panel (`display <id>`) |
+| 6 | the same status that changes during long work | panel (`display <id>`) |
+| 7 | a status of at most 12 items, a verdict, a comparison of 2-3 options, a plan of at most 6 phases, a decision, test or CI results, a recap, changed files, usage | one block |
 
 Ownership: the hint keeps the mechanics and rows 4-5 (it is always on in Electron); the per-turn hook fires only for row 4 words; the switch text carries the whole table when it is ON; the skill copies the table for reference. So "Should I merge?" is row 6 (a verdict), and "Give me a status report" is row 4.
 

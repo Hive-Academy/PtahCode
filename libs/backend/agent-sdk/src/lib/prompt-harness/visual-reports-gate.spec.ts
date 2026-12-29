@@ -16,8 +16,8 @@ const FORM_ROWS = [
   '| 3 | a yes-or-no or one-fact answer, an explanation, code, or a question back | plain text, 1-4 sentences |',
   '| 4 | an explicit request for a report, dashboard, audit or overview page | page |',
   '| 5 | more than 3 sections, more than 20 rows, more than 6 phases, more than 3 options, or images | page |',
-  '| 6 | a status of at most 12 items, a verdict, a comparison of 2-3 options, a plan of at most 6 phases, a decision, test or CI results, a recap, changed files, usage | one block |',
-  '| 7 | the same status that changes during long work | panel (`display <id>`) |',
+  '| 6 | the same status that changes during long work | panel (`display <id>`) |',
+  '| 7 | a status of at most 12 items, a verdict, a comparison of 2-3 options, a plan of at most 6 phases, a decision, test or CI results, a recap, changed files, usage | one block |',
 ];
 
 describe('visualReportsActive', () => {
