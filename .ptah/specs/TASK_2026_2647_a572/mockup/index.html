@@ -1,0 +1,737 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ptah remote client: continuity mock-up (invented data)</title>
+<style>
+/* Tokens: anubis / anubis-light (apps/ptah-extension-webview/tailwind.config.js),
+   ptah-tokens.css (spacing, type roles, 44 px touch target). Contrast pairs: ../ux-ideas.md. */
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --b1:#131317;--b2:#1a1a20;--b3:#242430;--bc:#e8e6e1;--bcm:#989291;
+  --p:#2563eb;--pc:#f8f7f4;--run:#3b82f6;--need:#f97316;--err:#ef4444;--done:#16a34a;--idle:#9ca3af;--gold:#d4af37;
+  --focus:#e8e6e1;--need-ink:#131317;
+  --border:rgba(232,230,225,.14);--border-strong:rgba(232,230,225,.22);
+  --r-btn:.375rem;--r-box:.75rem;--r-badge:.25rem;
+  --shadow:0 8px 24px rgba(0,0,0,.5);--scrim:rgba(19,19,23,.82);
+}
+:root[data-theme="light"]{
+  color-scheme:light;
+  --b1:#faf7f5;--b2:#efeae6;--b3:#e7e2df;--bc:#291334;--bcm:#745665;
+  --p:#44ebd3;--pc:#004a45;--run:#2a56c6;--need:#8f5200;--err:#b4232a;--done:#13713a;--idle:#6b6570;--gold:#a76c00;
+  --focus:#007161;--need-ink:#faf7f5;
+  --border:rgba(41,19,52,.14);--border-strong:rgba(41,19,52,.22);
+  --r-btn:2rem;--r-box:1rem;--r-badge:1rem;
+  --shadow:0 8px 24px rgba(41,19,52,.18);--scrim:rgba(250,247,245,.82);
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--b1);color:var(--bc);font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:20px}
+.mono,code,pre{font-family:'JetBrains Mono','Fira Code',ui-monospace,SFMono-Regular,Menlo,monospace}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.ic-sm{width:12px;height:12px}
+.spin{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes up{from{transform:translateY(24px);opacity:0}to{transform:none;opacity:1}}
+
+/* ---------- page chrome (outside the device frames) ---------- */
+.chrome{max-width:1300px;margin:0 auto;padding:16px 24px 8px}
+.chrome h1{margin:0;font-size:20px;line-height:28px;font-weight:600;display:flex;align-items:center;gap:10px}
+.chrome .lede{margin:4px 0 12px;color:var(--bcm);font-size:13px}
+.ctl-row{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;margin-bottom:10px}
+.ctl-group{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.ctl-label{font-size:12px;font-weight:600;color:var(--bcm);margin-right:4px}
+.seg{min-height:36px;padding:0 12px;border-radius:var(--r-btn);border:1px solid var(--border-strong);background:transparent;color:var(--bc);font:inherit;font-size:13px;cursor:pointer}
+.seg[aria-pressed="true"]{background:var(--b3);border-color:var(--bc);font-weight:600}
+.seg[aria-pressed="true"]::before{content:"\2713\00a0"}
+.scn-panel{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 12px;border:1px solid var(--border-strong);border-radius:var(--r-box);background:var(--b2)}
+.scn-panel p{margin:0;flex:1 1 380px;font-size:13px}
+.scn-panel .seg{min-height:36px}
+.log{flex-basis:100%;margin:0;padding:0;list-style:none;font-size:12px;color:var(--bcm)}
+.log li::before{content:"› "}
+.stage{display:flex;flex-wrap:wrap;gap:32px;justify-content:center;align-items:flex-start;padding:16px 24px 24px}
+.frame{margin:0;flex:none}
+.frame figcaption{font-size:12px;color:var(--bcm);margin:0 0 6px;font-weight:600}
+.device{position:relative;height:780px;border:10px solid var(--b3);border-radius:28px;overflow:hidden;background:var(--b1);box-shadow:var(--shadow)}
+.device.phone{width:410px}
+.device.tablet{width:840px;border-radius:22px}
+.frame[hidden]{display:none}
+.outside{max-width:1300px;margin:0 auto 32px;padding:0 24px}
+.outside h2{font-size:16px;margin:0 0 4px}
+.outside .lede{margin:0 0 12px;color:var(--bcm);font-size:13px}
+.out-grid{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+.homeicon{position:relative;width:64px;height:64px;border-radius:16px;background:var(--b3);display:grid;place-items:center;border:1px solid var(--border-strong)}
+.homeicon .count{position:absolute;top:-6px;right:-6px}
+.notif{width:340px;padding:12px;border-radius:16px;background:var(--b2);border:1px solid var(--border-strong);box-shadow:var(--shadow)}
+.notif .n-app{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--bcm)}
+.notif .n-title{font-weight:600;margin:4px 0 2px}
+.notif .n-body{margin:0 0 8px;font-size:13px}
+.notif .n-acts{display:flex;gap:8px}
+.notif .n-note{margin:8px 0 0;font-size:12px;color:var(--bcm)}
+.tagline{display:inline-block;font-size:11px;font-weight:600;padding:0 6px;border:1px solid var(--border-strong);border-radius:var(--r-badge);margin-bottom:6px}
+
+/* ---------- the app inside a frame ---------- */
+.app{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--b1);overflow:hidden}
+.app-body{display:flex;flex-direction:column;flex:1;min-height:0}
+.tab-grid{display:grid;grid-template-columns:300px 1fr;flex:1;min-height:0}
+.rail{border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0;background:var(--b1)}
+.tab-main{display:flex;flex-direction:column;min-height:0}
+.topbar{display:flex;align-items:center;gap:8px;min-height:56px;padding:6px 10px;border-bottom:1px solid var(--border);background:var(--b1)}
+.tb-title{flex:1;min-width:0}
+.tb-h{margin:0;font-size:15px;line-height:20px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tb-sub{margin:0;font-size:12px;line-height:16px;color:var(--bcm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.iconbtn{position:relative;display:inline-grid;place-items:center;min-width:44px;min-height:44px;border:0;border-radius:var(--r-btn);background:transparent;color:var(--bc);cursor:pointer}
+.iconbtn:hover{background:var(--b2)}
+.iconbtn .count{position:absolute;top:2px;right:0}
+.count{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border-radius:9999px;background:var(--need);color:var(--need-ink);font-size:12px;font-weight:700;line-height:1}
+.brand{color:var(--gold)}
+
+/* pill */
+.pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:9999px;border:1px solid var(--border-strong);background:var(--b2);font-size:12px;font-weight:500;color:var(--bcm);white-space:nowrap;flex:none}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--done);flex:none}
+.pill.is-reconnecting{color:var(--need);border-color:color-mix(in srgb,var(--need) 55%,transparent)}
+.pill.is-refreshing{color:var(--run);border-color:color-mix(in srgb,var(--run) 55%,transparent)}
+.pill.is-offline,.pill.is-down{color:var(--bc);border-style:dashed}
+
+/* stale marker + banners */
+.marker{display:flex;align-items:center;gap:6px;padding:6px 12px;font-size:12px;line-height:16px;color:var(--bcm);background:var(--b2);border-bottom:1px solid var(--border)}
+.marker.is-fresh{color:var(--done)}
+.marker strong{color:var(--need);font-weight:600}
+.rail .marker{border-top:0}
+.later{display:flex;gap:6px;align-items:flex-start;margin:0 16px 8px;padding:6px 10px;border-radius:var(--r-badge);border:1px dashed var(--border-strong);font-size:12px;line-height:16px;color:var(--bcm)}
+.banner{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:8px 10px 0;padding:10px 12px;border-radius:var(--r-box);background:var(--b2);border:1px solid var(--border-strong);border-left:3px solid var(--need)}
+.banner.is-install{border-left-color:var(--gold)}
+.banner .b-text{flex:1 1 200px;min-width:0}
+.banner .b-title{margin:0;font-weight:600}
+.banner .b-body{margin:0;font-size:13px;color:var(--bcm)}
+.banner ol{margin:6px 0 0;padding-left:20px;font-size:13px}
+.banner .b-acts{display:flex;gap:8px;flex-wrap:wrap}
+
+/* scroll area + transcript */
+.scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px 12px 16px;display:flex;flex-direction:column;gap:12px}
+.scroll.to-bottom>:first-child{margin-top:auto}
+.scroll>*{flex-shrink:0}
+.msg{max-width:100%}
+.msg.user{align-self:flex-end;max-width:88%;padding:10px 12px;border-radius:var(--r-box);background:var(--b2);border:1px solid var(--border)}
+.msg.user .q-status{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:12px;color:var(--need)}
+.msg.user.is-sent .q-status{color:var(--done)}
+.msg.user .q-status .linkbtn{margin-left:auto}
+.msg.ai p{margin:0 0 6px}
+.who{display:block;font-size:11px;font-weight:600;color:var(--bcm);margin-bottom:2px}
+.tool{display:flex;align-items:center;gap:8px;min-height:32px;padding:6px 10px;border-radius:var(--r-badge);background:var(--b2);border-left:2px solid var(--border-strong);font-size:13px}
+.tool .mono{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tool .t-state{font-size:12px;color:var(--bcm);display:inline-flex;align-items:center;gap:4px}
+.tool.is-done{border-left-color:var(--done)}.tool.is-done .t-state{color:var(--done)}
+.tool.is-run{border-left-color:var(--run)}.tool.is-run .t-state{color:var(--run)}
+code.inline{font-size:13px;padding:0 4px;border-radius:4px;background:var(--b3)}
+
+/* cards */
+.card{border-radius:var(--r-box);background:var(--b2);border:1px solid var(--border-strong);padding:12px;display:flex;flex-direction:column;gap:8px}
+.card.k-need{border-left:3px solid var(--need)}
+.card.k-ask{border-left:3px solid var(--run)}
+.card.k-run{border-left:3px solid var(--run)}
+.card.k-done{border-left:3px solid var(--done)}
+.card.k-err{border-left:3px solid var(--err)}
+.card.is-paused{border-style:dashed}
+.c-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;line-height:16px}
+.c-head .spacer{flex:1}
+.state{display:inline-flex;align-items:center;gap:4px;font-weight:600}
+.state.s-run{color:var(--run)}.state.s-need{color:var(--need)}.state.s-done{color:var(--done)}.state.s-err{color:var(--err)}.state.s-paused{color:var(--bcm)}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:var(--r-badge);border:1px solid var(--border-strong);font-size:12px;color:var(--bc)}
+.c-title{margin:0;font-size:14px;line-height:20px;font-weight:600}
+.c-detail{margin:0;font-size:13px;color:var(--bcm)}
+.c-cmd{margin:0;padding:8px 10px;border-radius:var(--r-badge);background:var(--b1);border:1px solid var(--border);font-size:13px;line-height:20px;white-space:pre-wrap;overflow-wrap:anywhere}
+.c-acts{display:flex;flex-wrap:wrap;gap:8px}
+.c-acts.split>.btn{flex:1 1 0}
+.c-acts .grow{flex:1 1 100%}
+.reason{display:flex;gap:6px;align-items:flex-start;margin:0;font-size:12px;line-height:16px;color:var(--bcm)}
+.result{display:flex;align-items:center;gap:6px;margin:0;font-size:13px;font-weight:600}
+.result.r-ok{color:var(--done)}.result.r-no{color:var(--err)}
+.meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:12px;color:var(--bcm)}
+.elapsed{font-variant-numeric:tabular-nums}
+.bar{display:flex;gap:3px;height:6px}
+.bar span{flex:1;border-radius:3px;background:var(--border-strong)}
+.bar span.on{background:var(--run)}
+.bar span.now{background:repeating-linear-gradient(90deg,var(--run) 0 4px,transparent 4px 7px);outline:1px solid var(--run)}
+.steps{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--bcm)}
+.steps li{display:inline-flex;align-items:center;gap:4px}
+.steps li.is-done{color:var(--done)}
+.steps li.is-now{color:var(--run);font-weight:600}
+
+/* question options */
+fieldset{border:0;margin:0;padding:0;min-width:0}
+legend{padding:0;font-size:14px;font-weight:600;margin-bottom:6px}
+.opt{display:flex;align-items:center;gap:10px;min-height:44px;padding:6px 10px;border-radius:var(--r-badge);border:1px solid var(--border);margin-bottom:6px;cursor:pointer;background:var(--b1)}
+.opt:hover{border-color:var(--border-strong)}
+.opt input{width:20px;height:20px;margin:0;accent-color:var(--run);flex:none}
+.opt.is-sel{border-color:var(--run);border-width:2px;padding:5px 9px}
+.opt .o-l{font-weight:500}
+.opt .o-d{display:block;font-size:12px;color:var(--bcm)}
+.opt[aria-disabled="true"]{cursor:not-allowed}
+
+/* buttons */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 14px;border-radius:var(--r-btn);border:1px solid transparent;font:inherit;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;white-space:nowrap}
+.btn-primary{background:var(--p);color:var(--pc)}
+.btn-primary:hover{filter:brightness(1.08)}
+.btn-outline{background:transparent;color:var(--bc);border-color:var(--border-strong)}
+.btn-outline:hover{background:var(--b3)}
+.btn-danger{background:transparent;color:var(--err);border-color:color-mix(in srgb,var(--err) 60%,transparent)}
+.btn-ghost{background:transparent;color:var(--bc)}
+.btn-ghost:hover{background:var(--b3)}
+.btn-arm{background:transparent;color:var(--err);border:2px solid var(--err)}
+.btn[aria-disabled="true"]{background:var(--b3);color:var(--bcm);border-color:transparent;cursor:not-allowed;filter:none}
+.linkbtn{min-height:44px;padding:0 6px;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;font-weight:600;text-decoration:underline;cursor:pointer;border-radius:4px}
+
+/* composer */
+.composer{display:grid;grid-template-columns:1fr auto;gap:6px 8px;padding:8px 10px 10px;border-top:1px solid var(--border);background:var(--b1)}
+.composer textarea{width:100%;min-height:44px;max-height:120px;resize:none;padding:10px 12px;border-radius:var(--r-box);border:1px solid var(--border-strong);background:var(--b2);color:var(--bc);font:inherit;font-size:16px;line-height:22px}
+.composer textarea::placeholder{color:var(--bcm);opacity:1}
+.composer .send{align-self:end}
+.cmp-hint{grid-column:1 / -1;margin:0;display:flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bcm)}
+.cmp-hint.is-off{color:var(--need)}
+
+/* sheet */
+.sheet{position:absolute;left:0;right:0;bottom:0;max-height:78%;display:flex;flex-direction:column;background:var(--b2);border:1px solid var(--border-strong);border-bottom:0;border-radius:16px 16px 0 0;box-shadow:var(--shadow);animation:up .25s ease-out;z-index:5}
+.app--tablet .sheet{left:50%;right:auto;width:560px;transform:translateX(-50%);animation:none}
+.sheet .grab{width:40px;height:4px;border-radius:2px;background:var(--border-strong);margin:8px auto 0}
+.sh-head{display:flex;align-items:center;gap:8px;padding:4px 8px 8px 16px;border-bottom:1px solid var(--border)}
+.sh-head h3{margin:0;font-size:16px;line-height:24px}
+.sh-head p{margin:0;font-size:12px;color:var(--bcm)}
+.sh-body{overflow-y:auto;padding:12px 16px 16px;display:flex;flex-direction:column;gap:10px}
+.sh-group{margin:6px 0 0;font-size:12px;font-weight:600;color:var(--bcm);display:flex;align-items:center;gap:6px}
+.sh-foot{display:flex;gap:8px;padding:8px 16px 12px;border-top:1px solid var(--border)}
+.sh-foot .btn{flex:1}
+.sheet .card{background:var(--b1)}
+.sheet .c-cmd{background:var(--b2)}
+
+/* overlay (copy of overlay.css look) */
+.ovl{position:absolute;inset:0;z-index:10;display:flex;align-items:flex-end;justify-content:center;padding:16px;background:var(--scrim)}
+.app--tablet .ovl{align-items:center}
+.ovl-sheet{width:100%;max-width:420px;display:flex;flex-direction:column;gap:14px;padding:20px;border:1px solid var(--border-strong);border-radius:16px;background:var(--b2);font-size:16px;line-height:24px}
+.ovl-sheet h3{margin:0;font-size:18px;line-height:24px;font-weight:600}
+.ovl-sheet p{margin:0}
+.ovl-sheet .ovl-meta{font-size:14px;line-height:20px;color:var(--bcm)}
+.ovl-sheet .btn{width:100%;min-height:48px;font-size:16px}
+
+/* list */
+.list-head{padding:10px 12px 0;display:flex;flex-direction:column;gap:8px}
+.ptr{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--bcm)}
+.ptr .spacer{flex:1}
+.ptr-pull{height:0;overflow:hidden;display:grid;place-items:center;font-size:12px;color:var(--run);transition:height .15s}
+.chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.fchip{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border-radius:9999px;border:1px solid var(--border-strong);background:transparent;color:var(--bc);font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
+.fchip[aria-pressed="true"]{background:var(--b3);border-color:var(--bc);font-weight:600}
+.cards{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.rail .rail-head{padding:10px 12px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border);min-height:56px}
+.rail .rail-head h3{margin:0;font-size:15px;flex:1}
+.rail .scroll{padding:10px}
+.rail .card{padding:10px}
+.railnav{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:0 12px;border-radius:var(--r-box);border:1px solid var(--border-strong);background:transparent;color:var(--bc);font:inherit;font-weight:600;cursor:pointer;text-align:left}
+.railnav[aria-current="page"]{background:var(--b3);border-color:var(--bc)}
+.railnav .spacer{flex:1}
+.empty{margin:auto;text-align:center;color:var(--bcm);padding:24px}
+.empty .ic{width:28px;height:28px;color:var(--done)}
+.inbox-note{margin:0;font-size:12px;color:var(--bcm)}
+.app--tablet .inbox{max-width:560px;width:100%;margin:0 auto}
+
+@media (prefers-reduced-motion:reduce){.spin{animation:none}.sheet{animation:none}.ptr-pull{transition:none}}
+@media (max-width:640px){.chrome,.outside{padding-left:12px;padding-right:12px}.stage{padding:8px 0 16px}.device.phone{width:390px;border:0;border-radius:0}.frame figcaption{padding-left:12px}}
+</style>
+</head>
+<body>
+<header class="chrome">
+  <h1><svg class="ic brand" style="width:22px;height:22px" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 20h18z"/><path d="M8.5 13.5h7"/></svg>Ptah remote client: continuity mock-up</h1>
+  <p class="lede">Invented data only (project "acme-shop"). Not the real app. Scenarios a to f. The frames share one state, so an action in one frame shows in both.</p>
+  <div class="ctl-row">
+    <div class="ctl-group" role="group" aria-label="Frames">
+      <span class="ctl-label" aria-hidden="true">Frames</span>
+      <button class="seg" type="button" data-frames="phone">Phone 390 px</button>
+      <button class="seg" type="button" data-frames="tablet">Tablet 820 px</button>
+      <button class="seg" type="button" data-frames="both">Both</button>
+    </div>
+    <div class="ctl-group" role="group" aria-label="Theme">
+      <span class="ctl-label" aria-hidden="true">Theme</span>
+      <button class="seg" type="button" data-theme-set="dark">Dark</button>
+      <button class="seg" type="button" data-theme-set="light">Light</button>
+    </div>
+  </div>
+  <div class="ctl-row">
+    <div class="ctl-group" role="group" aria-label="Scenario">
+      <span class="ctl-label" aria-hidden="true">Scenario</span>
+      <button class="seg" type="button" data-scn="a">a. Live</button>
+      <button class="seg" type="button" data-scn="b">b. Short break</button>
+      <button class="seg" type="button" data-scn="c">c. Back after 10 min</button>
+      <button class="seg" type="button" data-scn="d">d. Needs you</button>
+      <button class="seg" type="button" data-scn="e">e. Session list</button>
+      <button class="seg" type="button" data-scn="f">f. Long outage, install hint</button>
+    </div>
+  </div>
+  <div class="scn-panel" id="scn-panel"></div>
+</header>
+
+<main class="stage" id="stage">
+  <figure class="frame" id="fig-phone"><figcaption>Phone · 390 px</figcaption><div class="device phone" data-frame="phone" id="frame-phone"></div></figure>
+  <figure class="frame" id="fig-tablet"><figcaption>Tablet · 820 px</figcaption><div class="device tablet" data-frame="tablet" id="frame-tablet"></div></figure>
+</main>
+
+<section class="outside" id="outside" aria-labelledby="out-h" hidden>
+  <h2 id="out-h">Outside the app (needs the installed PWA)</h2>
+  <p class="lede">App badge: installed desktop Chrome or Edge and iOS 16.4+ Home Screen apps (iOS shows it only after notification permission). Android Chrome shows a dot, not a number.</p>
+  <div class="out-grid">
+    <div><span class="tagline">App icon badge</span>
+      <div class="homeicon" role="img" aria-label="Ptah app icon with badge 2: two requests need you"><svg class="ic brand" style="width:30px;height:30px" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 20h18z"/><path d="M8.5 13.5h7"/></svg><span class="count" aria-hidden="true" data-needs-count>2</span></div>
+    </div>
+    <div><span class="tagline">Local only: no third party</span>
+      <div class="notif">
+        <div class="n-app"><svg class="ic ic-sm brand" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 20h18z"/></svg>Ptah · now</div>
+        <p class="n-title">Ptah needs you</p>
+        <p class="n-body">Open Ptah to see the request.</p>
+        <div class="n-acts"><button class="btn btn-primary" type="button" data-act="noop" data-msg="In the app this opens the Needs you inbox.">Open</button></div>
+        <p class="n-note">Shows only while the page still runs. Android freezes a hidden page after about 1 minute.</p>
+      </div>
+    </div>
+    <div><span class="tagline">Web Push opt-in: content-free</span>
+      <div class="notif">
+        <div class="n-app"><svg class="ic ic-sm brand" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 20h18z"/></svg>Ptah · now</div>
+        <p class="n-title">A run finished</p>
+        <p class="n-body">Open Ptah to see the result.</p>
+        <div class="n-acts"><button class="btn btn-primary" type="button" data-act="noop" data-msg="In the app this opens the Needs you inbox.">Open</button></div>
+        <p class="n-note">Works when the app is closed. Google, Apple or Mozilla see the timing and size. No session title, project or command on a lock screen.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="sr-only" role="status" aria-live="polite" id="chrome-live"></div>
+
+<script>
+(function(){
+'use strict';
+var I={
+ check:'<path d="M20 6 9 17l-5-5"/>',
+ x:'<path d="M18 6 6 18M6 6l12 12"/>',
+ clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+ shield:'<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="M12 8v4M12 15h.01"/>',
+ help:'<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 .5c0 1.5-2.5 2-2.5 3.5M12 17h.01"/>',
+ stop:'<rect x="6" y="6" width="12" height="12" rx="1"/>',
+ off:'<path d="M3 3l18 18"/><path d="M8.5 8.6A6 6 0 0 0 6 13a4 4 0 0 0 0 8h11"/><path d="M18.6 18.5A4 4 0 0 0 17 11h-.3A6 6 0 0 0 11 6.1"/>',
+ refresh:'<path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/>',
+ sync:'<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/>',
+ menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',
+ back:'<path d="M15 18l-6-6 6-6"/>',
+ send:'<path d="M5 12h14M13 6l6 6-6 6"/>',
+ alert:'<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/>',
+ term:'<path d="M4 17l6-5-6-5M12 19h8"/>',
+ file:'<path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4"/>',
+ plus:'<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8"/>',
+ inbox:'<path d="M3 13h5l2 3h4l2-3h5"/><path d="M5 5h14l2 8v6H3v-6z"/>',
+ circle:'<circle cx="12" cy="12" r="8"/>',
+ dotc:'<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/>',
+ pause:'<path d="M9 5v14M15 5v14"/>'
+};
+function ic(n,c){return '<svg class="ic '+(c||'')+'" viewBox="0 0 24 24" aria-hidden="true" focusable="false">'+I[n]+'</svg>';}
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function vib(){try{if(navigator.vibrate)navigator.vibrate(12);}catch(e){}}
+
+var S={};
+var timers=[];
+function clearTimers(){timers.forEach(clearTimeout);timers=[];}
+function later(fn,ms){timers.push(setTimeout(fn,ms));}
+
+function base(){
+  return {conn:'live',main:'chat',phoneView:'chat',stale:null,sheet:false,outage:0,install:false,installHow:false,
+    s1:'running',cards:{s1lint:'pending',s4mig:'pending',s3q:'pending'},qSel:null,stopArm:false,s1Stopped:false,
+    filter:'all',listUpdated:'Updated just now',listBusy:false,elapsed:102,nextTry:12,attempt:7,announce:''};
+}
+function setScenario(id){
+  clearTimers();
+  var keep={draft:S.draft||'',queue:S.queue||[],nextId:S.nextId||1,log:[],frames:S.frames||'both',theme:S.theme||'dark'};
+  S=base();Object.keys(keep).forEach(function(k){S[k]=keep[k];});
+  S.scenario=id;
+  if(id==='a'){S.s1='running';}
+  if(id==='b'){S.conn='reconnecting';S.s1='waiting';}
+  if(id==='c'){S.conn='refreshing';S.stale='refreshing';S.s1='finished';
+    later(function(){S.conn='live';S.stale='fresh';S.sheet=true;render();announce('4 updates while you were away.');},1800);}
+  if(id==='d'){S.main='inbox';}
+  if(id==='e'){S.phoneView='list';}
+  if(id==='f'){S.outage=1;S.conn='offline';S.s1='running';}
+  render();
+}
+function setOutage(n){
+  S.outage=n;S.install=false;S.installHow=false;
+  if(n===1){S.conn='offline';}
+  if(n===2){S.conn='down';}
+  if(n===3){S.conn='live';S.install=true;}
+  S.announce='';render();
+}
+
+/* ---------- needs-you count ---------- */
+function needs(){
+  var n=0;
+  if(S.cards.s4mig==='pending')n++;
+  if(S.cards.s3q==='pending')n++;
+  if(S.scenario==='b'&&S.cards.s1lint==='pending')n++;
+  return n;
+}
+var live=function(){return S.conn==='live';};
+
+/* ---------- small parts ---------- */
+function pill(k){
+  var c=S.conn,t,cls='is-'+c,icon;
+  if(c==='live'){icon='<span class="dot" aria-hidden="true"></span>';t='Live';}
+  else if(c==='reconnecting'){icon=ic('sync','ic-sm spin');t='Reconnecting\u2026';}
+  else if(c==='refreshing'){icon=ic('refresh','ic-sm spin');t='Refreshing\u2026';}
+  else if(c==='offline'){icon=ic('off','ic-sm');t='Offline';}
+  else {icon=ic('off','ic-sm');t='Not connected';}
+  return '<div class="pill '+cls+'"><span class="sr-only">Connection: </span>'+icon+'<span data-pill-text>'+t+'</span><span class="sr-only" role="status" data-pill-status></span></div>';
+}
+function topbar(k,o){
+  var lead='';
+  if(k==='phone'){
+    if(o.back){lead='<button class="iconbtn" type="button" data-act="'+o.back+'" data-fid="tb-back" aria-label="'+o.backLabel+'">'+ic('back')+'</button>';}
+    else{var n=needs();lead='<button class="iconbtn" type="button" data-act="to-list" data-fid="tb-menu" aria-label="Sessions'+(n?', '+n+' need you':'')+'">'+ic('menu')+(n?'<span class="count" aria-hidden="true">'+n+'</span>':'')+'</button>';}
+  }
+  return '<header class="topbar">'+lead+'<div class="tb-title"><h2 class="tb-h" tabindex="-1" data-fid="tb-h">'+o.title+'</h2><p class="tb-sub">'+o.sub+'</p></div>'+pill(k)+'</header>';
+}
+var AGE={reconnecting:'Updated 20 s ago',refreshing:'Updated 10 min ago \u2014 refreshing',offline:'Updated 2 min ago',down:'Updated 10 min ago'};
+function notLive(){
+  if(live())return S.stale==='fresh'?'<div class="marker is-fresh">'+ic('check','ic-sm')+'<span>Updated just now</span></div>':'';
+  var r=S.conn==='refreshing'||S.conn==='reconnecting';
+  return '<div class="marker">'+ic(r?'refresh':'clock','ic-sm'+(S.conn==='refreshing'?' spin':''))+'<span><strong>Not live</strong> \u00b7 '+AGE[S.conn]+'</span></div>';
+}
+function markers(k){
+  var h=notLive();
+  if(S.conn==='offline'&&S.outage===1){
+    h+='<div class="banner" role="group" aria-labelledby="'+k+'-ob-t"><div class="b-text"><p class="b-title" id="'+k+'-ob-t">Still trying to reach Ptah</p><p class="b-body">Attempt '+S.attempt+' \u00b7 next try in <span data-next>'+S.nextTry+'</span> s. Your draft stays here.</p></div><div class="b-acts"><button class="btn btn-outline" type="button" data-act="try-now" data-fid="try-now">'+ic('refresh')+'Try now</button></div></div>';
+  }
+  if(S.install){
+    h+='<div class="banner is-install" role="group" aria-labelledby="'+k+'-ib-t">'+ic('plus','brand')+'<div class="b-text"><p class="b-title" id="'+k+'-ib-t">Add Ptah to your Home Screen</p><p class="b-body">Full screen and an icon with the needs-you count. On iPhone or iPad you must pair again in the Home Screen app. Ptah then lists Safari and the Home Screen app as two devices. Keep Tailscale on.</p>'+
+    (S.installHow?'<ol><li>iPhone or iPad: Share, then Add to Home Screen. Open the new icon and pair it again. This is required.</li><li>Android Chrome: menu, then Install app.</li></ol>':'')+
+    '</div><div class="b-acts"><button class="btn btn-outline" type="button" data-act="install-how" data-fid="install-how" aria-expanded="'+S.installHow+'">'+(S.installHow?'Hide steps':'How to add')+'</button><button class="btn btn-ghost" type="button" data-act="install-no" data-fid="install-no">Not now</button></div></div>';
+  }
+  return h;
+}
+function disabledAttr(id){return ' aria-disabled="true" aria-describedby="'+id+'"';}
+function reasonP(id,text){return '<p class="reason" id="'+id+'">'+ic('off','ic-sm')+'<span>'+text+'</span></p>';}
+
+/* ---------- live session card (S1) ---------- */
+var PLAN=['Find the cause','Fix retryPayment','Add a decline test','Run tests and lint','Summarize'];
+function fmt(s){var m=Math.floor(s/60),r=s%60;return m+':'+(r<10?'0':'')+r;}
+function liveCard(k){
+  var paused=!live(),st=S.s1,head,body='',acts='',cur;
+  if(S.s1Stopped){return '<div class="card k-err"><div class="c-head"><span class="state s-err">'+ic('stop','ic-sm')+'Stopped by you</span></div><p class="c-detail">The turn ended. The transcript keeps every step.</p></div>';}
+  if(st==='finished'){
+    return '<div class="card k-done"><div class="c-head"><span class="state s-done">'+ic('check','ic-sm')+'Finished \u00b7 6 min ago</span><span class="spacer"></span><span class="meta">5 of 5 steps</span></div><p class="c-detail">Tests 48 of 48 pass. 2 files changed.</p></div>';
+  }
+  cur=st==='waiting'?3:3;
+  if(paused){head='<span class="state s-paused">'+ic('pause','ic-sm')+'Updates paused</span>';}
+  else if(st==='waiting'){head='<span class="state s-need">'+ic('shield','ic-sm')+'Waiting for you</span>';}
+  else{head='<span class="state s-run">'+ic('sync','ic-sm spin')+'Running</span>';}
+  var tool=st==='waiting'?'Permission: Bash \u00b7 npm run lint -- src/cart':'Tool: Bash \u00b7 npm test -- cart';
+  var bar='<div class="bar" role="img" aria-label="Step '+(cur+1)+' of 5">'+PLAN.map(function(_,i){return '<span class="'+(i<cur?'on':(i===cur?'now':''))+'"></span>';}).join('')+'</div>';
+  var stepTxt='<p class="c-detail">Step '+(cur+1)+' of 5: '+PLAN[cur]+'</p>';
+  var steps=k==='tablet'?'<ol class="steps" aria-label="Plan">'+PLAN.map(function(p,i){var c=i<cur?'is-done':(i===cur?'is-now':'');return '<li class="'+c+'">'+ic(i<cur?'check':(i===cur?'dotc':'circle'),'ic-sm')+p+(i===cur?'<span class="sr-only"> (now)</span>':'')+'</li>';}).join('')+'</ol>':stepTxt;
+  var time=paused?'<span>Last seen at <span class="elapsed">'+fmt(S.elapsed)+'</span></span>':'<span><span class="sr-only">Elapsed </span><span class="elapsed" data-elapsed>'+fmt(S.elapsed)+'</span></span>';
+  var rid=k+'-stop-r';
+  if(paused){acts='<div class="c-acts"><button class="btn btn-outline" type="button" data-act="stop" data-fid="stop"'+disabledAttr(rid)+'>'+ic('stop')+'Stop</button></div>'+reasonP(rid,'Stop needs the connection. Ptah keeps working on the desktop.');}
+  else if(S.stopArm){acts='<div class="c-acts"><button class="btn btn-arm" type="button" data-act="stop" data-fid="stop">'+ic('stop')+'Tap again to stop</button></div>';}
+  else{acts='<div class="c-acts"><button class="btn btn-outline" type="button" data-act="stop" data-fid="stop">'+ic('stop')+'Stop</button></div>';}
+  return '<div class="card k-'+(st==='waiting'?'need':'run')+(paused?' is-paused':'')+'" aria-label="Session progress"><div class="c-head">'+head+'<span class="spacer"></span>'+time+'</div><p class="c-detail mono">'+tool+'</p>'+bar+steps+'<div class="meta"><span>Turn 3</span><span>4 tools used</span></div>'+acts+'</div>';
+}
+
+/* ---------- permission card ---------- */
+var PERM={
+  s1lint:{session:'Checkout retry fix',cmd:'npm run lint -- src/cart',wait:'0:48'},
+  s4mig:{session:'Migrate orders table',cmd:'npx prisma migrate dev --name add_refund_reason',wait:'7:12'}
+};
+function permCard(k,key,o){
+  o=o||{};var p=PERM[key],st=S.cards[key],rid=k+'-'+key+'-r',dis=!live();
+  var head='<div class="c-head"><span class="state s-need">'+ic('shield','ic-sm')+'Permission</span><span class="chip mono">'+ic('term','ic-sm')+'Bash</span><span class="spacer"></span><span class="chip"><span class="sr-only">Waiting </span>'+ic('clock','ic-sm')+p.wait+'</span></div>';
+  var title=o.showSession?'<p class="c-title">'+p.session+'</p>':'';
+  if(st!=='pending'){
+    var ok=st!=='denied';
+    return '<div class="card k-need">'+head+title+'<p class="result '+(ok?'r-ok':'r-no')+'" tabindex="-1" data-fid="'+key+'-res">'+ic(ok?'check':'x')+(st==='allowed'?'Allowed once':(st==='always'?'Allowed for this session':'Denied. The agent skips this step.'))+'</p><p class="c-detail mono">'+esc(p.cmd)+'</p></div>';
+  }
+  var da=dis?disabledAttr(rid):'';
+  return '<div class="card k-need" role="group" aria-labelledby="'+k+'-'+key+'-q">'+head+title+
+    '<p class="c-detail" id="'+k+'-'+key+'-q">Run this command in acme-shop?</p><pre class="c-cmd">'+esc(p.cmd)+'</pre>'+
+    '<div class="c-acts split"><button class="btn btn-danger" type="button" data-act="perm" data-v="denied" data-key="'+key+'" data-fid="'+key+'-deny"'+da+'>'+ic('x')+'Deny</button><button class="btn btn-primary" type="button" data-act="perm" data-v="allowed" data-key="'+key+'" data-fid="'+key+'-allow"'+da+'>'+ic('check')+'Allow</button></div>'+
+    (dis?reasonP(rid,'You can answer when Ptah is connected again. The request stays open on the desktop.'):'')+'</div>';
+}
+
+/* ---------- question card ---------- */
+var Q={session:'Refactor price rounding',text:'How should prices round after the discount?',opts:[
+  {v:'half-up',l:'Half up (Recommended)',d:'2.345 becomes 2.35'},
+  {v:'half-even',l:'Half even',d:'2.345 becomes 2.34'},
+  {v:'down',l:'Always down',d:'2.349 becomes 2.34'}]};
+function questionCard(k,o){
+  o=o||{};var st=S.cards.s3q,rid=k+'-q-r',dis=!live();
+  var head='<div class="c-head"><span class="state s-run">'+ic('help','ic-sm')+'Input needed</span><span class="spacer"></span><span class="chip"><span class="sr-only">Waiting </span>'+ic('clock','ic-sm')+'4:05</span></div>';
+  var title=o.showSession?'<p class="c-title">'+Q.session+'</p>':'';
+  if(st!=='pending'){
+    var lab=Q.opts.filter(function(x){return x.v===S.qSel;})[0];
+    return '<div class="card k-ask">'+head+title+'<p class="result r-ok" tabindex="-1" data-fid="s3q-res">'+ic('check')+'Answered: '+(lab?lab.l.replace(' (Recommended)',''):'')+'</p></div>';
+  }
+  if(o.short){
+    return '<div class="card k-ask">'+head+title+'<p class="c-detail">'+Q.text+'</p><div class="c-acts"><button class="btn btn-outline" type="button" data-act="to-inbox" data-fid="q-answer">'+ic('help')+'Answer</button></div></div>';
+  }
+  var opts=Q.opts.map(function(x){var sel=S.qSel===x.v;return '<label class="opt'+(sel?' is-sel':'')+'"><input type="radio" name="'+k+'-q" value="'+x.v+'" data-q data-fid="q-'+x.v+'"'+(sel?' checked':'')+'><span><span class="o-l">'+x.l+'</span><span class="o-d">'+x.d+'</span></span></label>';}).join('');
+  var sdis=dis||!S.qSel,sid=dis?rid:k+'-q-need';
+  return '<div class="card k-ask">'+head+title+'<fieldset><legend>'+Q.text+'</legend>'+opts+'</fieldset>'+
+    '<div class="c-acts"><button class="btn btn-primary grow" type="button" data-act="q-submit" data-fid="q-submit"'+(sdis?disabledAttr(sid):'')+'>Send answer</button></div>'+
+    (dis?reasonP(rid,'You can pick an answer now. Send it when Ptah is connected again.'):(!S.qSel?'<p class="reason" id="'+sid+'">Pick an option first.</p>':''))+'</div>';
+}
+
+/* ---------- transcript (S1) ---------- */
+function transcript(k){
+  var st=S.s1,h='';
+  h+='<div class="msg user"><span class="who">You</span>The checkout retry fails when a card is declined twice. Fix it and add a test.</div>';
+  h+='<div class="msg ai"><span class="who">Ptah</span><p>I found the cause. <code class="inline">retryPayment</code> does not reset the attempt counter after a decline. I will fix it and add a test.</p></div>';
+  h+='<div class="tool is-done">'+ic('file','ic-sm')+'<span class="mono">Read src/cart/retry.ts</span><span class="t-state">'+ic('check','ic-sm')+'done</span></div>';
+  h+='<div class="tool is-done">'+ic('file','ic-sm')+'<span class="mono">Edit src/cart/retry.ts +12 \u22123</span><span class="t-state">'+ic('check','ic-sm')+'done</span></div>';
+  h+='<div class="tool is-done">'+ic('file','ic-sm')+'<span class="mono">Write src/cart/retry.spec.ts +41</span><span class="t-state">'+ic('check','ic-sm')+'done</span></div>';
+  if(st==='running'&&!S.s1Stopped)h+='<div class="tool is-run">'+ic('term','ic-sm')+'<span class="mono">Bash npm test -- cart</span><span class="t-state">'+ic('sync','ic-sm spin')+'running</span></div>';
+  else h+='<div class="tool is-done">'+ic('term','ic-sm')+'<span class="mono">Bash npm test -- cart</span><span class="t-state">'+ic('check','ic-sm')+'48 passed</span></div>';
+  if(st==='finished')h+='<div class="msg ai"><span class="who">Ptah</span><p>Done. Tests pass: 48 of 48. Lint is clean. I changed 2 files.</p></div>';
+  if(st==='waiting')h+=permCard(k,'s1lint');
+  h+=liveCard(k);
+  S.queue.forEach(function(m){
+    var lab=ic('check','ic-sm')+'<span>Sent</span>';
+    h+='<div class="msg user is-'+m.status+'"><span class="who">You</span>'+esc(m.text)+'<div class="q-status">'+lab+'</div></div>';
+  });
+  return h;
+}
+function composer(k){
+  var off=!live(),hid=k+'-cmp-hint';
+  return '<form class="composer" data-form="send" novalidate><label class="sr-only" for="'+k+'-draft">Message to Ptah</label>'+
+   '<textarea id="'+k+'-draft" data-draft data-fid="draft" rows="1" placeholder="Reply, or tell Ptah what to change" aria-describedby="'+hid+'">'+esc(S.draft)+'</textarea>'+
+   '<button class="btn send btn-primary" type="submit" data-fid="send"'+(off?' aria-disabled="true" aria-describedby="'+hid+'"':'')+'>'+ic('send')+'Send</button>'+
+   '<p class="cmp-hint'+(off?' is-off':'')+'" id="'+hid+'">'+(off?ic('off','ic-sm')+'Not connected, trying again. Your draft stays.':ic('check','ic-sm')+'Draft saved on this device.')+'</p></form>';
+}
+function chatScreen(k){
+  return topbar(k,{title:'Checkout retry fix',sub:'acme-shop'})+markers(k)+'<div class="scroll to-bottom" data-scroll>'+transcript(k)+'</div>'+composer(k);
+}
+
+/* ---------- inbox (d) ---------- */
+function inboxScreen(k){
+  var n=needs(),body;
+  if(n===0){body='<div class="empty">'+ic('check')+'<p><strong>Nothing needs you.</strong><br>New requests show here.</p></div>';}
+  else{body='<div class="inbox" style="display:flex;flex-direction:column;gap:12px"><p class="inbox-note">'+n+' waiting. Oldest first. Answer here or open the session.</p>'+permCard(k,'s4mig',{showSession:true})+questionCard(k,{showSession:true})+'</div>';}
+  return topbar(k,{title:'Needs you',sub:n+' request'+(n===1?'':'s')+' \u00b7 acme-shop',back:'to-chat',backLabel:'Back to chat'})+markers(k)+'<div class="scroll to-bottom" data-scroll>'+body+'</div>';
+}
+
+/* ---------- session list (e) ---------- */
+function sessionCards(k,compact){
+  var items=[],f=S.filter,dis=!live(),rid=k+'-list-r';
+  var showNeed=f==='all'||f==='needs',showRun=f==='all'||f==='running',showEnd=f==='all'||f==='ended';
+  if(showNeed){
+    if(S.cards.s4mig==='pending')items.push('<li>'+permCard(k,'s4mig',{showSession:true,compact:true})+'</li>');
+    if(S.cards.s3q==='pending')items.push('<li>'+questionCard(k,{showSession:true,short:true})+'</li>');
+  }
+  if(showRun&&S.s1!=='finished'){
+    var paused=dis,label=S.s1Stopped?'<span class="state s-err">'+ic('stop','ic-sm')+'Stopped by you</span>':(paused?'<span class="state s-paused">'+ic('pause','ic-sm')+'Updates paused</span>':(S.s1==='waiting'?'<span class="state s-need">'+ic('shield','ic-sm')+'Needs you \u00b7 Permission</span>':'<span class="state s-run">'+ic('sync','ic-sm spin')+'Running</span>'));
+    var stopBtn=S.s1Stopped?'':(paused?'<button class="btn btn-outline" type="button" data-act="stop" data-fid="l-stop"'+disabledAttr(rid)+'>'+ic('stop')+'Stop</button>':(S.stopArm?'<button class="btn btn-arm" type="button" data-act="stop" data-fid="l-stop">'+ic('stop')+'Tap again to stop</button>':'<button class="btn btn-outline" type="button" data-act="stop" data-fid="l-stop">'+ic('stop')+'Stop</button>'));
+    items.push('<li><div class="card k-run'+(paused?' is-paused':'')+'"><div class="c-head">'+label+'<span class="spacer"></span><span class="elapsed"'+(paused?'':' data-elapsed')+'>'+fmt(S.elapsed)+'</span></div><p class="c-title">Checkout retry fix</p><p class="c-detail mono">Bash \u00b7 npm test -- cart</p><div class="bar" role="img" aria-label="Step 4 of 5"><span class="on"></span><span class="on"></span><span class="on"></span><span class="now"></span><span></span></div><p class="c-detail">Step 4 of 5: Run tests and lint</p><div class="c-acts">'+stopBtn+'<button class="btn btn-ghost" type="button" data-act="open-s1" data-fid="l-open-s1">Open</button></div>'+(paused&&!S.s1Stopped?reasonP(rid,'Stop needs the connection.'):'')+'</div></li>');
+  }
+  if(showEnd){
+    if(S.s1==='finished')items.push('<li><div class="card k-done"><div class="c-head"><span class="state s-done">'+ic('check','ic-sm')+'Finished \u00b7 6 min ago</span></div><p class="c-title">Checkout retry fix</p><p class="c-detail">Tests 48 of 48 pass \u00b7 2 files changed</p><div class="c-acts"><button class="btn btn-ghost" type="button" data-act="open-s1" data-fid="l-open-s1">Open</button></div></div></li>');
+    items.push('<li><div class="card k-done"><div class="c-head"><span class="state s-done">'+ic('check','ic-sm')+'Finished \u00b7 3 min ago</span></div><p class="c-title">Update README badges</p><p class="c-detail">2 files changed</p><div class="c-acts"><button class="btn btn-ghost" type="button" data-act="noop" data-msg="In the app this opens Update README badges." data-fid="l-open-s2">Open</button></div></div></li>');
+    items.push('<li><div class="card k-err"><div class="c-head"><span class="state s-err">'+ic('alert','ic-sm')+'Stopped with error \u00b7 yesterday</span></div><p class="c-title">Nightly lint cleanup</p><p class="c-detail">Lint step failed: 3 errors in src/admin</p><div class="c-acts"><button class="btn btn-ghost" type="button" data-act="noop" data-msg="In the app this opens Nightly lint cleanup." data-fid="l-open-s5">Open</button></div></div></li>');
+  }
+  if(!items.length)return '<p class="empty">No sessions in this filter.</p>';
+  return '<ul class="cards">'+items.join('')+'</ul>';
+}
+function counts(){var e=1+(S.s1==='finished'?2:1);return {all:5,needs:needs(),running:S.s1==='finished'?0:1,ended:e};}
+function chips(k){
+  var c=counts(),F=[['all','All',c.all],['needs','Needs you',c.needs],['running','Running',c.running],['ended','Ended',c.ended]];
+  return '<div class="chips" role="group" aria-label="Filter sessions">'+F.map(function(f){return '<button class="fchip" type="button" data-act="filter" data-v="'+f[0]+'" data-fid="f-'+f[0]+'" aria-pressed="'+(S.filter===f[0])+'">'+f[1]+(f[0]==='needs'&&f[2]?' <span class="count">'+f[2]+'</span>':' <span>'+f[2]+'</span>')+'</button>';}).join('')+'</div>';
+}
+function listScreen(k){
+  return topbar(k,{title:'Sessions',sub:'acme-shop',back:'to-chat',backLabel:'Back to chat'})+markers(k)+
+   '<div class="scroll" data-scroll data-ptr><div class="ptr-pull" data-ptr-ind aria-hidden="true">Release to refresh</div><div class="list-head" style="padding:0"><div class="ptr">'+(S.listBusy?ic('refresh','ic-sm spin')+'<span>Refreshing\u2026</span>':ic('check','ic-sm')+'<span>'+S.listUpdated+' \u00b7 pull down to refresh</span>')+'<span class="spacer"></span><button class="btn btn-ghost" type="button" data-act="refresh-list" data-fid="l-refresh">'+ic('refresh')+'Refresh</button></div>'+chips(k)+'</div>'+sessionCards(k)+'</div>';
+}
+function rail(k){
+  var n=needs();
+  return '<div class="rail-head"><h3>Sessions</h3><span class="tb-sub">acme-shop</span></div>'+notLive()+'<div class="scroll" data-scroll data-ptr><div class="ptr-pull" data-ptr-ind aria-hidden="true">Release to refresh</div>'+
+   '<button class="railnav" type="button" data-act="to-inbox" data-fid="r-inbox"'+(S.main==='inbox'?' aria-current="page"':'')+'>'+ic('inbox')+'Needs you<span class="spacer"></span>'+(n?'<span class="count">'+n+'</span><span class="sr-only"> requests</span>':'<span class="tb-sub">none</span>')+'</button>'+
+   '<button class="railnav" type="button" data-act="open-s1" data-fid="r-s1"'+(S.main==='chat'?' aria-current="page"':'')+'>'+ic('term')+'Checkout retry fix</button>'+
+   chips(k)+sessionCards(k,true)+'</div>';
+}
+
+/* ---------- away sheet (c) ---------- */
+function sheet(k){
+  var g='';
+  var needN=(S.cards.s4mig==='pending'?1:0)+(S.cards.s3q==='pending'?1:0);
+  g+='<h4 class="sh-group">'+ic('shield','ic-sm')+'Needs you \u00b7 '+needN+'</h4>';
+  if(S.cards.s4mig==='pending')g+='<div class="card k-need"><div class="c-head"><span class="state s-need">'+ic('shield','ic-sm')+'Permission</span></div><p class="c-title">Migrate orders table</p><p class="c-detail">Wants to run a command.</p><div class="c-acts"><button class="btn btn-outline" type="button" data-act="to-inbox" data-fid="sh-go-s4">Go to the card</button></div></div>';
+  if(S.cards.s3q==='pending')g+='<div class="card k-ask"><div class="c-head"><span class="state s-run">'+ic('help','ic-sm')+'Question</span></div><p class="c-title">Refactor price rounding</p><p class="c-detail">Asks how prices round after the discount.</p><div class="c-acts"><button class="btn btn-outline" type="button" data-act="to-inbox" data-fid="sh-go-s3">Go to the card</button></div></div>';
+  g+='<h4 class="sh-group">'+ic('check','ic-sm')+'Finished \u00b7 2</h4>';
+  g+='<div class="card k-done"><div class="c-head"><span class="state s-done">'+ic('check','ic-sm')+'Finished \u00b7 6 min ago</span></div><p class="c-title">Checkout retry fix</p><p class="c-detail">Tests 48 of 48 pass \u00b7 2 files changed</p><div class="c-acts"><button class="btn btn-ghost" type="button" data-act="sheet-close" data-fid="sh-open-s1">Show in chat</button></div></div>';
+  g+='<div class="card k-done"><div class="c-head"><span class="state s-done">'+ic('check','ic-sm')+'Finished \u00b7 3 min ago</span></div><p class="c-title">Update README badges</p><p class="c-detail">2 files changed</p><div class="c-acts"><button class="btn btn-ghost" type="button" data-act="noop" data-msg="In the app this opens Update README badges." data-fid="sh-open-s2">Show in chat</button></div></div>';
+  g+='<h4 class="sh-group">'+ic('alert','ic-sm')+'Errors \u00b7 0</h4><p class="c-detail">No errors while you were away.</p>';
+  return '<section class="sheet" aria-labelledby="'+k+'-sh-h"><div class="grab" aria-hidden="true"></div><div class="sh-head"><div style="flex:1"><h3 id="'+k+'-sh-h" tabindex="-1" data-fid="sh-h">While you were away</h3><p>10 min \u00b7 acme-shop \u00b7 4 updates</p></div><button class="iconbtn" type="button" data-act="sheet-close" data-fid="sh-x" aria-label="Close summary">'+ic('x')+'</button></div><p class="later">'+ic('clock','ic-sm')+'<span>Later: ships after the resume protocol (A4a) and the pending-permission restore (A3a). No Allow here; each row opens its card.</span></p><div class="sh-body">'+g+'</div><div class="sh-foot"><button class="btn btn-outline" type="button" data-act="sheet-close" data-fid="sh-done">Mark all as seen</button></div></section>';
+}
+
+/* ---------- overlay (f2) ---------- */
+function overlay(k){
+  return '<div class="ovl" role="alertdialog" aria-modal="true" aria-labelledby="'+k+'-ov-h" aria-describedby="'+k+'-ov-b"><div class="ovl-sheet"><h3 id="'+k+'-ov-h" tabindex="-1" data-fid="ov-h">Cannot reach Ptah on the desktop</h3><p id="'+k+'-ov-b">Ptah did not answer for 10 minutes. Check that your computer is on, Ptah is open, and Tailscale is connected on both devices.</p><p class="ovl-meta">Last update 10 min ago. Your draft stays on this device.</p><button class="btn btn-primary" type="button" data-act="retry" data-fid="ov-retry">Retry</button><button class="btn btn-outline" type="button" data-act="view-last" data-fid="ov-last">View last known state</button></div></div>';
+}
+
+/* ---------- app per frame ---------- */
+function app(k){
+  var down=S.conn==='down',inert=down?' inert aria-hidden="true"':'';
+  var sr='';
+  if(k==='phone'){
+    var body=S.phoneView==='list'?listScreen(k):(S.main==='inbox'?inboxScreen(k):chatScreen(k));
+    return '<div class="app app--phone"><div class="app-body"'+inert+'>'+body+'</div>'+(S.sheet&&S.phoneView!=='list'?sheet(k):'')+(down?overlay(k):'')+sr+'</div>';
+  }
+  return '<div class="app app--tablet"><div class="tab-grid"'+inert+'><aside class="rail" aria-label="Sessions">'+rail(k)+'</aside><div class="tab-main">'+(S.main==='inbox'?inboxScreen(k):chatScreen(k))+'</div></div>'+(S.sheet?sheet(k):'')+(down?overlay(k):'')+sr+'</div>';
+}
+
+/* ---------- chrome ---------- */
+var DESC={
+ a:'Live. The pill is small and quiet. The session card shows phase, tool, elapsed time and the plan step. Stop needs two taps.',
+ b:'Short break (under 30 s): pill only, no modal, no banner. "Not live" marker with the age. The transcript stays readable and the draft stays editable. Send, Allow, Deny and Stop are disabled with a reason.',
+ c:'Back after 10 min away. First "Not live \u00b7 Updated 10 min ago \u2014 refreshing", then the non-modal "While you were away" sheet (later: after A4a and A3a). The sheet has no Allow; rows open the card. Focus does not move.',
+ d:'Needs you inbox. Cards sit low on the screen for the thumb. Every target is at least 44 px. Allow is the one primary button.',
+ e:'Session list with live cards, filter chips and the needs-you count. Pull down (or Refresh) to refresh. Outside-the-app previews below the frames.',
+ f:'Long outage. Step 1: after 30 s offline, an in-page banner with attempts and Try now (not modal). Step 2: only after the 10 min outage limit or a terminal state, the full overlay. A one-minute freeze never opens it. Step 3: back online with the optional install hint.'
+};
+function chrome(){
+  var p=document.getElementById('scn-panel'),h='<p><strong>'+S.scenario+'.</strong> '+DESC[S.scenario]+'</p>';
+  if(S.scenario==='a')h+='<button class="seg" type="button" data-act="go-b">Simulate a short break</button>';
+  if(S.scenario==='b'){h+='<button class="seg" type="button" data-act="conn-back">Connection back</button>';}
+  if(S.scenario==='c')h+='<button class="seg" type="button" data-act="replay-c">Replay</button>';
+  if(S.scenario==='d'||S.scenario==='e')h+='<button class="seg" type="button" data-act="reset">Reset cards</button>';
+  if(S.scenario==='f'){[['1','1. After 30 s: banner'],['2','2. 10 min limit: overlay'],['3','3. Back: install hint']].forEach(function(x){h+='<button class="seg" type="button" data-act="outage" data-v="'+x[0]+'" aria-pressed="'+(String(S.outage)===x[0])+'">'+x[1]+'</button>';});}
+  if(S.log.length)h+='<ul class="log" aria-label="Delivery log">'+S.log.map(function(l){return '<li>'+esc(l)+'</li>';}).join('')+'</ul>';
+  p.innerHTML=h;
+  document.querySelectorAll('[data-scn]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.scn===S.scenario));});
+  document.querySelectorAll('[data-frames]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.frames===S.frames));});
+  document.querySelectorAll('[data-theme-set]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.themeSet===S.theme));});
+  document.getElementById('fig-phone').hidden=S.frames==='tablet';
+  document.getElementById('fig-tablet').hidden=S.frames==='phone';
+  document.documentElement.setAttribute('data-theme',S.theme);
+  var out=document.getElementById('outside');out.hidden=!(S.scenario==='e'||S.scenario==='c');
+  document.querySelectorAll('[data-needs-count]').forEach(function(e){e.textContent=String(needs());});
+}
+
+/* ---------- render with focus restore ---------- */
+var focusNext=null,lastKey={},lastConn=null;
+function render(){
+  var a=document.activeElement,keep=null;
+  if(a&&a.dataset&&a.dataset.fid){var fr=a.closest('[data-frame]');if(fr)keep={frame:fr.dataset.frame,fid:a.dataset.fid,sel:a.selectionStart};}
+  if(focusNext&&keep)keep.fid=focusNext;
+  var key=S.scenario+'|'+S.phoneView+'|'+S.main;
+  ['phone','tablet'].forEach(function(k){
+    var el=document.getElementById('frame-'+k),old=[].map.call(el.querySelectorAll('[data-scroll]'),function(sc){return {top:sc.scrollTop,bottom:sc.scrollHeight-sc.scrollTop-sc.clientHeight<40};});
+    var same=lastKey[k]===key;lastKey[k]=key;
+    el.innerHTML=app(k);
+    [].forEach.call(el.querySelectorAll('[data-scroll]'),function(ns,i){
+      var toBottom=ns.classList.contains('to-bottom');
+      if(!same||!old[i]){ns.scrollTop=toBottom?ns.scrollHeight:0;}
+      else{ns.scrollTop=(toBottom&&old[i].bottom)?ns.scrollHeight:old[i].top;}
+    });
+  });
+  if(lastConn!==null&&lastConn!==S.conn){
+    var vis=S.frames==='tablet'?'tablet':'phone',st=document.querySelector('[data-frame="'+vis+'"] [data-pill-status]'),txt=document.querySelector('[data-frame="'+vis+'"] [data-pill-text]');
+    if(st&&txt){var msg='Connection: '+txt.textContent;setTimeout(function(){st.textContent=msg;},60);}
+  }
+  lastConn=S.conn;
+  chrome();
+  if(keep){
+    var t=document.querySelector('[data-frame="'+keep.frame+'"] [data-fid="'+keep.fid+'"]');
+    if(!t||t.closest('[inert]'))t=document.querySelector('[data-frame="'+keep.frame+'"] .ovl [data-fid="ov-h"]')||document.querySelector('[data-frame="'+keep.frame+'"] [data-fid="tb-h"]');
+    if(t){t.focus({preventScroll:false});if(keep.fid==='draft'&&t.setSelectionRange&&keep.sel!=null){try{t.setSelectionRange(keep.sel,keep.sel);}catch(e){}}}
+  }
+  focusNext=null;
+}
+function announce(msg){S.announce=msg;var c=document.getElementById('chrome-live');c.textContent='';setTimeout(function(){c.textContent=msg;},30);}
+
+/* ---------- actions ---------- */
+function act(el){
+  var a=el.dataset.act,v=el.dataset.v;
+  if(el.getAttribute('aria-disabled')==='true'){announce(live()?'Pick an option first.':'Not available while Ptah is not connected.');return;}
+  switch(a){
+    case 'go-b':setScenario('b');break;
+    case 'conn-back':if(S.conn!=='live'){S.conn='live';render();}break;
+    case 'replay-c':setScenario('c');break;
+    case 'reset':setScenario(S.scenario);break;
+    case 'outage':setOutage(Number(v));break;
+    case 'try-now':S.attempt++;S.nextTry=12;announce('Trying now.');render();break;
+    case 'retry':S.conn='reconnecting';S.outage=0;render();later(function(){S.conn='live';S.outage=3;S.install=true;render();},1500);break;
+    case 'view-last':S.conn='offline';S.outage=1;focusNext='tb-h';render();break;
+    case 'install-how':S.installHow=!S.installHow;render();break;
+    case 'install-no':S.install=false;focusNext='tb-h';announce('Install hint hidden. Find it later in Settings.');render();break;
+    case 'to-list':S.phoneView='list';focusNext='tb-h';render();break;
+    case 'to-chat':S.phoneView='chat';S.main='chat';focusNext='tb-h';render();break;
+    case 'to-inbox':S.main='inbox';S.phoneView='chat';S.sheet=false;focusNext='tb-h';render();break;
+    case 'open-s1':S.main='chat';S.phoneView='chat';focusNext='tb-h';render();break;
+    case 'sheet-close':S.sheet=false;S.stale=null;focusNext='tb-h';announce('Summary closed.');render();break;
+    case 'filter':S.filter=v;render();break;
+    case 'refresh-list':refreshList();break;
+    case 'perm':S.cards[el.dataset.key]=v;vib();focusNext=el.dataset.key+'-res';announce(v==='denied'?'Denied.':'Allowed.');if(el.dataset.key==='s1lint'&&v!=='denied')S.s1='running';render();break;
+    case 'q-submit':S.cards.s3q='answered';vib();focusNext='s3q-res';announce('Answer sent.');render();break;
+    case 'stop':
+      if(S.stopArm){S.s1Stopped=true;S.stopArm=false;vib();announce('Session stopped.');render();}
+      else{S.stopArm=true;announce('Tap Stop again within 3 seconds to stop.');render();later(function(){if(S.stopArm){S.stopArm=false;render();}},3000);}
+      break;
+    case 'noop':announce(el.dataset.msg||'Not part of the mock-up.');break;
+  }
+}
+function refreshList(){S.listBusy=true;render();later(function(){S.listBusy=false;S.listUpdated='Updated just now';announce('Sessions updated.');render();},900);}
+
+document.addEventListener('click',function(e){
+  var t=e.target.closest('button');if(!t)return;
+  if(t.dataset.scn){setScenario(t.dataset.scn);return;}
+  if(t.dataset.frames){S.frames=t.dataset.frames;chrome();return;}
+  if(t.dataset.themeSet){S.theme=t.dataset.themeSet;chrome();return;}
+  if(t.dataset.act)act(t);
+});
+document.addEventListener('submit',function(e){
+  var f=e.target;if(!f.dataset||f.dataset.form!=='send')return;e.preventDefault();
+  var txt=S.draft.trim();if(!txt){announce('Type a message first.');return;}
+  if(!live()){announce('Not connected, trying again. Your draft stays.');return;}
+  var id='m-'+(S.nextId++);
+  S.queue.push({id:id,text:txt,status:'sent',sends:1});S.log.push(id+' sent (1\u00d7)');announce('Sent.');
+  S.draft='';focusNext='draft';render();
+});
+document.addEventListener('input',function(e){
+  var t=e.target;
+  if(t.hasAttribute&&t.hasAttribute('data-draft')){S.draft=t.value;document.querySelectorAll('[data-draft]').forEach(function(o){if(o!==t)o.value=t.value;});}
+});
+document.addEventListener('keydown',function(e){
+  var t=e.target;
+  if(t.hasAttribute&&t.hasAttribute('data-draft')&&e.key==='Enter'&&!e.shiftKey){e.preventDefault();t.form.requestSubmit();}
+});
+document.addEventListener('change',function(e){
+  var t=e.target;if(t.hasAttribute&&t.hasAttribute('data-q')){S.qSel=t.value;render();}
+});
+
+/* pull to refresh: pointer drag down while the list is at the top */
+var pull=null;
+document.addEventListener('pointerdown',function(e){var sc=e.target.closest('[data-ptr]');if(!sc||sc.scrollTop>0||e.target.closest('button,input,textarea,label'))return;pull={sc:sc,y:e.clientY,dy:0};});
+document.addEventListener('pointermove',function(e){if(!pull)return;pull.dy=Math.max(0,Math.min(90,e.clientY-pull.y));var ind=pull.sc.querySelector('[data-ptr-ind]');if(ind){ind.style.height=(pull.dy>8?Math.round(pull.dy/2):0)+'px';ind.textContent=pull.dy>64?'Release to refresh':'Pull to refresh';}});
+document.addEventListener('pointerup',function(){if(!pull)return;var go=pull.dy>64,ind=pull.sc.querySelector('[data-ptr-ind]');if(ind)ind.style.height='0';pull=null;if(go){vib();refreshList();}});
+document.addEventListener('pointercancel',function(){pull=null;});
+
+/* tickers: elapsed time while live, retry countdown while offline */
+setInterval(function(){
+  if(live()&&S.s1==='running'&&!S.s1Stopped&&(S.scenario==='a'||S.scenario==='e'||(S.scenario==='f'&&S.outage===3)||S.scenario==='d')){
+    S.elapsed++;document.querySelectorAll('[data-elapsed]').forEach(function(e){e.textContent=fmt(S.elapsed);});
+  }
+  if(S.conn==='offline'&&S.outage===1){
+    S.nextTry--;if(S.nextTry<=0){S.nextTry=12;S.attempt++;render();return;}
+    document.querySelectorAll('[data-next]').forEach(function(e){e.textContent=String(S.nextTry);});
+  }
+},1000);
+
+S={frames:'both',theme:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'};
+setScenario('a');
+})();
+</script>
+</body>
+</html>

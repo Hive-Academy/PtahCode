@@ -983,6 +983,61 @@ const reviewed: Record<string, Review> = {
   // agent:setConfig guard evaluation that covers this method's other writes.
   'handlers/agent-rpc.handlers.ts › AgentRpcHandlers.applySetConfig › write:dynamic':
     { count: 1, owner: 'agent:setConfig' },
+  // Bots phase 2b: all calls below write an in-memory Map keyed by message,
+  // session, tab, or conversation id (assistant text buffer, last emitted
+  // terminal revision, pending revision retirements, active rollover summaries).
+  // None stores a permission key; the bot permission level comes from the policy.
+  'bots/bot-session-host-helpers.ts › extractLastAssistantText › set:dynamic': {
+    count: 1,
+    nonRpcCaller: 'extractLastAssistantText',
+  },
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.emitTerminalTurnState › set:dynamic':
+    { count: 1, nonRpcCaller: 'BotSessionHostAdapter.emitTerminalTurnState' },
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.incrementActiveRolloverSummary › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotSessionHostAdapter.incrementActiveRolloverSummary',
+    },
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.decrementActiveRolloverSummary › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotSessionHostAdapter.decrementActiveRolloverSummary',
+    },
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.recordPendingRetirement › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotSessionHostAdapter.recordPendingRetirement',
+    },
+  // Cancel handlers for a rollover summary, keyed by session id. In-memory only.
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.registerSummaryCancel › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotSessionHostAdapter.registerSummaryCancel',
+    },
+  // bots:transcript reader: local Maps keyed by message, run and session ids while it
+  // folds history events into turns. Read only; none stores a permission key.
+  // alignSessionRunsToTurns has three: two `matched.set(run.id, ...)` and one
+  // `turnIndicesByClientId.set(clientMessageId, ...)`. All three write Maps that are
+  // local to the call and die with it (run id and client message id keys).
+  'bots/bot-transcript-reader.ts › extractSessionTurns › set:dynamic': {
+    count: 2,
+    nonRpcCaller: 'extractSessionTurns',
+  },
+  'bots/bot-transcript-reader.ts › alignSessionRunsToTurns › set:dynamic': {
+    count: 3,
+    nonRpcCaller: 'alignSessionRunsToTurns',
+  },
+  'bots/bot-transcript-reader.ts › BotTranscriptReader.readTranscript › set:dynamic':
+    { count: 1, nonRpcCaller: 'BotTranscriptReader.readTranscript' },
+  'bots/bot-transcript-reader.ts › BotTranscriptReader.readTurnsBySession › set:dynamic':
+    { count: 1, nonRpcCaller: 'BotTranscriptReader.readTurnsBySession' },
+  // continueBotSession is called only by the bot session host (no RPC). It applies
+  // the permission level that the bot run policy computed for the live query.
+  'chat/session/chat-session.service.ts › ChatSessionService.continueBotSession › setSessionPermissionLevel':
+    {
+      count: 1,
+      nonRpcCaller: 'ChatSessionService.continueBotSession',
+    },
 };
 
 function checkStoredKeys(keys: Iterable<string>) {
