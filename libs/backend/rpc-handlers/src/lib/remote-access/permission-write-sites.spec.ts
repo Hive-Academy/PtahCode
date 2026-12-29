@@ -1016,12 +1016,15 @@ const reviewed: Record<string, Review> = {
     },
   // bots:transcript reader: local Maps keyed by message, run and session ids while it
   // folds history events into turns. Read only; none stores a permission key.
+  // alignSessionRunsToTurns has three: two `matched.set(run.id, ...)` and one
+  // `turnIndicesByClientId.set(clientMessageId, ...)`. All three write Maps that are
+  // local to the call and die with it (run id and client message id keys).
   'bots/bot-transcript-reader.ts › extractSessionTurns › set:dynamic': {
     count: 2,
     nonRpcCaller: 'extractSessionTurns',
   },
   'bots/bot-transcript-reader.ts › alignSessionRunsToTurns › set:dynamic': {
-    count: 2,
+    count: 3,
     nonRpcCaller: 'alignSessionRunsToTurns',
   },
   'bots/bot-transcript-reader.ts › BotTranscriptReader.readTranscript › set:dynamic':
