@@ -3,7 +3,10 @@
  */
 export { SdkError } from './sdk.error';
 export { SessionNotActiveError } from './session-not-active.error';
-export { SessionAdmissionRefusedError } from './session-admission-refused.error';
+export {
+  SessionAdmissionRefusedError,
+  type SessionAdmissionRefusedReason,
+} from './session-admission-refused.error';
 export { ModelNotAvailableError } from './model-not-available.error';
 export {
   AuthRequiredError,

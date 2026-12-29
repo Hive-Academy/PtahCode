@@ -6,6 +6,8 @@ import type {
 } from '@ptah-extension/shared';
 import type { GroupKey } from '../grouping/group.types';
 
+export type CreatedPreset = '7d' | '30d' | '91d' | 'all' | 'custom';
+
 export interface MemoryGraphFilters {
   readonly tiers: readonly MemoryTierWire[];
   readonly kinds: readonly MemoryKindWire[];
@@ -14,6 +16,8 @@ export interface MemoryGraphFilters {
   readonly sessionId: string | null;
   readonly createdFrom: number | null;
   readonly createdTo: number | null;
+  /** The choice that set the created bounds. It has no meaning without bounds. */
+  readonly createdPreset?: CreatedPreset;
   readonly edgeKinds: readonly MemoryGraphEdgeKind[];
   readonly minSimilarity: number;
   readonly maxNodes: number;

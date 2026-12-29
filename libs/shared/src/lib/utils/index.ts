@@ -140,7 +140,11 @@ export {
   hasReportedCliCacheTokens,
   type CliUsageTotals,
 } from './cli-usage.utils';
-export { isValidTokenCount, messageTokenTotal, sessionTokenTotal } from './token-usage.utils';
+export {
+  isValidTokenCount,
+  messageTokenTotal,
+  sessionTokenTotal,
+} from './token-usage.utils';
 export {
   contextFillTokens,
   trustedContextWindow,
@@ -261,3 +265,8 @@ export {
   type PaceVm,
   type PlanLimitPrimaryVm,
 } from './plan-limits';
+export {
+  revealHiddenCharacters,
+  type HiddenCharacterOccurrence,
+  type RevealHiddenCharactersResult,
+} from './reveal-hidden-characters';

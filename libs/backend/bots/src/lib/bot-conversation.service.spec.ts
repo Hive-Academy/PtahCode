@@ -1260,6 +1260,7 @@ describe('BotConversationService', () => {
       emit({
         type: 'turn-settled',
         sessionId,
+        runId: started[0].runId,
         outcome: 'failed',
         error: 'EACCES: permission denied /home/alice/secret/key',
       });
@@ -3026,6 +3027,7 @@ describe('BotConversationService', () => {
         type: 'turn-settled',
         tabId: started[0].tabId,
         sessionId: `sdk-${started[0].tabId}`,
+        runId: second.run.id,
         outcome: 'completed',
       });
       const thirdClientId = randomUUID();
@@ -3158,6 +3160,183 @@ describe('BotConversationService', () => {
       ).toBe(postStop.run.id);
       expect(postStop.run.state).toBe('running');
       expect(sent).toHaveLength(1);
+    } finally {
+      service.dispose();
+    }
+  });
+});
+
+describe('BotConversationService — run-scoped settle and idle end', () => {
+  let stores: ReturnType<typeof openSqlite>;
+
+  beforeEach(() => {
+    stores = openSqlite();
+  });
+
+  afterEach(() => {
+    stores.raw.close();
+  });
+
+  async function startRun(
+    service: BotConversationService,
+    botId: string,
+    prompt: string,
+  ) {
+    return service.message({
+      botId,
+      workspaceRoot: ROOT,
+      prompt,
+      clientMessageId: randomUUID(),
+      mode: 'queue',
+    });
+  }
+
+  const settle = () => new Promise((r) => setTimeout(r, 15));
+
+  it('settles nothing for a turn-settled event without a run id or with another run id', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, started, emit } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const first = await startRun(service, bot.id, 'Turn 1');
+      const queued = await startRun(service, bot.id, 'Turn 2');
+      const sessionId = `sdk-${started[0].tabId}`;
+
+      emit({ type: 'turn-settled', sessionId, outcome: 'completed' });
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: queued.run.id,
+        outcome: 'completed',
+      });
+      await settle();
+
+      const status = await service.status({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(status.conversation?.activeRun?.id).toBe(first.run.id);
+      expect(status.conversation?.activeRun?.state).toBe('running');
+      expect(status.conversation?.queued.map((r) => r.id)).toEqual([
+        queued.run.id,
+      ]);
+      expect(host.send).not.toHaveBeenCalled();
+      expect(host.retireForRevision).not.toHaveBeenCalled();
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('ends the live query when the settled run leaves nothing queued', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, started, emit } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const first = await startRun(service, bot.id, 'Only turn');
+      const tabId = started[0].tabId;
+      const sessionId = `sdk-${tabId}`;
+
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: first.run.id,
+        outcome: 'completed',
+      });
+      await settle();
+
+      expect(host.retireForRevision).toHaveBeenCalledTimes(1);
+      expect(host.retireForRevision).toHaveBeenCalledWith(
+        tabId,
+        sessionId,
+        expect.any(String),
+      );
+
+      // The fenced end never settles the next run, which resumes by id.
+      const retirementId = (host.retireForRevision as jest.Mock).mock
+        .calls[0][2] as string;
+      const next = await startRun(service, bot.id, 'Next turn');
+      expect(next.run.state).toBe('running');
+      emit({
+        type: 'session-ended',
+        sessionId,
+        reason: 'config-reinit',
+        retirementId,
+      });
+      const status = await service.status({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(status.conversation?.activeRun?.id).toBe(next.run.id);
+      expect(host.send).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId, runId: next.run.id }),
+      );
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('sends a steer as its own claimed run and passes that run id', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, emit, started } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const first = await startRun(service, bot.id, 'Long turn');
+      emit({
+        type: 'session-bound',
+        tabId: started[0].tabId,
+        sessionId: `sdk-${started[0].tabId}`,
+      });
+      const steer = await service.message({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        prompt: 'Change course',
+        clientMessageId: randomUUID(),
+        mode: 'steer',
+      });
+
+      expect(host.interruptTurn).toHaveBeenCalledTimes(1);
+      expect(steer.run.id).not.toBe(first.run.id);
+      expect(steer.run.state).toBe('running');
+      expect(host.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          prompt: 'Change course',
+          runId: steer.run.id,
+        }),
+      );
+      const runs = await service.runs({ botId: bot.id, workspaceRoot: ROOT });
+      expect(runs.runs.find((r) => r.id === first.run.id)?.state).toBe(
+        'steered',
+      );
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('keeps the live query when another run is queued', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, started, emit } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const first = await startRun(service, bot.id, 'Turn 1');
+      const second = await startRun(service, bot.id, 'Turn 2');
+      const sessionId = `sdk-${started[0].tabId}`;
+
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: first.run.id,
+        outcome: 'completed',
+      });
+      await settle();
+
+      expect(host.send).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: second.run.id }),
+      );
+      expect(host.retireForRevision).not.toHaveBeenCalled();
     } finally {
       service.dispose();
     }

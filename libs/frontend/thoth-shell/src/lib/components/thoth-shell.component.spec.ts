@@ -672,6 +672,42 @@ describe('ThothShellComponent', () => {
       expect(viewMemory.viewsFor(null).memory).toBe('graph');
     });
 
+    it.each([{ remount: false }, { remount: true }])(
+      'does not record a pending view change under a workspace that became active meanwhile (remount: $remount)',
+      async ({ remount }) => {
+        const wsInfo = appState.workspaceInfo as unknown as ReturnType<
+          typeof signal<{ name: string; path: string; type: string } | null>
+        >;
+        wsInfo.set({ name: 'a', path: '/ws-a', type: 'workspace' });
+        const viewMemory = TestBed.inject(ThothViewMemoryService);
+        await harness.navigateByUrl('/thoth/memory/graph', ThothShellComponent);
+        viewMemory.record('/ws-b', 'memory', 'list');
+
+        const settled = nextNavigationEnd();
+        harness.routeNativeElement
+          ?.querySelector<HTMLButtonElement>(
+            'ptah-memory-curator-tab [data-tab-id="timeline"]',
+          )
+          ?.click();
+        expect(router.currentNavigation()).not.toBeNull();
+        wsInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+        if (remount)
+          TestBed.inject(SurfaceRouterService).remountActiveSurface();
+        expect((await settled).urlAfterRedirects).toBe(
+          '/thoth/memory/timeline',
+        );
+
+        expect(viewMemory.viewsFor('/ws-b').memory).toBe('list');
+        expect(viewMemory.viewsFor('/ws-a').memory).toBe('graph');
+
+        // The next view change in the new workspace is recorded again.
+        const next = nextNavigationEnd();
+        void router.navigateByUrl('/thoth/memory/graph');
+        await next;
+        expect(viewMemory.viewsFor('/ws-b').memory).toBe('graph');
+      },
+    );
+
     it('partitions view memory by workspace and replaces URL on same-tab Memory remount', async () => {
       const wsInfo = appState.workspaceInfo as unknown as ReturnType<
         typeof signal<{ name: string; path: string; type: string } | null>

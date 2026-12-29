@@ -533,4 +533,113 @@ describe('CorpusListComponent', () => {
     fixture.detectChanges();
     expect(events.at(-1)).toEqual({ count: 0, error: false });
   });
+
+  describe('overlapping row actions', () => {
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    const board = (name: string) => ({
+      id: `c-${name}`,
+      name,
+      count: 3,
+      builtAt: 1700000000000,
+      rebuiltAt: null,
+      workspaceRoot: '/ws',
+    });
+
+    function deferred() {
+      let resolve!: (v: unknown) => void;
+      let reject!: (err: unknown) => void;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    async function startPrimeThenRebuild() {
+      const prime = deferred();
+      const rebuild = deferred();
+      rpcMock.listCorpora.mockResolvedValue({
+        corpora: [board('alpha'), board('beta')],
+      });
+      rpcMock.primeCorpus.mockReturnValue(prime.promise);
+      rpcMock.rebuildCorpus.mockReturnValue(rebuild.promise);
+      const fixture = TestBed.createComponent(CorpusListComponent);
+      fixture.detectChanges();
+      await flush();
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      const button = (label: string) =>
+        root.querySelector(`[aria-label="${label}"]`) as HTMLButtonElement;
+      button('Prime corpus alpha in a new chat').click();
+      button('Rebuild corpus beta').click();
+      fixture.detectChanges();
+      const settle = async () => {
+        await flush();
+        fixture.detectChanges();
+      };
+      return { fixture, root, button, prime, rebuild, settle };
+    }
+
+    it('opens the primed session of one row while another row rebuilds', async () => {
+      const { button, prime, rebuild, settle } = await startPrimeThenRebuild();
+      expect(button('Delete corpus alpha').disabled).toBe(true);
+      expect(button('Delete corpus beta').disabled).toBe(true);
+
+      prime.resolve({ sessionId: VALID_SESSION_ID });
+      await settle();
+
+      expect(navigatorMock.switchSession).toHaveBeenCalledWith(
+        VALID_SESSION_ID,
+      );
+      expect(button('Delete corpus alpha').disabled).toBe(false);
+      expect(button('Delete corpus beta').disabled).toBe(true);
+
+      rebuild.resolve({ added: 1, removed: 0 });
+      await settle();
+      expect(button('Delete corpus beta').disabled).toBe(false);
+    });
+
+    it('keeps the prime error of one row when another row then succeeds', async () => {
+      const { root, prime, rebuild, settle } = await startPrimeThenRebuild();
+
+      prime.reject(new Error('prime failed'));
+      await settle();
+      expect(root.textContent).toContain('prime failed');
+
+      rebuild.resolve({ added: 1, removed: 0 });
+      await settle();
+      expect(root.textContent).toContain('prime failed');
+      expect(root.textContent).toContain('added 1, removed 0');
+    });
+
+    it('drops both answers after a workspace change', async () => {
+      const { fixture, root, prime, rebuild, settle } =
+        await startPrimeThenRebuild();
+      const wsInfo = TestBed.inject(AppStateManager)
+        .workspaceInfo as unknown as ReturnType<
+        typeof signal<{ name: string; path: string; type: string } | null>
+      >;
+      const original = wsInfo();
+      wsInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+      fixture.detectChanges();
+      // Returning to the first workspace does not make the old answers current.
+      wsInfo.set(original);
+      fixture.detectChanges();
+
+      prime.resolve({ sessionId: VALID_SESSION_ID });
+      rebuild.reject(new Error('rebuild failed'));
+      await settle();
+
+      expect(navigatorMock.switchSession).not.toHaveBeenCalled();
+      expect(root.textContent).not.toContain('rebuild failed');
+    });
+
+    it('drops the prime answer after destruction', async () => {
+      const { fixture, prime } = await startPrimeThenRebuild();
+      fixture.destroy();
+      prime.resolve({ sessionId: VALID_SESSION_ID });
+      await flush();
+      expect(navigatorMock.switchSession).not.toHaveBeenCalled();
+    });
+  });
 });

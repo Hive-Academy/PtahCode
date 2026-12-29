@@ -22,14 +22,16 @@ import {
   Injectable,
   effect,
   inject,
+  signal,
   untracked,
 } from '@angular/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import type { StreamingState } from '@ptah-extension/chat-types';
 import { SURFACE_ACTIVE } from '@ptah-extension/core';
+import type { QueuedStreamingState } from './queued-streaming-state';
 
 @Injectable({ providedIn: 'root' })
-export class BatchedUpdateService {
+export class BatchedUpdateService implements QueuedStreamingState {
   private readonly tabManager = inject(TabManagerService);
   private readonly destroyRef = inject(DestroyRef);
   // Root-scoped ingestion serves BOTH chat layouts. The app-level provider
@@ -40,6 +42,15 @@ export class BatchedUpdateService {
   // inject would fall back to "always active" and silently never defer a flush
   // — the gate would be dead with no error and no failing test.
   private readonly surfaceActive = inject(SURFACE_ACTIVE);
+
+  /**
+   * Bumped whenever an update is held back for a tab nobody can observe. A
+   * reader that needs the newest state of such a tab (live voice) reads
+   * `queuedState` and tracks this signal, so it is told without the tab's
+   * execution tree being rebuilt.
+   */
+  private readonly deferredRevision = signal(0);
+  public readonly queuedRevision = this.deferredRevision.asReadonly();
 
   private pendingTabUpdates = new Map<string, StreamingState>();
   private deferredTabUpdates = new Map<string, StreamingState>();
@@ -129,6 +140,7 @@ export class BatchedUpdateService {
       this.pendingTabUpdates.delete(tabId);
       this.deferredTabUpdates.set(tabId, state);
       this.pendingFlush.add(tabId);
+      this.deferredRevision.update((revision) => revision + 1);
       return;
     }
     this.deferredTabUpdates.delete(tabId);
@@ -185,6 +197,7 @@ export class BatchedUpdateService {
       if (!force && !this.canFlush(tabId)) {
         this.deferredTabUpdates.set(tabId, state);
         this.pendingFlush.add(tabId);
+        this.deferredRevision.update((revision) => revision + 1);
         continue;
       }
       if (this.isSuperseded(tabId, state)) continue;
@@ -317,6 +330,7 @@ export class BatchedUpdateService {
         this.pendingTabUpdates.delete(tabId);
         this.deferredTabUpdates.set(tabId, state);
         this.pendingFlush.add(tabId);
+        this.deferredRevision.update((revision) => revision + 1);
       }
     }
     this.flushPendingUpdates(true);

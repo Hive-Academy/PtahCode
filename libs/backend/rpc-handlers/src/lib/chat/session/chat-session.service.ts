@@ -339,6 +339,12 @@ export interface BotSessionContinueParams extends MainSessionAccountSelection {
   readonly model: string;
   readonly effort?: EffortLevel;
   readonly clientMessageId?: string;
+  /**
+   * Id of the `starting` or `running` bot run that this prompt belongs to.
+   * Passed to the send seam, which admits a message into a bot session only
+   * when it matches the session's active run.
+   */
+  readonly botRunId: string;
   readonly permissionLevel?: PermissionLevel;
   readonly noTools?: boolean;
   readonly isCancelled?: () => boolean;
@@ -2919,6 +2925,7 @@ export class ChatSessionService {
           ...(params.clientMessageId
             ? { clientMessageId: params.clientMessageId }
             : {}),
+          botRunId: params.botRunId,
           ...(params.isCancelled
             ? {
                 checkBeforeDispatch: () => {
@@ -5370,6 +5377,15 @@ export class ChatSessionService {
     const sessionId = input.sessionId as SessionId;
     const userOwned = (): boolean =>
       watch.userArrived || this.hasLiveSessionStream(sessionId, input.tabId);
+    if (this.isBotAssociatedSession([input.sessionId, input.tabId])) {
+      // Only the bot service sends into a bot session; the recovery stands
+      // down before it activates anything.
+      return {
+        recovered: false,
+        reason: 'stopped',
+        detail: 'Bot sessions are not recovered automatically.',
+      };
+    }
     if (stoppedSinceEnd()) return { recovered: false, reason: 'stopped' };
     if (userOwned()) return { recovered: false, reason: 'already-active' };
     let resumed: SessionActivation;
@@ -5437,6 +5453,26 @@ export class ChatSessionService {
       { sessionId, tabId: input.tabId },
     );
     return { recovered: true };
+  }
+
+  /**
+   * True when the bot session association has a row for any of the ids, or
+   * when the association cannot be read. False only when the association is
+   * absent or positively has no row.
+   */
+  private isBotAssociatedSession(ids: readonly string[]): boolean {
+    const association = this.botSessionAssociation;
+    if (!association) return false;
+    try {
+      return ids.some((id) => association.get(id) !== null);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged; an unreadable association counts as a bot session, so no automatic send happens.
+      this.logger.warn(
+        '[ChatSessionService] Bot session association read failed; skipping automatic recovery',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return true;
+    }
   }
 
   /** End a session the recovery launched after its tab was closed or stopped. */

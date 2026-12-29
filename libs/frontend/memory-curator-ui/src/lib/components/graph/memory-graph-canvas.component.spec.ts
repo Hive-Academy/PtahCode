@@ -796,6 +796,7 @@ describe('MemoryGraphCanvasComponent', () => {
     const styledHost = styledFixture.nativeElement as HTMLElement;
     expect(getComputedStyle(styledHost).outlineOffset).toBe('-3px');
   });
+
   it('passes focus and marker ids to the renderer', async () => {
     const fixture = await create();
     const distances = new Map([
@@ -1015,5 +1016,35 @@ describe('MemoryGraphCanvasComponent', () => {
     fixture.componentRef.setInput('openGroupId', 'g2');
     fixture.detectChanges();
     expect(live()).toBe('Opened group Search');
+  });
+
+  it('keeps the hover tooltip inside the pane near the right and bottom edges', async () => {
+    const width = jest
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockReturnValue(200);
+    const height = jest
+      .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+      .mockReturnValue(30);
+    try {
+      const fixture = await create();
+      const host = fixture.nativeElement as HTMLElement;
+      Object.defineProperty(host, 'clientWidth', { value: 800 });
+      Object.defineProperty(host, 'clientHeight', { value: 500 });
+      const place = (x: number, y: number): [string, string] => {
+        fake.emit('nodeHover', { id: 'a', x, y });
+        fixture.detectChanges();
+        fixture.detectChanges();
+        const tooltip = host.querySelector(
+          '[data-testid="memory-graph-tooltip"]',
+        ) as HTMLElement;
+        return [tooltip.style.left, tooltip.style.top];
+      };
+
+      expect(place(790, 490)).toEqual(['588px', '458px']);
+      expect(place(100, 100)).toEqual(['112px', '118px']);
+    } finally {
+      width.mockRestore();
+      height.mockRestore();
+    }
   });
 });

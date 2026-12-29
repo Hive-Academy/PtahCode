@@ -1356,7 +1356,7 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
       '[data-testid="memory-banner-error"]',
     );
     expect(banner?.textContent).toContain(
-      'Code indexing failed. Details are in Health.',
+      'Code indexing failed. Details are in Code index → Advanced indexing.',
     );
     expect(banner?.textContent).not.toContain('SQLITE_BUSY');
   });
@@ -1569,10 +1569,13 @@ describe('MemoryCuratorTabComponent — tab meta states and alert row cap', () =
       codeIndex: 12408,
       lastCuratedAt: null,
     });
-    tlDateRange.set({
-      fromMs: Date.parse('2026-12-22'),
-      toMs: Date.parse('2026-12-28'),
-    });
+    const today = new Date();
+    const todayMs = Date.UTC(
+      today.getFullYear(),
+      today.getMonth(),
+      today.getDate(),
+    );
+    tlDateRange.set({ fromMs: todayMs - 6 * 86_400_000, toMs: todayMs });
     diagDbHealth.set({
       memories: 10,
       memory_chunks: 10,
@@ -1594,6 +1597,16 @@ describe('MemoryCuratorTabComponent — tab meta states and alert row cap', () =
       'Code index, 12,408 symbols · Indexed',
     );
     expect(tab('health')?.getAttribute('aria-label')).toBe('Health, OK');
+
+    // A historical range of the same length keeps its explicit dates.
+    tlDateRange.set({
+      fromMs: Date.parse('2020-01-01'),
+      toMs: Date.parse('2020-01-07'),
+    });
+    fixture.detectChanges();
+    expect(tab('timeline')?.getAttribute('aria-label')).toBe(
+      'Timeline, 2020-01-01 – 2020-01-07',
+    );
 
     // Vector degradation flips Health to Check; diagnostics error flips to Error.
     vecDiagnostic.set({ ok: false });
@@ -1724,5 +1737,143 @@ describe('MemoryCuratorTabComponent — tab meta states and alert row cap', () =
       'Code index, Unavailable',
     );
     expect(tab('code')?.textContent).not.toContain('0 symbols');
+  });
+
+  describe('header statistics', () => {
+    const CORE_ROW = { id: 'm-1', tier: 'core' };
+
+    function setup(statsRpc: jest.Mock) {
+      stubGraphView();
+      TestBed.configureTestingModule({
+        imports: [MemoryCuratorTabComponent],
+        providers: [
+          {
+            provide: MemoryRpcService,
+            useValue: {
+              list: jest
+                .fn()
+                .mockResolvedValue({ memories: [CORE_ROW], total: 1000 }),
+              stats: statsRpc,
+              searchSymbols: jest
+                .fn()
+                .mockResolvedValue({ items: [], total: 0 }),
+            },
+          },
+          { provide: VSCodeService, useValue: vscodeServiceStub(true) },
+          {
+            provide: MemoryDiagnosticsStateService,
+            useValue: diagnosticsStateStub(),
+          },
+          {
+            provide: AppStateManager,
+            useValue: {
+              workspaceInfo: signal({
+                name: 'a',
+                path: '/ws-a',
+                type: 'workspace',
+              }),
+            },
+          },
+          {
+            provide: WorkspaceIndexingService,
+            useValue: indexingServiceStub({
+              kind: 'indexed',
+              lastIndexedAt: 1,
+              isNonGit: false,
+            }),
+          },
+        ],
+      });
+      const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+      const root = fixture.nativeElement as HTMLElement;
+      return { fixture, header: () => root.querySelector('header') };
+    }
+
+    function statsResult(lastCuratedAt: number | null) {
+      return {
+        core: 1000,
+        recall: 0,
+        archival: 0,
+        codeIndex: 0,
+        lastCuratedAt,
+      };
+    }
+
+    it('shows statistics as unavailable, not partial counts or never, when the stats read fails', async () => {
+      const statsRpc = jest
+        .fn()
+        .mockResolvedValueOnce(statsResult(Date.now()))
+        .mockRejectedValueOnce(new Error('stats failed'));
+      const { fixture, header } = setup(statsRpc);
+      fixture.detectChanges();
+      await new Promise((r) => setTimeout(r, 0));
+      fixture.detectChanges();
+      expect(header()?.textContent).toContain('1,000');
+      expect(header()?.textContent).not.toContain('Statistics unavailable');
+
+      await TestBed.inject(MemoryStateService).loadStats();
+      fixture.detectChanges();
+
+      expect(header()?.textContent).toContain('Statistics unavailable');
+      expect(header()?.textContent).not.toContain('never');
+      expect(
+        header()?.querySelector('[data-testid="memory-stat-core"]'),
+      ).toBeNull();
+
+      // The phone disclosure shows the same value.
+      (
+        header()?.querySelector(
+          '[data-testid="memory-stats-details-btn"]',
+        ) as HTMLButtonElement
+      ).click();
+      fixture.detectChanges();
+      expect(
+        header()?.querySelector('#memory-stats-disclosure')?.textContent,
+      ).toContain('Statistics unavailable');
+    });
+
+    it('updates the last curated label as time passes', async () => {
+      jest.useFakeTimers();
+      try {
+        const start = Date.now();
+        const { fixture, header } = setup(
+          jest.fn().mockResolvedValue(statsResult(start)),
+        );
+        const label = () =>
+          header()
+            ?.querySelector('[data-testid="memory-stat-last-curated"] dd')
+            ?.textContent?.trim();
+        fixture.detectChanges();
+        await jest.advanceTimersByTimeAsync(0);
+        fixture.detectChanges();
+        expect(label()).toBe('just now');
+
+        await jest.advanceTimersByTimeAsync(5 * 60_000);
+        fixture.detectChanges();
+        expect(label()).toBe('5m ago');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('reads just now for a run newer than the last clock tick', async () => {
+      jest.useFakeTimers();
+      try {
+        const statsRpc = jest.fn().mockResolvedValue(statsResult(null));
+        const { fixture, header } = setup(statsRpc);
+        fixture.detectChanges();
+        await jest.advanceTimersByTimeAsync(20_000);
+        statsRpc.mockResolvedValue(statsResult(Date.now()));
+        await TestBed.inject(MemoryStateService).loadStats();
+        fixture.detectChanges();
+        expect(
+          header()
+            ?.querySelector('[data-testid="memory-stat-last-curated"] dd')
+            ?.textContent?.trim(),
+        ).toBe('just now');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 });

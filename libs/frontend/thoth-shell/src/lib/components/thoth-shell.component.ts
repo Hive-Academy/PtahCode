@@ -13,6 +13,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   ActivatedRoute,
   NavigationEnd,
+  NavigationStart,
   PRIMARY_OUTLET,
   Router,
 } from '@angular/router';
@@ -345,6 +346,16 @@ export class ThothShellComponent implements OnInit {
   public readonly hasSwitchedTabs = signal(false);
   protected readonly viewSyncRevision = signal(0);
   private viewNavigationSeq = 0;
+  /** Workspace that was active when the latest navigation started. */
+  private navigationOrigin: {
+    readonly id: number;
+    readonly workspacePath: string | null;
+  } | null = null;
+  /**
+   * A navigation that was pending when a workspace switch mounted this shell
+   * again. The previous workspace started it, so its view is not recorded.
+   */
+  private readonly inheritedNavigationId = this.pendingNavigationIdAtMount();
 
   protected readonly RadioTowerIcon = RadioTower;
   protected readonly ArrowLeftIcon = ArrowLeft;
@@ -391,6 +402,20 @@ export class ThothShellComponent implements OnInit {
     this.router.events
       .pipe(
         filter(
+          (event): event is NavigationStart => event instanceof NavigationStart,
+        ),
+        takeUntilDestroyed(),
+      )
+      .subscribe(({ id }) => {
+        this.navigationOrigin = {
+          id,
+          workspacePath: this.currentWorkspacePath(),
+        };
+      });
+
+    this.router.events
+      .pipe(
+        filter(
           (event): event is NavigationEnd => event instanceof NavigationEnd,
         ),
         takeUntilDestroyed(),
@@ -415,7 +440,8 @@ export class ThothShellComponent implements OnInit {
         if (tab !== this.activeTab()) this.hasSwitchedTabs.set(true);
         this.routeTab.set(tab);
         this.routeView.set(rawView);
-        this.recordViewFromRoute(tab, rawView);
+        if (this.startedInActiveWorkspace(event.id))
+          this.recordViewFromRoute(tab, rawView);
         this.appState.setThothActiveTab(tab);
       });
   }
@@ -560,6 +586,27 @@ export class ThothShellComponent implements OnInit {
 
   private currentWorkspacePath(): string | null {
     return this.appState.workspaceInfo?.()?.path ?? null;
+  }
+
+  /**
+   * While a navigation activates this shell, the Router already shows its final
+   * URL. A pending navigation to another URL started before the mount.
+   */
+  private pendingNavigationIdAtMount(): number | null {
+    const pending = this.router.currentNavigation();
+    if (pending === null) return null;
+    const activating =
+      pending.finalUrl !== undefined &&
+      this.router.serializeUrl(pending.finalUrl) === this.router.url;
+    return activating ? null : pending.id;
+  }
+
+  private startedInActiveWorkspace(navigationId: number): boolean {
+    if (navigationId === this.inheritedNavigationId) return false;
+    const origin = this.navigationOrigin;
+    // The navigation that activated this shell started before the mount.
+    if (origin?.id !== navigationId) return true;
+    return origin.workspacePath === this.currentWorkspacePath();
   }
 
   private tabOfRoute(): ThothActiveTabId | null {

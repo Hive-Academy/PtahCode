@@ -195,4 +195,77 @@ describe('GraphFilterRailComponent', () => {
     fixture.detectChanges();
     expect(root.textContent).toContain('Topics could not be found');
   });
+
+  describe('Created control', () => {
+    function setup() {
+      const state = new MockGraphState();
+      TestBed.configureTestingModule({
+        providers: [{ provide: MemoryGraphStateService, useValue: state }],
+      });
+      const mount = () => {
+        const fixture = TestBed.createComponent(GraphFilterRailComponent);
+        fixture.detectChanges();
+        return fixture;
+      };
+      return { state, mount };
+    }
+    type Rail = ReturnType<ReturnType<typeof setup>['mount']>;
+    const created = (fixture: Rail): string | undefined =>
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('ptah-select[labelledBy="graph-created-label"] button')
+        ?.textContent?.trim();
+    const popover = (fixture: Rail): Element | null =>
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="memory-graph-created-popover"]',
+      );
+
+    it('keeps the picked preset when the rail is closed and opened again', () => {
+      const { mount } = setup();
+      const first = mount();
+      first.componentInstance['onCreatedPreset']('7d');
+      first.detectChanges();
+      expect(created(first)).toContain('Last 7 days');
+      first.destroy();
+
+      expect(created(mount())).toContain('Last 7 days');
+    });
+
+    it('returns to All time when the range is cleared or reset from outside the rail', () => {
+      const { state, mount } = setup();
+      const fixture = mount();
+      const pickRange = (): void => {
+        fixture.componentInstance['onCreatedPreset']('custom');
+        fixture.componentInstance['onCustomRange']({ from: 10, to: 20 });
+        fixture.componentInstance.closeCreatedPopover();
+        fixture.detectChanges();
+        expect(created(fixture)).toContain('Custom');
+        expect(fixture.nativeElement.textContent).toContain('Adjust range');
+      };
+
+      pickRange();
+      state.patchFilters({ createdFrom: null, createdTo: null });
+      fixture.detectChanges();
+      expect(created(fixture)).toContain('All time');
+      expect(fixture.nativeElement.textContent).not.toContain('Adjust range');
+
+      pickRange();
+      state.resetFilters();
+      fixture.detectChanges();
+      expect(created(fixture)).toContain('All time');
+    });
+
+    it('keeps Custom while its popover is open and has no range yet', () => {
+      const { mount } = setup();
+      const fixture = mount();
+      fixture.componentInstance['onCreatedPreset']('custom');
+      fixture.detectChanges();
+      expect(created(fixture)).toContain('Custom');
+      expect(popover(fixture)).not.toBeNull();
+
+      fixture.componentInstance.closeCreatedPopover();
+      fixture.detectChanges();
+      expect(popover(fixture)).toBeNull();
+      expect(created(fixture)).toContain('All time');
+    });
+  });
 });

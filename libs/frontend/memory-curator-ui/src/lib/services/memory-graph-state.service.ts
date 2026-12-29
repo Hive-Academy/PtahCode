@@ -423,7 +423,7 @@ export class MemoryGraphStateService {
       this.scheduleRefresh();
   }
   public resetFilters(): void {
-    this.patchFilters(DEFAULT_GRAPH_FILTERS);
+    this.patchFilters({ ...DEFAULT_GRAPH_FILTERS, createdPreset: undefined });
   }
   public patchView(patch: Partial<GraphViewOptions>): void {
     this._view.update((view) => ({ ...view, ...patch }));

@@ -2,6 +2,7 @@ import type { MemoryGraphNodeWire } from '@ptah-extension/shared';
 import {
   GRAPH_BUTTON_TEXT_SM_STYLE,
   GRAPH_VIEW_STYLES,
+  clampToPane,
   connectedMemories,
   formatCreatedRangeChip,
   observeGraphPane,
@@ -110,5 +111,18 @@ describe('memory graph view helpers', () => {
       btn.remove();
       style.remove();
     }
+  });
+
+  it('clamps an overlay to the pane and prefers the left and top edges when it does not fit', () => {
+    const pane = { width: 800, height: 500 };
+    const size = { width: 200, height: 30 };
+    expect(clampToPane({ x: 802, y: 508 }, size, pane)).toEqual({
+      x: 588,
+      y: 458,
+    });
+    expect(clampToPane({ x: 2, y: 3 }, size, pane)).toEqual({ x: 12, y: 12 });
+    expect(
+      clampToPane({ x: 50, y: 50 }, size, { width: 100, height: 20 }),
+    ).toEqual({ x: 12, y: 12 });
   });
 });

@@ -523,7 +523,11 @@ export class MemoryGraphViewComponent {
   }
 
   protected clearCreatedRange(): void {
-    this.state.patchFilters({ createdFrom: null, createdTo: null });
+    this.state.patchFilters({
+      createdFrom: null,
+      createdTo: null,
+      createdPreset: undefined,
+    });
   }
 
   protected onCanvasNodeSelect(selection: {
@@ -613,36 +617,38 @@ export class MemoryGraphViewComponent {
     }
   }
 
+  /** Go back to the selection a followed link came from. False when there is none. */
+  private stepInspectorBack(): boolean {
+    this.pendingInspectorFocus = false;
+    const visibleIds = new Set(this.state.nodes().map((node) => node.id));
+    while (this.inspectorHistory.length > 0) {
+      const back = this.inspectorHistory.pop();
+      if (!back) continue;
+      const existingIds = back.nodeIds.filter((id) => visibleIds.has(id));
+      if (existingIds.length === 0) continue;
+      this.state.select(existingIds[0], false);
+      for (let i = 1; i < existingIds.length; i++) {
+        this.state.select(existingIds[i], true);
+      }
+      this.restoreLinkFocus.set({
+        nodeId: back.linkNodeId,
+        kind: back.linkKind,
+        visibleCount: back.visibleCount,
+        seq: ++this.restoreLinkSeq,
+      });
+      if (existingIds.length === 1) {
+        queueMicrotask(() =>
+          this.canvas()?.panToNode(existingIds[0], this.dockedInspectorOpen()),
+        );
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** Dismiss the inspector at once, also after followed links. */
   protected closeInspector(restoreFocus = true): void {
     this.pendingInspectorFocus = false;
-    if (restoreFocus && this.inspectorHistory.length > 0) {
-      const visibleIds = new Set(this.state.nodes().map((node) => node.id));
-      while (this.inspectorHistory.length > 0) {
-        const back = this.inspectorHistory.pop();
-        if (!back) continue;
-        const existingIds = back.nodeIds.filter((id) => visibleIds.has(id));
-        if (existingIds.length === 0) continue;
-        this.state.select(existingIds[0], false);
-        for (let i = 1; i < existingIds.length; i++) {
-          this.state.select(existingIds[i], true);
-        }
-        this.restoreLinkFocus.set({
-          nodeId: back.linkNodeId,
-          kind: back.linkKind,
-          visibleCount: back.visibleCount,
-          seq: ++this.restoreLinkSeq,
-        });
-        if (existingIds.length === 1) {
-          queueMicrotask(() =>
-            this.canvas()?.panToNode(
-              existingIds[0],
-              this.dockedInspectorOpen(),
-            ),
-          );
-        }
-        return;
-      }
-    }
     this.inspectorHistory = [];
     this.restoreLinkFocus.set(null);
     const opener = this.inspectorOpener;
@@ -692,7 +698,7 @@ export class MemoryGraphViewComponent {
         return;
       }
       if (this.inspectorOpen()) {
-        this.closeInspector(true);
+        if (!this.stepInspectorBack()) this.closeInspector(true);
         event.preventDefault();
         event.stopPropagation();
         return;

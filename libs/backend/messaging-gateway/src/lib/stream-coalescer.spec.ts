@@ -46,6 +46,20 @@ describe('StreamCoalescer (structured routing)', () => {
     );
   });
 
+  it('hides an opening and a closing spoken block from visible text', async () => {
+    const flush = jest.fn();
+    const coalescer = new StreamCoalescer(flush);
+    const route = baseRoute();
+    coalescer.append(route, '<!-- spoken: I will check. -->\nChecking.\n');
+    coalescer.append(route, '<!-- spoken: It passed. -->\nIt passed.');
+    await coalescer.drain(route.conversationKey);
+    const bodies = flush.mock.calls.map(([payload]) => payload.body).join('');
+    expect(bodies).toContain('Checking.');
+    expect(bodies).toContain('It passed.');
+    expect(bodies).not.toContain('spoken');
+    expect(bodies).not.toContain('I will check');
+  });
+
   it('flushes with full route fields after the idle window', () => {
     const flush = jest.fn().mockResolvedValue(undefined);
     const coalescer = new StreamCoalescer(flush);

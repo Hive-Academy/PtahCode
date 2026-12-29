@@ -14,6 +14,10 @@ import {
   normalizeHarnessSkillSelection,
 } from './rpc-harness.schemas';
 import type { HarnessConfigProposedPayload } from '../messages/payload-map';
+import {
+  parseRpcUserErrorCode,
+  type RpcUserErrorCode,
+} from './rpc-error-codes.types';
 
 describe('HarnessProposalSchema revisions', () => {
   const legacy = {
@@ -577,5 +581,23 @@ describe('HarnessConfigUpdatesSchema — unknown keys', () => {
     expect(parsed.skills?.selectedSkillRefs).toEqual([
       { skillId: 'review', source: 'local' },
     ]);
+  });
+});
+
+describe('Skill draft RPC error codes', () => {
+  it('registers all skill draft refusal error codes in RpcUserErrorCode', () => {
+    const codes: RpcUserErrorCode[] = [
+      'SKILL_DRAFT_NOT_FOUND',
+      'SKILL_DRAFT_CHANGED',
+      'SKILL_DRAFT_WORKSPACE_MISMATCH',
+      'SKILL_EXISTS',
+      'SKILL_DESTINATION_UNSAFE',
+      'SKILL_DRAFT_DISCARD_FAILED',
+      'SKILL_DRAFTS_BUSY',
+    ];
+    for (const code of codes) {
+      expect(parseRpcUserErrorCode(code)).toBe(code);
+    }
+    expect(new Set(codes).size).toBe(7);
   });
 });

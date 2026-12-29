@@ -1,4 +1,5 @@
 import { injectable, inject } from 'tsyringe';
+import { redactDesktopToolInput } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type {
@@ -11,6 +12,22 @@ import { isPostToolUseFailureHook } from '../types/sdk-types/claude-sdk.types';
 import { SDK_TOKENS } from '../di/tokens';
 import { resolveHookSessionId } from './hook-session-resolver';
 import { ToolFailureCallbackRegistry } from './tool-failure-callback-registry';
+
+const PTAH_MCP_PREFIX = 'mcp__ptah__';
+const DESKTOP_TOOL_FAILURE_MESSAGE = 'Desktop control tool failed';
+
+function isDesktopControlTool(toolName: string): boolean {
+  const base = toolName.startsWith(PTAH_MCP_PREFIX)
+    ? toolName.slice(PTAH_MCP_PREFIX.length)
+    : toolName;
+  return base.startsWith('ptah_desktop_');
+}
+
+function scrubDesktopFailureError(toolName: string, errorText: string): string {
+  return isDesktopControlTool(toolName)
+    ? DESKTOP_TOOL_FAILURE_MESSAGE
+    : errorText;
+}
 
 @injectable()
 export class ToolFailureHookHandler {
@@ -53,8 +70,11 @@ export class ToolFailureHookHandler {
                 }
                 this.callbackRegistry.notifyAll({
                   toolName: input.tool_name,
-                  toolInput: input.tool_input,
-                  error: input.error,
+                  toolInput: redactDesktopToolInput(
+                    input.tool_name,
+                    input.tool_input,
+                  ),
+                  error: scrubDesktopFailureError(input.tool_name, input.error),
                   isInterrupt: input.is_interrupt ?? false,
                   sessionId: resolvedSessionId,
                   workspaceRoot: cwd,

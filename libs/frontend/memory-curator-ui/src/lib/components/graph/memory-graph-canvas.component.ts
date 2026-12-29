@@ -4,6 +4,7 @@ import {
   DestroyRef,
   ElementRef,
   afterNextRender,
+  afterRenderEffect,
   computed,
   effect,
   inject,
@@ -42,7 +43,10 @@ import type {
 } from './renderer/graph-renderer.port';
 import { GRAPH_RENDERER_FACTORY } from './renderer/graph-renderer.token';
 import { DEFAULT_EDGE_COLORS } from './graph-palette';
-import { GRAPH_CANVAS_HOST_STYLE } from './memory-graph-view.helpers';
+import {
+  GRAPH_CANVAS_HOST_STYLE,
+  clampToPane,
+} from './memory-graph-view.helpers';
 import {
   GraphLegendComponent,
   type GraphLegendColor,
@@ -108,11 +112,12 @@ function capitalizeWord(value: string): string {
     }
     @if (hoveredInfo(); as info) {
       <div
+        #tooltip
         data-testid="memory-graph-tooltip"
         aria-hidden="true"
         class="pointer-events-none absolute z-[8] max-w-xs truncate rounded-md border border-surface-border-strong bg-surface-3 px-2 py-1 text-sm text-base-content shadow-sm"
-        [style.left.px]="info.x"
-        [style.top.px]="info.y"
+        [style.left.px]="tooltipPosition()?.x"
+        [style.top.px]="tooltipPosition()?.y"
       >
         {{ info.label }}
       </div>
@@ -223,6 +228,8 @@ export class MemoryGraphCanvasComponent {
   private readonly selfElement = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly hostElement =
     viewChild.required<ElementRef<HTMLDivElement>>('rendererHost');
+  private readonly tooltipElement =
+    viewChild<ElementRef<HTMLElement>>('tooltip');
   private readonly port = signal<GraphRendererPort | null>(null);
   private destroyed = false;
   private layoutRunning = false;
@@ -267,9 +274,20 @@ export class MemoryGraphCanvasComponent {
     // right, so the tooltip must not cover it.
     return {
       label,
-      x: Math.max(12, Math.round((hover.x ?? 12) + 12)),
-      y: Math.max(12, Math.round((hover.y ?? 0) + TOOLTIP_OFFSET_Y)),
+      x: Math.round((hover.x ?? 12) + 12),
+      y: Math.round((hover.y ?? 0) + TOOLTIP_OFFSET_Y),
     };
+  });
+  /** Tooltip and pane sizes, measured after the tooltip renders. */
+  private readonly tooltipBounds = signal({
+    size: { width: 0, height: 0 },
+    pane: { width: Infinity, height: Infinity },
+  });
+  protected readonly tooltipPosition = computed(() => {
+    const info = this.hoveredInfo();
+    if (!info) return null;
+    const { size, pane } = this.tooltipBounds();
+    return clampToPane(info, size, pane);
   });
   protected readonly legendMaxWidth = computed(() => {
     if (this.showMinimap() && this.inspectorOpen())
@@ -309,6 +327,28 @@ export class MemoryGraphCanvasComponent {
   public constructor() {
     afterNextRender(() => {
       void this.mount();
+    });
+    afterRenderEffect({
+      read: () => {
+        const tooltip = this.tooltipElement()?.nativeElement;
+        if (!this.hoveredInfo() || !tooltip) return;
+        const pane = this.selfElement.nativeElement;
+        const next = {
+          size: { width: tooltip.offsetWidth, height: tooltip.offsetHeight },
+          pane: { width: pane.clientWidth, height: pane.clientHeight },
+        };
+        const prev = this.tooltipBounds();
+        // Same measurement: write nothing, or every hover move renders twice.
+        if (
+          prev.size.width === next.size.width &&
+          prev.size.height === next.size.height &&
+          prev.pane.width === next.pane.width &&
+          prev.pane.height === next.pane.height
+        ) {
+          return;
+        }
+        this.tooltipBounds.set(next);
+      },
     });
     effect(() => {
       const renderer = this.port();

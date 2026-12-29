@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  isDesktopSecretTool,
+  redactDesktopToolInput,
+} from '@ptah-extension/shared';
 import { codexNotificationSchemas } from './codex-protocol-validator';
 import { knownItem, tokenUsageNotification } from './codex-protocol-schemas';
 import type {
@@ -24,16 +28,19 @@ const correlation = z.object({ threadId: z.string(), turnId: z.string() });
 const itemEnvelope = correlation.extend({
   item: z.object({ id: z.string(), type: z.string() }),
 });
-const asyncQuestions = z.array(z.object({
-  title: z.string(),
-  options: z.array(z.string()).nullish(),
-}));
+const asyncQuestions = z.array(
+  z.object({
+    title: z.string(),
+    options: z.array(z.string()).nullish(),
+  }),
+);
 type Usage = z.infer<typeof tokenUsageNotification>['tokenUsage']['total'];
 function counters(value: Usage): CodexUsageCounters {
   const cacheCreationTokens = value.cacheWriteInputTokens ?? 0;
   return {
     uncachedInputTokens: Math.max(
-      0, value.inputTokens - value.cachedInputTokens - cacheCreationTokens,
+      0,
+      value.inputTokens - value.cachedInputTokens - cacheCreationTokens,
     ),
     outputTokens: value.outputTokens,
     cacheReadTokens: value.cachedInputTokens,
@@ -44,36 +51,52 @@ function counters(value: Usage): CodexUsageCounters {
 }
 
 const ZERO_USAGE: Usage = {
-  inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0,
-  outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 0,
+  inputTokens: 0,
+  cachedInputTokens: 0,
+  cacheWriteInputTokens: 0,
+  outputTokens: 0,
+  reasoningOutputTokens: 0,
+  totalTokens: 0,
 };
 
-function addUsage(current: Usage, prior: CodexReportedUsage | undefined): Usage {
+function addUsage(
+  current: Usage,
+  prior: CodexReportedUsage | undefined,
+): Usage {
   return {
     inputTokens: current.inputTokens + (prior?.inputTokens ?? 0),
-    cachedInputTokens: current.cachedInputTokens + (prior?.cachedInputTokens ?? 0),
-    cacheWriteInputTokens: (current.cacheWriteInputTokens ?? 0) + (prior?.cacheWriteInputTokens ?? 0),
+    cachedInputTokens:
+      current.cachedInputTokens + (prior?.cachedInputTokens ?? 0),
+    cacheWriteInputTokens:
+      (current.cacheWriteInputTokens ?? 0) +
+      (prior?.cacheWriteInputTokens ?? 0),
     outputTokens: current.outputTokens + (prior?.outputTokens ?? 0),
-    reasoningOutputTokens: current.reasoningOutputTokens + (prior?.reasoningOutputTokens ?? 0),
+    reasoningOutputTokens:
+      current.reasoningOutputTokens + (prior?.reasoningOutputTokens ?? 0),
     totalTokens: current.totalTokens + (prior?.totalTokens ?? 0),
   };
 }
 
 function decreased(current: Usage, prior: Usage): boolean {
-  return current.inputTokens < prior.inputTokens ||
+  return (
+    current.inputTokens < prior.inputTokens ||
     current.cachedInputTokens < prior.cachedInputTokens ||
     (current.cacheWriteInputTokens ?? 0) < (prior.cacheWriteInputTokens ?? 0) ||
     current.outputTokens < prior.outputTokens ||
     current.reasoningOutputTokens < prior.reasoningOutputTokens ||
-    current.totalTokens < prior.totalTokens;
+    current.totalTokens < prior.totalTokens
+  );
 }
 
 function changed(current: Usage, prior: Usage): boolean {
-  return current.inputTokens !== prior.inputTokens ||
+  return (
+    current.inputTokens !== prior.inputTokens ||
     current.cachedInputTokens !== prior.cachedInputTokens ||
-    (current.cacheWriteInputTokens ?? 0) !== (prior.cacheWriteInputTokens ?? 0) ||
+    (current.cacheWriteInputTokens ?? 0) !==
+      (prior.cacheWriteInputTokens ?? 0) ||
     current.outputTokens !== prior.outputTokens ||
-    current.reasoningOutputTokens !== prior.reasoningOutputTokens;
+    current.reasoningOutputTokens !== prior.reasoningOutputTokens
+  );
 }
 function difference(total: Usage, baseline: Usage): Usage {
   return {
@@ -107,7 +130,10 @@ type RateLimits = z.infer<
   (typeof codexNotificationSchemas)['account/rateLimits/updated']
 >['rateLimits'];
 
-function limitCause(error: unknown, limits: RateLimits | undefined): CodexRuntimeError['limitReached'] {
+function limitCause(
+  error: unknown,
+  limits: RateLimits | undefined,
+): CodexRuntimeError['limitReached'] {
   if (!usageLimitError.safeParse(error).success) return undefined;
   const reachedType = limits?.rateLimitReachedType ?? 'usage_limit_exceeded';
   const exhausted = [limits?.primary, limits?.secondary].find(
@@ -142,18 +168,23 @@ function boundJson(value: CodexJsonValue): CodexJsonValue {
   if (Array.isArray(value)) return value.map(boundJson);
   if (value === null || typeof value !== 'object') return value;
   return Object.fromEntries(
-    Object.entries(value).map(
-      ([key, entry]): [string, CodexJsonValue] => [key, boundJson(entry)],
-    ),
+    Object.entries(value).map(([key, entry]): [string, CodexJsonValue] => [
+      key,
+      boundJson(entry),
+    ]),
   );
 }
 
-function agentInput(item: Extract<Item, { type: 'collabAgentToolCall' }>): CodexJsonValue {
+function agentInput(
+  item: Extract<Item, { type: 'collabAgentToolCall' }>,
+): CodexJsonValue {
   const prompt = item.prompt?.trim();
   return {
     subagent_type: 'codex',
     ...(item.model ? { model: item.model } : {}),
-    description: prompt ? boundText(prompt.split(/\r?\n/, 1)[0] ?? prompt) : 'Codex sub-agent',
+    description: prompt
+      ? boundText(prompt.split(/\r?\n/, 1)[0] ?? prompt)
+      : 'Codex sub-agent',
     ...(prompt ? { prompt: boundText(prompt) } : {}),
   };
 }
@@ -161,7 +192,10 @@ function agentInput(item: Extract<Item, { type: 'collabAgentToolCall' }>): Codex
 /** One instance per context/process generation. No I/O or routing side effects. */
 export class CodexEventTranslator {
   private sequence = 0;
-  private readonly terminals = new Map<string, 'completed' | 'failed' | 'interrupted'>();
+  private readonly terminals = new Map<
+    string,
+    'completed' | 'failed' | 'interrupted'
+  >();
   private readonly usage = new Map<string, CodexReportedUsage>();
   private readonly totals = new Map<string, Usage>();
   private readonly baselines = new Map<string, Usage>();
@@ -203,7 +237,8 @@ export class CodexEventTranslator {
 
   /** Bind a validated turn/start request to its native turn id. */
   setTurnModel(threadId: string, turnId: string, model: string): void {
-    if (!this.disposed && model.trim()) this.turnModels.set(this.key({ threadId, turnId }), model);
+    if (!this.disposed && model.trim())
+      this.turnModels.set(this.key({ threadId, turnId }), model);
   }
 
   /** Params are checked against Batch 2b even when the caller already validated them. */
@@ -311,7 +346,12 @@ export class CodexEventTranslator {
         if (!known.success) return [];
         const item = known.data;
         if (item.type === 'subAgentActivity') {
-          const key = JSON.stringify([parsed.data.threadId, parsed.data.turnId, item.id, item.kind]);
+          const key = JSON.stringify([
+            parsed.data.threadId,
+            parsed.data.turnId,
+            item.id,
+            item.kind,
+          ]);
           if (this.activityItems.has(key)) return [];
           this.activityItems.add(key);
         }
@@ -319,9 +359,11 @@ export class CodexEventTranslator {
           const itemKey = this.key(parsed.data) + ':' + item.id;
           if (method === 'item/started' && item.delivery === 'async')
             this.asyncMessageItems.add(itemKey);
-          if (method === 'item/completed') this.asyncMessageItems.delete(itemKey);
+          if (method === 'item/completed')
+            this.asyncMessageItems.delete(itemKey);
           const streamed = this.streamedMessageItems.has(itemKey);
-          if (method === 'item/completed') this.streamedMessageItems.delete(itemKey);
+          if (method === 'item/completed')
+            this.streamedMessageItems.delete(itemKey);
           return this.emit(
             parsed.data,
             this.item(item, method === 'item/completed', streamed),
@@ -334,32 +376,48 @@ export class CodexEventTranslator {
       }
       case 'thread/tokenUsage/updated': {
         const parsed = tokenUsageNotification.safeParse(params);
-        if (!parsed.success) return this.invalid(
-          params, 'usageNotificationInvalid', true, 'invalid-payload',
-        );
+        if (!parsed.success)
+          return this.invalid(
+            params,
+            'usageNotificationInvalid',
+            true,
+            'invalid-payload',
+          );
         const data = parsed.data;
         // last is one model request; total accumulates all requests in the thread.
         const key = this.key(data);
         const priorTotal = this.totals.get(data.threadId);
-        const decrease = priorTotal !== undefined && decreased(data.tokenUsage.total, priorTotal);
+        const decrease =
+          priorTotal !== undefined &&
+          decreased(data.tokenUsage.total, priorTotal);
         const reset = decrease && data.tokenUsage.counterReset === true;
-        const resetOrStale = priorTotal !== undefined && (
-          decrease ||
-          (data.tokenUsage.total.totalTokens === priorTotal.totalTokens &&
-            changed(data.tokenUsage.total, priorTotal))
-        );
+        const resetOrStale =
+          priorTotal !== undefined &&
+          (decrease ||
+            (data.tokenUsage.total.totalTokens === priorTotal.totalTokens &&
+              changed(data.tokenUsage.total, priorTotal)));
         const stale = resetOrStale && !reset;
-        const lastExceedsTotal = decreased(data.tokenUsage.total, data.tokenUsage.last);
-        const classesInconsistent = [data.tokenUsage.total, data.tokenUsage.last].some(
-          (value) => value.cachedInputTokens + (value.cacheWriteInputTokens ?? 0) > value.inputTokens ||
+        const lastExceedsTotal = decreased(
+          data.tokenUsage.total,
+          data.tokenUsage.last,
+        );
+        const classesInconsistent = [
+          data.tokenUsage.total,
+          data.tokenUsage.last,
+        ].some(
+          (value) =>
+            value.cachedInputTokens + (value.cacheWriteInputTokens ?? 0) >
+              value.inputTokens ||
             value.reasoningOutputTokens > value.outputTokens,
         );
         // Native cache-write inclusion is not established by the frozen schema.
-        const cacheSemanticsAmbiguous = classesInconsistent ||
+        const cacheSemanticsAmbiguous =
+          classesInconsistent ||
           (data.tokenUsage.total.cacheWriteInputTokens ?? 0) > 0 ||
           (data.tokenUsage.last.cacheWriteInputTokens ?? 0) > 0;
         const diagnostics: CodexUsageDiagnostic[] = [];
-        if (cacheSemanticsAmbiguous) diagnostics.push('cache-semantics-ambiguous');
+        if (cacheSemanticsAmbiguous)
+          diagnostics.push('cache-semantics-ambiguous');
         if (classesInconsistent) diagnostics.push('classes-inconsistent');
         if (lastExceedsTotal) diagnostics.push('last-exceeds-total');
         if (stale) diagnostics.push('stale-cumulative');
@@ -370,8 +428,10 @@ export class CodexEventTranslator {
           this.setThreadModel(data.threadId, data.model);
           this.setTurnModel(data.threadId, data.turnId, data.model);
         }
-        const modelId = this.turnModels.get(key) ?? this.threadModels.get(data.threadId);
-        if (modelId && !this.turnModels.has(key)) this.turnModels.set(key, modelId);
+        const modelId =
+          this.turnModels.get(key) ?? this.threadModels.get(data.threadId);
+        if (modelId && !this.turnModels.has(key))
+          this.turnModels.set(key, modelId);
         const evidence: CodexUsageEvidence = {
           threadId: data.threadId,
           turnId: data.turnId,
@@ -380,8 +440,9 @@ export class CodexEventTranslator {
             : { parentThreadId: data.parentThreadId }),
           ...(modelId ? { modelId } : {}),
           ...(typeof data.tokenUsage.modelContextWindow === 'number' &&
-            data.tokenUsage.modelContextWindow > 0
-            ? { modelContextWindow: data.tokenUsage.modelContextWindow } : {}),
+          data.tokenUsage.modelContextWindow > 0
+            ? { modelContextWindow: data.tokenUsage.modelContextWindow }
+            : {}),
           lastRequestTotalTokens: data.tokenUsage.last.totalTokens,
           total: counters(data.tokenUsage.total),
           last: counters(data.tokenUsage.last),
@@ -398,7 +459,11 @@ export class CodexEventTranslator {
           const current = this.usage.get(key);
           return current === undefined
             ? this.emit(data, [{ type: 'usage', usage: {}, evidence }], true)
-            : this.emit(data, [{ type: 'usage', usage: current, evidence }], true);
+            : this.emit(
+                data,
+                [{ type: 'usage', usage: current, evidence }],
+                true,
+              );
         }
         if (reset) {
           this.epochs.set(data.threadId, epoch);
@@ -408,10 +473,13 @@ export class CodexEventTranslator {
         const baseline =
           this.baselines.get(key) ??
           priorTotal ??
-          (lastExceedsTotal ? ZERO_USAGE : difference(data.tokenUsage.total, data.tokenUsage.last));
+          (lastExceedsTotal
+            ? ZERO_USAGE
+            : difference(data.tokenUsage.total, data.tokenUsage.last));
         this.baselines.set(key, baseline);
         if (
-          reset || priorTotal === undefined ||
+          reset ||
+          priorTotal === undefined ||
           data.tokenUsage.total.totalTokens > priorTotal.totalTokens
         )
           this.totals.set(data.threadId, data.tokenUsage.total);
@@ -453,32 +521,39 @@ export class CodexEventTranslator {
         const usage = this.usage.get(key);
         // Terminal evidence is the last accepted snapshot, not the last observed stale one.
         const evidence = this.evidence.get(key);
-        const limitReached = turn.status === 'failed'
-          ? limitCause(turn.error, this.rateLimits)
-          : undefined;
+        const limitReached =
+          turn.status === 'failed'
+            ? limitCause(turn.error, this.rateLimits)
+            : undefined;
         const events = this.emit(identity, [
           {
             type: 'terminal',
             status: turn.status,
             ...(usage === undefined ? {} : { usage }),
-            ...(evidence === undefined ? {} : {
-              evidence: { ...evidence, terminalState: turn.status },
-            }),
-            ...(turn.error == null ? {} : {
-              error: {
-                ...safeError('turnError'),
-                ...(limitReached === undefined ? {} : { limitReached }),
-              },
-            }),
+            ...(evidence === undefined
+              ? {}
+              : {
+                  evidence: { ...evidence, terminalState: turn.status },
+                }),
+            ...(turn.error == null
+              ? {}
+              : {
+                  error: {
+                    ...safeError('turnError'),
+                    ...(limitReached === undefined ? {} : { limitReached }),
+                  },
+                }),
           },
         ]);
         this.terminals.set(key, turn.status);
         // Keep turn checkpoints for usage notifications that trail the terminal.
         this.summaryItems.delete(key);
         for (const itemKey of this.asyncMessageItems)
-          if (itemKey.startsWith(key + ':')) this.asyncMessageItems.delete(itemKey);
+          if (itemKey.startsWith(key + ':'))
+            this.asyncMessageItems.delete(itemKey);
         for (const itemKey of this.streamedMessageItems)
-          if (itemKey.startsWith(key + ':')) this.streamedMessageItems.delete(itemKey);
+          if (itemKey.startsWith(key + ':'))
+            this.streamedMessageItems.delete(itemKey);
         return events;
       }
       default:
@@ -513,8 +588,13 @@ export class CodexEventTranslator {
     return this.summaryItems.get(this.key(identity))?.has(itemId) ?? false;
   }
 
-  private emit(identity: Identity, payloads: Payload[], allowAfterTerminal = false): CodexRuntimeEvent[] {
-    if (!allowAfterTerminal && this.terminals.has(this.key(identity))) return [];
+  private emit(
+    identity: Identity,
+    payloads: Payload[],
+    allowAfterTerminal = false,
+  ): CodexRuntimeEvent[] {
+    if (!allowAfterTerminal && this.terminals.has(this.key(identity)))
+      return [];
     return payloads.map((payload) => ({
       ...payload,
       contextId: this.contextId,
@@ -533,10 +613,17 @@ export class CodexEventTranslator {
   ): CodexRuntimeEvent[] {
     const parsed = correlation.safeParse(params);
     return parsed.success
-      ? this.emit(parsed.data, [
-          { type: 'error', error: safeError(code),
-            ...(diagnostic === undefined ? {} : { diagnostic }) },
-        ], allowAfterTerminal)
+      ? this.emit(
+          parsed.data,
+          [
+            {
+              type: 'error',
+              error: safeError(code),
+              ...(diagnostic === undefined ? {} : { diagnostic }),
+            },
+          ],
+          allowAfterTerminal,
+        )
       : [];
   }
 
@@ -549,17 +636,25 @@ export class CodexEventTranslator {
       case 'agentMessage': {
         if (!completed) return [];
         const parsedQuestions = asyncQuestions.safeParse(item.questions);
-        if (item.delivery === 'async' && parsedQuestions.success && parsedQuestions.data.length)
-          return [{
-            type: 'userInputAsync',
-            itemId: item.id,
-            text: item.text,
-            ...(streamed ? { presentation: 'text' as const } : {}),
-            questions: parsedQuestions.data.map((question) => ({
-              title: question.title,
-              ...(question.options == null ? {} : { options: question.options }),
-            })),
-          }];
+        if (
+          item.delivery === 'async' &&
+          parsedQuestions.success &&
+          parsedQuestions.data.length
+        )
+          return [
+            {
+              type: 'userInputAsync',
+              itemId: item.id,
+              text: item.text,
+              ...(streamed ? { presentation: 'text' as const } : {}),
+              questions: parsedQuestions.data.map((question) => ({
+                title: question.title,
+                ...(question.options == null
+                  ? {}
+                  : { options: question.options }),
+              })),
+            },
+          ];
         return [{ type: 'textFinal', itemId: item.id, text: item.text }];
       }
       case 'sleep':
@@ -612,7 +707,9 @@ export class CodexEventTranslator {
                 input: { command: item.command, cwd: item.cwd },
               },
             ];
-      case 'mcpToolCall':
+      case 'mcpToolCall': {
+        const toolName = `${item.server}/${item.tool}`;
+        const isSecretDesktop = isDesktopSecretTool(toolName);
         return completed
           ? [
               {
@@ -620,16 +717,26 @@ export class CodexEventTranslator {
                 toolId: item.id,
                 status: item.error ? 'failed' : toolStatus(item.status),
                 // _meta is protocol plumbing, not tool output; it is not forwarded.
-                output: item.result
-                  ? boundJson({
-                      content: item.result.content,
-                      ...(item.result.structuredContent === undefined
-                        ? {}
-                        : { structuredContent: item.result.structuredContent }),
-                    })
-                  : null,
+                output: isSecretDesktop
+                  ? item.result
+                    ? { ok: !item.error }
+                    : null
+                  : item.result
+                    ? boundJson({
+                        content: item.result.content,
+                        ...(item.result.structuredContent === undefined
+                          ? {}
+                          : {
+                              structuredContent: item.result.structuredContent,
+                            }),
+                      })
+                    : null,
                 ...(item.error
-                  ? { errorText: boundText(item.error.message) }
+                  ? {
+                      errorText: isSecretDesktop
+                        ? 'Desktop control tool failed'
+                        : boundText(item.error.message),
+                    }
                   : {}),
               },
             ]
@@ -637,10 +744,14 @@ export class CodexEventTranslator {
               {
                 type: 'toolStarted',
                 toolId: item.id,
-                toolName: `${item.server}/${item.tool}`,
-                input: item.arguments,
+                toolName,
+                input: redactDesktopToolInput(
+                  toolName,
+                  item.arguments,
+                ) as CodexJsonValue,
               },
             ];
+      }
       case 'fileChange': {
         if (!completed)
           return [
@@ -656,9 +767,10 @@ export class CodexEventTranslator {
             type: 'toolCompleted',
             toolId: item.id,
             status: toolStatus(item.status),
-            output: item.status === 'completed'
-              ? boundJson({ changes: item.changes })
-              : null,
+            output:
+              item.status === 'completed'
+                ? boundJson({ changes: item.changes })
+                : null,
           },
         ];
         if (item.status === 'completed') {
@@ -673,7 +785,8 @@ export class CodexEventTranslator {
         }
         return result;
       }
-      case 'dynamicToolCall':
+      case 'dynamicToolCall': {
+        const isSecretDesktop = isDesktopSecretTool(item.tool);
         return completed
           ? [
               {
@@ -682,7 +795,9 @@ export class CodexEventTranslator {
                 status:
                   item.success === false ? 'failed' : toolStatus(item.status),
                 // A failure reports its own content items; no text is invented.
-                output: boundJson(item.contentItems ?? null),
+                output: isSecretDesktop
+                  ? { ok: item.success !== false }
+                  : boundJson(item.contentItems ?? null),
               },
             ]
           : [
@@ -690,9 +805,13 @@ export class CodexEventTranslator {
                 type: 'toolStarted',
                 toolId: item.id,
                 toolName: item.tool,
-                input: item.arguments,
+                input: redactDesktopToolInput(
+                  item.tool,
+                  item.arguments,
+                ) as CodexJsonValue,
               },
             ];
+      }
       case 'collabAgentToolCall':
         return completed
           ? [
@@ -700,9 +819,20 @@ export class CodexEventTranslator {
                 type: 'toolCompleted',
                 toolId: item.id,
                 status: toolStatus(item.status),
-                output: { receiverThreadIds: item.receiverThreadIds,
-                  ...(item.model ? { model: item.model } : {}) },
-                ...(item.tool === 'spawnAgent' ? { agentThreadIds: [...new Set([...item.receiverThreadIds, ...Object.keys(item.agentsStates)])] } : {}),
+                output: {
+                  receiverThreadIds: item.receiverThreadIds,
+                  ...(item.model ? { model: item.model } : {}),
+                },
+                ...(item.tool === 'spawnAgent'
+                  ? {
+                      agentThreadIds: [
+                        ...new Set([
+                          ...item.receiverThreadIds,
+                          ...Object.keys(item.agentsStates),
+                        ]),
+                      ],
+                    }
+                  : {}),
               },
             ]
           : [
@@ -710,21 +840,39 @@ export class CodexEventTranslator {
                 type: 'toolStarted',
                 toolId: item.id,
                 toolName: item.tool,
-                input: item.tool === 'spawnAgent'
-                  ? agentInput(item)
-                  : { receiverThreadIds: item.receiverThreadIds },
-                ...(item.tool === 'spawnAgent' ? { agentThreadIds: [...new Set([...item.receiverThreadIds, ...Object.keys(item.agentsStates)])] } : {}),
+                input:
+                  item.tool === 'spawnAgent'
+                    ? agentInput(item)
+                    : { receiverThreadIds: item.receiverThreadIds },
+                ...(item.tool === 'spawnAgent'
+                  ? {
+                      agentThreadIds: [
+                        ...new Set([
+                          ...item.receiverThreadIds,
+                          ...Object.keys(item.agentsStates),
+                        ]),
+                      ],
+                    }
+                  : {}),
               },
             ];
       case 'subAgentActivity':
-        return [{
-          type: 'subagentActivity', activityId: item.id,
-          cardToolCallId: item.id, agentThreadId: item.agentThreadId,
-          agentPath: item.agentPath, kind: item.kind,
-          ...(item.model == null ? {} : { model: item.model }),
-          ...(item.reasoningEffort == null ? {} : { reasoningEffort: item.reasoningEffort }),
-          cycleOrdinal: 0, cycleId: `${item.agentThreadId}:0`,
-        }];
+        return [
+          {
+            type: 'subagentActivity',
+            activityId: item.id,
+            cardToolCallId: item.id,
+            agentThreadId: item.agentThreadId,
+            agentPath: item.agentPath,
+            kind: item.kind,
+            ...(item.model == null ? {} : { model: item.model }),
+            ...(item.reasoningEffort == null
+              ? {}
+              : { reasoningEffort: item.reasoningEffort }),
+            cycleOrdinal: 0,
+            cycleId: `${item.agentThreadId}:0`,
+          },
+        ];
       case 'webSearch':
         return completed
           ? [

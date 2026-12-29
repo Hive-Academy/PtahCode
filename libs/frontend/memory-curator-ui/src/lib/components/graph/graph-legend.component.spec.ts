@@ -52,16 +52,16 @@ describe('GraphLegendComponent', () => {
     expect(toggle).toBeTruthy();
     expect(toggle.textContent?.trim()).toBe('4 more');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(root.textContent).toContain('Session-1');
-    expect(root.textContent).toContain('Session-8');
-    expect(root.textContent).not.toContain('Session-9');
+    expect(root.textContent).toContain('session-1');
+    expect(root.textContent).toContain('session-8');
+    expect(root.textContent).not.toContain('session-9');
 
     toggle.click();
     fixture.detectChanges();
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(toggle.textContent?.trim()).toBe('Show less');
-    expect(root.textContent).toContain('Session-9');
-    expect(root.textContent).toContain('Session-12');
+    expect(root.textContent).toContain('session-9');
+    expect(root.textContent).toContain('session-12');
 
     // Switching to another high-cardinality mode resets expansion
     fixture.componentRef.setInput('colorBy', 'cluster');
@@ -112,5 +112,44 @@ describe('GraphLegendComponent', () => {
     fixture.componentRef.setInput('colorBy', 'cluster');
     fixture.detectChanges();
     expect(rows()).toHaveLength(0);
+  });
+
+  it('keeps session and cluster labels as they are and capitalizes only kind and tier labels', () => {
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
+    try {
+      const fixture = TestBed.createComponent(GraphLegendComponent);
+      const root = fixture.nativeElement as HTMLElement;
+      const labels = (): (string | undefined)[] =>
+        [...root.querySelectorAll('[style*="background-color"]')].map(
+          (swatch) => swatch.parentElement?.textContent?.trim(),
+        );
+      fixture.componentRef.setInput('colorBy', 'cluster');
+      fixture.componentRef.setInput('colors', [
+        { label: 'foo', color: '#112233' },
+        { label: 'Foo', color: '#445566' },
+      ]);
+      fixture.detectChanges();
+      expect(labels()).toEqual(['foo', 'Foo']);
+      // NG0955 reports duplicate track keys.
+      expect(warn).not.toHaveBeenCalled();
+
+      fixture.componentRef.setInput('colorBy', 'session');
+      fixture.componentRef.setInput('colors', [
+        { label: 'ab12', color: '#112233' },
+      ]);
+      fixture.detectChanges();
+      expect(labels()).toEqual(['ab12']);
+
+      fixture.componentRef.setInput('colorBy', 'tier');
+      fixture.componentRef.setInput('colors', [
+        { label: 'core', color: '#112233' },
+      ]);
+      fixture.detectChanges();
+      expect(labels()).toEqual(['Core']);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

@@ -53,6 +53,10 @@ import { providePtahTitleTooltips, PTAH_CLOCK } from '@ptah-extension/ui';
 import type { SetupGenerationWorkflow } from '@ptah-extension/shared';
 import { appRoutes } from './app.routes';
 import { SurfaceUpdateInbox } from '@ptah-extension/chat-routing';
+import {
+  BatchedUpdateService,
+  QUEUED_STREAMING_STATE,
+} from '@ptah-extension/chat-streaming';
 import { ProjectStateMessageHandler } from '@ptah-extension/project-page';
 import {
   ChatMessageHandler,
@@ -121,7 +125,10 @@ import { GatewayStateService } from '@ptah-extension/messaging-gateway-ui/servic
 // via `AppShellComponent.imports` — the analytics view is startup-reachable
 // (`ptah.openDashboard`) so it is deliberately NOT deferred. Dead scaffolding
 // dropped per TASK_2026_187 R6.
-import { AnalyticsUsageStore, ThothStatusService } from '@ptah-extension/dashboard';
+import {
+  AnalyticsUsageStore,
+  ThothStatusService,
+} from '@ptah-extension/dashboard';
 // NARROW barrel on purpose. `MARKETPLACE_COMPONENT` below is deferred, so
 // importing `HarnessHealthStore` from the wide barrel would pull the whole
 // marketplace hub back into the eager graph just to register one push handler.
@@ -199,6 +206,8 @@ export const appConfig: ApplicationConfig = {
     // Root streaming ingestion serves both persistent layouts. The outlet and
     // the two element boundaries provide their narrower surface signals.
     { provide: SURFACE_ACTIVE, useFactory: surfaceActiveFor('chat') },
+    // Live voice reads the tab state that the chat layer holds back.
+    { provide: QUEUED_STREAMING_STATE, useExisting: BatchedUpdateService },
     provideBrowserGlobalErrorListeners(),
     providePtahTitleTooltips(),
     // TODO(streaming-p6): remove zone fallback flag after one stable release
@@ -254,7 +263,9 @@ export const appConfig: ApplicationConfig = {
       inject(ChatAttentionSourceService);
     }),
     RendererFrameMonitorService,
-    provideAppInitializer(() => { inject(RendererFrameMonitorService); }),
+    provideAppInitializer(() => {
+      inject(RendererFrameMonitorService);
+    }),
     { provide: SETUP_RUN_ENTRY, useExisting: SetupRunEntryService },
     {
       provide: SurfaceRouterService.generationRouteTabValidatorToken,
@@ -502,7 +513,11 @@ export const appConfig: ApplicationConfig = {
     { provide: MESSAGE_HANDLERS, useExisting: RemoteAccessStore, multi: true },
     // Usage ledger (TASK_2026_2422): `usage:ledgerChanged` re-reads the open
     // usage dashboard and marks the empty screens' cached summaries stale.
-    { provide: MESSAGE_HANDLERS, useExisting: AnalyticsUsageStore, multi: true },
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: AnalyticsUsageStore,
+      multi: true,
+    },
     { provide: MESSAGE_HANDLERS, useExisting: UsageVitalsCache, multi: true },
     // Provider accounts (TASK_2026_712): `provider:accountsChanged` carries a full
     // revisioned snapshot. Registered for both hosts; the service is inert (no RPC,

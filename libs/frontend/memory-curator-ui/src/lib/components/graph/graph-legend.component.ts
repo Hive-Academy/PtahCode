@@ -41,7 +41,7 @@ function formatLegendLabel(value: string): string {
       [attr.aria-label]="'Graph legend, colored by ' + colorByLabel()"
     >
       <span class="font-semibold">{{ colorByLabel() }}:</span>
-      @for (item of visibleColors(); track item.label) {
+      @for (item of visibleColors(); track item.key) {
         <span class="inline-flex items-center gap-1.5">
           <span
             class="inline-block size-2.5 shrink-0 rounded-full"
@@ -147,14 +147,18 @@ export class GraphLegendComponent {
   protected readonly colorByLabel = computed(
     () => COLOR_BY_LABELS[this.colorBy()],
   );
-  protected readonly formattedColors = computed(() =>
-    this.colors().map((item) => ({
-      ...item,
-      label: formatLegendLabel(item.label),
-    })),
-  );
   protected readonly isHighCardinality = computed(
     () => this.colorBy() === 'session' || this.colorBy() === 'cluster',
+  );
+  /** Session IDs and subjects are user data: only kind and tier are capitalized. */
+  protected readonly formattedColors = computed(() =>
+    this.colors().map((item) => ({
+      key: item.label,
+      color: item.color,
+      label: this.isHighCardinality()
+        ? item.label
+        : formatLegendLabel(item.label),
+    })),
   );
   protected readonly canCollapseOrExpand = computed(
     () =>
