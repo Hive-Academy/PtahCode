@@ -6,6 +6,7 @@ import type {
   MemoryCuratorRunOutcome,
   MemoryCuratorRunReason,
   MemoryDbHealthDto,
+  MemoryDiagnosticsResult,
   MemoryRunNowResult,
   MemoryStorageHealthDto,
   MemoryTriggersDto,
@@ -45,6 +46,21 @@ export const DIAGNOSTICS_POLL_MS = 30_000;
 /** Shown when the run request never reached the host (no transport text). */
 export const CURATOR_UNREACHABLE_MESSAGE =
   'Could not reach the curator. Try again.';
+function isCompleteSnapshot(snapshot: MemoryDiagnosticsResult): boolean {
+  return (
+    typeof snapshot === 'object' &&
+    snapshot !== null &&
+    (snapshot.lastRunAt === null || typeof snapshot.lastRunAt === 'number') &&
+    Array.isArray(snapshot.recentEvents) &&
+    typeof snapshot.dbHealth === 'object' &&
+    snapshot.dbHealth !== null &&
+    typeof snapshot.storage === 'object' &&
+    snapshot.storage !== null &&
+    typeof snapshot.triggers === 'object' &&
+    snapshot.triggers !== null
+  );
+}
+
 /** Shown when the diagnostics snapshot could not be read. */
 export const DIAGNOSTICS_LOAD_FAILED_MESSAGE =
   'Could not load the curator diagnostics. Try again.';
@@ -197,6 +213,12 @@ export class MemoryDiagnosticsStateService {
     try {
       const workspaceRoot = this.appState.workspaceInfo()?.path ?? null;
       const snapshot = await this.rpc.diagnostics(workspaceRoot);
+      // A snapshot that lacks a required part is a failed read. The tab loads
+      // it before the Health view exists, and the accordion would throw while
+      // rendering a half-filled one.
+      if (!isCompleteSnapshot(snapshot)) {
+        throw new Error('memory:diagnostics answered an incomplete snapshot');
+      }
       this._triggers.set(snapshot.triggers);
       this._lastRun.set(
         snapshot.lastRunAt !== null

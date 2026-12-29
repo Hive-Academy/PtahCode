@@ -172,6 +172,19 @@ describe('MemoryDiagnosticsStateService', () => {
     expect(service.loading()).toBe(false);
   });
 
+  it('refresh() treats a snapshot without its required parts as a failed read', async () => {
+    await service.refresh();
+    diagnosticsMock.mockResolvedValue({});
+
+    await service.refresh();
+
+    expect(service.error()).toBe(DIAGNOSTICS_LOAD_FAILED_MESSAGE);
+    expect(service.lastRun()).toEqual({ at: 1000, stats: { promoted: 3 } });
+    expect(service.recentEvents().length).toBe(2);
+    expect(service.dbHealth()).toEqual(baseDbHealth);
+    expect(service.loading()).toBe(false);
+  });
+
   it('runNow() passes the real claudeSessionId from TabManager and refreshes signals', async () => {
     await service.runNow();
 
@@ -329,7 +342,13 @@ describe('MemoryDiagnosticsStateService', () => {
         success: true,
         startedAt: 0,
         completedAt: 9,
-        stats: { outcome: 'stalled', extracted: 0, merged: 0, created: 0, skipped: 0 },
+        stats: {
+          outcome: 'stalled',
+          extracted: 0,
+          merged: 0,
+          created: 0,
+          skipped: 0,
+        },
         outcome: 'stalled',
         reason: 'provider-cooling-down',
         error: 'rate-limited sentence',
