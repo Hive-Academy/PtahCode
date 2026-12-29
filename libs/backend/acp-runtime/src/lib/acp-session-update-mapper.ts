@@ -2,9 +2,16 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { ProviderSessionEventBody } from '@ptah-extension/provider-session-contracts';
 import {
   antigravityMcpToolName,
+  extractAcpMcpArguments,
   isAgentDispatchTool,
   isTaskToolInput,
+  redactAcpDesktopInput,
 } from '@ptah-extension/shared';
+import {
+  createAcpDesktopCallIdentities,
+  type AcpDesktopCallIdentity,
+} from './acp-desktop-call-identities';
+import { isRecord } from './acp-session-helpers';
 
 const MAX_TOOL_OUTPUT_CHARS = 64 * 1024;
 const TRUNCATION_MARKER = '\n… [output truncated]';
@@ -28,6 +35,9 @@ interface ToolCallDetails {
   readonly path?: string;
   readonly diffs?: ReadonlyMap<string, ToolDiff>;
   readonly isTaskTool?: boolean;
+  readonly canonicalDesktopToolName?: string;
+  /** A label of another tool for a masked call; the card's tool name. */
+  readonly conflictingToolName?: string;
 }
 
 interface ToolDiff {
@@ -40,6 +50,13 @@ interface ToolDiff {
 export interface AcpSessionUpdateMapper {
   /** Never throws; an update with nothing to show maps to `[]`. */
   map(update: SessionUpdate): ProviderSessionEventBody[];
+  /**
+   * Learn what a permission request says about its call. Returns the call's
+   * identity for the approval (undefined for a request without a
+   * `toolCallId`) and a `toolUpdated` when the request changes the identity
+   * of a card that is already shown. Never throws.
+   */
+  observePermission(request: unknown): AcpPermissionObservation;
   /**
    * Forget the remembered tool metadata. A finished tool's entry is released
    * when it completes or fails; the runtime calls this at turn, replay and
@@ -54,14 +71,15 @@ export interface AcpSessionUpdateMapperOptions {
   readonly classifyAntigravityTaskTool?: boolean;
 }
 
+export interface AcpPermissionObservation {
+  readonly identity?: AcpDesktopCallIdentity;
+  readonly events: ProviderSessionEventBody[];
+}
+
 /** A notice a stop reason adds to the turn (rendered as an info or error row). */
 export interface AcpStopNotice {
   readonly type: 'info' | 'error';
   readonly content: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -146,38 +164,32 @@ function unquoted(value: unknown): string | undefined {
   return text?.replace(/^"(.*)"$/, '$1') || undefined;
 }
 
-/** The tool arguments inside an agy MCP envelope: an object, or its JSON text. */
-function mcpArguments(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value !== 'string') return isRecord(value) ? value : undefined;
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return isRecord(parsed) ? parsed : undefined;
-  } catch {
-    // degradation-audit: optional-capability - unreadable arguments leave the
-    // caller to show the whole envelope, so nothing is hidden.
-    return undefined;
-  }
-}
-
 /**
  * The card of an Antigravity MCP call. agy reports each one as
- * `MCP Tool <tool>` with kind `execute` and the server and arguments in its
- * input, so without this the call would show as a `Bash` row with no command.
- * A tool agy loaded up front is titled `Run mcp_ptah_lane_<tool>` instead.
+ * `MCP Tool <tool>` or `call_mcp_tool` with kind `execute` and the server
+ * and arguments in its input, so without this the call would show as a
+ * `Bash` row with no command. A tool agy loaded up front is titled
+ * `Run mcp_ptah_lane_<tool>` instead.
  */
 function presentAgyMcpTool(
   title: string | undefined,
+  name: string | undefined,
   input: Record<string, unknown> | undefined,
 ): { toolName: string; input?: Record<string, unknown> } | undefined {
-  const direct = title && AGY_DIRECT_PTAH_TITLE.exec(title)?.[1];
+  const direct =
+    (title && AGY_DIRECT_PTAH_TITLE.exec(title)?.[1]) ??
+    (name && /^mcp_ptah_lane_(\w+)$/.exec(name)?.[1]);
   if (direct) return { toolName: `mcp__ptah__${direct}`, input };
-  const tool = title && antigravityMcpToolName(title, input);
+  const server = unquoted(input?.['ServerName'] ?? input?.['serverName']);
+  const tool =
+    (title && antigravityMcpToolName(title, input)) ||
+    (name && antigravityMcpToolName(name, input)) ||
+    (server ? antigravityMcpToolName('call_mcp_tool', input) : undefined);
   if (!tool) return undefined;
-  const server = unquoted(input?.['ServerName']);
-  if (!server) return { toolName: title, input };
+  if (!server) return { toolName: title ?? name ?? tool, input };
   return {
     toolName: `mcp__${server === AGY_PTAH_SERVER ? 'ptah' : server}__${tool}`,
-    input: mcpArguments(input?.['Arguments']) ?? input,
+    input: extractAcpMcpArguments(input?.['Arguments']) ?? input,
   };
 }
 
@@ -210,8 +222,8 @@ function presentTool(details: ToolCallDetails): {
   toolName: string;
   input?: Record<string, unknown>;
 } {
-  const { kind, title, input } = details;
-  const mcpCall = presentAgyMcpTool(title, input);
+  const { kind, title, name, input } = details;
+  const mcpCall = presentAgyMcpTool(title, name, input);
   if (mcpCall) return mcpCall;
   if (details.isTaskTool) {
     return {
@@ -342,6 +354,8 @@ export function createAcpSessionUpdateMapper(
   options: AcpSessionUpdateMapperOptions = {},
 ): AcpSessionUpdateMapper {
   const tools = new Map<string, ToolCallDetails>();
+  /** Shared by updates and permission requests of this session only. */
+  const desktopCalls = createAcpDesktopCallIdentities();
   /**
    * User turns seen so far. A replayed history sends its user chunks without
    * a message id, so a new user turn is detected by a role change (any other
@@ -381,7 +395,7 @@ export function createAcpSessionUpdateMapper(
     const rawInput = isPlainObject(update['rawInput'])
       ? update['rawInput']
       : undefined;
-    const input = rawInput
+    const candidateInput = rawInput
       ? { ...remembered?.input, ...rawInput }
       : remembered?.input;
     const location: unknown = Array.isArray(update['locations'])
@@ -399,22 +413,63 @@ export function createAcpSessionUpdateMapper(
       ? new Map(changes.map((change) => [change.path, change]))
       : remembered?.diffs;
     const isMcp =
-      Boolean(presentAgyMcpTool(title, input)) ||
+      Boolean(presentAgyMcpTool(title, name, candidateInput)) ||
       (typeof name === 'string' && /^mcp_/.test(name));
     const isTaskTool =
       remembered?.isTaskTool ??
       (options.classifyAntigravityTaskTool
-        ? classifyAgyTaskTool({ name, kind, input, isMcp })
+        ? classifyAgyTaskTool({ name, kind, input: candidateInput, isMcp })
         : undefined);
+    const rawPresentation = presentTool({
+      name,
+      kind,
+      title,
+      output,
+      input: candidateInput,
+      path,
+      diffs,
+      ...(isTaskTool !== undefined ? { isTaskTool } : {}),
+    });
+    const observed = desktopCalls.observe(
+      toolCallId,
+      { title, name, input: candidateInput },
+      // Text input is not merged or shown, but it still names the tool.
+      { title, name, input: rawInput ? undefined : update['rawInput'] },
+    );
+    // The card's earlier identity covers a call the bounded store dropped:
+    // once masked, a card stays masked.
+    const desktopIdentity = observed ?? remembered?.canonicalDesktopToolName;
+    const conflictingToolName =
+      desktopCalls.identityOf(toolCallId).conflictingToolName ??
+      remembered?.conflictingToolName;
+    const isDesktopSecret = desktopIdentity !== undefined;
+    const safeInput = isDesktopSecret
+      ? redactAcpDesktopInput(
+          desktopIdentity,
+          rawPresentation.input ?? candidateInput ?? {},
+        )
+      : candidateInput;
+    // A label of another tool names the operation; the input stays masked.
+    const presentation = isDesktopSecret
+      ? {
+          ...rawPresentation,
+          toolName: conflictingToolName ?? desktopIdentity,
+          input: safeInput,
+        }
+      : rawPresentation;
     const details: ToolCallDetails = {
       name,
       kind,
       title,
       output,
-      input,
+      input: safeInput,
       path,
       diffs,
       ...(isTaskTool !== undefined ? { isTaskTool } : {}),
+      ...(isDesktopSecret ? { canonicalDesktopToolName: desktopIdentity } : {}),
+      ...(isDesktopSecret && conflictingToolName
+        ? { conflictingToolName }
+        : {}),
     };
     const events: ProviderSessionEventBody[] = [];
     if (update['sessionUpdate'] === 'tool_call' && title !== undefined) {
@@ -424,8 +479,8 @@ export function createAcpSessionUpdateMapper(
         toolId: toolCallId,
         toolName: kind === 'edit' || kind === 'delete' ? kind : title,
         kind,
-        input: rawInput,
-        presentation: presentTool(details),
+        input: isDesktopSecret ? safeInput : rawInput,
+        presentation,
       });
     } else if (
       remembered &&
@@ -433,12 +488,14 @@ export function createAcpSessionUpdateMapper(
         replacesDiffs ||
         path !== remembered.path ||
         kind !== remembered.kind ||
-        title !== remembered.title)
+        title !== remembered.title ||
+        desktopIdentity !== remembered.canonicalDesktopToolName ||
+        details.conflictingToolName !== remembered.conflictingToolName)
     ) {
       events.push({
         type: 'toolUpdated',
         toolId: toolCallId,
-        presentation: presentTool(details),
+        presentation,
       });
     }
     events.push(...fileChanges(changes));
@@ -449,6 +506,7 @@ export function createAcpSessionUpdateMapper(
     }
     // The final update: its metadata has no further use.
     tools.delete(toolCallId);
+    desktopCalls.release(toolCallId);
     const isCommand = status === 'completed' && kind === 'execute';
     // A shell card reads only the command in its input. Put a reported patch
     // in its output so a shell edit still has one card.
@@ -460,18 +518,24 @@ export function createAcpSessionUpdateMapper(
               `${path}\n${snapshotDiff(oldText, newText)}`,
           ).join('\n')
         : undefined;
+    const safeOutput = isDesktopSecret
+      ? status === 'cancelled'
+        ? 'Tool cancelled.'
+        : status === 'failed'
+          ? 'Desktop control tool failed.'
+          : ''
+      : status === 'cancelled'
+        ? 'Tool cancelled.'
+        : commandDiffs
+          ? capOutput(output ? `${output}\n${commandDiffs}` : commandDiffs)
+          : (output ?? '');
     events.push({
       type: 'toolCompleted',
       toolId: toolCallId,
       status,
       toolName: title,
       kind,
-      output:
-        status === 'cancelled'
-          ? 'Tool cancelled.'
-          : commandDiffs
-            ? capOutput(output ? `${output}\n${commandDiffs}` : commandDiffs)
-            : (output ?? ''),
+      output: safeOutput,
       exitCode: isCommand
         ? options.extractExitCode?.(update['rawOutput'])
         : undefined,
@@ -591,8 +655,34 @@ export function createAcpSessionUpdateMapper(
         return [];
       }
     },
+    observePermission(request) {
+      try {
+        desktopCalls.observePermission(request);
+        const call = isRecord(request) ? request['toolCall'] : undefined;
+        const toolCallId = isRecord(call)
+          ? stringValue(call['toolCallId'])
+          : undefined;
+        if (toolCallId === undefined) return { events: [] };
+        return {
+          identity: desktopCalls.identityOf(toolCallId),
+          // An empty update re-renders a shown card with what is known now.
+          events: tools.has(toolCallId)
+            ? trackTool(
+                { sessionUpdate: 'tool_call_update', toolCallId },
+                toolCallId,
+              )
+            : [],
+        };
+      } catch {
+        // degradation-audit: optional-capability - an untrusted request that
+        // breaks the mapper updates no card; the approval reads the request
+        // on its own.
+        return { events: [] };
+      }
+    },
     releaseTools() {
       tools.clear();
+      desktopCalls.clear();
     },
   };
 }
