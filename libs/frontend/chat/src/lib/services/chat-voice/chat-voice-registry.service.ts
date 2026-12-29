@@ -383,11 +383,14 @@ export class ChatVoiceRegistry {
             this.claim(session)
           );
         },
-        beforeSendClip: async (scope) => {
+        beforeSendClip: async (scope, options) => {
           const consent = await this.consent.check(
             scopeAnd(scope, () => this.owns(session)),
+            options,
           );
+          // A snapshot that would need a question is skipped, not lost.
           if (
+            options?.askUser !== false &&
             consent === 'cancelled' &&
             this.current() !== session &&
             this.tabs.findTabByIdAcrossWorkspaces(session.tabId)

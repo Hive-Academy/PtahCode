@@ -2,7 +2,6 @@ import {
   classifyDraft,
   classifyDraftSegments,
   HANDS_FREE_PRESET_WAITS,
-  presetFromSendWaitMs,
   snapshotAllowed,
   snapshotProviderAllowed,
   CLOUD_STT_SNAPSHOTS,
@@ -170,17 +169,6 @@ describe('waitForClass and preset helpers', () => {
     expect(waitForClass('none', 'patient')).toBe(2240);
     expect(waitForClass('open', 'normal')).toBe(2500);
     expect(waitForClass('open')).toBe(2500);
-  });
-
-  it('maps commandCenterSendWaitMs thresholds to presets', () => {
-    expect(presetFromSendWaitMs(2000)).toBe('fast');
-    expect(presetFromSendWaitMs(3000)).toBe('fast');
-    expect(presetFromSendWaitMs(3001)).toBe('normal');
-    expect(presetFromSendWaitMs(4000)).toBe('normal');
-    expect(presetFromSendWaitMs(5000)).toBe('normal');
-    expect(presetFromSendWaitMs(5001)).toBe('patient');
-    expect(presetFromSendWaitMs(8000)).toBe('patient');
-    expect(presetFromSendWaitMs(Number.NaN)).toBe('normal');
   });
 
   it('enables snapshot transcription for local and cloud STT providers (D52)', () => {

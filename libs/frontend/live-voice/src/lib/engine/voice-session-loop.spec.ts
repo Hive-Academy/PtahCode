@@ -8,6 +8,7 @@ import {
 import { HANDS_FREE_PRESET_WAITS } from './turn-end';
 import type {
   ClipConsent,
+  ClipConsentOptions,
   SpeechConsent,
   SpeechScope,
 } from './voice-surface.port';
@@ -1523,6 +1524,165 @@ describe('VoiceSessionLoop', () => {
       await flush();
       expect(snapSpy).not.toHaveBeenCalled();
       expect(beforeSendClip).toHaveBeenCalledTimes(1);
+
+      // VAD end: the clip of the declined utterance is declined without a
+      // second prompt, and nothing is sent.
+      endUtteranceClip = clip('full1');
+      h.frame('end');
+      await flush();
+      await jest.advanceTimersByTimeAsync(3000);
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+      expect(h.rpc.call).not.toHaveBeenCalled();
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.micState()).toBe('hands-free-paused');
+      expect(h.store.draft().failedClip).toBe(true);
+      expect(h.store.toast()?.tone).toBe('error');
+    });
+
+    it('does not ask again at VAD end when the snapshot is declined after speech resumed', async () => {
+      const consentAnswer = deferred<ClipConsent>();
+      const beforeSendClip = jest.fn(() => consentAnswer.promise);
+      const h = createHarness(
+        'hands-free',
+        { continueWindowMs: undefined },
+        { beforeSendClip },
+      );
+      const cloud = {
+        providerId: 'elevenlabs' as const,
+        providerLabel: 'ElevenLabs',
+        modelLabel: 'model',
+        ready: true,
+        status: 'Ready' as const,
+      };
+      h.store.setProvider({
+        transcription: true,
+        synthesis: true,
+        stt: cloud,
+        tts: cloud,
+      });
+      await h.loop.start();
+      h.frame('start');
+      jest
+        .spyOn(PcmCapture.prototype, 'snapshot')
+        .mockReturnValue(clip('snap1'));
+      h.loop['vad']['pausedSince'] = 1000;
+      h.loop['pauseStartedAt'] = 1000;
+      h.loop['lastPauseStartedAt'] = 1000;
+      h.loop['startSnapshot'](1000);
+      await flush();
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+
+      // Speech (or noise) resumes while the question is open, then the user
+      // declines: the snapshot is dropped, the decline is kept.
+      h.loop['vad']['pausedSince'] = null;
+      h.loop['invalidatePauseAndSnapshot']();
+      consentAnswer.resolve('declined');
+      await flush();
+
+      endUtteranceClip = clip('full1');
+      h.frame('end');
+      await flush();
+      await jest.advanceTimersByTimeAsync(3000);
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+      expect(h.rpc.call).not.toHaveBeenCalled();
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.micState()).toBe('hands-free-paused');
+      expect(h.store.draft().failedClip).toBe(true);
+    });
+
+    it('asks nothing from a cloud snapshot before consent; the clip at VAD end asks once, and a later snapshot is sent once consent is given', async () => {
+      let granted = false;
+      let questions = 0;
+      const beforeSendClip = jest.fn(
+        async (
+          scope: SpeechScope,
+          options?: ClipConsentOptions,
+        ): Promise<ClipConsent> => {
+          const grant = {
+            providerId: 'elevenlabs' as const,
+            valid: () => scope.valid(),
+          };
+          if (granted) return grant;
+          if (options?.askUser === false) return 'cancelled';
+          questions++;
+          granted = true;
+          return grant;
+        },
+      );
+      const h = createHarness(
+        'hands-free',
+        { continueWindowMs: undefined },
+        { beforeSendClip },
+      );
+      const cloud = {
+        providerId: 'elevenlabs' as const,
+        providerLabel: 'ElevenLabs',
+        modelLabel: 'model',
+        ready: true,
+        status: 'Ready' as const,
+      };
+      h.store.setProvider({
+        transcription: true,
+        synthesis: true,
+        stt: cloud,
+        tts: cloud,
+      });
+      await h.loop.start();
+      h.frame('start');
+      const snapSpy = jest
+        .spyOn(PcmCapture.prototype, 'snapshot')
+        .mockReturnValueOnce(clip('snap1'))
+        .mockReturnValueOnce(clip('snap2'));
+      h.loop['vad']['pausedSince'] = 1000;
+      h.loop['pauseStartedAt'] = 1000;
+      h.loop['lastPauseStartedAt'] = 1000;
+      h.loop['startSnapshot'](1000);
+      await flush();
+
+      // The snapshot asked silently: no question, no audio sent.
+      expect(snapSpy).toHaveBeenCalledTimes(1);
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+      expect(beforeSendClip).toHaveBeenLastCalledWith(expect.anything(), {
+        askUser: false,
+      });
+      expect(questions).toBe(0);
+      expect(h.rpc.call).not.toHaveBeenCalled();
+
+      // The user keeps speaking, then VAD ends: the clip path asks once.
+      h.loop['vad']['pausedSince'] = null;
+      h.loop['invalidatePauseAndSnapshot']();
+      endUtteranceClip = clip('full1');
+      h.frame('end');
+      await flush();
+      expect(questions).toBe(1);
+      expect(beforeSendClip).toHaveBeenCalledTimes(2);
+      expect(beforeSendClip.mock.calls[1][1]).toBeUndefined();
+      expect(
+        h.rpc.call.mock.calls.filter(([m]) => m === 'voice:transcribe'),
+      ).toEqual([
+        [
+          'voice:transcribe',
+          expect.objectContaining({ audioBase64: 'full1' }),
+          expect.anything(),
+        ],
+      ]);
+      await h.transcribe('full1', 'Hello there.');
+
+      // The next utterance's snapshot goes out, still without a question.
+      h.frame('start');
+      h.loop['vad']['pausedSince'] = 5000;
+      h.loop['pauseStartedAt'] = 5000;
+      h.loop['lastPauseStartedAt'] = 5000;
+      h.loop['startSnapshot'](5000);
+      await flush();
+      expect(questions).toBe(1);
+      expect(
+        h.rpc.call.mock.calls.some(
+          ([m, p]) =>
+            m === 'voice:transcribe' &&
+            (p as { audioBase64?: string }).audioBase64 === 'snap2',
+        ),
+      ).toBe(true);
     });
 
     it('rearms auto-finish and sends once when the last pending clip is dropped (cancelled) after siblings settled', async () => {

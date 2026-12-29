@@ -83,6 +83,16 @@ import type { SpeechScope, SpeechConsent } from './speech-send';
 export type { SpeechScope, SpeechGrant, SpeechConsent } from './speech-send';
 export type ClipConsent = SpeechConsent;
 
+/** How `beforeSendClip` may get its answer. */
+export interface ClipConsentOptions {
+  /**
+   * `false`: answer only from consent the user already gave and show no
+   * question. A provider that would need a question answers `cancelled`, so
+   * nothing is sent. Absent or `true`: ask when needed.
+   */
+  readonly askUser?: boolean;
+}
+
 /** What a surface (Command Center, a chat session) gives the voice loop that runs for it. */
 /** The scope of one capture start: the press itself, and the voice session around it. */
 export interface CaptureScope extends SpeechScope {
@@ -107,9 +117,13 @@ export interface VoiceSurfacePort extends VoiceLoopOptions {
    * Runs before each clip leaves the renderer, retries included, and again if
    * the host has another provider by then. `declined` and `unknown` keep the
    * clip as a failed one; `declined` also closes the microphone. Absent: every
-   * clip is sent.
+   * clip is sent. A pause-time snapshot passes `{ askUser: false }`: it is
+   * sent only when consent is already given, and the clip at VAD end asks.
    */
-  readonly beforeSendClip: (scope: SpeechScope) => Promise<ClipConsent>;
+  readonly beforeSendClip: (
+    scope: SpeechScope,
+    options?: ClipConsentOptions,
+  ) => Promise<ClipConsent>;
   /**
    * Runs before each sentence is sent to text-to-speech, and again if the host
    * has another provider by then. Replies and status messages both pass here.

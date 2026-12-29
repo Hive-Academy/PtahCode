@@ -171,6 +171,64 @@ describe('CloudSpeechConsentService', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 
+  describe('check() with askUser false (a pause-time snapshot)', () => {
+    it('shows no question before consent and answers cancelled', async () => {
+      const { confirm, consent } = setup();
+      expect(await consent.check(scope, { askUser: false })).toBe('cancelled');
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it('does not close a question that is already open', async () => {
+      const { confirm, consent } = setup();
+      let answer: (value: boolean) => void = () => undefined;
+      let signal: AbortSignal | undefined;
+      confirm.mockImplementationOnce(
+        (options: { title: string; message: string; signal?: AbortSignal }) => {
+          signal = options.signal;
+          return new Promise<boolean>((resolve) => (answer = resolve));
+        },
+      );
+      const asking = consent.check(scope);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(await consent.check(scope, { askUser: false })).toBe('cancelled');
+      expect(signal?.aborted).toBe(false);
+      answer(true);
+      expect(await asking).toEqual(
+        expect.objectContaining({ providerId: 'elevenlabs' }),
+      );
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('grants once the same setup was accepted', async () => {
+      const { confirm, consent } = setup();
+      expect(await consent.check(scope)).toEqual(
+        expect.objectContaining({ providerId: 'elevenlabs' }),
+      );
+      expect(await consent.check(scope, { askUser: false })).toEqual(
+        expect.objectContaining({ providerId: 'elevenlabs' }),
+      );
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers cancelled without a question when the setup changed after the yes', async () => {
+      const { config, confirm, consent } = setup();
+      await consent.check(scope);
+      config.ttsProvider = 'elevenlabs';
+      expect(await consent.check(scope, { askUser: false })).toBe('cancelled');
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('grants local speech-to-text without a question', async () => {
+      const { config, confirm, consent } = setup();
+      config.sttProvider = 'local';
+      expect(await consent.check(scope, { askUser: false })).toEqual(
+        expect.objectContaining({ providerId: 'local' }),
+      );
+      expect(confirm).not.toHaveBeenCalled();
+    });
+  });
+
   describe('checkSpeech()', () => {
     it('asks nothing when text-to-speech is local', async () => {
       const { config, confirm, consent } = setup();

@@ -187,8 +187,8 @@ export class CommandCenterVoiceService {
           this.claimVoice()
         );
       },
-      beforeSendClip: (scope) =>
-        this.consent.check(this.generationScope(scope)),
+      beforeSendClip: (scope, options) =>
+        this.consent.check(this.generationScope(scope), options),
       beforeSynthesis: (scope) =>
         this.consent.checkSpeech(this.generationScope(scope)),
       isStillOwner: () => this.ownsVoice(),

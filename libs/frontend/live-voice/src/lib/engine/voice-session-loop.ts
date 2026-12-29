@@ -339,6 +339,12 @@ export class VoiceSessionLoop {
   private nextSnapshotSeq = 0;
   private activeSnapshot: PendingSnapshot | null = null;
   private utteranceSnapshotDeclined = false;
+  /**
+   * The capture epoch of a clip whose utterance ended after its snapshot was
+   * declined. That clip counts as declined and is not asked about again.
+   */
+  private declinedEndEpoch: number | null = null;
+  private readonly declinedClips = new WeakSet<PcmClip>();
   private readonly adoptedSnapshots = new WeakMap<PcmClip, PendingSnapshot>();
   private readonly slotRawText = new Map<string, string>();
 
@@ -1403,6 +1409,7 @@ export class VoiceSessionLoop {
     this.port.state.setCaptureOpen(false);
     this.utteranceOpen = false;
     this.utteranceSnapshotDeclined = false;
+    this.declinedEndEpoch = null;
     this.clipPending = false;
     this.speechDetected = false;
     this.invalidatePauseAndSnapshot();
@@ -1478,7 +1485,7 @@ export class VoiceSessionLoop {
       this.lastPauseStartedAt = this.pauseStartedAt ?? this.lastPauseStartedAt;
       this.pauseStartedAt = null;
       this.utteranceOpen = false;
-      this.utteranceSnapshotDeclined = false;
+      this.carrySnapshotDecline();
       this.captureEndedAt = this.now();
       this.utteranceClipEnd = this.captureEndedAt;
       this.clipPending = true;
@@ -1523,8 +1530,13 @@ export class VoiceSessionLoop {
   private onCaptureClip(clip: PcmClip | null, epoch: number): void {
     const waiter = this.finalClipWaiter;
     this.finalClipWaiter = null;
-    if (epoch === this.captureEpoch) this.clipPending = false;
+    const declinedAtEnd = this.declinedEndEpoch === epoch;
+    if (epoch === this.captureEpoch) {
+      this.clipPending = false;
+      this.declinedEndEpoch = null;
+    }
     if (clip && epoch === this.captureEpoch) {
+      if (declinedAtEnd) this.declinedClips.add(clip);
       if (
         this.activeSnapshot &&
         !this.activeSnapshot.cancelled &&
@@ -1569,6 +1581,14 @@ export class VoiceSessionLoop {
     if (this.snapshotTimer === null) return;
     clearTimeout(this.snapshotTimer);
     this.snapshotTimer = null;
+  }
+
+  /** At the end of an utterance, a declined snapshot marks its clip as declined. */
+  private carrySnapshotDecline(): void {
+    this.declinedEndEpoch = this.utteranceSnapshotDeclined
+      ? this.captureEpoch
+      : null;
+    this.utteranceSnapshotDeclined = false;
   }
 
   private invalidatePauseAndSnapshot(): void {
@@ -1663,7 +1683,11 @@ export class VoiceSessionLoop {
         this.rpc,
         transcriptionRequest(clip),
         async () => {
-          const answer = await this.port.beforeSendClip(scope);
+          // Never asks: a provider that needs a question waits for the clip
+          // at VAD end, which asks once.
+          const answer = await this.port.beforeSendClip(scope, {
+            askUser: false,
+          });
           if (typeof answer === 'string') return answer;
           return snapshotProviderAllowed(answer.providerId)
             ? {
@@ -2029,6 +2053,21 @@ export class VoiceSessionLoop {
         remediation = snapOutcome.remediation;
       }
     }
+    // The snapshot of this clip was declined before VAD end: it is not asked
+    // about again, and nothing is sent. A retry asks again.
+    if (this.declinedClips.delete(clip) && adoptedProcessed === null) {
+      if (consent !== 'declined') {
+        consent = 'declined';
+        if (
+          this.active &&
+          this.exits === exits &&
+          this.retainedClips.get(slotKey(slot)) === clip &&
+          this.port.isStillOwner()
+        ) {
+          this.closeRefusedMic();
+        }
+      }
+    }
     if (
       adoptedProcessed === null &&
       consent !== 'declined' &&
@@ -2251,7 +2290,8 @@ export class VoiceSessionLoop {
     const ending = this.utteranceOpen;
     if (!capture || (!ending && !this.clipPending)) return;
     this.utteranceOpen = false;
-    this.utteranceSnapshotDeclined = false;
+    if (ending) this.carrySnapshotDecline();
+    else this.utteranceSnapshotDeclined = false;
     if (ending) {
       this.captureEndedAt = this.now();
       this.utteranceClipEnd = this.captureEndedAt;

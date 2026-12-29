@@ -160,14 +160,6 @@ export function waitForClass(
   return kind === 'open' ? waits.openHoldMax : waits[kind];
 }
 
-/** Maps a legacy `commandCenterSendWaitMs` setting to the nearest preset. */
-export function presetFromSendWaitMs(sendWaitMs: number): HandsFreePreset {
-  if (!Number.isFinite(sendWaitMs)) return DEFAULT_HANDS_FREE_PRESET;
-  if (sendWaitMs <= 3000) return 'fast';
-  if (sendWaitMs <= 5000) return 'normal';
-  return 'patient';
-}
-
 /**
  * The one switch for pause-time snapshot transcription with a cloud
  * speech-to-text service (D52). `true` takes early snapshots for every
