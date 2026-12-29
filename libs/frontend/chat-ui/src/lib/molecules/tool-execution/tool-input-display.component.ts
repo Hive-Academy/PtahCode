@@ -30,9 +30,11 @@ import {
 import { TOOL_OUTPUT_MARKDOWN_STYLES } from './tool-output-markdown.styles';
 import {
   type ExecutionNode,
+  DESKTOP_REDACTED_TEXT,
   isBashToolInput,
   isWriteToolInput,
   isFileChangeToolInput,
+  redactDesktopToolInput,
 } from '@ptah-extension/shared';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 
@@ -86,10 +88,27 @@ interface InputArg {
  *   over 120 characters is cut with "more"
  * - Nothing left to show: no section at all
  */
+function redactExecutionNode(node: ExecutionNode): ExecutionNode {
+  if (!node.toolInput) return node;
+  const toolName = node.toolName || '';
+  const redacted = redactDesktopToolInput(toolName, node.toolInput);
+  if (redacted === node.toolInput) return node;
+  const sanitized =
+    '__raw' in redacted
+      ? { ...redacted, __raw: DESKTOP_REDACTED_TEXT }
+      : redacted;
+  return { ...node, toolInput: sanitized };
+}
+
 @Component({
   selector: 'ptah-tool-input-display',
   standalone: true,
-  imports: [SurfaceMarkdownPipe, MarkdownModule, CopyTextButtonComponent, PtahButtonDirective],
+  imports: [
+    SurfaceMarkdownPipe,
+    MarkdownModule,
+    CopyTextButtonComponent,
+    PtahButtonDirective,
+  ],
   template: `
     @if (hasInput()) {
       <div class="space-y-1.5">
@@ -260,7 +279,9 @@ interface InputArg {
 export class ToolInputDisplayComponent {
   protected readonly surfaceActive = inject(SURFACE_ACTIVE);
 
-  readonly node = input.required<ExecutionNode>();
+  readonly node = input.required<ExecutionNode, ExecutionNode>({
+    transform: redactExecutionNode,
+  });
   /** "Show all N lines" state of the preview; it starts height-limited. */
   readonly isPreviewExpanded = signal(false);
   /** Keys of the long argument values shown in full. */
