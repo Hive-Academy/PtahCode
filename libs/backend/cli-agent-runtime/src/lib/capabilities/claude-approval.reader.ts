@@ -32,6 +32,7 @@ import { promises as fsPromises } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
 import which from 'which';
+import { withGitHostOptions } from '@ptah-extension/platform-core';
 import type {
   CapabilityPolicyReason,
   ClaudeApprovalRecord,
@@ -103,7 +104,7 @@ export function createGitRunner(
     return new Promise<GitRunResult>((resolve) => {
       execFile(
         binary,
-        ['-C', cwd, ...args],
+        withGitHostOptions(['-C', cwd, ...args]),
         {
           timeout: timeoutMs,
           windowsHide: true,

@@ -304,13 +304,37 @@ const S0015_USAGE_IMPORT_COVERAGE = `
 ALTER TABLE usage_import_status ADD COLUMN cycle_incomplete INTEGER NOT NULL DEFAULT 0;
 `;
 
+const S0016_FIRST_CALL_METRICS = `
+CREATE TABLE IF NOT EXISTS session_first_call_metrics (
+  id INTEGER PRIMARY KEY,
+  identity_chars INTEGER CHECK (identity_chars BETWEEN 0 AND 9007199254740991),
+  core_chars INTEGER CHECK (core_chars BETWEEN 0 AND 9007199254740991),
+  full_preamble_chars INTEGER CHECK (full_preamble_chars BETWEEN 0 AND 9007199254740991),
+  ui_chars INTEGER CHECK (ui_chars BETWEEN 0 AND 9007199254740991),
+  user_system_chars INTEGER CHECK (user_system_chars BETWEEN 0 AND 9007199254740991),
+  style_chars INTEGER CHECK (style_chars BETWEEN 0 AND 9007199254740991),
+  guidance_chars INTEGER CHECK (guidance_chars BETWEEN 0 AND 9007199254740991),
+  memory_snapshot_chars INTEGER CHECK (memory_snapshot_chars BETWEEN 0 AND 9007199254740991),
+  named_corpus_chars INTEGER CHECK (named_corpus_chars BETWEEN 0 AND 9007199254740991),
+  phase_chars INTEGER CHECK (phase_chars BETWEEN 0 AND 9007199254740991),
+  skills_chars INTEGER CHECK (skills_chars BETWEEN 0 AND 9007199254740991),
+  recall_chars INTEGER CHECK (recall_chars BETWEEN 0 AND 9007199254740991),
+  symbols_chars INTEGER CHECK (symbols_chars BETWEEN 0 AND 9007199254740991),
+  host_system_chars INTEGER CHECK (host_system_chars BETWEEN 0 AND 9007199254740991),
+  sdk_preset_chars INTEGER CHECK (sdk_preset_chars BETWEEN 0 AND 9007199254740991),
+  input_tokens INTEGER CHECK (input_tokens BETWEEN 0 AND 9007199254740991),
+  cache_creation_input_tokens INTEGER CHECK (cache_creation_input_tokens BETWEEN 0 AND 9007199254740991),
+  cache_read_input_tokens INTEGER CHECK (cache_read_input_tokens BETWEEN 0 AND 9007199254740991)
+) STRICT;
+`;
+
 // Issue #1782: the per-model rates that priced a usage row, kept with the row
 // so history shows the rate that applied at the time of use and cost can be
 // recomputed after a price change. Integer micro-USD per million tokens; a
 // NULL column is an unknown rate, so every row written before this migration
 // stays valid and unpriced-by-rate. pricing_source names the rate supplier
 // ('openrouter' | 'bundled' | 'unavailable'); pricing_version already exists.
-const S0016_USAGE_MODEL_RATES = `
+const S0017_USAGE_MODEL_RATES = `
 ALTER TABLE session_usage_turns ADD COLUMN input_rate_micro_usd_per_mtok INTEGER;
 ALTER TABLE session_usage_turns ADD COLUMN output_rate_micro_usd_per_mtok INTEGER;
 ALTER TABLE session_usage_turns ADD COLUMN cache_read_rate_micro_usd_per_mtok INTEGER;
@@ -321,18 +345,63 @@ ALTER TABLE session_usage_turns ADD COLUMN pricing_source TEXT;
 export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 1, name: 'S0001_sessions', sql: S0001_SESSIONS },
   { version: 2, name: 'S0002_session_stats', sql: S0002_SESSION_STATS },
-  { version: 3, name: 'S0003_session_finalization', sql: S0003_SESSION_FINALIZATION },
+  {
+    version: 3,
+    name: 'S0003_session_finalization',
+    sql: S0003_SESSION_FINALIZATION,
+  },
   { version: 4, name: 'S0004_host_run_leases', sql: S0004_HOST_RUN_LEASES },
   { version: 5, name: 'S0005_usage_dimensions', sql: S0005_USAGE_DIMENSIONS },
   { version: 6, name: 'S0006_usage_coverage', sql: S0006_USAGE_COVERAGE },
-  { version: 7, name: 'S0007_usage_source_cursor', sql: S0007_USAGE_SOURCE_CURSOR },
-  { version: 8, name: 'S0008_usage_backfill_lookup', sql: S0008_USAGE_BACKFILL_LOOKUP },
-  { version: 9, name: 'S0009_sessions_ledger_workspace_key', sql: S0009_SESSIONS_LEDGER_WORKSPACE_KEY },
-  { version: 10, name: 'S0010_ledger_workspace_key_rewrite', run: (db) => rewriteLedgerWorkspaceKeys(db) },
+  {
+    version: 7,
+    name: 'S0007_usage_source_cursor',
+    sql: S0007_USAGE_SOURCE_CURSOR,
+  },
+  {
+    version: 8,
+    name: 'S0008_usage_backfill_lookup',
+    sql: S0008_USAGE_BACKFILL_LOOKUP,
+  },
+  {
+    version: 9,
+    name: 'S0009_sessions_ledger_workspace_key',
+    sql: S0009_SESSIONS_LEDGER_WORKSPACE_KEY,
+  },
+  {
+    version: 10,
+    name: 'S0010_ledger_workspace_key_rewrite',
+    run: (db) => rewriteLedgerWorkspaceKeys(db),
+  },
   { version: 11, name: 'S0011_usage_cost_basis', sql: S0011_USAGE_COST_BASIS },
-  { version: 12, name: 'S0012_usage_import_status', sql: S0012_USAGE_IMPORT_STATUS },
-  { version: 13, name: 'S0013_usage_live_owner_lookup', sql: S0013_USAGE_LIVE_OWNER_LOOKUP },
-  { version: 14, name: 'S0014_usage_turn_accounts', sql: S0014_USAGE_TURN_ACCOUNTS },
-  { version: 15, name: 'S0015_usage_import_coverage', sql: S0015_USAGE_IMPORT_COVERAGE },
-  { version: 16, name: 'S0016_usage_model_rates', sql: S0016_USAGE_MODEL_RATES },
+  {
+    version: 12,
+    name: 'S0012_usage_import_status',
+    sql: S0012_USAGE_IMPORT_STATUS,
+  },
+  {
+    version: 13,
+    name: 'S0013_usage_live_owner_lookup',
+    sql: S0013_USAGE_LIVE_OWNER_LOOKUP,
+  },
+  {
+    version: 14,
+    name: 'S0014_usage_turn_accounts',
+    sql: S0014_USAGE_TURN_ACCOUNTS,
+  },
+  {
+    version: 15,
+    name: 'S0015_usage_import_coverage',
+    sql: S0015_USAGE_IMPORT_COVERAGE,
+  },
+  {
+    version: 16,
+    name: 'S0016_first_call_metrics',
+    sql: S0016_FIRST_CALL_METRICS,
+  },
+  {
+    version: 17,
+    name: 'S0017_usage_model_rates',
+    sql: S0017_USAGE_MODEL_RATES,
+  },
 ];

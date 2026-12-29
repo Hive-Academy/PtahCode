@@ -1,14 +1,73 @@
 import { TestBed } from '@angular/core/testing';
+import { GIT_ROOT_MISSING_MESSAGE } from '@ptah-extension/shared';
+import { rpcCall } from './rpc-call.util';
+import { VSCodeService } from './vscode.service';
 import {
   MAX_UNAVAILABLE_GIT_ROOT_MS,
   UNAVAILABLE_GIT_ROOT_MS,
   UnavailableGitRootsStore,
 } from './unavailable-git-roots.store';
 
+jest.mock('./rpc-call.util', () => ({ rpcCall: jest.fn() }));
+
 describe('UnavailableGitRootsStore', () => {
   afterEach(() => {
+    jest.restoreAllMocks();
+    jest.mocked(rpcCall).mockReset();
     TestBed.resetTestingModule();
     jest.useRealTimers();
+  });
+
+  it('rejects blank paths without probing or aliasing the filesystem root', async () => {
+    jest.useFakeTimers();
+    TestBed.configureTestingModule({ providers: [{ provide: VSCodeService, useValue: {} }] });
+    const roots = TestBed.inject(UnavailableGitRootsStore);
+    const missing = { success: false, error: GIT_ROOT_MISSING_MESSAGE };
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    expect(roots.pauseIfUnavailable('', missing)).toBe(false);
+    expect(roots.pauseIfUnavailable('   ', missing)).toBe(false);
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(rpcCall).not.toHaveBeenCalled();
+    expect(roots.pauseIfUnavailable('/', missing)).toBe(true);
+    expect(roots.isPaused('/')).toBe(true);
+    expect(roots.isPaused('')).toBe(false);
+    expect(roots.isPaused('   ')).toBe(false);
+  });
+
+  it('prefers RPC codes, shares one backoff and warning per episode, and resumes on success', async () => {
+    jest.useFakeTimers();
+    TestBed.configureTestingModule({ providers: [{ provide: VSCodeService, useValue: {} }] });
+    const roots = TestBed.inject(UnavailableGitRootsStore);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const resumed = jest.fn();
+    roots.resumed$.subscribe(resumed);
+    const missing = { success: false, error: GIT_ROOT_MISSING_MESSAGE };
+    expect(roots.pauseIfUnavailable('/a', { ...missing, errorCode: 'GIT_ROOT_PROBE_FAILED' })).toBe(false);
+    expect(roots.isPaused('/a')).toBe(false);
+    roots.pauseIfUnavailable('/a', { success: false, errorCode: 'GIT_ROOT_UNAVAILABLE' });
+    roots.pauseIfUnavailable('/A/', missing);
+    expect(roots.isPaused('/a')).toBe(true);
+    expect(roots.isPaused('/b')).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const call = jest.mocked(rpcCall);
+    call.mockResolvedValueOnce(missing).mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce(missing).mockResolvedValueOnce({ success: true, data: { remotes: [] } });
+    for (const [index, delay] of [5_000, 15_000, 60_000, 60_000].entries()) {
+      await jest.advanceTimersByTimeAsync(delay - 1);
+      expect(call).toHaveBeenCalledTimes(index);
+      expect(roots.isPaused('/a')).toBe(true);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(call).toHaveBeenCalledTimes(index + 1);
+    }
+    expect(call).toHaveBeenCalledWith({}, 'git:remotes', { workspaceRoot: '/a' }, 10_000);
+    expect(resumed).toHaveBeenCalledWith('/a');
+    expect(roots.isPaused('/a')).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    roots.pauseIfUnavailable('/a', missing);
+    expect(warn).toHaveBeenCalledTimes(2);
+    TestBed.resetTestingModule();
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(call).toHaveBeenCalledTimes(4);
   });
 
   it('shares a refused root, recovers on success, and expires stale exclusions', () => {

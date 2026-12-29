@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import {
+  assertCodexApiExecutableSupported,
   buildCodexExecutionProfile,
   codexQuotaExhausted,
   resolveCodexHome,
@@ -7,12 +8,14 @@ import {
   CodexUnsupportedMethodError,
   type ApprovalSink,
   type CodexAccountProbeResult,
+  type CodexApiLaunchCredentialPort,
   type CodexAttachment,
   type CodexContext,
   type CodexExecutionProfile,
   type CodexExecutionProfileInput,
   type CodexMcpSecrets,
   type CodexModelInfo,
+  type CodexOpenOptions,
   type CodexRuntimeEvent,
   type CodexSelection,
   type CodexThreadIdentity,
@@ -21,7 +24,6 @@ import {
 } from '@ptah-extension/codex-runtime';
 import {
   CLI_REASONING_EFFORT_VALUES,
-  isCodexConnectionId,
   type CliAdapterManifest,
   type CliDetectionResult,
   type CliOutputSegment,
@@ -69,6 +71,7 @@ import {
   readCodexLaneCatalog,
 } from './codex-app-server-lane-catalog';
 import {
+  apiProviderSchema,
   handledRequirements,
   identitySchema,
 } from './codex-app-server-lane-profile';
@@ -99,20 +102,51 @@ export const CODEX_TURN_SETTINGS_REFUSED_TEXT =
 
 export class CodexLaneResumeIdentityError extends Error {
   constructor() {
-    super('Codex lane resume requires a matching full thread identity.');
+    super(
+      'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
+    );
     this.name = 'CodexLaneResumeIdentityError';
   }
 }
 
+export interface CodexApiCredentialSource {
+  status(): Promise<'saved' | 'missing' | 'unreadable' | 'disabled'>;
+  revision(): number | undefined;
+  launch(
+    expectedRevision: number,
+  ): Promise<CodexApiLaunchCredentialPort | undefined>;
+  isCurrent(cred: CodexApiLaunchCredentialPort): Promise<boolean>;
+}
+
+function apiFailure(error: unknown): Error {
+  // Reconstruct even known errors so a cause, stack or custom field cannot leak.
+  if (
+    error instanceof CodexPreTurnConfigRejectedError ||
+    (error instanceof Error && error.message === 'codexApiConfigRejected')
+  )
+    return new Error('codexApiConfigRejected');
+  if (error instanceof Error && error.message === 'codexApiKeyUnavailable')
+    return new Error('codexApiKeyUnavailable');
+  return new Error('codexApiProviderUnsupported');
+}
+
+type LaneExecutionProfile = CodexExecutionProfile & {
+  readonly admitChatDispatch?: (
+    home: string,
+    providerId: string,
+  ) => Promise<boolean>;
+};
+
 /** Host composition owns the approval scope and selected App Server runtime. */
 export interface CodexLaneRuntimeProvider {
   open(
-    profile: CodexExecutionProfile,
+    profile: LaneExecutionProfile,
     resume: CodexThreadIdentity | undefined,
     approvals: ApprovalSink,
     binaryPath: string,
     selection: CodexSelection | undefined,
     secrets: CodexMcpSecrets,
+    options?: CodexOpenOptions,
   ): Promise<CodexContext>;
   /** A separate lane context for catalog reads; its owner closes it after listing. */
   openCatalog(
@@ -121,15 +155,16 @@ export interface CodexLaneRuntimeProvider {
     selection?: CodexSelection,
   ): Promise<CodexContext>;
   openFallback?(
-    profile: CodexExecutionProfile,
+    profile: LaneExecutionProfile,
     resume: CodexThreadIdentity | undefined,
     approvals: ApprovalSink,
     binaryPath: string,
     method: string,
     selection: CodexSelection | undefined,
     secrets: CodexMcpSecrets,
+    options?: CodexOpenOptions,
   ): Promise<CodexContext>;
-  /** A confirmed account on the selected home is required for execution. */
+  /** Subscription lanes require a confirmed ChatGPT account. */
   probeAccount?(
     binaryPath: string,
     home: string,
@@ -209,8 +244,8 @@ function codexLaneCommands(
 
 /** Native lane consumer. The legacy SDK adapter remains a separate selectable adapter. */
 export class CodexAppServerLaneAdapter implements CliAdapter {
-  readonly name = 'codex' as const;
-  readonly displayName = 'Codex CLI';
+  readonly name: 'codex' | 'codex-api';
+  readonly displayName: string;
   readonly roleChannel = 'developer-instructions' as const;
   readonly supportsMcp = true;
   readonly builtinLaneCommands = CODEX_LANE_COMMANDS;
@@ -236,7 +271,45 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       CodexLaneWriteDacPreflight,
       'check'
     > = new CodexLaneWriteDacPreflight(logger),
-  ) {}
+    private readonly providerId: 'openai-codex' | 'codex-api' = 'openai-codex',
+    private readonly apiCredentials?: CodexApiCredentialSource,
+  ) {
+    this.name = providerId === 'codex-api' ? 'codex-api' : 'codex';
+    this.displayName = providerId === 'codex-api' ? 'Codex (API)' : 'Codex CLI';
+  }
+
+  private async checkApiBinary(binary: CodexLaneBinary): Promise<void> {
+    const { selected, bundledFallback } = binary.selection ?? {
+      selected: binary,
+    };
+    if (selected.path !== binary.path)
+      throw new Error('codexApiProviderUnsupported');
+    await assertCodexApiExecutableSupported(selected, bundledFallback);
+  }
+
+  private async apiSaved(binary: CodexLaneBinary): Promise<boolean> {
+    await this.checkApiBinary(binary);
+    return (await this.apiCredentials?.status()) === 'saved';
+  }
+
+  private async apiLaunch(binary: CodexLaneBinary): Promise<{
+    source: CodexApiCredentialSource;
+    apiCredential: CodexApiLaunchCredentialPort;
+  }> {
+    await this.checkApiBinary(binary);
+    const source = this.apiCredentials;
+    try {
+      const revision = source?.revision();
+      if (source && revision !== undefined) {
+        const apiCredential = await source.launch(revision);
+        if (apiCredential?.revision === revision)
+          return { source, apiCredential };
+      }
+    } catch {
+      // Store failures can contain secrets. Report only the fixed refusal below.
+    }
+    throw new Error('codexApiKeyUnavailable');
+  }
 
   capabilities(): CliAdapterManifest {
     return {
@@ -274,7 +347,13 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         allow: { state: 'supported' },
         deny: { state: 'supported' },
       },
-      limitReader: { state: 'available', source: 'openai-codex' },
+      limitReader:
+        this.providerId === 'codex-api'
+          ? {
+              state: 'no-reliable-source',
+              reason: 'API key billing has no plan-limit windows.',
+            }
+          : { state: 'available', source: 'openai-codex' },
       mcp: { state: 'supported' },
       turnInput: {
         model: { state: 'supported', appliesAt: 'next-turn' },
@@ -303,12 +382,39 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
 
   async detect(): Promise<CliDetectionResult> {
     const messagingMode = bestMessagingCapability(this.capabilities());
+    let stage: 'binary-resolution' | 'binary-gate' | 'key-status' =
+      'binary-resolution';
+    const apiFailure = (
+      reason: typeof stage | 'needs-key' | 'key-unreadable' | 'key-disabled',
+    ): CliDetectionResult => {
+      this.logger.warn(
+        '[CodexAppServerLaneAdapter] Codex API detection failed',
+        { reason },
+      );
+      return {
+        cli: this.name,
+        installed: false,
+        messagingMode,
+        ...(reason === 'needs-key' ? { codexReason: reason } : {}),
+      };
+    };
     try {
       const binary = await this.binary.resolve();
-      if (!binary) return { cli: 'codex', installed: false, messagingMode };
-      await this.checkCredentials(await this.home(), binary);
+      if (!binary) {
+        if (this.providerId === 'codex-api') return apiFailure(stage);
+        return { cli: this.name, installed: false, messagingMode };
+      }
+      if (this.providerId === 'codex-api') {
+        stage = 'binary-gate';
+        await this.checkApiBinary(binary);
+        stage = 'key-status';
+        const status = await this.apiCredentials?.status();
+        if (status === 'missing') return apiFailure('needs-key');
+        if (status === 'unreadable') return apiFailure('key-unreadable');
+        if (status !== 'saved') return apiFailure('key-disabled');
+      } else await this.checkCredentials(await this.home(), binary);
       return {
-        cli: 'codex',
+        cli: this.name,
         installed: true,
         path: binary.path,
         version: binary.version,
@@ -317,19 +423,29 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         messagingMode,
       };
     } catch (error: unknown) {
+      if (this.providerId === 'codex-api') return apiFailure(stage);
       if (error instanceof Error && error.message === 'Codex home is empty') {
         this.logger.warn('[CodexAppServerLaneAdapter] Codex home is empty');
-        return { cli: 'codex', installed: false, messagingMode };
+        return { cli: this.name, installed: false, messagingMode };
       }
       this.logger.warn('[CodexAppServerLaneAdapter] Codex detection failed', {
         errorClass:
           error instanceof Error ? error.constructor.name : typeof error,
       });
-      return { cli: 'codex', installed: false, messagingMode };
+      return { cli: this.name, installed: false, messagingMode };
     }
   }
 
   async ensureTokensFresh(): Promise<boolean> {
+    if (this.providerId === 'codex-api') {
+      try {
+        const binary = await this.binary.resolve();
+        return !!binary && (await this.apiSaved(binary));
+      } catch {
+        // degradation-audit: reported - a failed binary or key check is reported as unavailable, which fails closed.
+        return false;
+      }
+    }
     return this.checkCredentials(await this.home());
   }
 
@@ -368,8 +484,10 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       binary.selection,
     );
     if (result.status === 'signed-in')
-      return result.account?.type === 'apiKey' || result.account?.type === 'chatgpt'
-        ? 'fresh' : 'unreadable';
+      return result.account?.type === 'apiKey' ||
+        result.account?.type === 'chatgpt'
+        ? 'fresh'
+        : 'unreadable';
     if (result.status === 'signed-out') return 'missing';
     return 'unreadable';
   }
@@ -397,6 +515,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     try {
       const binary = await this.binary.resolve();
       if (!binary) throw new Error('Codex executable is unavailable');
+      if (this.providerId === 'codex-api' && !(await this.apiSaved(binary)))
+        throw new Error('codexApiKeyUnavailable');
       const home = await this.home();
       const { models, skills } = await readCodexLaneCatalog(
         () => this.runtime.openCatalog(binary.path, home, binary.selection),
@@ -419,6 +539,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       };
     } catch (error: unknown) {
       // degradation-audit: reported - logged here and rethrown to the caller.
+      if (this.providerId === 'codex-api') throw apiFailure(error);
       this.logger.warn(
         '[CodexAppServerLaneAdapter] Codex model catalog failed',
         {
@@ -438,9 +559,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     binaryPath: string,
     home: string,
     selection: CodexSelection | undefined,
-    providerId: string,
   ): Promise<void> {
-    if (!isCodexConnectionId(providerId) || !this.runtime.probeAccount)
+    if (!this.runtime.probeAccount)
       throw new Error('Codex lane account unavailable.');
     let result: CodexAccountProbeResult;
     try {
@@ -453,10 +573,13 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       throw new Error(
         'Codex is not signed in. Sign in to Codex before starting a lane.',
       );
-    const expected = providerId === 'codex-api' ? 'apiKey' : 'chatgpt';
-    if (result.status !== 'signed-in' || result.account?.type !== expected)
+    if (result.status === 'signed-in' && result.account?.type === 'apiKey')
+      throw new Error(
+        'Codex lane account unavailable. Sign in to Codex with ChatGPT before starting a lane.',
+      );
+    if (result.status !== 'signed-in' || result.account?.type !== 'chatgpt')
       throw new Error('Codex lane account unavailable.');
-    if (expected === 'chatgpt' && codexQuotaExhausted(result.quota))
+    if (codexQuotaExhausted(result.quota))
       throw new Error(
         'Codex usage limit reached. Wait for the limit to reset before starting a lane.',
       );
@@ -468,42 +591,40 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       this.capabilities(),
       options,
     );
-    const binary = await this.binary.resolve(options.binaryPath);
-    if (!binary) throw new Error('Codex executable is unavailable');
     const resolved = await this.profiles.resolve(
       options,
       options.resumeSessionId ? 'resume' : 'first-turn',
     );
     const { providerId, normalizedHome } = resolved.lane.identity;
-    await this.assertAccountUsable(
-      binary.path,
-      normalizedHome,
-      binary.selection,
-      providerId,
-    );
-    // A lookup failure fails the launch: a row written without its account stays in the legacy scope.
-    const codexUsageRef = await this.profiles.usageRefForHome?.(normalizedHome);
-    const userServers = await readCodexUserMcpServerNames(
-      resolved.lane.config.workingDirectory,
-      {
-        codexHome: normalizedHome,
-      },
-    );
-    if (userServers.warnings.length > 0)
-      this.logger.warn(
-        '[CodexAppServerLaneAdapter] Some user MCP servers could not be classified',
-        { warningCount: userServers.warnings.length },
+    const isApi = this.providerId === 'codex-api';
+    if (providerId !== this.providerId) {
+      if (options.resumeSessionId) throw new CodexLaneResumeIdentityError();
+      throw new Error(
+        isApi
+          ? 'codexApiProviderUnsupported'
+          : 'Codex lane account unavailable. Sign in to Codex with ChatGPT before starting a lane.',
       );
+    }
+    const cwd = resolved.lane.config.workingDirectory;
+    const userServers = isApi
+      ? await readCodexUserMcpServerNames(cwd, {
+          codexHome: normalizedHome,
+          includePtah: true,
+        })
+      : await readCodexUserMcpServerNames(cwd, { codexHome: normalizedHome });
     const requestedEffort =
       options.reasoningEffort ?? resolved.lane.config.reasoningEffort;
     const reasoningEffort = validatedEffort(requestedEffort);
     const selectedModel =
       options.model || resolved.lane.identity.model || undefined;
     const policySandboxMode =
-      lanePolicy.cli === 'codex' ? lanePolicy.sandboxMode : undefined;
+      lanePolicy.cli === 'codex' || lanePolicy.cli === 'codex-api'
+        ? lanePolicy.sandboxMode
+        : undefined;
     const codexSandboxMode: CodexSandboxMode | undefined =
       policySandboxMode === 'workspace-write'
-        ? lanePolicy.cli === 'codex' && lanePolicy.networkAccess === false
+        ? (lanePolicy.cli === 'codex' || lanePolicy.cli === 'codex-api') &&
+          lanePolicy.networkAccess === false
           ? 'workspace-write-no-network'
           : options.network === 'allow' ||
               resolved.lane.codexSandboxMode === 'workspace-write-network' ||
@@ -523,6 +644,10 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         'The configured Codex sandbox cannot provide network access.',
       );
     }
+    const userMcpServerNames = [
+      ...resolved.lane.config.userMcpServerNames,
+      ...userServers.names,
+    ];
     const projected = buildCodexLaneProfileSettings({
       ...resolved.lane,
       ...(codexSandboxMode ? { codexSandboxMode } : {}),
@@ -534,10 +659,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       },
       config: {
         ...resolved.lane.config,
-        userMcpServerNames: [
-          ...resolved.lane.config.userMcpServerNames,
-          ...userServers.names,
-        ],
+        userMcpServerNames,
         reasoningEffort,
         workingDirectory: resolved.lane.config.workingDirectory,
         mcpWorkspaceRoot: options.workingDirectory,
@@ -561,6 +683,40 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     });
     if (profile.consumer !== 'lane')
       throw new Error('Codex lane profile selected another consumer');
+    const resume = await this.resumeIdentity(options.resumeSessionId, profile);
+    // An HTTP override cannot prove that inherited stdio env_vars were removed.
+    if (
+      isApi &&
+      (userServers.warnings.length || userMcpServerNames.includes('ptah'))
+    )
+      throw new Error('codexApiConfigRejected');
+    // `options.binaryPath` comes from a cached detection, so a Codex update can
+    // make it old. The selection below is made and checked for this launch.
+    const binary = await this.binary.resolve();
+    if (!binary) throw new Error('Codex executable is unavailable');
+    if (options.binaryPath && options.binaryPath !== binary.path)
+      this.logger.info(
+        '[CodexAppServerLaneAdapter] Codex changed after its detection',
+        { detectedVersion: options.cliVersion, version: binary.version },
+      );
+    if (!isApi)
+      await this.assertAccountUsable(
+        binary.path,
+        normalizedHome,
+        binary.selection,
+      );
+    const codexUsageRef = isApi
+      ? undefined
+      : await this.profiles.usageRefForHome?.(normalizedHome);
+    if (userServers.warnings.length > 0)
+      this.logger.warn(
+        '[CodexAppServerLaneAdapter] Some user MCP servers could not be classified',
+        { warningCount: userServers.warnings.length },
+      );
+    const launch = isApi ? await this.apiLaunch(binary) : undefined;
+    const openOptions: [CodexOpenOptions?] = launch
+      ? [{ apiCredential: launch.apiCredential }]
+      : [];
     // The WRITE_DAC probe runs in parallel with the runtime startup. openContext
     // waits for its outcome before it persists an identity or starts a turn.
     // The rejection is captured as a value, so an early startup failure cannot
@@ -574,7 +730,6 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
             ? error
             : new Error('Codex WRITE_DAC check failed'),
       );
-    const resume = await this.resumeIdentity(options.resumeSessionId, profile);
     const output = createBufferedEmitter<string>();
     const segments = createBufferedEmitter<CliOutputSegment>();
     const sessionResolved = createBufferedEmitter<string>();
@@ -665,7 +820,11 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         } catch (error: unknown) {
           this.logger.error(
             '[CodexAppServerLaneAdapter] Context close failed',
-            error instanceof Error ? error : new Error(String(error)),
+            isApi
+              ? apiFailure(error)
+              : error instanceof Error
+                ? error
+                : new Error(String(error)),
           );
           emit({ type: 'error', content: 'Codex lane context close failed.' });
           return false;
@@ -714,18 +873,58 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         mode = 'unknown';
       }
       const current = source.identity;
-      if (mode !== expected || source !== context || closed || abort.signal.aborted ||
-          current.providerId !== providerId || current.normalizedHome !== profile.normalizedHome ||
-          current.processGeneration !== generation) {
+      if (
+        mode !== expected ||
+        source !== context ||
+        closed ||
+        abort.signal.aborted ||
+        current.apiTransport !== (isApi ? 'env-key' : undefined) ||
+        current.providerId !== providerId ||
+        current.normalizedHome !== profile.normalizedHome ||
+        current.processGeneration !== generation
+      ) {
         await close();
-        throw new Error('Codex lane account unavailable.');
+        throw new Error(
+          isApi ? 'codexApiKeyUnavailable' : 'Codex lane account unavailable.',
+        );
       }
-      return dispatch(current);
+      if (!isApi) return dispatch(current);
+      try {
+        return await dispatch(current);
+      } catch (error) {
+        if (
+          error instanceof CodexUnsupportedMethodError &&
+          error.method === 'turn/start'
+        )
+          throw error;
+        throw apiFailure(error);
+      }
     };
     const openContext = async (
       identity: CodexThreadIdentity | undefined,
       fallbackMethod?: string,
     ): Promise<CodexContext> => {
+      if (launch) {
+        if (!apiProviderSchema.safeParse(profile.apiProvider).success)
+          throw new Error('codexApiConfigRejected');
+        const home = profile.normalizedHome;
+        profile = Object.freeze({
+          ...profile,
+          admitChatDispatch: async (
+            requestedHome: string,
+            provider: string,
+          ) => {
+            if (requestedHome !== home || provider !== 'codex-api')
+              return false;
+            try {
+              return await launch.source.isCurrent(launch.apiCredential);
+            } catch {
+              // degradation-audit: reported - a failed currency check is reported as revoked, which fails closed.
+              return false;
+            }
+          },
+        });
+      }
       const opening =
         fallbackMethod && this.runtime.openFallback
           ? this.runtime.openFallback(
@@ -736,6 +935,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
               fallbackMethod,
               binary.selection,
               mcpSecrets,
+              ...openOptions,
             )
           : this.runtime.open(
               profile,
@@ -744,6 +944,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
               binary.path,
               binary.selection,
               mcpSecrets,
+              ...openOptions,
             );
       void opening.then(
         (late): void => {
@@ -782,7 +983,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       )
         throw new CodexLaneResumeIdentityError();
       generation = openedIdentity.data.processGeneration;
-      await requireLiveAccount(context, (current) => this.identities.persist(current));
+      await requireLiveAccount(context, (current) =>
+        this.identities.persist(current),
+      );
       sessionId = context.identity.threadId;
       const prior = this.writers.get(sessionId);
       if (prior && prior !== reservation && prior !== writer)
@@ -825,6 +1028,10 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     const retryConfig = async (
       error: CodexPreTurnConfigRejectedError,
     ): Promise<CodexContext> => {
+      const session = essentialLaneSession(
+        projected.settings,
+        error.rejectedKey,
+      );
       const notice = configRejectedNotice(
         projected.settings,
         error.rejectedKey,
@@ -834,7 +1041,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       this.logger.warn(
         '[CodexAppServerLaneAdapter] Codex rejected lane config; retrying essential settings',
         {
-          method: error.method,
+          method: isApi ? 'codexApiConfigRejected' : error.method,
         },
       );
       const previous = context;
@@ -844,7 +1051,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       eventAbort = new AbortController();
       pending.length = 0;
       profile = buildCodexExecutionProfile({
-        session: essentialLaneSession(projected.settings, error.rejectedKey),
+        session,
         paths: resolved.paths,
       });
       return openContext(previous?.identity ?? resume);
@@ -884,6 +1091,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
           await close();
           if (resume && this.writers.get(resume.threadId) === reservation)
             this.writers.delete(resume.threadId);
+          // Drop the rejected key and any nested diagnostics from the retry.
+          if (isApi) throw apiFailure(error);
           throw new Error('Codex rejected the essential lane configuration.', {
             cause: retryError,
           });
@@ -892,6 +1101,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         await close();
         if (resume && this.writers.get(resume.threadId) === reservation)
           this.writers.delete(resume.threadId);
+        if (isApi && !(error instanceof CodexLaneResumeIdentityError))
+          throw apiFailure(error);
         throw error;
       }
     }
@@ -916,7 +1127,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         if (!catalog && !abort.signal.aborted) {
           emit({
             type: 'info',
-            content: 'Ptah MCP tool catalog was not ready before the first Codex turn.',
+            content:
+              'Ptah MCP tool catalog was not ready before the first Codex turn.',
           });
         }
       }
@@ -965,11 +1177,15 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       }
       const modelMessage =
         event.type === 'terminal' && event.status === 'failed' && event.error
-          ? terminalModelAdvice(`${event.error.code}: ${event.error.message}`, {
-              ...options,
-              model: selectedModel,
-              modelSource: options.modelSource,
-            })
+          ? terminalModelAdvice(
+              `${event.error.code}: ${event.error.message}`,
+              {
+                ...options,
+                model: selectedModel,
+                modelSource: options.modelSource,
+              },
+              providerId,
+            )
           : undefined;
       const modelError = modelMessage ? new Error(modelMessage) : undefined;
       if (modelError) {
@@ -1026,9 +1242,11 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         if (closed || source !== context) return;
         emit({ type: 'error', content: 'Codex lane event stream failed.' });
         active?.reject(
-          error instanceof Error
-            ? error
-            : new Error('Codex event stream failed'),
+          isApi
+            ? apiFailure(error)
+            : error instanceof Error
+              ? error
+              : new Error('Codex event stream failed'),
         );
         active = undefined;
         await close();
@@ -1059,12 +1277,14 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         const start = async (): Promise<void> => {
           try {
             const startTurn = () =>
-              requireLiveAccount(opened, () => opened.startTurn({
-                text,
-                signal: abort.signal,
-                ...(attachments && { attachments }),
-                ...(skill && { skill }),
-              }));
+              requireLiveAccount(opened, () =>
+                opened.startTurn({
+                  text,
+                  signal: abort.signal,
+                  ...(attachments && { attachments }),
+                  ...(skill && { skill }),
+                }),
+              );
             let receipt: CodexTurnReceipt;
             try {
               receipt = await withCodexLaneStartupTimeout(startTurn(), abort);
@@ -1119,9 +1339,11 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
             });
             await close();
             reject(
-              error instanceof Error
-                ? error
-                : new Error('Codex lane turn failed'),
+              isApi
+                ? apiFailure(error)
+                : error instanceof Error
+                  ? error
+                  : new Error('Codex lane turn failed'),
             );
           }
         };
@@ -1137,8 +1359,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       // A leading absolute path such as /tmp has the same token shape as a
       // slash skill. Give a real skill precedence, then send a path as text.
       const leadingToken = leadingLaneCommand(message);
-      const existingAbsolutePath = leadingToken !== undefined &&
-        existsSync(`/${leadingToken}`);
+      const existingAbsolutePath =
+        leadingToken !== undefined && existsSync(`/${leadingToken}`);
       const deadline = retryMissing
         ? Date.now() + CODEX_FIRST_TURN_SKILL_READINESS_MS
         : undefined;
@@ -1160,7 +1382,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
           });
         } catch (error) {
           throw new LaneTurnInputRefusal(CODEX_SKILLS_UNAVAILABLE, {
-            cause: error,
+            cause: isApi ? apiFailure(error) : error,
           });
         }
       };
@@ -1175,9 +1397,12 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
             if (existingAbsolutePath) return undefined;
             throw error;
           }
-          lastLookupError = error instanceof LaneTurnInputRefusal
-            ? error
-            : new LaneTurnInputRefusal(CODEX_SKILLS_UNAVAILABLE, { cause: error });
+          lastLookupError =
+            error instanceof LaneTurnInputRefusal
+              ? error
+              : new LaneTurnInputRefusal(CODEX_SKILLS_UNAVAILABLE, {
+                  cause: error,
+                });
         }
         // A fresh lane gives a skill the readiness window even when the token
         // also names an existing path; the path is sent as text only after it.
@@ -1185,7 +1410,10 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
         await new Promise<void>((resolve) =>
-          setTimeout(resolve, Math.min(CODEX_FIRST_TURN_SKILL_RETRY_DELAY_MS, remaining)),
+          setTimeout(
+            resolve,
+            Math.min(CODEX_FIRST_TURN_SKILL_RETRY_DELAY_MS, remaining),
+          ),
         );
       } while (deadline !== undefined && Date.now() < deadline);
       if (skill) return skill;
@@ -1257,8 +1485,11 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
           this.logger.warn(
             '[CodexAppServerLaneAdapter] Lane model catalog failed',
             {
-              errorClass:
-                error instanceof Error ? error.constructor.name : typeof error,
+              errorClass: isApi
+                ? 'codexApiProviderUnsupported'
+                : error instanceof Error
+                  ? error.constructor.name
+                  : typeof error,
             },
           );
         }
@@ -1291,8 +1522,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
           '[CodexAppServerLaneAdapter] Codex refused the turn settings',
           {
             field,
-            detail:
-              error instanceof Error
+            detail: isApi
+              ? 'codexApiProviderUnsupported'
+              : error instanceof Error
                 ? error.message.slice(0, 200)
                 : String(error),
           },
@@ -1316,7 +1548,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         readModelCatalog(context),
         listCodexLaneSkills(context),
       ]);
-      if (modelResult.status === 'rejected') throw modelResult.reason;
+      if (modelResult.status === 'rejected')
+        throw isApi ? apiFailure(modelResult.reason) : modelResult.reason;
       const { catalog, models } = modelResult.value;
       const advertised = codexAdvertisedEfforts(catalog);
       const unsendableEfforts = codexUnsendableEfforts(advertised);
@@ -1432,7 +1665,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
           accepted = await context.interrupt(turnId);
         } catch (error: unknown) {
           if (interruptedTurnId === turnId) interruptedTurnId = undefined;
-          throw error;
+          throw isApi ? apiFailure(error) : error;
         }
         // `false` with the turn gone: it ended on its own, nothing to stop.
         if (!accepted && active?.receipt.turnId === turnId) {
@@ -1486,13 +1719,19 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     };
   }
 
+  readCodexResumeIdentity(
+    threadId: string,
+  ): Promise<CodexThreadIdentity | undefined> {
+    return this.identities.readByThreadId(threadId);
+  }
+
   private async resumeIdentity(
     threadId: string | undefined,
     profile: CodexExecutionProfile,
   ): Promise<CodexThreadIdentity | undefined> {
     if (!threadId) return undefined;
     const parsed = identitySchema.safeParse(
-      await this.identities.readByThreadId(threadId),
+      await this.readCodexResumeIdentity(threadId),
     );
     if (!parsed.success) throw new CodexLaneResumeIdentityError();
     const identity = parsed.data;

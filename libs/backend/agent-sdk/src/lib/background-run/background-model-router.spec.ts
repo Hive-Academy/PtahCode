@@ -132,6 +132,7 @@ describe('BackgroundModelRouter', () => {
     const setup = { 'claude-cli': { status: 'supported', evidence: [], observation: 'inferred' } } as const;
     const { router, eligibility, readProviderFacts } = harness(target('claude-sdk', providerId), {
       'setup-tools': setup, 'setup-tools-off': setup, 'memory-curator': {}, enhancement: {},
+      intern: {}, 'voice-refiner': {},
     });
     await expect(router.run(request())).resolves.toMatchObject({ target: { providerId } });
     await expect(eligibility.decideRole('setup', providerId)).resolves.toMatchObject({ saveable: true });

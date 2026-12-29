@@ -1,3 +1,16 @@
+---
+id: TASK_2026_904
+status: done
+type: CREATIVE
+title: "Unified composable UI system with liquid-glass refinements"
+depends_on: []
+created: "2026-11-10T00:03:24+02:00"
+updated: "2026-11-11T06:04:13+02:00"
+description: "Plan the composable UI system and document the first wave of component work."
+---
+
+<!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->
+
 # TASK_2026_904 — Unified composable UI system with liquid-glass refinements
 
 - status: in_review (Wave 1: PR #1042 on feat/component-system-wave-1b; see wave1/decisions.md)

@@ -7,6 +7,7 @@
  * broadcaster, identity through the session metadata store. Electron binds
  * it to `SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS` (P8).
  */
+import { piWorkingDirectory } from '@ptah-extension/provider-session-contracts';
 import {
   ProviderSessionChatAdapterError,
   type HostAttentionCoordinator,
@@ -27,6 +28,7 @@ import {
   createChatRuntimeProfileService,
   type ChatRuntimeAdmissionDeps,
 } from '../session/chat-runtime-admission';
+import { piRealPath } from '../session/chat-runtime-profile.service';
 import type { ChatStreamBroadcaster } from '../streaming/chat-stream-broadcaster.service';
 import { createProviderSessionApprovalPresentation } from './provider-session-approval-presentation';
 import type { ProviderSessionOpenRequests } from './provider-session-open-request';
@@ -45,10 +47,16 @@ export interface ProviderSessionChatHostPortsDeps
     > {
   readonly logger: Pick<Logger, 'debug' | 'info' | 'warn' | 'error'>;
   readonly info: ProviderInfo;
+  readonly bindNativeSession?: (
+    tabId: string,
+    sessionId: string,
+    nativeId: string,
+  ) => void;
   readonly pool: Pick<
     ProviderSessionPool,
     'acquire' | 'release' | 'releaseAll' | 'holds'
-  > & Partial<Pick<ProviderSessionPool, 'initialPermission'>>;
+  > &
+    Partial<Pick<ProviderSessionPool, 'initialPermission'>>;
   /** Shared with the history port, so an adopted process routes approvals here. */
   readonly openRequests: ProviderSessionOpenRequests;
   readonly metadata: Pick<
@@ -107,13 +115,30 @@ export function createProviderSessionChatHostPorts(
     const execution = stored?.providerSessionExecution;
     const nativeSessionId = stored?.providerSessionThread?.nativeSessionId;
     if (
+      !stored ||
       execution?.runtime !== 'provider-session' ||
       execution.sessionId !== sessionId ||
+      (execution.providerSession.profile === 'pi' && !stored.workspaceId) ||
       !nativeSessionId
     )
       throw new ProviderSessionChatAdapterError('resume-failed', 'prepare');
     const identity: SessionRuntimeIdentity = execution;
-    return { identity, nativeSessionId };
+    const piConfig =
+      execution.providerSession.profile === 'pi'
+        ? {
+            workspaceId: stored.workspaceId,
+            projectPath: piWorkingDirectory(
+              stored.workspaceId,
+              stored.providerSessionThread,
+            ),
+          }
+        : undefined;
+    return {
+      identity,
+      nativeSessionId,
+      piConfig,
+      piCwd: piConfig ? stored.providerSessionThread?.piCwd : undefined,
+    };
   };
 
   return {
@@ -123,12 +148,29 @@ export function createProviderSessionChatHostPorts(
       // Refused before anything resolves or spawns.
       startOptions.check(config);
       const stored = sessionId ? await storedBinding(sessionId) : undefined;
-      const execution = await service.prepare(config, stored?.identity);
+      const execution = await service.prepare(
+        stored?.piConfig ? { ...config, ...stored.piConfig } : config,
+        stored?.identity,
+      );
       if (execution.runtime !== 'provider-session')
         throw new ProviderSessionChatAdapterError('unavailable', 'prepare');
+      const piCwd =
+        execution.seed.profile === 'pi'
+          ? await service.piWorkingDirectory(execution.cwd)
+          : undefined;
+      if (stored?.piCwd !== undefined && stored.piCwd !== piCwd)
+        throw new Error('The saved Pi working directory has changed.');
+      const workspaceAlias =
+        piCwd &&
+        piCwd !== execution.seed.workspacePath &&
+        piRealPath(execution.seed.workspacePath) === piCwd
+          ? execution.seed.workspacePath
+          : undefined;
       const open = await startOptions.resolve(config, {
-        workspacePath: execution.seed.workspacePath,
-        requirePtahMcp: true,
+        workspacePath: piCwd ?? execution.seed.workspacePath,
+        ...(execution.seed.profile === 'pi'
+          ? { builtInPi: true }
+          : { requirePtahMcp: true }),
       });
       // A process opened earlier (e.g. for a history read) keeps the level it
       // opened at, so a session without a level re-applies the saved one.
@@ -141,7 +183,9 @@ export function createProviderSessionChatHostPorts(
         ...(stored
           ? { resume: { nativeSessionId: stored.nativeSessionId } }
           : {}),
-        open,
+        open: piCwd
+          ? { ...open, piCwd, ...(workspaceAlias ? { workspaceAlias } : {}) }
+          : open,
         ...(permission ? { permission } : {}),
       };
     },
@@ -177,6 +221,15 @@ export function createProviderSessionChatHostPorts(
           await deps.pool.release(sessionId, 'tab-closed');
           throw new ProviderSessionChatAdapterError('cancelled', 'acquire');
         }
+        try {
+          deps.bindNativeSession?.(
+            tabId(sessionId),
+            sessionId,
+            live.nativeSessionId,
+          );
+        } catch {
+          // Optional recording cannot interrupt a provider session.
+        }
         acquired.add(sessionId);
         return live;
       } catch (error) {
@@ -193,7 +246,8 @@ export function createProviderSessionChatHostPorts(
       }
     },
     holds: (sessionId, session) => deps.pool.holds(sessionId, session),
-    initialPermission: (sessionId, session) => deps.pool.initialPermission?.(sessionId, session),
+    initialPermission: (sessionId, session) =>
+      deps.pool.initialPermission?.(sessionId, session),
     async release(sessionId, reason) {
       if (reason !== 'broken') markReleased(sessionId);
       try {
@@ -219,19 +273,26 @@ export function createProviderSessionChatHostPorts(
       }
     },
     identity: {
-      save: (sessionId, binding, title) =>
+      save: (sessionId, binding, title, questionCards) =>
         deps.metadata.updateProviderSessionExecution(
           sessionId,
           () => binding.execution,
           () => ({ ...binding.thread }),
           title,
+          questionCards,
         ),
     },
     presentation: approval.presentation,
     handlePermissionResponse: approval.handlePermissionResponse,
     tabId,
-    publish: (id, stream) =>
-      deps.broadcaster.streamEventsToWebview(id, stream, tabId(id)),
+    setTabId: (id, tab) => {
+      if (tab) tabs.set(id, tab);
+      else tabs.delete(id);
+    },
+    // The broadcaster must start iterating before the prompt can be admitted.
+    // Use the proposed tab for this stream only until the adapter commits it.
+    publish: (id, stream, target = tabId(id)) =>
+      deps.broadcaster.streamEventsToWebview(id, stream, target),
     publishNotice: async (id, events) => {
       for (const event of events) {
         await deps.webviewManager.broadcastMessage(MESSAGE_TYPES.CHAT_CHUNK, {

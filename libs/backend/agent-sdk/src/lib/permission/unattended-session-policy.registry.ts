@@ -7,7 +7,9 @@
  * reads the registry live on every tool call: a registered id gets the
  * unattended decision table; an unregistered id takes the normal path.
  */
-import { injectable } from 'tsyringe';
+import { inject, injectable } from 'tsyringe';
+import type { PermissionChangeSource, PermissionLevel } from '@ptah-extension/shared';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { SdkError } from '../errors';
 
 /** Ceiling for the reviewer window of an unattended prompt: ten minutes. */
@@ -37,6 +39,12 @@ export interface UnattendedSessionPolicy {
    * question or plan-approval card routed to the parent's tab.
    */
   readonly childLabel: string;
+  /**
+   * Set for a lane that a child session below yolo started. The lane follows
+   * the same free and prompted tool table as that child. Absent for a
+   * top-level lane, which keeps its own table.
+   */
+  readonly limitedByChild?: boolean;
 }
 
 interface RegistryEntry {
@@ -50,9 +58,79 @@ function clampDenyWindow(value: number): number {
   return Math.min(Math.floor(value), UNATTENDED_DENY_WINDOW_MAX_MS);
 }
 
+/** Reads the live permission level of a parent session by its routing id. */
+export type ParentLevelResolver = (
+  parentRoutingId: string,
+) => 'ask' | 'auto-edit' | 'yolo' | 'plan' | undefined;
+
+/** Told about each live permission level change of a session. */
+export type LevelChangeListener = (
+  sessionOrTabId: string,
+  level: PermissionLevel,
+  source: PermissionChangeSource,
+) => void | Promise<void>;
+
 @injectable()
 export class UnattendedSessionPolicyRegistry {
   private readonly entries = new Map<string, RegistryEntry>();
+  private parentLevelResolver: ParentLevelResolver | undefined;
+  private levelChangeListener: LevelChangeListener | undefined;
+
+  constructor(
+    @inject(TOKENS.LOGGER, { isOptional: true })
+    private readonly logger?: Logger,
+  ) {}
+
+  /**
+   * The host installs one resolver. A resumed child reads the current level
+   * of its parent through it, so every runtime applies the same rule.
+   */
+  setParentLevelResolver(resolver: ParentLevelResolver | undefined): void {
+    this.parentLevelResolver = resolver;
+  }
+
+  /** The live level of the parent, or `undefined` when it is not available. */
+  parentLevelOf(
+    parentRoutingId: string | undefined,
+  ): 'ask' | 'auto-edit' | 'yolo' | 'plan' | undefined {
+    if (!parentRoutingId || !this.parentLevelResolver) return undefined;
+    try {
+      return this.parentLevelResolver(parentRoutingId);
+    } catch {
+      // degradation-audit: reported - an unreadable parent level falls back to the stored level.
+      return undefined;
+    }
+  }
+
+  /** The host installs one listener; `undefined` removes it. */
+  setLevelChangeListener(listener: LevelChangeListener | undefined): void {
+    this.levelChangeListener = listener;
+  }
+
+  /**
+   * Each runtime calls this after a live level change succeeded. It never
+   * throws and does not wait: a listener error must not fail the change.
+   */
+  notifyLevelChange(
+    sessionOrTabId: string,
+    level: PermissionLevel,
+    source: PermissionChangeSource,
+  ): void {
+    const report = (error: unknown) =>
+      this.logger?.error(
+        '[UnattendedSessionPolicyRegistry] level change listener failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    try {
+      // degradation-audit: reported - report() logs a listener that rejects.
+      void Promise.resolve(
+        this.levelChangeListener?.(sessionOrTabId, level, source),
+      ).catch(report);
+    } catch (error) {
+      // degradation-audit: reported - the live level applies; only the listener failed.
+      report(error);
+    }
+  }
 
   /**
    * Register (or replace) the policy for a routing id. The returned disposer
@@ -76,6 +154,7 @@ export class UnattendedSessionPolicyRegistry {
           ? { parentRoutingId: policy.parentRoutingId }
           : {}),
         childLabel: policy.childLabel,
+        ...(policy.limitedByChild ? { limitedByChild: true } : {}),
       }),
     };
     this.entries.set(routingId, entry);
@@ -85,6 +164,16 @@ export class UnattendedSessionPolicyRegistry {
         this.entries.delete(routingId);
       }
     };
+  }
+
+  /**
+   * Removes the registration that the caller read with `get`, no matter who
+   * registered it. Each registration has its own policy object, so a newer
+   * registration of the id stays, also one with the same content.
+   */
+  releaseIfCurrent(routingId: string, policy: UnattendedSessionPolicy): boolean {
+    if (this.entries.get(routingId)?.policy !== policy) return false;
+    return this.entries.delete(routingId);
   }
 
   get(routingId: string | undefined): UnattendedSessionPolicy | undefined {

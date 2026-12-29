@@ -1,9 +1,13 @@
-import type { FlatStreamEventUnion } from '@ptah-extension/shared';
+import type {
+  FlatStreamEventUnion,
+  MachinesEventPayload,
+} from '@ptah-extension/shared';
 import { displayBlockValue, hasCollidingKeys } from '../utils/display-text';
 import {
   hasEventFields,
   isFlatEventType,
   isRecord,
+  isTranscriptData,
 } from './transcript-event-validators';
 
 /**
@@ -74,6 +78,11 @@ function mergeStream(
     return { ...existing, delta: existing.delta + next.delta };
   }
   return next;
+}
+
+/** A history event and its live equivalent can carry different provider ids. */
+export function transcriptRowId(event: FlatStreamEventUnion): string {
+  return slotKey(event) ?? `event:${event.id}`;
 }
 
 /** Add one event under the rules above. Returns `events` itself when nothing changes. */
@@ -164,4 +173,39 @@ export function parseFlatStreamEvents(
     if (event !== null) parsed.push(event);
   }
   return parsed;
+}
+
+/** Retain only transcript payloads. Other log records still fill sequence gaps. */
+export function parseTranscriptRecord(
+  value: unknown,
+  machineId: string,
+  sessionId: string,
+): MachinesEventPayload | null {
+  if (!isRecord(value) || !isTranscriptData(value)) return null;
+  const { epoch, seq, type, payload } = value;
+  if (
+    value['machineId'] !== machineId ||
+    value['sessionId'] !== sessionId ||
+    typeof epoch !== 'string' ||
+    !epoch ||
+    typeof seq !== 'number' ||
+    !Number.isSafeInteger(seq) ||
+    seq < 1 ||
+    typeof type !== 'string' ||
+    !type
+  )
+    return null;
+  const record = { machineId, sessionId, epoch, seq, type };
+  if (type === 'chat:chunk') {
+    const event = isRecord(payload) && parseFlatStreamEvent(payload['event']);
+    return event ? { ...record, payload: { event } } : null;
+  }
+  if (type === 'worker:baseline') {
+    if (!isRecord(payload) || !Array.isArray(payload['events'])) return null;
+    const events = parseFlatStreamEvents(payload['events']);
+    return events.length === payload['events'].length
+      ? { ...record, payload: { events } }
+      : null;
+  }
+  return { ...record, payload: null };
 }

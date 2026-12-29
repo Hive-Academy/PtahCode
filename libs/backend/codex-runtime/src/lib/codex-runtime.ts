@@ -3,12 +3,13 @@ import type { SpawnedProcessHandle } from '@ptah-extension/platform-core';
 import { redactCodexDiagnostics } from './codex-stderr-tail';
 import {
   CodexAppServerProcess,
+  CodexApiOpenError,
   CodexHomeMismatchError,
   CodexProcessFailureError,
   CodexRequestRejectedError,
   CodexUnsupportedMethodError,
 } from './codex-app-server-process';
-import { buildCodexThreadConfig } from './codex-mcp-config';
+import { buildCodexThreadConfig, mergeCodexApiProviderConfig } from './codex-mcp-config';
 import { CodexResumeProfileChangedError } from './codex-resume-profile-error';
 import {
   CodexSessionHistoryError,
@@ -25,9 +26,10 @@ import {
   type CodexChildBudgetObserver,
   type CodexChildBudgetPort,
 } from './codex-child-budget-observer';
-import type { CodexExecutableSelection, CodexSelection } from './select-codex-executable';
+import { assertCodexApiExecutableSupported, type CodexExecutableSelection, type CodexSelection } from './select-codex-executable';
 import type { IProcessSpawner } from './codex-runtime-ports';
 import type {
+  CodexApiLaunchCredentialPort,
   CodexContext,
   CodexExecutionProfile,
   CodexMcpSecrets,
@@ -65,6 +67,28 @@ function rejectedConfigKey(stderr: string): string | undefined {
 /** Only a config headline, never an RPC code alone, proves a config refusal. */
 function isPreTurnConfigRejection(stderr: string): boolean {
   return /error loading config|failed to load (?:bootstrap )?config(?:uration)?|error parsing -c overrides|invalid override|invalid configuration|unknown (?:config(?:uration)? )?(?:key|field)|failed to (?:parse|deserialize)[^\n]*(?:config|toml)/i.test(stderr);
+}
+
+export interface CodexOpenOptions {
+  readonly preserveTurnSettings?: boolean;
+  readonly signal?: AbortSignal;
+  readonly apiCredential?: CodexApiLaunchCredentialPort;
+}
+
+function requireApiCredential(options?: CodexOpenOptions): CodexApiLaunchCredentialPort {
+  try {
+    const credential = options?.apiCredential;
+    if (credential) return credential;
+  } catch {
+    // A host accessor can throw with the raw store error as its cause.
+  }
+  throw new CodexApiOpenError('codexApiKeyUnavailable');
+}
+
+function assertThreadProvider(profile: CodexExecutionProfile, resume: CodexThreadIdentity): void {
+  if (resume.providerId !== profile.providerId ||
+      resume.apiTransport !== (profile.providerId === 'codex-api' ? 'env-key' : undefined))
+    throw new Error('This thread was created under a different Codex provider or legacy login. Start a new thread to continue.');
 }
 
 export interface CodexRateLimitsUpdate {
@@ -213,6 +237,7 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
     { readonly controller: AbortController; readonly done: Promise<void> }
   >();
   private readonly contextSelections = new WeakMap<CodexContext, CodexSelection>();
+  private readonly apiCredentials = new WeakMap<CodexContext, CodexApiLaunchCredentialPort>();
   private closed = false;
 
   constructor(private readonly options: RuntimeOptions) {}
@@ -268,7 +293,10 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
   ): Promise<T> {
     if (profile.normalizedHome !== resume.normalizedHome)
       throw new CodexSessionHistoryError('homeMismatch');
-    const executable = (await this.options.selectionSnapshot.selectForOpen()).selected;
+    assertThreadProvider(profile, resume);
+    const { selected: executable, bundledFallback } = await this.options.selectionSnapshot.selectForOpen();
+    if (profile.providerId === 'codex-api')
+      await assertCodexApiExecutableSupported(executable, bundledFallback);
     const process = new CodexAppServerProcess(
       this.options.spawner,
       executable,
@@ -278,6 +306,7 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         onRequest: async () => { throw new Error('History reader rejects server requests'); },
       },
       this.options.logger,
+      undefined, undefined, 'history',
     );
     try {
       await process.start(signal);
@@ -299,10 +328,10 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
     resume?: CodexThreadIdentity,
     secrets?: CodexMcpSecrets,
     selection?: CodexSelection,
-    options?: { readonly preserveTurnSettings?: boolean; readonly signal?: AbortSignal },
+    options?: CodexOpenOptions,
   ): Promise<CodexContext> {
     return this.runPendingOpen(profile.contextId, options?.signal, (signal) =>
-      this.openContext(profile, signal, resume, secrets, selection, options?.preserveTurnSettings),
+      this.openContext(profile, signal, resume, secrets, selection, options),
     );
   }
 
@@ -347,20 +376,20 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
     resume?: CodexThreadIdentity,
     secrets?: CodexMcpSecrets,
     selection?: CodexSelection,
-    preserveTurnSettings?: boolean,
+    options?: CodexOpenOptions,
   ): Promise<CodexContext> {
     this.assertOpen(signal);
     if (this.contexts.has(profile.contextId))
       throw new Error('Codex context is already open');
     if (!this.options.sink || typeof this.options.sink.request !== 'function')
       throw new Error('Codex approval presentation is required');
+    if (resume) assertThreadProvider(profile, resume);
     if (
       resume &&
       (
         [
           'contextId',
           'normalizedHome',
-          'providerId',
           'workspaceId',
         ] as const
       ).some((key) => resume[key] !== profile[key])
@@ -380,9 +409,16 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         'Codex profile requires unsupported runtime configuration',
       );
     // Built before any spawn; an unresolved secret reference refuses the open.
-    const mcpConfig = buildCodexThreadConfig(profile, secrets);
+    const isApi = profile.providerId === 'codex-api';
+    const consumerConfig = buildCodexThreadConfig(profile, secrets);
     const openedSelection = selection ?? await this.options.selectionSnapshot.selectForOpen();
     let executable: CodexExecutableSelection = openedSelection.selected;
+    if (isApi) {
+      await assertCodexApiExecutableSupported(executable, openedSelection.bundledFallback);
+      this.assertOpen(signal);
+    }
+    const api = isApi ? mergeCodexApiProviderConfig(consumerConfig, profile.apiProvider) : undefined;
+    const apiCredential = isApi ? requireApiCredential(options) : undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
       this.assertOpen(signal);
       const generation =
@@ -407,16 +443,17 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
           },
         },
       };
-      const observer = this.options.usage?.onRateLimitsUpdated
+      const observer = !isApi && this.options.usage?.onRateLimitsUpdated
         ? new RateLimitsObserver(guardedOptions, profile)
         : undefined;
       const context = new RuntimeContext(
         { ...guardedOptions, executable,
+          ...(api ? { modelProvider: api.modelProvider, apiCredential } : {}),
           ...(observer ? { spawner: observer.spawner } : {}) },
         this.rules,
         profile,
         generation,
-        mcpConfig,
+        api?.config ?? consumerConfig,
         () => {
           if (this.contexts.get(profile.contextId) === context)
             this.contexts.delete(profile.contextId);
@@ -431,20 +468,21 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
       const onAbort = () => { void context.close(); };
       signal.addEventListener('abort', onAbort, { once: true });
       try {
-        await context.open(resume, preserveTurnSettings);
+        await context.open(resume, options?.preserveTurnSettings);
         this.assertOpen(signal);
         try {
           await context.listModels();
         } catch (error: unknown) {
           if (error instanceof CodexUnsupportedMethodError) throw error;
           this.options.logger.warn('Codex model catalog is unavailable', {
-            errorClass: errorClass(error),
+            errorClass: isApi ? 'codexApiProviderUnsupported' : errorClass(error),
           });
         }
         this.assertOpen(signal);
-        this.options.usage?.onContextOpened?.(profile.contextId);
+        if (!isApi) this.options.usage?.onContextOpened?.(profile.contextId);
         this.assertOpen(signal);
         observer?.activate();
+        if (apiCredential) this.apiCredentials.set(context, apiCredential);
         this.contextSelections.set(context, executable === openedSelection.selected
           ? openedSelection : { selected: executable });
         // Only desktop chat feeds the slash picker; gateway and lane contexts
@@ -461,12 +499,24 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         if (error instanceof CodexUnsupportedMethodError &&
             executable.source === 'installed' && attempt === 0 &&
             ['initialize', 'model/list', 'thread/start', 'thread/resume'].includes(error.method)) {
-          executable = await this.options.selectionSnapshot.activateFallback(executable, error.method);
+          executable = await this.activateFallback(executable, error.method, isApi);
+          if (isApi) await assertCodexApiExecutableSupported(executable);
           this.assertOpen(signal);
           this.options.logger.info('Codex switched to bundled executable', {
-            method: error.method, version: executable.version,
+            method: error.method, ...(!isApi && { version: executable.version }),
           });
           continue;
+        }
+        if (isApi) {
+          // Even a syntactically valid rejected key or nested cause can be
+          // the credential. Classify the scrubbed tail and discard all text.
+          const code = error instanceof CodexApiOpenError ? error.code
+            : isPreTurnConfigRejection(context.stderrTail(2048)) ||
+              (error instanceof CodexRequestRejectedError &&
+                (error.method === 'thread/start' || error.method === 'thread/resume'))
+              ? 'codexApiConfigRejected' : 'codexApiProviderUnsupported';
+          this.options.logger.error('Codex context could not be opened', { code });
+          throw new CodexApiOpenError(code);
         }
         const method =
           error instanceof CodexProcessFailureError ||
@@ -523,6 +573,17 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
     throw new Error('Codex context could not be opened');
   }
 
+  private async activateFallback(
+    selected: CodexExecutableSelection, method: string, isApi: boolean,
+  ): Promise<CodexExecutableSelection> {
+    try {
+      return await this.options.selectionSnapshot.activateFallback(selected, method);
+    } catch (error) {
+      if (isApi) throw new CodexApiOpenError('codexApiProviderUnsupported');
+      throw error;
+    }
+  }
+
   /** Remember an unsupported installed executable for later opens in this host scope. */
   markUnsupported(context: CodexContext, method: string): boolean {
     const selection = this.contextSelections.get(context);
@@ -547,9 +608,11 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
     return this.runPendingOpen(profile.contextId, undefined, async (signal) => {
       await context.close();
       this.assertOpen(signal);
-      const fallback = await this.options.selectionSnapshot.activateFallback(selection.selected, method);
+      const fallback = await this.activateFallback(selection.selected, method, profile.providerId === 'codex-api');
       this.assertOpen(signal);
-      return this.openContext(profile, signal, resume, secrets, { selected: fallback });
+      return this.openContext(profile, signal, resume, secrets, { selected: fallback }, {
+        apiCredential: this.apiCredentials.get(context),
+      });
     });
   }
 

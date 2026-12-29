@@ -19,6 +19,7 @@ import type {
   RequestPermissionRequest,
 } from '@agentclientprotocol/sdk';
 import type {
+  ProviderAvailableCommand,
   ProviderMcpAttachment,
   ProviderSessionLogger,
   ProviderUsage,
@@ -35,11 +36,7 @@ import type {
  * change. Mirrors `LaneModelSource` in `cli-agent-runtime`.
  */
 export type AcpModelSource =
-  | 'request'
-  | 'setting'
-  | 'ptah-default'
-  | 'cli-default'
-  | 'route';
+  'request' | 'setting' | 'ptah-default' | 'cli-default' | 'route';
 
 /**
  * The per-session settings a profile and the runner read. A lane passes its
@@ -176,7 +173,10 @@ export type AcpCancelBehavior = 'await-reply' | 'kill';
  * only, so the mapping needs no spawn options and a stopped lane can derive
  * its effort levels from the lane record's model.
  */
-export type AcpSessionConfigInput = Pick<AcpSessionOptions, 'model' | 'reasoningEffort'>;
+export type AcpSessionConfigInput = Pick<
+  AcpSessionOptions,
+  'model' | 'reasoningEffort'
+>;
 
 /** Vendor extension hooks. Unknown methods fall through to the runner. */
 export interface AcpExtensionHooks {
@@ -216,6 +216,8 @@ export interface AcpExtensionHooks {
 }
 
 export interface AcpVendorProfile {
+  readonly steersWithPrompt?: (init: InitializeResponse) => boolean;
+  readonly coldStartChatCommands?: readonly ProviderAvailableCommand[];
   /** The lane type this profile serves. */
   readonly vendor: CliType;
   /** Human name used in every message, e.g. "Grok". */
@@ -224,6 +226,22 @@ export interface AcpVendorProfile {
   readonly signInHint: string;
   /** Default `kill`: interrupt is offered only for `await-reply`. */
   readonly cancelBehavior?: AcpCancelBehavior;
+  /** True when `usage_update` marks the end of a model reply step (e.g. Antigravity). */
+  readonly replyEndsWithUsageUpdate?: boolean;
+  /**
+   * True when an ACP tool call should surface as a running shell tile while
+   * the turn continues (Antigravity chat only).
+   */
+  readonly isBackgroundTool?: (tool: {
+    readonly title?: string;
+    readonly kind?: string;
+    readonly input?: Record<string, unknown>;
+    readonly isTaskTool?: boolean;
+    readonly presentation?: {
+      readonly toolName: string;
+      readonly input?: Record<string, unknown>;
+    };
+  }) => boolean;
   /**
    * Advertised slash commands a lane hides from its `/` list and refuses when
    * typed (names without `/`), because they change the permission policy the
@@ -237,8 +255,7 @@ export interface AcpVendorProfile {
    * `undefined` means no `authenticate` attempt.
    */
   readonly authMethod?:
-    | string
-    | ((options: AcpSessionOptions) => string | undefined);
+    string | ((options: AcpSessionOptions) => string | undefined);
   /** Use only advertised binding controls and pass negotiated capabilities to MCP setup. */
   readonly strictAdvertisedControls?: boolean;
   /**
@@ -253,7 +270,9 @@ export interface AcpVendorProfile {
     capabilities?: InitializeResponse['agentCapabilities'],
   ): readonly McpServer[];
   /** Optional `_meta` for `initialize`. */
-  initializeMeta?(options: AcpSessionOptions): Record<string, unknown> | undefined;
+  initializeMeta?(
+    options: AcpSessionOptions,
+  ): Record<string, unknown> | undefined;
   /** Optional `_meta` for `session/new`. */
   sessionMeta?(options: AcpSessionOptions): Record<string, unknown> | undefined;
   /**
@@ -308,7 +327,9 @@ export interface AcpVendorProfile {
    * Config to apply after session setup and before the first prompt. Entries
    * whose `configId` the session did not advertise are skipped with an `info`.
    */
-  sessionConfig?(options: AcpSessionConfigInput): readonly AcpSessionConfigEntry[];
+  sessionConfig?(
+    options: AcpSessionConfigInput,
+  ): readonly AcpSessionConfigEntry[];
   /** Id of the agent's select option that reports the current effort and choices. */
   readonly effortConfigId?: string;
   /** Vendor extension hooks. Omit to report every unknown notification once. */

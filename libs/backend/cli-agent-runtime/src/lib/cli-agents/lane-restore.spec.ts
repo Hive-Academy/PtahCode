@@ -40,6 +40,24 @@ function ref(overrides: Partial<CliSessionReference> = {}): CliSessionReference 
 }
 
 describe('restoreLaneIdentity', () => {
+  it('restores the limit of a lane that a limited child started', () => {
+    expect(restoreLaneIdentity(ref({ limitedByChild: true }))).toMatchObject({ limitedByChild: true });
+  });
+
+  it('restores the unrestricted mark of a lane that a yolo child started', () => {
+    expect(restoreLaneIdentity(ref({ unrestrictedByChild: true }))).toMatchObject({ unrestrictedByChild: true });
+  });
+
+  it('lets the limit win over an unrestricted mark and ignores an unreadable mark', () => {
+    expect(restoreLaneIdentity(ref({ limitedByChild: true, unrestrictedByChild: true }))).not.toHaveProperty('unrestrictedByChild');
+    expect(restoreLaneIdentity(ref({ unrestrictedByChild: 'true' as never }))).not.toHaveProperty('unrestrictedByChild');
+  });
+
+  it.each([undefined, false, 'true', 1])('restores no limit from the stored value %p', (value) => {
+    const restored = restoreLaneIdentity(ref({ limitedByChild: value as never }));
+    expect(restored).not.toHaveProperty('limitedByChild');
+  });
+
   it('restores the Ptah CLI agent name and drops a blank one (TASK_2026_905)', () => {
     expect(
       restoreLaneIdentity(ref({ ptahCliId: 'glm-id', ptahCliName: 'Glm' })),

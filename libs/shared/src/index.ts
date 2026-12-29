@@ -17,6 +17,7 @@ export * from './lib/types/permission.parsers';
 export * from './lib/types/quality-assessment.types';
 export * from './lib/types/reliable-workflow.types';
 export * from './lib/types/rpc.types';
+export { isValidSpacePath } from './mcp-apps-contracts/space-path';
 export * from './lib/types/rpc-bots.types';
 export * from './lib/types/rpc-bots.schemas';
 export * from './lib/types/rpc/machine-security-profile';
@@ -31,6 +32,7 @@ export * from './lib/types/model-autopilot.types';
 export * from './lib/types/agent-process.types';
 export * from './lib/types/cli-lane-defaults.types';
 export * from './lib/types/lane-outcome.types';
+export * from './lib/types/benchmark-source.types';
 export * from './lib/types/lane-facts.types';
 export * from './lib/types/model-cap.types';
 export * from './lib/types/routing-bypass.types';
@@ -96,6 +98,12 @@ export * from './lib/utils/skill-document';
 export * from './lib/types/wizard';
 export * from './lib/types/rpc/rpc-harness.types';
 export * from './lib/types/rpc/rpc-harness-proposal.types';
+export * from './lib/types/rpc/rpc-project-state.types';
+export * from './lib/types/project-state.types';
+export * from './lib/types/project-state.root';
+export * from './lib/types/project-state.build-path';
+export * from './lib/types/project-state.terms';
+export * from './lib/blueprints/blueprint.types';
 export * from './lib/types/rpc/rpc-error-codes.types';
 export * from './lib/types/rpc/rpc-persistence.types';
 export * from './lib/types/rpc/rpc-readiness.types';
@@ -128,7 +136,14 @@ export type {
 } from './lib/types/rpc/rpc-auth.types';
 export { SCOPED_SETTING_KEYS } from './lib/types/rpc/rpc-auth.types';
 
-export type { ApiLaneSpend, AppliedModelRate, LaneModelRate, LaneSpend, LaneSpendPeriod, PlanLaneUsage } from './lib/types/rpc-lane-spend.types';
+export type {
+  ApiLaneSpend,
+  AppliedModelRate,
+  LaneModelRate,
+  LaneSpend,
+  LaneSpendPeriod,
+  PlanLaneUsage,
+} from './lib/types/rpc-lane-spend.types';
 
 export type { AgentLaneSpendResult } from './lib/types/rpc/rpc-lane-plan-limits.types';
 

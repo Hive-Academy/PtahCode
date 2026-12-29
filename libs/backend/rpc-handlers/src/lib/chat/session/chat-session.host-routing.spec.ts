@@ -61,6 +61,10 @@ import { createMockModelSettings } from '../../../test-utils/mock-settings';
 import type { AdmitUserTurnInput } from '../host-routing/host-routing.coordinator';
 import { ChatSessionService } from './chat-session.service';
 import { SessionMcpStatusRegistry } from './session-mcp-status.registry';
+import { SessionAdmissionRefusedError, SessionIdResolvedCallbackRegistry } from '@ptah-extension/agent-sdk';
+import { TOKENS } from '@ptah-extension/vscode-core';
+import { container } from 'tsyringe';
+import { createPinFixture } from '../../../test-utils/user-lane-pin-fixture';
 
 // A slash follow-up validates its execution root on disk, so the workspace
 // must exist.
@@ -76,6 +80,9 @@ const PROMPT = 'add retries to the uploader';
 type AdmitMock = jest.Mock<unknown, [AdmitUserTurnInput]>;
 
 interface HarnessOptions {
+  pins?: ReturnType<typeof createPinFixture>;
+  completionText?: string;
+  metadata?: { workingDirectory?: string; providerSessionThread?: { nativeSessionId: string } };
   /** `undefined` builds the service without a coordinator (VS Code, CLI). */
   admitUserTurn?: AdmitMock;
   intercept?: jest.Mock;
@@ -94,6 +101,7 @@ interface HarnessOptions {
 }
 
 interface Harness {
+  sessionIds: SessionIdResolvedCallbackRegistry;
   service: ChatSessionService;
   logger: ReturnType<typeof createMockLogger>;
   startChatSession: jest.Mock;
@@ -105,6 +113,9 @@ interface Harness {
 function makeHarness(opts: HarnessOptions = {}): Harness {
   const stream = { [Symbol.asyncIterator]: jest.fn() };
   const logger = createMockLogger();
+  const scope = opts.pins?.scope ?? container.createChildContainer();
+  scope.registerInstance(TOKENS.LOGGER, logger);
+  const sessionIds = scope.resolve(SessionIdResolvedCallbackRegistry);
   const startChatSession =
     opts.startChatSession ?? jest.fn().mockResolvedValue(stream);
   const resumeSession = jest.fn().mockResolvedValue(stream);
@@ -152,7 +163,7 @@ function makeHarness(opts: HarnessOptions = {}): Harness {
         opts.intercept ?? jest.fn().mockReturnValue({ action: 'passthrough' }),
     } as never,
     {
-      get: jest.fn().mockResolvedValue(null),
+      get: jest.fn().mockResolvedValue(opts.metadata ?? null),
       getCliSessionsForRestore: jest.fn().mockResolvedValue([]),
     } as never,
     createMockWorkspaceProvider({ folders: [WORKSPACE] }) as never,
@@ -182,8 +193,8 @@ function makeHarness(opts: HarnessOptions = {}): Harness {
       injectInterruptedAgentsContext: jest
         .fn()
         .mockImplementation(async (prompt: string) => ({
-          prompt,
-          injected: false,
+          prompt: opts.completionText ? `${prompt}\n${opts.completionText}` : prompt,
+          injected: Boolean(opts.completionText),
           commit: async () => undefined,
           release: () => undefined,
         })),
@@ -211,11 +222,20 @@ function makeHarness(opts: HarnessOptions = {}): Harness {
     undefined,
     undefined,
     hostRouting,
-    undefined,
+    sessionIds,
     { ...createFakeDriverLockCoordinator(), ...opts.driverLock } as never,
+    undefined, // file system provider
+    undefined, // follow-up queue
+    undefined, // child model catalog
+    undefined, // child registry
+    undefined, // lifecycle manager
+    undefined, // turn state registry
+    undefined, // live chat sessions
+    opts.pins?.recorder,
   );
 
   return {
+    sessionIds,
     service,
     logger,
     startChatSession,
@@ -249,6 +269,148 @@ function loggedText(calls: ReadonlyArray<readonly unknown[]>): string {
 function neverSettles(): Promise<never> {
   return new Promise<never>(() => undefined);
 }
+
+describe('ChatSessionService user lane pins', () => {
+  it('makes the authored pin visible at SDK launch and replaces it on an unrelated turn', async () => {
+    const pins = createPinFixture();
+    const h = makeHarness({ pins });
+    h.startChatSession.mockImplementationOnce(async () => {
+      expect(pins.verify(TAB_ID, 'antigravity')).toBe('named');
+      return { [Symbol.asyncIterator]: jest.fn() };
+    });
+    await expect(h.service.startSession(startParams('use Gemini'))).resolves.toMatchObject({ success: true });
+    expect(h.startChatSession).toHaveBeenCalledTimes(1);
+    h.sendMessageToSession.mockImplementationOnce(async () => {
+      expect(pins.verify(TAB_ID, 'antigravity')).toBe('not-named');
+    });
+    await expect(h.service.continueSession(continueParams(PROMPT))).resolves.toMatchObject({ success: true });
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+    expect(pins.verify(SESSION_ID, 'antigravity')).toBe('not-named');
+  });
+
+  it('authorizes /orchestrate ... use gemini before the slash router can launch a query', async () => {
+    const pins = createPinFixture();
+    const routeFollowUpSlashCommand = jest.fn(async () => {
+      expect(pins.verify(SESSION_ID, 'antigravity')).toBe('named');
+      return { success: true, sessionId: SESSION_ID };
+    });
+    const h = makeHarness({ pins, routeFollowUpSlashCommand });
+    await expect(h.service.continueSession(continueParams('/orchestrate audit use gemini')))
+      .resolves.toMatchObject({ success: true });
+    expect(routeFollowUpSlashCommand).toHaveBeenCalledTimes(1);
+    expect(h.sendMessageToSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps completion text out of the registry while delivering it to the SDK', async () => {
+    const pins = createPinFixture();
+    const h = makeHarness({ pins, completionText: 'Codex completed the previous task' });
+    await expect(h.service.continueSession(continueParams('use Gemini'))).resolves.toMatchObject({ success: true });
+    expect(h.sendMessageToSession).toHaveBeenCalledWith(
+      SESSION_ID, 'use Gemini\nCodex completed the previous task', expect.anything(),
+    );
+    expect(pins.verify(SESSION_ID, 'antigravity')).toBe('named');
+    expect(pins.verify(SESSION_ID, 'codex')).toBe('not-named');
+  });
+
+  it.each(['start', 'continue'] as const)('preserves the previous pin on generated resume via %s', async (method) => {
+    const pins = createPinFixture();
+    const h = makeHarness({ pins });
+    await expect(h.service.continueSession(continueParams('use Gemini'))).resolves.toMatchObject({ success: true });
+    const result = method === 'start'
+      ? await h.service.startSession({ ...startParams('Resume Codex'), origin: 'generated' })
+      : await h.service.continueSession({ ...continueParams('Resume Codex'), origin: 'generated' });
+    expect(result).toMatchObject({ success: true });
+    expect(pins.verify(TAB_ID, 'antigravity')).toBe('named');
+    expect(pins.verify(TAB_ID, 'codex')).toBe('not-named');
+  });
+
+  it.each([false, true])('rolls back definite refusal with newer accepted turn = %s', async (newer) => {
+    const pins = createPinFixture();
+    const h = makeHarness({ pins });
+    await expect(h.service.continueSession(continueParams('use Gemini'))).resolves.toMatchObject({ success: true });
+    let refuse!: (reason: Error) => void;
+    const enteredSend = new Promise<void>((entered) => {
+      h.sendMessageToSession.mockImplementationOnce(() => new Promise<void>((_, reject) => {
+        refuse = reject;
+        entered();
+      }));
+    });
+    const pending = h.service.continueSession({ ...continueParams('use Codex'), admission: 'require-idle' });
+    await Promise.race([enteredSend, pending]);
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(2);
+    expect(pins.verify(SESSION_ID, 'codex')).toBe('named');
+    if (newer) {
+      await expect(h.service.continueSession(continueParams(PROMPT))).resolves.toMatchObject({ success: true });
+    }
+    refuse(new SessionAdmissionRefusedError('busy', SESSION_ID));
+    await expect(pending).resolves.toMatchObject({ success: false, errorCode: 'TURN_IN_FLIGHT' });
+    expect(pins.verify(SESSION_ID, 'antigravity')).toBe(newer ? 'not-named' : 'named');
+    expect(pins.verify(SESSION_ID, 'codex')).toBe('not-named');
+  });
+
+  it.each(['child', 'handoff'] as const)('ignores the %s launch prompt and preserves the parent pin', async (kind) => {
+    const pins = createPinFixture();
+    const h = makeHarness({ pins, metadata: { workingDirectory: WORKSPACE } });
+    await expect(h.service.continueSession(continueParams('use Gemini'))).resolves.toMatchObject({ success: true });
+    const launch = {
+      sourceSessionId: SESSION_ID, workspaceRoot: WORKSPACE, tabId: 'd33b319a-b50a-4d80-b900-ea633492e5ef',
+      sessionName: 'review', prompt: 'use Codex',
+    };
+    const result = kind === 'child'
+      ? await h.service.startAgentChildSession({ ...launch, worktreePath: WORKSPACE })
+      : await h.service.startHandoffSession({ ...launch, cwd: WORKSPACE });
+    expect(result).toMatchObject({ success: true });
+    expect(h.startChatSession).toHaveBeenCalledTimes(1);
+    expect(pins.verify(launch.tabId, 'codex')).toBe('not-named');
+    expect(pins.verify(launch.tabId, 'antigravity')).toBe('not-named');
+    expect(pins.verify(SESSION_ID, 'antigravity')).toBe('named');
+  });
+
+  it('clears the tab and its session alias on close', async () => {
+    const pins = createPinFixture();
+    const h = makeHarness({ pins });
+    await h.service.continueSession(continueParams('use Gemini'));
+    expect(pins.verify(SESSION_ID, 'antigravity')).toBe('named');
+    await h.service.noteTabClosed({ tabId: TAB_ID, sessionId: SESSION_ID });
+    expect(pins.verify(TAB_ID, 'antigravity')).toBe('not-named');
+    expect(pins.verify(SESSION_ID, 'antigravity')).toBe('not-named');
+  });
+
+  it('continues the chat when recording fails and never logs the authored prompt', async () => {
+    const pins = createPinFixture();
+    const h = makeHarness({ pins });
+    const prompt = 'use Gemini on the private draft';
+    jest.spyOn(pins.registry, 'noteUserMessage').mockImplementation(() => { throw new Error(prompt); });
+    await expect(h.service.continueSession(continueParams(prompt))).resolves.toMatchObject({ success: true });
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+    for (const method of ['debug', 'info', 'warn', 'error'] as const) {
+      expect(loggedText(h.logger[method].mock.calls)).not.toContain(prompt);
+    }
+  });
+
+  it('preserves SDK and native aliases through ID rotation and clears them when a fork replaces the tab', async () => {
+    const pins = createPinFixture();
+    const nativeSessionId = 'provider-thread-42';
+    const h = makeHarness({ pins, metadata: { providerSessionThread: { nativeSessionId } } });
+    await expect(h.service.startSession(startParams('use Gemini'))).resolves.toMatchObject({ success: true });
+    h.sessionIds.notifyAll({ tabId: TAB_ID, realSessionId: SESSION_ID, timestamp: 1 });
+    expect(pins.verify(SESSION_ID, 'antigravity')).toBe('named');
+    await expect(h.service.resumeSession({ sessionId: SESSION_ID, tabId: TAB_ID, workspacePath: WORKSPACE }))
+      .resolves.toMatchObject({ success: true });
+    expect(pins.verify(nativeSessionId, 'antigravity')).toBe('named');
+    const rebound = 'b078cebe-02db-49d8-a34f-38e5a75d2dc5';
+    h.sessionIds.notifyAll({ tabId: TAB_ID, previousSessionId: SESSION_ID, realSessionId: rebound, timestamp: 2 });
+    expect(pins.verify(SESSION_ID, 'antigravity')).toBe('not-named');
+    expect(pins.verify(rebound, 'antigravity')).toBe('named');
+    expect(pins.verify(nativeSessionId, 'antigravity')).toBe('named');
+    const forkId = 'b78715ad-96a7-41a0-81ac-b57444e3d105' as SessionId;
+    await expect(h.service.resumeSession({ sessionId: forkId, tabId: TAB_ID, workspacePath: WORKSPACE }))
+      .resolves.toMatchObject({ success: true });
+    expect(pins.verify(forkId, 'antigravity')).toBe('not-named');
+    expect(pins.verify(TAB_ID, 'antigravity')).toBe('not-named');
+    expect(pins.verify(nativeSessionId, 'antigravity')).toBe('not-named');
+  });
+});
 
 describe('ChatSessionService host routing admission', () => {
   describe('admits dispatched plain-text turns', () => {

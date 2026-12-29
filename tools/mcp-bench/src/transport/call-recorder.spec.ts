@@ -4,6 +4,28 @@ const classify = (text: string, isError = false) =>
   classifyToolResult(text, isError, 'D:/workspace');
 
 describe('classifyToolResult coverage reasons', () => {
+  it('distinguishes ranking explanations from capped coverage reasons', () => {
+    const text = JSON.stringify([
+      {
+        file: 'session-sidebar.ts',
+        score: 23,
+        reasons: [
+          'Filename contains "session"',
+          'Filename contains "sidebar"',
+          'Source code file',
+        ],
+      },
+    ]);
+    expect(
+      classifyToolResult(
+        text,
+        false,
+        'D:/workspace',
+        'ptah_relevance_rank_files',
+      ).errorClass,
+    ).toBeNull();
+  });
+
   it.each([
     ['only an unrecognised extension', ['unrecognised?']],
     [

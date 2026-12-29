@@ -68,9 +68,12 @@ function toolSupport(
 function parseRow(row: Row): ProviderModelInfo {
   const id = row['id'] as string;
   const pricing = isRow(row['pricing']) ? row['pricing'] : undefined;
+  // A model that is not loaded yet can get another size when it loads.
   const contextLength =
-    positiveFinite(row['context_length']) ??
-    positiveFinite(row['context_window']);
+    row['loaded'] === false
+      ? undefined
+      : (positiveFinite(row['context_length']) ??
+        positiveFinite(row['context_window']));
   const prices = {
     inputCostPerToken:
       parsePricingField(pricing?.['prompt']) ??

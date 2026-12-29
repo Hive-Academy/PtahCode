@@ -159,7 +159,7 @@ describe('SessionTurnStateRegistry', () => {
       expect(registry.peekOpenTurn(SESSION)).toBeUndefined();
     });
 
-    it('keeps the live generating side\'s id across rekey', () => {
+    it("keeps the live generating side's id across rekey", () => {
       const id = registry.openTurn('tab-1');
       registry.markGenerating('tab-1');
       registry.rekey('tab-1', SESSION);
@@ -368,7 +368,10 @@ describe('SessionTurnStateRegistry', () => {
       registry.markGenerating(SESSION);
       for (const tasks of [[task('a')], [task('b')], []]) {
         registry.applySnapshot(SESSION, tasks, { levelSignal: true });
-        expect(registry.get(SESSION)).toMatchObject({ phase: 'generating', backgroundTasks: tasks });
+        expect(registry.get(SESSION)).toMatchObject({
+          phase: 'generating',
+          backgroundTasks: tasks,
+        });
       }
     });
 
@@ -1139,6 +1142,80 @@ describe('SessionTurnStateRegistry', () => {
       const event = toTurnStateEvent(SESSION, registry.settleTurn(SESSION));
       expect(event.phase).toBe('failed');
       expect(event.error).toBe('rate_limit');
+    });
+
+    it('serializes Antigravity generating activity and omits it on terminal states', () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(10_000);
+      const admitted = registry.markGenerating(SESSION, {
+        generatingTasks: [],
+      });
+      expect(admitted).toMatchObject({
+        phase: 'generating',
+        revision: 1,
+        timestamp: 10_000,
+        backgroundTasks: [],
+        generatingTasks: [],
+      });
+
+      jest.setSystemTime(40_000);
+      const taskEntry = {
+        taskId: 'call-1',
+        taskType: 'local_bash',
+        description: 'Run build',
+        command: 'npm run build',
+        status: 'running' as const,
+      };
+      const updated = registry.updateGeneratingActivity(SESSION, {
+        backgroundWorking: true,
+        stallNotice: { reason: 'reply-unsettled', silentMs: 30_000 },
+        generatingTasks: [taskEntry],
+      });
+      expect(updated).toMatchObject({
+        phase: 'generating',
+        revision: 2,
+        timestamp: 10_000,
+        backgroundTasks: [],
+        backgroundWorking: true,
+        stallNotice: { reason: 'reply-unsettled', silentMs: 30_000 },
+        generatingTasks: [taskEntry],
+      });
+
+      const generatingEvent = updated
+        ? toTurnStateEvent(SESSION, updated)
+        : undefined;
+      expect(generatingEvent).toMatchObject({
+        phase: 'generating',
+        revision: 2,
+        timestamp: 10_000,
+        backgroundWorking: true,
+        stallNotice: { reason: 'reply-unsettled', silentMs: 30_000 },
+        generatingTasks: [taskEntry],
+      });
+
+      const settled = registry.settleTurn(SESSION, 'completed');
+      expect(settled.phase).toBe('idle');
+      expect('backgroundWorking' in settled).toBe(false);
+      expect('stallNotice' in settled).toBe(false);
+      expect('generatingTasks' in settled).toBe(false);
+
+      const settledEvent = toTurnStateEvent(SESSION, settled);
+      expect('backgroundWorking' in settledEvent).toBe(false);
+      expect('stallNotice' in settledEvent).toBe(false);
+      expect('generatingTasks' in settledEvent).toBe(false);
+
+      expect(
+        registry.updateGeneratingActivity(SESSION, { backgroundWorking: true }),
+      ).toBeNull();
+      jest.useRealTimers();
+    });
+
+    it('keeps markGenerating unchanged when generatingTasks is not initialized', () => {
+      const state = registry.markGenerating(SESSION);
+      if (!state) throw new Error('Expected generating state');
+      expect('generatingTasks' in state).toBe(false);
+      expect('backgroundWorking' in state).toBe(false);
+      expect('stallNotice' in state).toBe(false);
     });
   });
 });

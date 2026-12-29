@@ -53,19 +53,22 @@ describe('plain surface contract modules stay zod-free', () => {
     'mcp-apps-contracts/surface-catalog.ts',
     'lib/types/session-runtime.types.ts',
     'lib/types/phase-contract.types.ts',
+    'lib/types/project-state.types.ts',
+    'lib/types/project-state.root.ts',
+    'lib/types/project-state.build-path.ts',
+    'lib/types/project-state.terms.ts',
+    'lib/blueprints/blueprint.types.ts',
+    'lib/blueprints/build-path.refresh.ts',
     'lib/cli-version-label.ts',
-  ])(
-    'walks every relative import and re-export from %s',
-    (entry) => {
-      expect(
-        zodImports(
-          resolve(__dirname, entry),
-          (file) => readFileSync(file, 'utf8'),
-          resolveRelative,
-        ),
-      ).toEqual([]);
-    },
-  );
+  ])('walks every relative import and re-export from %s', (entry) => {
+    expect(
+      zodImports(
+        resolve(__dirname, entry),
+        (file) => readFileSync(file, 'utf8'),
+        resolveRelative,
+      ),
+    ).toEqual([]);
+  });
 
   it('detects Zod in the real surface schema module', () => {
     expect(

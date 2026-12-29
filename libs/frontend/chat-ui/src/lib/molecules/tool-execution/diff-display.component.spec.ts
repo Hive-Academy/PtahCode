@@ -213,5 +213,226 @@ describe.each([true, false])(
       expect(fromCrlf).toEqual(fromLf);
       expect(fromCrlf.counts).toBe('3 lines removed, 2 lines added');
     });
+
+    it('renders hidden-character markers when showHiddenCharacters is enabled', () => {
+      fixture.componentRef.setInput('showHiddenCharacters', true);
+      const host = render(
+        {
+          file_path: '/repo/src/source.ts',
+          old_string: 'a\r\nb',
+          new_string: 'a\u200B\nb',
+        },
+        0,
+      );
+      const markers = Array.from(
+        host.querySelectorAll('[data-hidden-character]'),
+        (el) => el.textContent,
+      );
+      expect(markers).toEqual(['U+000D', 'U+200B']);
+      expect(host.textContent).not.toContain('replacement');
+    });
+
+    it('shows an explicit note for an empty file diff when showHiddenCharacters is enabled', () => {
+      fixture.componentRef.setInput('showHiddenCharacters', true);
+      const host = render(
+        { file_path: '/repo/src/empty.ts', old_string: '', new_string: '' },
+        0,
+      );
+      expect(
+        host.querySelector('[data-testid="diff-empty-note"]')?.textContent,
+      ).toContain('Empty file');
+    });
+
+    it('omits height constraint and scrolling when constrainHeight is false', () => {
+      fixture.componentRef.setInput('constrainHeight', false);
+      const host = render(edit);
+      const block = host.querySelector('.diff-container') as HTMLElement;
+      expect(block.classList).not.toContain('max-h-64');
+      expect(block.classList).not.toContain('overflow-y-auto');
+      expect(block.getAttribute('tabindex')).toBeNull();
+    });
+
+    it('attaches ResizeObserver only when showHiddenCharacters and constrainHeight are true', () => {
+      const observe = jest.fn();
+      const disconnect = jest.fn();
+      const original = globalThis.ResizeObserver;
+      const resizeObserverMock = jest.fn(() => ({
+        observe,
+        unobserve: jest.fn(),
+        disconnect,
+      }));
+      globalThis.ResizeObserver =
+        resizeObserverMock as unknown as typeof ResizeObserver;
+      try {
+        render(edit);
+        expect(resizeObserverMock).not.toHaveBeenCalled();
+
+        fixture.componentRef.setInput('showHiddenCharacters', true);
+        fixture.detectChanges();
+        expect(resizeObserverMock).toHaveBeenCalledTimes(1);
+        expect(observe).toHaveBeenCalledTimes(1);
+
+        fixture.componentRef.setInput('constrainHeight', false);
+        fixture.detectChanges();
+        expect(disconnect).toHaveBeenCalledTimes(1);
+      } finally {
+        globalThis.ResizeObserver = original;
+      }
+    });
+
+    it('omits empty trailing-newline rows when both sides or a new file end with a newline', () => {
+      const editTrailing = render({
+        file_path: '/repo/src/config.ts',
+        old_string: 'const a = 1;\nconst b = 2;\n',
+        new_string: 'const a = 3;\nconst b = 4;\n',
+      });
+      expect(
+        Array.from(editTrailing.querySelectorAll('.diff-code')).map(
+          (el) => el.textContent,
+        ),
+      ).toEqual([
+        'const a = 1;',
+        'const b = 2;',
+        'const a = 3;',
+        'const b = 4;',
+      ]);
+      expect(
+        editTrailing.querySelector('[data-testid="diff-counts"] .sr-only')
+          ?.textContent,
+      ).toBe('2 lines removed, 2 lines added');
+
+      const writeTrailing = render({
+        file_path: '/repo/src/greeting.ts',
+        old_string: '',
+        new_string: 'export const x = 1;\nexport const y = 2;\n',
+      });
+      expect(
+        Array.from(writeTrailing.querySelectorAll('.diff-code')).map(
+          (el) => el.textContent,
+        ),
+      ).toEqual(['export const x = 1;', 'export const y = 2;']);
+      expect(
+        writeTrailing.querySelector('[data-testid="diff-counts"] .sr-only')
+          ?.textContent,
+      ).toBe('0 lines removed, 2 lines added');
+    });
+
+    it('keeps real trailing-newline additions, removals, and CRLF-to-LF changes visible', () => {
+      const addedNewline = render({
+        file_path: '/repo/src/a.ts',
+        old_string: 'const a = 1;',
+        new_string: 'const a = 1;\n',
+      });
+      expect(
+        addedNewline.querySelectorAll('[data-kind="removed"]'),
+      ).toHaveLength(1);
+      expect(addedNewline.querySelectorAll('[data-kind="added"]')).toHaveLength(
+        2,
+      );
+
+      const removedNewline = render({
+        file_path: '/repo/src/a.ts',
+        old_string: 'const a = 1;\n',
+        new_string: 'const a = 1;',
+      });
+      expect(
+        removedNewline.querySelectorAll('[data-kind="removed"]'),
+      ).toHaveLength(2);
+      expect(
+        removedNewline.querySelectorAll('[data-kind="added"]'),
+      ).toHaveLength(1);
+
+      fixture.componentRef.setInput('showHiddenCharacters', true);
+      const crlfToLf = render(
+        {
+          file_path: '/repo/src/a.ts',
+          old_string: 'const a = 1;\r\n',
+          new_string: 'const a = 1;\n',
+        },
+        0,
+      );
+      expect(
+        Array.from(
+          crlfToLf.querySelectorAll('[data-hidden-character]'),
+          (el) => el.textContent,
+        ),
+      ).toEqual(['U+000D']);
+      expect(crlfToLf.querySelectorAll('.diff-row')).toHaveLength(2);
+    });
+
+    it('does not collapse a single-newline file into an empty diff', () => {
+      fixture.componentRef.setInput('showHiddenCharacters', true);
+      const singleNewline = render(
+        {
+          file_path: '/repo/src/nl.ts',
+          old_string: '',
+          new_string: '\n',
+        },
+        0,
+      );
+      expect(
+        singleNewline.querySelector('[data-testid="diff-empty-note"]'),
+      ).toBeNull();
+      expect(
+        singleNewline.querySelectorAll('[data-kind="added"]'),
+      ).toHaveLength(2);
+    });
+
+    it('distinguishes one-sided diffs with and without a trailing newline via a note', () => {
+      const editWithTrailing = render({
+        file_path: '/repo/src/both.ts',
+        old_string: 'a\n',
+        new_string: 'b\n',
+      });
+      expect(
+        editWithTrailing.querySelector(
+          '[data-testid="diff-trailing-newline-note"]',
+        ),
+      ).toBeNull();
+
+      const newWithoutTrailing = render({
+        file_path: '/repo/src/new.ts',
+        old_string: '',
+        new_string: 'x',
+      });
+      expect(
+        newWithoutTrailing.querySelector(
+          '[data-testid="diff-trailing-newline-note"]',
+        ),
+      ).toBeNull();
+
+      const newWithTrailing = render({
+        file_path: '/repo/src/new.ts',
+        old_string: '',
+        new_string: 'x\n',
+      });
+      expect(
+        newWithTrailing
+          .querySelector('[data-testid="diff-trailing-newline-note"]')
+          ?.textContent?.trim(),
+      ).toBe('Ends with trailing newline');
+
+      const deletedWithoutTrailing = render({
+        file_path: '/repo/src/old.ts',
+        old_string: 'x',
+        new_string: '',
+      });
+      expect(
+        deletedWithoutTrailing.querySelector(
+          '[data-testid="diff-trailing-newline-note"]',
+        ),
+      ).toBeNull();
+
+      const deletedWithTrailing = render({
+        file_path: '/repo/src/old.ts',
+        old_string: 'x\n',
+        new_string: '',
+      });
+      expect(
+        deletedWithTrailing
+          .querySelector('[data-testid="diff-trailing-newline-note"]')
+          ?.textContent?.trim(),
+      ).toBe('Ended with trailing newline');
+    });
   },
 );

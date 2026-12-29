@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2452_d902
-status: in_review
+status: done
 type: FEATURE
 title: Enforce orchestrator-only role for Command Center main agent (P3)
 depends_on: []

@@ -1,4 +1,9 @@
-import type { AppliedModelRate, PhaseKind, SessionCostBasis } from '@ptah-extension/shared';
+import type { FirstCallMetrics } from '../first-call-metrics';
+import type {
+  AppliedModelRate,
+  PhaseKind,
+  SessionCostBasis,
+} from '@ptah-extension/shared';
 
 /** Declared in shared so renderer and lane segments use the same scope vocabulary. */
 export type { UsageScope } from '@ptah-extension/shared';
@@ -115,6 +120,9 @@ export interface SessionUsageTotals {
 
 /** Host-neutral write boundary; callers handle rejection without interrupting a stream. */
 export interface SessionUsageSink {
+  /** Local only. Never included in spend, sync or failure reporting. */
+  recordFirstCall?(sample: FirstCallMetrics): Promise<void>;
+
   recordUsage(event: SessionUsageContribution): Promise<void> | void;
   /**
    * Read back what `producer` persisted for `sessionId`, after every write

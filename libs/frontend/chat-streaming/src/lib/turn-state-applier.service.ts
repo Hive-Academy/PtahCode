@@ -38,7 +38,7 @@
  * above still holds for that probe in full.
  */
 
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import {
   SessionId,
   UNKNOWN_AGENT_TOOL_CALL_ID,
@@ -50,7 +50,12 @@ import {
   SessionLivenessRegistry,
   TabManagerService,
 } from '@ptah-extension/chat-state';
-import type { TabState } from '@ptah-extension/chat-types';
+import {
+  isAntigravityProviderId,
+  isAntigravityTurnState,
+  type TabState,
+} from '@ptah-extension/chat-types';
+import { BackgroundTaskStore } from './background-task.store';
 import { MessageFinalizationService } from './message-finalization.service';
 import { PermissionHandlerService } from './permission-handler.service';
 import { QueuedPromptRecord } from './queued-prompt-record.service';
@@ -71,11 +76,24 @@ export class TurnStateApplier {
   private readonly liveness = inject(SessionLivenessRegistry);
   private readonly permissionHandler = inject(PermissionHandlerService);
   private readonly queuedPrompts = inject(QueuedPromptRecord);
+  private readonly backgroundTasks = inject(BackgroundTaskStore);
+  /**
+   * Sessions observed with Antigravity `generatingTasks` so a subsequent
+   * terminal revision (which omits `generatingTasks`) can still clear their
+   * tiles even when no tab resolves or `tab.providerId` was unset.
+   */
+  private readonly antigravityTileSessions = new Set<string>();
   /**
    * Last accepted revision per session for events that resolve no tab. Keyed
    * by session id; bounded by `SURFACE_REVISION_MAP_LIMIT`.
    */
-  private readonly surfaceRevisions = new Map<string, number>();
+  private readonly surfaceRevisions = signal<ReadonlyMap<string, number>>(
+    new Map(),
+  );
+
+  public surfaceRevisionFor(sessionId: string): number | undefined {
+    return this.surfaceRevisions().get(sessionId);
+  }
 
   /**
    * Apply one `turn_state` event.
@@ -165,6 +183,15 @@ export class TurnStateApplier {
       }
     }
 
+    const hasAntigravityTarget = targets.some(({ tab }) =>
+      isAntigravityTurnState(tab, event),
+    );
+    const hasNonAntigravityTarget = targets.some(
+      ({ tab }) =>
+        tab.providerId !== undefined &&
+        !isAntigravityProviderId(tab.providerId),
+    );
+
     for (const { tab } of targets) {
       const finalAssistantMessageId = finalIds.get(tab.id);
       if (finalAssistantMessageId === undefined) {
@@ -179,6 +206,11 @@ export class TurnStateApplier {
     if (!event.sessionId) return;
 
     if (targets.length > 0) {
+      this.reconcileGeneratingTiles(
+        event,
+        hasAntigravityTarget,
+        hasNonAntigravityTarget,
+      );
       const workspacePath = targets.find(
         (t) => t.workspacePath !== undefined,
       )?.workspacePath;
@@ -206,21 +238,105 @@ export class TurnStateApplier {
       });
       return;
     }
+    this.reconcileGeneratingTiles(event, false, false);
     this.markLiveness(event.sessionId, event.phase, undefined);
+  }
+
+  /**
+   * Clear the tiles of an Antigravity turn that ended while its tab is hidden.
+   * The backend holds the event back until the tab shows again, so only the
+   * status part arrives now and `apply` does not run. The acceptance and
+   * provider rules of `apply` hold here too.
+   *
+   * Call it BEFORE `TabManagerService.applyHiddenTurnStateStatus`: that call
+   * clears the tab fields that identify a draft tab as Antigravity.
+   */
+  settleHiddenTiles(
+    event: TurnStateEvent,
+    tabId: string,
+    sessionId = event.sessionId,
+  ): void {
+    if (!sessionId || !isTerminalTurnPhase(event.phase)) return;
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (
+      !tab ||
+      !this.tabManager.canApplyTurnState(
+        tabId,
+        sessionId,
+        event.revision,
+        event.phase,
+        false,
+      )
+    )
+      return;
+    this.reconcileGeneratingTiles(
+      { ...event, sessionId },
+      isAntigravityTurnState(tab, event),
+      tab.providerId !== undefined && !isAntigravityProviderId(tab.providerId),
+    );
+  }
+
+  /**
+   * Sync or clear `BackgroundTaskStore` for accepted Antigravity revisions
+   * without touching another provider's tiles on absent `generatingTasks` or
+   * empty SDK `backgroundTasks`.
+   */
+  private reconcileGeneratingTiles(
+    event: TurnStateEvent,
+    hasAntigravityTarget: boolean,
+    hasNonAntigravityTarget: boolean,
+  ): void {
+    const sessionId = event.sessionId;
+    if (!sessionId || hasNonAntigravityTarget) return;
+
+    if (event.phase === 'generating') {
+      if (event.generatingTasks === undefined) return;
+      this.rememberAntigravityTileSession(sessionId);
+      this.backgroundTasks.replace({
+        id: event.id,
+        eventType: 'background_tasks_snapshot',
+        timestamp: event.timestamp,
+        source: event.source,
+        messageId: event.messageId,
+        sessionId,
+        tasks: event.generatingTasks,
+      });
+      return;
+    }
+
+    if (
+      isTerminalTurnPhase(event.phase) &&
+      (hasAntigravityTarget ||
+        this.antigravityTileSessions.has(sessionId) ||
+        (event.generatingTasks !== undefined &&
+          event.generatingTasks.length === 0))
+    ) {
+      this.backgroundTasks.clearSession(sessionId);
+      this.antigravityTileSessions.delete(sessionId);
+    }
+  }
+
+  private rememberAntigravityTileSession(sessionId: string): void {
+    if (this.antigravityTileSessions.has(sessionId)) return;
+    if (this.antigravityTileSessions.size >= SURFACE_REVISION_MAP_LIMIT) {
+      const oldest = this.antigravityTileSessions.values().next().value;
+      if (oldest !== undefined) this.antigravityTileSessions.delete(oldest);
+    }
+    this.antigravityTileSessions.add(sessionId);
   }
 
   /** Revision guard for sessions without an accepted tab (see `apply`). */
   private acceptSurfaceRevision(sessionId: string, revision: number): boolean {
-    const last = this.surfaceRevisions.get(sessionId);
+    const revisions = this.surfaceRevisions();
+    const last = revisions.get(sessionId);
     if (last !== undefined && revision <= last) return false;
-    if (
-      last === undefined &&
-      this.surfaceRevisions.size >= SURFACE_REVISION_MAP_LIMIT
-    ) {
-      const oldest = this.surfaceRevisions.keys().next().value;
-      if (oldest !== undefined) this.surfaceRevisions.delete(oldest);
+    const next = new Map(revisions);
+    if (last === undefined && next.size >= SURFACE_REVISION_MAP_LIMIT) {
+      const oldest = next.keys().next().value;
+      if (oldest !== undefined) next.delete(oldest);
     }
-    this.surfaceRevisions.set(sessionId, revision);
+    next.set(sessionId, revision);
+    this.surfaceRevisions.set(next);
     return true;
   }
 

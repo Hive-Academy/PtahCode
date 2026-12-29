@@ -75,9 +75,6 @@ export interface WalCheckpointSchedulerOptions {
   readonly now: () => number;
 }
 
-/** Above this a single off-main checkpoint is logged at info. */
-const SLOW_CHECKPOINT_INFO_MS = 500;
-
 const ABSENT_WAL: WalFileStat = { bytes: 0, mtimeMs: 0 };
 
 export async function statWalFile(walPath: string): Promise<WalFileStat> {
@@ -98,6 +95,8 @@ export async function statWalFile(walPath: string): Promise<WalFileStat> {
     throw error;
   }
 }
+
+const SLOW_CHECKPOINT_INFO_MS = 500;
 
 export const DEFAULT_WAL_CHECKPOINT_SCHEDULER_OPTIONS: WalCheckpointSchedulerOptions =
   {
@@ -154,6 +153,7 @@ export class WalCheckpointScheduler implements ISqliteExclusiveAccess {
   private inFlight: Promise<void> | null = null;
   private last: LastCheckpoint | null = null;
   private consecutiveFailures = 0;
+  private busyTruncations = 0;
   /** Set once auto-checkpoint was verified off; dispose restores it. */
   private disabledOnce = false;
   /** Fallback requested; stop only after SQLite confirms the restore. */
@@ -189,7 +189,10 @@ export class WalCheckpointScheduler implements ISqliteExclusiveAccess {
       );
       return false;
     }
-    this.options = { ...DEFAULT_WAL_CHECKPOINT_SCHEDULER_OPTIONS, ...overrides };
+    this.options = {
+      ...DEFAULT_WAL_CHECKPOINT_SCHEDULER_OPTIONS,
+      ...overrides,
+    };
     this.client = new WalCheckpointWorkerClient(
       this.factory,
       this.options.requestTimeoutMs,
@@ -393,18 +396,38 @@ export class WalCheckpointScheduler implements ISqliteExclusiveAccess {
     }
   }
 
-  private logResult(result: WalCheckpointResult, wal: WalFileStat | null): void {
-    const fields = {
+  private logResult(
+    result: WalCheckpointResult,
+    wal: WalFileStat | null,
+  ): void {
+    const level =
+      result.durationMs >= SLOW_CHECKPOINT_INFO_MS ? 'info' : 'debug';
+    this.logger[level]('[persistence-sqlite] WAL checkpoint', {
+      mode: 'PASSIVE',
       durationMs: result.durationMs,
       walBytes: wal?.bytes ?? null,
       walFrames: result.walFrames,
       checkpointedFrames: result.checkpointedFrames,
       busy: result.busy,
+    });
+    if (!result.truncate) return;
+    const { durationMs, busy, log, checkpointed } = result.truncate;
+    const fields = {
+      mode: 'TRUNCATE',
+      durationMs,
+      busy,
+      walFrames: log,
+      checkpointedFrames: checkpointed,
     };
-    if (result.durationMs >= SLOW_CHECKPOINT_INFO_MS) {
-      this.logger.info('[persistence-sqlite] slow off-main WAL checkpoint', fields);
-    } else {
-      this.logger.debug('[persistence-sqlite] WAL checkpoint', fields);
+    const truncateLevel =
+      durationMs >= SLOW_CHECKPOINT_INFO_MS ? 'info' : 'debug';
+    this.logger[truncateLevel]('[persistence-sqlite] WAL checkpoint', fields);
+    this.busyTruncations = result.truncate.busy ? this.busyTruncations + 1 : 0;
+    if (this.busyTruncations === 3) {
+      this.logger.warn(
+        '[persistence-sqlite] WAL truncation repeatedly busy',
+        fields,
+      );
     }
   }
 
@@ -426,7 +449,10 @@ export class WalCheckpointScheduler implements ISqliteExclusiveAccess {
       return;
     }
     this.stall ??= { since: now, warned: false };
-    if (!this.stall.warned && now - this.stall.since >= this.options.stallWarnMs) {
+    if (
+      !this.stall.warned &&
+      now - this.stall.since >= this.options.stallWarnMs
+    ) {
       this.stall.warned = true;
       this.logger.warn(
         '[persistence-sqlite] WAL checkpoint cannot catch up; the WAL keeps growing (a reader or another checkpointer holds old frames)',

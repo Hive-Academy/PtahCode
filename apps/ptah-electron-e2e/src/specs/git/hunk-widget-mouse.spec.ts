@@ -159,10 +159,11 @@ test.describe('per-hunk action row, mouse (TASK_2026_221 / 576 Batch 59)', () =>
     expect(staged.match(/^@@ /gm)?.length).toBe(1);
 
     // The accepted hunk leaves the working-tree diff: the other two keep
-    // their rows once the re-read lands.
+    // their rows once the re-read lands. The path now has a Staged section
+    // (the accepted hunk) beside it, so scope the count to the working tree.
     await expect(
       ui
-        .reviewFileSection(THREE_HUNK_FILE)
+        .reviewFileSection(THREE_HUNK_FILE, 'Working tree')
         .locator('[data-testid="pierre-hunk-host"]'),
     ).toHaveCount(2, { timeout: 30_000 });
   });

@@ -279,6 +279,12 @@ export default [
             // Electron shell badge reads are eager; the Machines view loads
             // through `loadComponent`. The entry exports no component.
             '@ptah-extension/machines-ui/services',
+            // TASK_2026_2577: KnowledgeStateService is a MESSAGE_HANDLERS entry
+            // for `knowledge:progress` and must register at bootstrap; the
+            // Setup Hub base selector reads the SAME root instance as the
+            // Memory tab's library pane, so the two surfaces cannot disagree
+            // about which base is on. The entry exports no component.
+            '@ptah-extension/memory-curator-ui/services',
             // `shared` is an eager dependency of every lib. Chat lazy-loads only
             // the narrow `/mcp-apps-contracts` entry (89d2d6720) to keep the
             // artifact Zod schemas out of the initial bundle; the project-

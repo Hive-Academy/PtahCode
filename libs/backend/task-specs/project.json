@@ -5,6 +5,7 @@
   "sourceRoot": "libs/backend/task-specs/src",
   "tags": ["scope:extension", "type:feature"],
   "targets": {
+    "typecheck-spec": {},
     "build": {
       "executor": "@nx/esbuild:esbuild",
       "outputs": ["{options.outputPath}"],

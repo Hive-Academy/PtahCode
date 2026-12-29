@@ -11,6 +11,7 @@ import type {
   FlatStreamEventUnion,
 } from '@ptah-extension/shared';
 import { addCliUsage, hasReportedCliCacheTokens } from '@ptah-extension/shared';
+import { shareToolText } from './agent-tool-text';
 import type { MonitoredAgent } from './agent-monitor.store';
 import {
   MAX_FRONTEND_BUFFER,
@@ -130,5 +131,11 @@ export function applyPendingOutput(
     updated.streamRevision = agent.streamRevision + pending.streamDeltas;
   }
 
+  updated.segments = shareToolText(
+    updated.segments,
+    updated.streamEvents,
+    pending.segments,
+    pending.streamEvents,
+  );
   return updated;
 }

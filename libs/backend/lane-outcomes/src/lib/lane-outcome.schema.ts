@@ -2,7 +2,11 @@ import { z } from 'zod';
 import {
   EFFORT_DISPOSITIONS,
   LANE_LIMIT_WINDOW_KINDS,
+  MACHINE_CAPABILITIES,
   MAX_OUTCOME_EFFORT_LENGTH,
+  OUTCOME_FIRST_CI_RESULTS,
+  OUTCOME_ORIGINS,
+  OUTCOME_SKILL_DELIVERIES,
   OUTCOME_EFFORT_SOURCES,
   OUTCOME_MODEL_SOURCES,
   STORED_LANE_FAILURE_CLASSES,
@@ -53,6 +57,35 @@ const outcomeEffort = z
   .max(MAX_OUTCOME_EFFORT_LENGTH)
   .nullable()
   .default(null);
+// Allows the `[1m]` suffix a supported model id can carry (child-model-tier.ts).
+const identifier = z.string().min(1).max(200).regex(/^[\w.:@+/~[\]-]+$/);
+const capabilities = z.array(z.enum(MACHINE_CAPABILITIES));
+const epochMs = z.number().int().finite().positive();
+const candidate = z.object({
+  lane: identifier,
+  model: identifier,
+  effort: identifier.nullable(),
+  contextTokens: nonnegative.int().nullable(),
+  machineCapabilities: capabilities.nullable(),
+  limitState: identifier.nullable(),
+  usedPct: nonnegative.nullable(),
+  hoursToReset: nonnegative.nullable(),
+  billing: identifier.nullable(),
+  score: z.number().finite().optional(),
+}).strict();
+
+export const OutcomeDecisionSnapshotSchema = z.object({
+  decidedAt: epochMs,
+  chosenIndex: nonnegative.int(),
+  candidates: z.array(candidate),
+}).strict().refine(({ chosenIndex, candidates }) => chosenIndex < candidates.length);
+
+const origin = z.enum(OUTCOME_ORIGINS).nullable().default(null).catch(null);
+const flag = z.boolean().nullable().default(null).catch(null);
+const count = nonnegative.int().nullable().default(null).catch(null);
+const timestamp = epochMs.nullable().default(null).catch(null);
+const jsonText = z.string().nullable().default(null);
+
 export const LaneOutcomeRowSchema = z.object({
   runId: z.string().min(1),
   executorKind: z.enum(['cli', 'ptah-cli', 'subagent']),
@@ -136,4 +169,38 @@ export const LaneOutcomeRowSchema = z.object({
     .nullable()
     .default(null)
     .catch(null),
+  hostVersion: z.string().regex(/^\d+\.\d+\.\d+$/).nullable().default(null).catch(null),
+  decisionSnapshotJson: jsonText,
+  phaseKindOrigin: origin,
+  machineCapabilitiesJson: jsonText,
+  machineCapabilitiesOrigin: origin,
+  plannedTokens: count,
+  plannedTokensOrigin: origin,
+  userVerifiedPin: flag,
+  overlapped: flag,
+  baseCommit: z.string().nullable().default(null).catch(null),
+  headSha: z.string().regex(/^[\da-f]{40}$/i).nullable().default(null).catch(null),
+  skillsDeliveredJson: jsonText,
+  skillDelivery: z.enum(OUTCOME_SKILL_DELIVERIES).nullable().default(null).catch(null),
+  prKey: z.string().regex(/^[^/\s#]+\/[^/\s#]+#\d+$/).nullable().default(null).catch(null),
+  firstCiCommit: z.string().nullable().default(null).catch(null),
+  firstCiResult: z.enum(OUTCOME_FIRST_CI_RESULTS).nullable().default(null).catch(null),
+  firstCiStartedAt: timestamp,
+  firstCiCompletedAt: timestamp,
+  firstCiContradictedAt: timestamp,
+  unclaimedShare: nonnegative.max(1).nullable().default(null).catch(null),
+  filesChanged: count,
+  linesChanged: count,
+  rework: flag,
+});
+
+/** Native record shape used by memory, host snapshots and decoded SQLite rows. */
+export const LaneOutcomeRecordSchema = LaneOutcomeRowSchema.omit({
+  decisionSnapshotJson: true,
+  machineCapabilitiesJson: true,
+  skillsDeliveredJson: true,
+}).extend({
+  decisionSnapshot: OutcomeDecisionSnapshotSchema.nullable().default(null).catch(null),
+  machineCapabilities: capabilities.transform((items) => items.sort()).nullable().default(null).catch(null),
+  skillsDelivered: z.array(z.string()).nullable().default(null).catch(null),
 });
