@@ -183,6 +183,12 @@ it.each([
   'bots:rollover',
   'bots:runs',
   'bots:transcript',
+  'bots:draft-get',
+  'bots:draft-check-name',
+  'bots:draft-accept',
+  'bots:draft-enable',
+  'bots:draft-reject',
+  'bots:draft-renew',
   'config:clearScopeOverride',
   'db:reset',
   'file:saveContent',
@@ -274,8 +280,9 @@ it('classifies every catalog method once and preserves the expected totals', () 
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
     // Plus seven host-only bot conversation methods (Bots phase 2b) and the
-    // three host-only skill draft methods.
-    HOST_ONLY: 221,
+    // three host-only skill draft methods and the six host-only bot draft
+    // methods.
+    HOST_ONLY: 227,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });
