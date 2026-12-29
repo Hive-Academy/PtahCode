@@ -148,4 +148,15 @@ this.
   during Retry lets the retried text auto-send).
 - Checks on the engine commit: `npm run verify -- --related` and `-t lint,typecheck` for
   live-voice, command-center and chat passed. Focused specs 386/386.
+- Later commits: 0a7c241969 (M1–M3), 583fc02748 (Fast/Normal/Patient preset), 5ebc902f3a (D52
+  cloud snapshots), merge of #2195 head ac1ce5640e, ffbeab964c (a snapshot never asks for
+  consent; a declined snapshot's clip is not asked again; unused presetFromSendWaitMs removed).
+  Independent review APPROVE for each.
+- #2195 follow-ups (parent: they belong to G28, in this PR): 88597a0cc1 one shared rule for an
+  authored spoken block (`authoredSpokenDirectives`) in spokenBlocks, replyExcerpt and
+  liveOpenings; e58c94fb29 the chat opening effect tracks `backgroundTabsRevision`, so a tab of
+  a background workspace hears its opening early. Review APPROVE. Known trade-off: a marker
+  after prose on the same line is not spoken (the prompts start each block at a segment start).
+- Visual check (Electron, Search & Voice, both themes, 1824/1168/784): the Hands-free speed
+  radio group, help text and waits render without overlap.
 - Not verified: a real microphone (worklet message delay, sub-threshold trailing words: N4).
