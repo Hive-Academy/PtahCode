@@ -2538,3 +2538,14 @@ Examples:
 \`const info = await ptah.workspace.getInfo(); return info;\`
 \`const files = await ptah.search.findFiles('**/*.ts', 20); return files;\``;
 }
+
+export {
+  BOT_DRAFT_TOOL_NAMES,
+  buildBotDraftStatusTool,
+  buildBotDraftTools,
+  buildBotGetTool,
+  buildBotListTool,
+  buildBotProposeTool,
+  buildBotProposeUpdateTool,
+  isBotDraftTool,
+} from './bot-draft-tools';

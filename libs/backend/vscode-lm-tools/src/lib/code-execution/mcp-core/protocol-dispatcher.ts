@@ -207,6 +207,13 @@ import { handleSpaceToolCall } from './space-tool-handlers';
 import { isSpaceTool } from './space-tools';
 import { handleDesktopToolCall } from './desktop-tool-handlers';
 import { isDesktopGroupEnabled, isDesktopTool } from './desktop-tools';
+import {
+  canListBotDraftTools,
+  handleBotDraftToolCall,
+  type BotDraftToolsPort,
+  type BotSessionProbe,
+} from './bot-draft-tool-handlers';
+import { buildBotDraftTools, isBotDraftTool } from './bot-draft-tools';
 import type { SpaceStateService } from '../../space/space-state.service';
 import { handleSurfaceToolCall } from './surface-tool-handlers';
 import {
@@ -526,6 +533,17 @@ export interface ProtocolHandlerDependencies {
    */
   noteSpawnFailure?: NoteSpawnFailure;
   spaceState?: SpaceStateService;
+  /** Optional host ports for agent bot draft proposals (absent -> UNAVAILABLE). */
+  botDraftTools?: BotDraftToolsPort;
+  botSessionProbe?: BotSessionProbe;
+  /** Optional host child/parent/title lookups for proposal caller resolution. */
+  isChildCaller?: (sessionId: string) => boolean | Promise<boolean>;
+  getParentSessionId?: (
+    sessionId: string,
+  ) => string | null | undefined | Promise<string | null | undefined>;
+  getSessionTitle?: (
+    sessionId: string,
+  ) => string | null | undefined | Promise<string | null | undefined>;
 }
 
 /**
@@ -711,6 +729,32 @@ async function handleToolsList(
         deps.spaceState?.instanceFor(request._callerSessionId) !== undefined),
   );
 
+  if (
+    !deps.nativeSkills &&
+    (await canListBotDraftTools(
+      {
+        sessionId: request._callerSessionId,
+        agentId: request._callerAgentId,
+        binding: request._callerBinding,
+        capability,
+      },
+      {
+        botDraftTools: deps.botDraftTools,
+        botSessionProbe: deps.botSessionProbe,
+        isChildCaller: deps.isChildCaller,
+        getParentSessionId: deps.getParentSessionId,
+        getSessionTitle: (id) => resolveBotDraftSessionTitle(id, deps),
+        logger: deps.logger,
+      },
+    ))
+  ) {
+    tools.push(
+      ...buildBotDraftTools().filter(
+        (tool) => !isPhaseToolDenied(tool.name, request._callerBinding),
+      ),
+    );
+  }
+
   markEagerTools(tools, deps, profile);
   declareResultBudgets(tools);
   // Gateway tools stay deferred and follow the host list.
@@ -788,7 +832,7 @@ const UNKNOWN_TOOL_LABEL = '<unknown>';
  * a path or a secret — so an unregistered one is never logged verbatim.
  */
 function telemetryToolName(requestedName: string): string {
-  return hostToolNames().has(requestedName)
+  return hostToolNames().has(requestedName) || isBotDraftTool(requestedName)
     ? requestedName
     : UNKNOWN_TOOL_LABEL;
 }
@@ -1262,6 +1306,40 @@ async function dispatchToolsCall(
       return toolErrorResponse(request, 'Desktop control tool call failed.');
     }
   }
+  if (isBotDraftTool(name)) {
+    const binding = request._callerBinding;
+    const sessionId =
+      (binding?.kind === 'session'
+        ? binding.sessionId?.trim() || undefined
+        : undefined) ??
+      (getCallerSessionId()?.trim() || undefined);
+    const workspaceRoot = sessionId
+      ? resolveBotDraftWorkspaceRoot(sessionId, binding, deps)
+      : null;
+    const reply = await handleBotDraftToolCall(
+      name,
+      args === undefined ? {} : args,
+      {
+        sessionId: getCallerSessionId(),
+        agentId: getCallerAgentId(),
+        binding,
+        capability: requestCapability(request),
+        workspaceRoot,
+        surface: 'chat',
+      },
+      {
+        botDraftTools: deps.botDraftTools,
+        botSessionProbe: deps.botSessionProbe,
+        isChildCaller: deps.isChildCaller,
+        getParentSessionId: deps.getParentSessionId,
+        getSessionTitle: (id) => resolveBotDraftSessionTitle(id, deps),
+        logger: deps.logger,
+      },
+    );
+    return reply.isError
+      ? toolErrorResponse(request, reply.text)
+      : await createToolSuccessResponse(request, reply.text, deps);
+  }
   // Gateway first: a name its reverse map holds is never a host tool name.
   const gatewayResult = await routeGatewayCall(
     request,
@@ -1334,6 +1412,43 @@ async function dispatchToolsCall(
   );
   if (relisted) return relisted;
   return createErrorResponse(request.id, -32602, `Unknown tool: ${name}`);
+}
+
+function resolveBotDraftWorkspaceRoot(
+  sessionId: string,
+  binding: MCPRequest['_callerBinding'],
+  deps: ProtocolHandlerDependencies,
+): string | null {
+  const bindingRoot =
+    binding?.kind === 'session'
+      ? binding.workspaceRoot?.trim() || undefined
+      : undefined;
+  if (bindingRoot !== undefined) return bindingRoot;
+  const live = deps.liveChatSessions?.resolve(sessionId);
+  if (live?.kind === 'resolved') {
+    const root =
+      live.session.runtime === 'claude-sdk'
+        ? live.session.cwd
+        : live.session.workspaceRoot;
+    return root?.trim() || null;
+  }
+  if (deps.liveChatSessions) return null;
+  return deps.getSessionWorkspace?.(sessionId)?.trim() || null;
+}
+
+async function resolveBotDraftSessionTitle(
+  sessionId: string,
+  deps: ProtocolHandlerDependencies,
+): Promise<string | null> {
+  if (deps.getSessionTitle) {
+    const explicit = (await deps.getSessionTitle(sessionId))?.trim();
+    if (explicit) return explicit;
+  }
+  const live = deps.liveChatSessions?.resolve(sessionId);
+  if (live?.kind === 'resolved') {
+    return live.session.sessionName?.trim() || null;
+  }
+  return null;
 }
 
 /**

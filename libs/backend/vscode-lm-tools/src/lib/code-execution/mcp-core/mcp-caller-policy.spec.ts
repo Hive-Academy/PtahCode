@@ -8,6 +8,7 @@ import {
   toolClass,
 } from './mcp-caller-policy';
 import { DESKTOP_TOOL_NAMES } from './desktop-tools';
+import { BOT_DRAFT_TOOL_NAMES } from './bot-draft-tools';
 
 describe('mcp caller policy', () => {
   it.each(['ptah_space_get_state', 'ptah_space_navigate'])(
@@ -271,6 +272,18 @@ describe('mcp caller policy', () => {
       expect(isDesktopControlDenied('ptah_workspace_analyze', undefined)).toBe(
         false,
       );
+    });
+  });
+
+  describe('bot draft tools', () => {
+    it('classifies all five ptah_bot_* tools as BOT_DRAFT_TOOLS and permits only privileged callers', () => {
+      for (const name of BOT_DRAFT_TOOL_NAMES) {
+        expect(toolClass(name)).toBe('BOT_DRAFT_TOOLS');
+        expect(nativeToolKind(name)).toBeUndefined();
+        expect(isToolPermitted(name, 'read-only')).toBe(false);
+        expect(isToolPermitted(name, 'lane-report')).toBe(false);
+        expect(isToolPermitted(name, 'privileged')).toBe(true);
+      }
     });
   });
 });
