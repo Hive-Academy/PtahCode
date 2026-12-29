@@ -1357,191 +1357,87 @@ describe('VoiceSessionLoop', () => {
       expect(h.submitDraft).toHaveBeenCalledWith('Fallback check', 'voice');
     });
 
-    it('remembers declined snapshot consent so VAD end applies declined handling with one prompt and takes no further snapshots for that utterance', async () => {
+    it('keeps the utterance open when snapshot consent gets cancelled with askUser false, then asks once at VAD end and handles a decline', async () => {
       const beforeSendClip = jest.fn(
-        async (): Promise<ClipConsent> => 'declined',
+        async (
+          _scope: SpeechScope,
+          options?: ClipConsentOptions,
+        ): Promise<ClipConsent> =>
+          options?.askUser === false ? 'cancelled' : 'declined',
       );
       const h = createHarness(
         'hands-free',
         { continueWindowMs: undefined },
         { beforeSendClip },
       );
+      const cloud = {
+        providerId: 'elevenlabs' as const,
+        providerLabel: 'ElevenLabs',
+        modelLabel: 'model',
+        ready: true,
+        status: 'Ready' as const,
+      };
       h.store.setProvider({
         transcription: true,
         synthesis: true,
-        stt: {
-          providerId: 'local',
-          providerLabel: 'Local',
-          modelLabel: 'model',
-          ready: true,
-          status: 'Ready',
-        },
-        tts: {
-          providerId: 'local',
-          providerLabel: 'Local',
-          modelLabel: 'voice',
-          ready: true,
-          status: 'Ready',
-        },
-      });
-      await h.loop.start();
-      h.frame('start');
-      const snapSpy = jest
-        .spyOn(PcmCapture.prototype, 'snapshot')
-        .mockReturnValue(clip('snap1'));
-      const pauseAt = 1000;
-      h.loop['vad']['pausedSince'] = pauseAt;
-      h.loop['pauseStartedAt'] = pauseAt;
-      h.loop['lastPauseStartedAt'] = pauseAt;
-      h.loop['startSnapshot'](pauseAt);
-      await flush();
-
-      // Snapshot consent declined: no RPC sent, utterance kept open, no toast, mic still listening.
-      expect(beforeSendClip).toHaveBeenCalledTimes(1);
-      expect(h.rpc.call).not.toHaveBeenCalled();
-      expect(PcmCapture.prototype.discardUtterance).not.toHaveBeenCalled();
-      expect(h.loop['utteranceOpen']).toBe(true);
-      expect(h.store.micState()).toBe('hands-free-listening');
-      expect(h.store.toast()).toBeNull();
-
-      // Even if a second pause tries to take another snapshot in the same utterance, it is skipped.
-      snapSpy.mockClear();
-      h.loop['startSnapshot'](1500);
-      await flush();
-      expect(snapSpy).not.toHaveBeenCalled();
-      expect(beforeSendClip).toHaveBeenCalledTimes(1);
-
-      // VAD end adopts the declined snapshot without asking again and retains the failed clip with Retry.
-      endUtteranceClip = clip('full1');
-      h.frame('end');
-      await flush();
-      expect(beforeSendClip).toHaveBeenCalledTimes(1);
-      expect(h.rpc.call).not.toHaveBeenCalled();
-      expect(h.store.micState()).toBe('hands-free-paused');
-      expect(h.store.draft().failedClip).toBe(true);
-      expect(h.store.toast()?.tone).toBe('error');
-    });
-
-    it('applies declined handling with one prompt when VAD end arrives while snapshot consent is still open', async () => {
-      const consentAnswer = deferred<ClipConsent>();
-      const beforeSendClip = jest.fn(() => consentAnswer.promise);
-      const h = createHarness(
-        'hands-free',
-        { continueWindowMs: undefined },
-        { beforeSendClip },
-      );
-      h.store.setProvider({
-        transcription: true,
-        synthesis: true,
-        stt: {
-          providerId: 'local',
-          providerLabel: 'Local',
-          modelLabel: 'model',
-          ready: true,
-          status: 'Ready',
-        },
-        tts: {
-          providerId: 'local',
-          providerLabel: 'Local',
-          modelLabel: 'voice',
-          ready: true,
-          status: 'Ready',
-        },
+        stt: cloud,
+        tts: cloud,
       });
       await h.loop.start();
       h.frame('start');
       jest
         .spyOn(PcmCapture.prototype, 'snapshot')
-        .mockReturnValueOnce(clip('snap1'));
+        .mockReturnValue(clip('snap1'));
       const pauseAt = 1000;
       h.loop['vad']['pausedSince'] = pauseAt;
       h.loop['pauseStartedAt'] = pauseAt;
       h.loop['lastPauseStartedAt'] = pauseAt;
       h.loop['startSnapshot'](pauseAt);
       await flush();
+
+      // Snapshot asks silently (askUser: false) and gets 'cancelled':
+      // no RPC sent, utterance kept open, no toast, mic still listening.
       expect(beforeSendClip).toHaveBeenCalledTimes(1);
-
-      endUtteranceClip = clip('full1');
-      h.frame('end');
-      await flush();
-      consentAnswer.resolve('declined');
-      await flush();
-
-      expect(beforeSendClip).toHaveBeenCalledTimes(1);
-      expect(h.rpc.call).not.toHaveBeenCalled();
-      expect(h.store.micState()).toBe('hands-free-paused');
-      expect(h.store.draft().failedClip).toBe(true);
-      expect(h.store.toast()?.tone).toBe('error');
-    });
-
-    it('takes no further snapshots after resume+pause in the same utterance once snapshot consent was declined', async () => {
-      const beforeSendClip = jest.fn(
-        async (): Promise<ClipConsent> => 'declined',
-      );
-      const h = createHarness(
-        'hands-free',
-        { continueWindowMs: undefined },
-        { beforeSendClip },
-      );
-      h.store.setProvider({
-        transcription: true,
-        synthesis: true,
-        stt: {
-          providerId: 'local',
-          providerLabel: 'Local',
-          modelLabel: 'model',
-          ready: true,
-          status: 'Ready',
-        },
-        tts: {
-          providerId: 'local',
-          providerLabel: 'Local',
-          modelLabel: 'voice',
-          ready: true,
-          status: 'Ready',
-        },
+      expect(beforeSendClip).toHaveBeenLastCalledWith(expect.anything(), {
+        askUser: false,
       });
-      await h.loop.start();
-      h.frame('start');
-      const snapSpy = jest
-        .spyOn(PcmCapture.prototype, 'snapshot')
-        .mockReturnValue(clip('snap1'));
-      h.loop['vad']['pausedSince'] = 1000;
-      h.loop['pauseStartedAt'] = 1000;
-      h.loop['lastPauseStartedAt'] = 1000;
-      h.loop['startSnapshot'](1000);
-      await flush();
-      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+      expect(h.rpc.call).not.toHaveBeenCalled();
+      expect(PcmCapture.prototype.discardUtterance).not.toHaveBeenCalled();
+      expect(h.loop['utteranceOpen']).toBe(true);
+      expect(h.store.captureOpen()).toBe(true);
+      expect(h.store.micState()).toBe('hands-free-listening');
+      expect(h.store.toast()).toBeNull();
+      expect(h.store.draft().failedClip).toBe(false);
 
-      // Resuming speech invalidates the old snapshot, then pausing again schedules no new snapshot.
-      h.loop['vad']['pausedSince'] = null;
-      h.loop['invalidatePauseAndSnapshot']();
-      snapSpy.mockClear();
-      h.loop['vad']['pausedSince'] = 2000;
-      h.loop['pauseStartedAt'] = 2000;
-      h.loop['lastPauseStartedAt'] = 2000;
-      h.loop['startSnapshot'](2000);
-      await flush();
-      expect(snapSpy).not.toHaveBeenCalled();
-      expect(beforeSendClip).toHaveBeenCalledTimes(1);
-
-      // VAD end: the clip of the declined utterance is declined without a
-      // second prompt, and nothing is sent.
+      // VAD end asks once through the normal clip path; declining closes the mic and keeps the failed clip.
       endUtteranceClip = clip('full1');
       h.frame('end');
       await flush();
-      await jest.advanceTimersByTimeAsync(3000);
-      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+      expect(beforeSendClip).toHaveBeenCalledTimes(2);
+      expect(beforeSendClip.mock.calls[1][1]).toBeUndefined();
       expect(h.rpc.call).not.toHaveBeenCalled();
-      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.captureOpen()).toBe(false);
       expect(h.store.micState()).toBe('hands-free-paused');
       expect(h.store.draft().failedClip).toBe(true);
       expect(h.store.toast()?.tone).toBe('error');
     });
 
-    it('does not ask again at VAD end when the snapshot is declined after speech resumed', async () => {
-      const consentAnswer = deferred<ClipConsent>();
-      const beforeSendClip = jest.fn(() => consentAnswer.promise);
+    it('asks once at VAD end when a pending snapshot is adopted and its silent consent check then answers cancelled', async () => {
+      const snapshotConsent = deferred<ClipConsent>();
+      let questions = 0;
+      const beforeSendClip = jest.fn(
+        (
+          scope: SpeechScope,
+          options?: ClipConsentOptions,
+        ): Promise<ClipConsent> => {
+          if (options?.askUser === false) return snapshotConsent.promise;
+          questions++;
+          return Promise.resolve({
+            providerId: 'elevenlabs' as const,
+            valid: () => scope.valid(),
+          });
+        },
+      );
       const h = createHarness(
         'hands-free',
         { continueWindowMs: undefined },
@@ -1572,22 +1468,27 @@ describe('VoiceSessionLoop', () => {
       await flush();
       expect(beforeSendClip).toHaveBeenCalledTimes(1);
 
-      // Speech (or noise) resumes while the question is open, then the user
-      // declines: the snapshot is dropped, the decline is kept.
-      h.loop['vad']['pausedSince'] = null;
-      h.loop['invalidatePauseAndSnapshot']();
-      consentAnswer.resolve('declined');
-      await flush();
-
+      // VAD end arrives while the silent snapshot check is still open.
       endUtteranceClip = clip('full1');
       h.frame('end');
       await flush();
-      await jest.advanceTimersByTimeAsync(3000);
-      expect(beforeSendClip).toHaveBeenCalledTimes(1);
-      expect(h.rpc.call).not.toHaveBeenCalled();
-      expect(h.submitDraft).not.toHaveBeenCalled();
-      expect(h.store.micState()).toBe('hands-free-paused');
-      expect(h.store.draft().failedClip).toBe(true);
+      expect(questions).toBe(0);
+
+      // The snapshot check answers 'cancelled': the clip path asks once and sends the full clip once.
+      snapshotConsent.resolve('cancelled');
+      await flush();
+      expect(questions).toBe(1);
+      expect(beforeSendClip).toHaveBeenCalledTimes(2);
+      expect(beforeSendClip.mock.calls[1][1]).toBeUndefined();
+      expect(
+        h.rpc.call.mock.calls.filter(([m]) => m === 'voice:transcribe'),
+      ).toEqual([
+        [
+          'voice:transcribe',
+          expect.objectContaining({ audioBase64: 'full1' }),
+          expect.anything(),
+        ],
+      ]);
     });
 
     it('asks nothing from a cloud snapshot before consent; the clip at VAD end asks once, and a later snapshot is sent once consent is given', async () => {

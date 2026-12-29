@@ -783,15 +783,16 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
     });
 
     it('sends the snapshot to the service that consent approves when cached state is stale', async () => {
+      const beforeSendClip = jest.fn(async (scope: { valid(): boolean }) => ({
+        providerId: 'elevenlabs' as const,
+        valid: () => scope.valid(),
+      }));
       const run = makeRun({
         provider: 'local',
         preset: 'normal',
         sttMs: 100,
         transcripts: ['Cloud snapshot.'],
-        beforeSendClip: async (scope) => ({
-          providerId: 'elevenlabs',
-          valid: () => scope.valid(),
-        }),
+        beforeSendClip,
       });
       await run.loop.start();
       await frames(run, 200, 0);
@@ -800,6 +801,9 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
       await frames(run, 2000, 0);
 
       // The snapshot at +350 ms goes out fenced to the approved service, never the stale one.
+      expect(beforeSendClip).toHaveBeenCalledWith(expect.anything(), {
+        askUser: false,
+      });
       expect(run.store.toast()).toBeNull();
       expect(run.sttCalls).toHaveLength(1);
       expect(run.sttCalls[0].at - pausedAt).toBe(350);
@@ -810,8 +814,13 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
       await run.loop.exit();
     });
 
-    it('keeps the open utterance and runs the clip path when cached state is local and snapshot consent answers declined', async () => {
-      const beforeSendClip = jest.fn(async () => 'declined' as const);
+    it('keeps the open utterance when snapshot consent gets cancelled with askUser false, then asks once at VAD end and handles a decline', async () => {
+      const beforeSendClip = jest.fn(
+        async (_scope, options?: { askUser?: boolean }) =>
+          options?.askUser === false
+            ? ('cancelled' as const)
+            : ('declined' as const),
+      );
       const run = makeRun({
         provider: 'local',
         preset: 'normal',
@@ -823,21 +832,26 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
       await frames(run, 200, 0);
       await frames(run, 600, 0.1);
       // Past snapshot trigger (+350 ms), before VAD end (+1000 ms):
-      // snapshot asked once, got 'declined', kept the utterance open with no toast or mic close.
+      // snapshot called with askUser: false, got 'cancelled', kept the utterance open with no toast or mic close.
       await frames(run, 500, 0);
       expect(beforeSendClip).toHaveBeenCalledTimes(1);
+      expect(beforeSendClip).toHaveBeenLastCalledWith(expect.anything(), {
+        askUser: false,
+      });
       expect(run.sttCalls).toHaveLength(0);
       expect(run.loop['utteranceOpen']).toBe(true);
+      expect(run.store.captureOpen()).toBe(true);
       expect(run.store.micState()).toBe('hands-free-listening');
       expect(run.store.toast()).toBeNull();
       expect(run.store.draft().failedClip).toBe(false);
 
-      // At VAD end (+1000 ms), the clip adopts the declined snapshot without prompting again
-      // and leaves a failed clip with Retry.
+      // At VAD end (+1000 ms), the clip asks once; declining closes the mic and leaves a failed clip with Retry.
       await frames(run, 600, 0);
-      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+      expect(beforeSendClip).toHaveBeenCalledTimes(2);
+      expect(beforeSendClip.mock.calls[1][1]).toBeUndefined();
       expect(run.sttCalls).toHaveLength(0);
       expect(run.loop['utteranceOpen']).toBe(false);
+      expect(run.store.captureOpen()).toBe(false);
       expect(run.store.micState()).toBe('hands-free-paused');
       expect(run.store.draft().failedClip).toBe(true);
       expect(run.store.toast()?.tone).toBe('error');
