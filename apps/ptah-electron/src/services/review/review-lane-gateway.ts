@@ -625,7 +625,7 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
     const evidence =
       this.manager.findAgentInfo(agentId)?.sessionUsageEvidence?.usage;
     if (!evidence) return null;
-    return {
+    const read: LaneUsageRead = {
       inputTokens: fieldOf(USAGE_FIELDS.inputTokens, evidence.inputTokens),
       outputTokens: fieldOf(USAGE_FIELDS.outputTokens, evidence.outputTokens),
       cacheReadTokens: fieldOf(
@@ -639,6 +639,14 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
       costUsd: fieldOf(USAGE_FIELDS.costUsd, evidence.costUsd),
       model: fieldOf(USAGE_FIELDS.model, evidence.model),
     };
+    if (
+      read.inputTokens === null &&
+      read.outputTokens === null &&
+      read.cacheReadTokens === null &&
+      read.cacheWriteTokens === null
+    )
+      return null;
+    return read;
   }
 
   private async runLane(
@@ -760,11 +768,9 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
       });
     }
     // A record released by stop can read empty; the provider evidence, then the newest earlier read, stands.
-    const usage =
-      this.readUsage(agentId) ??
-      this.readEvidenceUsage(agentId) ??
-      last ??
-      UNREAD_USAGE;
+    const direct = this.readUsage(agentId);
+    const evidence = direct ? null : this.readEvidenceUsage(agentId);
+    const usage = direct ?? evidence ?? last ?? UNREAD_USAGE;
     if (pollFailed)
       throw ReviewLaneSpawnError.from(pollError, true, {
         ...usage,
@@ -775,6 +781,6 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
         ...usage,
         partial: true,
       });
-    return { usage: { ...usage, partial: false } };
+    return { usage: { ...usage, partial: evidence !== null } };
   }
 }

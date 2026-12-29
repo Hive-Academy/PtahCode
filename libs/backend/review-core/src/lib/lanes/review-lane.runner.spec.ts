@@ -236,11 +236,12 @@ describe('ReviewLaneRunner', () => {
           { once: true },
         );
       });
-    // Its written output parses, so the expired lane is published instead of dropped.
+    // Its written output parses, so the expired lane is salvaged as partial instead of dropped.
     await expect(
       runner.run({ ...request, runDeadlineMs: 600_000 }),
     ).resolves.toMatchObject({
-      status: 'completed',
+      status: 'partial',
+      reason: 'deadline',
       deadlinePublished: true,
     });
     expect(onStop).toHaveBeenCalledWith('deadline');
@@ -357,16 +358,14 @@ describe('ReviewLaneRunner', () => {
   });
 
   it('reports the schema path for invalid output', async () => {
-    files.readOutput = jest
-      .fn()
-      .mockResolvedValue(
-        JSON.stringify({
-          schemaVersion: 1,
-          headSha: sha,
-          findings: [],
-          coverage: 7,
-        }),
-      );
+    files.readOutput = jest.fn().mockResolvedValue(
+      JSON.stringify({
+        schemaVersion: 1,
+        headSha: sha,
+        findings: [],
+        coverage: 7,
+      }),
+    );
     expect(await runner.run(request)).toMatchObject({
       status: 'partial',
       reason: 'output-invalid: coverage',
@@ -616,6 +615,29 @@ describe('ReviewLaneRunner', () => {
       run: unknownRun,
     });
     expect(files.sourceChecksum).toHaveBeenCalledTimes(1);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('logs a sanitized warning when deadline salvage fails for a cause other than ENOENT', async () => {
+    gateway.spawn = async () => {
+      now = 1000;
+      return ended;
+    };
+    files.readOutput = jest.fn().mockResolvedValue('{not-json');
+    expect(await runner.run(request)).toEqual({
+      status: 'partial',
+      reason: 'deadline',
+      lane: { lane: 'lane', model: null, family: 'family-a', fallback: [] },
+      run: unknownRun,
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      'Review lane deadline salvage failed',
+      expect.objectContaining({
+        attemptId: request.attemptId,
+        role: request.kind,
+        reason: expect.stringContaining('output-invalid:'),
+      }),
+    );
   });
 
   it('publishes the output a lane had written when its deadline passes', async () => {
@@ -624,7 +646,8 @@ describe('ReviewLaneRunner', () => {
       return { usage: { ...counted, partial: true } };
     };
     expect(await runner.run(request)).toEqual({
-      status: 'completed',
+      status: 'partial',
+      reason: 'deadline',
       family: 'family-a',
       deadlinePublished: true,
       lane: { lane: 'lane', model: null, family: 'family-a', fallback: [] },

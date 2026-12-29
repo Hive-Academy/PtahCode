@@ -51,6 +51,9 @@ const ResultSchema = z.discriminatedUnion('status', [
     reason: z.string(),
     limitCheck: z.literal('unavailable').optional(),
     lane: ReviewLaneUseSchema.optional(),
+    family: z.string().optional(),
+    deadlinePublished: z.literal(true).optional(),
+    output: LensOutputSchema.optional(),
   }),
   z.object({
     status: z.literal('completed'),
@@ -65,7 +68,10 @@ const ResultSchema = z.discriminatedUnion('status', [
 /** Families of lenses that already ran or were reused (requirements 2.7, 3.2). */
 function usedFamilies(results: LensStageResult): string[] {
   return results.flatMap(({ result }) => {
-    const family = result.status === 'completed' ? result.family : null;
+    const family =
+      result.status === 'completed' || result.deadlinePublished
+        ? result.family
+        : null;
     return family ? [family] : [];
   });
 }
@@ -126,7 +132,8 @@ export class LensStageRunner {
         signal,
         attempt,
         usedLanes: results.flatMap(({ result }) =>
-          result.status === 'completed' && result.lane?.lane
+          (result.status === 'completed' || result.deadlinePublished) &&
+          result.lane?.lane
             ? [result.lane.lane]
             : [],
         ),
@@ -153,12 +160,18 @@ export class LensStageRunner {
           !(await this.lanes.hasFailoverWindow(deadline, attempt, lens))
         )
           break;
-        result = await this.runTry(
+        const next = await this.runTry(
           name,
           ordinal,
           { ...request, failoverFrom: result.lane },
           result.reason,
         );
+        if (
+          next.status === 'completed' ||
+          next.deadlinePublished ||
+          !result.deadlinePublished
+        )
+          result = next;
       }
       if (signal?.aborted) break;
       results.push({ lens, result });
@@ -261,10 +274,14 @@ export class LensStageRunner {
         errorSummary:
           result.status === 'partial'
             ? sanitizeReviewFailureMessage(
-                `${result.limitCheck === 'unavailable' ? 'Ran without a limit check; ' : ''}${result.reason}`,
+                `${result.limitCheck === 'unavailable' ? 'Ran without a limit check; ' : ''}${
+                  result.deadlinePublished
+                    ? 'deadline; published the output the lane had written'
+                    : result.reason
+                }`,
               )
             : result.deadlinePublished
-              ? 'deadline; published the output the lane had written'
+              ? `${result.limitCheck === 'unavailable' ? 'Ran without a limit check; ' : ''}deadline; published the output the lane had written`
               : result.limitCheck === 'unavailable'
                 ? 'Ran without a limit check'
                 : null,

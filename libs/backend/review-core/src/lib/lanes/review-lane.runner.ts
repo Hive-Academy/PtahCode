@@ -119,6 +119,11 @@ export interface ReviewLaneRequest {
   authorFamilyCounts?: Readonly<Record<string, number>>;
 }
 
+export type ReviewLaneOutput =
+  | ReturnType<ReviewOutputParser['parseLens']>
+  | ReturnType<ReviewOutputParser['parseVerdict']>
+  | ReturnType<ReviewOutputParser['parseVerdictBatch']>;
+
 /**
  * `lane` is set on every result once selection ran, including `no-confirmed-room`. It is absent when
  * the role stopped before selection (abort, deadline, unreadable lane settings). `run` is the usage of
@@ -131,12 +136,9 @@ export type ReviewLaneResult =
       limitCheck?: 'unavailable';
       lane?: ReviewLaneUse;
       run?: ReviewLaneRunUsage;
-      /** The lane window expired, but the output the lane had already written parsed and was kept. */
+      /** Kept for checkpoint/caller compatibility when a salvaged result is checked directly. */
       deadlinePublished?: true;
-      output:
-        | ReturnType<ReviewOutputParser['parseLens']>
-        | ReturnType<ReviewOutputParser['parseVerdict']>
-        | ReturnType<ReviewOutputParser['parseVerdictBatch']>;
+      output: ReviewLaneOutput;
     }
   | {
       status: 'partial';
@@ -144,13 +146,21 @@ export type ReviewLaneResult =
       limitCheck?: 'unavailable';
       lane?: ReviewLaneUse;
       run?: ReviewLaneRunUsage;
+      /** The lane window expired, so the lane stays partial even though its written output parsed and was kept. */
+      deadlinePublished?: true;
+      family?: string;
+      output?: ReviewLaneOutput;
     };
 
 /** What a deadline stop leaves behind: the parsed output the lane had written, or nothing usable. */
 type DeadlineSalvage =
   | {
       kind: 'published';
-      result: Extract<ReviewLaneResult, { status: 'completed' }>;
+      result: Extract<ReviewLaneResult, { status: 'partial' }> & {
+        deadlinePublished: true;
+        family: string;
+        output: ReviewLaneOutput;
+      };
     }
   | { kind: 'none' };
 
@@ -396,7 +406,8 @@ export class ReviewLaneRunner {
       return {
         kind: 'published',
         result: {
-          status: 'completed',
+          status: 'partial',
+          reason: 'deadline',
           family,
           lane,
           ...(run ? { run } : {}),
@@ -404,8 +415,22 @@ export class ReviewLaneRunner {
           output,
         },
       };
-    } catch {
+    } catch (error: unknown) {
       // No usable output to publish: the caller records the deadline partial result with the lane's usage.
+      const isNotFound =
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === 'ENOENT';
+      if (!isNotFound) {
+        this.logger.warn('Review lane deadline salvage failed', {
+          attemptId: request.attemptId,
+          role: request.kind,
+          reason: sanitizeReviewFailureMessage(
+            error instanceof Error ? error.message : String(error),
+          ),
+        });
+      }
       return { kind: 'none' };
     }
   }

@@ -697,7 +697,59 @@ describe('LensStageRunner lane diversity through the real lane runner (#1481)', 
     );
   });
 
-  it('publishes the findings a lens had written when its window expires', async () => {
+  it('publishes the findings a lens had written when its window expires with no failover window left', async () => {
+    let now = 0;
+    let calls = 0;
+    const h = harness({
+      now: () => now,
+      spawn: async () => {
+        if (++calls === 1) {
+          now = 480_000;
+          throw new Error('timeout');
+        }
+        return { usage: UNKNOWN_LANE_RUN_USAGE(false) };
+      },
+    });
+    const [first] = await h.run(claim, undefined, 480_000);
+    expect(first.result).toMatchObject({
+      status: 'partial',
+      reason: 'deadline',
+      deadlinePublished: true,
+    });
+    expect(h.stages.get('lens:correctness-lifecycle')?.state).toBe(
+      'interrupted',
+    );
+    expect(h.stages.get('lens:correctness-lifecycle')?.outcome).toBe('partial');
+    expect(h.stages.get('lens:correctness-lifecycle')?.errorSummary).toBe(
+      'deadline; published the output the lane had written',
+    );
+    expect(h.spawned).toHaveLength(1);
+    expect(h.spawned[0]).toEqual({ laneId: 'codex' });
+  });
+
+  it('keeps the Ran without a limit check note on a salvaged lens', async () => {
+    let now = 0;
+    const h = harness({
+      now: () => now,
+      lists: [[lane('codex', 'codex', 'unknown')]],
+      spawn: async () => {
+        now = 480_000;
+        throw new Error('timeout');
+      },
+    });
+    const [first] = await h.run(claim, undefined, 480_000);
+    expect(first.result).toMatchObject({
+      status: 'partial',
+      reason: 'deadline',
+      deadlinePublished: true,
+      limitCheck: 'unavailable',
+    });
+    expect(h.stages.get('lens:correctness-lifecycle')?.errorSummary).toBe(
+      'Ran without a limit check; deadline; published the output the lane had written',
+    );
+  });
+
+  it('fails over after a salvaged deadline stop when a failover window remains', async () => {
     let now = 0;
     let calls = 0;
     const h = harness({
@@ -713,13 +765,39 @@ describe('LensStageRunner lane diversity through the real lane runner (#1481)', 
     const [first] = await h.run();
     expect(first.result).toMatchObject({
       status: 'completed',
-      deadlinePublished: true,
+      lane: { lane: 'claude' },
     });
-    expect(h.stages.get('lens:correctness-lifecycle')?.state).toBe('completed');
-    expect(h.stages.get('lens:correctness-lifecycle')?.errorSummary).toBe(
-      'deadline; published the output the lane had written',
-    );
-    expect(h.spawned[0]).toEqual({ laneId: 'codex' });
+    expect(h.spawned.slice(0, 2).map(({ laneId }) => laneId)).toEqual([
+      'codex',
+      'claude',
+    ]);
+  });
+
+  it('keeps salvaged output when failover produces no usable result', async () => {
+    let now = 0;
+    let calls = 0;
+    const h = harness({
+      now: () => now,
+      lists: [
+        [lane('codex'), lane('claude')],
+        [lane('codex')],
+        [lane('codex')],
+      ],
+      spawn: async () => {
+        if (++calls === 1) {
+          now = 480_000;
+          throw new Error('timeout');
+        }
+        return { usage: UNKNOWN_LANE_RUN_USAGE(false) };
+      },
+    });
+    const [first] = await h.run();
+    expect(first.result).toMatchObject({
+      status: 'partial',
+      reason: 'deadline',
+      deadlinePublished: true,
+      lane: { lane: 'codex' },
+    });
   });
 
   it('fails over to another lane after a deadline stop when a window remains', async () => {

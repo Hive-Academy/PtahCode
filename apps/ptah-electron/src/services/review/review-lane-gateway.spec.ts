@@ -1349,7 +1349,7 @@ describe('ReviewLaneGateway lane usage', () => {
     expect(h.stop).toHaveBeenCalledTimes(1);
   });
 
-  it('falls back to the session usage evidence when no turn total arrived', async () => {
+  it('falls back to the session usage evidence as partial when no turn total arrived', async () => {
     const h = setup({
       usage: () => undefined,
       evidence: {
@@ -1363,6 +1363,29 @@ describe('ReviewLaneGateway lane usage', () => {
         inputTokens: 7,
         outputTokens: 3,
         model: 'gpt-model',
+        partial: true,
+      },
+    });
+  });
+
+  it('prefers the newest polled usage over session evidence that has no token counter', async () => {
+    let stopped = false;
+    const h = setup({
+      statuses: ['running', 'completed'],
+      usage: () => (stopped ? undefined : { inputTokens: 11 }),
+      evidence: {
+        processGeneration: 1,
+        usage: { model: 'gpt-model', contextTokens: 4000 },
+      },
+    });
+    h.stop.mockImplementation(async () => {
+      stopped = true;
+      return info(h.agentId, 'completed');
+    });
+    await expect(h.run()).resolves.toEqual({
+      usage: {
+        ...unread,
+        inputTokens: 11,
         partial: false,
       },
     });
