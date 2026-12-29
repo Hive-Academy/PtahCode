@@ -566,7 +566,7 @@ function gitState() {
     execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
   return {
     head: git(['rev-parse', 'HEAD']),
-    clean: git(['status', '--porcelain']) === '',
+    clean: git(['status', '--porcelain', '--untracked-files=all']) === '',
   };
 }
 
