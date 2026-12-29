@@ -273,13 +273,13 @@ input and result). Angular standalone, signals, OnPush, DaisyUI classes of the a
   draft error codes in `RPC_USER_ERROR_CODES`.
 - Migration `0107_bot_drafts` (reserved by the parent). After each merge of `main`, check the
   real highest migration number on `main`; never reuse a number.
-- Desktop control check (decision G13-D1): one port `BOT_DRAFT_TOKENS.DESKTOP_CONTROL`, checked
+- Desktop control check (decision 1): one port `BOT_DRAFT_TOKENS.DESKTOP_CONTROL`, checked
   in accept and in `bots:draft-enable`. The first adapter reads the setting
   `ptah.desktopControl.enabled`, and a read failure counts as on. Specs required.
 - Integration test: the five `ptah_bot_*` tools are listed in the real Electron composition.
 - `BotOriginSchema` does not change. The bots adapter maps the port origin `agent-draft` to the
   existing `{ kind: 'wizard-generated', generationId: draftId }`, so older app versions read the
-  bot as a normal bot (decision G13-D3). Surface and inactive notes stay in the draft row;
+  bot as a normal bot (decision 3). Surface and inactive notes stay in the draft row;
   `BotApplicationService.create` gets an `enabled` input (default `true` keeps the manual
   editor); `findByOriginDraft`.
 - `bot-drafts-rpc.handlers.ts` in `rpc-handlers`; registration in Electron and CLI

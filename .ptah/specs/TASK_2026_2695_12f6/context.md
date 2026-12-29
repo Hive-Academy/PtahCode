@@ -50,15 +50,15 @@ utilize bots?"
 
 ## 2026-12-29: decisions for the wiring (parent accepted)
 
-- G13-D1: while the setting `ptah.desktopControl.enabled` is on, the host refuses
+- decision 1: while the setting `ptah.desktopControl.enabled` is on, the host refuses
   `bots:draft-accept` and `bots:draft-enable`. A read failure counts as on. The check sits behind
   one DI binding (`BOT_DRAFT_TOKENS.DESKTOP_CONTROL`).
   - **Follow-up for the desktop control task (G4):** replace that binding with the check for an
     ACTIVE desktop grant, and put `bots:draft-accept` and `bots:draft-enable` on its approval guard
     list. "Setting on" is not the permanent rule, because it blocks users too much.
-- G13-D2: new HOST_ONLY RPC `bots:draft-enable` for "Turn on and talk". It is in the RPC table of
+- decision 2: new HOST_ONLY RPC `bots:draft-enable` for "Turn on and talk". It is in the RPC table of
   `design.md`.
-- G13-D3: no new origin kind in the bot record. A bot from a draft is saved with the existing
+- decision 3: no new origin kind in the bot record. A bot from a draft is saved with the existing
   origin `{ kind: 'wizard-generated', generationId: draftId }`, so an older app version reads it as
   a normal bot and does not drop it. The draft row keeps the surface and the inactive notes.
 - Migration `0107_bot_drafts` is reserved for this task (`0106` stays planned by #1880). Check the
