@@ -92,8 +92,11 @@ interface LoadOptions {
 let messageListener: ((event: MessageEvent) => void) | null = null;
 let bridgeCleanups: Array<() => void> = [];
 
-function setVisibilityState(state: DocumentVisibilityState): void {
-  Object.defineProperty(document, 'visibilityState', {
+function setVisibilityState(
+  state: DocumentVisibilityState,
+  doc = document,
+): void {
+  Object.defineProperty(doc, 'visibilityState', {
     configurable: true,
     value: state,
   });
@@ -1912,6 +1915,50 @@ describe('wake probe (A1)', () => {
     expect(FakeSocket.instances).toHaveLength(3);
   });
 
+  function dispatchResumeEvents(doc = document, win: EventTarget = window) {
+    doc.dispatchEvent(new Event('resume'));
+    win.dispatchEvent(new Event('pageshow'));
+    win.dispatchEvent(new Event('online'));
+    win.dispatchEvent(new Event('focus'));
+  }
+
+  it('reconnects once when a tab resumed while hidden becomes visible', () => {
+    load();
+    authOkPing();
+    const close = jest.spyOn(lastSocket(), 'close');
+    setVisibilityState('hidden');
+    document.dispatchEvent(new Event('freeze'));
+    expect(close).toHaveBeenCalledWith(1000);
+    expect(lastSocket().readyState).toBe(3);
+
+    dispatchResumeEvents();
+    jest.advanceTimersByTime(11 * 60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    setVisibilityState('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it('defers a retry pending at freeze until the resumed tab becomes visible', () => {
+    load();
+    authOkPing();
+    lastSocket().serverClose(4408, 'slow-client');
+    expect(overlay()?.querySelector('.ptah-ro-meta')?.textContent).toBe(
+      'Next try in 1 s',
+    );
+    jest.advanceTimersByTime(500);
+    setVisibilityState('hidden');
+    document.dispatchEvent(new Event('freeze'));
+    document.dispatchEvent(new Event('resume'));
+    jest.advanceTimersByTime(10_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    setVisibilityState('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
   it('applies elapsed 10-minute outage limits on resume after freeze', async () => {
     const env = load();
     authOkPing();
@@ -2266,7 +2313,7 @@ describe('wake probe (A1)', () => {
     function hostAuthFactory() {
       let activeHostSocket: FakeSocket | null = null;
       return (sock: FakeSocket) => {
-        if (activeHostSocket && activeHostSocket !== sock) {
+        if (activeHostSocket?.readyState === 1 && activeHostSocket !== sock) {
           activeHostSocket.serverClose(4411, 'opened-elsewhere');
         }
         activeHostSocket = sock;
@@ -2301,6 +2348,45 @@ describe('wake probe (A1)', () => {
       jest.advanceTimersByTime(10_000);
       expect(FakeSocket.instances).toHaveLength(2);
       expect(tabB.overlayOpen()).toBe(false);
+    });
+
+    it('keeps tab B connected until resumed tab A becomes visible and authenticates', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const hostAuth = hostAuthFactory();
+      const tabA = loadTab();
+      hostAuth(tabA.socket);
+      setVisibilityState('hidden', tabA.doc);
+      tabA.doc.dispatchEvent(new Event('freeze'));
+      expect(tabA.socket.readyState).toBe(3);
+
+      const tabB = loadTab();
+      hostAuth(tabB.socket);
+      const closeB = jest.spyOn(tabB.socket, 'serverClose');
+      dispatchResumeEvents(tabA.doc, tabA.win);
+      jest.advanceTimersByTime(11 * 60_000);
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(closeB).not.toHaveBeenCalled();
+      expect(tabB.socket.readyState).toBe(1);
+      expect(tabB.overlayOpen()).toBe(false);
+
+      setVisibilityState('visible', tabA.doc);
+      tabA.doc.dispatchEvent(new Event('visibilitychange'));
+      expect(FakeSocket.instances).toHaveLength(3);
+      expect(closeB).not.toHaveBeenCalled();
+      const resumedA = lastSocket();
+      hostAuth(resumedA);
+      expect(closeB).toHaveBeenCalledWith(4411, 'opened-elsewhere');
+      expect(tabB.socket.readyState).toBe(3);
+      expect(tabB.overlayOpen()).toBe(true);
+      expect(tabB.overlayTitle()).toBe('Opened on another tab or device');
+      expect(tabB.retryButton()?.textContent).toBe('Retry');
+
+      tabB.dispatchWakeBurst();
+      jest.advanceTimersByTime(60_000);
+      tabB.dispatchWakeBurst();
+      expect(FakeSocket.instances).toHaveLength(3);
+      expect(resumedA.readyState).toBe(1);
+      expect(tabA.overlayOpen()).toBe(false);
     });
 
     it('reconnects resumed tab A and stops tab B with 4411, without looping afterward', () => {
